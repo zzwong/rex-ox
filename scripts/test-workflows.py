@@ -23,10 +23,10 @@ class WorkflowTests(unittest.TestCase):
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
         self.assertEqual({path.name for path in PUBLIC.iterdir()}, {"ci.yml", "release.yml", "package-linux.yml"})
-        for path, count in ((CI, 2), (PREVIEW, 0), (PACKAGE, 1)):
+        for path, runners in ((CI, [runner] * 2), (PREVIEW, ["ubuntu-24.04-arm", "ubuntu-24.04"]), (PACKAGE, [runner])):
             text = path.read_text()
             with self.subTest(workflow=path.name):
-                self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), [runner] * count)
+                self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
                 self.assertEqual(re.findall(r"^    uses: (.+)$", text, re.M),
                                  ["./.github/workflows/package-linux.yml"] if path == PREVIEW else [])
                 self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|contents: write")
@@ -59,6 +59,53 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("steps.smoke.outcome == 'success' && steps.smoke-rpm.outcome == 'success'", prune)
         self.assertIn("scripts/native-release-cache.sh prune", prune)
         self.assertIn("if: steps.prune-native.outcome == 'success'", steps)
+
+    def test_manual_package_qualification_selectors_and_permissions(self):
+        text = PREVIEW.read_text()
+        triggers, jobs = text.split("\njobs:\n", 1)
+        self.assertEqual(re.findall(r"^      (\w+):$", triggers, re.M), ["qualification"])
+        self.assertIn("        type: choice\n        default: preview\n", triggers)
+        self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M),
+                         ["preview", "native-arm", "fedora-runtime"])
+        self.assertIn("\npermissions:\n  contents: read\n  actions: read\n", triggers)
+        sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
+        jobs = dict(zip(sections[1::2], sections[2::2], strict=True))
+        self.assertEqual(set(jobs), {"package-x86_64", "native-arm", "fedora-runtime"})
+        for name, selector in (("package-x86_64", "preview"), ("native-arm", "native-arm"),
+                               ("fedora-runtime", "fedora-runtime")):
+            self.assertIn("    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'"
+                          f" && inputs.qualification == '{selector}'\n", jobs[name])
+        preview = jobs.pop("package-x86_64")
+        self.assertIn("    uses: ./.github/workflows/package-linux.yml\n", preview)
+        for job in jobs.values():
+            self.assertRegex(job, r"(?m)^    permissions:\n      contents: read\n    \S")
+            self.assertNotRegex(job, r"actions/cache|upload-artifact|GH_TOKEN|GITHUB_TOKEN|secrets\.|continue-on-error")
+            self.assertEqual(job.count("cache: false"), 1)
+            self.assertNotIn("setup-rust-toolchain@", job)  # It resolves a cache action even with caching off.
+            self.assertIn("scripts/ci.sh rust", job)
+            self.assertIn("rustup component add rust-docs", job)
+            self.assertIn("scripts/native-release-cache.sh packages", job)
+            self.assertEqual(re.findall(r"scripts/native-release-cache\.sh (\w+)", job), ["packages"])
+            self.assertIn("scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings", job)
+            self.assertIn('dpkg --compare-versions "$glibc" le 2.39', job)
+        arm = jobs["native-arm"]
+        self.assertIn('scripts/test-linux-package-runtime.sh --native --prepare "$triple"', arm)
+        self.assertIn("env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh", arm)
+        self.assertIn("SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh", arm)
+        self.assertEqual(arm.count('--native --rex "$scratch/rex" "$archive" "$version" "$commit" "$triple"'), 2)
+        self.assertIn('scripts/fetch-linux-smoke-fixture.sh arm64 "$scratch/rex"', arm)
+        fedora = jobs["fedora-runtime"]
+        self.assertIn("sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0", fedora)
+        self.assertIn('scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"', fedora)
+        before_builder, builder_run, smoke_run = fedora.split("          docker run ")
+        self.assertLess(before_builder.index('trap \'rm -rf -- "$scratch"\' EXIT'),
+                        before_builder.index('mkdir "$scratch/rpms"'))
+        self.assertEqual(re.findall(r' -v "([^"]+)"', builder_run),
+                         ["$PWD:/src:ro", "$scratch/$asset:/in/$asset:ro", "$scratch/rpms:/rpms"])
+        self.assertIn('/src/scripts/package-rpm.sh "/in/$asset" /rpms', builder_run)
+        self.assertIn('-v "$scratch:/in:ro"', smoke_run)
+        self.assertIn("/src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid", smoke_run)
+        self.assertIn('"/in/rpms/$rpm"', smoke_run)
 
     def test_required_jobs_admit_forks_and_same_repo_pull_requests(self):
         text = CI.read_text()
@@ -135,6 +182,12 @@ class WorkflowTests(unittest.TestCase):
                 path = mock_bin / tool
                 path.write_text("#!/bin/sh\nexit 0\n")
                 path.chmod(0o755)
+            bash = mock_bin / "bash"
+            bash.write_text('''#!/bin/sh
+case "$1" in scripts/test-linux-runtime-inputs.sh) exit 0 ;; esac
+exec /bin/bash "$@"
+''')
+            bash.chmod(0o755)
             cargo = mock_bin / "cargo"
             cargo.write_text('''#!/bin/sh
 if [ "$2" = --version ]; then exit 0; fi

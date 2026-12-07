@@ -2,6 +2,15 @@ name: Linux package preview
 
 on:
   workflow_dispatch:
+    inputs:
+      qualification:
+        description: Package check to run on this branch
+        type: choice
+        default: preview
+        options:
+          - preview
+          - native-arm
+          - fedora-runtime
 
 permissions:
   contents: read
@@ -9,4 +18,169 @@ permissions:
 
 jobs:
   package-x86_64:
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'preview'
     uses: ./.github/workflows/package-linux.yml
+
+  native-arm:
+    name: Native AArch64 tarball rehearsal
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'native-arm'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: 2
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.12
+          cache: false
+
+      - name: Install the pinned Rust toolchain and rust-docs
+        # The Rust setup action resolves its cache action even with caching off.
+        run: |
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          export PATH="$cargo_bin:$PATH"
+          scripts/ci.sh rust
+          rustup component add rust-docs
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+
+      - name: Check the native ARM build environment
+        run: |
+          . /etc/os-release
+          runner_arch=$(uname -m)
+          userspace_arch=$(dpkg --print-architecture)
+          rust=$(rustc -vV)
+          zig=$(zig version)
+          # shellcheck disable=SC2016  # The Markdown fence is literal.
+          printf '### Build environment\n\n```text\nRunner: %s %s (%s)\nUserspace: %s\n%s\nZig: %s\n```\n' \
+            "$ID" "$VERSION_ID" "$runner_arch" "$userspace_arch" "$rust" "$zig" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ $ID == ubuntu && $VERSION_ID == 24.04 && $runner_arch == aarch64 && $userspace_arch == arm64 ]]
+          grep -Fx 'host: aarch64-unknown-linux-gnu' <<< "$rust"
+          grep -Fx 'release: 1.99.1' <<< "$rust"
+          [[ $zig == 0.17.1 && -z ${CARGO_BUILD_TARGET:-} ]]
+
+      - name: Install native build dependencies
+        run: scripts/native-release-cache.sh packages
+
+      - name: Build and smoke-test the native AArch64 tarball at r30 and r20
+        run: |
+          umask 022
+          scratch=$(mktemp -d /var/tmp/rex-pkg.XXXXXX)
+          trap 'rm -rf -- "$scratch"' EXIT
+          scripts/fetch-linux-smoke-fixture.sh arm64 "$scratch/rex"
+          triple=aarch64-unknown-linux-gnu
+          scripts/test-linux-package-runtime.sh --native --prepare "$triple"
+          scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$scratch/package.log"
+          glibc=$(awk '/^requires: glibc [0-9]+\.[0-9]+(\.[0-9]+)? or newer$/ {print $3}' "$scratch/package.log")
+          if [[ ! $glibc =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || ! dpkg --compare-versions "$glibc" le 2.39; then
+            printf 'Expected a measured glibc floor at or below 2.39; got %s.\n' "${glibc:-no measurement}" >&2
+            exit 1
+          fi
+          version=$(scripts/package-linux.sh --version)
+          sha=$(git rev-parse HEAD)
+          commit=$(git rev-parse --short=7 HEAD)
+          archive="$PWD/target/package/rex-ox-$version-linux-aarch64.tar.gz"
+          checksum=$(sha256sum -- "$archive")
+          printf '\n### AArch64 tarball\n\nCheckout: %s\n\nBuild revision: %s\n\nTarball SHA-256: %s\n\nglibc floor: %s\n' \
+            "$sha" "$commit" "${checksum%% *}" "$glibc" | tee -a "$GITHUB_STEP_SUMMARY"
+          env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh \
+            --native --rex "$scratch/rex" "$archive" "$version" "$commit" "$triple"
+          SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
+            --native --rex "$scratch/rex" "$archive" "$version" "$commit" "$triple"
+          printf '\nBoth clients passed at r30 and at client-capped r20 on Rex Server 1.0.1.\n' >> "$GITHUB_STEP_SUMMARY"
+
+  fedora-runtime:
+    name: Fedora 44 installed RPM rehearsal
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'fedora-runtime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: 2
+      TMPDIR: /var/tmp
+      FEDORA_IMAGE: docker.io/library/fedora@sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.12
+          cache: false
+
+      - name: Install the pinned Rust toolchain and rust-docs
+        run: |
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          export PATH="$cargo_bin:$PATH"
+          scripts/ci.sh rust
+          rustup component add rust-docs
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+
+      - name: Check the native x86-64 build environment
+        run: |
+          . /etc/os-release
+          runner_arch=$(uname -m)
+          userspace_arch=$(dpkg --print-architecture)
+          rust=$(rustc -vV)
+          zig=$(zig version)
+          # shellcheck disable=SC2016  # The Markdown fence is literal.
+          printf '### Build environment\n\n```text\nRunner: %s %s (%s)\nUserspace: %s\n%s\nZig: %s\n```\n' \
+            "$ID" "$VERSION_ID" "$runner_arch" "$userspace_arch" "$rust" "$zig" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ $ID == ubuntu && $VERSION_ID == 24.04 && $runner_arch == x86_64 && $userspace_arch == amd64 ]]
+          grep -Fx 'host: x86_64-unknown-linux-gnu' <<< "$rust"
+          grep -Fx 'release: 1.99.1' <<< "$rust"
+          [[ $zig == 0.17.1 && -z ${CARGO_BUILD_TARGET:-} ]]
+
+      - name: Install native build dependencies
+        run: scripts/native-release-cache.sh packages
+
+      - name: Wrap the Ubuntu tarball and check both RPM-installed clients on Fedora 44
+        run: |
+          umask 022
+          scratch=$(mktemp -d /var/tmp/rex-pkg.XXXXXX)
+          trap 'rm -rf -- "$scratch"' EXIT
+          scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"
+          scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$scratch/package.log"
+          glibc=$(awk '/^requires: glibc [0-9]+\.[0-9]+(\.[0-9]+)? or newer$/ {print $3}' "$scratch/package.log")
+          if [[ ! $glibc =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || ! dpkg --compare-versions "$glibc" le 2.39; then
+            printf 'Expected a measured glibc floor at or below 2.39; got %s.\n' "${glibc:-no measurement}" >&2
+            exit 1
+          fi
+          version=$(scripts/package-linux.sh --version)
+          sha=$(git rev-parse HEAD)
+          commit=$(git rev-parse --short=7 HEAD)
+          asset="rex-ox-$version-linux-x86_64.tar.gz"
+          rpm="rex-ox-$version-1.x86_64.rpm"
+          cp -- "target/package/$asset" "$scratch/$asset"
+          checksum=$(sha256sum -- "$scratch/$asset")
+          scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
+          install -m755 target/release/examples/lab_grid "$scratch/lab_grid"
+          chmod 755 "$scratch"
+          # The runner owns the output directory and can unlink the builder's RPM.
+          mkdir "$scratch/rpms"
+          builder=$(docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$FEDORA_IMAGE" \
+            -f packaging/linux/Dockerfile.rpm packaging/linux)
+          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" \
+            -v "$scratch/$asset:/in/$asset:ro" -v "$scratch/rpms:/rpms" "$builder" \
+            /src/scripts/package-rpm.sh "/in/$asset" /rpms
+          rpm_checksum=$(sha256sum -- "$scratch/rpms/$rpm")
+          printf '\n### Fedora 44 RPM\n\nCheckout: %s\n\nBuild revision: %s\n\nTarball SHA-256: %s\n\nRPM SHA-256: %s\n\nglibc floor: %s\n' \
+            "$sha" "$commit" "${checksum%% *}" "${rpm_checksum%% *}" "$glibc" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$scratch:/in:ro" "$FEDORA_IMAGE" \
+            /src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid \
+            "/in/$asset" "$version" "$commit" "/in/rpms/$rpm"
+          printf '\nBoth RPM-installed clients showed their output and a new prompt. The lab stopped, and RPM removal left no package entry or payload files.\n' >> "$GITHUB_STEP_SUMMARY"

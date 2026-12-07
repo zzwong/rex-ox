@@ -33,15 +33,22 @@ if [[ $arch == aarch64 ]]; then
     SMOKE_API_REVISION=20 scripts/test-linux-package-runtime.sh --rex "$REX_FIXTURE" "$out/$asset" "$version" "$commit" "$target"
 else
     rpm=rex-ox-$version-1.x86_64.rpm
-    image=$(docker build --quiet -f packaging/linux/Dockerfile.rpm packaging/linux)
-    docker run --rm --env TMPDIR=/var/tmp \
-        --volume "$PWD/scripts/package-rpm.sh:/src/scripts/package-rpm.sh:ro" \
-        --volume "$PWD/packaging/linux:/src/packaging/linux:ro" \
-        --volume "$out:/package" "$image" /src/scripts/package-rpm.sh "/package/$asset" /package
+    fedora=docker.io/library/fedora@sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0
+    scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-pkg.XXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"
+    scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
+    install -m755 "${CARGO_TARGET_DIR:-target}/release/examples/lab_grid" "$scratch/lab_grid"
+    chmod 755 "$scratch"
+    image=$(docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$fedora" \
+        -f packaging/linux/Dockerfile.rpm packaging/linux)
+    docker run --rm --platform linux/amd64 --env TMPDIR=/var/tmp \
+        --volume "$PWD:/src:ro" --volume "$out:/package" \
+        "$image" /src/scripts/package-rpm.sh "/package/$asset" /package
     (cd "$out" && sha256sum -- "$rpm" > "$rpm.sha256")
-    docker run --rm --env TMPDIR=/var/tmp \
-        --volume "$out:/package:ro" \
-        --volume "$PWD/scripts/smoke-linux-rpm.sh:/smoke-linux-rpm.sh:ro" \
-        fedora:44 /smoke-linux-rpm.sh "/package/$asset" "$version" "$commit" "/package/$rpm"
+    docker run --rm --platform linux/amd64 --env TMPDIR=/var/tmp \
+        --volume "$PWD:/src:ro" --volume "$out:/package:ro" --volume "$scratch:/in:ro" \
+        "$fedora" /src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid \
+        "/package/$asset" "$version" "$commit" "/package/$rpm"
 fi
 printf 'glibc=%s\n' "$glibc" >> "$GITHUB_OUTPUT"

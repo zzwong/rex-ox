@@ -1,7 +1,22 @@
 #!/usr/bin/env bash
-# Run in a fresh Fedora container; exercise only package installation and metadata.
+# Run in a fresh Fedora container. Only installed smoke runs the prompt lab and removes the RPM.
 set -euo pipefail
-[[ $# == 4 ]] || { echo 'usage: smoke-linux-rpm.sh ARCHIVE VERSION COMMIT RPM' >&2; exit 2; }
+usage() {
+    echo 'Usage: smoke-linux-rpm.sh [--installed-smoke REX GRID] ARCHIVE VERSION COMMIT RPM' >&2
+    echo 'For installed smoke, use a fresh Fedora 44 x86-64 container with the checkout, a dedicated Rex fixture and lab_grid readable by nobody.' >&2
+    exit 2
+}
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+installed_smoke=false
+if [[ ${1:-} == --installed-smoke ]]; then
+    [[ $# == 7 ]] || usage
+    installed_smoke=true
+    rex=$2
+    grid=$3
+    shift 3
+fi
+[[ $# == 4 ]] || usage
 archive=$1
 version=$2
 commit=$3
@@ -9,13 +24,99 @@ rpm=$4
 name="rex-ox-$version-linux-x86_64"
 nevra="rex-ox-$version-1.x86_64"
 [[ ${archive##*/} == "$name.tar.gz" && ${rpm##*/} == "$nevra.rpm" ]]
-root=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-rpm-smoke.XXXXXX")
-trap 'rm -rf -- "$root"' EXIT
+check_payload_absent() {
+    local path status=0
+    while IFS= read -r path; do
+        if [[ -e $path || -L $path ]]; then
+            printf 'FAIL: Unexpected RPM payload path: %s\n' "$path" >&2
+            status=1
+        fi
+    done <<< "$payload"
+    return "$status"
+}
+
+lab_as_user() (
+    cd -- "$root/lab" || exit
+    runuser -u nobody -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+        HOME="$root/lab" TMPDIR="$root/lab" "$@"
+)
+
+cleanup_installed() {
+    local status=$? remaining
+    # The prompt check reaps its own children. Down checks for leftovers and removes sockets.
+    if [[ -d $root/lab/rex-lab/$lab_name ]]; then
+        lab_as_user python3 -I -B "$lab_tools/lab.py" "$lab_name" down || status=1
+        lab_as_user python3 -I -B "$lab_tools/lab.py" "$lab_name" check || status=1
+    fi
+    if $install_attempted; then
+        dnf -y --setopt=cachedir="$root/dnf-cache" --setopt=logdir="$root" \
+            remove --noautoremove rex-ox || status=1
+        if ! remaining=$(rpm -qa --qf '%{NAME}\n' rex-ox); then
+            printf 'FAIL: Could not check the RPM database after removal.\n' >&2
+            status=1
+        elif [[ -n $remaining ]]; then
+            printf 'FAIL: rex-ox is still in the RPM database.\n' >&2
+            status=1
+        fi
+        check_payload_absent || status=1
+    fi
+    rm -rf -- "$root" || status=1
+    if [[ $status == 0 ]]; then
+        echo 'PASS: Both installed clients returned to a prompt. Removal left no RPM entry or payload files.'
+    fi
+    exit "$status"
+}
+
+if $installed_smoke; then
+    [[ $EUID == 0 && ( -f /.dockerenv || -f /run/.containerenv ) ]] ||
+        fail 'Run installed smoke as root in a fresh Fedora container.'
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    [[ ${ID:-}:${VERSION_ID:-}:$(uname -m) == fedora:44:x86_64 ]] ||
+        fail 'Use a Fedora 44 x86-64 container.'
+    installed=$(rpm -qa --qf '%{NAME}\n' rex rex-server rex-ox rex-linux rex-gui rex-tui) ||
+        fail 'Could not inspect the guest RPM database.'
+    [[ -z $installed ]] || fail 'Start with no Rex server or clients installed.'
+    for bin in rex rex-server rex-linux rex-gui rex-tui; do
+        if command -v "$bin" >/dev/null; then
+            fail "Start without $bin on PATH."
+        fi
+        for path in /usr/bin/"$bin" /usr/local/bin/"$bin" /root/.local/bin/"$bin"; do
+            [[ ! -e $path && ! -L $path ]] || fail "Unexpected Rex executable: $path"
+        done
+    done
+    rex=$(realpath -e -- "$rex") && grid=$(realpath -e -- "$grid") &&
+        [[ -f $rex && -x $rex && -f $grid && -x $grid ]] ||
+        fail 'Supply a dedicated executable Rex fixture and an executable lab_grid.'
+    here=$(realpath -e -- "$0")
+    lab_tools=${here%/*}/../tools/lab
+    [[ -x $lab_tools/check-installed-prompts.sh && -r $lab_tools/lab.py ]] ||
+        fail 'Mount the checkout so installed smoke can run tools/lab/check-installed-prompts.sh.'
+    [[ $(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' "$rpm") == "$nevra" ]] ||
+        fail "Expected an RPM for $nevra."
+    # Keep the paths from the input RPM so removal can be checked even after a failed install.
+    payload=$(rpm -qp --qf '[%{FILEMODES:perms}\t%{FILENAMES}\n]' "$rpm" |
+        awk -F '\t' '$1 !~ /^d/ && $1 != "" {print substr($0, index($0, "\t")+1)}') ||
+        fail 'Could not read the RPM payload.'
+    [[ -n $payload ]] || fail 'The RPM has no non-directory payload.'
+    check_payload_absent || exit 1
+    root=$(mktemp -d /var/tmp/rex-ox-rpm-smoke.XXXXXX)
+    lab_name='rpm-installed'
+    install_attempted=false
+    trap cleanup_installed EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+else
+    root=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-rpm-smoke.XXXXXX")
+    trap 'rm -rf -- "$root"' EXIT
+fi
 install_packages() {
     # The Fedora container defaults to nodocs; install the README to check it too.
     dnf -y --setopt=install_weak_deps=False --setopt=tsflags= \
         --setopt=cachedir="$root/dnf-cache" --setopt=logdir="$root" install "$@"
 }
+install_attempted=true
 install_packages "$rpm"
 [[ $(rpm -q rex-ox) == "$nevra" ]]
 for bin in rex-gui rex-tui; do
@@ -34,6 +135,10 @@ for lib in libEGL.so.1 libvulkan.so.1 libwayland-client.so.0 libwayland-egl.so.1
     }
 done
 rpm -q dejavu-sans-fonts dejavu-sans-mono-fonts hicolor-icon-theme mesa-libEGL mesa-vulkan-drivers openssh-clients xdg-utils
+if $installed_smoke; then
+    driver=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+    [[ -r $driver ]] || fail 'Missing the Mesa lavapipe driver before smoke tools.'
+fi
 
 install_packages appstream desktop-file-utils diffutils python3 tar
 tar -xzf "$archive" -C "$root"
@@ -81,3 +186,14 @@ for legal in /usr/share/licenses/rex-ox/LICENSE /usr/share/doc/rex-ox/THIRD-PART
     cmp "$legal" "$root/nodocs$legal"
 done
 echo "Installed $nevra; both binaries match the release archive."
+
+if $installed_smoke; then
+    smoke_tools=(python3 xorg-x11-server-Xvfb ImageMagick libXtst)
+    if ! command -v runuser >/dev/null; then smoke_tools+=(util-linux); fi
+    install_packages "${smoke_tools[@]}"
+    chmod 711 "$root"
+    install -d -m 700 -o nobody -- "$root/lab"
+    lab_as_user "$lab_tools/check-installed-prompts.sh" "$lab_name" \
+        --gui /usr/bin/rex-gui --tui /usr/bin/rex-tui --grid-bin "$grid" --rex "$rex" \
+        --version "$version" --commit "$commit" --backend x11 --vulkan-driver "$driver"
+fi
