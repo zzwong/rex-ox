@@ -182,7 +182,7 @@ fn the_scrollbar_thumb_reports_the_visible_window() {
 
     // A very long list keeps a thumb big enough to see and grab.
     let (top, h) = thumb_geometry(1000, 985, VISIBLE, 985, track).expect("a long list scrolls");
-    assert_eq!(h, THUMB_MIN);
+    assert_eq!(h, MIN_LENGTH);
     assert!(top >= 0.0 && top + h <= track);
 }
 

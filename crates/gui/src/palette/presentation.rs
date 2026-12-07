@@ -27,6 +27,7 @@ use crate::{
     fuzzy::Match,
     icons::{IconName, compact, icon},
     motion::ease_out_cubic,
+    scrollbar_style,
     switcher::{Entry as PickerEntry, PickerLabels, PickerRow, PickerSurface},
     theme::{Theme, alpha, color},
     workspace::{Command, Workspace, file_transfer::Page},
@@ -470,10 +471,10 @@ impl Workspace {
                     .absolute()
                     .top(px(y))
                     .right(px(1.0))
-                    .w(px(3.0))
+                    .w(scrollbar_style::WIDTH)
                     .h(px(h))
-                    .rounded(px(2.0))
-                    .bg(alpha(theme.muted, 0.7))
+                    .rounded(scrollbar_style::RADIUS)
+                    .bg(scrollbar_style::thumb_color(theme))
             }));
         let body = div()
             .relative()

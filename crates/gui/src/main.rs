@@ -64,6 +64,7 @@ mod qr;
 mod remote;
 mod rename;
 mod resize_preview;
+mod scrollbar_style;
 mod selection_paint;
 mod server_keymap;
 mod server_restart;

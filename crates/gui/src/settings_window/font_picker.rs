@@ -112,6 +112,7 @@ impl SettingsWindow {
     pub fn open_font_picker(&mut self, target: FontPickerTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.font_picker_target = target;
         self.font_picker_tab = FontPickerTab::Monospaced;
+        self.font_picker_scroll = gpui_kit::UniformListScrollHandle::new();
         self.font_search.clear();
         self.font_search_input.update(cx, |s, cx| {
             s.set_value("", window, cx);

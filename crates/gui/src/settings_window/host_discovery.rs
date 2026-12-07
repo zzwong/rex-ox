@@ -238,17 +238,18 @@ impl SettingsWindow {
         if let Some(message) = tailnet_message(list) {
             body = body.child(div().text_size(px(11.5)).text_color(color(theme.muted)).child(message));
         } else if let Some(focus) = &self.host_discovery.focus {
-            let theme = theme.clone();
+            let row_theme = theme.clone();
             let count = self.host_discovery.peers().len();
             let height = PEER_ROW_HEIGHT * count.min(4) as f32;
             let rows = uniform_list(
                 "host-tailnet-rows",
                 count,
                 cx.processor(move |sw, range: std::ops::Range<usize>, window, cx| {
-                    range.map(|i| sw.render_tailnet_row(i, &theme, window, cx)).collect::<Vec<_>>()
+                    range.map(|i| sw.render_tailnet_row(i, &row_theme, window, cx)).collect::<Vec<_>>()
                 }),
             )
             .track_scroll(&self.host_discovery.scroll)
+            .pr(super::scrollbars::TRACK_WIDTH)
             .w_full()
             .h(px(height));
             body = body.child(
@@ -257,9 +258,11 @@ impl SettingsWindow {
                     .role(Role::ListBox)
                     .aria_label("Tailnet Machines")
                     .w_full()
+                    .relative()
                     .when(self.host_discovery.cursor.is_some(), |list| list.track_focus(focus))
                     .on_key_down(cx.listener(Self::tailnet_key))
-                    .child(rows),
+                    .child(rows)
+                    .child(super::scrollbars::vertical(&self.host_discovery.scroll, theme)),
             );
         }
         Some(body.into_any_element())
@@ -321,27 +324,32 @@ impl SettingsWindow {
     }
 }
 
-pub(super) fn render_verified_host(listeners: &[ServerListener], https: Option<&str>, theme: &Theme) -> AnyElement {
+pub(super) fn render_verified_host(
+    listeners: &[ServerListener],
+    https: Option<&str>,
+    theme: &Theme,
+    cx: &Context<SettingsWindow>,
+) -> AnyElement {
     let ink = color(theme.muted);
     let mut body = div().flex().flex_col().gap(px(4.0)).child(crate::bounds::watching(
         div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme.text)).child("Running Rex"),
         "host-running-rex",
     ));
     if !listeners.is_empty() || https.is_some() {
-        body =
-            body.child(
-                div()
-                    .id("host-reported-listeners")
-                    .max_h(px(80.0))
-                    .overflow_y_scroll()
-                    .text_size(px(11.5))
-                    .text_color(ink)
-                    .child("Listeners reported by this server:")
-                    .children(super::listeners::listener_lines(listeners).into_iter().map(|line| div().child(line)))
-                    .children(https.map(|url| {
-                        div().child(format!("Tailscale HTTPS · {}", super::listeners::display_address(url)))
-                    })),
+        let viewport = div()
+            .id("host-reported-listeners")
+            .max_h(px(80.0))
+            .overflow_y_scroll()
+            .pr(super::scrollbars::TRACK_WIDTH)
+            .text_size(px(11.5))
+            .text_color(ink)
+            .child("Listeners reported by this server:")
+            .children(super::listeners::listener_lines(listeners).into_iter().map(|line| div().child(line)))
+            .children(
+                https.map(|url| div().child(format!("Tailscale HTTPS · {}", super::listeners::display_address(url)))),
             );
+        body =
+            body.child(super::scrollbars::region(viewport, theme, cx.listener(SettingsWindow::dismiss_menus_on_press)));
     }
     body.into_any_element()
 }

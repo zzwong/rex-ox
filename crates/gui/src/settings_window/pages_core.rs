@@ -1233,7 +1233,15 @@ impl SettingsWindow {
                 }
                 strip = strip.child(tile_group(group, cx));
             }
-            strip.into_any_element()
+            div()
+                .relative()
+                .child(strip)
+                .child(
+                    super::scrollbars::horizontal(handle, theme)
+                        .id((ElementId::from(strip_id), "thumb"))
+                        .on_press(cx.listener(Self::dismiss_menus_on_press)),
+                )
+                .into_any_element()
         };
 
         let new_btn = |id: &'static str, dark: bool, cx: &mut Context<Self>| {
@@ -2101,7 +2109,7 @@ impl SettingsWindow {
             let current = current.clone();
             let fallbacks = self.data.font_fallbacks.clone();
             let row_theme = theme.clone();
-            uniform_list(
+            let list = uniform_list(
                 "font-picker-list",
                 rows,
                 cx.processor(move |_, range: std::ops::Range<usize>, _window, cx| {
@@ -2116,12 +2124,14 @@ impl SettingsWindow {
                             };
                             let picked = name.clone();
                             let hover = kit::control_hover(&row_theme);
-                            div()
-                                .id(SharedString::from(format!("font-pick-{name}")))
+                            let id = SharedString::from(format!("font-pick-{name}"));
+                            let row = div()
+                                .id(id.clone())
                                 .role(Role::MenuItemRadio)
                                 .aria_label(name.clone())
                                 .aria_toggled(if chosen { Toggled::True } else { Toggled::False })
                                 .h(px(26.0))
+                                .w_full()
                                 .px(px(8.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -2136,14 +2146,22 @@ impl SettingsWindow {
                                     super::FontPickerTarget::Fallback => sw.add_fallback_named(&picked, window, cx),
                                 }))
                                 .child(div().w(px(16.0)).when(chosen, |d| d.child(compact(IconName::Check))))
-                                .child(name)
-                                .into_any_element()
+                                .child(name);
+                            #[cfg(all(test, debug_assertions))]
+                            let row = row.debug_selector(move || id.to_string());
+                            row.into_any_element()
                         })
                         .collect::<Vec<_>>()
                 }),
             )
             .h(px(height))
-            .into_any_element()
+            .pr(super::scrollbars::TRACK_WIDTH)
+            .track_scroll(&self.font_picker_scroll);
+            div()
+                .relative()
+                .child(list)
+                .child(super::scrollbars::vertical(&self.font_picker_scroll, theme))
+                .into_any_element()
         };
         let tabs = kit::segmented(
             "font-picker-tab",

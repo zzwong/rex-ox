@@ -1,4 +1,5 @@
 use super::{presentation::reason_line, *};
+use crate::scrollbar_style::MIN_LENGTH;
 
 impl Palette {
     /// The listed row on `line`, or the nearest one on the card when that
@@ -271,7 +272,7 @@ pub(super) fn thumb_geometry(
         return None;
     }
     let size = (visible as f32 / total as f32).clamp(0.0, 1.0);
-    let h = (list_h * size).max(THUMB_MIN).min(list_h);
+    let h = (list_h * size).max(MIN_LENGTH).min(list_h);
     let progress = first.min(max_first) as f32 / max_first as f32;
     // The thumb travels the track less its own length, so it rests against
     // the bottom at the last row.

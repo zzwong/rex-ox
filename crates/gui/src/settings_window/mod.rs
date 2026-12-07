@@ -21,6 +21,9 @@ pub(crate) mod pages_core;
 pub(crate) mod pages_extra;
 mod pages_more;
 mod remote_control;
+#[cfg(test)]
+mod scrollbar_tests;
+mod scrollbars;
 mod search;
 mod search_marks;
 #[cfg(test)]
@@ -162,6 +165,7 @@ pub struct SettingsWindow {
     pub font_search: String,
     pub font_picker_target: FontPickerTarget,
     pub font_picker_tab: FontPickerTab,
+    font_picker_scroll: UniformListScrollHandle,
     /// The min and max of the chosen font's `wght` axis, when it has one.
     pub font_weight_axis: Option<(u16, u16)>,
     /// The faces the terminal font installs, in the order the Font style menu
@@ -593,6 +597,7 @@ impl SettingsWindow {
             font_search: String::new(),
             font_picker_target: FontPickerTarget::Terminal,
             font_picker_tab: FontPickerTab::Monospaced,
+            font_picker_scroll: UniformListScrollHandle::new(),
             font_weight_axis: weight_axis,
             font_faces: faces,
             theme_editor: None,

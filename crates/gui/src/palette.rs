@@ -70,8 +70,6 @@ const SECTION_H: f32 = 28.0;
 const TOP: f32 = 72.0;
 /// Space kept below the card in a roomy window.
 const BOTTOM_GAP: f32 = 16.0;
-/// The smallest scrollbar thumb worth drawing.
-const THUMB_MIN: f32 = 18.0;
 /// How far a list slides in from as it opens over another, or comes back.
 const SLIDE: f32 = 28.0;
 const ADD_HOST_PLACEHOLDER: &str = "ssh://me@host, https://host, /sock";

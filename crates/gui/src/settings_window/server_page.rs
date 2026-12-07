@@ -140,19 +140,20 @@ fn detail_address_row(kind: &str, value: String, note: Option<String>, theme: &T
         )
 }
 
-fn render_listener_group(load: &ServerLiveLoad, theme: &Theme) -> impl IntoElement {
+fn render_listener_group(load: &ServerLiveLoad, theme: &Theme, cx: &Context<SettingsWindow>) -> impl IntoElement {
     let group = div()
         .id("server-reported-listeners")
         .mt(px(4.0))
         .max_h(px(140.0))
         .overflow_y_scroll()
+        .pr(super::scrollbars::TRACK_WIDTH)
         .flex()
         .flex_col()
         .gap(px(4.0))
         .text_size(px(12.0))
         .text_color(color(theme.muted))
         .child(div().font_weight(FontWeight::SEMIBOLD).child("Listeners reported by this server"));
-    match reported_listeners(load) {
+    let viewport = match reported_listeners(load) {
         Ok(listeners) => group
             .children(listeners.iter().take(LISTENER_LIMIT).map(|listener| {
                 let row = ListenerRow::from_listener(listener);
@@ -165,7 +166,8 @@ fn render_listener_group(load: &ServerLiveLoad, theme: &Theme) -> impl IntoEleme
             }))
             .when(listeners.len() > LISTENER_LIMIT, |group| group.child("More listeners not shown")),
         Err(message) => group.child(message),
-    }
+    };
+    super::scrollbars::region(viewport, theme, cx.listener(SettingsWindow::dismiss_menus_on_press))
 }
 
 impl SettingsWindow {
@@ -677,7 +679,7 @@ impl SettingsWindow {
                     details = details.child(detail_kv("Identity", &who, theme));
                 }
             }
-            details = details.child(render_listener_group(&self.server_state.load, theme));
+            details = details.child(render_listener_group(&self.server_state.load, theme, cx));
             let id = "srv-binary-diagnostics";
             let binary_link = self
                 .detail_focus(self.control_focus(id, cx))
