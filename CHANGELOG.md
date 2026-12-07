@@ -5,7 +5,9 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
-- Find the desktop app as **Rex Ox** in your launcher and open **About Rex Ox** from the command palette or Settings.
+### Changed
+
+- The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
 
 ## [1.0.0] - 2026-12-07
 

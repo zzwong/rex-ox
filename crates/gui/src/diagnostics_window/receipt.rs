@@ -392,7 +392,7 @@ impl DiagnosticsWindow {
                         .child(div().font_weight(FontWeight::MEDIUM).child(status))
                         .children(subject))
                     .child(buttons)
-                    .child("Nothing is recorded before you start. Closing Diagnostics keeps recording. The app clears it 10 minutes after Start.")
+                    .child("Nothing is recorded before you start. Closing Diagnostics keeps recording. The app clears the recording 10 minutes after Start.")
                     .child(div().text_color(color(theme.muted)).child(if observer.is_some() {
                         "Copies up to 128 observer status rows with scheduled retry delays. Times are relative to Start. The receipt excludes names and addresses."
                     } else {

@@ -103,8 +103,8 @@ scripts/install-local.sh
 
 The script builds both clients, installs them in Cargo's bin directory
 (`~/.cargo/bin` by default), and adds the app to your launcher. The launcher
-shows **Rex Ox** on `main` and **Rex** when you build `v1.0.0`.
-The script needs Python 3.11 or newer. Set `CARGO_INSTALL_ROOT` (or `CARGO_HOME`) to
+shows **Rex Ox** on `main` and **Rex** when you build `v1.0.0`. The script
+needs Python 3.11 or newer. Set `CARGO_INSTALL_ROOT` (or `CARGO_HOME`) to
 choose a different Cargo root, and `XDG_DATA_HOME` to choose where the
 launcher and icons go. Run `scripts/install-local.sh --status` for a
 read-only check of install ownership, `PATH` shadowing, and package-manager
@@ -379,7 +379,7 @@ This reports JSON for the open executable, regardless of which copy comes
 first on `PATH` or which install roots the shell sets. The `kind`, `reason`,
 and `guidance` fields explain the result. For an intact receipt or release
 generation, `running_version` and `selected_version` show whether you need to
-reopen **Rex Ox**. The report uses `null` for versions it cannot establish.
+reopen Rex Ox. The report uses `null` for versions it cannot establish.
 A `path_shadowed` warning does not change ownership of the running copy.
 
 The helper reads local files and checks the configured system package
@@ -448,7 +448,7 @@ check for or install releases.
 3. Choose **Later** to keep working. To reopen the app on the same
    desktop and profile, choose **Restart Rex Ox**, then **Restart now**.
    The confirmation starts on **Cancel**. Your Rex sessions and running
-   `rex-tui` stay open. Finish any transfers and close your other **Rex Ox**
+   `rex-tui` stay open. Finish any transfers and close your other Rex Ox
    windows before restarting. If you used special launch options, close
    the app and reopen it the same way.
 4. Reopen `rex-tui` yourself. Try both clients before choosing **Keep this

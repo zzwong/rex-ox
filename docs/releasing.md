@@ -547,9 +547,9 @@ evidence matches, the installer converts the install without changing
 release. It puts the reviewed recovery script that the old GUI already
 trusts in the store. Reopen both clients from the same paths and use
 **Check for updates** in **About Rex Ox** (labeled **About Rex** on older
-builds). A verified update can bring a
-newer helper. It leaves the installed recovery script in place and can
-roll back to the migrated release without lowering the replay floor.
+builds). A verified update can bring a newer helper. It leaves the installed
+recovery script in place and can roll back to the migrated release without
+lowering the replay floor.
 
 You cannot enroll a v1 install from the About window. This command cannot
 adopt a hand copy, an ordinary generation store, a partial install, or

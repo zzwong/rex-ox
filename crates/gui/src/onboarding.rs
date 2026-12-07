@@ -47,7 +47,7 @@ use crate::{
 pub const FLAVOR: &str = "com.superlogical.onboarding.onboarding";
 /// The session the walkthrough shows in, as the Rex app names it.
 pub const SESSION_LABEL: &str = "Onboarding";
-const WALKTHROUGH_TITLE: &str = "Get Started with Rex Ox";
+const WALKTHROUGH_TITLE: &str = "Get started with Rex Ox";
 /// The walkthrough's steps, in the order they go. Empty is the first.
 pub const STEPS: [&str; 5] = ["", "appearance", "agents", "migrate", "finish"];
 /// What the migration page hands a coding agent.
@@ -57,7 +57,7 @@ pub const STEPS: [&str; 5] = ["", "appearance", "agents", "migrate", "finish"];
 pub const MIGRATE_PROMPT: &str = "Help me move my terminal setup to Rex Ox. Look for my existing terminal and \
 multiplexer configuration, such as ~/.config/ghostty/config, ~/.config/kitty/kitty.conf, ~/.config/wezterm, \
 ~/.config/alacritty and ~/.tmux.conf. Summarize the font, theme and key bindings I use, then bring over what Rex Ox \
-supports. Rex Ox keeps its Linux font, theme and shortcut settings in ~/.config/rex-gui/settings.json. \
+supports. Rex Ox keeps its font, theme and shortcut settings in ~/.config/rex-gui/settings.json. \
 `rex --help` lists what the Rex CLI can do. Show me each change and ask me before you write any file.";
 
 /// Whether a block is the walkthrough's.

@@ -171,7 +171,7 @@ session if reopening is on and the saved host is still This Computer or a
 configured host. With no `-S`, the lab's own socket comes from
 `REX_RUNTIME_DIR`, and the kit refuses a binary that doesn't read
 that variable, which would look for the installed server's socket instead.
-`gui start` waits for the **Rex Ox** workspace. When checking an older
+`gui start` waits for the **Rex Ox** workspace title. When checking an older
 build, add `--legacy-title` to also accept **Rex**.
 
 And a `rex-tui` transcript, against the same server:
@@ -250,15 +250,15 @@ you need, then remove the stopped lab directory.
 Use a disposable managed X11 desktop and a separate native Wayland desktop.
 Start the desktop shell with the lab's scrubbed environment. Set its
 `HOME`, XDG roots and `REX_RUNTIME_DIR` to the lab's paths and leave
-`REX_SERVER` and `REX_SOCKET` unset. The favorite then uses the isolated
-server and profile. `gui start` only sets that environment for the client
-it starts.
+`REX_SERVER` and `REX_SOCKET` unset. A pinned launcher then uses the
+isolated server and profile. `gui start` only sets that environment for the
+client it starts.
 
-Install the baseline and upgrade with the same installer and roots. Pin the
-existing entry by desktop ID (`io.github.zzwong.RexOx.desktop`). Close the
-baseline client before upgrading. Look for one **Rex Ox** entry and launch
-it from the existing favorite. Check the version in **About Rex Ox**, then
-launch the favorite again and check that it raises the same workspace.
+Install the baseline, pin its entry by desktop ID
+(`io.github.zzwong.RexOx.desktop`), and close the baseline client. Upgrade
+with the same installer and roots, then look for one **Rex Ox** entry and
+launch it from the existing favorite. Check the version in **About Rex Ox**,
+then launch the favorite again and check that it raises the same workspace.
 Check the label again after refreshing the shell. A fresh install in a
 clean profile also needs one entry.
 
@@ -709,13 +709,14 @@ desktop check.
 
 ## Run the guided laptop hardware checks
 
-The kit opens a disposable **Rex Ox** fixture window on the laptop's desktop.
-Allow 20–30 minutes with a two-finger touchpad, a wheel mouse if available, a second
-monitor at a different scale and an already-running input method. Connect the
-monitor and configure the IME before starting. Keep the launcher visible next
-to the fixture for the timed prompts; focus the fixture while performing an
-instruction and leave it in front for its screenshot. Use only the displayed
-synthetic text and keep unrelated windows out of the screenshots.
+The kit opens a disposable Rex Ox fixture window on the laptop's desktop.
+Allow 20–30 minutes with a two-finger touchpad, a wheel mouse if available,
+a second monitor at a different scale and an already-running input method.
+Connect the monitor and configure the IME before starting. Keep the launcher
+visible next to the fixture for the timed prompts; focus the fixture while
+performing an instruction and leave it in front for its screenshot. Use only
+the displayed synthetic text and keep unrelated windows out of
+the screenshots.
 
 These checks are optional. Build the release clients first, then stage the kit:
 
@@ -1060,7 +1061,7 @@ So a Shift+right-click is `keydown:Shift_L rclick keyup:Shift_L`.
 
 ### Window focus
 
-`gui start` waits for the new Rex window to take focus on both displays.
+`gui start` waits for the new workspace window to take focus on both displays.
 On bare Xvfb this gives the window X input focus without resizing it, so
 `rex-gui` draws it active and treats the visible tab as seen. Xvfb has no
 window manager to focus a second window, or to return focus after it
@@ -2879,7 +2880,7 @@ ratio within the requested cells and is drawn below text and selection. Use
 
 `--help` lists the formats (RGBA, RGB, PNG), chunking, z layers, source
 rectangles and offsets. If a second window had focus, use `activate` to
-return it to the Rex window before comparing colours.
+return it to the workspace window before comparing colours.
 
 ## Launch and residency
 
@@ -3044,7 +3045,7 @@ rejects scratch paths under directories not owned by you or root, or
 under shared-writable directories without the sticky bit. The
 `rex-lab` directory itself must be yours and not writable by others.
 The Xvfb display uses its own authorization cookie, and headless GNOME uses
-its own bus and Wayland socket. The driver focuses the Rex window and
+its own bus and Wayland socket. The driver focuses the workspace window and
 fills the display before confirming a paint in every pane. Settings and
 reopen state are fresh for each launch. With `--compare`, the two
 binaries launch back-to-back for each case and repetition; the order

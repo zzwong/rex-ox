@@ -208,15 +208,15 @@ app or in Settings to raise the last workspace you used. Press it with that
 workspace in front to minimize it. Other workspaces and Settings stay open;
 the shortcut doesn't start the app or create a session.
 
-Change or clear the key in GNOME Settings, or choose **Turn Off** in **Rex Ox**
+Change or clear the key in GNOME Settings, or choose **Turn Off** in Rex Ox
 to stop listening. The app remembers whether you enabled it, not the key.
-Quitting releases the desktop shortcut session. Only one `rex-gui` can listen
-at a time. Neither recording an in-app shortcut nor **Remote Control** can
-grant a desktop binding.
+Quitting releases the desktop shortcut session. Only one `rex-gui` process
+can listen at a time. Neither recording an in-app shortcut nor **Remote
+Control** can grant a desktop binding.
 
 This path was checked with GNOME Shell and Mutter 50.6, xdg-desktop-portal
 1.22.1 and xdg-desktop-portal-gnome 50.0 (GlobalShortcuts v1). It needs the
-**Rex Ox** desktop entry and an activation token from the portal. The desktop
+Rex Ox desktop entry and an activation token from the portal. The desktop
 shortcut is unavailable on X11 and on other Wayland desktops; those paths
 haven't been verified. Ordinary shortcuts still work in the focused window.
 

@@ -644,7 +644,7 @@ connection to the same canonical host sends them instead. Paused, failed,
 and reconnecting workspaces cannot own delivery until their control connection
 is current again. An alert arriving during a handover may be missed or
 delivered twice. In-app toasts are unchanged, and desktop alerts are still
-suppressed while any Rex window has focus.
+suppressed while any window in the app has focus.
 
 ## Terminal directory listings
 

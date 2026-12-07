@@ -316,7 +316,7 @@ impl AboutWindow {
                     Eligibility::Ready(prepared) => updates::restart::start(&status, prepared, cx).err().unwrap_or(""),
                     Eligibility::Manual => {
                         about.manual_restart = true;
-                        "This version cannot restart automatically. Close Rex Ox and reopen it from your launcher."
+                        "This version cannot restart automatically. Close Rex Ox and reopen it from your launcher. Older versions appear as Rex."
                     }
                     Eligibility::Changed => {
                         about.refresh_required = true;

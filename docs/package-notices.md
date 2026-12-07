@@ -145,10 +145,10 @@ X11 and Wayland.
 
 The desktop entry, AppStream metadata and GUI name the app **Rex Ox**.
 **About Rex Ox** and the AppStream description identify it as an unofficial
-client for Rex. The README retains its non-affiliation statement. The name
-change does not clear any artwork or marks for redistribution. The app's MIT
-grant covers repository-owned work, not undocumented third-party artwork.
-Carry these limits into candidate copies under the
+client for Rex, and the README includes a non-affiliation statement. Naming
+the app **Rex Ox** does not clear any artwork or marks for redistribution.
+The app's MIT grant covers repository-owned work, not undocumented
+third-party artwork. Carry these limits into candidate copies under the
 [release checklist](releasing.md#candidate-privacy-checklist).
 
 ## Other blockers and follow-ups
