@@ -505,7 +505,7 @@ def main():
     if a.out:
         a.out.mkdir(parents=True, exist_ok=True)
     lab = Lab(a.name)
-    s = Smoke(lab, a.bin, a.rex, backend=a.backend, api_revision=a.api_revision)
+    s = Smoke(lab, a.bin, a.rex, backend=a.backend, api_revision=a.api_revision, legacy_title=a.baseline)
     with lab.try_lock_name() as locked:
         if not locked or lab.dir.exists():
             p.error("choose a fresh lab name")
@@ -523,7 +523,7 @@ def main():
                 settings["sidebar_width"] = 320
             gui_start(lab, a.bin, s.SESSION, True, json.dumps(settings),
                       False, "off", bounds=True, api_revision=a.api_revision, gui_path=tailscale_fixture(lab.dir),
-                      x11_session_bus=a.backend == "x11")
+                      x11_session_bus=a.backend == "x11", legacy_title=a.baseline)
             s.display = s.display_connection.enter_context(backend(lab))
             s.focus_main_window()
             window = s.rex_window()

@@ -56,7 +56,7 @@ struct Destination {
 impl Destination {
     fn open(self, window: impl FnOnce(Opening) -> Result<()>) -> Result<()> {
         window(Opening::Transferred { id: self.id, tab: self.tab, name: self.name.clone() }).map_err(|error| {
-            crate::window_open::log_failure("the new Rex window", &error);
+            crate::window_open::log_failure("the new workspace window", &error);
             anyhow::anyhow!("Window didn’t open. Find {:?} in the session list.", self.name)
         })
     }

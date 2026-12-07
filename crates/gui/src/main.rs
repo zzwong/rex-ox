@@ -105,6 +105,11 @@ use anyhow::{Result, bail};
 use rex_core::{copy_mode as copymode, server};
 
 pub(crate) const DESKTOP_APP_ID: &str = "io.github.zzwong.RexOx";
+pub(crate) const DESKTOP_APP_NAME: &str = "Rex Ox";
+pub(crate) const ABOUT_REX_OX: &str = "About Rex Ox";
+pub(crate) const QUIT_REX_OX: &str = "Quit Rex Ox";
+pub(crate) const REX_OX_DIAGNOSTICS: &str = "Rex Ox Diagnostics";
+pub(crate) const RESTART_REX_OX: &str = "Restart Rex Ox";
 
 const USAGE: &str = "\
 usage: rex-gui [--new-process] [-S SERVER] [SESSION]
@@ -339,7 +344,7 @@ fn main() -> Result<ExitCode> {
                 eprintln!("rex-gui: {error:#}");
                 window_open::exit_failed_launch(&launch_exit_code, cx);
             } else {
-                window_open::fail_launch("the Rex window", &error, &launch_exit_code, cx);
+                window_open::fail_launch("the workspace window", &error, &launch_exit_code, cx);
             }
             return;
         }

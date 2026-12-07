@@ -239,7 +239,8 @@ def gui_prompt(lab, log, args, binary):
             Gnome(lab, eval_timeout=TOOL_TIMEOUT).start("1400x900", setup_timeout=TOOL_TIMEOUT)
         lab.interrupt.check()
         gui_start(lab, str(binary), SESSION, False, None, False, "off", api_revision=args.api_revision,
-                  gnome_timeout=TOOL_TIMEOUT, font_timeout=TOOL_TIMEOUT, vulkan_driver=args.vulkan_driver)
+                  gnome_timeout=TOOL_TIMEOUT, font_timeout=TOOL_TIMEOUT, vulkan_driver=args.vulkan_driver,
+                  legacy_title=True)
     with step(log, "The desktop client did not show the shell. See the lab screenshot and log."):
         before = frame(lab, "gui-before", Screen.terminal_origin)
 

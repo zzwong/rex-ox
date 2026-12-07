@@ -5,6 +5,7 @@
 use std::sync::LazyLock;
 
 use crate::{
+    ABOUT_REX_OX, QUIT_REX_OX, REX_OX_DIAGNOSTICS,
     actions::{CopyAction, KEY_FORWARD, MODE_ENTER, MODE_EXIT, MODE_EXIT_ALL},
     activity::Grouping,
     copymode::Act,
@@ -485,9 +486,9 @@ fn registry() -> Vec<Entry> {
             .with_search_metadata("Window", "full screen fullscreen enter exit window")
             .declared_as("Toggle Full Screen")
             .shortcut("app.fullscreen"),
-        row("About Rex", Command::About).app().named("client.about").shortcut("client.about"),
+        row(ABOUT_REX_OX, Command::About).app().named("client.about").shortcut("client.about"),
         row("Rex Help", Command::Help).app().named("client.help").shortcut("client.help"),
-        row("Quit Rex", Command::Quit).app().named("client.quit").shortcut("app.quit"),
+        row(QUIT_REX_OX, Command::Quit).app().named("client.quit").shortcut("app.quit"),
     ];
     let panes = [
         row("Split Pane Left", Command::SplitLeft)
@@ -969,7 +970,7 @@ fn registry() -> Vec<Entry> {
                 "keyboard key binding bindings keybinding keybindings rebind record hotkey shortcut",
             )
             .shortcut("client.shortcuts.edit"),
-        row("Rex Diagnostics", Command::Diagnostics)
+        row(REX_OX_DIAGNOSTICS, Command::Diagnostics)
             .app()
             .named("client.diagnostics")
             .with_search_metadata("App", "diagnostics logs debug troubleshoot server report")
@@ -1330,6 +1331,14 @@ pub fn asks_first(cmd: &Command) -> bool {
     matches!(cmd, Command::CloseSession | Command::CloseOtherTabs | Command::CloseOtherPanes | Command::RestartServer)
 }
 
+// Linux titles that differ from the golden lists, keyed by action ID.
+#[cfg(test)]
+pub(crate) const LINUX_TITLE_OVERRIDES: &[(&str, &str, &str)] = &[
+    ("client.about", "About Rex", "About Rex Ox"),
+    ("client.quit", "Quit Rex", "Quit Rex Ox"),
+    ("client.diagnostics", "Rex Diagnostics", "Rex Ox Diagnostics"),
+];
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::{Keystroke, Modifiers};
@@ -1509,7 +1518,8 @@ mod tests {
     ];
 
     /// Declared under the Mac's name with a title of this client's own.
-    const TITLED_APART: &[(&str, &str)] = &[("pane.minimize_all_floating", "Minimize Floating Windows")];
+    const TITLED_APART: &[(&str, &str)] =
+        &[("pane.minimize_all_floating", "Minimize Floating Windows"), ("client.diagnostics", "Rex Ox Diagnostics")];
 
     #[::core::prelude::v1::test]
     fn every_mac_action_is_declared_or_left_out_on_purpose() {
@@ -2340,8 +2350,18 @@ mod tests {
             include_idle_processes: false,
             ..crate::settings::Settings::default()
         };
-        let titles: Vec<String> =
-            commands(&crate::keybind::Keymap::default(), &settings).into_iter().map(|i| i.title).collect();
+        let items = commands(&crate::keybind::Keymap::default(), &settings);
+        let mut expected = expected.to_vec();
+        for &(id, old_title, new_title) in LINUX_TITLE_OVERRIDES {
+            let index = expected.iter().position(|title| *title == old_title).unwrap();
+            let entry = entries().iter().find(|e| e.name == Some(id)).unwrap();
+            assert_eq!(entry.scope, Scope::App, "{id}");
+            let group = if id == "client.diagnostics" { Group::Keys } else { Group::Commands };
+            assert_eq!(items[index].group, group, "{id}");
+            assert_eq!(items[index].action, Action::Run(entry.command().unwrap()), "{id}");
+            expected[index] = new_title;
+        }
+        let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, expected);
     }
 

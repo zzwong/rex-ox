@@ -7,7 +7,7 @@ use super::{
     kit::{self, ButtonStyle, text_field_box},
 };
 use crate::{
-    about,
+    ABOUT_REX_OX, about,
     icons::{IconName, sized},
     links,
     theme::{Theme, color},
@@ -48,18 +48,18 @@ impl SettingsWindow {
                 self.row("Version", None, version_control, theme).into_any_element(),
                 self.row(
                     "Updates",
-                    Some("See how to update the copy of Rex you opened."),
+                    Some("See how to update this copy of Rex Ox."),
                     self.primary_button(
                         "Updates",
                         "general-updates",
-                        "About Rex",
+                        ABOUT_REX_OX,
                         ButtonStyle::Neutral,
                         true,
                         theme,
                         cx,
                         cx.listener(|settings, _, _, cx| {
                             if about::open_or_raise(settings.report.clone(), settings.theme.clone(), cx).is_err() {
-                                settings.toast("Couldn't open About Rex.", cx);
+                                settings.toast(format!("Couldn't open {ABOUT_REX_OX}."), cx);
                             }
                         }),
                     ),

@@ -1,7 +1,8 @@
-# The desktop app (`rex-gui`)
+# Rex Ox (`rex-gui`)
 
-How `rex-gui` looks, behaves and is driven, with the rest of the project in
-[README.md](../README.md).
+**Rex Ox** is the Linux desktop client for Rex. Find it in your app launcher
+or run `rex-gui` from a terminal. See the [README](../README.md) for the
+other Linux client.
 
 ## Launching and session restore
 
@@ -39,8 +40,8 @@ focused workspace on the same graphical session, display, and profile to
 come forward, even if minimized. On X11, the `DISPLAY` spelling must match
 exactly: `:0` and `:0.0` are treated as separate displays. Relaunch does not
 attach again or change the workspace's session. The window manager or compositor decides whether to
-give it focus. If no workspace can receive the request, Rex opens one.
-If Rex cannot tell whether a workspace received the request, it reports an
+give it focus. If no workspace can receive the request, the app opens one.
+If it cannot tell whether a workspace received the request, it reports an
 error instead of opening another window.
 `--new-process` skips this check and keeps the new process out of future
 relaunch activation. A named session or explicit server still opens a new
@@ -62,7 +63,7 @@ On launch, `rex-gui` restores the last active workspace's window size where
 it fits on the current display. Wayland also restores maximized or full
 screen mode. On X11, a maximized or full screen window reopens at its last
 known normal size. Your desktop still places the window and can adjust its
-size to fit. **Settings** and **About Rex** do not change the saved size.
+size to fit. **Settings** and **About Rex Ox** do not change the saved size.
 
 ## Startup recovery
 
@@ -80,11 +81,11 @@ Host**, choose the corrected host with **Switch Host**.
 
 ## Local connection receipt
 
-Open **Rex Diagnostics** from the workspace you want to check and expand
+Open **Rex Ox Diagnostics** from the workspace you want to check and expand
 **Local connection receipt** on the **Rex Server** page. Choose **Start**
 before reproducing a connection problem. Closing Diagnostics leaves the
 recording on. Reopen it from the same workspace and choose **Copy Receipt**.
-You can copy even if Rex is still disconnected.
+You can copy while the app is disconnected.
 
 With **Active connection** selected, the receipt copies only:
 
@@ -93,7 +94,7 @@ With **Active connection** selected, the receipt copies only:
   individual terminal streams (`S1`, `S2`, …), and local attachment
   attempts (`A1`, `A2`, …).
 - Time since Start in tenths of a second, the starting connection state,
-  if it still fits, and changes Rex saw: connection lost, back with a
+  if it still fits, and changes the app saw: connection lost, back with a
   resumed or fresh handshake, ended, or disconnected. Disconnect and Pause
   in Remote Hosts are local disconnects, not connection losses. A successful
   startup Retry can show a fresh connection.
@@ -146,8 +147,8 @@ Start, if you select a different workspace in Diagnostics, if the workspace
 switches servers, or if the workspace or app closes. Nothing is saved or
 sent automatically. Paste what you copied into a local text editor and
 review the fields above before sharing it. You can include a short
-description of what you saw. Clearing Rex can't remove a copy already kept
-by your clipboard manager. To exercise the same controls in a private
+description of what you saw. Clearing the receipt can't remove a copy
+already kept by your clipboard manager. To exercise the controls in a private
 fixture, see [Qualify a connection receipt](lab.md#qualify-a-connection-receipt).
 
 ## Keys
@@ -205,17 +206,17 @@ from a workspace and choose **Set Shortcut…**. GNOME offers a key and asks
 you to approve it. The row shows the key GNOME granted. Press it in another
 app or in Settings to raise the last workspace you used. Press it with that
 workspace in front to minimize it. Other workspaces and Settings stay open;
-the shortcut doesn't start Rex or create a session.
+the shortcut doesn't start the app or create a session.
 
-Change or clear the key in GNOME Settings, or choose **Turn Off** in Rex to
-stop listening. Rex remembers whether you enabled it, not the key. Quitting
-releases the desktop shortcut session. Only one `rex-gui` process can listen
+Change or clear the key in GNOME Settings, or choose **Turn Off** in **Rex Ox**
+to stop listening. The app remembers whether you enabled it, not the key.
+Quitting releases the desktop shortcut session. Only one `rex-gui` can listen
 at a time. Neither recording an in-app shortcut nor **Remote Control** can
 grant a desktop binding.
 
 This path was checked with GNOME Shell and Mutter 50.6, xdg-desktop-portal
 1.22.1 and xdg-desktop-portal-gnome 50.0 (GlobalShortcuts v1). It needs the
-Rex desktop entry and an activation token from the portal. The desktop
+**Rex Ox** desktop entry and an activation token from the portal. The desktop
 shortcut is unavailable on X11 and on other Wayland desktops; those paths
 haven't been verified. Ordinary shortcuts still work in the focused window.
 
@@ -590,9 +591,9 @@ desktop notification.
 
 Under **Settings > Notifications**, turn on **Show system notifications** and
 choose which Tailscale alerts you want: sign-in, device approval, or failures.
-Rex sends these alerts for This Computer, even if you are working on a remote
-host or Rex is focused. An alert tells you to open **Settings > Server**. It
-does not contain a sign-in link or error details. Rex does not alert for a
+The app sends these alerts for This Computer, even if it is focused or you
+are working on a remote host. An alert tells you to open **Settings > Server**.
+It has no sign-in link or error details. The app does not alert for a
 state that was already in effect when it connected.
 
 ### Badge Dock icon
@@ -1314,7 +1315,7 @@ shows only for such a font and is not on Linux yet: GPUI's Linux text system
 does not support opt-in emboldening or slant for missing styles.
 
 **Icon style**, under **Settings > Interface** (`icon_style`: `glass`, `flat`
-or `monochrome`), sets how the tiles in **Settings** and **Rex Diagnostics**
+or `monochrome`), sets how the tiles in **Settings** and **Rex Ox Diagnostics**
 are drawn: as lit glass, as one flat color, or with no color of their own and
 the glyph in the text color. A theme file can tune the finish with five
 optional keys, each a percentage of Glass's value from 0 to 200:

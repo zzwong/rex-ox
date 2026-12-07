@@ -1164,8 +1164,8 @@ impl Workspace {
             settings.animation_style,
         );
         match settings.host_name(&server) {
-            None => window.set_window_title("Rex"),
-            Some(name) => window.set_window_title(&format!("Rex — {name}")),
+            None => window.set_window_title(crate::DESKTOP_APP_NAME),
+            Some(name) => window.set_window_title(&format!("{} — {name}", crate::DESKTOP_APP_NAME)),
         }
         let appearance = settings.color_scheme.as_appearance();
         let dark = settings.effective_dark(is_dark(window.appearance()));

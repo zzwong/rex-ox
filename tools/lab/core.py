@@ -47,6 +47,16 @@ SCRUBBED_PREFIXES = (
 
 LAVAPIPE = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
 IDENTIFIED_HELPERS = frozenset(("save-watch", "clipboard", "registry", "accessibility"))
+WORKSPACE_TITLE = "Rex Ox"
+WORKSPACE_TITLES_WITH_LEGACY = (WORKSPACE_TITLE, "Rex")
+
+
+def matches_host_title(name: str | None, title: str) -> bool:
+    return name is not None and (name == title or name.startswith(f"{title} — "))
+
+
+def is_workspace_title(title: str | None) -> bool:
+    return matches_host_title(title, WORKSPACE_TITLE)
 
 
 def is_installed_rex(path: Path) -> bool:

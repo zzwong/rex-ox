@@ -788,7 +788,7 @@ impl SettingsWindow {
         let pairing_note = if !local {
             "Connected to a remote host. Server and Tailscale controls require a local socket."
         } else if !server_running {
-            "Pairing is unavailable until Rex can connect to the server."
+            "Pairing is unavailable until this app connects to the server."
         } else {
             match &srv.pairing {
                 Ok(_) => "Pair shows a code that Rex on another device on your tailnet can scan.",
@@ -1207,7 +1207,7 @@ impl SettingsWindow {
                 body = body.child(note("No listener answered at the server socket."));
             }
             _ if matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. }) => {
-                body = body.child(note("Pairing is unavailable until Rex can connect to the server."));
+                body = body.child(note("Pairing is unavailable until this app connects to the server."));
             }
             Err(_) if ts_state == Some(TailscaleState::NeedsLogin) => {
                 body = body
@@ -1220,7 +1220,7 @@ impl SettingsWindow {
                             .child("Sign In to Tailscale"),
                     )
                     .child(note(
-                        "Rex has its own Tailscale connection, separate from the Tailscale app. Sign in to pair your other devices.",
+                        "Rex Server has its own Tailscale connection, separate from the Tailscale app. Sign in to pair your other devices.",
                     ))
                     .child(kit::dialog_button(
                         "pair-sign-in",

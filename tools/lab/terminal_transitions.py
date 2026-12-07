@@ -3,6 +3,7 @@
 import contextlib
 import time
 
+from core import WORKSPACE_TITLES_WITH_LEGACY
 from smoke import BoundsFile
 
 
@@ -17,7 +18,7 @@ def click_control(lab, display, child, backend, bounds, control):
     if backend == "x11":
         display.move(x, y)  # The benchmark puts the X11 window at (0, 0).
         return display.timed_click()
-    window = display.window_of(child.pid, "Rex")
+    window = display.window_of(child.pid, WORKSPACE_TITLES_WITH_LEGACY)
     dx, dy, _, _ = display.window_buffer_rect(window)
     display.run([f"move:{x + dx},{y + dy}"])
     display._pointer_ok()
@@ -42,7 +43,8 @@ def require_distinct_markers(before, after):
 def switch_samples(lab, args, job, child, display, events, targets):
     require_distinct_markers(targets[0][1], targets[1][1])
     if args.backend == "gnome":
-        x, y, w, h = display.window_buffer_rect(display.window_of(child.pid, "Rex"))
+        window = display.window_of(child.pid, WORKSPACE_TITLES_WITH_LEGACY)
+        x, y, w, h = display.window_buffer_rect(window)
         # The first diagonal move on the virtual pointer can drop an axis.
         park = f"move:{x + 3 * w // 4},{y + h // 2}"
         display.run([park, park])
@@ -66,7 +68,7 @@ def request_resize(display, child, args, full):
     if args.backend == "x11":
         w, h = map(int, args.size.split("x"))
         w, h = (w, h) if full else (w * 4 // 5, h * 4 // 5)
-        return display.resize("Rex", w, h)
+        return display.resize_pid(child.pid, w, h)
     method = "make_fullscreen" if full else "unmake_fullscreen"
     return display.result("let w = global.display.focus_window;"
                           f" if (!w || w.get_pid() !== {child.pid}) throw Error('wrong resize target');"

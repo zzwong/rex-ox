@@ -47,17 +47,18 @@ GUIDANCE = {
     "install_busy": "Wait for the installer to finish, then reopen this window.",
     "interrupted_install": ("The install did not finish. Use the original trusted installer with your install paths to "
                             "recover offline, or roll back if there is an earlier release."),
-    "invalid_enrollment": "Rex could not verify the install records. Use the original trusted installer with your install paths.",
+    "invalid_enrollment": "Could not verify the install records. Use the original trusted installer with your install paths.",
     "rescue_unverified": "The recovery script is missing or changed. Use the original trusted installer with your install paths.",
     "unsupported_recovery": "This copy uses an unsupported recovery format. Use the original trusted installer with your install paths.",
-    "missing_receipt": "Rex could not identify this copy. Update it the same way you installed it.",
+    "missing_receipt": "Could not identify this copy. Update it the same way you installed it.",
     "mixed_ownership": "Check which package owns these files. Do not install over them.",
     "nix_registration_unavailable": "Check this output through your local Nix installation.",
     "package_database_unavailable": "Check the local package database before changing these files.",
     "running_image_unavailable": "Close Rex Ox, then open the copy you want to check.",
     "selector_changed": "The selected release changed during inspection. Check again.",
     "source_rebuild": "Rebuild from source with scripts/install-local.sh and the original install roots.",
-    "stale_running_generation": "Open Rex Ox again to run the selected release.",
+    "stale_running_generation": ("To run the selected release, reopen rex-gui from this install or choose Rex Ox in your "
+                                 "launcher. Older versions may appear as Rex."),
     "unconfirmed_generation": "Try both clients, then use the original trusted installer to confirm or roll back.",
     "unenrolled_generation": "This copy is not set up for update checks. Use the original trusted installer.",
     "unverified_provenance": "Use a trusted installer with empty roots, or back up the files before migrating.",
@@ -501,7 +502,7 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                 commands, status["guidance"] = enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch)
             elif view["confirm"] is not None:
                 commands = ["--confirm"]
-                guidance = "Reopen Rex to try the selected release. " if reason == "stale_running_generation" else ""
+                guidance = GUIDANCE[reason] + " " if reason == "stale_running_generation" else ""
                 if intact_view_payload(install, view["undo"], queries, arch):
                     commands.append("--rollback")
                     guidance += "Try both clients, then run the confirm command or roll back."
@@ -619,7 +620,7 @@ def check_discovered_release(fd, release, *, bootstrap_policy_sha256, discovery_
 def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release, rescue_digest, bootstrap_tags,
              launch_path, capture_publication, writer):
     status = {"schema": 1, "kind": "unknown", "reason": "invalid_install",
-              "guidance": "Rex could not verify these install files. Back them up or reinstall in a different location.",
+              "guidance": "Could not verify these install files. Back them up or reinstall in a different location.",
               "running_version": None, "selected_version": None, "pending": "unknown", "recovery": "unverified",
               "identity": None, "path_shadowed": None, "actions": [], "capabilities": {"update": False, "recover": False}}
     sandbox = flatpak_status()

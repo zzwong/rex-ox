@@ -12,7 +12,7 @@ use crate::{
 use super::{FocusView, Workspace};
 
 pub(crate) const LABEL: &str = "Show Program Resume";
-const CAPTION: &str = "The server decides whether to restart a program. Rex only shows what it reported.";
+const CAPTION: &str = "The server decides whether to restart a program. This app shows what the server reported.";
 const ARGUMENTS: &str = "Show Arguments";
 const ROW_H: f32 = 19.0;
 

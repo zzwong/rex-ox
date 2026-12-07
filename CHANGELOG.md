@@ -5,6 +5,8 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+- Find the desktop app as **Rex Ox** in your launcher and open **About Rex Ox** from the command palette or Settings.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

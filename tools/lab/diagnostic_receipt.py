@@ -317,7 +317,7 @@ class ReceiptUI:
         self.clipboard.preflight()
 
     def window(self):
-        return next((wid for wid, title in self.smoke.display.windows() if title == "Rex Diagnostics"), None)
+        return next((wid for wid, title in self.smoke.display.windows() if title == "Rex Ox Diagnostics"), None)
 
     def open(self):
         smoke = self.smoke
@@ -325,7 +325,7 @@ class ReceiptUI:
         smoke.focus_main_window()
         smoke.keys("ctrl+shift+p")
         smoke.bounds.wait_for("palette")
-        smoke.keys("text:Rex Diagnostics", "sleep:0.25", "enter")
+        smoke.keys("text:Rex Ox Diagnostics", "sleep:0.25", "enter")
         self.activate()
         self.click("receipt-disclosure")
 

@@ -899,7 +899,7 @@ class EnrollmentTests(unittest.TestCase):
         self.assertEqual(status["capabilities"], {"recover": False, "update": False}, status)
         release = DiscoveredRelease(f"v{GEN['C']}", GEN["COMMIT"], ARCH, "a" * 64, "unused", "b" * 64,
                                     "2.17", discovery_policy_identity(trust))
-        with self.assertRaisesRegex(install_status.DiscoveryRefusal, "could not verify the install records"):
+        with self.assertRaisesRegex(install_status.DiscoveryRefusal, "Could not verify the install records"):
             self.fixture_status(trust, release)
         self.assertEqual(self.referenced_state(), before)
 

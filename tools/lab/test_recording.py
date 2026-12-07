@@ -34,13 +34,15 @@ class LabCliTests(unittest.TestCase):
               patch.object(Path, "write_text"), patch("lab.endpoint", return_value="unix:///lab/server.sock"),
               patch("lab.warn_default"), patch("lab.time.sleep"), patch("xtest.X11") as x11,
               contextlib.redirect_stdout(io.StringIO())):
-            for motion in (None, "natural", "snappy", "off"):
-                with self.subTest(motion=motion):
+            for motion, legacy in ((None, False), ("natural", False), ("snappy", False), ("off", True)):
+                with self.subTest(motion=motion, legacy=legacy):
                     args = ["--motion", motion] if motion else []
+                    if legacy:
+                        args.append("--legacy-title")
                     self.invoke("gui", "start", "--bin", "/fake/gui", *args)
                     self.assertEqual(self.lab.spawn.call_args.args[2]["REX_GUI_MOTION"], motion or "off")
                     x11.assert_called_with(":123", authority=self.lab.xauthority)
-                    x11.return_value.wait_for_window.assert_called_with("Rex", 123)
+                    x11.return_value.wait_for_window.assert_called_with(("Rex Ox", "Rex") if legacy else "Rex Ox", 123)
                     x11.return_value.close.assert_called()
 
     def test_record_parses_options_and_defaults(self):

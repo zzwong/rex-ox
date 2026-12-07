@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab as kit
 from atspi_probe import walk
 from atspi_settings_search import SearchLab, SearchProbe, output_path
+from core import WORKSPACE_TITLE
 from recording import record
 from smoke import Failed
 
@@ -147,7 +148,7 @@ class StartupProbe(SearchProbe):
     def run(self):
         self.lab.make()
         self.start({"color_scheme": "dark"}, relay=True)
-        self.workspace_window = self.display.wait_for_window("Rex", self.pid)
+        self.workspace_window = self.display.wait_for_window(WORKSPACE_TITLE, self.pid)
         self.keys("ctrl+shift+comma")
         self.settings_window = self.display.wait_for_window("Settings", self.pid)
         self.display.activate(self.settings_window)

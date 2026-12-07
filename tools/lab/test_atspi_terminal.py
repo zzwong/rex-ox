@@ -29,7 +29,7 @@ class ProbeLaunchTests(unittest.TestCase):
         self.lab = Lab("atspi")
         self.lab.make()
         self.args = SimpleNamespace(bin=Path(sys.executable), rex=Path(sys.executable),
-                                    backend="gnome", revision=24, no_opt_in=False)
+                                    backend="gnome", revision=24, no_opt_in=False, baseline=False)
         self.manifest = Path(root) / "lvp_icd.json"
         self.manifest.touch()
         self.enterContext(patch("lab.lab_vulkan_driver", side_effect=lambda: lab_vulkan_driver(Path(root))))
@@ -47,7 +47,9 @@ class ProbeLaunchTests(unittest.TestCase):
         probe.display = probe.bus = probe.tree = Mock()
         with (patch.object(probe, "wait_for"), patch("lab.endpoint"),
               patch("atspi_terminal.tailscale_fixture"), patch.object(self.lab, "spawn") as spawn):
+            spawn.return_value.pid = 123
             probe.launch()
+        probe.display.wait_for_window.assert_called_once_with("Rex Ox", 123)
         self.assert_child_driver(spawn, "REX_TERMINAL_A11Y_LAB")
         self.assertEqual(spawn.call_args.args[2]["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/lab/bus")
 

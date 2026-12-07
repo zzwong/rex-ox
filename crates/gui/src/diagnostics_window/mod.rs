@@ -1,4 +1,4 @@
-//! The Rex Diagnostics window: a window of its own, with a page list like
+//! The Rex Ox Diagnostics window: a window of its own, with a page list like
 //! Settings', for the app's binaries, the connected server, and a console for
 //! calling the control API.
 
@@ -52,7 +52,7 @@ const SERVER_REFRESH: Duration = Duration::from_secs(2);
 /// The completions shown under the method field at once.
 const COMPLETIONS: usize = 8;
 
-/// What invoking Rex Diagnostics does.
+/// What invoking Rex Ox Diagnostics does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Show {
     /// Nothing is showing it: open a window.
@@ -1281,7 +1281,7 @@ fn open_or_raise(target: Option<Target>, page: Option<Page>, theme: Theme, cx: &
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(860.0), px(600.0)), cx))),
         window_min_size: Some(size(px(640.0), px(460.0))),
-        app_id: Some("io.github.zzwong.RexOx".into()),
+        app_id: Some(crate::DESKTOP_APP_ID.into()),
         icon: crate::icons::window_icon(cx.compositor_name()),
         window_decorations: Some(WindowDecorations::Client),
         window_background: WindowBackgroundAppearance::Transparent,
@@ -1289,7 +1289,7 @@ fn open_or_raise(target: Option<Target>, page: Option<Page>, theme: Theme, cx: &
     };
     let handle = cx.open_window(options, |window, cx| {
         watch_window_buttons(window);
-        window.set_window_title("Rex Diagnostics");
+        window.set_window_title(crate::REX_OX_DIAGNOSTICS);
         cx.new(|cx| DiagnosticsWindow::new(target, page.unwrap_or(Page::Server), theme, window, cx))
     })?;
     cx.activate(true);

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lab as kit
 from atspi_probe import PrivateAtspi, children
+from core import WORKSPACE_TITLE
 from gnome import Gnome
 from smoke import Smoke, tailscale_fixture
 from terminal_viewport_fixture import ALTERNATE, HISTORY, PRIMARY, UNLISTED, UPDATED
@@ -88,7 +89,7 @@ class ViewportProbe(Smoke):
         kit.configure_vulkan_driver(gui_env, kit.lab_vulkan_driver())
         child = self.lab.spawn("gui", [self.binary, "-S", kit.endpoint(self.lab, True), self.SESSION], gui_env)
         self.pid = child.pid
-        window = self.display.wait_for_window("Rex", self.pid)
+        window = self.display.wait_for_window(WORKSPACE_TITLE, self.pid)
         self.display.activate(window)
         self.app = self.wait_for("exact GUI PID on private registry", lambda: self.bus.app(self.pid))
         self.wait_for("fixture's primary output", lambda: self.capture_contains(PRIMARY))

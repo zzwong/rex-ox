@@ -30,6 +30,7 @@ const DBUS_PATH: &str = "/org/freedesktop/Notifications";
 const DBUS_IFACE: &str = "org.freedesktop.Notifications";
 const DBUS_TIMEOUT: Duration = Duration::from_secs(3);
 const SOUND_TIMEOUT: Duration = Duration::from_secs(5);
+const SOUND_DESCRIPTION: &str = "Rex Ox notification";
 const SOUND_COOLDOWN_MS: u64 = 150;
 const MAX_PENDING_ACTIONS: usize = 128;
 const MAX_RECENT_REPORTS: usize = 4096;
@@ -395,7 +396,7 @@ pub fn preview_sound(kind: ActivityKind, choice: SoundChoice, volume_pct: u8) {
 async fn play_sound_async(spec: SoundSpec, volume_pct: u8) {
     let db = format!("{:.1}", volume_to_db(volume_pct));
     let canberra = tokio::process::Command::new("canberra-gtk-play")
-        .args(["-i", spec.event_id, "-V", &db, "-d", "Rex notification"])
+        .args(["-i", spec.event_id, "-V", &db, "-d", SOUND_DESCRIPTION])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -425,7 +426,7 @@ async fn play_sound_async(spec: SoundSpec, volume_pct: u8) {
 fn play_sound_blocking(spec: SoundSpec, volume_pct: u8) {
     let db = format!("{:.1}", volume_to_db(volume_pct));
     if let Ok(status) = std::process::Command::new("canberra-gtk-play")
-        .args(["-i", spec.event_id, "-V", &db, "-d", "Rex notification"])
+        .args(["-i", spec.event_id, "-V", &db, "-d", SOUND_DESCRIPTION])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -691,7 +692,16 @@ async fn notify_once(session: &mut DbusSession, req: &NotificationRequest, fallb
     } else {
         Cow::Borrowed(req.body.as_str())
     };
-    let payload = ("Rex", 0u32, "utilities-terminal", req.summary.as_str(), body.as_ref(), actions, hints, -1i32);
+    let payload = (
+        crate::DESKTOP_APP_NAME,
+        0u32,
+        "utilities-terminal",
+        req.summary.as_str(),
+        body.as_ref(),
+        actions,
+        hints,
+        -1i32,
+    );
     let call = session.proxy.connection().call_method(Some(dest), DBUS_PATH, Some(DBUS_IFACE), "Notify", &payload);
     // Also bound a stuck write; cancelling during a write can leave a partial message on the socket.
     match tokio::time::timeout(DBUS_TIMEOUT * 2, call).await {
@@ -1127,15 +1137,17 @@ mod tests {
         #[allow(clippy::too_many_arguments)] // The notification service has a fixed wire signature.
         fn notify(
             &self,
-            _app_name: &str,
+            app_name: &str,
             _replaces_id: u32,
             _icon: &str,
             _summary: &str,
             body: String,
             actions: Vec<String>,
-            _hints: HashMap<&str, Variant<'_>>,
+            hints: HashMap<&str, Variant<'_>>,
             _expiry: i32,
         ) -> u32 {
+            assert_eq!(app_name, "Rex Ox");
+            assert_eq!(hints["desktop-entry"].downcast_ref::<&str>().unwrap(), "io.github.zzwong.RexOx");
             self.delivered.send((body, actions)).unwrap();
             1
         }

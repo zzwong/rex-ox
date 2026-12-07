@@ -151,7 +151,7 @@ impl Settings {
         let changed = || "That host changed in another window. Open Remote Hosts to try again.".to_owned();
         // Don't interpret an unsupported version or bypass a migration that could not write.
         if root.get(VERSION).and_then(Value::as_u64) != Some(1) && path.exists() {
-            return Err("Could not read Remote Control grants. Restart Rex to try again.".into());
+            return Err("Could not read Remote Control grants. Restart Rex Ox to try again.".into());
         }
         match host {
             HostIdentity::Local(endpoint) => {

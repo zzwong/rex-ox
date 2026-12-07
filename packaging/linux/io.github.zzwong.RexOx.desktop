@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Rex
+Name=Rex Ox
 GenericName=Terminal Multiplexer
-Comment=Sessions, tabs and panes on a Rex server
+Comment=Unofficial desktop client for Rex Server
 Exec=rex-gui
 Icon=io.github.zzwong.RexOx
 Terminal=false

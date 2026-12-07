@@ -1,6 +1,7 @@
 """Check the local Debian wrapper with signed, inert ELF fixtures."""
 
 import argparse
+from configparser import ConfigParser
 import hashlib
 import importlib.util
 import json
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -126,8 +128,16 @@ int main(void) {
         for path, (mode, content) in files.items():
             self.assertEqual(stat.S_IMODE((root / path).stat().st_mode), mode, path)
             self.assertEqual((root / path).read_bytes(), content, path)
-        self.assertEqual((root / metadata_file).read_bytes(),
-                         deb.run("git", "show", f"HEAD:{deb.METAINFO}", text=False))
+        entry = ConfigParser(interpolation=None)
+        entry.read(root / payload_tests.DESKTOP, encoding="utf-8")
+        self.assertEqual(entry["Desktop Entry"]["Name"], "Rex Ox")
+        metadata = (root / metadata_file).read_bytes()
+        self.assertEqual(metadata, deb.run("git", "show", f"{self.commit}:{deb.METAINFO}", text=False))
+        component = ElementTree.fromstring(metadata)
+        self.assertEqual(component.tag, "component")
+        self.assertEqual(component.findtext("name"), "Rex Ox")
+        self.assertEqual(component.findtext("id"), deb.APP_ID)
+        self.assertEqual(component.findtext("launchable[@type='desktop-id']"), f"{deb.APP_ID}.desktop")
         self.assertEqual((root / copyright_file).read_bytes(),
                          files[payload_tests.LICENSE][1] + b"\n\n" + files[payload_tests.NOTICES][1])
 

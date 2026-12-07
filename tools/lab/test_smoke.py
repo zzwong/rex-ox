@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 import lab
 from gnome import Gnome
-from smoke import BoundsFile, Failed, Rect, Runner, Smoke, Step, parse_line, run as run_smoke, tailscale_fixture
+from smoke import BoundsFile, Failed, Rect, Runner, Smoke, Step, app_steps, parse_line, run as run_smoke, tailscale_fixture
 
 
 class LineTests(unittest.TestCase):
@@ -260,7 +260,7 @@ class SmokeDisplayTests(unittest.TestCase):
         smoke = Smoke(SimpleNamespace(dir=lab_dir), "gui", "rex", backend="gnome")
         smoke.gui_path = lab_dir / "smoke-bin"
         smoke.display = Mock(spec=Gnome)
-        smoke.display.windows.return_value = [(4, None), (7, "Rex — Local")]
+        smoke.display.windows.return_value = [(4, None), (7, "Rex Ox — Lab host")]
         smoke.display.window_buffer_rect.return_value = [100, 50, 1000, 600]
         with patch("lab.gui_start") as launch:
             smoke.open_gui({"toolbar_layout": "above"})
@@ -299,6 +299,58 @@ class SmokeDisplayTests(unittest.TestCase):
                 self.assertNotIn("sidebar_width", settings)
 
 
+class SmokeWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = Smoke(SimpleNamespace(dir=Path("/var/tmp/example-lab")), "gui", "rex")
+        self.smoke.display = Mock()
+
+    def test_workspace_title_is_exact_except_for_the_host_suffix(self):
+        self.smoke.display.windows.return_value = [
+            (1, "Rex"), (2, "Rex — Lab host"), (3, "Rex Ox Diagnostics"), (4, "Rex Oxide"),
+            (5, "Rex Ox—Lab host"), (6, "About Rex Ox"), (7, "Rex Ox — Lab host"),
+        ]
+        self.assertEqual(self.smoke.rex_window(), 7)
+
+    def test_wait_windows_checks_exact_titles_and_counts(self):
+        expected = ["Rex Ox", "Settings", "About Rex Ox"]
+        with patch.object(self.smoke, "wait_for", side_effect=lambda _, read: read()):
+            for last in ("About Rex", "About Rex Ox Preview", "Settings"):
+                with self.subTest(last=last):
+                    self.smoke.display.windows.return_value = [(1, "Rex Ox — Lab host"), (2, "Settings"), (3, last)]
+                    self.assertIsNone(self.smoke.wait_windows(expected))
+            self.smoke.display.windows.return_value[-1] = (3, "About Rex Ox")
+            self.assertEqual(self.smoke.wait_windows(expected), ["Rex Ox — Lab host", "Settings", "About Rex Ox"])
+            self.smoke.display.windows.return_value.append((4, "About Rex Ox"))
+            self.assertIsNone(self.smoke.wait_windows(expected))
+
+    def test_about_opens_from_both_entry_points_and_settings_reuses_it(self):
+        smoke = self.smoke
+        windows = [(1, "Rex Ox"), (2, "Settings")]
+        smoke.display.windows.side_effect = lambda: windows
+        smoke.bounds = Mock()
+        about = "About Rex Ox"
+        settings_windows = []
+
+        def keys(*tokens):
+            if "text:Updates" in tokens:
+                settings_windows.append(windows.copy())
+                if len(windows) == 2:
+                    windows.append((3, about))
+            elif tokens == ("esc",):
+                windows.pop()
+
+        step = next(step for step in app_steps(smoke) if step.name == "about-window")
+        with (patch.object(smoke, "keys", side_effect=keys) as send, patch.object(smoke, "focus_pane"),
+              patch.object(smoke, "click", side_effect=lambda _: windows.append((4, about))) as click,
+              patch.object(smoke, "wait_for", side_effect=lambda what, read: read() or self.fail(what))):
+            step.run()
+        click.assert_called_once_with("palette-row-0")
+        send.assert_any_call(f"text:{about}", "sleep:0.25")
+        self.assertEqual(settings_windows, [windows[:2], windows])
+        self.assertEqual(windows[-1], (4, about))
+        self.assertEqual(smoke.display.activate.call_args_list, [call(2), call(3), call(1), call(2)])
+
+
 class TailscaleFixtureTests(unittest.TestCase):
     def setUp(self):
         scratch = self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-smoke-", dir="/var/tmp"))
@@ -315,7 +367,7 @@ class TailscaleFixtureTests(unittest.TestCase):
     def gui_env(self, fixture):
         smoke = Smoke(self.lab, sys.executable, "rex")
         smoke.gui_path = fixture
-        smoke.display = Mock(**{"windows.return_value": [(7, "Rex")]})
+        smoke.display = Mock(**{"windows.return_value": [(7, "Rex Ox")]})
         with (patch("lab.backend"), patch("lab.display_env", return_value={}), patch("lab.warn_default"),
               patch.object(self.lab, "spawn") as spawn, patch("lab.time.sleep"), patch("builtins.print")):
             smoke.open_gui({})
@@ -328,7 +380,7 @@ class TailscaleFixtureTests(unittest.TestCase):
         for name in ("x11", "gnome"):
             with self.subTest(backend=name):
                 smoke = Smoke(self.lab, sys.executable, "rex", backend=name)
-                display = Mock(**{"windows.return_value": [(7, "Rex")],
+                display = Mock(**{"windows.return_value": [(7, "Rex Ox")],
                                   "window_buffer_rect.return_value": (0, 0, 1000, 600)})
                 context = MagicMock()
                 context.__enter__.return_value = display

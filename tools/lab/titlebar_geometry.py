@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from core import is_installed_rex
+from core import is_installed_rex, is_workspace_title
 from lab import backend, down, gui_start, rex_command, server_start, shot
 from smoke import BoundsFile
 from titlebar_buttons import Fixture, advertise_csd, wait
@@ -48,7 +48,7 @@ def run(args, lab):
             gui_start(lab, str(args.gui), session, False, json.dumps({"toolbar_layout": "right", "sidebar_width": 180,
                       "preserve_sidebar_width": True, **settings}), False, "off", True, x11_session_bus=True,
                       api_revision=args.revision)
-            wid = next(w for w, title in display.windows() if title == "Rex")
+            wid = next(w for w, title in display.windows() if is_workspace_title(title))
             return BoundsFile(lab.dir / "bounds.jsonl"), wid
 
         def move(button):

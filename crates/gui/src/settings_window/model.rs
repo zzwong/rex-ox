@@ -1,4 +1,4 @@
-//! Pure state, navigation history, and JSON helpers for the Rex Settings
+//! Pure state, navigation history, and JSON helpers for the Settings
 //! window. Kept GPUI-free so every invariant can be tested
 //! without a windowing backend.
 
@@ -488,13 +488,13 @@ pub(super) fn host_resolution_caption(address: &str) -> Option<&'static str> {
 pub fn host_sheet_subtitle(address: &str) -> &'static str {
     match address_kind(address) {
         HostAddressKind::Socket => {
-            "Rex reaches this host over a socket path on this computer. Switching to it reopens the window on its sessions."
+            "This app reaches this host over a socket path on this computer. Switching to it reopens the window on its sessions."
         }
         HostAddressKind::Ssh => {
-            "Rex reaches this host through an SSH login. Switching to it reopens the window on its sessions."
+            "This app reaches this host through an SSH login. Switching to it reopens the window on its sessions."
         }
         HostAddressKind::Network => {
-            "Rex reaches this host over the network. Switching to it reopens the window on its sessions."
+            "This app reaches this host over the network. Switching to it reopens the window on its sessions."
         }
     }
 }
@@ -665,13 +665,18 @@ mod remote_host_model_tests {
         assert_eq!(address_kind("ssh://you@studio"), HostAddressKind::Ssh);
         assert_eq!(address_kind("unix:///run/user/1000/rex/server.sock"), HostAddressKind::Socket);
         for (address, opening) in [
-            ("rex.tail1234.ts.net:8443", "Rex reaches this host over the network."),
-            ("ssh://you@studio", "Rex reaches this host through an SSH login."),
-            ("unix:///run/user/1000/rex/server.sock", "Rex reaches this host over a socket path on this computer."),
+            ("rex.tail1234.ts.net:8443", "This app reaches this host over the network."),
+            ("ssh://you@studio", "This app reaches this host through an SSH login."),
+            (
+                "unix:///run/user/1000/rex/server.sock",
+                "This app reaches this host over a socket path on this computer.",
+            ),
         ] {
-            let subtitle = host_sheet_subtitle(address);
-            assert!(subtitle.starts_with(opening), "{address}: {subtitle}");
-            assert!(subtitle.ends_with("Switching to it reopens the window on its sessions."));
+            assert_eq!(
+                host_sheet_subtitle(address),
+                format!("{opening} Switching to it reopens the window on its sessions."),
+                "{address}"
+            );
         }
     }
 }
@@ -837,7 +842,7 @@ impl ServerLiveLoad {
         let reason = ServerCheckFailure::from_error(err);
         let message = control::handshake_failure_detail(err).unwrap_or_else(|| match reason {
             ServerCheckFailure::NoListener => "No listener answered at this Unix socket.".into(),
-            ServerCheckFailure::AccessDenied => "Rex could not read server status with the current permissions.".into(),
+            ServerCheckFailure::AccessDenied => "Could not read server status with the current permissions.".into(),
             ServerCheckFailure::TimedOut => "The endpoint did not answer the status check in time.".into(),
             _ => match control::classify_probe_error(err) {
                 ProbeError::Unavailable | ProbeError::ConnectionRefused => {

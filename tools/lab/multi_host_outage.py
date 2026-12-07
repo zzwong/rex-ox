@@ -8,6 +8,7 @@ from collections import Counter
 from itertools import groupby
 
 import lab as kit
+from core import is_workspace_title
 from lost_reply import one_added
 from multi_host import CheckFailed, REMOTE, SESSION, TABS, Target, require
 from retention_soak import process_start
@@ -585,5 +586,5 @@ class Outage:
             for host, initial in ((self.a, after_a), (self.b, self.inventory_b)):
                 require(host.identity_now(host.identity.session) == host.identity and host.inventory() == initial)
             require(process_start(self.p.gui.pid) == self.p.gui_start)
-            require(sum(title == "Rex" or title.startswith("Rex — ") for title in self.p.smoke.windows()) == 1)
+            require(sum(map(is_workspace_title, self.p.smoke.windows())) == 1)
         self.revision(self.a, self.a1, "local-version-after-switch")

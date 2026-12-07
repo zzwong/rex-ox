@@ -281,7 +281,7 @@ impl Settings {
                 return Err(changed());
             }
             if value[SCRIPT_QUESTIONS_VERSION].as_u64() != Some(1) {
-                return Err("Could not read script question permissions. Restart Rex to try again.".to_owned());
+                return Err("Could not read script question permissions. Restart Rex Ox to try again.".to_owned());
             }
             if found.allow_script_questions == allowed {
                 return Ok(current);

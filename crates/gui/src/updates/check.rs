@@ -146,7 +146,7 @@ impl Outcome {
 const CHANGED: &str = "This copy changed. Check again when it's ready.";
 const EXPIRED: &str = "This check has expired. Check again for a newer release.";
 const BUSY: &str = "An update check is already running.";
-const UNAVAILABLE: &str = "Couldn't check for updates. Reopen About Rex and try again.";
+const UNAVAILABLE: &str = "Couldn't check for updates. Reopen About Rex Ox and try again.";
 const FAILED: &str = "Couldn't verify this release. Nothing was installed.";
 const TIMED_OUT: &str = "The check took too long. Try again.";
 
@@ -277,9 +277,11 @@ fn checked_reply(expected: Arc<Status>, reply: install::FencedReply, retry_until
         ResultKind::Current { tag } if status.is_current_tag(&tag) => Outcome::Current { tag, install: expected },
         ResultKind::Older => Outcome::text("GitHub lists an older release. Keep this copy and try again later."),
         ResultKind::Conflict => {
-            Outcome::text("The release files don't match the ones Rex already verified. Nothing was installed.")
+            Outcome::text("The release files don't match the ones Rex Ox already verified. Nothing was installed.")
         }
-        ResultKind::Replay => Outcome::text("Rex already verified this release. Keep this copy and check again later."),
+        ResultKind::Replay => {
+            Outcome::text("Rex Ox already verified this release. Keep this copy and check again later.")
+        }
         ResultKind::NoPackage => Outcome::text("This release has no Linux package for this computer."),
         ResultKind::Incompatible => {
             Outcome::text("This release needs a newer version of glibc. Update Linux before trying again.")

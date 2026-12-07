@@ -79,12 +79,12 @@ fn outcome(reply: Option<Reply>, status: Option<Status>, success: &'static str) 
         success
     } else {
         match reply {
-            Some(Reply::Changed) => "The release or this copy changed. Reopen About Rex and check again.",
+            Some(Reply::Changed) => "The release or this copy changed. Reopen About Rex Ox and check again.",
             Some(Reply::Expired) => "This check expired. Check again before installing.",
-            Some(Reply::Canceled) => "Install canceled. Rex didn't switch versions.",
+            Some(Reply::Canceled) => "Install canceled. Rex Ox didn't switch versions.",
             Some(Reply::Failed) => "Couldn't finish the update. Nothing was switched. Check again when you're ready.",
             _ => {
-                "Rex couldn't tell whether the update finished. Reopen About Rex to check. Don't try the install again yet."
+                "Couldn't confirm whether the update finished. Reopen About Rex Ox to check. Don't try the install again yet."
             }
         }
     };

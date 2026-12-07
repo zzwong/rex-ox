@@ -1218,7 +1218,7 @@ impl SettingsWindow {
                 .into_any_element(),
                 self.row(
                     "Show system notifications",
-                    Some("Allow Tailscale alerts and program activity notifications. Program activity is sent while Rex is not focused."),
+                    Some("Allow Tailscale alerts and program activity notifications. Activity notifications appear when this app isn't focused."),
                     self.toggle_switch(
                         "notif-show-system",
                         "Show system notifications",

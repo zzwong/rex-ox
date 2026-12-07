@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from core import is_workspace_title
 from lost_reply import one_added
 from multi_host import SOAK_SECONDS, Target, require, row_id
 from multi_host_outage import CONTROL, Outage, ms
@@ -173,7 +174,7 @@ class Soak(Outage):
             self.check_fixtures()
             require(child_exit(self.p.gui) is None and process_start(self.p.gui.pid) == self.p.gui_start,
                     "soak-topology")
-            require(sum(title == "Rex" or title.startswith("Rex — ") for title in self.p.smoke.windows()) == 1,
+            require(sum(map(is_workspace_title, self.p.smoke.windows())) == 1,
                     "soak-topology")
             usage = resource_counts(self.p.gui.pid, (self.a.lab.dir, self.b.lab.dir))
             require(usage["socket_fd_count"] > 0, "soak-resources")

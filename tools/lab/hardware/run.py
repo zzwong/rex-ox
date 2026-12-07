@@ -482,7 +482,7 @@ class Check:
 
         passed = True
         for target, label in ((end, "other-output"), (start, "back")):
-            matched, state = self.move_fixture(target, f"Move the open Rex fixture window to {target['name']} "
+            matched, state = self.move_fixture(target, f"Move the open Rex Ox fixture window to {target['name']} "
                                                 f"(scale {target['scale']}). Use the compositor's move-window-to-monitor "
                                                 "shortcut or drag a floating window. Leave it focused there.", lambda: move(target))
             self.step(label, **state, status="pass" if matched else "fail")
@@ -773,7 +773,7 @@ def main():
                         "gui": command(args.gui, "--version", env=version_env), "gui_sha256": digest(args.gui),
                         "rex": command(args.rex, "version", env=version_env), "rex_sha256": digest(args.rex), "api_cap": args.revision}
         results = Results(args.out / "results.json", identity)
-        print("Rex hardware qualification (20–30 minutes). Five checks: Wayland swipe, native X11 swipe, "
+        print("Rex Ox hardware qualification (20–30 minutes). Five checks: Wayland swipe, native X11 swipe, "
               "desktop theme, mixed DPI and IME. Type s to skip a check. Ctrl-C stops safely; "
               "rerun the same command to resume. The theme check asks you to switch and switch back yourself.", flush=True)
         print(f"Results and screenshots: {args.out}", flush=True)

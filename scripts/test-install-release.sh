@@ -61,7 +61,10 @@ make_package() (
     done
     cp "$here/packaging/linux/$app.desktop" "$name/share/applications/"
     case $3 in
-        svg) install -Dm644 "$legacy_svg" "$name/share/$legacy_icon" ;;
+        svg)
+            sed -i 's/^Name=.*/Name=Rex/' "$name/share/applications/$app.desktop"
+            install -Dm644 "$legacy_svg" "$name/share/$legacy_icon"
+            ;;
         png)
             for size in 16 24 32 48 64 128 256 512; do
                 icon="icons/hicolor/${size}x${size}/apps/$app.png"
@@ -115,6 +118,15 @@ assert_installed() {
         cmp "$scratch/dual/notices-$1.txt" "$XDG_DATA_HOME/doc/rex-ox/THIRD-PARTY-NOTICES.txt"
     fi
 }
+assert_launcher() (
+    expected_name=$1
+    set -- "$XDG_DATA_HOME/applications/"*.desktop
+    [ "$#" -eq 1 ]
+    [ "$1" = "$XDG_DATA_HOME/applications/$app.desktop" ]
+    [ "$(grep '^Name=' "$1")" = "Name=$expected_name" ]
+    grep -Fxq "StartupWMClass=$app" "$1"
+    grep -Fxq "Icon=$app" "$1"
+)
 set_install_paths() {
     export REX_OX_BIN="$scratch/installed-$1/bin" XDG_DATA_HOME="$scratch/installed-$1/data"
 }
@@ -129,13 +141,16 @@ install_fresh() {
     assert_installed "$2" "${4:-$icon_format}"
 }
 install_fresh legacy x86_64 SHA256SUMS svg
+assert_launcher Rex
 echo 'ok: legacy x86-64 tarball-only release'
 if [ "$icon_format" = png ]; then
     run_install x86-only x86_64 SHA256SUMS
     assert_installed x86_64
-    echo 'ok: PNG release replaces the legacy SVG on upgrade'
+    assert_launcher 'Rex Ox'
+    echo 'ok: PNG release replaces the legacy SVG and renames the same launcher to Rex Ox on upgrade'
     run_install legacy x86_64 SHA256SUMS
     assert_installed x86_64 svg
+    assert_launcher Rex
     echo 'ok: legacy SVG release removes all eight PNGs on downgrade'
 
     set_install_paths custom-svg

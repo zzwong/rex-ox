@@ -177,7 +177,10 @@ async fn grants_conflicts_changes_duplicates_revocation_and_quit_on_private_bus(
         })
         .await;
         step("conflicting portal reply", async {
-            assert!(start().await.unwrap().unwrap_err().to_string().contains("Another Rex"));
+            assert_eq!(
+                start().await.unwrap().unwrap_err().to_string(),
+                "Another instance of Rex Ox is using the desktop shortcut."
+            );
         })
         .await;
         async fn signal(c: &Connection, path: &OwnedObjectPath, member: &str, t: u64) {

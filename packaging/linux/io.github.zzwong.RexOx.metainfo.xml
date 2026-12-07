@@ -3,13 +3,14 @@
   <id>io.github.zzwong.RexOx</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <name>Rex</name>
-  <summary>Manage sessions on a Rex server</summary>
+  <name>Rex Ox</name>
+  <summary>Unofficial desktop client for Rex</summary>
   <developer id="io.github.zzwong.rexox">
     <name>Rex Ox</name>
   </developer>
   <description>
     <p>Browse Rex sessions, tabs and panes in a desktop window. Connect to a local or remote Rex server and return to your running terminals.</p>
+    <p>Unofficial client for Rex. Not affiliated with or endorsed by Superlogical.</p>
   </description>
   <launchable type="desktop-id">io.github.zzwong.RexOx.desktop</launchable>
   <url type="homepage">https://github.com/zzwong/rex-ox</url>

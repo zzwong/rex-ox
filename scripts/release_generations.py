@@ -685,7 +685,8 @@ class Install:
             os.fsync(self.fd)
             self.clear_journal()
         self.switch(target)
-        print(f"Switched back to Rex Ox {installed['version']}. Open Rex again when you're ready.")
+        print(f"Switched back to Rex Ox {installed['version']}. "
+              "Run rex-gui from this install or choose Rex Ox in your launcher. Older versions may appear as Rex.")
 
     def offline(self, action):
         key = self.current()

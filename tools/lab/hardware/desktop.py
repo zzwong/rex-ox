@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from cancel import checkpoint, pause
+from core import WORKSPACE_TITLE
 from gnome import Gnome
 from lab import display_env, shot, x11_start
 
@@ -188,11 +189,11 @@ class Display:
     def map(self, pid):
         self.pid, self.window = pid, None
         if self.gnome:
-            self.window = self.gnome.wait_for_window("Rex", pid)
+            self.window = self.gnome.wait_for_window(WORKSPACE_TITLE, pid)
         elif self.dry:
             from lab import backend
             with backend(self.lab) as display:
-                self.window = display.wait_for_window("Rex", pid)
+                self.window = display.wait_for_window(WORKSPACE_TITLE, pid)
         elif self.x11:
             self.window = wait_for(self.xwindow, "fixture window did not map on native X11")
         else:
