@@ -8,13 +8,21 @@
   Unofficial Linux clients for <a href="https://www.superlogical.com/rex">Rex</a>, written in Rust.
 </p>
 
+<!-- package: omit -->
+
 <p align="center">
   <img src="https://img.shields.io/badge/forged%20in-Rust-b7410e?style=flat-square&labelColor=262220&logo=rust&logoColor=f0a04b" alt="Forged in Rust">
   <img src="https://img.shields.io/badge/Linux-Wayland%20%C2%B7%20X11-8c3614?style=flat-square&labelColor=262220&logo=linux&logoColor=f0a04b" alt="Linux: Wayland and X11">
   <a href="#compatibility"><img src="https://img.shields.io/badge/Rex%20API-r20%E2%80%93r30-5c3828?style=flat-square&labelColor=262220" alt="Rex API r20–r30"></a>
 </p>
 
+<!-- /package: omit -->
+
+<!-- package: omit -->
+
 ![Rex Ox with a session sidebar and four terminal panes](docs/images/hero.png)
+
+<!-- /package: omit -->
 
 [Rex](https://www.superlogical.com/rex) is a terminal multiplexer and workspace whose official client is a Mac app. rex-ox includes two Linux clients in a single Rust workspace:
 
@@ -29,8 +37,12 @@ These features describe the `main` branch.
 
 ### Desktop app (`rex-gui`)
 
+<!-- package: omit -->
+
 ![Rex Ox splits a pane, then switches sessions from the Command Palette](docs/images/clip-a.webp)
 *Splitting a pane and switching sessions with **Change Session…** in the **Command Palette**.*
+
+<!-- /package: omit -->
 
 - Split, zoom, and float panes, or drag a pane to split or swap it.
 - Float a tab with **Float Tab**, or pop it out with **Show Tab in Its Own Window**.
@@ -48,8 +60,12 @@ These features describe the `main` branch.
 - Upload or drop files, paste screenshots, and open links from terminal output.
 - Pair a mobile device with **Pair Device with QR Code…**.
 
+<!-- package: omit -->
+
 ![Rex Ox recolors with the Omarchy desktop as its theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
 *Following an Omarchy desktop theme from Tokyo Night to Catppuccin Latte to Gruvbox.*
+
+<!-- /package: omit -->
 
 ### Terminal client (`rex-tui`)
 
@@ -59,11 +75,15 @@ These features describe the `main` branch.
 - Search and copy scrollback in keyboard copy mode.
 - Forward ports, transfer files, review `rex open` requests, and answer script questions.
 
+<!-- package: omit -->
+
 ### Gallery
 
 | Command Palette | Settings > Themes | `rex-tui` |
 | --- | --- | --- |
 | ![The Rex Ox Command Palette over a workspace](docs/images/palette.png) | ![The Themes page in Rex Ox Settings](docs/images/settings.png) | ![rex-tui showing three terminal panes and its status line](docs/images/tui.png) |
+
+<!-- /package: omit -->
 
 See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements.
 

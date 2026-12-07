@@ -91,17 +91,17 @@ install -d "$(dirname "$readme")"
 grep -Fxq -- '- [Contributing](CONTRIBUTING.md)' README.md
 grep -Fxq -- '- [Security policy](SECURITY.md)' README.md
 source_url="https://github.com/zzwong/rex-ox/blob/v$version"
-sed -e '/^### Gallery$/,/^| !\[/d' \
-    -e '/!\[.*\](docs\/images\//d' \
-    -e '/^\*Splitting a pane and switching sessions with /d' \
-    -e '/^\*Following an Omarchy desktop theme /d' \
-    -e '/<img src="https:/d' \
+# The installed README fetches nothing: blocks between omit markers hold
+# the screenshots, clips and remote badges.
+test "$(grep -c '^<!-- package: omit -->$' README.md)" = \
+    "$(grep -c '^<!-- /package: omit -->$' README.md)"
+sed -e '/^<!-- package: omit -->$/,/^<!-- \/package: omit -->$/d' \
     -e 's|src="packaging/linux/\(icons/hicolor/256x256/apps/io\.github\.zzwong\.RexOx\.png\)"|src="../../\1"|' \
     -e "s|](docs/|]($source_url/docs/|g" \
     -e 's|](CONTRIBUTING\.md)|](#packaged-contribution-notes)|g' \
     -e 's|](SECURITY\.md)|](#packaged-security-policy)|g' \
     -e 's|](LICENSE)|](../../licenses/rex-ox/LICENSE)|g' \
-    README.md > "$readme"
+    README.md | cat -s > "$readme"
 cat >> "$readme" <<'EOF'
 
 ## Packaged contribution notes
