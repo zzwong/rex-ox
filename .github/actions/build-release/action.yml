@@ -1,0 +1,132 @@
+name: Build a Linux release candidate
+description: Build and qualify one native target from the admitted commit.
+inputs:
+  arch:
+    description: Native architecture assigned by the workflow.
+    required: true
+  mode:
+    description: Admitted rehearsal or release mode.
+    required: true
+  sha:
+    description: Full commit of the admitted tag.
+    required: true
+  tag:
+    description: Admitted tag name.
+    required: true
+  version:
+    description: Workspace version read from the admitted commit.
+    required: true
+  ci-run:
+    description: CI run for the exact tag push.
+    required: true
+  ci-attempt:
+    description: Successful attempt of that CI run.
+    required: true
+  source-attempt:
+    description: Build run attempt that admitted the tag.
+    required: true
+  cleared-source:
+    description: Exact tag ref and SHA cleared for public artifact upload by the maintainer.
+    required: false
+outputs:
+  artifact-id:
+    description: Immutable ID of the uploaded artifact.
+    value: ${{ steps.upload.outputs.artifact-id }}
+  artifact-digest:
+    description: SHA-256 of the uploaded artifact envelope.
+    value: ${{ steps.upload.outputs.artifact-digest }}
+  receipt-sha:
+    description: SHA-256 of the receipt inside the artifact.
+    value: ${{ steps.receipt.outputs.receipt-sha }}
+  build-attempt:
+    description: Attempt that built and qualified these files.
+    value: ${{ steps.receipt.outputs.build-attempt }}
+runs:
+  using: composite
+  steps:
+    - name: Check the runner and clean checkout
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        PACKAGE_SHA: ${{ inputs.sha }}
+        SOURCE_ATTEMPT: ${{ inputs.source-attempt }}
+        VERSION: ${{ inputs.version }}
+      run: bash scripts/release/build-hosted.sh check
+
+    - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      with:
+        version: 2026.11.12
+        cache: false
+
+    - name: Install the pinned Rust toolchain, rust-docs and build dependencies
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: bash scripts/release/build-hosted.sh setup
+
+    - name: Build and smoke-test the native tarball
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        PACKAGE_SHA: ${{ inputs.sha }}
+        VERSION: ${{ inputs.version }}
+      run: bash scripts/release/build-hosted.sh tar
+
+    - name: Wrap and qualify the Fedora RPM
+      if: inputs.arch == 'x86_64'
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: bash scripts/release/build-hosted.sh rpm
+
+    - name: Wrap the Debian package and qualify install and upgrade on both distributions
+      if: inputs.arch == 'x86_64'
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        PACKAGE_SHA: ${{ inputs.sha }}
+        VERSION: ${{ inputs.version }}
+      run: bash scripts/release/build-hosted.sh deb
+
+    - name: Check the packaged legal files
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: bash scripts/release/build-hosted.sh notices
+
+    - name: Record the qualified files and their producer
+      id: receipt
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        MODE: ${{ inputs.mode }}
+        TAG: ${{ inputs.tag }}
+        VERSION: ${{ inputs.version }}
+        PACKAGE_SHA: ${{ inputs.sha }}
+        CI_RUN: ${{ inputs.ci-run }}
+        CI_ATTEMPT: ${{ inputs.ci-attempt }}
+      run: bash scripts/release/build-hosted.sh receipt
+
+    - name: Require redistribution and privacy clearance for public upload
+      shell: bash
+      env:
+        CLEARED_SOURCE: ${{ inputs.cleared-source }}
+        PACKAGE_SHA: ${{ inputs.sha }}
+      run: |
+        if [[ $CLEARED_SOURCE != "$GITHUB_REF@$PACKAGE_SHA" ]]; then
+          echo 'Public artifact upload is disabled for this ref and commit. Review redistribution and privacy before enabling it.' >&2
+          exit 1
+        fi
+
+    - name: Upload the qualified files for this target
+      id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: linux-${{ inputs.arch }}-${{ inputs.sha }}-attempt-${{ github.run_attempt }}
+        path: ${{ steps.receipt.outputs.files }}
+        retention-days: 5
+        if-no-files-found: error
+        compression-level: 0

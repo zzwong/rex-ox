@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise source admission, immutable package receipts and the draft guard offline."""
+"""Exercise release admission, immutable package receipts and the release refusal guard offline."""
 
 import hashlib
 import importlib.util
@@ -11,7 +11,8 @@ import subprocess
 import tempfile
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "ci/maintainer/scripts"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts/release"
 spec = importlib.util.spec_from_file_location("receipt", SCRIPTS / "package-receipt.py")
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
@@ -20,6 +21,7 @@ spec.loader.exec_module(receipt)
 class ScratchTest(unittest.TestCase):
     def setUp(self):
         self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cwd = self.temp
         self.bin = self.temp / "bin"
         self.bin.mkdir()
         self.env = os.environ | {
@@ -37,8 +39,10 @@ class ScratchTest(unittest.TestCase):
 
     def invoke(self, script, *args, success=True):
         result = subprocess.run(["bash", str(SCRIPTS / script), *args], env=self.env,
-                                text=True, capture_output=True, cwd=self.temp, check=False)
+                                text=True, capture_output=True, cwd=self.cwd, check=False)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        if not success:
+            self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
         return result
 
 
@@ -57,53 +61,133 @@ class ApprovalTests(ScratchTest):
         self.approved = self.git("rev-parse", "HEAD")
         self.git("tag", "-am", "release", "v1.2.3")
         self.git("tag", "v1.2.4")
-        self.git("commit", "-qm", "new main", "--allow-empty")
+        self.git("tag", "rehearsal-linux-007")
+        (self.repo / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3\\n"\n')
+        self.git("commit", "-qam", "invalid workspace version")
         self.later = self.git("rev-parse", "HEAD")
+        self.git("tag", "rehearsal-linux-9")
         self.git("checkout", "-qb", "outside-main")
         self.git("commit", "-qm", "outside main", "--allow-empty")
         self.outside = self.git("rev-parse", "HEAD")
+        self.git("tag", "rehearsal-linux-8")
+        self.cwd = self.temp / "checkout"
+        self.git("clone", "-q", str(self.repo), str(self.cwd))
+        self.git("checkout", "--quiet", "--detach", self.approved, root=self.cwd)
         self.env |= {"FIXTURE_REPO": str(self.repo), "REAL_GIT": self.real_git}
-        # Only the canonical transport is remapped. Git still resolves real commits and annotated tags.
+        self.branch = {"name": "main", "protected": True, "commit": {"sha": self.later}}
+        self.env["BRANCH_RESPONSE"] = json.dumps(self.branch)
+        # Remap only the canonical transport. Git still resolves real commits and annotated tags.
         self.stub("git", '''
-if [[ ${3:-} == fetch ]]; then
-    [[ $4 == --no-tags && $5 == https://github.com/zzwong/rex-ox.git ]]
-    [[ $6 == refs/heads/main:refs/remotes/origin/main || $6 == refs/tags/v*:refs/tags/v* ]]
-    [[ $GIT_TERMINAL_PROMPT == 0 && $GIT_CONFIG_GLOBAL == /dev/null ]]
-    exec "$REAL_GIT" "$1" "$2" "$3" "$4" "$FIXTURE_REPO" "$6"
+if [[ ${7:-} == ls-remote ]]; then
+    [[ $1 == -C && $2 == / && $4 == credential.helper= && $6 == http.followRedirects=false ]]
+    [[ $8 == https://github.com/zzwong/rex-ox.git && $9 == refs/heads/main ]]
+    [[ $GIT_TERMINAL_PROMPT == 0 && $GIT_CONFIG_GLOBAL == /dev/null && $GIT_CONFIG_NOSYSTEM == 1 ]]
+    exec "$REAL_GIT" ls-remote "$FIXTURE_REPO" "${@:9}"
 fi
 exec "$REAL_GIT" "$@"
 ''')
+        self.stub("curl", '''
+[[ ${*: -1} == https://api.github.com/repos/zzwong/rex-ox/branches/main ]]
+printf '%s\\n' "$BRANCH_RESPONSE"
+exit "${BRANCH_STATUS:-0}"
+''')
+        self.stub("cargo", 'touch "$HOME/cargo-ran"; exit 1\n')
+        self.addCleanup(lambda: self.assertFalse((self.temp / "cargo-ran").exists()))
 
-    def git(self, *args):
-        return subprocess.check_output([self.real_git, "-C", str(self.repo), *args],
+    def git(self, *args, root=None):
+        return subprocess.check_output([self.real_git, "-C", str(root or self.repo), *args],
                                        env=self.env, text=True).strip()
 
-    def test_approved_ancestor_and_annotated_tag_pin_checkout(self):
-        for index, tag in enumerate(("", "v1.2.3")):
-            with self.subTest(tag=tag):
-                dest = self.temp / f"source-{index}"
-                self.invoke("approved-source.sh", self.approved, tag, str(dest))
-                head = subprocess.check_output([self.real_git, "-C", str(dest), "rev-parse", "HEAD"], text=True)
-                self.assertEqual(head.strip(), self.approved)
-        self.assertIn(f"sha={self.approved}\nversion=1.2.3\n", Path(self.env["GITHUB_OUTPUT"]).read_text())
+    def dispatch(self, mode="release", tag="v1.2.3", sha=None, *, success=True, **overrides):
+        sha = sha or self.approved
+        ref = f"refs/tags/{tag}"
+        self.env |= {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "zzwong/rex-ox",
+                     "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_PROTECTED": "true",
+                     "GITHUB_REF": ref, "GITHUB_WORKFLOW_REF": f"zzwong/rex-ox/.github/workflows/release-linux.yml@{ref}",
+                     "GITHUB_SHA": sha, "GITHUB_WORKFLOW_SHA": sha} | overrides
+        return self.invoke("approved-source.sh", mode, sha, success=success)
 
-    def test_ref_mismatch_and_malformed_inputs_do_not_get_approval(self):
-        cases = ((self.approved[:12], "", "full commit"), (self.approved, "../main", "version tag"),
-                 (self.outside, "", "not on main"), (self.later, "v1.2.3", "do not match"),
-                 (self.approved, "v1.2.4", "version does not match"),
-                 (self.approved, "v9.9.9", "couldn't find remote ref"))
-        for index, (sha, tag, message) in enumerate(cases):
-            with self.subTest(case=message):
-                result = self.invoke("approved-source.sh", sha, tag, str(self.temp / f"source-{index}"), success=False)
-                self.assertIn(message, result.stderr)
-                self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
+    def test_annotated_and_lightweight_tags_read_version_from_commit(self):
+        (self.cwd / "Cargo.toml").write_text("not the committed manifest\n")
+        output = Path(self.env["GITHUB_OUTPUT"])
+        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
+            with self.subTest(tag=tag):
+                self.dispatch(mode, tag)
+                self.assertEqual(output.read_text(), f"tag={tag}\nversion=1.2.3\nsha={self.approved}\n")
+                output.unlink()
+
+    def test_only_exact_protected_dispatch_context_is_admitted(self):
+        for field, value in (("GITHUB_REPOSITORY", "example/fork"), ("GITHUB_EVENT_NAME", "push"),
+                             ("GITHUB_SERVER_URL", "https://example.invalid"), ("GITHUB_REF_PROTECTED", "false"),
+                             ("GITHUB_REF", "refs/heads/v1.2.3"), ("GITHUB_REF", "v1.2.3"),
+                             ("GITHUB_WORKFLOW_REF", "zzwong/rex-ox/.github/workflows/release-linux.yml@refs/heads/main"),
+                             ("GITHUB_WORKFLOW_REF", "zzwong/rex-ox/.github/workflows/other.yml@refs/tags/v1.2.3"),
+                             ("GITHUB_SHA", self.later), ("GITHUB_WORKFLOW_SHA", self.later)):
+            with self.subTest(field=field, value=value):
+                self.dispatch(success=False, **{field: value})
+
+    def test_ref_mode_version_and_sha_validation(self):
+        cases = (("release", "v1.2.3", self.approved[:12], "full lowercase"),
+                 ("release", "v1.2.3", "A" * 40, "full lowercase"),
+                 ("release", "v1.0.0", self.approved, "canonical version tag"),
+                 ("release", "v01.2.3", self.approved, "canonical version tag"),
+                 ("release", "v1.2.3-rc.1", self.approved, "canonical version tag"),
+                 ("release", "v1.2.4", self.approved, "version does not match"),
+                 ("release", "v9.9.9", self.approved, "live tag"),
+                 ("release", "rehearsal-linux-007", self.approved, "canonical version tag"),
+                 ("rehearse", "v1.2.3", self.approved, "rehearsal-linux-<digits>"),
+                 ("rehearse", "rehearsal-linux-1/2", self.approved, "rehearsal-linux-<digits>"),
+                 ("preview", "v1.2.3", self.approved, "Choose rehearse or release"))
+        for mode, tag, sha, message in cases:
+            with self.subTest(mode=mode, tag=tag, sha=sha):
+                self.assertIn(message, self.dispatch(mode, tag, sha, success=False).stderr)
+
+    def test_workflow_checkout_and_live_tag_are_independently_pinned(self):
+        self.assertIn("selected commit with full history", self.dispatch(sha=self.later, success=False).stderr)
+        self.git("checkout", "-qb", "attached", root=self.cwd)
+        self.assertIn("detached HEAD", self.dispatch(success=False).stderr)
+        self.git("checkout", "-q", "--detach", root=self.cwd)
+        self.git("tag", "-f", "v1.2.3", self.later)
+        self.assertIn("live tag", self.dispatch(success=False).stderr)
+
+    def test_main_ancestry_and_manifest_are_checked_at_the_pinned_commit(self):
+        self.git("checkout", "-q", "--detach", self.outside, root=self.cwd)
+        result = self.dispatch("rehearse", "rehearsal-linux-8", self.outside, success=False)
+        self.assertIn("on current main", result.stderr)
+        self.git("checkout", "-q", "--detach", self.later, root=self.cwd)
+        result = self.dispatch("rehearse", "rehearsal-linux-9", self.later, success=False)
+        self.assertIn("no canonical workspace version", result.stderr)
+
+    def test_requires_exact_protected_live_main_metadata(self):
+        for change in ({"name": "other"}, {"protected": False}, {"protected": "true"},
+                       {"commit": {"sha": self.approved}}):
+            with self.subTest(change=change):
+                self.env["BRANCH_RESPONSE"] = json.dumps(self.branch | change)
+                self.assertIn("verify protection", self.dispatch(success=False).stderr)
+        self.env |= {"BRANCH_RESPONSE": json.dumps(self.branch), "BRANCH_STATUS": "22"}
+        self.assertIn("verify protection", self.dispatch(success=False).stderr)
+
+    def test_live_branch_and_tag_collisions_fail_even_if_checkout_has_no_collision(self):
+        self.git("branch", "v1.2.3", self.approved)
+        self.assertIn("share a name", self.dispatch(success=False).stderr)
+        self.git("branch", "-D", "v1.2.3")
+        self.git("tag", "main", self.approved)
+        self.assertIn("share a name", self.dispatch(success=False).stderr)
+
+    def test_shallow_checkout_is_refused(self):
+        self.cwd = self.temp / "shallow"
+        self.git("-c", "advice.detachedHead=false", "clone", "-q", "--depth=1", "--branch=rehearsal-linux-007",
+                 self.repo.as_uri(), str(self.cwd))
+        self.assertIn("full history", self.dispatch("rehearse", "rehearsal-linux-007", success=False).stderr)
 
 
 class ReceiptTests(ScratchTest):
     def setUp(self):
         super().setUp()
-        self.env |= {"PACKAGE_SHA": "a" * 40, "GITHUB_WORKFLOW_SHA": "b" * 40, "GITHUB_RUN_ID": "145",
-                     "GITHUB_RUN_ATTEMPT": "2", "VERSION": "1.2.3", "GLIBC": "2.39"}
+        self.env |= {"PACKAGE_SHA": "a" * 40, "GITHUB_SHA": "a" * 40, "GITHUB_WORKFLOW_SHA": "a" * 40,
+                     "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2", "VERSION": "1.2.3", "GLIBC": "2.39",
+                     "CI_RUN": "123", "CI_ATTEMPT": "4", "MODE": "release", "TAG": "v1.2.3",
+                     "GITHUB_REF": "refs/tags/v1.2.3"}
         self.package = self.temp / "package"
         self.package.mkdir()
 
@@ -111,31 +195,47 @@ class ReceiptTests(ScratchTest):
         (self.package / name).write_bytes(data)
         (self.package / manifest).write_text(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
 
-    def record(self, arch):
+    def stage(self, arch):
         self.env["ARCH"] = arch
         tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
         self.asset(tar, "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64", b"tested tarball")
         if arch == "x86_64":
-            rpm = "rex-ox-1.2.3-1.x86_64.rpm"
-            self.asset(rpm, f"{rpm}.sha256", b"tested rpm")
+            for name in ("rex-ox-1.2.3-1.x86_64.rpm", "rex-ox_1.2.3-1_amd64.deb"):
+                self.asset(name, f"{name}.sha256", b"tested native package")
+
+    def record(self, arch):
+        self.stage(arch)
         data = receipt.record(self.package, self.env)
-        self.env["RECEIPT_SHA"] = Path(self.env["GITHUB_OUTPUT"]).read_text().strip().split("=")[1]
+        outputs = Path(self.env["GITHUB_OUTPUT"]).read_text().splitlines()
+        self.env["RECEIPT_SHA"] = outputs[0].removeprefix("receipt-sha=")
+        self.assertEqual(self.env["RECEIPT_SHA"], receipt.sha256(self.package / receipt.RECEIPT))
+        self.assertEqual(outputs[1:3], ["build-attempt=2", "files<<RELEASE_FILES"])
+        self.assertEqual(outputs[3:-1], [str(path) for path in sorted(self.package.iterdir())])
+        self.assertEqual(outputs[-1], "RELEASE_FILES")
         return data
 
-    def test_verified_x86_and_arm_from_original_or_later_attempt(self):
+    def test_verified_x86_and_arm_bind_every_asset_and_sidecar(self):
         for arch in ("x86_64", "aarch64"):
             with self.subTest(arch=arch):
                 result = self.record(arch)
                 self.assertEqual(receipt.verify(self.package, self.env), result)
-                self.assertEqual(receipt.verify(self.package, self.env | {"GITHUB_RUN_ATTEMPT": "3"}), result)
+                self.assertEqual(result["product"], "rex-ox")
+                self.assertEqual(result["ref"], "refs/tags/v1.2.3")
+                self.assertEqual(result["ci_attempt"], "4")
+                self.assertEqual(len(result["qualification"]), 7 if arch == "x86_64" else 2)
+                self.assertEqual(result["files"], {path.name: receipt.sha256(path) for path in self.package.iterdir()
+                                                    if path.name != receipt.RECEIPT})
+                self.assertEqual(list(result["files"]), sorted(result["files"]))
                 for file in self.package.iterdir():
                     file.unlink()
                 Path(self.env["GITHUB_OUTPUT"]).unlink()
 
     def test_wrong_run_attempt_or_source_does_not_verify(self):
         self.record("aarch64")
-        for field, value in (("GITHUB_RUN_ID", "146"), ("GITHUB_RUN_ATTEMPT", "1"),
+        for field, value in (("GITHUB_RUN_ID", "146"), ("GITHUB_RUN_ATTEMPT", "1"), ("GITHUB_RUN_ATTEMPT", "3"),
                              ("PACKAGE_SHA", "c" * 40), ("GITHUB_WORKFLOW_SHA", "d" * 40),
+                             ("CI_RUN", "257"), ("CI_ATTEMPT", "3"), ("CI_ATTEMPT", "5"),
+                             ("GITHUB_REF", "refs/tags/v1.2.4"), ("MODE", "rehearse"),
                              ("VERSION", "1.2.4"), ("ARCH", "x86_64"), ("RECEIPT_SHA", "e" * 64)):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 receipt.verify(self.package, self.env | {field: value})
@@ -144,7 +244,7 @@ class ReceiptTests(ScratchTest):
         self.record("x86_64")
         rpm = "rex-ox-1.2.3-1.x86_64.rpm"
         self.asset(rpm, f"{rpm}.sha256", b"different rpm")
-        with self.assertRaisesRegex(ValueError, "tested build"):
+        with self.assertRaisesRegex(ValueError, "qualified file set"):
             receipt.verify(self.package, self.env)
 
     def test_replacement_receipt_fails_even_with_matching_package_files(self):
@@ -172,69 +272,214 @@ class ReceiptTests(ScratchTest):
         with self.assertRaisesRegex(ValueError, "file set"):
             receipt.verify(self.package, self.env)
 
+    def test_missing_deb_and_test_only_upgrade_package_cannot_be_uploaded(self):
+        self.stage("x86_64")
+        deb = self.package / "rex-ox_1.2.3-1_amd64.deb"
+        content = deb.read_bytes()
+        deb.unlink()
+        with self.assertRaisesRegex(ValueError, "file set"):
+            receipt.record(self.package, self.env)
+        deb.write_bytes(content)
+        (self.package / "rex-ox_1.0.0-1_amd64.deb").write_bytes(b"upgrade test input")
+        with self.assertRaisesRegex(ValueError, "file set"):
+            receipt.record(self.package, self.env)
+        self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
 
-class DraftTests(ScratchTest):
-    ci_run = dict(id=123, head_sha="a" * 40, head_branch="v1.2.3", event="push", status="completed",
-                  conclusion="success", path=".github/workflows/ci.yml", run_attempt=1,
-                  head_repository={"full_name": "zzwong/rex-ox"})
+    def test_receipt_is_bounded_even_with_matching_supplied_digest(self):
+        self.record("aarch64")
+        path = self.package / receipt.RECEIPT
+        path.write_bytes(path.read_bytes() + b" " * receipt.RECEIPT_LIMIT)
+        self.env["RECEIPT_SHA"] = receipt.sha256(path)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            receipt.verify(self.package, self.env)
 
-    def test_tag_ci_must_be_hosted_contributor_workflow_for_exact_commit(self):
-        row = self.ci_run
-        self.stub("curl", '[[ ${*: -1} == https://api.github.com/repos/zzwong/rex-ox/actions/workflows/ci.yml/runs ]]\nprintf "%s\\n" "$CI_RESPONSE"\n')
-        for update in ({}, {"head_sha": "c" * 40}, {"head_branch": "main"}, {"event": "pull_request"},
-                       {"status": "in_progress"}, {"conclusion": "skipped"}, {"path": ".github/workflows/other.yml"},
+    def test_rehearsal_receipt_uses_a_separate_namespace(self):
+        self.env |= {"MODE": "rehearse", "TAG": "rehearsal-linux-234", "GITHUB_REF": "refs/tags/rehearsal-linux-234"}
+        data = self.record("aarch64")
+        self.assertEqual(data["tag"], "rehearsal-linux-234")
+        self.assertEqual(receipt.verify(self.package, self.env), data)
+
+
+class HostedBuildTests(ScratchTest):
+    def test_wrong_arch_stops_before_build_setup(self):
+        self.stub("uname", 'printf "x86_64\\n"\n')
+        self.env |= {"ARCH": "aarch64", "VERSION": "1.2.3", "RUNNER_TEMP": str(self.temp)}
+        result = self.invoke("build-hosted.sh", "check", success=False)
+        self.assertIn("needs a native aarch64 runner", result.stderr)
+        self.assertFalse((self.temp / "rex-ox-candidate").exists())
+
+    def test_missing_debian_driver_stops_before_any_package_is_staged(self):
+        (self.cwd / "scripts").mkdir()
+        self.env |= {"ARCH": "x86_64", "VERSION": "1.2.3", "RUNNER_TEMP": str(self.temp)}
+        result = self.invoke("build-hosted.sh", "deb", success=False)
+        self.assertIn("Debian wrapper and qualification driver are required", result.stderr)
+        self.assertFalse((self.temp / "rex-ox-candidate").exists())
+
+
+class TagCITests(ScratchTest):
+    sha = "a" * 40
+    tag = "v1.2.3"
+    repo = {"full_name": "zzwong/rex-ox"}
+    ci_run = dict(id=123, run_number=10, run_attempt=2, head_sha=sha, head_branch=tag, event="push",
+                  status="completed", conclusion="success", path=".github/workflows/ci.yml",
+                  repository=repo, head_repository=repo)
+
+    @staticmethod
+    def pages(key, *pages):
+        count = sum(map(len, pages))
+        return json.dumps([{"total_count": count, key: page} for page in pages])
+
+    def setUp(self):
+        super().setUp()
+        self.jobs = [dict(name=name, run_id=123, run_attempt=2, head_sha=self.sha, status="completed",
+                          conclusion="success") for name in ("checks", "dependencies")]
+        self.env |= {"GH_TOKEN": "fixture", "CI_SHA": self.sha, "CI_CURRENT": json.dumps(self.ci_run),
+                     "CI_LIST": self.pages("workflow_runs", [self.ci_run]), "CI_AGAIN": "",
+                     "CI_JOBS": self.pages("jobs", self.jobs)}
+        self.stub("gh", '''
+[[ $GH_TOKEN == fixture && $1 == api && $2 == --hostname && $3 == github.com && $4 == --method && $5 == GET ]]
+shift 5
+case ${*: -1} in
+    'repos/zzwong/rex-ox/actions/workflows/ci.yml/runs?per_page=100&event=push&head_sha='"$CI_SHA")
+        [[ $1 == --paginate && $2 == --slurp && $# == 3 ]]
+        if [[ -e "$HOME/ci-listed" ]]; then
+            printf '%s\\n' "${CI_AGAIN:-$CI_LIST}"
+        else
+            touch "$HOME/ci-listed"
+            printf '%s\\n' "$CI_LIST"
+        fi
+        exit "${CI_LIST_STATUS:-0}" ;;
+    'repos/zzwong/rex-ox/actions/runs/123/attempts/2/jobs?per_page=100')
+        [[ $1 == --paginate && $2 == --slurp && $# == 3 ]]
+        printf '%s\\n' "$CI_JOBS"
+        exit "${CI_JOBS_STATUS:-0}" ;;
+    'repos/zzwong/rex-ox/actions/runs/123')
+        [[ $# == 1 ]]
+        printf '%s\\n' "$CI_CURRENT"
+        exit "${CI_CURRENT_STATUS:-0}" ;;
+    *) exit 98 ;;
+esac
+''')
+
+    def check_ci(self, tag=None, sha=None, *, admitted=(), success=True):
+        (self.temp / "ci-listed").unlink(missing_ok=True)
+        return self.invoke("require-tag-ci.sh", tag or self.tag, sha or self.sha, *admitted, success=success)
+
+    def test_pins_latest_run_and_current_attempt_across_pages(self):
+        older = self.ci_run | {"run_number": 9, "id": 122, "run_attempt": 5}
+        self.env["CI_LIST"] = self.pages("workflow_runs", [older], [self.ci_run])
+        self.env["CI_JOBS"] = self.pages("jobs", self.jobs[:1], self.jobs[1:])
+        self.check_ci()
+        self.assertEqual(Path(self.env["GITHUB_OUTPUT"]).read_text(), "ci_run=123\nci_attempt=2\n")
+        self.assertIn("/actions/runs/123/attempts/2", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_accepts_qualified_rehearsal_workflow_path(self):
+        tag = "rehearsal-linux-007"
+        run = self.ci_run | {"head_branch": tag, "path": f"zzwong/rex-ox/.github/workflows/ci.yml@refs/tags/{tag}"}
+        self.env |= {"CI_LIST": self.pages("workflow_runs", [run]), "CI_CURRENT": json.dumps(run)}
+        self.check_ci(tag=tag)
+
+    def test_attempt_jobs_can_omit_attempt_field_on_attempt_scoped_endpoint(self):
+        for job in self.jobs:
+            del job["run_attempt"]
+        self.env["CI_JOBS"] = self.pages("jobs", self.jobs)
+        self.check_ci()
+
+    def test_requires_exact_repo_push_workflow_ref_and_commit(self):
+        for update in ({"head_sha": "b" * 40}, {"head_branch": "main"}, {"head_branch": "refs/heads/v1.2.3"},
+                       {"event": "pull_request"}, {"event": "workflow_dispatch"}, {"event": "schedule"},
+                       {"path": ".github/workflows/other.yml"}, {"path": ".github/workflows/ci.yml@refs/heads/v1.2.3"},
+                       {"path": ".github/workflows/ci.yml@v1.2.4"}, {"repository": {"full_name": "example/other"}},
                        {"head_repository": {"full_name": "example/other"}}):
             with self.subTest(update=update):
-                self.env["CI_RESPONSE"] = json.dumps({"workflow_runs": [row | update]})
-                result = self.invoke("require-tag-ci.sh", row["head_sha"], row["head_branch"], success=not update)
-                if not update:
-                    self.assertEqual(result.stdout.strip(), str(row["id"]))
+                self.env["CI_LIST"] = self.pages("workflow_runs", [self.ci_run | update])
+                self.assertIn("latest CI push run", self.check_ci(success=False).stderr)
 
-    def test_draft_uploads_only_tested_assets_and_does_not_replace_a_release(self):
-        self.env |= {"GH_TOKEN": "fixture", "SHA": "a" * 40, "TAG": "v1.2.3", "VERSION": "1.2.3",
-                     "ARM_RESULT": "success", "RUNNER_TEMP": str(self.temp), "GITHUB_RUN_ID": "345",
-                     "TAG_CI_RUN_ID": str(self.ci_run["id"]), "CI_RESPONSE": json.dumps(self.ci_run),
-                     "GITHUB_SERVER_URL": "https://example.invalid", "GITHUB_REPOSITORY": "private/controller"}
-        self.stub("curl", '''
-[[ ${*: -1} == https://api.github.com/repos/zzwong/rex-ox/actions/runs/123 ]]
-printf '%s\\n' "$CI_RESPONSE"
-''')
-        for arch in ("x86_64", "aarch64"):
-            target = self.temp / "packages" / arch
-            target.mkdir(parents=True)
-            (target / receipt.RECEIPT).write_text('{"glibc":"2.39"}')
+    def test_does_not_fall_back_to_older_success(self):
+        for update in ({"status": "in_progress", "conclusion": None}, {"conclusion": "failure"},
+                       {"conclusion": "skipped"}, {"run_attempt": None}):
+            with self.subTest(update=update):
+                newer = self.ci_run | {"id": 124, "run_number": 11, "run_attempt": 3} | update
+                self.env["CI_LIST"] = self.pages("workflow_runs", [newer, self.ci_run])
+                self.assertIn("latest CI push run", self.check_ci(success=False).stderr)
+
+    def test_requires_both_successful_jobs_from_that_attempt(self):
+        for job in ({"status": "queued", "conclusion": None}, {"conclusion": "failure"}, {"conclusion": "skipped"},
+                    {"run_attempt": 1}, {"run_attempt": None}, {"run_id": 124}, {"head_sha": "b" * 40}):
+            with self.subTest(job=job):
+                self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | job])
+                self.assertIn("pass both checks and dependencies", self.check_ci(success=False).stderr)
+        for jobs in (self.jobs[:1], self.jobs + self.jobs[:1]):
+            self.env["CI_JOBS"] = self.pages("jobs", jobs)
+            self.assertIn("pass both checks and dependencies", self.check_ci(success=False).stderr)
+
+    def test_reconfirms_latest_run_and_attempt_before_emitting(self):
+        for update in ({"run_attempt": 3}, {"run_attempt": 3, "status": "queued", "conclusion": None},
+                       {"id": 122}, {"head_sha": "b" * 40}):
+            with self.subTest(current=update):
+                self.env["CI_CURRENT"] = json.dumps(self.ci_run | update)
+                self.assertIn("changed", self.check_ci(success=False).stderr)
+        self.env["CI_CURRENT"] = json.dumps(self.ci_run)
+        for update in ({"run_attempt": 3}, {"id": 124, "run_number": 11}):
+            with self.subTest(latest=update):
+                self.env["CI_AGAIN"] = self.pages("workflow_runs", [self.ci_run | update])
+                self.assertIn("latest CI run or attempt changed", self.check_ci(success=False).stderr)
+
+    def test_recheck_never_substitutes_another_successful_run_or_attempt(self):
+        for admitted in (("123", "1"), ("122", "2"), ("123", "")):
+            with self.subTest(admitted=admitted):
+                self.check_ci(admitted=admitted, success=False)
+        self.check_ci(admitted=("123", "2"))
+
+    def test_rejects_incomplete_malformed_and_failed_api_responses(self):
+        valid = self.env["CI_LIST"]
+        for response in ("not JSON", "[]", valid + valid, valid.replace('"total_count": 1', '"total_count": 2')):
+            self.env["CI_LIST"] = response
+            self.check_ci(success=False)
+        self.env["CI_LIST"] = valid
+        for query in ("CI_LIST_STATUS", "CI_JOBS_STATUS", "CI_CURRENT_STATUS"):
+            self.env[query] = "1"
+            self.check_ci(success=False)
+            del self.env[query]
+
+    def test_rejects_invalid_arguments_and_missing_step_token(self):
+        for tag, sha in (("refs/tags/v1.2.3", self.sha), ("main", self.sha), ("v1.0.0", self.sha),
+                         ("v1.2.03", self.sha), ("v1.2.3", self.sha[:12])):
+            self.check_ci(tag, sha, success=False)
+        self.env["GH_TOKEN"] = ""
+        self.assertIn("Actions read token", self.check_ci(success=False).stderr)
+
+
+class RefuseExistingReleaseTests(ScratchTest):
+    def setUp(self):
+        super().setUp()
+        self.env |= {"GH_TOKEN": "fixture", "RELEASES": "[[]]"}
         self.stub("gh", '''
-if [[ $1 == api ]]; then printf '%s\\n' "${EXISTING:-}"; exit; fi
-printf '%s\\n' "$@" > "$HOME/gh-args"
+[[ $GH_TOKEN == fixture && $# == 8 && $1 == api && $2 == --hostname && $3 == github.com &&
+   $4 == --method && $5 == GET && $6 == --paginate && $7 == --slurp && $8 == 'repos/zzwong/rex-ox/releases?per_page=100' ]]
+printf '%s\\n' "$RELEASES"
+exit "${RELEASES_STATUS:-0}"
 ''')
-        args = self.temp / "gh-args"
-        for arm in ("success", "failure"):
-            self.env["ARM_RESULT"] = arm
-            self.invoke("create-draft.sh")
-            values = args.read_text().splitlines()
-            self.assertEqual(values[:3], ["release", "create", "v1.2.3"])
-            self.assertIn("--draft", values)
-            self.assertIn("--verify-tag", values)
-            files = [Path(value).name for value in values if value.startswith(str(self.temp))]
-            self.assertEqual(files, ["rex-ox-1.2.3-linux-x86_64.tar.gz", "SHA256SUMS", "rex-ox-1.2.3-1.x86_64.rpm",
-                                     "rex-ox-1.2.3-1.x86_64.rpm.sha256"] +
-                             (["rex-ox-1.2.3-linux-aarch64.tar.gz", "SHA256SUMS-aarch64"] if arm == "success" else []))
-            self.assertNotIn("private/controller", "\n".join(values))
-            args.unlink()
-        for update in ({"id": 124}, {"conclusion": "failure", "run_attempt": 2},
-                       {"status": "in_progress", "conclusion": None, "run_attempt": 2}):
-            with self.subTest(current_run=update):
-                self.env["CI_RESPONSE"] = json.dumps(self.ci_run | update)
-                result = self.invoke("create-draft.sh", success=False)
-                self.assertIn("successful contributor check run", result.stderr)
-                self.assertFalse(args.exists())
-        self.env["CI_RESPONSE"] = json.dumps(self.ci_run | {"run_attempt": 3})
-        self.invoke("create-draft.sh")
-        self.assertTrue(args.exists())
-        args.unlink()
-        self.env["EXISTING"] = "v1.2.3"
-        self.invoke("create-draft.sh")
-        self.assertFalse(args.exists())
+
+    def test_absent_tag_passes_without_mutation(self):
+        self.invoke("refuse-existing-release.sh", "v1.2.3")
+        self.env["RELEASES"] = json.dumps([[{"tag_name": "v1.2.30"}, {"tag_name": "v2.0.0"}]])
+        self.invoke("refuse-existing-release.sh", "v1.2.3")
+
+    def test_existing_draft_or_published_release_on_any_page_refuses(self):
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                self.env["RELEASES"] = json.dumps([[{"tag_name": "v1.2.4"}], [{"tag_name": "v1.2.3", "draft": draft}]])
+                result = self.invoke("refuse-existing-release.sh", "v1.2.3", success=False)
+                self.assertIn("A release already exists", result.stderr)
+
+    def test_permissions_pagination_and_response_errors_are_not_absence(self):
+        for response, status in (("[[]]", "1"), ('{"message":"Not Found"}', "0"), ("", "0"), ("[]", "0"),
+                                 ("[[]][[]]", "0"), ('[[{"tag_name":null}]]', "0"), ("[[],{}]", "0")):
+            with self.subTest(response=response, status=status):
+                self.env |= {"RELEASES": response, "RELEASES_STATUS": status}
+                result = self.invoke("refuse-existing-release.sh", "v1.2.3", success=False)
+                self.assertIn("Could not verify", result.stderr)
 
 
 if __name__ == "__main__":

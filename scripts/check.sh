@@ -34,6 +34,7 @@ run_step() {
         build-cache-test) sh scripts/test-build-cache.sh ;;
         ci-script-test) sh scripts/test-ci.sh ;;
         release-script-test)
+            for script in scripts/release/*.sh; do bash -n "$script"; done
             python3 -I -B scripts/test-package-cache.py
             python3 -I -B scripts/test-release-manifest.py
             python3 -I -B scripts/test-release-proof-prereqs.py
