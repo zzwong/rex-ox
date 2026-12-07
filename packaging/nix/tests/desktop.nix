@@ -94,9 +94,16 @@ pkgs.testers.runNixOSTest {
         sharedDirectories = lib.mkForce { };
         restrictNetwork = true;
         vlans = [ ];
-        qemu.networkingOptions = [ "-nic none" ];
+        # Replace the VM module's default SLiRP NIC rather than adding flags to it.
+        qemu.networkingOptions = lib.mkForce [ "-nic none" ];
         # The guest needs the build inputs, never the realised Rex Ox output.
-        additionalPaths = recipe.nativeBuildInputs ++ recipe.buildInputs ++ [ pkgs.stdenv ];
+        additionalPaths = recipe.nativeBuildInputs ++ recipe.buildInputs ++ [
+          pkgs.stdenv
+          source
+          nixpkgs
+          inputs
+          rex
+        ];
       };
       networking.useDHCP = false;
       nix = {

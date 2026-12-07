@@ -6,16 +6,21 @@ export LC_ALL=C
 
 usage() {
     printf '%s\n' \
-        'Usage: scripts/qualify-nixos.sh --archive /absolute/tarball [--nixpkgs /abs/tree] [--rex /abs/fixture]' \
-        '       scripts/qualify-nixos.sh --preflight' \
-        'The full rehearsal needs a disposable GitHub-hosted Ubuntu 24.04 x86-64 runner.' \
-        'Hosted runs need a rex-nix-builder in rex-nix-build with a /dev/kvm ACL.' \
-        'Outside the hosted runner, --preflight probes KVM as the current user and does not install Nix.'
+        'Usage: scripts/qualify-nixos.sh [--disposable-host] --archive /absolute/tarball [--nixpkgs /abs/tree] [--rex /abs/fixture]' \
+        '       scripts/qualify-nixos.sh [--disposable-host] --preflight' \
+        'The full rehearsal needs disposable Ubuntu 24.04 x86-64 with no existing /nix.' \
+        'Use --disposable-host only on a disposable local machine set up like the hosted runner.' \
+        'The test needs rex-nix-builder in rex-nix-build with read/write access to /dev/kvm.' \
+        'On other hosts, --preflight probes KVM as the current user and does not provision Nix.'
 }
 fail() { printf 'qualify-nixos: %s\n' "$*" >&2; exit 1; }
 blocked() { fail "Blocked: $*"; }
 
-archive='' tree='' rex='' preflight=false
+archive='' tree='' rex='' preflight=false provision=false
+if [[ ${1:-} == --disposable-host ]]; then
+    provision=true
+    shift
+fi
 case ${1:-} in
     --help|-h) [[ $# == 1 ]] || fail 'Use --help by itself.'; usage; exit 0 ;;
     --preflight) [[ $# == 1 ]] || fail 'Use --preflight by itself.'; preflight=true; shift ;;
@@ -34,14 +39,15 @@ $preflight || [[ -n $archive ]] || fail 'Supply --archive or --preflight. See --
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || blocked 'use a Linux x86-64 host.'
 [[ -c /dev/kvm ]] || blocked '/dev/kvm is not a character device.'
-hosted=false
 if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+    provision=true
+fi
+if $provision; then
     # shellcheck disable=SC1091
     . /etc/os-release
-    [[ $ID == ubuntu && $VERSION_ID == 24.04 && $EUID != 0 ]] || blocked 'use an unprivileged Ubuntu 24.04 hosted runner.'
-    hosted=true
+    [[ $ID == ubuntu && $VERSION_ID == 24.04 && $EUID != 0 ]] || blocked 'use an unprivileged account on disposable Ubuntu 24.04.'
 fi
-$preflight || $hosted || blocked 'the full rehearsal provisions Nix only on a disposable GitHub-hosted runner.'
+$preflight || $provision || blocked 'use a hosted runner or opt in on a disposable local host with --disposable-host.'
 
 check_tools() {
     for tool; do command -v "$tool" >/dev/null || blocked "install $tool on the runner."; done
@@ -50,9 +56,9 @@ check_tools qemu-system-x86_64 cc cpio timeout
 builder='rex-nix-builder'
 build_group='rex-nix-build'
 as_builder=()
-if $hosted; then
+if $provision; then
     check_tools sudo getent
-    sudo -n true || blocked 'the hosted runner needs passwordless sudo.'
+    sudo -n true || blocked 'provisioning needs passwordless sudo.'
     entry=$(getent group "$build_group") || blocked "create the dedicated $build_group group."
     [[ ${entry##*:} == "$builder" && $(id -u "$builder") != 0 && $(id -gn "$builder") == "$build_group" ]] ||
         blocked "make $builder the sole member of $build_group."
@@ -93,7 +99,7 @@ probe_kvm() {
     mkdir -m 0755 "$probe"
     if [[ -r $kernel ]]; then
         install -m 644 -- "$kernel" "$probe/kernel"
-    elif $hosted; then
+    elif $provision; then
         sudo -n install -m 644 -- "$kernel" "$probe/kernel" || blocked 'the running Linux kernel is not available in /boot.'
     else
         blocked 'the running Linux kernel is not readable in /boot.'
@@ -131,7 +137,8 @@ ASM
         blocked 'Linux did not boot with KVM under the test user. Check the device ACL and nested virtualization.'
     fi
     rm -rf -- "$probe"
-    if $hosted; then
+    chmod 0700 "$scratch"
+    if $provision; then
         printf 'KVM preflight: Linux booted as the Nix builder.\n'
     else
         printf 'KVM preflight: Linux booted as the current user; Nix builder access was not checked.\n'
@@ -144,7 +151,7 @@ check_tools curl git python3 readelf ssh-keygen tar sha256sum unshare mount
 repo=$(git -C "$(dirname -- "$0")/.." rev-parse --show-toplevel)
 desktop=$repo/packaging/nix/tests/desktop.nix
 [[ -f $desktop ]] || fail 'The NixOS desktop test is missing.'
-status=$(git -C "$repo" status --porcelain=v1 --untracked-files=all)
+status=$(git -C "$repo" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
 [[ -z $status ]] || fail 'Build the preview from a clean checkout before signing it.'
 commit=$(git -C "$repo" rev-parse --verify 'HEAD^{commit}')
 version=$("$repo/scripts/package-linux.sh" --version)
@@ -260,7 +267,7 @@ rm -- "$scratch/nix.tar.xz"
 
 # Do not use a host daemon, store, channels, profiles, or user configuration.
 # The runner's /nix is only an empty mount point outside this namespace.
-sudo -n mkdir -m 0755 -- /nix || blocked 'the rehearsal needs an unused /nix mount point on the hosted runner.'
+sudo -n mkdir -m 0755 -- /nix || blocked 'the rehearsal needs an unused /nix mount point.'
 nix_mountpoint=true
 mkdir "$scratch"/{conf,home}
 runner=$(id -un)

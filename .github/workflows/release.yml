@@ -382,6 +382,7 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           export CARGO_TARGET_DIR="$scratch/target"
           export CARGO_BUILD_BUILD_DIR="$scratch/build"
+          export XDG_CACHE_HOME="$scratch/cache"
           unset CARGO_BUILD_TARGET
           scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
           version=$(scripts/package-linux.sh --version)

@@ -84,6 +84,43 @@ library paths, then runs both wrapped clients with `--version` and a clean
 environment. A tampered archive, invalid signature, unsupported architecture,
 or missing archive must fail.
 
+## Rehearse on a NixOS desktop
+
+In GitHub Actions, dispatch **Linux package preview** on a branch with
+`qualification=nixos-desktop`. The Ubuntu 24.04 x86-64 job builds a fresh
+unsigned tarball. It does not restore a build cache or publish an asset.
+
+To run the same test locally, use a disposable Ubuntu 24.04 x86-64 machine
+with no `/nix`, passwordless `sudo`, working KVM, 18 GiB of free scratch
+space and 6 GiB of available memory. Build the x86-64 tarball with
+`scripts/package-linux.sh --tar-only` from the same clean checkout. Install
+`acl`, `cpio` and `qemu-system-x86`, then set up the dedicated builder:
+
+```sh
+sudo groupadd --system rex-nix-build
+sudo useradd --system --gid rex-nix-build --shell /usr/sbin/nologin rex-nix-builder
+sudo gpasswd -a rex-nix-builder rex-nix-build
+sudo setfacl -m u:rex-nix-builder:rw /dev/kvm
+scripts/qualify-nixos.sh --disposable-host --archive "$archive"
+```
+
+Set `archive` to the absolute path of the tarball. The script boots a KVM
+probe and stops if KVM is unavailable. It provisions pinned Nix in an
+isolated store, fetches the pinned Nixpkgs tree and Rex Server 1.0.1
+fixture, and signs the preview manifest with a disposable key. That key
+cannot authorize a release.
+
+The test builds and rebuilds the recipe offline in a fresh NixOS guest.
+It checks the launcher, icons, client version and build, then launches
+**Rex Ox** from its desktop entry and `rex-tui` in a terminal. Both clients
+must show a command result and a new prompt in `nix-demo`, first over a
+Unix socket and then over SSH with strict host-key checking. The test also
+checks cancellation and import through the GTK file chooser portal.
+
+This rehearsal targets one Xfce X11 desktop with software rendering. It
+does not qualify a signed release, Wayland, hardware rendering or other
+portal interfaces. Read the job log for the result and guest versions.
+
 ## Runtime requirements
 
 The recipe gives the clients a store interpreter and library search path

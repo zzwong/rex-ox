@@ -7,7 +7,7 @@ import re
 import secrets
 import shlex
 import time
-from pathlib import PurePosixPath
+from pathlib import Path
 
 
 app_id = "io.github.zzwong.RexOx"
@@ -33,12 +33,13 @@ def command(*args):
 
 def user(*args, **overrides):
     env = {**desktop, **overrides}
-    return command("runuser", "-u", "demo", "--", "env", "-i", *(f"{k}={v}" for k, v in env.items()), *args)
+    return command("runuser", "-u", "demo", "--", "env", "-i", *(f"{k}={v}" for k, v in env.items()),
+                   "/bin/sh", "-c", 'cd "$HOME" && exec "$@"', "demo", *args)
 
 
 def put(path, text, mode="600"):
-    machine.succeed(f"{user('tee', path)} <<'REX_TEST_EOF'\n{text.rstrip()}\nREX_TEST_EOF\n"
-                    f"{user('chmod', mode, path)}")
+    writer = user("/bin/sh", "-c", 'umask 077; cat > "$1" && chmod "$2" "$1"', "write-file", path, mode)
+    machine.succeed(f"{writer} <<'REX_TEST_EOF'\n{text.rstrip()}\nREX_TEST_EOF")
 
 
 def start_unit(role, *args, log=None, **env):
@@ -47,7 +48,7 @@ def start_unit(role, *args, log=None, **env):
     shell = "exec " + user(*args, **env)
     if log:
         shell += f" > {q(log)} 2>&1"
-    machine.succeed(command("systemd-run", f"--unit={unit}", "--property=Type=exec",
+    machine.succeed(command("systemd-run", f"--unit={unit}", "--expand-environment=no", "--property=Type=exec",
                             "--property=WorkingDirectory=/home/demo", "/bin/sh", "-c", shell))
     return unit
 
@@ -94,8 +95,14 @@ def xprop(wid, *properties):
     return machine.succeed(user("xprop", "-id", wid, *properties))
 
 
+def matched(pattern, text):
+    match = re.search(pattern, text)
+    assert match is not None, f"Missing {pattern} in {text}"
+    return match
+
+
 def window_pid(wid):
-    return int(re.search(r"_NET_WM_PID\(CARDINAL\) = (\d+)", xprop(wid, "_NET_WM_PID"))[1])
+    return int(matched(r"_NET_WM_PID\(CARDINAL\) = (\d+)", xprop(wid, "_NET_WM_PID"))[1])
 
 
 def activate(wid):
@@ -171,7 +178,8 @@ def capture():
 
 def attached(client, session_id):
     rows = json.loads(machine.succeed(rex_command("api", "call", "client.list", "{}")))["clients"]
-    return any(row["info"]["name"] == client and session_id in (row.get("session_ids") or []) for row in rows)
+    return any(row["info"]["name"] == client and row["connection_state"] == "connected"
+               and session_id in (row.get("session_ids") or []) for row in rows)
 
 
 def prompt_check(wid, client, route, session_id, wire, prior_prompt):
@@ -205,19 +213,17 @@ def check_about(gui, pid):
     app_window(about, pid)
     activate(about)
     machine.wait_for_text(r"(?i)Install method:\s*Nix\b", timeout=30)
-    guidance = re.compile(r"(?i)Upgrade through the Nix profile or system configuration that installed it")
+    machine.wait_for_text(r"(?i)Upgrade through the Nix profile or system\s+configuration that installed it", timeout=15)
     texts = [" ".join(text.split()) for text in machine.get_screen_text_variants()]
-    assert any(guidance.search(text) for text in texts), texts
     assert not any(re.search(r"(?i)check for updates|install update", text) for text in texts), texts
     key("Escape")
-    machine.wait_until_succeeds(user("sh", "-c", "wmctrl -l | grep -Fqv 'About Rex Ox' && ! wmctrl -l | grep -Fq 'About Rex Ox'"),
-                                timeout=15)
+    machine.wait_until_succeeds(user("sh", "-c", "! wmctrl -l | grep -q ' About Rex Ox$'"), timeout=15)
     print("About Rex Ox identified Nix ownership and directed upgrades to Nix.")
 
 
 def check_uri(gui):
     handler = f"{work}/receive-uri"
-    put(handler, f"#!/bin/sh\n[ \"$#\" -eq 1 ]\nprintf '%s\\n' \"$1\" > {work}/opened-uri", "700")
+    put(handler, f"#!/bin/sh\nset -eu\n[ \"$#\" -eq 1 ]\nprintf '%s\\n' \"$1\" > {work}/opened-uri", "700")
     data = f"{home}/.local/share"
     config = f"{home}/.config/xfce4"
     machine.succeed(user("mkdir", "-p", f"{data}/applications", f"{data}/xfce4/helpers", config))
@@ -250,8 +256,20 @@ def dbus_name(method, name):
     return dbus_call("org.freedesktop.DBus", "/org/freedesktop/DBus", f"org.freedesktop.DBus.{method}", name)
 
 
+def bus_records(log, interface, member):
+    for record in re.split(r"(?m)^(?=method call |signal )", log):
+        header, _, body = record.partition("\n")
+        if header.endswith(f"; interface={interface}; member={member}"):
+            yield header, body
+
+
+def bus_peers(header):
+    fields = matched(r"sender=(\S+) -> destination=(\(null destination\)|\S+)", header)
+    return fields[1], fields[2]
+
+
 def bus_pid(name):
-    return int(re.fullmatch(r"\(uint32 (\d+),\)", dbus_name("GetConnectionUnixProcessID", name))[1])
+    return int(matched(r"^\(uint32 (\d+),\)$", dbus_name("GetConnectionUnixProcessID", name))[1])
 
 
 def click_import(settings_window):
@@ -295,7 +313,7 @@ def check_theme(gui, pid):
 
     api = eventually("the real portal and bus monitor", file_chooser_version, timeout=30)
     assert re.fullmatch(r"\(<uint32 [1-9][0-9]*>,\)", api), api
-    portal_owner = re.fullmatch(r"\('(:[\d.]+)',\)", dbus_name("GetNameOwner", portal))[1]
+    portal_owner = matched(r"^\('(:[\d.]+)',\)$", dbus_name("GetNameOwner", portal))[1]
 
     # The palette command opens the path sheet. Only the Themes button calls FileChooser.
     palette(gui, "Import Theme File")
@@ -312,21 +330,22 @@ def check_theme(gui, pid):
         offset = len(machine.succeed(command("cat", monitor)))
         click_import(sw)
         chooser = window(re.compile("Import Theme File"))
-        gtk_owner = re.fullmatch(r"\('(:[\d.]+)',\)", dbus_name("GetNameOwner", gtk_portal))[1]
+        gtk_owner = matched(r"^\('(:[\d.]+)',\)$", dbus_name("GetNameOwner", gtk_portal))[1]
         gtk_pid = bus_pid(gtk_owner)
         assert window_pid(chooser) == gtk_pid, "The chooser is not a window from the GTK portal backend"
         backend = machine.succeed(f"readlink /proc/{gtk_pid}/exe").strip()
-        assert re.fullmatch(r"/nix/store/[^/]+-xdg-desktop-portal-gtk-[^/]+/.*/xdg-desktop-portal-gtk", backend), backend
+        assert re.fullmatch(r"/nix/store/[^/]+-xdg-desktop-portal-gtk-[^/]+/libexec/\.?xdg-desktop-portal-gtk(?:-wrapped)?", backend), backend
         traffic = machine.succeed(command("cat", monitor))[offset:]
-        public = re.search(r"method call [^\n]*sender=(:[\d.]+) [^\n]*interface=org\.freedesktop\.portal\.FileChooser; member=OpenFile\n([\s\S]*?)(?=\nmethod call|\Z)", traffic)
-        assert public and 'string "Import Theme File"' in public[2], traffic
-        caller = public[1]
+        (header, body), = bus_records(traffic, file_chooser, "OpenFile")
+        caller, target = bus_peers(header)
+        assert target in (portal, portal_owner) and 'string "Import Theme File"' in body, traffic
         assert bus_pid(caller) == pid, "The portal request did not come from the mapped Rex Ox process"
-        tokens = re.search(r'"handle_token"\s+variant\s+string "([\w]+)"', public[2])
-        assert tokens, traffic
-        request = f"{object_path}/request/{caller[1:].replace('.', '_')}/{tokens[1]}"
-        delegated = re.search(r"method call [^\n]*sender=(\S+) -> destination=(\S+) [^\n]*interface=org\.freedesktop\.impl\.portal\.FileChooser; member=OpenFile\n([^\n]*)", traffic)
-        assert delegated and delegated[1] == portal_owner and delegated[2] in (gtk_portal, gtk_owner) and request in delegated[3], traffic
+        token = matched(r'"handle_token"\s+variant\s+string "(\w+)"', body)[1]
+        request = f"{object_path}/request/{caller[1:].replace('.', '_')}/{token}"
+        (header, body), = bus_records(traffic, "org.freedesktop.impl.portal.FileChooser", "OpenFile")
+        sender, target = bus_peers(header)
+        assert sender == portal_owner and target in (gtk_portal, gtk_owner), traffic
+        assert f'object path "{request}"' in body, traffic
         activate(chooser)
         if pick:
             key("ctrl+l")
@@ -337,13 +356,18 @@ def check_theme(gui, pid):
 
         def response():
             tail = machine.succeed(command("cat", monitor))[offset:]
-            return re.search(rf"signal [^\n]*sender={re.escape(portal_owner)} -> destination=(?:{re.escape(caller)}|\(null destination\)) [^\n]*path={re.escape(request)}; interface=org\.freedesktop\.portal\.Request; member=Response\n\s*uint32 (\d+)([\s\S]*?)(?=\n(?:signal|method call)|\Z)", tail)
+            for header, body in bus_records(tail, "org.freedesktop.portal.Request", "Response"):
+                if f" path={request};" not in header or not body.rstrip().endswith("]"):
+                    continue
+                sender, target = bus_peers(header)
+                assert sender == portal_owner and target in (caller, "(null destination)"), header
+                return body
+            return None
 
         reply = eventually("the portal response for this request", response, timeout=30)
-        assert reply[1] == ("0" if pick else "1"), reply[0]
+        assert matched(r"^\s*uint32 (\d+)\b", reply)[1] == ("0" if pick else "1"), reply
         if pick:
-            uri = PurePosixPath(source_file).as_uri()
-            eventually("the selected URI in the portal response", lambda: uri in response()[2], timeout=15)
+            assert f'"{Path(source_file).as_uri()}"' in reply, reply
         machine.wait_until_succeeds(user("sh", "-c", "! wmctrl -l | grep -q ' Import Theme File$'"), timeout=15)
         print(f"FileChooser {api} via {backend}: {'selected the synthetic theme' if pick else 'cancelled'}.")
 
@@ -358,24 +382,30 @@ def check_theme(gui, pid):
 
 def build_package():
     machine.wait_for_unit("multi-user.target")
-    machine.succeed("test \"$(uname -m)\" = x86_64; test \"$(. /etc/os-release; echo \"$ID\")\" = nixos")
-    print(machine.succeed("nixos-version; nix --version; uname -m; systemd-detect-virt; findmnt -T /nix/store"))
+    machine.wait_for_unit("nix-daemon.socket")
+    machine.succeed("test \"$(uname -m)\" = x86_64 && test \"$(. /etc/os-release; echo \"$ID\")\" = nixos")
+    assert machine.succeed("systemd-detect-virt").strip() in ("kvm", "qemu")
+    machine.succeed("test \"$(findmnt -n -o FSTYPE /nix/.ro-store)\" = erofs")
+    print(machine.succeed("nixos-version && nix --version && uname -m && systemd-detect-virt && "
+                          "findmnt /nix/.ro-store && findmnt -T /nix/store"))
     machine.succeed("ip -j link show up | jq -e 'map(.ifname) == [\"lo\"]'")
     machine.fail("ip route get 192.0.2.1")
     machine.fail("ip -6 route get 2001:db8::1")
     machine.succeed("nix --extra-experimental-features nix-command config show --json | "
                     "jq -e '.sandbox.value == true and .[\"sandbox-fallback\"].value == false and "
                     ".substituters.value == [] and .builders.value == \"\"'")
-    machine.succeed(f"test ! -e {q(expected_out)}; test ! -L {q(expected_out)}")
+    machine.succeed(f"test ! -e {q(expected_out)} && test ! -L {q(expected_out)}")
     machine.fail(command("nix-store", "--check-validity", expected_out))
     machine.succeed(command("install", "-d", "-m755", work, f"{work}/build"))
-    checker = command("env", f"TMPDIR={work}/build", "bash", f"{source}/scripts/test-nix-package.sh", nixpkgs,
+    checker = command("env", f"TMPDIR={work}/build", "NIX_CONFIG=store = daemon", "bash",
+                      f"{source}/scripts/test-nix-package.sh", nixpkgs,
                       f"{inputs}/release-pins.json", f"{inputs}/{archive_name}", f"{inputs}/manifest.json",
                       f"{inputs}/manifest.json.sig", f"{inputs}/allowed-signers")
     report = machine.succeed(checker, timeout=420)
     assert f"Output {expected_out}\n" in report, report
     assert re.search(r"^NAR hash \S+$", report, re.M), report
-    print(f"Rehearsal {rehearsal_id}:\n{report}")
+    closure = machine.succeed(f"set -o pipefail; nix-store --query --requisites {q(expected_out)} | LC_ALL=C sort | sha256sum").split()[0]
+    print(f"Rehearsal {rehearsal_id}:\n{report}\nRuntime closure path list SHA-256: {closure}")
 
 
 def setup_desktop():
@@ -393,11 +423,11 @@ def setup_desktop():
     desktop.update(HOME=home, USER="demo", LOGNAME="demo", LANG="C.UTF-8", REX_GUI_MOTION="off")
     desktop.setdefault("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + desktop["XDG_RUNTIME_DIR"] + "/bus")
     assert desktop["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=" + desktop["XDG_RUNTIME_DIR"] + "/bus"
-    desktop["PATH"] = f"{profile}/bin:" + desktop["PATH"]
-    desktop["XDG_DATA_DIRS"] = f"{profile}/share:" + desktop.get("XDG_DATA_DIRS", "/run/current-system/sw/share")
+    assert f"{profile}/bin" in desktop["PATH"].split(":"), "Xfce login PATH omitted the user Nix profile"
+    assert f"{profile}/share" in desktop["XDG_DATA_DIRS"].split(":"), "Xfce login data dirs omitted the user Nix profile"
     machine.wait_until_succeeds(user("wmctrl", "-m"), timeout=45)
     assert "Xfwm4" in machine.succeed(user("wmctrl", "-m"))
-    machine.succeed("test ! -e /home/demo/.ssh; test ! -e /home/demo/.config/rex-gui; test ! -e /home/demo/.nix-profile")
+    machine.succeed("test ! -e /home/demo/.ssh && test ! -e /home/demo/.config/rex-gui && test ! -e /home/demo/.nix-profile")
     machine.succeed(user("nix-env", "--profile", profile, "--install", expected_out, "--option", "substitute", "false",
                          "--option", "builders", ""), timeout=60)
     machine.succeed(user("desktop-file-validate", launcher_path))
@@ -430,8 +460,9 @@ def setup_ssh():
     machine.succeed(user("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{home}/.ssh/qualification"))
     machine.succeed(user("install", "-m600", f"{home}/.ssh/qualification.pub", f"{home}/.ssh/authorized_keys"))
     machine.succeed(command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{ssh_dir}/host"))
-    host_public = machine.succeed(f"cut -d ' ' -f 1,2 {ssh_dir}/host.pub").strip()
-    put(f"{home}/.ssh/known_hosts", f"[127.0.0.1]:2222 {host_public}")
+    # Pin the generated key without copying even its public bytes into the driver log.
+    known_hosts = user("sh", "-c", 'umask 077; cat > "$HOME/.ssh/known_hosts"')
+    machine.succeed(f"{{ printf '%s ' '[127.0.0.1]:2222'; cut -d ' ' -f 1,2 {ssh_dir}/host.pub; }} | {known_hosts}")
     put(f"{home}/.ssh/config", f"""Host 127.0.0.1
     IdentityFile {home}/.ssh/qualification
     IdentitiesOnly yes
@@ -448,28 +479,40 @@ def setup_ssh():
 
 def rejection_checks(ssh_endpoint, ssh_wire, local_endpoint):
     # Keep the original known_hosts, but replace the actual server key.
-    machine.succeed(f"systemctl stop sshd.service; rm {ssh_dir}/host {ssh_dir}/host.pub")
+    machine.succeed(f"systemctl stop sshd.service && mv {ssh_dir}/host {ssh_dir}/original && "
+                    f"mv {ssh_dir}/host.pub {ssh_dir}/original.pub")
     machine.succeed(command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{ssh_dir}/host"))
     start_sshd()
     before = machine.succeed(command("cat", ssh_wire))
-    wrong_key = machine.fail(user("timeout", "20", f"{profile}/bin/rex-tui", "-S", ssh_endpoint, "ls"), timeout=25)
-    assert "host key has changed" in wrong_key.lower(), wrong_key
+    wrong_key = user("timeout", "20", f"{profile}/bin/rex-tui", "-S", ssh_endpoint, "ls") + " 2>&1"
+    status, output = machine.execute(wrong_key, timeout=25)
+    assert status == 1 and "host key has changed" in output.lower(), f"Expected changed key refusal, got {status}: {output}"
     wrong_window, wrong_pid = launch_gui("changed-key", ssh_endpoint, f"{work}/no-local")
-    machine.wait_for_text(r"(?i)SSH host key has changed", timeout=30)
+    machine.wait_for_text(r"(?i)SSH host key\s+has changed", timeout=30)
     close_window(wrong_window, wrong_pid)
     assert machine.succeed(command("cat", ssh_wire)) == before, "The changed SSH key reached the fixture"
-    machine.succeed("systemctl stop rex-ox-test-fixture.service")
+    print("Both clients rejected a changed SSH host key.")
+
+    machine.succeed(f"systemctl stop sshd.service rex-ox-test-fixture.service && "
+                    f"mv -f {ssh_dir}/original {ssh_dir}/host && mv -f {ssh_dir}/original.pub {ssh_dir}/host.pub")
+    units.remove("rex-ox-test-fixture.service")
+    start_sshd()
     machine.wait_until_succeeds(f"test ! -S {socket} || ! ss -H -lx | grep -Fq {socket}", timeout=15)
-    offline = user("timeout", "20", f"{profile}/bin/rex-tui", "-S", local_endpoint, "ls")
-    status, output = machine.execute(offline, timeout=25)
-    assert status == 1 and "Error:" in output, f"Expected stopped fixture refusal, got {status}: {output}"
-    print("Both clients rejected a changed SSH host key. TUI rejected a stopped local fixture.")
+    for route, endpoint in (("unix", local_endpoint), ("ssh", ssh_endpoint)):
+        offline = user("timeout", "20", f"{profile}/bin/rex-tui", "-S", endpoint, "ls") + " 2>&1"
+        status, output = machine.execute(offline, timeout=25)
+        assert status == 1 and "Error:" in output, f"Expected stopped fixture refusal, got {status}: {output}"
+        wid, pid = launch_gui(f"stopped-{route}", endpoint, f"{work}/no-local")
+        machine.wait_for_text(r"(?i)Could not establish a connection|SSH could not open a connection", timeout=30)
+        close_window(wid, pid)
+        print(f"Both clients rejected the stopped fixture over {route}.")
 
 
 def qualify():
     build_package()
     setup_desktop()
     machine.succeed(f"chown demo {work}; chmod 700 {work}")
+    desktop["TMPDIR"] = work
     machine.succeed(user("mkdir", "-m700", f"{work}/fixture", f"{work}/no-local"))
     put(f"{work}/fixture/init.lua", "-- Private qualification fixture.")
     start_unit("fixture", rex, "server", "run", "--listen", f"unix://{socket}", "--state-dir", f"{work}/fixture/state",
@@ -480,14 +523,14 @@ def qualify():
     server_version = json.loads(machine.succeed(rex_command("api", "call", "server.version", "{}")))
     assert server_version["rex_version"] == "1.0.1", server_version
     prompt = "NIX DEMO"
-    response = machine.succeed(rex_command("new", "--json", session, "--", "env", f"PS1={prompt} > ", "ENV=/dev/null",
-                                           "/bin/sh", "-i"))
+    response = machine.succeed(rex_command("new", "--json", session, "-c", home, "--", "env", f"PS1={prompt} > ",
+                                           "ENV=/dev/null", "/bin/sh", "-i"))
     session_id = json.loads(response)["session_id"]
     assert session_id, response
     setup_ssh()
 
     gui_local, wire = start_relay("gui-local")
-    gui, pid = launch_gui("gui-local", None, str(PurePosixPath(gui_local).parent))
+    gui, pid = launch_gui("gui-local", None, str(Path(gui_local).parent))
     prompt = prompt_check(gui, "rex-gui", "Unix", session_id, wire, prompt)
     driver = machine.succeed(f"grep -o '/nix/store/[^ ]*/libvulkan_lvp.so' /proc/{pid}/maps | sort -u").strip()
     assert driver, "The X11 GUI did not map Mesa lavapipe"
@@ -514,11 +557,14 @@ def qualify():
     prompt_check(tui, "rex-tui", "SSH", session_id, tui_wire, prompt)
     close_window(tui, pid)
     rejection_checks(gui_ssh, gui_wire, f"unix://{tui_local}")
+    print("Portal qualification covers GTK FileChooser on X11. Other portal interfaces were not qualified.")
 
 
 try:
     qualify()
 finally:
     if units:
-        machine.succeed(command("systemctl", "stop", "sshd.service", *reversed(units)))
-        machine.succeed(command("rm", "-rf", "--", ssh_dir, f"{home}/.ssh", work))
+        try:
+            machine.succeed(command("systemctl", "stop", "sshd.service", *reversed(units)))
+        finally:
+            machine.succeed(command("rm", "-rf", "--", ssh_dir, f"{home}/.ssh", work))
