@@ -44,7 +44,7 @@ your `PATH` if it is the pinned minor version, then asks `mise`. If you use
 `mise`, `mise install zig` in the checkout installs the pin and `mise which zig`
 prints its path.
 
-From a checkout of `main` (or a tagged release once published):
+From a checkout of `main` or a release tag such as `v1.0.0`:
 
 ```sh
 export ZIG=/absolute/path/to/zig
@@ -79,8 +79,7 @@ git archive HEAD | tar -x -C rex-ox-source
 cd rex-ox-source
 ```
 
-Once a release tag such as `v1.0.0` exists, export that tag into a fresh
-directory instead:
+To export a release tag such as `v1.0.0` into a fresh directory instead:
 
 ```sh
 mkdir rex-ox-1.0.0
