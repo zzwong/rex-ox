@@ -42,6 +42,7 @@ run_step() {
             python3 -I -B scripts/test-release-payload.py
             python3 -I -B scripts/test-smoke-linux-pixels.py
             bash scripts/test-linux-runtime-inputs.sh
+            bash scripts/test-linux-deb-qualification.sh
             sh scripts/test-install-release.sh
             python3 -I -B scripts/test-workflows.py
             python3 -I -B scripts/test-maintainer-release.py
