@@ -102,6 +102,7 @@ fn eligibility_matrix_is_independent_of_alert_and_tab_channels() {
 #[test]
 fn desktop_id_matches_the_packaged_entry_and_icon() {
     let entry = include_str!("../../../../packaging/linux/io.github.zzwong.RexOx.desktop");
+    assert_eq!(entry.lines().find_map(|line| line.strip_prefix("Name=")), Some("Rex Ox"));
     assert!(entry.lines().any(|line| line.strip_prefix("StartupWMClass=") == Some(crate::DESKTOP_APP_ID)));
     assert!(entry.lines().any(|line| line.strip_prefix("Icon=") == Some(crate::DESKTOP_APP_ID)));
     let icon = include_bytes!("../../../../packaging/linux/icons/hicolor/256x256/apps/io.github.zzwong.RexOx.png");

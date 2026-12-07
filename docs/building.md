@@ -102,8 +102,9 @@ scripts/install-local.sh
 ```
 
 The script builds both clients, installs them in Cargo's bin directory
-(`~/.cargo/bin` by default), and puts Rex in the app launcher with its icon.
-It needs Python 3.11 or newer. Set `CARGO_INSTALL_ROOT` (or `CARGO_HOME`) to
+(`~/.cargo/bin` by default), and adds the app to your launcher. The launcher
+shows **Rex Ox** on `main` and **Rex** when you build `v1.0.0`. The script
+needs Python 3.11 or newer. Set `CARGO_INSTALL_ROOT` (or `CARGO_HOME`) to
 choose a different Cargo root, and `XDG_DATA_HOME` to choose where the
 launcher and icons go. Run `scripts/install-local.sh --status` for a
 read-only check of install ownership, `PATH` shadowing, and package-manager
@@ -390,10 +391,10 @@ and receipts are still in place.
 
 ### Check the copy you opened
 
-Open **About Rex** and look under **How to update**. Rex checks the copy you
-opened, even if your shell finds a different copy first. This does not check
-for a newer version or change the install. If Rex cannot identify the copy,
-use the same installer or package manager you used to install it.
+Open **About Rex Ox** and look under **How to update**. The app checks the
+copy you opened, even if your shell finds a different copy first. This does
+not check for a newer version or change the install. If the app cannot
+identify the copy, use the original installer or package manager.
 
 From a trusted checkout, set `pid` to the process ID of a native `rex-gui`
 process in your namespace. Run this as the same user:
@@ -406,19 +407,19 @@ This reports JSON for the open executable, regardless of which copy comes
 first on `PATH` or which install roots the shell sets. The `kind`, `reason`,
 and `guidance` fields explain the result. For an intact receipt or release
 generation, `running_version` and `selected_version` show whether you need to
-reopen Rex. The report uses `null` for versions it cannot establish. A
-`path_shadowed` warning does not change the ownership of the running copy.
+reopen Rex Ox. The report uses `null` for versions it cannot establish.
+A `path_shadowed` warning does not change ownership of the running copy.
 
 The helper reads local files and checks the configured system package
 databases. It queries RPM through Bubblewrap with read-only mounts and no
 network. If Bubblewrap cannot run or a package database cannot answer a
-read-only query, Rex cannot rule out package ownership. It checks Nix output
-registration through the local Nix daemon.
+read-only query, the helper cannot rule out package ownership. It checks
+Nix output registration through the local Nix daemon.
 
 Do not use this command to inspect a Flatpak process from the host. The
 helper checks its own sandbox identity. The app must run the helper inside
 the launching sandbox; it never retries on the host. If the app cannot run
-the system Python interpreter, **About Rex** shows general update guidance.
+the system Python interpreter, **About Rex Ox** shows general update guidance.
 
 `pending: busy` means an installer holds a bin or data root lock. The
 helper does not detect a source rebuild that holds only the HOME lock.
@@ -435,10 +436,10 @@ for comparison. It does not grant permission to change the install.
 script against its build inputs. `capabilities.recover` is true only when
 there is also an interrupted operation the verified script can finish with
 `--recover`. If a cancellation is already recorded, that command completes
-the cancellation. If the prepared files are missing or changed, Rex offers
-`--rollback` instead. If the selected release needs confirmation and the
-previous release is missing or changed, Rex offers `--confirm` without
-`--rollback`. **About Rex** shows commands only after verifying the script
+the cancellation. If the prepared files are missing or changed, the app
+shows `--rollback` instead. If the selected release needs confirmation and
+the previous release is missing or changed, the app shows `--confirm` without
+`--rollback`. **About Rex Ox** shows commands only after verifying the script
 and install paths. If it cannot verify the script, use the original
 trusted installer with the original `REX_OX_BIN` and `XDG_DATA_HOME`. A first
 install has no previous release to roll back to. If a rollback rename is
@@ -460,29 +461,31 @@ the dev profile. Do not distribute this fixture binary. The build rejects
 these inputs in release profiles. The running GUI does not read trust
 inputs from settings, arguments, or environment variables.
 
-### Install a verified update from About Rex
+### Install a verified update from About Rex Ox
 
-This path is only for enrolled test tarballs. The public build does not
+This path is only for enrolled test tarballs. Older builds use **About Rex**
+and **Restart Rex** for the window and button. The public build does not
 check for or install releases.
 
-1. Open **About Rex** and choose **Check for updates**. Rex shows the
+1. Open **About Rex Ox** and choose **Check for updates**. The app shows the
    running and offered versions before it downloads the package.
-2. Choose **Install update**. Rex checks the offered release again and
+2. Choose **Install update**. The app checks the offered release again and
    switches both clients and their launcher together. **Cancel install**
-   can stop the install before Rex starts the switch. If the switch has
+   can stop the install before the switch starts. If the switch has
    started, wait for the result before doing anything else.
-3. Choose **Later** to keep working. To reopen the GUI on the same
-   desktop and profile, choose **Restart Rex**, then **Restart now**.
+3. Choose **Later** to keep working. To reopen the app on the same
+   desktop and profile, choose **Restart Rex Ox**, then **Restart now**.
    The confirmation starts on **Cancel**. Your Rex sessions and running
-   `rex-tui` stay open. Finish any transfers and close your other Rex
-   windows before restarting. If you started Rex with special launch
-   options, close it and reopen it the same way.
+   `rex-tui` stay open. Finish any transfers and close your other Rex Ox
+   windows before restarting. If you used special launch options, close
+   the app and reopen it the same way.
 4. Reopen `rex-tui` yourself. Try both clients before choosing **Keep this
    version**. If the new clients fail, choose **Use previous version** or
-   run the offline rollback command shown in **About Rex** before restart.
-   If Rex says the selected version cannot restart automatically, close it
-   and open Rex from your launcher. A failed restart does not confirm the
-   release or change the selection.
+   run the offline rollback command shown in **About Rex Ox** before
+   restarting. If the selected version cannot restart automatically, close
+   the app and run `rex-gui` from this install. You can also open **Rex Ox**
+   from your launcher if it lists the app. Older versions appear as **Rex**.
+   A failed restart does not confirm the release or change the selection.
 
 Save the recovery command before restarting. The recovery script lives
 outside the selected version and finds both original roots. It can show
@@ -493,14 +496,14 @@ cannot rename the selection, use `--previous-bin` to find both earlier
 executables and run them directly. If an install ends without an answer,
 check `--status` rather than trying it again.
 
-Install locks coordinate Rex processes and installers; they do not protect
+Install locks coordinate update checks and installers. They do not protect
 against another program running as your user replacing install directories.
 
 Keep enough space for the compressed download, its unpacked files, and
-both clients' existing generations. Rex does not prune old generations.
-Back up both roots and your settings before testing. An update cannot
-recover files from a failed disk or restore the identity of a replaced
-install directory.
+both clients' existing generations. The installer does not prune old
+generations. Back up both roots and your settings before testing. An update
+cannot recover files from a failed disk or restore the identity of a
+replaced install directory.
 
 ### Rehearse a signed tarball update
 

@@ -171,6 +171,8 @@ session if reopening is on and the saved host is still This Computer or a
 configured host. With no `-S`, the lab's own socket comes from
 `REX_RUNTIME_DIR`, and the kit refuses a binary that doesn't read
 that variable, which would look for the installed server's socket instead.
+`gui start` waits for the **Rex Ox** workspace title. When checking an older
+build, add `--legacy-title` to also accept **Rex**.
 
 And a `rex-tui` transcript, against the same server:
 
@@ -242,6 +244,31 @@ check fails. It prints the path of the lab files: client versions and hashes
 in `clients.txt`, `shots/gui-before.png` and `shots/gui-after.png`, pane
 captures, `tui.last-grid.json`, and the PTY transcript. Save the evidence
 you need, then remove the stopped lab directory.
+
+### Check the desktop launcher
+
+Use a disposable managed X11 desktop and a separate native Wayland desktop.
+Start the desktop shell with the lab's scrubbed environment. Set its
+`HOME`, XDG roots and `REX_RUNTIME_DIR` to the lab's paths and leave
+`REX_SERVER` and `REX_SOCKET` unset. A pinned launcher then uses the
+isolated server and profile. `gui start` only sets that environment for the
+client it starts.
+
+Install the baseline, pin its entry by desktop ID
+(`io.github.zzwong.RexOx.desktop`), and close the baseline client. Upgrade
+with the same installer and roots, then look for one **Rex Ox** entry and
+launch it from the existing favorite. Check the version in **About Rex Ox**,
+then launch the favorite again and check that it raises the same workspace.
+Check the label again after refreshing the shell. A fresh install in a
+clean profile also needs one entry.
+
+Open a second workspace, **Settings**, **About Rex Ox** and
+**Rex Ox Diagnostics**. Check that the taskbar or dock groups them under the
+same entry. On X11, use `xprop` to check both fields of `WM_CLASS` match
+`StartupWMClass`. On headless GNOME, use `Gnome.result` to confirm the
+windows are native Wayland and that `Shell.WindowTracker` maps them to the
+desktop ID. Xvfb without a desktop shell and the GTK relaunch fixture do
+not prove launcher grouping.
 
 ## Qualify persistent local server startup
 
@@ -682,13 +709,14 @@ desktop check.
 
 ## Run the guided laptop hardware checks
 
-The kit opens a disposable Rex fixture window on the laptop's desktop. Allow
-20–30 minutes with a two-finger touchpad, a wheel mouse if available, a second
-monitor at a different scale and an already-running input method. Connect the
-monitor and configure the IME before starting. Keep the launcher visible next
-to the fixture for the timed prompts; focus the fixture while performing an
-instruction and leave it in front for its screenshot. Use only the displayed
-synthetic text and keep unrelated windows out of the screenshots.
+The kit opens a disposable Rex Ox fixture window on the laptop's desktop.
+Allow 20–30 minutes with a two-finger touchpad, a wheel mouse if available,
+a second monitor at a different scale and an already-running input method.
+Connect the monitor and configure the IME before starting. Keep the launcher
+visible next to the fixture for the timed prompts; focus the fixture while
+performing an instruction and leave it in front for its screenshot. Use only
+the displayed synthetic text and keep unrelated windows out of
+the screenshots.
 
 These checks are optional. Build the release clients first, then stage the kit:
 
@@ -1033,7 +1061,7 @@ So a Shift+right-click is `keydown:Shift_L rclick keyup:Shift_L`.
 
 ### Window focus
 
-`gui start` waits for the new Rex window to take focus on both displays.
+`gui start` waits for the new workspace window to take focus on both displays.
 On bare Xvfb this gives the window X input focus without resizing it, so
 `rex-gui` draws it active and treats the visible tab as seen. Xvfb has no
 window manager to focus a second window, or to return focus after it
@@ -1851,7 +1879,10 @@ tab's close button), the sidebar (the toggle, the top row's +, a tab row and
 its close button, a session's + and its label, the filter button, New
 Session, Add Remote Host), a pane's header (split right, split down, zoom,
 close), the palette (open a row, Esc), the keys for new tab, split, Go to
-Tab, close pane and Undo Close, and the Settings and About windows.
+Tab, close pane and Undo Close, and the **Settings** and **About Rex Ox**
+windows. Smoke checks the workspace title and opens **About Rex Ox** from
+both the palette and **Settings > General > App Version > Updates**. Both
+entry points must use the same About window.
 
 Controls are found by name, not by fixed coordinates. The window reports
 where they are when `REX_GUI_BOUNDS` names a file, which `gui start --bounds`
@@ -1883,8 +1914,8 @@ The test uses the app's element IDs and bounds instead.
 
 The window's rectangles are in its own pixels, so the test adds the window's
 screen origin: the X window's origin or the Wayland buffer's origin, not
-the GNOME frame's. After each GNOME launch, smoke focuses Rex and parks the
-pointer inside the terminal stage before using the reported bounds. It
+the GNOME frame's. After each GNOME launch, smoke focuses the app and parks
+the pointer inside the terminal stage before using the reported bounds. It
 gives each pointer move time to draw a frame and waits at least 160 ms
 between pressing and releasing. A tab's close button still takes two clicks
 within 2.5 s: the first arms it. The second is looked up again, since an
@@ -2849,7 +2880,7 @@ ratio within the requested cells and is drawn below text and selection. Use
 
 `--help` lists the formats (RGBA, RGB, PNG), chunking, z layers, source
 rectangles and offsets. If a second window had focus, use `activate` to
-return it to the Rex window before comparing colours.
+return it to the workspace window before comparing colours.
 
 ## Launch and residency
 
@@ -3014,7 +3045,7 @@ rejects scratch paths under directories not owned by you or root, or
 under shared-writable directories without the sticky bit. The
 `rex-lab` directory itself must be yours and not writable by others.
 The Xvfb display uses its own authorization cookie, and headless GNOME uses
-its own bus and Wayland socket. The driver focuses the Rex window and
+its own bus and Wayland socket. The driver focuses the workspace window and
 fills the display before confirming a paint in every pane. Settings and
 reopen state are fresh for each launch. With `--compare`, the two
 binaries launch back-to-back for each case and repetition; the order
@@ -3250,15 +3281,15 @@ a quick relay restart, a dropped create reply, a held key reply past its
 deadline, a passive observer outage, and failed and overlapping host
 preflights. A fresh app launch and a round trip between the private hosts
 check that an old capture is gone. The driver samples quiet GUI resources
-with Diagnostics closed. Only the scrubbed phase and resource summaries
-are intended for sharing. With `--evidence DIR`, the driver saves a
-synthetic UI still after checking the clipboard. Review it before sharing.
+with **Rex Ox Diagnostics** closed. Only the scrubbed phase and resource
+summaries are intended for sharing. With `--evidence DIR`, the driver saves
+a synthetic UI still after checking the clipboard. Review it before sharing.
 Use `--expiry` to include an equal-length sample after natural expiry.
 
 Use the same release build for a short retention run at each pin and for a
 30-minute X11 run at r25. Add `--skip-transfer` at r20. The optional receipt
 checkpoints arm and clear across repeat cycles, and a run of at least 11
-minutes also checks natural expiry while Diagnostics is closed.
+minutes also checks natural expiry while **Rex Ox Diagnostics** is closed.
 
 ```sh
 python3 -I -B tools/lab/retention_soak.py receipt-soak-r25 \

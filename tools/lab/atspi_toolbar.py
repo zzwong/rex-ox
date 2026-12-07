@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lab as kit
 from atspi_probe import PrivateAtspi, children
+from core import WORKSPACE_TITLE
 from smoke import Failed, Rect, Smoke
 
 FIRST = "First lab tab"
@@ -56,7 +57,7 @@ class ToolbarProbe(Smoke):
                       bounds=self.bounds.path, api_revision=self.api_revision, gui_path=self.gui_path,
                       x11_session_bus=self.backend == "x11")
         self.pid = self.lab.load()["procs"]["gui"]["pid"]
-        window = self.display.wait_for_window("Rex", self.pid)
+        window = self.display.wait_for_window(WORKSPACE_TITLE, self.pid)
         self.display.activate(window)
         if self.backend == "gnome":
             x, y, w, h = self.display.window_buffer_rect(window)

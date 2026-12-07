@@ -220,7 +220,8 @@ def install_generation(managed, stream, release, state, old):
     target = managed.reserve_update(incoming, floor, arch, previous)
     managed.journal(target, base=managed.current(), bootstrap=bootstrap, old=old)
     managed.recover()
-    print(f"Rex Ox {version} is ready. Open Rex again when you're ready.")
+    print(f"Rex Ox {version} is ready. Run rex-gui from this install or choose Rex Ox in your launcher. "
+          "Older versions may appear as Rex.")
     if previous:
         print("Open both clients. If they work, run --confirm. If they do not, run --rollback.")
     ownership.warn_shadowing(managed.bin)

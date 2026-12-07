@@ -1,4 +1,4 @@
-//! The About Rex window: versions, manual update checks and the project changelog.
+//! The About Rex Ox window: versions, manual update checks and the project changelog.
 
 use std::{
     sync::Arc,
@@ -8,6 +8,7 @@ use std::{
 use gpui_kit::{prelude::*, *};
 
 use crate::{
+    ABOUT_REX_OX, DESKTOP_APP_ID, DESKTOP_APP_NAME, RESTART_REX_OX,
     chrome::{client_frame_insets, frame_corner_radii, window_frame},
     diagnostics::Report,
     icons::{APP_LOGO, IconName, compact, icon, sized},
@@ -28,7 +29,7 @@ const HEIGHT: f32 = 508.0;
 /// How long the copy confirmation stays under the button.
 const COPIED: Duration = Duration::from_millis(3600);
 
-/// What invoking About Rex does.
+/// What invoking About Rex Ox does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Show {
     /// Nothing is showing it: open a window.
@@ -315,11 +316,11 @@ impl AboutWindow {
                     Eligibility::Ready(prepared) => updates::restart::start(&status, prepared, cx).err().unwrap_or(""),
                     Eligibility::Manual => {
                         about.manual_restart = true;
-                        "This version cannot restart automatically. Close Rex and reopen it from your launcher."
+                        "This version cannot restart automatically. Close Rex Ox and reopen it from your launcher. Older versions appear as Rex."
                     }
                     Eligibility::Changed => {
                         about.refresh_required = true;
-                        "Couldn't verify the installed version. Reopen About Rex to check which version is installed."
+                        "Couldn't verify the installed version. Reopen About Rex Ox to check which version is installed."
                     }
                 };
                 cx.notify();
@@ -395,9 +396,7 @@ impl AboutWindow {
     fn render_install(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let text = match &self.install {
             InstallGuidance::Reading => "Checking how this copy was installed…",
-            InstallGuidance::Unavailable => {
-                "Rex could not identify this copy. Update it the same way you installed it."
-            }
+            InstallGuidance::Unavailable => "Couldn't identify this copy. Update it the same way you installed it.",
             InstallGuidance::Ready(status) if status.needs_restart() && status.can_roll_back() => "",
             InstallGuidance::Ready(status) => status.guidance(),
         };
@@ -405,7 +404,7 @@ impl AboutWindow {
         if let InstallGuidance::Ready(status) = &self.install {
             details = details.child(format!("Install method: {}", status.install_method()));
             if status.path_shadowed() {
-                details = details.child("Your shell finds a different copy of Rex first.");
+                details = details.child("Your shell finds a different copy of rex-gui first.");
             }
         }
         let commands = match &self.install {
@@ -438,7 +437,7 @@ impl AboutWindow {
         let message = if !self.mutation_message.is_empty() {
             self.mutation_message.to_owned()
         } else if let Some(version) = status.selected_version().filter(|_| restart) {
-            format!("Version {version} is installed. Restart Rex to use it. Your sessions keep running.")
+            format!("Version {version} is installed. {RESTART_REX_OX} to use it. Your sessions keep running.")
         } else if status.can_keep() && !self.refresh_required {
             "Reopen rex-tui yourself and try both clients before keeping this version.".into()
         } else {
@@ -505,7 +504,7 @@ impl AboutWindow {
                 .child(
                     kit::dialog_button(
                         "about-restart",
-                        "Restart Rex",
+                        RESTART_REX_OX,
                         ButtonStyle::Primary,
                         enabled,
                         theme,
@@ -742,9 +741,24 @@ impl Render for AboutWindow {
                     .pt(px(22.0))
                     .pb(px(20.0))
                     .child(img(APP_LOGO).size(px(96.0)).flex_shrink_0())
-                    .child(div().mt(px(12.0)).text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child("Rex"))
+                    .child(
+                        div()
+                            .mt(px(12.0))
+                            .text_size(px(17.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(DESKTOP_APP_NAME),
+                    )
                     .child(line(version))
                     .child(line(server))
+                    .child(
+                        div()
+                            .w_full()
+                            .whitespace_normal()
+                            .text_center()
+                            .text_size(px(12.0))
+                            .text_color(color(theme.muted))
+                            .child("Unofficial client for Rex. Not affiliated with or endorsed by Superlogical."),
+                    )
                     .child(self.render_install(&theme, cx))
                     .child(div().mt(px(4.0)).child(self.render_changelog(&theme)))
                     .child(
@@ -796,14 +810,14 @@ fn open_window(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<Win
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
         window_min_size: Some(size(px(WIDTH), px(HEIGHT))),
         is_resizable: false,
-        app_id: Some("io.github.zzwong.RexOx".into()),
+        app_id: Some(DESKTOP_APP_ID.into()),
         icon: crate::icons::window_icon(cx.compositor_name()),
         window_decorations: Some(WindowDecorations::Client),
         window_background: WindowBackgroundAppearance::Transparent,
         ..gpui_kit::component::TitleBar::window_options()
     };
     let handle = cx.open_window(options, |window, cx| {
-        window.set_window_title("About Rex");
+        window.set_window_title(ABOUT_REX_OX);
         cx.new(|cx| AboutWindow::new(report, theme, window, cx))
     })?;
     cx.activate(true);
@@ -979,7 +993,7 @@ mod tests {
                 })
                 .unwrap()
         });
-        feed.assert_idle("activating the About Rex button in Settings");
+        feed.assert_idle("activating the About Rex Ox button in Settings");
 
         app.update(|cx| owner.update(cx, |_, window, _| window.activate_window()).unwrap());
         assert!(app.update(|cx| owner.is_active(cx).unwrap()));
@@ -987,7 +1001,7 @@ mod tests {
         command(&mut app, Command::About);
         assert!(app.update(|cx| about.is_active(cx).unwrap()));
         assert_eq!(app.windows().iter().filter(|w| w.downcast::<AboutWindow>().is_some()).count(), 1);
-        feed.assert_idle("deactivating and raising About Rex");
+        feed.assert_idle("deactivating and raising About Rex Ox");
 
         let key = |app: &mut TestApp, key| {
             app.update(|cx| cx.update_window(about.into(), |_, window, cx| press(window, cx, key)).unwrap());
@@ -1000,7 +1014,7 @@ mod tests {
         feed.assert_idle("typing with Check for updates focused");
         app.advance_clock(day);
         drive(&mut app, &rt);
-        feed.assert_idle("idle eligible About Rex timers");
+        feed.assert_idle("idle eligible About Rex Ox timers");
 
         let cancel = app.update(|cx| {
             about
@@ -1116,7 +1130,18 @@ mod tests {
         press(&mut app, "enter");
         assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "Enter reaches Cancel check");
         press(&mut app, "escape");
-        assert!(app.windows().is_empty(), "Escape closes About Rex");
+        assert!(app.windows().is_empty(), "Escape closes About Rex Ox");
+    }
+
+    #[::core::prelude::v1::test]
+    fn about_window_uses_the_desktop_title() {
+        let app = TestAppContext::single();
+        let handle = app.update(|cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            open_window(report, Theme::kiln(), cx).unwrap()
+        });
+        let mut window = VisualTestContext::from_window(handle.into(), &app);
+        assert_eq!(window.window_title().as_deref(), Some("About Rex Ox"));
     }
 
     #[::core::prelude::v1::test]

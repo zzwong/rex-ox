@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lab as kit
 from atspi_probe import PrivateAtspi, walk
+from core import WORKSPACE_TITLE, WORKSPACE_TITLES_WITH_LEGACY
 from gnome import Gnome
 from smoke import Smoke, tailscale_fixture
 from terminal_privacy_fixture import INPUT, MARKER, publish
@@ -236,7 +237,8 @@ class Qualification(Smoke):
         child = self.lab.spawn("gui", [self.binary, "-S", kit.endpoint(self.lab, True), self.SESSION], env)
         self.pid = child.pid
         self.tree.pid = child.pid
-        self.display.wait_for_window("Rex", child.pid)
+        titles = WORKSPACE_TITLES_WITH_LEGACY if self.args.baseline else WORKSPACE_TITLE
+        self.display.wait_for_window(titles, child.pid)
         self.wait_for("GUI PID on private AT-SPI registry", lambda: self.bus.app(child.pid))
         self.wait_for("Panes group on private AT-SPI bus", lambda: self.tree.read()["panes"])
 

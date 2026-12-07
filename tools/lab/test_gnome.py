@@ -47,39 +47,47 @@ class GnomeFocusTests(unittest.TestCase):
         with (patch.object(self.gnome, "window_of", side_effect=[None, 7, 7]) as window_of,
               patch.object(self.gnome, "take_focus", side_effect=[False, True]) as take,
               patch("gnome.time.sleep")):
-            self.gnome.wait_for_window("Rex", 123)
-        self.assertEqual(window_of.call_args_list, [call(123, "Rex")] * 3)
+            self.gnome.wait_for_window("Rex Ox", 123)
+        self.assertEqual(window_of.call_args_list, [call(123, "Rex Ox")] * 3)
         self.assertEqual(take.call_args_list, [call(7, fullscreen=False)] * 2)
 
     def test_wait_for_window_reports_a_window_that_never_appears(self):
         with (patch.object(self.gnome, "window_of", return_value=None),
               patch("gnome.time.sleep"), patch("gnome.time.monotonic", side_effect=[0.0, 0.0, 21.0]),
-              self.assertRaisesRegex(SystemExit, r"no focused 'Rex' window for pid 123")):
-            self.gnome.wait_for_window("Rex", 123)
+              self.assertRaisesRegex(SystemExit, r"no focused 'Rex Ox' window for pid 123")):
+            self.gnome.wait_for_window("Rex Ox", 123)
 
     def test_focus_window_passes_the_window_and_fullscreen_on(self):
         with (patch.object(self.gnome, "window_of", return_value=9) as window_of,
               patch.object(self.gnome, "take_focus", return_value=True) as take):
-            self.assertTrue(self.gnome.focus_window(123, title="Rex", fullscreen=True))
-        window_of.assert_called_once_with(123, "Rex")
+            self.assertTrue(self.gnome.focus_window(123, title="Rex Ox", fullscreen=True))
+        window_of.assert_called_once_with(123, "Rex Ox")
         take.assert_called_once_with(9, fullscreen=True)
 
     def test_focus_window_without_a_matching_window_is_not_focused(self):
         with (patch.object(self.gnome, "window_of", return_value=None),
               patch.object(self.gnome, "take_focus") as take):
-            self.assertFalse(self.gnome.focus_window(123, title="Rex"))
+            self.assertFalse(self.gnome.focus_window(123, title="Rex Ox"))
         take.assert_not_called()
 
     # What reaches the shell.
 
     def test_window_of_matches_the_pid_and_a_title_a_host_may_extend(self):
         with patch.object(self.gnome, "result", return_value=7) as result:
-            self.assertEqual(self.gnome.window_of(123, "Rex"), 7)
+            self.assertEqual(self.gnome.window_of(123, "Rex Ox"), 7)
         js = result.call_args.args[0]
-        self.assertIn("w.get_pid() === 123", js)
-        self.assertIn('w.get_title() === "Rex"', js)
-        self.assertIn('w.get_title()?.startsWith("Rex \\u2014 ")', js)
+        self.assertIn('w.get_pid() === 123 && (w.get_title() === "Rex Ox"', js)
+        self.assertIn('w.get_title()?.startsWith("Rex Ox \\u2014 ")', js)
+        self.assertNotIn('w.get_title() === "Rex"', js)
         self.assertIn("w.get_id()", js)
+
+    def test_window_of_can_allow_both_titles_without_relaxing_pid_or_delimiter(self):
+        with patch.object(self.gnome, "result", return_value=7) as result:
+            self.assertEqual(self.gnome.window_of(123, ("Rex Ox", "Rex")), 7)
+        js = result.call_args.args[0]
+        self.assertIn('w.get_pid() === 123 && (w.get_title() === "Rex Ox"', js)
+        self.assertIn('w.get_title()?.startsWith("Rex Ox \\u2014 ")', js)
+        self.assertIn('w.get_title() === "Rex" || w.get_title()?.startsWith("Rex \\u2014 "))', js)
 
     def test_wait_for_window_keeps_polling_when_the_title_is_not_set(self):
         def window(js):
@@ -90,7 +98,7 @@ class GnomeFocusTests(unittest.TestCase):
         with (patch.object(self.gnome, "result", side_effect=window) as result,
               patch.object(self.gnome, "take_focus", return_value=True) as take,
               patch("gnome.time.sleep")):
-            self.gnome.wait_for_window("Rex", 123)
+            self.gnome.wait_for_window("Rex Ox", 123)
         self.assertEqual(result.call_count, 2)
         take.assert_called_once_with(7, fullscreen=False)
 

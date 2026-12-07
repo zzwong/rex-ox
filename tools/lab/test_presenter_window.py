@@ -32,11 +32,12 @@ class PresenterWindowTests(unittest.TestCase):
 
     def test_public_pane_window_is_found_without_a_title_prefix(self):
         app = SimpleNamespace(child=SimpleNamespace(pid=5), workspace=1)
-        app.windows = lambda: [(1, 5, "Rex", False), (2, 5, "Fixture pane title", False), (3, 7, "Other", False)]
+        workspace = (1, 5, "Rex Ox", False)
+        app.windows = lambda: [workspace, (2, 5, "Fixture pane title", False), (3, 7, "Other", False)]
         self.assertEqual(PaneWindowLab.window_of_presenter(app), 2)
-        app.windows = lambda: [(1, 5, "Rex", False), (3, 7, "Other", False)]
+        app.windows = lambda: [workspace, (3, 7, "Other", False)]
         self.assertIsNone(PaneWindowLab.window_of_presenter(app))
-        app.windows = lambda: [(1, 5, "Rex", False), (2, 5, "First", False), (3, 5, "Second", False)]
+        app.windows = lambda: [workspace, (2, 5, "First", False), (3, 5, "Second", False)]
         with self.assertRaisesRegex(ProbeFailure, "more than one pane window"):
             PaneWindowLab.window_of_presenter(app)
 
@@ -298,7 +299,7 @@ class PresenterWindowTests(unittest.TestCase):
     def test_public_window_identity_survives_suspension_but_rejects_duplicates(self):
         app = object.__new__(PublicTabLab)
         app.child = SimpleNamespace(pid=8)
-        rows = [(1, 8, "Rex", False), (2, 7, "Other — Tab Window", False)]
+        rows = [(1, 8, "Rex Ox", False), (2, 7, "Other — Tab Window", False)]
         app.windows = lambda: rows
         self.assertIsNone(app.find_presenter())
         rows.append((3, 8, "Lab Presented — Tab Window — Reconnecting…", False))

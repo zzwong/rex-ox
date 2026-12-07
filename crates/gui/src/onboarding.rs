@@ -47,16 +47,17 @@ use crate::{
 pub const FLAVOR: &str = "com.superlogical.onboarding.onboarding";
 /// The session the walkthrough shows in, as the Rex app names it.
 pub const SESSION_LABEL: &str = "Onboarding";
+const WALKTHROUGH_TITLE: &str = "Get started with Rex Ox";
 /// The walkthrough's steps, in the order they go. Empty is the first.
 pub const STEPS: [&str; 5] = ["", "appearance", "agents", "migrate", "finish"];
 /// What the migration page hands a coding agent.
 // The settings file's path is split across two literals because the guard on
 // LIVE_SETTINGS_FIELDS reads every "settings." in the app's source as a field
 // access, and would take it for one.
-pub const MIGRATE_PROMPT: &str = "Help me move my terminal setup to Rex. Look for my existing terminal and \
+pub const MIGRATE_PROMPT: &str = "Help me move my terminal setup to Rex Ox. Look for my existing terminal and \
 multiplexer configuration, such as ~/.config/ghostty/config, ~/.config/kitty/kitty.conf, ~/.config/wezterm, \
-~/.config/alacritty and ~/.tmux.conf. Summarize the font, theme and key bindings I use, then bring over whatever Rex \
-supports. rex-gui keeps its font, theme and shortcut settings in ~/.config/rex-gui/settings.json, and \
+~/.config/alacritty and ~/.tmux.conf. Summarize the font, theme and key bindings I use, then bring over what Rex Ox \
+supports. Rex Ox keeps its font, theme and shortcut settings in ~/.config/rex-gui/settings.json. \
 `rex --help` lists what the Rex CLI can do. Show me each change and ask me before you write any file.";
 
 /// Whether a block is the walkthrough's.
@@ -132,7 +133,7 @@ impl MigrationNotice {
         match self {
             Self::Started(agent) => format!("{} was already started for this walkthrough.", agent_name(agent)),
             Self::Unconfirmed => {
-                "A migration agent may already have started. Rex will not launch another for this walkthrough."
+                "A migration agent may already have started. Rex Ox won't launch another for this walkthrough."
                     .to_owned()
             }
         }
@@ -194,7 +195,7 @@ impl<'a> MigrationPage<'a> {
         } else if choice == Some(MigrationChoice::Skip) {
             "Using another agent? Copy the prompt and run it any time, in a Rex terminal or any other."
         } else {
-            "The selected agent looks for your terminal and multiplexer configuration and brings over what Rex \
+            "The selected agent looks for your terminal and multiplexer configuration and brings over what Rex Ox \
              supports. It shows each change and asks before writing a file."
         }
     }
@@ -964,8 +965,8 @@ impl Workspace {
             ));
         Page {
             hero: None,
-            title: "Get Started with Rex",
-            subtitle: "Pick how Rex looks, set up your coding agents, and bring over your existing terminal config if \
+            title: WALKTHROUGH_TITLE,
+            subtitle: "Pick how Rex Ox looks, set up your coding agents, and bring over your existing terminal config if \
                        you want to.",
             card: None,
             footer: footer.into_any_element(),
@@ -1031,7 +1032,7 @@ impl Workspace {
         );
         Page {
             hero: None,
-            title: "Customize the look and feel of Rex",
+            title: "Customize the look and feel of Rex Ox",
             subtitle: "Choose a color scheme, toolbar layout and theme.",
             card: Some(card),
             footer: self.footer(block, theme, cx),
@@ -1248,8 +1249,8 @@ impl Workspace {
             .gap(px(14.0));
         Page {
             hero: None,
-            title: "Migrate your config to Rex",
-            subtitle: "Choose your agent to find and migrate your config to Rex.",
+            title: "Migrate your config to Rex Ox",
+            subtitle: "Choose an agent to find your config and migrate it to Rex Ox.",
             card: Some(card(theme, PAGE_WIDTH, vec![body.into_any_element()])),
             footer: self.footer(block, theme, cx),
         }
@@ -1375,7 +1376,7 @@ impl Workspace {
             .gap(px(8.0))
             .child(primary(
                 "onboarding-finish-start",
-                "Start Using Rex",
+                "Start Using Rex Ox",
                 false,
                 theme,
                 Some(Box::new(cx.listener(|ws, _, window, cx| ws.finish_onboarding(window, cx)))),

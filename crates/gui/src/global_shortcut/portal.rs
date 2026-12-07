@@ -115,7 +115,7 @@ async fn listen(
     p.connection()
         .request_name_with_flags(OWNER, fdo::RequestNameFlags::DoNotQueue.into())
         .await
-        .context("Another Rex instance is using the desktop shortcut.")?;
+        .context("Another instance of Rex Ox is using the desktop shortcut.")?;
     let mut owner = p.receive_owner_changed().await?;
     let session =
         p.create_session(Default::default()).await.context("The desktop could not create a shortcut session.")?;

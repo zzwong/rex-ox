@@ -188,7 +188,7 @@ pub enum Command {
     CopyDebugInfo,
     /// Settings > Developer, where the same report is shown.
     Diagnostics,
-    /// Quit Rex: every window, and the process. Sessions keep running on the
+    /// Quit Rex Ox: every window, and the process. Sessions keep running on the
     /// server.
     Quit,
     /// Open the Rex documentation in the browser.
@@ -754,7 +754,7 @@ impl Workspace {
                         crate::activation::Publication::BestEffort,
                         cx,
                     ) {
-                        let message = crate::window_open::report_failure("a new Rex window", &error);
+                        let message = crate::window_open::report_failure("a new workspace window", &error);
                         let _ = source.update(cx, |ws, cx| {
                             ws.toast(message, true);
                             cx.notify();

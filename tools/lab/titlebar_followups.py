@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from core import is_installed_rex
+from core import is_installed_rex, is_workspace_title
 from gnome import Gnome
 from lab import (API_MAX_REVISION, API_MIN_REVISION, backend, display_env, down, gui_start, relay_start,
                  rex_cli, server_start, shot)
@@ -209,7 +209,7 @@ def run(args, lab):
         revisions = {int(revision) for revision in re.findall(r"control down welcome r(\d+)\b", audit)}
         assert revisions == {args.revision}, revisions
         print(f"PASS GUI selected r{args.revision}", flush=True)
-        window = next(w for w, title in display.windows() if title == "Rex")
+        window = next(w for w, title in display.windows() if is_workspace_title(title))
         rect = (display.window_buffer_rect(window) if wayland
                 else (*display.window_place(window), *display.window_size(window)))
         bounds = BoundsFile(lab.dir / "bounds.jsonl")
@@ -218,7 +218,7 @@ def run(args, lab):
             folded(lab, display, bounds, rect, save, args.record)
         else:
             restarted(lab, display, bounds, rect[2], save)
-        assert window in [w for w, title in display.windows() if title == "Rex"], "workspace window was replaced"
+        assert window in [w for w, title in display.windows() if is_workspace_title(title)], "workspace window was replaced"
 
 
 def main():

@@ -23,6 +23,8 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 
+from core import matches_host_title
+
 DISPLAY = ctypes.c_void_p
 XID = ctypes.c_ulong
 UINT = ctypes.c_uint
@@ -268,11 +270,11 @@ class X11:
             raise SystemExit(f"cannot size X11 window {wid}; run `windows` to list window IDs")
         return width.value, height.value
 
-    def wait_for_window(self, title: str, pid: int, timeout: float = 20):
+    def wait_for_window(self, title: str | tuple[str, ...], pid: int, timeout: float = 20):
+        titles = (title,) if isinstance(title, str) else title
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            # A workspace on a named host adds the host to its title.
-            matches = [wid for wid, name in self.windows(pid=pid) if name == title or name.startswith(f"{title} — ")]
+            matches = [wid for wid, name in self.windows(pid=pid) if any(matches_host_title(name, t) for t in titles)]
             if len(matches) == 1 and self._focus(matches[0]):
                 return matches[0]
             time.sleep(0.1)

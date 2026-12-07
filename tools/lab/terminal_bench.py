@@ -24,7 +24,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
 import lab as kit  # noqa: E402
-from core import Lab, group_running, prepare_private_directory  # noqa: E402
+from core import WORKSPACE_TITLES_WITH_LEGACY, Lab, group_running, prepare_private_directory  # noqa: E402
 from fonts import warn_default  # noqa: E402
 from gnome import WAYLAND_DISPLAY, Gnome  # noqa: E402
 from lab import ROLES_IN_STOP_ORDER, api_revision, check, display_env, endpoint, gui_start, server_start  # noqa: E402
@@ -444,7 +444,7 @@ def bootstrap_gpu_environment(lab, binary):
     try:
         with contextlib.redirect_stdout(sys.stderr):
             gui_start(lab, str(binary), sid, False, '{"reopen_last_session": false}', False, motion="off",
-                      vulkan_driver=manifest)
+                      vulkan_driver=manifest, legacy_title=True)
         pid = lab.load()["procs"]["gui"]["pid"]
         child = lab.children["gui"]
         if child.pid != pid:
@@ -804,9 +804,9 @@ def trial(lab, args, job_id, binary, case, panes, tokens, display, *, gui_base=N
         lab.wait(lambda: events.read().frames, 25, "first frame (binary needs --features terminal-bench)", child)
         if args.backend == "x11":
             width, height = map(int, args.size.split("x"))
-            focus = lambda: display.focus_fullscreen("Rex", width, height)
+            focus = lambda: display.focus_pid(child.pid, width, height)
         else:
-            focus = lambda: display.focus_window(child.pid, fullscreen=True)
+            focus = lambda: display.focus_window(child.pid, title=WORKSPACE_TITLES_WITH_LEGACY, fullscreen=True)
         # Focus queries on GNOME cross D-Bus; don't flood the shell while it maps the window.
         def focused():
             if focus():
@@ -814,7 +814,7 @@ def trial(lab, args, job_id, binary, case, panes, tokens, display, *, gui_base=N
             time.sleep(0.1)
             return False
 
-        lab.wait(focused, 20, "focused full-size Rex window", child)
+        lab.wait(focused, 20, "focused full-size workspace window", child)
         time.sleep(0.75)  # Allow the fullscreen geometry to reach the PTYs.
         proc = Path(f"/proc/{child.pid}")
         # Switch fixtures are seeded before launch, so the initial paint can

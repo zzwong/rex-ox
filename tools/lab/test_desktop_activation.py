@@ -5,9 +5,20 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import desktop_activation as activation
+
+
+class ActivationWindowTests(unittest.TestCase):
+    def test_workspace_excludes_auxiliary_windows_and_uses_the_requested_pid(self):
+        trial = activation.Trial.__new__(activation.Trial)
+        trial.windows = Mock(return_value=[(1, 10, 'Rex Ox', False), (2, 20, 'Rex Ox Diagnostics', False),
+                                           (3, 20, 'Rex Ox — Lab host', False), (4, 20, 'Rex', False),
+                                           (5, 20, 'Settings', False), (6, 20, 'About Rex Ox', False)])
+        self.assertEqual(trial.workspace_ids(), {1, 3})
+        self.assertEqual(trial.window(20), 3)
+        self.assertEqual(trial.window(20, 'Settings'), 5)
 
 
 class ActivationLabOwnershipTests(unittest.TestCase):

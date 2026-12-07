@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from core import Lab, is_installed_rex
+from core import Lab, is_installed_rex, is_workspace_title
 from gnome import Gnome
 from lab import backend, display_env, down, gui_start, rex_cli, rex_command, server_start, shot, x11_start
 from smoke import BoundsFile
@@ -107,7 +107,7 @@ def run(args, lab):
             gui_start(lab, str(args.gui), session, False, json.dumps({"toolbar_layout": side,
                       "sidebar_width": 180., "preserve_sidebar_width": True, **settings}), False, "off",
                       True, x11_session_bus=not wayland, api_revision=args.revision)
-            window = next(wid for wid, title in display.windows() if title == "Rex")
+            window = next(wid for wid, title in display.windows() if is_workspace_title(title))
             rect = (display.window_buffer_rect(window) if wayland
                     else (*display.window_place(window), *display.window_size(window)))
             return BoundsFile(lab.dir / "bounds.jsonl"), window, rect

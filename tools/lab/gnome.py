@@ -252,7 +252,7 @@ class Gnome:
                              f" (see {self.lab.dir / 'logs' / 'gnome-shell.log'})")
         print(f"{uuid} {'enabled' if action == 'enable' else 'disabled'}")
 
-    def wait_for_window(self, title: str, pid: int, timeout: float = 20):
+    def wait_for_window(self, title: str | tuple[str, ...], pid: int, timeout: float = 20):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             window = self.focus_window(pid, title=title)
@@ -353,15 +353,15 @@ class Gnome:
         raise SystemExit(f"window {window_id} never took keyboard focus within {timeout:.0f} s"
                          " (run `windows` to list window IDs)")
 
-    def window_of(self, pid: int, title: str | None) -> int | None:
-        """The ID of the window `pid` opened, titled `title` or starting with
-        it and a host's name, as `xtest.py` matches X11 titles."""
+    def window_of(self, pid: int, title: str | tuple[str, ...] | None) -> int | None:
+        """The ID of the window `pid` opened with a matching title, as on X11."""
         if title is None:
             match = "true"
         else:
-            # A workspace on a named host adds the host to its title.
-            match = (f"(w.get_title() === {json.dumps(title)}"
-                     f" || w.get_title()?.startsWith({json.dumps(f'{title} — ')}))")
+            titles = (title,) if isinstance(title, str) else title
+            match = "(" + " || ".join(f"w.get_title() === {json.dumps(t)}"
+                                     f" || w.get_title()?.startsWith({json.dumps(f'{t} — ')})"
+                                     for t in titles) + ")"
         return self.result("let w = global.get_window_actors().map(a => a.meta_window)"
                            f".find(w => w.get_pid() === {pid} && {match});"
                            " JSON.stringify(w ? w.get_id() : null)")
@@ -380,7 +380,8 @@ class Gnome:
                            " JSON.stringify(!!w && w === global.display.focus_window && w.appears_focused"
                            f" && !Main.overview.visible && Main.modalCount === 0{full_size})")
 
-    def focus_window(self, pid: int, *, title: str | None = None, fullscreen: bool = False) -> int | None:
+    def focus_window(self, pid: int, *, title: str | tuple[str, ...] | None = None,
+                     fullscreen: bool = False) -> int | None:
         window_id = self.window_of(pid, title)
         if window_id is not None and self.take_focus(window_id, fullscreen=fullscreen):
             return window_id

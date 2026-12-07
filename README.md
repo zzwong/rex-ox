@@ -16,7 +16,7 @@
 
 [Rex](https://www.superlogical.com/rex) is a terminal multiplexer and workspace whose official client is a Mac app. rex-ox includes two Linux clients in a single Rust workspace:
 
-- `rex-gui`: a desktop app built with GPUI for Wayland and X11.
+- **Rex Ox** (`rex-gui`): a desktop app built with GPUI for Wayland and X11.
 - `rex-tui`: a terminal client in the style of `tmux attach`.
 
 Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a separately obtained Rex server to use either client, but not to build them or check their versions. The clients connect to a server on this machine or over the network.
@@ -48,7 +48,7 @@ These features describe the `main` branch.
 - Raise an eligible open workspace on relaunch, or try the last eligible host and session by default ([Launching and session restore](docs/desktop-app.md#launching-and-session-restore)), and recover from a failed connection with **Retry**, **Change Host**, **Edit Host**, or **Review Host Key**.
 - Browse, connect, disconnect, and switch remote hosts in the sidebar, discover machines on your Tailscale network in **Add Remote Host**, and restart a local server with **Restart Server…**.
 - Review an SSH host's key fingerprint before connecting, choose which socket **SSH agent** uses, and reach a remote port locally with **Forward Port…**.
-- Pair mobile devices with **Pair Device with QR Code…**, inspect connection receipts in **Rex Diagnostics**, or walk through setup with **Open Onboarding Session**.
+- Pair mobile devices with **Pair Device with QR Code…**, inspect connection receipts in **Rex Ox Diagnostics**, or walk through setup with **Open Onboarding Session**.
 
 **Settings and themes**
 

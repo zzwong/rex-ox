@@ -21,6 +21,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+from core import WORKSPACE_TITLE, WORKSPACE_TITLES_WITH_LEGACY, is_workspace_title, matches_host_title
+
 # How long a step waits for the state it expects: every click travels through
 # the app, the server and back before the next reading.
 TIMEOUT = 10.0
@@ -201,12 +203,14 @@ class Smoke:
 
     SESSION = "smoke"
 
-    def __init__(self, lab, binary: str, rex: str, *, backend: str = "x11", api_revision: int | None = None):
+    def __init__(self, lab, binary: str, rex: str, *, backend: str = "x11", api_revision: int | None = None,
+                 legacy_title: bool = False):
         self.lab = lab
         self.binary = binary
         self.rex = rex
         self.backend = backend
         self.api_revision = api_revision
+        self.legacy_title = legacy_title
         self.display_connection = ExitStack()
         self.bounds = BoundsFile(lab.dir / "bounds.jsonl")
 
@@ -255,6 +259,7 @@ class Smoke:
             terminal_trace=terminal_trace,
             relay_as_local=relay_as_local,
             x11_session_bus=x11_session_bus,
+            legacy_title=self.legacy_title,
         )
         window = self.rex_window()
         if self.backend == "gnome":
@@ -385,9 +390,12 @@ class Smoke:
         return self.wait_for(f"{count} sessions", lambda: self.sessions() if len(self.sessions()) == count else None)
 
     def wait_windows(self, titles: list) -> list:
+        expected = sorted(titles)
+
         def read():
             names = self.windows()
-            return names if len(names) == len(titles) and all(any(t in n for n in names) for t in titles) else None
+            actual = sorted(WORKSPACE_TITLE if is_workspace_title(name) else name for name in names)
+            return names if actual == expected else None
 
         return self.wait_for(f"{len(titles)} windows ({', '.join(titles)})", read)
 
@@ -397,10 +405,11 @@ class Smoke:
     # Pointing and clicking.
 
     def rex_window(self) -> int:
+        titles = WORKSPACE_TITLES_WITH_LEGACY if self.legacy_title else (WORKSPACE_TITLE,)
         for wid, name in self.display.windows():
-            if name and (name == "Rex" or name.startswith("Rex — ")):
+            if any(matches_host_title(name, title) for title in titles):
                 return wid
-        raise Failed(f"no Rex window among {self.windows()}")
+        raise Failed(f"no workspace window among {self.windows()}")
 
     def focus_main_window(self):
         self.display.activate(self.rex_window())
@@ -784,7 +793,7 @@ def app_steps(smoke: Smoke) -> list:
     def settings_window():
         smoke.focus_pane()
         smoke.keys("ctrl+shift+comma")
-        smoke.wait_windows(["Rex", "Settings"])
+        smoke.wait_windows([WORKSPACE_TITLE, "Settings"])
         return "Ctrl+Shift+, opened a Settings window beside the main one"
 
     def settings_host_sheet_bounds():
@@ -808,7 +817,7 @@ def app_steps(smoke: Smoke) -> list:
             smoke.keys("esc")
             smoke.bounds.wait("only the sheet controls to go",
                               lambda state: "settings-nav-remote-hosts" in state and controls.isdisjoint(state))
-            smoke.wait_windows(["Rex", "Settings"])
+            smoke.wait_windows([WORKSPACE_TITLE, "Settings"])
         finally:
             smoke.place = place
         return "the dismissed host sheet retracted its bounds while Settings remained visible"
@@ -827,7 +836,7 @@ def app_steps(smoke: Smoke) -> list:
                 smoke.display.request_window_close(settings)
             else:
                 smoke.keys("alt+F4")
-            smoke.wait_windows(["Rex"])
+            smoke.wait_windows([WORKSPACE_TITLE])
             smoke.bounds.wait("closed Settings controls to go", controls.isdisjoint)
             smoke.focus_main_window()
             smoke.bounds.wait_for("toggle-sidebar")
@@ -836,15 +845,40 @@ def app_steps(smoke: Smoke) -> list:
         return "closing Settings retracted its host sheet and navigation bounds"
 
     def about_window():
-        smoke.focus_main_window()
-        smoke.focus_pane()
-        smoke.keys("ctrl+shift+p")
-        smoke.bounds.wait_for("palette")
-        smoke.keys("text:about rex")
-        smoke.bounds.wait_for("palette-row-0")
-        smoke.click("palette-row-0")
-        smoke.wait_windows(["Rex", "Settings", "About Rex"])
-        return "About Rex opened a window of its own"
+        title = "About Rex Ox"
+        without_about = [WORKSPACE_TITLE, "Settings"]
+        with_about = [*without_about, title]
+
+        def window_id(name):
+            return next(wid for wid, present in smoke.display.windows() if present == name)
+
+        def open_from_palette():
+            smoke.focus_main_window()
+            smoke.focus_pane()
+            smoke.keys("ctrl+shift+p")
+            smoke.bounds.wait_for("palette")
+            smoke.keys(f"text:{title}", "sleep:0.25")
+            smoke.bounds.wait_for("palette-row-0")
+            smoke.click("palette-row-0")
+            smoke.bounds.wait_gone("palette")
+            smoke.wait_windows(with_about)
+            return window_id(title)
+
+        def open_from_settings():
+            smoke.display.activate(window_id("Settings"))
+            # Search lands on the button in General > App Version > Updates.
+            smoke.keys("ctrl+f", "text:Updates", "sleep:0.25", "enter", "sleep:0.25", "enter", "sleep:0.25")
+            smoke.wait_windows(with_about)
+            return window_id(title)
+
+        smoke.wait_windows(without_about)
+        smoke.display.activate(open_from_settings())
+        smoke.keys("esc")
+        smoke.wait_windows(without_about)
+        about = open_from_palette()
+        if open_from_settings() != about:
+            raise Failed(f"Settings replaced the {title} window opened from the palette")
+        return f"{title} opened from Settings and the palette, and Settings reused it"
 
     def palette_new_session():
         smoke.focus_main_window()
@@ -899,7 +933,7 @@ def app_steps(smoke: Smoke) -> list:
         Step("settings-host-sheet-bounds", "dismissed host sheet bounds disappear", settings_host_sheet_bounds),
         Step("settings-close-bounds", "closing Settings retracts its bounds", settings_close_bounds),
         Step("settings-window-again", "Settings can reopen", settings_window),
-        Step("about-window", "an About Rex window appears", about_window),
+        Step("about-window", "the palette and Settings open one About Rex Ox window", about_window),
         Step("palette-new-session", "the Session step creates the typed name with Ctrl+Shift+N", palette_new_session),
     ]
 

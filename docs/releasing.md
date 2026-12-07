@@ -29,7 +29,7 @@ project state, on clean Ubuntu and Fedora machines:
 2. Repeat from the tag's source archive. Both builds must print the release's
    Cargo package version (`X.Y.Z`) and the tagged commit's short hash.
 3. In a browser that is not signed in to GitHub, follow **Project changelog**
-   from **About Rex** and from **Settings**, and check that the page opens.
+   from **About Rex Ox** and from **Settings**, and check that the page opens.
 
 Before distributing any binaries, qualify the exact build and its packages,
 and check the [package notices](package-notices.md) for that payload.
@@ -115,7 +115,7 @@ and explicit enablement by a maintainer.
 
    It starts its own server, Xvfb, and `rex-gui`, clicks and types through the
    toolbar, the sidebar, a pane's header, the palette, the main keys, and the
-   **Settings** and **About Rex** windows, and judges each step by session,
+   **Settings** and **About Rex Ox** windows, and judges each step by session,
    client, and window state and app-reported controls. A failed step saves a
    screenshot and prints its path. See [Smoke test](lab.md#smoke-test). The
    test does not download a server; see
@@ -556,11 +556,12 @@ match the reviewed build and the installer's exact trust inputs. When the
 evidence matches, the installer converts the install without changing
 release. It puts the reviewed recovery script that the old GUI already
 trusts in the store. Reopen both clients from the same paths and use
-**Check for updates** in **About Rex**. A verified update can bring a
-newer helper. It leaves the installed recovery script in place and can
-roll back to the migrated release without lowering the replay floor.
+**Check for updates** in **About Rex Ox** (labeled **About Rex** on older
+builds). A verified update can bring a newer helper. It leaves the installed
+recovery script in place and can roll back to the migrated release without
+lowering the replay floor.
 
-You cannot enroll a v1 install from **About Rex**. This command cannot
+You cannot enroll a v1 install from the About window. This command cannot
 adopt a hand copy, an ordinary generation store, a partial install, or
 changed files, even if the receipts match those changes. If the original
 release or its helper cannot be proved, leave the files in place and

@@ -14,7 +14,7 @@ use rex_core::{
 };
 use serde_json::{Value, json};
 
-use super::{FLAVOR, SESSION_LABEL, first_name, is_onboarding, tab_title};
+use super::{FLAVOR, SESSION_LABEL, WALKTHROUGH_TITLE, first_name, is_onboarding, tab_title};
 use crate::workspace::Workspace;
 
 /// Where Open Onboarding Session goes.
@@ -66,7 +66,7 @@ where
 }
 
 fn walkthrough_layout() -> Value {
-    json!({"block": {"flavor": FLAVOR, "label": "Get Started with Rex"}})
+    json!({"block": {"flavor": FLAVOR, "label": WALKTHROUGH_TITLE}})
 }
 
 fn gone(error: &anyhow::Error) -> bool {

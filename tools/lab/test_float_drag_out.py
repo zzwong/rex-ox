@@ -129,7 +129,7 @@ class ManagedFixtureTests(unittest.TestCase):
         display.x = Mock()
 
         def fetch(_dpy, wid, name):
-            name.value = {101: b"Rex", 102: b"Other Lab Window"}[wid]
+            name.value = {101: b"Rex Ox", 102: b"Other Lab Window"}[wid]
             return 1
 
         display.x.XFetchName.side_effect = fetch
@@ -140,7 +140,7 @@ class ManagedFixtureTests(unittest.TestCase):
 
         display._trap_window_errors = trap
         self.assertEqual(display._named_windows(with_pid=True),
-                         [(101, "Rex", 4001), (102, "Other Lab Window", 4002)])
+                         [(101, "Rex Ox", 4001), (102, "Other Lab Window", 4002)])
         display.property.assert_called_once_with(1, "_NET_CLIENT_LIST")
         display.x.XQueryTree.assert_not_called()
         self.assertEqual(display.x.XFree.call_count, 2)

@@ -73,18 +73,21 @@ class PerfProofTests(unittest.TestCase):
 
     def test_focus_has_no_title_fallback_for_the_wrong_pid(self):
         screen = Mock()
-        screen.windows.side_effect = lambda *, pid: [(8, "Rex — Lab")] if pid == 10 else []
-        self.assertFalse(focus_pid(screen, 20, 1400, 900))
-        screen._focus.assert_not_called()
-        self.assertTrue(focus_pid(screen, 10, 1400, 900))
-        screen._focus.assert_called_once_with(8, size=(1400, 900))
+        for title in ("Rex — Lab", "Rex Ox — Lab"):
+            with self.subTest(title=title):
+                screen.reset_mock()
+                screen.windows.side_effect = lambda *, pid: [(8, title)] if pid == 10 else []
+                self.assertFalse(focus_pid(screen, 20, 1400, 900))
+                screen._focus.assert_not_called()
+                self.assertTrue(focus_pid(screen, 10, 1400, 900))
+                screen._focus.assert_called_once_with(8, size=(1400, 900))
 
     def test_native_windows_reject_a_second_process(self):
         display = Mock()
-        display.window_owners.return_value = [(1, 'Rex', 30), (2, 'Rex', 30), (3, 'Rex', 31)]
+        display.window_owners.return_value = [(1, 'Rex Ox', 30), (2, 'Rex Ox', 30), (3, 'Rex Ox', 31)]
         with self.assertRaisesRegex(PerfError, 'Another process'):
             native_windows(display, 30)
-        display.window_owners.return_value[2] = (3, 'Rex', 30)
+        display.window_owners.return_value[2] = (3, 'Rex Ox', 30)
         self.assertEqual(native_windows(display, 30), {1, 2, 3})
 
     def test_window_proof_needs_the_key_and_all_paints_in_the_focused_workspace(self):

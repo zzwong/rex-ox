@@ -24,6 +24,7 @@ from terminal_bench import (HERE, BenchError, Events, Usage, amdgpu_clients, boo
                             guard_socket_paths, gui_environment, hardware_proof, idle_process_stats, launch_gui,
                             layout, main, parse_args, private_lab, run)
 from terminal_link import ControlPing
+from terminal_transitions import request_resize
 from terminal_workload import BURST_CASES, DEFAULT_CASES, make_ansi, marker, publish, screen
 
 
@@ -143,8 +144,15 @@ class DriverTests(ScratchTest):
     def test_gnome_kit_focus_targets_the_recorded_gui_pid(self):
         display = Gnome(Mock())
         with patch.object(display, "focus_window", return_value=True) as focus:
-            display.wait_for_window("Rex", 123)
-        focus.assert_called_once_with(123, title="Rex")
+            display.wait_for_window("Rex Ox", 123)
+        focus.assert_called_once_with(123, title="Rex Ox")
+
+    def test_x11_resize_targets_the_trial_pid_not_the_title(self):
+        display, child = Mock(), Mock(pid=123)
+        args = parse_args(["--rex", sys.executable, "--bin", sys.executable, "--size", "1400x900"])
+        request_resize(display, child, args, False)
+        request_resize(display, child, args, True)
+        self.assertEqual(display.resize_pid.call_args_list, [call(123, 1120, 720), call(123, 1400, 900)])
 
     def test_gnome_hardware_environment_comes_from_software_gui(self):
         lab = Mock()
@@ -165,6 +173,7 @@ class DriverTests(ScratchTest):
             base = bootstrap_gpu_environment(lab, HERE / "rex-gui")
         self.assertEqual([c[0] for c in calls.mock_calls], ["launch", "read_proc", "reap", "rex"])
         self.assertEqual(launch.call_args.kwargs["vulkan_driver"], self.manifest)
+        self.assertTrue(launch.call_args.kwargs["legacy_title"])
         read_proc.assert_called_once_with(Path("/proc/123/environ"))
         lab.reap.assert_called_once_with("gui")
         job = self.root / "b1"

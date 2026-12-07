@@ -946,6 +946,11 @@ mod tests {
             })
             .collect();
         let mut expected = expected.to_vec();
+        for &(id, old_title, new_title) in crate::commands::LINUX_TITLE_OVERRIDES {
+            let entry = expected.iter_mut().find(|(name, _)| *name == id).unwrap();
+            assert_eq!(entry.1, old_title, "{id}");
+            entry.1 = new_title;
+        }
         got.sort_unstable();
         expected.sort_unstable();
         assert_eq!(got, expected);

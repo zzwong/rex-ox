@@ -15,7 +15,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from core import LAVAPIPE, is_installed_rex, prepare_private_directory
+from core import LAVAPIPE, WORKSPACE_TITLE, is_installed_rex, is_workspace_title, prepare_private_directory
 from gnome import Gnome
 from lab import (_down, _server_start, api_revision, api_revision_env, backend, check,
                  display_env, endpoint, gui_start, rex_command, shot, x11_start)
@@ -33,7 +33,7 @@ key.connect('key-pressed', (_, keyval) => {
     if (keyval !== Gdk.KEY_F8) return false;
     const ctx = window.get_display().get_app_launch_context();
     ctx.set_timestamp(key.get_current_event_time());
-    const app = Gio.AppInfo.create_from_commandline(GLib.shell_quote(ARGV[0]), 'Rex',
+    const app = Gio.AppInfo.create_from_commandline(GLib.shell_quote(ARGV[0]), 'Rex Ox',
         Gio.AppInfoCreateFlags.SUPPORTS_STARTUP_NOTIFICATION);
     app.launch([], ctx);
     return true;
@@ -121,12 +121,15 @@ class Trial:
             d.x.XFlush(d.dpy)
         until(lambda: self.focused() == wid, f'could not set starting focus to {wid}')
 
-    def window(self, pid, title='Rex'):
-        return until(lambda: next((w[0] for w in self.windows() if w[1] == pid and w[2].startswith(title)), 0),
+    def window(self, pid, title=WORKSPACE_TITLE):
+        def matches(name):
+            return is_workspace_title(name) if title == WORKSPACE_TITLE else name == title
+
+        return until(lambda: next((w[0] for w in self.windows() if w[1] == pid and matches(w[2])), 0),
                      f'no {title} window for {pid}')
 
     def workspace_ids(self):
-        return {w[0] for w in self.windows() if w[2].startswith('Rex')}
+        return {w[0] for w in self.windows() if is_workspace_title(w[2])}
 
     def checkpoint(self, name, label=None, lab=None):
         self.n += 1

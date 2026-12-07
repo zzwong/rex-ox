@@ -95,14 +95,14 @@ impl Restart {
 
 pub(crate) fn blocked(cx: &App) -> Option<&'static str> {
     if !cx.try_global::<RestartContext>().is_some_and(|context| context.allowed) {
-        return Some("Close Rex and open it the way you started it to use the installed version.");
+        return Some("Close Rex Ox and open it the way you started it to use the installed version.");
     }
     let workspaces = crate::workspace::workspace_windows(cx);
     if workspaces.len() != 1 || cx.windows().len() > 2 {
-        return Some("Close your other Rex windows before restarting, or reopen Rex yourself later.");
+        return Some("Close your other Rex Ox windows before restarting, or reopen the app yourself later.");
     }
     if workspaces[0].read(cx).is_ok_and(|ws| ws.restart_blocked_by_transfer(cx)) {
-        return Some("Wait for transfers to finish before restarting Rex.");
+        return Some("Wait for transfers to finish before restarting Rex Ox.");
     }
     None
 }
@@ -111,7 +111,7 @@ pub(crate) fn start(status: &Status, Prepared(image): Prepared, cx: &mut App) ->
     if let Some(reason) = blocked(cx) {
         return Err(reason);
     }
-    const FAILED: &str = "Couldn't restart Rex. Close and reopen it to use the installed version.";
+    const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
     let expected = status.identity().filter(|_| status.needs_restart()).ok_or(FAILED)?;
     let restart = cx.global::<RestartContext>().gate.clone();
     if restart.0.borrow().is_some() {
@@ -127,7 +127,7 @@ pub(crate) fn start(status: &Status, Prepared(image): Prepared, cx: &mut App) ->
     let _verified = verified_entry(expected, image).map_err(|_| FAILED)?;
     let startup = crate::activation::Scope::for_launch(true)
         .and_then(|scope| scope.map(|scope| scope.reserve_restart()).transpose())
-        .map_err(|_| "Rex is already opening. Wait for it to finish before restarting.")?;
+        .map_err(|_| "Rex Ox is already opening. Wait for it to finish before restarting.")?;
     // Refuse before quitting if this kernel cannot monitor the old process.
     pidfd_open(getpid(), PidfdFlags::empty()).map_err(|_| FAILED)?;
     let (socket, peer) = UnixStream::pair().map_err(|_| FAILED)?;
@@ -201,8 +201,8 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
     })();
     let message = match result {
         Ok(Restarted::Ready | Restarted::OpenedSelection) => return Ok(()),
-        Ok(Restarted::Unconfirmed) => "Couldn't tell if the new Rex window opened. The update is not confirmed.",
-        Err(_) => "Couldn't open the installed version of Rex. The update is not confirmed.",
+        Ok(Restarted::Unconfirmed) => "Couldn't tell if the new Rex Ox window opened. The update is not confirmed.",
+        Err(_) => "Couldn't open the installed version of Rex Ox. The update is not confirmed.",
     };
     recovery_window(message, rollback);
     Ok(())
@@ -321,7 +321,7 @@ pub(crate) fn ready(window: &mut Window) {
 }
 
 fn recovery_window(message: &'static str, command: Option<String>) {
-    eprintln!("{message} {}", command.as_deref().unwrap_or("Open Rex from your installed launcher."));
+    eprintln!("{message} {}", command.as_deref().unwrap_or("Open Rex Ox from your launcher."));
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
     Application::with_platform(platform).run(move |cx| {
@@ -331,7 +331,7 @@ fn recovery_window(message: &'static str, command: Option<String>) {
                 ..Default::default()
             },
             |window, cx| {
-                window.set_window_title("Rex update");
+                window.set_window_title("Rex Ox update");
                 cx.new(|_| RecoveryWindow { message, command })
             },
         );
@@ -361,7 +361,7 @@ impl Render for RecoveryWindow {
             .bg(crate::theme::color(theme.chrome))
             .text_color(crate::theme::color(theme.text))
             .child(self.message)
-            .child("Your sessions keep running. Try opening Rex again, or return to the earlier version.")
+            .child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
             .children(self.command.as_ref().map(|command| {
                 let command = command.clone();
                 crate::settings_window::kit::dialog_button(

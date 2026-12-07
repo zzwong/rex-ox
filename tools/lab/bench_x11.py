@@ -97,8 +97,8 @@ class BenchX11:
     def timed_click(self):
         return self.request("click")
 
-    def resize(self, title, width, height):
-        return self.request("resize", title, width, height)
+    def resize_pid(self, pid, width, height):
+        return self.request("resize-pid", pid, width, height)
 
     def close(self):
         try:
@@ -121,13 +121,14 @@ def serve():
         display.button(1, False)
         return at
 
-    def resize(title, width, height):
-        matches = [wid for wid, name in display.windows() if name == title]
-        if len(matches) != 1:
-            raise OSError(f"expected one X11 window titled {title!r}")
+    def resize(pid, width, height):
+        windows = display.windows(pid=pid)
+        if len(windows) != 1:
+            raise OSError(f"expected one X11 window for pid {pid}")
+        window, _ = windows[0]
         at = time.monotonic_ns()
-        if not display._focus(matches[0], size=(width, height)):
-            raise OSError(f"cannot resize X11 window {matches[0]}")
+        if not display._focus(window, size=(width, height)):
+            raise OSError(f"cannot resize X11 window {window}")
         return at
 
     def open_window():
@@ -137,7 +138,7 @@ def serve():
     try:
         display.require_xtest()
         operations = {"focus": display.focus_fullscreen, "key": display.tap, "move": display.move,
-                      "click": click, "resize": resize, "focus-pid": lambda *args: focus_pid(display, *args),
+                      "click": click, "resize-pid": resize, "focus-pid": lambda *args: focus_pid(display, *args),
                       "pixels": lambda *args: first_pixels(display, *args),
                       "window-owners": display.named_window_owners,
                       "focus-window": lambda wid, size: display._focus(wid, size=size), "open-window": open_window}

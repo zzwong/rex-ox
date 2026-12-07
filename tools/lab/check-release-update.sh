@@ -91,7 +91,7 @@ for client in rex-gui rex-tui; do
     printf '#!/bin/sh\nexec "%s/%s" "$@"\n' "$bin" "$client" > "$root/$client"
     chmod 700 "$root/$client"
 done
-launch_gui() { lab gui start --bin "$root/rex-gui" --session release-update "${revision[@]}"; }
+launch_gui() { lab gui start --bin "$root/rex-gui" --session release-update --legacy-title "${revision[@]}"; }
 server_pid() { python3 -c 'import json,sys; print(json.load(sys.stdin)["procs"][sys.argv[1]]["pid"])' "$1" < "$root/lab.json"; }
 start_tick() { python3 -c 'import sys; print(open(f"/proc/{sys.argv[1]}/stat").read().rsplit(")", 1)[1].split()[19])' "$1"; }
 session_id() {

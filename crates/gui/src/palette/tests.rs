@@ -1249,10 +1249,10 @@ fn command_search_adds_keyword_hits_in_list_order_after_title_hits() {
         assert!(sidebar.contains(&title), "{title} is missing: {sidebar:?}");
     }
     let (title_hits, diagnostics) = titles("diagnos");
-    assert_eq!(title_hits.first().copied(), Some("Rex Diagnostics"));
+    assert_eq!(title_hits.first().copied(), Some("Rex Ox Diagnostics"));
     assert_eq!(diagnostics, ["Copy Debug Info"]);
     let lines = command_lines("diagnos");
-    assert_eq!(&lines[..2], ["# Commands", "Rex Diagnostics"]);
+    assert_eq!(&lines[..2], ["# Commands", "Rex Ox Diagnostics"]);
     assert_eq!(lines.last().map(String::as_str), Some("Copy Debug Info"));
 }
 

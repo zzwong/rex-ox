@@ -44,7 +44,7 @@ def require(condition, message):
 class Panes(Smoke):
     def __init__(self, lab, args, label):
         super().__init__(lab, str(args.bin.resolve()), str(args.rex.resolve()),
-                         backend=args.backend, api_revision=args.api_revision)
+                         backend=args.backend, api_revision=args.api_revision, legacy_title=args.baseline)
         self.revision = args.revision
         self.SESSION = label
         self.left = lab.dir / "left.input"

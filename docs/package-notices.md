@@ -143,12 +143,13 @@ selected and default lists, notice dispositions and digests if artwork changes,
 and check the rebuilt packages and GUI payload. Test affected GUI surfaces on
 X11 and Wayland.
 
-The README names Rex as the compatible server, credits Superlogical and keeps
-an explicit non-affiliation statement. The desktop entry and RPM AppStream
-metadata display `Rex` as the app name, and the GUI uses `About Rex`; the
-display name remains for now. The app's MIT grant covers repository-owned
-work, not undocumented third-party artwork. Carry these decisions and caveats
-into candidate copies under the [release checklist](releasing.md#candidate-privacy-checklist).
+The desktop entry, AppStream metadata and GUI name the app **Rex Ox**.
+**About Rex Ox** and the AppStream description identify it as an unofficial
+client for Rex, and the README includes a non-affiliation statement. Naming
+the app **Rex Ox** does not clear any artwork or marks for redistribution.
+The app's MIT grant covers repository-owned work, not undocumented
+third-party artwork. Carry these limits into candidate copies under the
+[release checklist](releasing.md#candidate-privacy-checklist).
 
 ## Other blockers and follow-ups
 

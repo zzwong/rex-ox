@@ -54,14 +54,14 @@ impl Attention {
     fn notification(self, prefs: Preferences) -> Option<NotificationRequest> {
         let (summary, body) = match self {
             Self::SignIn if prefs.sign_in => {
-                ("Tailscale sign-in required", "Open Settings > Server in Rex to sign in.")
+                ("Tailscale sign-in required", "Open Settings > Server in Rex Ox to sign in.")
             }
             Self::Approval if prefs.approval => (
                 "Tailscale device approval required",
-                "A tailnet admin needs to approve this computer. Settings > Server in Rex shows the status.",
+                "A tailnet admin needs to approve this computer. Settings > Server in Rex Ox shows the status.",
             ),
             Self::Failure if prefs.failure => {
-                ("Tailscale connection failed", "Open Settings > Server in Rex to see what went wrong.")
+                ("Tailscale connection failed", "Open Settings > Server in Rex Ox to see what went wrong.")
             }
             _ => return None,
         };
@@ -221,7 +221,7 @@ mod tests {
         let alert = transitions.event(4, &change(json!({"state": "needs_login"}))).unwrap();
         let notice = alert.notification(Preferences::from(&Settings::default())).unwrap();
         assert_eq!(notice.summary, "Tailscale sign-in required");
-        assert_eq!(notice.body, "Open Settings > Server in Rex to sign in.");
+        assert_eq!(notice.body, "Open Settings > Server in Rex Ox to sign in.");
     }
 
     #[test]

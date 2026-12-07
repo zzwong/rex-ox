@@ -62,7 +62,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import (  # noqa: E402
-    IDENTIFIED_HELPERS, Lab, kill_group, matches_process, stop_helper_group, time_left, wait_for,
+    IDENTIFIED_HELPERS, WORKSPACE_TITLE, WORKSPACE_TITLES_WITH_LEGACY, Lab, kill_group, matches_process,
+    stop_helper_group, time_left, wait_for,
 )
 from fonts import warn_default  # noqa: E402
 from frame_changes import parse_crop  # noqa: E402
@@ -318,7 +319,8 @@ def gui_start(lab: Lab, binary: str, session: str | None, relay: bool, settings:
               bounds: bool | Path = False, *, api_revision: int | None = None, gui_path: Path | None = None,
               x11_session_bus: bool = False, terminal_trace: Path | None = None, actor: str | None = None,
               gnome_timeout: float | None = None, font_timeout: float | None = None,
-              relay_as_local: bool = False, vulkan_driver: Path | None = None, tab_drag_trace: bool = False):
+              relay_as_local: bool = False, vulkan_driver: Path | None = None, tab_drag_trace: bool = False,
+              legacy_title: bool = False):
     binary = str(Path(binary).resolve())
     if terminal_trace is not None and not terminal_trace.resolve().is_relative_to(lab.dir):
         raise SystemExit("the terminal trace must stay inside the lab")
@@ -378,7 +380,7 @@ def gui_start(lab: Lab, binary: str, session: str | None, relay: bool, settings:
             env["REX_SOCKET"] = server
         argv = [binary] if bare else [binary, "-S", server] + ([session] if session else [])
         proc = lab.spawn(role, argv, env)
-        window = display.wait_for_window("Rex", proc.pid)
+        window = display.wait_for_window(WORKSPACE_TITLES_WITH_LEGACY if legacy_title else WORKSPACE_TITLE, proc.pid)
     if actor:
         return proc, window
     # The window takes a moment to attach and draw its first frame.
@@ -674,6 +676,7 @@ def parser() -> argparse.ArgumentParser:
     gu.add_argument("--bare", action="store_true")
     gu.add_argument("--motion", choices=("natural", "snappy", "off"), default="off")
     gu.add_argument("--bounds", action="store_true", help="report control bounds in bounds.jsonl")
+    gu.add_argument("--legacy-title", action="store_true", help="also accept the older Rex workspace title")
 
     sm = sub.add_parser("smoke", help="click through rex-gui and report PASS or FAIL per step")
     sm.add_argument("--bin", required=True)
@@ -840,10 +843,12 @@ def _run_command(lab: Lab, args, p: argparse.ArgumentParser):
             if not args.bin:
                 raise SystemExit("gui start needs --bin PATH")
             gui_start(lab, args.bin, args.session, args.relay, args.settings, args.bare, args.motion, args.bounds,
-                      api_revision=args.api_revision)
+                      api_revision=args.api_revision, legacy_title=args.legacy_title)
         else:
             if args.api_revision is not None:
                 p.error("--api-revision is only valid with gui start, tui, smoke or lost-reply")
+            if args.legacy_title:
+                p.error("--legacy-title is only valid with gui start")
             lab.stop("gui")
     elif args.cmd == "record":
         print(record(lab, args.out, args.seconds, args.fps, args.crop, args.tokens))

@@ -35,14 +35,32 @@ for lib in libEGL.so.1 libvulkan.so.1 libwayland-client.so.0 libwayland-egl.so.1
 done
 rpm -q dejavu-sans-fonts dejavu-sans-mono-fonts hicolor-icon-theme mesa-libEGL mesa-vulkan-drivers openssh-clients xdg-utils
 
-install_packages appstream desktop-file-utils diffutils tar
+install_packages appstream desktop-file-utils diffutils python3 tar
 tar -xzf "$archive" -C "$root"
 for bin in rex-gui rex-tui; do
     cmp "$root/$name/bin/$bin" "/usr/bin/$bin"
 done
 app=io.github.zzwong.RexOx
-desktop-file-validate "/usr/share/applications/$app.desktop"
-appstreamcli validate --strict --no-net "/usr/share/metainfo/$app.metainfo.xml"
+desktop="/usr/share/applications/$app.desktop"
+metainfo="/usr/share/metainfo/$app.metainfo.xml"
+desktop-file-validate "$desktop"
+appstreamcli validate --strict --no-net "$metainfo"
+python3 -I -B - "$desktop" "$metainfo" "$app" <<'PY'
+from configparser import ConfigParser
+import sys
+from xml.etree import ElementTree
+
+desktop, metainfo, app = sys.argv[1:]
+entry = ConfigParser(interpolation=None)
+entry.read(desktop, encoding="utf-8")
+assert entry["Desktop Entry"]["Name"] == "Rex Ox", "Unexpected desktop entry name"
+
+component = ElementTree.parse(metainfo).getroot()
+assert component.tag == "component", "Missing AppStream component"
+assert component.findtext("name") == "Rex Ox", "Unexpected AppStream component name"
+assert component.findtext("id") == app, "Unexpected AppStream component ID"
+assert component.findtext("launchable[@type='desktop-id']") == f"{app}.desktop", "Unexpected AppStream launchable"
+PY
 for size in 16 24 32 48 64 128 256 512; do
     icon="/usr/share/icons/hicolor/${size}x${size}/apps/$app.png"
     [[ -s $icon ]] || { printf 'Missing or empty icon: %s\n' "$icon" >&2; exit 1; }

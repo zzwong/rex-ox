@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import lab as kit
-from core import is_installed_rex
+from core import is_installed_rex, is_workspace_title
 from gnome import Gnome, WAYLAND_DISPLAY
 from lost_reply import one_added, tree
 from retention_soak import process_start
@@ -690,7 +690,7 @@ class Baseline:
         with self.step("continuity"):
             require(a.lab.children.get("gui") is self.gui and child_exit(self.gui) is None
                     and process_start(self.gui.pid) == self.gui_start)
-            require(sum(title == "Rex" or title.startswith("Rex — ") for title in self.smoke.windows()) == 1)
+            require(sum(map(is_workspace_title, self.smoke.windows())) == 1)
             for host, expected in ((a, after_a), (b, original["B"])):
                 require(host.identity_now(host.identity.session) == host.identity and host.inventory() == expected)
                 self.report.emit(self.phase, "observed", role=host.role,

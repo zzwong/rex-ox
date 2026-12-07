@@ -283,7 +283,7 @@ impl SettingsWindow {
         let icon_style = self
             .row(
                 "Icon style",
-                Some("How the tiles in Settings and Rex Diagnostics are drawn."),
+                Some(format!("How the tiles in Settings and {} are drawn.", crate::REX_OX_DIAGNOSTICS).as_str()),
                 kit::segmented(
                     "if-icon-style",
                     "Icon style",

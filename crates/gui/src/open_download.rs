@@ -17,6 +17,7 @@ use tempfile::TempPath;
 
 const TIME_LIMIT: Duration = Duration::from_secs(30);
 const MAX_COLLISIONS: u32 = 999;
+const REFUSAL: &str = "Rex Ox won't open a downloaded executable or launcher";
 
 /// Dropping this without publishing removes the staged file. The caller must
 /// still check that the requesting control connection is current.
@@ -84,7 +85,7 @@ async fn receive(
 ) -> Result<Download> {
     let mut file = tokio::fs::File::from_std(file);
     let header = file::receive(&mut file, size, chunks, 4096).await?;
-    ensure!(!launcher_header(&header), "Rex will not open a downloaded executable or launcher");
+    ensure!(!launcher_header(&header), REFUSAL);
     Ok(Download { temp, name })
 }
 
@@ -138,7 +139,7 @@ fn check_name(name: &str) -> Result<()> {
                 | "url"
                 | "webloc"
         ),
-        "Rex will not open a downloaded executable or launcher"
+        REFUSAL
     );
     Ok(())
 }
@@ -259,7 +260,7 @@ mod tests {
         let chunks = stream::iter([Ok(first.to_vec()), Ok(last.to_vec()), Ok(vec![])]);
         let size = (first.len() + last.len()) as u64;
         let result = receive(stage_in(dir.path()).unwrap(), "note.txt".into(), size, chunks).await;
-        assert_eq!(result.err().unwrap().to_string(), "Rex will not open a downloaded executable or launcher");
+        assert_eq!(result.err().unwrap().to_string(), "Rex Ox won't open a downloaded executable or launcher");
         assert!(dir.path().read_dir().unwrap().next().is_none());
     }
 }

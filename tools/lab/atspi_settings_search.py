@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lab as kit
 from atspi_probe import PrivateAtspi, walk
+from core import WORKSPACE_TITLE, WORKSPACE_TITLES_WITH_LEGACY
 from recording import record
 from smoke import Failed, Smoke
 
@@ -61,7 +62,8 @@ class SearchProbe(Smoke):
 
     def __init__(self, lab, args):
         super().__init__(lab, str(args.bin.resolve()), str(args.rex.resolve()),
-                         backend=args.backend, api_revision=args.revision)
+                         backend=args.backend, api_revision=args.revision,
+                         legacy_title=getattr(args, "baseline", False) or getattr(args, "baseline_evidence", False))
         self.args = args
         self.bus = None
         self.events = []
@@ -95,7 +97,7 @@ class SearchProbe(Smoke):
             assert setting == "false", "the GUI's private desktop did not disable animations"
         kit.gui_start(self.lab, self.binary, self.SESSION, relay, json.dumps(settings), False, self.args.motion,
                       bounds=self.bounds.path, api_revision=self.api_revision, gui_path=self.gui_path,
-                      x11_session_bus=self.backend == "x11")
+                      x11_session_bus=self.backend == "x11", legacy_title=self.legacy_title)
         self.pid = self.lab.load()["procs"]["gui"]["pid"]
         self.read_app("exact GUI PID on the private registry", lambda root: root)
         audit = self.lab.dir / "logs/relay.log"
@@ -532,7 +534,8 @@ class SearchProbe(Smoke):
         self.search(self.SWITCH)
         self.keys("enter", "sleep:0.22")
         self.shot("before-deactivate")
-        main = self.display.wait_for_window("Rex", self.pid)
+        titles = WORKSPACE_TITLES_WITH_LEGACY if self.legacy_title else WORKSPACE_TITLE
+        main = self.display.wait_for_window(titles, self.pid)
         self.display.activate(main)
         self.display.activate(settings)
         self.shot("after-reactivate")

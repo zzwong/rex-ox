@@ -9,14 +9,23 @@ from xtest import X11
 class X11WindowTests(unittest.TestCase):
     def test_wait_uses_the_gui_pid_and_retries_until_workspace_is_focusable(self):
         display = X11.__new__(X11)
-        settings = [(101, "Settings")]
-        workspace = [*settings, (102, "Rex — Lab host")]
-        with (patch.object(display, "windows", side_effect=[settings, workspace, workspace]) as windows,
+        other = [(101, "Settings"), (103, "Rex — Lab host"), (104, "Rex Ox Diagnostics")]
+        workspace = [*other, (102, "Rex Ox — Lab host")]
+        with (patch.object(display, "windows", side_effect=[other, workspace, workspace]) as windows,
               patch.object(display, "_focus", side_effect=[False, True]) as focus,
               patch("xtest.time.sleep")):
-            display.wait_for_window("Rex", 123)
+            display.wait_for_window("Rex Ox", 123)
         self.assertEqual(windows.call_args_list, [call(pid=123)] * 3)
         self.assertEqual(focus.call_args_list, [call(102)] * 2)
+
+    def test_wait_can_allow_both_workspace_titles_without_accepting_auxiliary_windows(self):
+        display = X11.__new__(X11)
+        others = [(103, "Rex Diagnostics"), (104, "Rex Ox Diagnostics")]
+        for title in ("Rex", "Rex — Lab host", "Rex Ox", "Rex Ox — Lab host"):
+            with (self.subTest(title=title), patch.object(display, "windows", return_value=[*others, (102, title)]),
+                  patch.object(display, "_focus", return_value=True) as focus):
+                self.assertEqual(display.wait_for_window(("Rex Ox", "Rex"), 123), 102)
+            focus.assert_called_once_with(102)
 
     def test_swipes_are_rejected_without_injection(self):
         display = X11.__new__(X11)
