@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui_kit::{
     App, AppContext, Corners, Edges, Focusable, KeyDownEvent, Keystroke, Point, Quad, ScaledPixels, Window,
     WindowHandle, point,
@@ -192,17 +194,27 @@ fn settings_search_label_ring_contrasts_with_the_spotlight_and_the_settled_card(
                     sample(window, cx);
                     window
                         .update(cx, |sw, w, cx| {
+                            sw.use_test_search_cue_clock();
                             sw.search_query = "Label".into();
                             sw.on_capture_key_down(&press("enter"), w, cx);
                         })
                         .unwrap();
                 });
-                // The deferred reveal and focus run between frames.
-                for _ in 0..3 {
-                    app.update(|cx| sample(window, cx));
-                }
+                // The draw queues the reveal; check focus after the update flushes it.
+                assert!(
+                    (0..10).any(|_| {
+                        app.update(|cx| sample(window, cx));
+                        app.update(|cx| {
+                            window
+                                .update(cx, |sw, w, cx| sw.client_label_input.read(cx).focus_handle(cx).is_focused(w))
+                                .unwrap()
+                        })
+                    }),
+                    "Settings search did not reveal and focus Label after 10 draws ({motion:?})"
+                );
                 if motion == Style::Natural {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    // Sample the hold after the 90 ms entrance, before the cue can fade.
+                    app.advance_clock(Duration::from_millis(100));
                 }
                 let surfaces = |cx: &mut App| {
                     let quads = sample(window, cx);
@@ -219,7 +231,10 @@ fn settings_search_label_ring_contrasts_with_the_spotlight_and_the_settled_card(
                     let sidebar = point(ScaledPixels(190.0 * SCALE), field.bounds.center().y);
                     (adjacent_surface(&quads, outside_ring), adjacent_surface(&quads, sidebar))
                 };
-                let (row, sidebar) = app.update(surfaces);
+                let (row, sidebar) = app.update(|cx| {
+                    cx.update_window(window.into(), |_, w, cx| w.simulate_next_frame(cx)).unwrap();
+                    surfaces(cx)
+                });
                 assert_eq!(row, expected);
                 app.update(|cx| {
                     window
