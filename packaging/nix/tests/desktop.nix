@@ -174,9 +174,12 @@ pkgs.testers.runNixOSTest {
         settings = {
           AllowUsers = [ "demo" ];
           AllowAgentForwarding = false;
-          AllowTcpForwarding = false;
+          # OpenSSH shares the local forwarding permissions between TCP and Unix sockets.
+          # The guest has no network interface other than loopback.
+          AllowTcpForwarding = "local";
           AllowStreamLocalForwarding = "local";
           KbdInteractiveAuthentication = false;
+          LogLevel = "ERROR";
           PasswordAuthentication = false;
           PermitRootLogin = "no";
           X11Forwarding = false;

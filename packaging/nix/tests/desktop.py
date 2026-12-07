@@ -186,7 +186,7 @@ def attached(client, session_id):
                and session_id in (row.get("session_ids") or []) for row in rows)
 
 
-def prompt_check(wid, client, route, session_id, wire, prior_prompt):
+def prompt_check(wid, client, route, session_id, wire, prior_prompt: str):
     activate(wid)
     try:
         eventually(f"{client} attachment to {session} over {route}", lambda: attached(client, session_id))
@@ -194,7 +194,7 @@ def prompt_check(wid, client, route, session_id, wire, prior_prompt):
         print(machine.succeed(command("tail", "-n", "20", wire)))
         print(machine.get_screen_text_variants())
         raise
-    machine.wait_for_text(re.escape(prior_prompt), timeout=35)
+    machine.wait_for_text(r"\s+".join(re.escape(word) for word in prior_prompt.split()), timeout=35)
     before = capture()
     # Neither the exact output nor the new prompt occurs in the typed command.
     while True:
@@ -205,7 +205,7 @@ def prompt_check(wid, client, route, session_id, wire, prior_prompt):
     marker, prompt = f"RESULT {out}", f"PROMPT {out}"
     type_text(f'n=$(({a}+{b})); echo RESULT $n; PS1="PROMPT $n > "')
     key("Return")
-    machine.wait_for_text(rf"{marker}\s+{prompt}", timeout=45)
+    machine.wait_for_text(rf"RESULT\s+{out}\s+PROMPT\s+{out}", timeout=45)
     rows = capture().splitlines()
     assert any(x.strip() == marker and y.strip().startswith(prompt + " >") for x, y in zip(rows, rows[1:])), rows
     assert int(machine.succeed(user("xdotool", "getactivewindow")).strip()) == int(wid, 16)
@@ -363,7 +363,7 @@ def check_theme(gui, pid):
         if pick:
             key("ctrl+l", "ctrl+a")
             type_text(source_file)
-            machine.wait_for_text(re.escape(theme), timeout=30)
+            machine.wait_for_text(r"\s+".join(map(re.escape, theme.split())), timeout=30)
             key("Return")
         else:
             # GTK distinguishes its Cancel button from deleting the window.
