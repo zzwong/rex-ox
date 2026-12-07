@@ -188,7 +188,12 @@ def attached(client, session_id):
 
 def prompt_check(wid, client, route, session_id, wire, prior_prompt):
     activate(wid)
-    eventually(f"{client} attachment to {session} over {route}", lambda: attached(client, session_id))
+    try:
+        eventually(f"{client} attachment to {session} over {route}", lambda: attached(client, session_id))
+    except AssertionError:
+        print(machine.succeed(command("tail", "-n", "20", wire)))
+        print(machine.get_screen_text_variants())
+        raise
     machine.wait_for_text(re.escape(prior_prompt), timeout=35)
     before = capture()
     # Neither the exact output nor the new prompt occurs in the typed command.

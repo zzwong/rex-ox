@@ -299,12 +299,20 @@ EOF
 if ! sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
     /usr/bin/timeout --kill-after=20s 75m /usr/bin/unshare --mount --propagation private \
     --pid --fork --kill-child --mount-proc /bin/bash -s -- \
-    "$scratch" "$nix_bundle" "$nix_version" "$runner" "$desktop" "$tree" "$rehearsal_id" <<'BASH'
+    "$scratch" "$nix_bundle" "$nix_version" "$runner" "$desktop" "$tree" "$rehearsal_id" "$builder" <<'BASH'
 set -euo pipefail
 umask 022
-scratch=$1 bundle=$2 version=$3 runner=$4 desktop=$5 tree=$6 nonce=$7
+scratch=$1 bundle=$2 version=$3 runner=$4 desktop=$5 tree=$6 nonce=$7 builder=$8
 export TMPDIR=$scratch HOME=$scratch/home NIX_CONF_DIR=$scratch/conf NIX_USER_CONF_FILES=/dev/null
 export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+# Use the same kernel device without depending on a mutable host ACL during the build.
+[[ -c /dev/kvm ]]
+read -r major minor <<< "$(stat -Lc '%t %T' /dev/kvm)"
+mknod -m 0600 "$scratch/kvm" c "$((16#$major))" "$((16#$minor))"
+chown "$builder" "$scratch/kvm"
+mount --bind "$scratch/kvm" /dev/kvm
+sudo -n -u "$builder" -- /bin/bash -c 'test -r /dev/kvm && test -w /dev/kvm'
+printf 'Nix host: a private KVM device node is available to the builder.\n'
 mkdir -m 0755 -- "$scratch/nix"
 mount --bind "$scratch/nix" /nix
 mv -- "$scratch/$bundle/store" /nix/store
