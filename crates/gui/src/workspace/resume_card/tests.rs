@@ -322,7 +322,7 @@ fn only_a_current_menu_resume_wait_consumes_escape() {
 }
 
 #[test]
-fn tab_menu_gets_first_escape_while_resume_focus_is_pending() {
+fn tab_menu_cancels_pending_resume_and_gets_the_first_escape() {
     use std::time::Duration;
 
     use futures::StreamExt;
@@ -339,7 +339,7 @@ fn tab_menu_gets_first_escape_while_resume_focus_is_pending() {
         |key| KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false };
     with_test_workspace(
         module_path!(),
-        "tab_menu_gets_first_escape_while_resume_focus_is_pending",
+        "tab_menu_cancels_pending_resume_and_gets_the_first_escape",
         move |workspace, cx| {
             let (rt, mut peer) = workspace
                 .update(cx, |ws, window, cx| {
@@ -381,6 +381,7 @@ fn tab_menu_gets_first_escape_while_resume_focus_is_pending() {
 
                     ws.open_tab_menu(&tab, Place::Toolbar, Point::default(), window, cx);
                     assert!(ws.tab_menu_has_keys());
+                    assert!(ws.pending_resume_focus.is_none(), "a late focus reply must not open a card over the menu");
                 })
                 .unwrap();
             cx.update_window(workspace.into(), |_, window, cx| {
@@ -390,9 +391,7 @@ fn tab_menu_gets_first_escape_while_resume_focus_is_pending() {
             workspace
                 .update(cx, |ws, _, _| {
                     assert!(!ws.tab_menu_has_keys(), "the first Escape must close the tab menu");
-                    assert!(ws.pending_resume_focus.is_some(), "the pending read did not consume Escape");
                     assert!(!ws.resume_card_for("b2"), "the reply is still held");
-                    ws.cancel_resume_focus();
                 })
                 .unwrap();
         },

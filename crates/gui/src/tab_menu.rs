@@ -539,6 +539,7 @@ impl Workspace {
         // Take it off that field until the menu lets go of the keys.
         self.surface.focus.focus(window, cx);
         self.prepare_tab_menu_keys();
+        self.cancel_resume_focus();
         let insets = crate::chrome::client_frame_insets(window.window_decorations());
         let at = point(position.x - insets.left, position.y - insets.top);
         self.tab_menu = Some(TabMenu {
