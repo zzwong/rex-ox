@@ -9,6 +9,10 @@ launch is source only; older entries describe development before that launch.
 
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
 
+### Fixed
+
+- The sidebar in **Settings** and **Rex Ox Diagnostics** follows the rounded window corners on Wayland.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

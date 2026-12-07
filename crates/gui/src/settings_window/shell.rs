@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     a11y::Control,
-    chrome::{client_frame_insets, frame_corner_radii},
+    chrome::{WINDOW_BORDER, client_frame_insets, frame_corner_radii},
     icons::{IconName, compact, icon},
     theme::{Theme, alpha, color},
 };
@@ -25,7 +25,6 @@ const CONTENT_MAX_W: f32 = 580.0;
 const TOAST_TTL: Duration = Duration::from_millis(2600);
 
 pub(super) const WINDOW_SHADOW: f32 = 20.0;
-const WINDOW_BORDER: f32 = 1.0;
 const RESIZE_OUTER: f32 = 6.0;
 const RESIZE_INNER: f32 = 4.0;
 
@@ -209,7 +208,7 @@ impl SettingsWindow {
             .text_color(color(interface.text))
             .font_family(".SystemUIFont")
             .text_size(px(13.0))
-            .child(self.render_sidebar(&interface, left_buttons, window, cx))
+            .child(self.render_sidebar(&interface, radii, left_buttons, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -310,6 +309,7 @@ impl SettingsWindow {
     fn render_sidebar(
         &self,
         theme: &Theme,
+        frame_radii: Corners<Pixels>,
         buttons: crate::chrome::ButtonGroup,
         window: &Window,
         cx: &mut Context<Self>,
@@ -513,15 +513,7 @@ impl SettingsWindow {
             col
         };
 
-        div()
-            .w(px(SIDEBAR_W))
-            .h_full()
-            .flex_shrink_0()
-            .bg(kit::sidebar_bg(theme))
-            .border_r_1()
-            .border_color(kit::hairline(theme))
-            .flex()
-            .flex_col()
+        kit::window_sidebar(px(SIDEBAR_W), theme, frame_radii)
             .child(
                 div()
                     .h(px(HEADER_H))

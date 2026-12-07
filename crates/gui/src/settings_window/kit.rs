@@ -44,6 +44,22 @@ pub fn sidebar_bg(theme: &Theme) -> Hsla {
     color(sidebar_rgb(theme))
 }
 
+pub(crate) fn window_sidebar(width: Pixels, theme: &Theme, frame_radii: Corners<Pixels>) -> Div {
+    // GPUI clips child overflow to a rectangle. Round the fill itself, inset from the frame by its border.
+    let inner = |radius: Pixels| (radius - px(crate::chrome::WINDOW_BORDER)).max(px(0.0));
+    div()
+        .w(width)
+        .h_full()
+        .flex_shrink_0()
+        .rounded_tl(inner(frame_radii.top_left))
+        .rounded_bl(inner(frame_radii.bottom_left))
+        .bg(sidebar_bg(theme))
+        .border_r_1()
+        .border_color(hairline(theme))
+        .flex()
+        .flex_col()
+}
+
 pub(crate) fn sidebar_rgb(theme: &Theme) -> u32 {
     let tint = if theme.dark { 0xffffff } else { 0x000000 };
     mix(theme.chrome, tint, if theme.dark { 0.03 } else { 0.04 })
