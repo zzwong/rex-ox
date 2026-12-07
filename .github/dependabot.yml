@@ -31,7 +31,7 @@ updates:
   # Actions are pinned to commit SHAs; Dependabot moves the SHA and the
   # version comment together.
   - package-ecosystem: github-actions
-    directory: /
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
     cooldown:

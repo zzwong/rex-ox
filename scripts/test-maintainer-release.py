@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise release admission, immutable package receipts and the release refusal guard offline."""
+"""Exercise release admission, package qualification and immutable receipts offline."""
 
 import hashlib
 import importlib.util
@@ -206,6 +206,7 @@ class ReceiptTests(ScratchTest):
         if arch == "x86_64":
             for name in ("rex-ox-1.2.3-1.x86_64.rpm", "rex-ox_1.2.3-1_amd64.deb"):
                 self.asset(name, f"{name}.sha256", b"tested native package")
+            (self.package / receipt.DEB_QUALIFICATION).write_text('{"purpose":"debian-package-qualification"}\n')
 
     def record(self, arch):
         self.stage(arch)
@@ -289,6 +290,19 @@ class ReceiptTests(ScratchTest):
             receipt.record(self.package, self.env)
         self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
 
+    def test_debian_qualification_record_is_required_and_bound_to_receipt(self):
+        self.record("x86_64")
+        evidence = self.package / receipt.DEB_QUALIFICATION
+        evidence.unlink()
+        with self.assertRaisesRegex(ValueError, "file set"):
+            receipt.verify(self.package, self.env)
+        evidence.write_text('{"purpose":"different qualification"}\n')
+        with self.assertRaisesRegex(ValueError, "qualified file set"):
+            receipt.verify(self.package, self.env)
+        evidence.write_bytes(b" " * (receipt.DEB_QUALIFICATION_LIMIT + 1))
+        with self.assertRaisesRegex(ValueError, "Debian qualification record is too large"):
+            receipt.verify(self.package, self.env)
+
     def test_receipt_is_bounded_even_with_matching_supplied_digest(self):
         self.record("aarch64")
         path = self.package / receipt.RECEIPT
@@ -312,12 +326,78 @@ class HostedBuildTests(ScratchTest):
         self.assertIn("needs a native aarch64 runner", result.stderr)
         self.assertFalse((self.temp / "rex-ox-candidate").exists())
 
-    def test_missing_debian_driver_stops_before_any_package_is_staged(self):
-        (self.cwd / "scripts").mkdir()
-        self.env |= {"ARCH": "x86_64", "VERSION": "1.2.3", "RUNNER_TEMP": str(self.temp)}
-        result = self.invoke("build-hosted.sh", "deb", success=False)
-        self.assertIn("Debian wrapper and qualification driver are required", result.stderr)
-        self.assertFalse((self.temp / "rex-ox-candidate").exists())
+    def test_debian_handoff_requires_four_rows_and_regression_for_this_deb_and_attempt(self):
+        scripts = self.cwd / "scripts"
+        scripts.mkdir()
+        (scripts / "wrap-linux-deb-candidate.py").write_text('''import hashlib
+from pathlib import Path
+import sys
+
+(_, source, _, sha, _, digest, _, floor, version, archive, output) = sys.argv[1:]
+assert Path(source) == Path.cwd() and sha == 'a' * 40 and floor == '2.39'
+assert version == '1.2.3' and hashlib.sha256(Path(archive).read_bytes()).hexdigest() == digest
+(Path(output) / f'rex-ox_{version}-1_amd64.deb').write_bytes(b'wrapped candidate')
+''')
+        qualify = scripts / "qualify-linux-deb.sh"
+        qualify.write_text('''#!/usr/bin/env python3
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
+packages = Path(packages)
+assert tag == 'v1.0.0' and (packages / 'rex-ox_1.0.0-1_amd64.deb').is_file()
+assert Path(fixtures).is_dir()
+digests = {
+    'deb_sha256': hashlib.sha256((packages / f'rex-ox_{version}-1_amd64.deb').read_bytes()).hexdigest(),
+    'tar_sha256': hashlib.sha256((packages / f'rex-ox-{version}-linux-x86_64.tar.gz').read_bytes()).hexdigest(),
+}
+case = os.environ['QUALIFICATION_CASE']
+if case == 'wrong-deb':
+    digests['deb_sha256'] = 'b' * 64
+rows = [dict(digests, suite=suite, release=release, mode=mode, status='pass')
+        for suite, release in (('debian', '13'), ('ubuntu', '24.04')) for mode in ('fresh', 'upgrade')]
+if case == 'missing-row':
+    rows.pop()
+record = dict(commit=sha, execution='native', platform='linux/amd64', github_run_id=145,
+              github_run_attempt=1 if case == 'wrong-attempt' else 2, candidate=digests, rows=rows,
+              baseline=dict(tag=tag, commit=old_sha), regression=dict(status='failure' if case == 'regression' else 'pass'))
+(Path(evidence) / 'qualification.json').write_text(json.dumps(record))
+''')
+        qualify.chmod(0o755)
+        for case in ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression"):
+            with self.subTest(case=case):
+                runner = self.temp / case
+                run = runner / "rex-ox-candidate"
+                work, handoff = run / "work", run / "handoff"
+                handoff.mkdir(parents=True)
+                packages = work / "debian"
+                packages.mkdir(parents=True)
+                (packages / "rex-ox_1.0.0-1_amd64.deb").write_bytes(b"upgrade baseline")
+                (work / "fixtures").mkdir()
+                (work / "build.log.floor").write_text("2.39\n")
+                tar = handoff / "rex-ox-1.2.3-linux-x86_64.tar.gz"
+                tar.write_bytes(b"tested tarball")
+                sums = handoff / "SHA256SUMS"
+                sums.write_text(f"{receipt.sha256(tar)}  {tar.name}\n")
+                self.env |= {"ARCH": "x86_64", "VERSION": "1.2.3", "RUNNER_TEMP": str(runner),
+                             "PACKAGE_SHA": "a" * 40, "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2",
+                             "QUALIFICATION_CASE": case}
+                result = self.invoke("build-hosted.sh", "deb", success=case == "pass")
+                evidence = work / "debian-evidence" / "qualification.json"
+                self.assertTrue(evidence.is_file())
+                files = {path.name for path in handoff.iterdir()}
+                expected = {tar.name, sums.name}
+                if case == "pass":
+                    deb = handoff / "rex-ox_1.2.3-1_amd64.deb"
+                    expected |= {deb.name, f"{deb.name}.sha256", evidence.name}
+                    self.assertEqual((handoff / evidence.name).read_bytes(), evidence.read_bytes())
+                    self.assertEqual(deb.read_bytes(), b"wrapped candidate")
+                else:
+                    self.assertIn("Expected all four Ubuntu 24.04 and Debian 13 qualification rows", result.stderr)
+                self.assertEqual(files, expected)
 
 
 class TagCITests(ScratchTest):
@@ -457,38 +537,6 @@ esac
             self.check_ci(tag, sha, success=False)
         self.env["GH_TOKEN"] = ""
         self.assertIn("Actions read token", self.check_ci(success=False).stderr)
-
-
-class RefuseExistingReleaseTests(ScratchTest):
-    def setUp(self):
-        super().setUp()
-        self.env |= {"GH_TOKEN": "fixture", "RELEASES": "[[]]"}
-        self.stub("gh", '''
-[[ $GH_TOKEN == fixture && $# == 8 && $1 == api && $2 == --hostname && $3 == github.com &&
-   $4 == --method && $5 == GET && $6 == --paginate && $7 == --slurp && $8 == 'repos/zzwong/rex-ox/releases?per_page=100' ]]
-printf '%s\\n' "$RELEASES"
-exit "${RELEASES_STATUS:-0}"
-''')
-
-    def test_absent_tag_passes_without_mutation(self):
-        self.invoke("refuse-existing-release.sh", "v1.2.3")
-        self.env["RELEASES"] = json.dumps([[{"tag_name": "v1.2.30"}, {"tag_name": "v2.0.0"}]])
-        self.invoke("refuse-existing-release.sh", "v1.2.3")
-
-    def test_existing_draft_or_published_release_on_any_page_refuses(self):
-        for draft in (True, False):
-            with self.subTest(draft=draft):
-                self.env["RELEASES"] = json.dumps([[{"tag_name": "v1.2.4"}], [{"tag_name": "v1.2.3", "draft": draft}]])
-                result = self.invoke("refuse-existing-release.sh", "v1.2.3", success=False)
-                self.assertIn("A release already exists", result.stderr)
-
-    def test_permissions_pagination_and_response_errors_are_not_absence(self):
-        for response, status in (("[[]]", "1"), ('{"message":"Not Found"}', "0"), ("", "0"), ("[]", "0"),
-                                 ("[[]][[]]", "0"), ('[[{"tag_name":null}]]', "0"), ("[[],{}]", "0")):
-            with self.subTest(response=response, status=status):
-                self.env |= {"RELEASES": response, "RELEASES_STATUS": status}
-                result = self.invoke("refuse-existing-release.sh", "v1.2.3", success=False)
-                self.assertIn("Could not verify", result.stderr)
 
 
 if __name__ == "__main__":

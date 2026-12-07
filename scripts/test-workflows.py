@@ -494,11 +494,13 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         action = BUILD.read_text()
         self.assertEqual(action.count("cache: false"), 1)
         self.assertNotIn("setup-rust-toolchain@", action)
-        deb, notices, receipt, clearance, upload = [action.index(step) for step in (
+        steps = [action.index(step) for step in (
+            "Build the Debian upgrade baseline", "Build and smoke-test the native tarball",
             "Wrap the Debian package", "Check the packaged legal files", "Record the qualified files",
             "Require redistribution and privacy clearance", "uses: actions/upload-artifact@",
         )]
-        self.assertEqual([deb, notices, receipt, clearance, upload], sorted([deb, notices, receipt, clearance, upload]))
+        self.assertEqual(steps, sorted(steps))
+        _, _, deb, notices, _, clearance, upload = steps
         self.assertIn("if: inputs.arch == 'x86_64'", action[deb:notices])
         self.assertIn("bash scripts/release/build-hosted.sh deb", action[deb:notices])
         self.assertIn('"$GITHUB_REF@$PACKAGE_SHA"', action[clearance:upload])
@@ -507,13 +509,38 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("if-no-files-found: error", action[upload:])
         self.assertIn("value: ${{ steps.upload.outputs.artifact-digest }}", action)
         self.assertIn("value: ${{ steps.receipt.outputs.receipt-sha }}", action)
-        script = (ROOT / "scripts/release/build-hosted.sh").read_text()
-        for driver in ("wrap-linux-deb-candidate.py", "qualify-linux-deb.sh", "check-linux-package-notices.py"):
-            self.assertIn(f"scripts/{driver}", script)
-        self.assertIn('sh "$scripts_dir/linux-glibc-floor.sh" "$log"', script)
-        self.assertIn("baseline_tag=v1.0.0", script)
-        self.assertIn('scripts/qualify-linux-deb.sh "$packages" "$baseline_tag" "$old_sha" "$VERSION" "$PACKAGE_SHA"', script)
-        self.assertLess(script.index('"$evidence/qualification.json"'), script.index('"$handoff/$deb"'))
+
+    def test_debian_failure_stages_only_cleared_guest_diagnostics(self):
+        action = BUILD.read_text()
+        failure = action.split("- name: Stage Debian guest diagnostics after a failure\n", 1)[1]
+        stage, upload = failure.split("\n    - name: Retain Debian guest diagnostics", 1)
+        self.assertIn("if: failure() && steps.deb.outcome == 'failure'", stage)
+        self.assertIn("if: failure() && steps.deb-failure.outputs.staged == 'true'", upload)
+        self.assertIn("name: linux-x86_64-debian-failure-attempt-", upload)
+        self.assertIn("path: ${{ runner.temp }}/debian-candidate-failure/", upload)
+        script = textwrap.dedent(stage.split("      run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            work = root / "rex-ox-candidate" / "work"
+            evidence = work / "debian-evidence"
+            evidence.mkdir(parents=True)
+            (evidence / "ubuntu-upgrade.log").write_text("Fixture upgrade output\n")
+            (work / "not-guest-evidence.deb").write_text("Synthetic package bytes\n")
+            ref, sha = "refs/tags/rehearsal-linux-321", "a" * 40
+            output = root / "output"
+            env = os.environ | {"RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_REF": ref, "PACKAGE_SHA": sha}
+            for approval in ("", f"{ref}@{sha.upper()}", f"{ref}@{sha}"):
+                with self.subTest(approval=approval):
+                    subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT, check=True,
+                                   env=env | {"CLEARED_SOURCE": approval})
+                    staged = root / "debian-candidate-failure"
+                    if approval == f"{ref}@{sha}":
+                        self.assertEqual(output.read_text(), "staged=true\n")
+                        self.assertEqual({path.name for path in staged.iterdir()}, {"ubuntu-upgrade.log"})
+                    else:
+                        self.assertFalse(output.exists())
+                        self.assertFalse(staged.exists())
 
     def test_candidate_refuses_incomplete_deleted_mismatched_and_mixed_handoffs(self):
         _, jobs = self.candidate_jobs()
@@ -582,6 +609,8 @@ esac
                 if arch == "x86_64":
                     for name in ("rex-ox-1.2.3-1.x86_64.rpm", "rex-ox_1.2.3-1_amd64.deb"):
                         pairs[name] = f"{name}.sha256"
+                    evidence = directory / "qualification.json"
+                    evidence.write_text('{"purpose":"debian-package-qualification"}\n')
                 for asset, sums in pairs.items():
                     data = asset.encode("ascii")
                     (directory / asset).write_bytes(data)
@@ -600,6 +629,13 @@ esac
                     self.assertEqual("Verified both package handoffs" in summary.read_text(), mismatched is None)
                     if mismatched:
                         self.assertIn("The receipt does not match the build job's digest.", result.stderr)
+            summary.write_text("")
+            evidence.write_text('{"purpose":"different qualification"}\n')
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
+                                    env=env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("qualified file set", result.stderr)
+            self.assertNotIn("Verified both package handoffs", summary.read_text())
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
         for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD):

@@ -85,36 +85,44 @@ For example, version `1.0.0` uses the tag `v1.0.0`. Pick the number as
 
 **`v1.0.0` is source only.** Pushing a version or rehearsal tag runs CI.
 It does not start a package build. **Linux release candidate** builds and
-qualifies packages on request. It cannot sign packages, create a release or
-activate the installer.
+qualifies packages when dispatched manually. It cannot sign packages, create
+a release, or change the shipped installer.
 
-1. Review the exact commit on protected `main`. For a rehearsal, use a
-   protected `rehearsal-linux-<unique decimal>` tag. Protect the rehearsal
-   namespace before creating the tag. For a release candidate, use an
-   existing protected `vX.Y.Z` tag that matches the workspace version. Both
-   modes need a version newer than `1.0.0` for the Debian upgrade test.
-   Wait for both required CI jobs on the tag push to pass on its current
-   attempt.
-2. Dispatch `release-linux.yml` on the tag itself. Choose `rehearse` or
-   `release` and enter the full lowercase commit SHA. Use only reviewed
+1. Review the exact commit on protected `main`. Require tag rulesets that
+   restrict creation, updates, and deletion for rehearsal and release tags.
+   For a rehearsal, protect `rehearsal-linux-*`, then push a unique
+   `rehearsal-linux-<digits>` tag. For a release candidate, use an existing
+   protected `vX.Y.Z` tag that matches the workspace version. Both modes
+   need a version newer than `1.0.0` for the Debian upgrade test. Wait for
+   both required CI jobs (`checks` and `dependencies`) on the tag push to
+   pass on the same current attempt. A later change will gate signing
+   credentials with an environment limited to release tag patterns.
+2. Dispatch **Linux release candidate** on the tag itself. Choose `rehearse`
+   or `release` and enter the full lowercase commit SHA. Use only reviewed
    source. A read-only token does not make source safe to execute.
 3. Check both package jobs. They build natively on fresh Ubuntu 24.04
    runners. The x86-64 job qualifies the tarball, RPM and Debian package.
    The AArch64 job qualifies its tarball. Both jobs must report immutable
    handoffs from the same build attempt. Each artifact includes a receipt
    with the source, CI attempt and exact file digests. Each job reports the
-   artifact ID, envelope digest and a separate receipt digest. The final
-   job rechecks the tag and original CI attempt, downloads both artifacts
-   by ID and verifies the receipts and package files.
+   artifact ID, envelope digest and a separate receipt digest. The x86-64
+   receipt also binds `qualification.json`. The final job rechecks the tag
+   and original CI attempt, downloads both artifacts by ID and verifies the
+   receipts and every file they list.
 
 Public artifact uploads count as distribution. Before clearing them, record
 redistribution and privacy review for the exact candidate, including the
 [privacy checklist](#candidate-privacy-checklist) and the
 [notice review](package-notices.md). The repository variable
-`LINUX_CANDIDATE_PUBLIC_REF` must match the full tag ref, `@`, and the full
-commit SHA. Leave it unset while clearance is pending. With no matching
-clearance, a rehearsal can build and test but fails before upload. A release
-candidate stops before building. Passing the checks does not grant rights.
+`LINUX_CANDIDATE_PUBLIC_REF` must match `refs/tags/<tag>@<sha>` with the
+full lowercase commit SHA. Leave it unset while clearance is pending. With
+no matching clearance, a rehearsal can build and test but fails before
+upload. A release candidate stops before building. Passing the package
+checks does not grant redistribution rights.
+
+If Debian qualification fails on a cleared ref, look for guest diagnostics
+in `linux-x86_64-debian-failure-attempt-<N>`. This artifact is separate from
+package handoffs and expires after five days.
 
 For a separate desktop check on the same source, use the version of Zig
 pinned in `mise.toml` and a dedicated Rex fixture:
@@ -122,23 +130,23 @@ pinned in `mise.toml` and a dedicated Rex fixture:
 ```sh
 ZIG=/path/to/zig scripts/build-cache.sh run --kache -- cargo build -p rex-gui
 tools/lab/lab.py release-smoke smoke --bin target/debug/rex-gui \
-    --rex /absolute/path/to/preview.25/rex
+    --rex /absolute/path/to/1.0.1/rex
 ```
 
 See [Smoke test](lab.md#smoke-test) for the controls it checks and
 [obtaining a fixture](lab.md#obtain-a-server-fixture-optional) for the server
-input. Review the results and take down the lab when finished.
+input. Review the printed results; `smoke` takes the lab down when it ends.
 
 ### Hosted package previews and dependency cache
 
 Dispatch **Linux package preview** manually on a branch. With **Package
 check to run on this branch** set to the default `preview`, it checks the
 x86-64 tarball on Ubuntu and RPM installation on Fedora. It runs on
-GitHub-hosted Ubuntu 24.04 by default, not on the release lab. A branch
-preview can restore an exact, previously tested package from that branch
-and reruns the smoke tests on those files. A preview on `main` always
-builds and tests fresh packages. The workflow does not run automatically or
-publish anything. Pull requests still get the required hosted checks.
+GitHub-hosted Ubuntu 24.04 by default. A branch preview can restore an
+exact, previously tested package from that branch and reruns the smoke tests
+on those files. A preview on `main` always builds and tests fresh packages.
+The workflow does not run automatically or publish anything. Pull requests
+still get the required hosted checks.
 
 The preview has a separate native release dependency cache. Only manual
 runs on `main` write it, after both smoke tests pass and the job removes
@@ -688,8 +696,8 @@ library paths and measures the glibc floor. The tarballs contain no shared
 libraries.
 
 The x86-64 job wraps its exact tarball without rebuilding either client.
-It installs and removes the RPM in a clean Fedora 44 container. It also
-requires a fresh install and an upgrade of the Debian package in clean
+It installs, tests, and removes the RPM in a clean Fedora 44 container. It
+also requires a fresh install and an upgrade of the Debian package in clean
 Ubuntu 24.04 and Debian 13 containers. The job builds the upgrade baseline
 from the source-only `v1.0.0` tag. The baseline stays out of the handoff,
 which includes the qualified `.deb` and its checksum. There is no AArch64

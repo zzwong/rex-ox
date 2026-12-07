@@ -81,5 +81,5 @@ current=$(api "$actions/runs/$run" | select_run "$run") || refuse 'The CI run or
 current=$(latest) || refuse 'The latest CI run or attempt changed. Check CI and dispatch again.'
 [[ $current == "$binding" ]] || refuse 'The latest CI run or attempt changed. Check CI and dispatch again.'
 printf 'ci_run=%s\nci_attempt=%s\n' "$run" "$attempt" >> "$GITHUB_OUTPUT"
-printf 'Tag CI passed: [run %s, attempt %s](https://github.com/%s/actions/runs/%s/attempts/%s).\n' \
+printf 'Tag CI passed: [run %s, attempt %s](https://github.com/%s/actions/runs/%s/attempts/%s).\n\n' \
     "$run" "$attempt" "$repo" "$run" "$attempt" >> "$GITHUB_STEP_SUMMARY"

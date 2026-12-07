@@ -8,7 +8,7 @@ inputs:
     description: Admitted rehearsal or release mode.
     required: true
   sha:
-    description: Full commit of the admitted tag.
+    description: Full lowercase commit SHA of the admitted tag.
     required: true
   tag:
     description: Admitted tag name.
@@ -17,7 +17,7 @@ inputs:
     description: Workspace version read from the admitted commit.
     required: true
   ci-run:
-    description: CI run for the exact tag push.
+    description: CI run ID for the exact tag push.
     required: true
   ci-attempt:
     description: Successful attempt of that CI run.
@@ -65,6 +65,14 @@ runs:
         VERSION: ${{ inputs.version }}
       run: bash scripts/release/build-hosted.sh setup
 
+    - name: Build the Debian upgrade baseline from source
+      if: inputs.arch == 'x86_64'
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: bash scripts/release/build-hosted.sh deb-baseline
+
     - name: Build and smoke-test the native tarball
       shell: bash
       env:
@@ -81,7 +89,8 @@ runs:
         VERSION: ${{ inputs.version }}
       run: bash scripts/release/build-hosted.sh rpm
 
-    - name: Wrap the Debian package and qualify install and upgrade on both distributions
+    - name: Wrap the Debian package and qualify it on Ubuntu 24.04 and Debian 13
+      id: deb
       if: inputs.arch == 'x86_64'
       shell: bash
       env:
@@ -117,7 +126,7 @@ runs:
         PACKAGE_SHA: ${{ inputs.sha }}
       run: |
         if [[ $CLEARED_SOURCE != "$GITHUB_REF@$PACKAGE_SHA" ]]; then
-          echo 'Public artifact upload is disabled for this ref and commit. Review redistribution and privacy before enabling it.' >&2
+          echo 'Public artifact upload is disabled for this ref and commit. Review redistribution and privacy before setting LINUX_CANDIDATE_PUBLIC_REF.' >&2
           exit 1
         fi
 
@@ -130,3 +139,27 @@ runs:
         retention-days: 5
         if-no-files-found: error
         compression-level: 0
+
+    - name: Stage Debian guest diagnostics after a failure
+      id: deb-failure
+      if: failure() && steps.deb.outcome == 'failure'
+      shell: bash
+      env:
+        CLEARED_SOURCE: ${{ inputs.cleared-source }}
+        PACKAGE_SHA: ${{ inputs.sha }}
+      run: |
+        evidence="$RUNNER_TEMP/rex-ox-candidate/work/debian-evidence"
+        if [[ $CLEARED_SOURCE == "$GITHUB_REF@$PACKAGE_SHA" && -d $evidence ]]; then
+          python3 -I -B scripts/stage-deb-rehearsal-evidence.py --failed \
+            "$evidence" "$RUNNER_TEMP/debian-candidate-failure"
+          echo 'staged=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Retain Debian guest diagnostics after a failure
+      if: failure() && steps.deb-failure.outputs.staged == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: linux-x86_64-debian-failure-attempt-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/debian-candidate-failure/
+        retention-days: 5
+        if-no-files-found: ignore

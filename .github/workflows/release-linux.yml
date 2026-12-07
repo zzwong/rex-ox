@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Use a protected rehearsal tag or an existing version tag
+        description: Run on a protected rehearsal tag or a protected version tag
         type: choice
         default: rehearse
         options:
           - rehearse
           - release
       sha:
-        description: Full reviewed commit SHA that the tag points to
+        description: Full lowercase commit SHA of the reviewed tag
         type: string
         required: true
 
@@ -51,7 +51,7 @@ jobs:
             exit 1
           fi
           if [[ $MODE == release && $CLEARED_SOURCE != "$GITHUB_REF@$INPUT_SHA" ]]; then
-            echo 'Release builds are disabled for this ref and commit. Review redistribution and privacy before enabling them.' >&2
+            echo 'Release builds are disabled for this ref and commit. Review redistribution and privacy before setting LINUX_CANDIDATE_PUBLIC_REF.' >&2
             exit 1
           fi
 
@@ -135,7 +135,7 @@ jobs:
           cleared-source: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
 
   candidate:
-    name: Require both package handoffs
+    name: Verify both package handoffs
     needs: [approved-source, package-x86_64, package-aarch64]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -243,7 +243,7 @@ jobs:
           ARCH=aarch64 RECEIPT_SHA="$ARM_RECEIPT" python3 -I -B scripts/release/package-receipt.py \
             verify "$RUNNER_TEMP/candidate-handoffs/aarch64"
           {
-            printf 'Verified both package handoffs from build attempt %s. No release was created.\n\n' "$GITHUB_RUN_ATTEMPT"
+            printf '\nVerified both package handoffs from build attempt %s. Nothing was signed and no release was created.\n\n' "$GITHUB_RUN_ATTEMPT"
             printf '| Architecture | Artifact ID | Artifact SHA-256 | Receipt SHA-256 |\n|---|---|---|---|\n'
             # shellcheck disable=SC2016  # The Markdown backticks are literal.
             printf '| %s | %s | `%s` | `%s` |\n' \

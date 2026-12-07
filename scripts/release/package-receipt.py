@@ -12,6 +12,8 @@ import sys
 
 RECEIPT = "package-receipt.json"
 RECEIPT_LIMIT = 4096
+DEB_QUALIFICATION = "qualification.json"
+DEB_QUALIFICATION_LIMIT = 32 * 1024
 VERSION = r"(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})"
 DIGEST = r"[0-9a-f]{64}"
 SHA = r"[0-9a-f]{40}"
@@ -64,6 +66,8 @@ def package_digests(directory, source, *, reading):
         for name in (f"rex-ox-{version}-1.x86_64.rpm", f"rex-ox_{version}-1_amd64.deb"):
             pairs[name] = f"{name}.sha256"
     names = set(pairs) | set(pairs.values())
+    if arch == "x86_64":
+        names.add(DEB_QUALIFICATION)
     if reading:
         names.add(RECEIPT)
     if any(path.is_symlink() for path in (directory, *directory.parents)):
@@ -82,6 +86,11 @@ def package_digests(directory, source, *, reading):
         if sidecar.stat().st_size != len(line) or sidecar.read_bytes() != line:
             raise ValueError(f"{sums} does not match its package.")
         digests.update({asset: digest, sums: hashlib.sha256(line).hexdigest()})
+    if arch == "x86_64":
+        evidence = directory / DEB_QUALIFICATION
+        if evidence.stat().st_size > DEB_QUALIFICATION_LIMIT:
+            raise ValueError("The Debian qualification record is too large.")
+        digests[DEB_QUALIFICATION] = sha256(evidence)
     return dict(sorted(digests.items()))
 
 
@@ -138,7 +147,7 @@ def verify(directory, env):
         raise ValueError("The receipt does not match the build job's digest.")
     data = json.loads(raw)
     if not isinstance(data, dict):
-        raise ValueError("Expected an object in the package receipt.")
+        raise ValueError("Expected a JSON object in the package receipt.")
     known = source | {
         "glibc": checked(GLIBC, data.get("glibc"), "glibc requirement"),
         "qualification": qualification(source["arch"]),
@@ -160,6 +169,7 @@ def show(data, env):
         print('Passed: ' + ', '.join(data["qualification"]) + '.\n', file=summary)
         for name, digest in data["files"].items():
             print(f'- `{name}`: `{digest}`', file=summary)
+        print(file=summary)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,11 @@ root=$RUNNER_TEMP/rex-ox-candidate
 work=$root/work
 handoff=$root/handoff
 baseline=$work/baseline
+baseline_tag=v1.0.0
+old=${baseline_tag#v}
+old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
+packages=$work/debian
+evidence=$work/debian-evidence
 scripts_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 triple=$ARCH-unknown-linux-gnu
 asset=rex-ox-$VERSION-linux-$ARCH.tar.gz
@@ -65,28 +70,16 @@ wrap_deb() {
         --commit "$sha" --sha256 "$digest" --min-glibc "$floor" "$version" "$archive" "$output"
 }
 
-build_deb() {
-    [[ -f scripts/wrap-linux-deb-candidate.py && -x scripts/qualify-linux-deb.sh ]] ||
-        fail 'The Debian wrapper and qualification driver are required.'
-    local baseline_tag=v1.0.0 old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
-    local old=${baseline_tag#v} baseline_ref=refs/tags/$baseline_tag
-    dpkg --compare-versions "$old" lt "$VERSION" || fail 'The candidate must be newer than the Debian upgrade fixture.'
-    (cd "$handoff" && sha256sum --strict -c "$manifest")
-    local tar_digest deb_digest baseline_digest
-    read -r tar_digest _ < "$handoff/$manifest"
-
-    local packages=$work/debian evidence=$work/debian-evidence
-    mkdir -- "$packages" "$evidence"
-    install -m644 -- "$tarball" "$packages/$asset"
-    wrap_deb "$PWD" "$PACKAGE_SHA" "$tar_digest" "$(<"$work/build.log.floor")" "$VERSION" "$packages/$asset" "$packages"
-    (cd "$packages" && sha256sum -- "$deb" > "$work/deb.sha256")
-    read -r deb_digest _ < "$work/deb.sha256"
+build_deb_baseline() {
+    local baseline_ref=refs/tags/$baseline_tag baseline_digest
+    dpkg --compare-versions "$old" lt "$VERSION" || fail "The candidate must be newer than the Debian upgrade baseline ($old)."
+    mkdir -- "$packages"
 
     # Build the upgrade input from the pinned source-only tag, never from a prior binary.
     git -c credential.helper= fetch --no-tags --depth=1 https://github.com/zzwong/rex-ox.git \
         "$baseline_ref:$baseline_ref"
     [[ $(git --no-replace-objects rev-parse --verify "$baseline_ref^{commit}") == "$old_sha" ]] ||
-        fail 'The source tag for the Debian upgrade fixture does not match the pinned commit.'
+        fail 'The source tag for the Debian upgrade baseline does not match the pinned commit.'
     git -c core.hooksPath=/dev/null worktree add --detach "$baseline" "$old_sha"
     trap 'git worktree remove --force "$baseline"' EXIT
     (
@@ -102,7 +95,22 @@ build_deb() {
     install -m644 -- "$baseline/target/package/$old_asset" "$packages/$old_asset"
     baseline_digest=$(sha256sum -- "$packages/$old_asset")
     wrap_deb "$baseline" "$old_sha" "${baseline_digest%% *}" "$(<"$work/baseline.log.floor")" "$old" "$packages/$old_asset" "$packages"
+    # Keep the wrapped baseline and tag, but free its build and cache space before compiling the candidate.
+    git worktree remove --force "$baseline"
+    trap - EXIT
+    rm -rf -- "$work/baseline-cargo" "$work/baseline-cache"
+}
 
+build_deb() {
+    (cd "$handoff" && sha256sum --strict -c "$manifest")
+    local tar_digest deb_digest
+    read -r tar_digest _ < "$handoff/$manifest"
+    install -m644 -- "$tarball" "$packages/$asset"
+    wrap_deb "$PWD" "$PACKAGE_SHA" "$tar_digest" "$(<"$work/build.log.floor")" "$VERSION" "$packages/$asset" "$packages"
+    (cd "$packages" && sha256sum -- "$deb" > "$work/deb.sha256")
+    read -r deb_digest _ < "$work/deb.sha256"
+
+    mkdir -m700 -- "$evidence"
     scripts/qualify-linux-deb.sh "$packages" "$baseline_tag" "$old_sha" "$VERSION" "$PACKAGE_SHA" \
         "$work/fixtures" "$evidence"
     jq -es --arg sha "$PACKAGE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
@@ -116,12 +124,12 @@ build_deb() {
             ([.rows[] | [.suite, .release, .mode]] | sort) == [
                 ["debian", "13", "fresh"], ["debian", "13", "upgrade"],
                 ["ubuntu", "24.04", "fresh"], ["ubuntu", "24.04", "upgrade"]])
-    ' "$evidence/qualification.json" >/dev/null || fail 'Expected all four Debian rows for this attempt and these files.'
+    ' "$evidence/qualification.json" >/dev/null ||
+        fail 'Expected all four Ubuntu 24.04 and Debian 13 qualification rows and the regression check to pass for this attempt and these files.'
     (cd "$packages" && sha256sum --strict -c "$work/deb.sha256")
     install -m644 -- "$packages/$deb" "$handoff/$deb"
     install -m644 -- "$work/deb.sha256" "$handoff/$deb.sha256"
-    git worktree remove --force "$baseline"
-    trap - EXIT
+    install -m644 -- "$evidence/qualification.json" "$handoff/qualification.json"
 }
 
 case ${1:-} in
@@ -133,7 +141,7 @@ case ${1:-} in
             fail 'Admit the source on this build attempt. Rerun all jobs or dispatch again.'
         mkdir -- "$root" "$work" "$handoff" "$TMPDIR" "$work/fixtures"
         # shellcheck disable=SC2016  # The Markdown backticks are literal.
-        printf '### Native %s builder\n\nUbuntu 24.04 (%s), detached checkout `%s`.\n' \
+        printf '### Native %s builder\n\nUbuntu 24.04 (%s), detached checkout `%s`.\n\n' \
             "$ARCH" "$guest" "$PACKAGE_SHA" >> "$GITHUB_STEP_SUMMARY"
         ;;
     setup)
@@ -141,7 +149,7 @@ case ${1:-} in
         rustup component add rust-docs
         scripts/native-release-cache.sh packages
         if [[ $ARCH == x86_64 ]]; then
-            # Noble ships rpm2archive in rpm2cpio.
+            # Ubuntu 24.04 ships rpm2archive in rpm2cpio.
             sudo apt-get install -y --no-install-recommends rpm rpm2cpio podman uidmap slirp4netns \
                 binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
             command -v rpm2archive >/dev/null || fail 'Install rpm2archive before checking the Fedora package.'
@@ -184,9 +192,9 @@ case ${1:-} in
             -v "$handoff:/in:ro" "$fedora" /src/scripts/smoke-linux-rpm.sh --installed-smoke \
             /fixtures/rex /fixtures/lab_grid "/in/$asset" "$VERSION" "$(<"$work/short-commit")" "/in/$rpm"
         ;;
-    deb)
+    deb-baseline|deb)
         [[ $ARCH == x86_64 ]] || fail 'The Debian package is amd64 only.'
-        build_deb
+        if [[ $1 == deb-baseline ]]; then build_deb_baseline; else build_deb; fi
         ;;
     notices)
         if [[ $ARCH == x86_64 ]]; then
@@ -200,5 +208,5 @@ case ${1:-} in
         GLIBC=$(<"$work/build.log.floor")
         python3 -I -B scripts/release/package-receipt.py record "$handoff"
         ;;
-    *) fail 'Use check, setup, tar, rpm, deb, notices or receipt.' ;;
+    *) fail 'Use check, setup, deb-baseline, tar, rpm, deb, notices or receipt.' ;;
 esac
