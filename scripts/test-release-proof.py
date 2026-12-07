@@ -937,7 +937,7 @@ def run_suite(mode, module, native=None, test_args=()):
                  "python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT.")
     suite = native_recipient_tests(Path(native[0]), native[1]) if native else selected_tests(mode, module)
     result = ProofTestProgram(suite, module, test_args).result
-    return 0 if result.wasSuccessful() and not result.skipped else 1
+    return 0 if result.wasSuccessful() and result.testsRun > 0 and not result.skipped else 1
 
 
 if __name__ == "__main__":

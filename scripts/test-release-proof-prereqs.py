@@ -166,6 +166,18 @@ class ReleaseProofDriverTests(unittest.TestCase):
                 with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "No release proof tests were selected"):
                     PROOF["run_suite"]("current", module, test_args=args)
 
+    def test_stopped_suite_fails_when_no_case_ran(self):
+        class ProofCase(unittest.TestCase):
+            def test_proof(self):
+                self.fail("the stopped runner started a case")
+
+        with patch("socket.if_nameindex", return_value=[(1, "lo")]), \
+                patch("os.uname", return_value=SimpleNamespace(machine=PROOF["ARCH"])), \
+                patch.object(unittest.TextTestResult, "startTestRun", unittest.TestResult.stop), \
+                redirect_stderr(StringIO()) as output:
+            self.assertEqual(PROOF["run_suite"]("current", SimpleNamespace(ProofCase=ProofCase)), 1)
+        self.assertIn("Ran 0 tests", output.getvalue())
+
     def test_suite_refuses_an_external_network_interface(self):
         with patch("socket.if_nameindex", return_value=[(1, "lo"), (2, "eth0")]):
             with self.assertRaisesRegex(SystemExit, "Bubblewrap network isolation"):
