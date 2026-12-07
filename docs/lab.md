@@ -669,11 +669,16 @@ at r27 on X11.
 
 The run used preview.25 for r24 and snapshot.2819 pinned to r20, r25 and r27
 because snapshot.2683 and snapshot.2742 were unavailable. This does not change
-the documented qualification builds. Physical checks on Omarchy and on
-another Linux desktop remain outstanding: record versions, actual source
-files, includes and symlink chains before and after an approved theme switch,
-whether it writes, renames or swaps a link, screenshots and timing, then restore
-the starting theme. Do not treat a headless lab as a physical desktop check.
+the documented qualification builds.
+
+A physical check on Omarchy passed on Hyprland 0.56.2 with `rex-gui` 0.1.11.
+With the dark theme slot following Ghostty, switching the theme from
+Omarchy's menu recolored the open workspace without a restart. A physical
+check on another Linux desktop remains outstanding. Record versions, actual
+source files, includes and symlink chains before and after an approved theme
+switch, whether it writes, renames or swaps a link, screenshots and timing,
+then restore the starting theme. Do not treat a headless lab as a physical
+desktop check.
 
 ## Run the guided laptop hardware checks
 

@@ -657,9 +657,18 @@ client attaches even without them.
 In the Ghostty desktop theme check at r30, the pane reports `#ffffff` after an
 open script question closes, without a focus change. The additional checks
 below use a Ghostty config reload and a foot theme switch, not desktop theme
-notifications. Live desktop
-theme notifications on hosts other than Ghostty, SSH to another machine,
-physical input devices, IMEs and other layouts are untested.
+notifications. Live desktop theme notifications on hosts other than
+Ghostty, physical input devices, IMEs and other keyboard layouts are untested.
+
+On a physical desktop running Fedora 44 with GNOME 50.6 on Wayland, in
+Ghostty 1.4.0 against Rex Server 1.0.1 at r30, keys were injected through
+Mutter's RemoteDesktop API. Letters, arrows, Alt+A, Shift+Enter, F5 and
+Ctrl+Z each arrived once, a paste delivered its bytes once, and the CJK,
+emoji, combining-mark and wrapped rows stayed aligned. The same checks passed
+over `ssh -t` to a second machine running Arch Linux. There, resizing
+Ghostty reflowed both panes, and Ctrl+] then `q` detached with SSH exit
+status 0. Ghostty keeps Ctrl+Enter for its fullscreen toggle, so that key
+does not reach `rex-tui`.
 
 #### Additional input and live-theme checks
 
