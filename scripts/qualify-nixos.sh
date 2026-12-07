@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Qualify an unsigned Linux preview in a fresh NixOS desktop VM.
+# Rehearse an unsigned Linux preview in a fresh NixOS desktop VM.
 set -euo pipefail
 umask 077
 export LC_ALL=C
 
 usage() {
     printf '%s\n' \
-        'Usage: scripts/qualify-nixos.sh [--disposable-host] --archive /absolute/tarball [--nixpkgs /abs/tree] [--rex /abs/fixture]' \
+        'Usage: scripts/qualify-nixos.sh [--disposable-host] --archive /abs/tarball [--nixpkgs /abs/tree] [--rex /abs/fixture]' \
         '       scripts/qualify-nixos.sh [--disposable-host] --preflight' \
-        'The full rehearsal needs disposable Ubuntu 24.04 x86-64 with no existing /nix.' \
+        'The full rehearsal needs a disposable Ubuntu 24.04 x86-64 host with no existing /nix.' \
         'Use --disposable-host only on a disposable local machine set up like the hosted runner.' \
-        'The test needs rex-nix-builder in rex-nix-build. Preflight also needs the builder to access /dev/kvm.' \
-        'On other hosts, --preflight probes KVM as the current user and does not provision Nix.'
+        'On a hosted runner or with --disposable-host, rex-nix-builder must be the sole member of rex-nix-build and have /dev/kvm access for --preflight.' \
+        '--preflight never provisions Nix. Without --disposable-host on a local host, it probes KVM as the current user.'
 }
 fail() { printf 'qualify-nixos: %s\n' "$*" >&2; exit 1; }
 blocked() { fail "Blocked: $*"; }
@@ -50,12 +50,12 @@ fi
 if $provision; then
     # shellcheck disable=SC1091
     . /etc/os-release
-    [[ $ID == ubuntu && $VERSION_ID == 24.04 && $EUID != 0 ]] || blocked 'use an unprivileged account on disposable Ubuntu 24.04.'
+    [[ $ID == ubuntu && $VERSION_ID == 24.04 && $EUID != 0 ]] || blocked 'use an unprivileged account on a disposable Ubuntu 24.04 host.'
 fi
 $preflight || $provision || blocked 'use a hosted runner or opt in on a disposable local host with --disposable-host.'
 
 check_tools() {
-    for tool; do command -v "$tool" >/dev/null || blocked "install $tool on the runner."; done
+    for tool; do command -v "$tool" >/dev/null || blocked "install $tool on this host."; done
 }
 check_tools python3 timeout
 builder='rex-nix-builder'
@@ -66,7 +66,7 @@ if $provision; then
     sudo -n true || blocked 'provisioning needs passwordless sudo.'
     entry=$(getent group "$build_group") || blocked "create the dedicated $build_group group."
     [[ ${entry##*:} == "$builder" && $(id -u "$builder") != 0 && $(id -gn "$builder") == "$build_group" ]] ||
-        blocked "make $builder the sole member of $build_group."
+        blocked "make $builder a non-root user with primary group $build_group and its sole member."
     as_builder=(sudo -n -u "$builder" --)
 fi
 
@@ -82,7 +82,7 @@ fi
 space=$(df -Pk -- "$parent" | awk 'NR == 2 {print $4}')
 memory=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 [[ $space =~ ^[0-9]+$ && $space -ge $((18 * 1024 * 1024)) ]] || blocked 'the scratch filesystem needs at least 18 GiB free for Nix and the VM.'
-[[ $memory =~ ^[0-9]+$ && $memory -ge $((6 * 1024 * 1024)) ]] || blocked 'the host needs at least 6 GiB available for the 4 GiB guest and Nix.'
+[[ $memory =~ ^[0-9]+$ && $memory -ge $((6 * 1024 * 1024)) ]] || blocked 'the host needs at least 6 GiB of available memory for the 4 GiB guest and Nix.'
 printf 'Host preflight: %s MiB free on scratch, %s MiB available memory.\n' "$((space / 1024))" "$((memory / 1024))"
 
 # KVM_CREATE_VM is _IO(KVMIO, 0x01) in linux/kvm.h. Close the VM without booting it.
@@ -99,7 +99,7 @@ except OSError as error:
 PY
 if $preflight; then
     "${as_builder[@]}" timeout 15s /usr/bin/python3 -I -B -c "$kvm_probe" ||
-        blocked 'could not create a KVM VM as the test user. Check device access and nested virtualization.'
+        blocked 'could not create a KVM VM. Check /dev/kvm access and nested virtualization.'
     if $provision; then
         printf 'KVM preflight: the Nix builder created a VM.\n'
     else

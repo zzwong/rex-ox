@@ -57,13 +57,17 @@ def start_unit(role, *args, log=None, **env):
     return unit
 
 
+class WaitTimeout(AssertionError):
+    pass
+
+
 def eventually(label, probe, timeout=45):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if result := probe():
             return result
         time.sleep(0.4)
-    raise AssertionError(f"Timed out waiting for {label}")
+    raise WaitTimeout(f"Timed out waiting for {label}")
 
 
 def rex_command(*args):
@@ -84,15 +88,16 @@ def start_relay(role):
     return listen, log
 
 
-def window(title):
-    def find():
-        rows = machine.succeed(user("wmctrl", "-l")).splitlines()
-        windows = [row.split(maxsplit=3)[0] for row in rows
-                   if len(row.split(maxsplit=3)) == 4 and title.fullmatch(row.split(maxsplit=3)[3])]
-        assert len(windows) <= 1, f"More than one window matched {title.pattern}"
-        return windows[0] if windows else None
+def find_window(title):
+    rows = machine.succeed(user("wmctrl", "-l")).splitlines()
+    windows = [row.split(maxsplit=3)[0] for row in rows
+               if len(row.split(maxsplit=3)) == 4 and title.fullmatch(row.split(maxsplit=3)[3])]
+    assert len(windows) <= 1, f"More than one window matched {title.pattern}"
+    return windows[0] if windows else None
 
-    return eventually(f"window {title.pattern}", find)
+
+def window(title, timeout=45):
+    return eventually(f"window {title.pattern}", lambda: find_window(title), timeout=timeout)
 
 
 def xprop(wid, *properties):
@@ -315,25 +320,50 @@ def check_theme(gui, pid):
     before = machine.succeed(command("cat", settings))
     machine.succeed(command("test", "!", "-e", imported))
     x, y = import_button(sw)
+    chooser_title = re.compile("Import Theme File")
+    path_text = r"\s+".join(re.escape(word) for word in Path(source_file).relative_to("/run").as_posix().split())
 
-    def choose(pick):
+    def click_import(timeout):
         activate(sw)
         machine.succeed(user("xdotool", "mousemove", "--window", sw, x, y, "click", "1"))
-        chooser = window(re.compile("Import Theme File"))
+        return window(chooser_title, timeout=timeout)
+
+    def wait_for_close(timeout):
+        eventually("the GTK chooser to close", lambda: find_window(chooser_title) is None, timeout=timeout)
+
+    def submit_path():
+        key("ctrl+l", "ctrl+a")
+        type_text(source_file)
+        machine.wait_for_text(path_text, timeout=30)
+        key("Return")
+
+    def choose(pick):
+        try:
+            chooser = click_import(timeout=5)
+        except WaitTimeout:
+            chooser = find_window(chooser_title)
+            if chooser is None:
+                # Import opens the path sheet if a previous portal request is still pending.
+                activate(sw)
+                key("Escape")
+                chooser = click_import(timeout=15)
         gtk_pid = bus_pid(gtk_portal)
         assert window_pid(chooser) == gtk_pid, "The chooser is not a window from the GTK portal backend"
         backend = machine.succeed(f"readlink /proc/{gtk_pid}/exe").strip()
         assert re.fullmatch(r"/nix/store/[^/]+-xdg-desktop-portal-gtk-[^/]+/libexec/\.?xdg-desktop-portal-gtk(?:-wrapped)?", backend), backend
         activate(chooser)
         if pick:
-            key("ctrl+l", "ctrl+a")
-            type_text(source_file)
-            machine.wait_for_text(r"\s+".join(map(re.escape, theme.split())), timeout=30)
-            key("Return")
+            submit_path()
+            try:
+                wait_for_close(timeout=5)
+            except WaitTimeout:
+                if find_window(chooser_title) == chooser:
+                    activate(chooser)
+                    submit_path()
         else:
             # GTK distinguishes its Cancel button from deleting the window.
             key("alt+c")
-        machine.wait_until_succeeds(user("sh", "-c", "! wmctrl -l | grep -q ' Import Theme File$'"), timeout=15)
+        wait_for_close(timeout=15)
         return backend
 
     choose(False)
@@ -510,7 +540,7 @@ finally:
     if passed:
         machine.succeed(command("systemctl", "stop", "sshd.service", *reversed(units)))
     elif machine.is_up():
-        # Let the test driver tear down the VM even if the guest stops responding.
+        # The driver's globalTimeout bounds log collection if the guest stops responding.
         try:
             _, report = machine.execute(
                 f'for log in {work}/gui-*.log {work}/tui-*.log {work}/fixture/server.log; do '

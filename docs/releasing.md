@@ -682,7 +682,7 @@ measured glibc floor, and results of the runtime and cleanup checks.
   expire after five days. See
   [the Debian candidate rehearsal](../packaging/debian/README.md#rehearse-a-debian-package-candidate).
 - `nixos-desktop` uses KVM on a GitHub-hosted Ubuntu 24.04 x86-64 runner.
-  It tests the local recipe in a NixOS guest with Xfce on X11. See
+  It tests the local Nix recipe in a NixOS guest with Xfce on X11. See
   [Rehearse on a NixOS desktop](../packaging/nix/README.md#rehearse-on-a-nixos-desktop).
 
 Treat a failed or incomplete check as blocked. These checks use X11 with

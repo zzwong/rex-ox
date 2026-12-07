@@ -475,11 +475,16 @@ exec {quote(str(ssh_keygen))} "$@"
         snapshots.mkdir(mode=0o700)
         link = self.root / "linked"
         link.symlink_to(writable, target_is_directory=True)
+        private = self.root / "private"
+        private.mkdir(mode=0o700)
+        private_link = self.root / "linked-private"
+        private_link.symlink_to(private, target_is_directory=True)
         for directory, message in (
             ("relative", "must be an absolute directory"),
             (writable / "..", "without '..'"),
             (snapshots, f"Unsafe signature snapshot directory: {writable}"),
             (link / snapshots.name, f"Unsafe signature snapshot directory: {link}"),
+            (private_link, f"Unsafe signature snapshot directory: {private_link}"),
         ):
             with self.subTest(directory=directory):
                 result = subprocess.run([*command, "--snapshot-dir", directory], cwd=self.root,

@@ -71,7 +71,7 @@ def _trusted_snapshot_dir(path):
         info = directory.lstat()
         shared = bool(info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         # The filesystem root is the anchor. In a Nix sandbox its owner
-        # can be unmapped, but the root is not writable by the builder group.
+        # can be unmapped, but the root is not group- or world-writable.
         trusted_owner = info.st_uid in (0, os.geteuid()) or (directory == Path("/") and not shared)
         if not stat.S_ISDIR(info.st_mode) or not trusted_owner or (shared and not info.st_mode & stat.S_ISVTX):
             raise ValueError(f"Unsafe signature snapshot directory: {directory}.")
@@ -315,7 +315,8 @@ def main():
     mode.add_argument("--sigstore-policy", type=Path, help="independently trusted Sigstore policy")
     parser.add_argument("--trusted-root", type=Path, help="local Sigstore trusted root pinned by the policy")
     parser.add_argument("--snapshot-dir", metavar="DIR", type=Path,
-                        help="trusted absolute directory for OpenSSH signature snapshots (default: /var/tmp)")
+                        help="trusted absolute path to a directory with no symlinks for OpenSSH signature snapshots "
+                             "(default: /var/tmp)")
     args = parser.parse_args()
     if bool(args.sigstore_policy) != bool(args.trusted_root):
         parser.error("Supply --sigstore-policy and --trusted-root together.")

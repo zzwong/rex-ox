@@ -71,7 +71,7 @@ let
   '';
 in
 # Include a fresh ID in the driver so Nix cannot reuse a previous VM result.
-assert lib.assertMsg (builtins.match "[a-f0-9]{32}" rehearsalId != null) "Use a fresh rehearsal ID.";
+assert lib.assertMsg (builtins.match "[a-f0-9]{32}" rehearsalId != null) "Use a 32-character lowercase hex rehearsal ID.";
 pkgs.testers.runNixOSTest {
   name = "rex-ox-desktop";
   qemu.forceAccel = true;
