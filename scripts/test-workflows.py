@@ -29,7 +29,7 @@ class WorkflowTests(unittest.TestCase):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
         self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH})
         for path, runners in ((CI, [runner] * 2),
-                              (PREVIEW, ["ubuntu-24.04-arm", "ubuntu-24.04", "ubuntu-24.04"]),
+                              (PREVIEW, ["ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3),
                               (PACKAGE, [runner])):
             text = path.read_text()
             with self.subTest(workflow=path.name):
@@ -78,13 +78,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^      (\w+):$", triggers, re.M), ["qualification"])
         self.assertIn("        type: choice\n        default: preview\n", triggers)
         self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M),
-                         ["preview", "native-arm", "fedora-runtime", "debian-runtime"])
+                         ["preview", "native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop"])
         self.assertIn("\npermissions:\n  contents: read\n  actions: read\n", triggers)
         sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
         jobs = dict(zip(sections[1::2], sections[2::2], strict=True))
-        self.assertEqual(set(jobs), {"package-x86_64", "native-arm", "fedora-runtime", "debian-runtime"})
+        self.assertEqual(set(jobs), {"package-x86_64", "native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop"})
         for name, selector in (("package-x86_64", "preview"), ("native-arm", "native-arm"),
-                               ("fedora-runtime", "fedora-runtime"), ("debian-runtime", "debian-runtime")):
+                               ("fedora-runtime", "fedora-runtime"), ("debian-runtime", "debian-runtime"),
+                               ("nixos-desktop", "nixos-desktop")):
             self.assertIn("    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'"
                           f" && inputs.qualification == '{selector}'\n", jobs[name])
         preview = jobs.pop("package-x86_64")
@@ -101,7 +102,15 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("scripts/native-release-cache.sh packages", job)
             self.assertEqual(re.findall(r"scripts/native-release-cache\.sh (\w+)", job), ["packages"])
             self.assertIn("scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings", job)
-            self.assertIn('scripts/linux-glibc-floor.sh', job)
+            if name != "nixos-desktop":
+                self.assertIn('scripts/linux-glibc-floor.sh', job)
+        nixos = jobs["nixos-desktop"]
+        self.assertIn("    runs-on: ubuntu-24.04\n", nixos)
+        self.assertIn("      contents: read\n", nixos)
+        self.assertIn("          persist-credentials: false\n", nixos)
+        self.assertNotRegex(nixos, r"restore-keys|cache: true|id-token:|: write|\bneeds:")
+        self.assertLess(nixos.index("scripts/qualify-nixos.sh --preflight"), nixos.index("scripts/package-linux.sh"))
+        self.assertIn('scripts/qualify-nixos.sh --archive "$archive"', nixos)
         arm = jobs["native-arm"]
         self.assertIn('scripts/test-linux-package-runtime.sh --native --prepare "$triple"', arm)
         self.assertIn("env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh", arm)
@@ -122,7 +131,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('"/in/rpms/$rpm"', smoke_run)
 
     def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
-        job = PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1]
+        job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1], maxsplit=1)[0]
         self.assertNotRegex(job, r"download-artifact|release-assets|\bcosign\b|id-token:")
         steps = re.split(r"(?m)^      - ", job)[1:]
         rehearsal = next(step for step in steps if "id: rehearsal" in step)

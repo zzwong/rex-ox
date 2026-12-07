@@ -5,6 +5,10 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+### Added
+
+- The manual **Linux package preview** can run the local Nix recipe in an x86-64 NixOS desktop VM. It builds a fresh tarball and does not publish a package.
+
 ### Changed
 
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
