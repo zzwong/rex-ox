@@ -301,7 +301,7 @@ signed-update rehearsal used when developing and testing installers.
 
 ### Rehearse Sigstore verification offline
 
-Run `scripts/check.sh release-proof` from a public checkout on x86-64.
+Run `scripts/check.sh release-proof` from a public checkout on x86-64 Linux.
 You need Bubblewrap (`bwrap`), working user and network namespaces,
 OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), the system Python
 `cryptography` package, and the
@@ -309,34 +309,37 @@ OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), the system Python
 The suite checks bootstrap, discovery, generation changes, and refusal
 cases with synthetic releases. Bubblewrap blocks external networking.
 The suite uses a clean home, disposable certificates, and local downloads
-in scratch. It does not use forge credentials or a Rex server. The default
-`scripts/check.sh` does not run this suite. To run one case, pass its
-unittest name:
+in a temporary directory. It does not use forge credentials or a Rex server.
+The default `scripts/check.sh` does not run this suite. To run one case,
+pass its unittest name:
 
 ```sh
 scripts/check.sh release-proof ReleaseProofTests.test_offline_asset_command
 ```
 
-On AArch64 Linux, use the same prerequisites except `cc`. Use the pinned
-ARM64 Cosign and a locally built AArch64 tarball. Pass the full source
-commit used to build the tarball:
+To test a locally built tarball on AArch64 Linux, use the same
+prerequisites except `cc`, with the pinned AArch64 Cosign
+(`cosign-linux-arm64`) on `PATH`. The same command works on x86-64 Linux
+for a locally built x86-64 tarball. Pass the tarball and the full source
+commit used to build it:
 
 ```sh
 python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT
 ```
 
-The check signs the tarball's manifest with a test key. It verifies and
-enrolls the tarball offline, then runs `--version` on both installed
-clients. It does not measure the minimum glibc version the tarball needs.
-The x86-64 suite checks AArch64 asset selection without running AArch64
-clients.
+The check writes and signs a test manifest for the tarball with a test key.
+It verifies and enrolls the tarball offline, then runs `--version` on both
+installed clients. It does not measure the minimum glibc version the
+tarball needs. The x86-64 suite checks AArch64 asset selection without
+running AArch64 clients.
 
 Run `scripts/check.sh release-proof-historical` on x86-64 Linux to test
 migration of an existing v1 tarball install. You need Git and a checkout
 that contains the exact reviewed source commit and its scripts. If those
 sources are missing, the command reports the required commit and stops.
-You do not need this check for a fresh binary install. These tests do not
-approve a production signer.
+You do not need this check for a fresh binary install.
+
+These tests do not approve a production signer.
 
 ### Check install ownership
 

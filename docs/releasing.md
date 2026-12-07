@@ -508,25 +508,25 @@ second recovery route. A moved or independently restored root pair needs
 revalidation. The local evidence cannot detect a restored older snapshot
 or protect against another process with your permissions.
 
-Use `scripts/check.sh release-proof` to test bootstrap, discovery, generation
-changes, and refusal cases with synthetic releases and pinned Cosign. It
-runs offline on x86-64 Linux from a public checkout. See
+Use `scripts/check.sh release-proof` to test bootstrap, discovery,
+generation changes, and refusal cases with synthetic releases and pinned
+Cosign. It runs offline on x86-64 Linux from a public checkout. See
 [Rehearse Sigstore verification offline](building.md#rehearse-sigstore-verification-offline)
-for prerequisites and the AArch64 recipient test. The default
-`scripts/check.sh` does not run the offline proof suite.
+for prerequisites and the local-tarball check. The default
+`scripts/check.sh` does not run this suite.
 
 `scripts/check.sh release-generations` covers enrollment and recovery with
 local test signatures. To test migration of a v1 tarball install, run
-`scripts/check.sh release-proof-historical` on x86-64 Linux. The check fails
-if the checkout lacks the exact reviewed source commit and its scripts.
-A fresh binary install does not migrate an existing install.
+`scripts/check.sh release-proof-historical` on x86-64 Linux. The check
+fails if the checkout lacks the exact reviewed source commit and its
+scripts. A fresh binary install does not migrate an existing install.
 
 The recovery script comes from `scripts/recovery_release.py`. Newer
-installers and status helpers
-recognize reviewed ABI 1 digests from `scripts/recovery-pins-v1.txt`.
-When recovery sources change, render and review the new script, then add
-its digest to that file. Keep supported earlier digests. An update never
-replaces the recovery script already in the store.
+installers and status helpers recognize reviewed ABI 1 digests from
+`scripts/recovery-pins-v1.txt`. When recovery sources change, render and
+review the new script, then add its digest to that file. Keep supported
+earlier digests. An update never replaces the recovery script already in
+the store.
 
 ### Enroll an existing v1 test tarball
 
