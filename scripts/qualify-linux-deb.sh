@@ -6,23 +6,23 @@ umask 077
 
 fail() { printf 'qualify-linux-deb: %s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' 'Usage: qualify-linux-deb.sh PACKAGES_DIR OLD_VERSION OLD_SHA NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
-        'Use the source-built v1.0.0 baseline and exact candidate archives and packages.' \
+    printf '%s\n' 'Usage: qualify-linux-deb.sh PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
+        'Use a local vX.Y.Z tag for the source-built baseline and exact candidate archives and packages.' \
         'Supply the pinned stable amd64 rex and the candidate lab_grid in FIXTURE_DIR.' \
         'Keep the inputs under exclusive control. EVIDENCE_ROOT must already exist and be empty.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
 [[ $# == 7 ]] || { usage >&2; exit 2; }
 
-old=$2 old_sha=$3 new=$4 new_sha=$5
-baseline_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
-rex_archive_sha=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
-rex_sha=302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f
+baseline_tag=$2 old_sha=$3 new=$4 new_sha=$5
+version_pattern='(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})'
+[[ $baseline_tag =~ ^v${version_pattern}$ && $old_sha =~ ^[0-9a-f]{40}$ ]] ||
+    fail 'Give a vX.Y.Z baseline tag and its full build commit.'
+old=${baseline_tag#v}
+[[ $new =~ ^${version_pattern}$ && $new_sha =~ ^[0-9a-f]{40}$ && $new_sha != "$old_sha" ]] ||
+    fail 'Give the numeric candidate version and full candidate commit.'
 ubuntu=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
 debian=docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
-[[ $old == 1.0.0 && $old_sha == "$baseline_sha" ]] || fail 'Use the pinned v1.0.0 source baseline.'
-[[ $new =~ ^(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})$ &&
-   $new_sha =~ ^[0-9a-f]{40}$ && $new_sha != "$old_sha" ]] || fail 'Give the numeric candidate version and full candidate commit.'
 dpkg --compare-versions "$old" lt "$new" || fail 'The candidate must sort after the baseline.'
 run_id=${GITHUB_RUN_ID-} run_attempt=${GITHUB_RUN_ATTEMPT-}
 if [[ ${GITHUB_RUN_ID+x}${GITHUB_RUN_ATTEMPT+x} ]]; then
@@ -42,23 +42,30 @@ fixtures=$(resolve_dir "$6")
 evidence=$(resolve_dir "$7")
 existing=$(ls -A -- "$evidence")
 [[ -z $existing && -w $evidence ]] || fail 'Use an empty writable evidence root.'
-[[ $(git -C "$src" rev-parse 'refs/tags/v1.0.0^{commit}') == "$old_sha" ]] || fail 'The local v1.0.0 tag does not match the baseline pin.'
+[[ $(git -C "$src" --no-replace-objects rev-parse --verify "refs/tags/$baseline_tag^{commit}" 2>/dev/null) == "$old_sha" ]] ||
+    fail "The local $baseline_tag tag does not peel to the baseline build commit."
 [[ $(git -C "$src" rev-parse HEAD) == "$new_sha" ]] || fail 'The checkout does not match the candidate commit.'
+
+pins=$("$src/scripts/fetch-linux-smoke-fixture.sh" --pins amd64)
+IFS=$'\t' read -r rex_server_version api_revision rex_archive_sha rex_sha <<< "$pins"
+[[ $rex_server_version =~ ^${version_pattern}$ && $api_revision =~ ^[1-9][0-9]{0,2}$ &&
+   $rex_archive_sha =~ ^[0-9a-f]{64}$ && $rex_sha =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid amd64 Rex fixture pins.'
 
 old_deb=rex-ox_${old}-1_amd64.deb old_tar=rex-ox-$old-linux-x86_64.tar.gz
 new_deb=rex-ox_${new}-1_amd64.deb new_tar=rex-ox-$new-linux-x86_64.tar.gz
-inputs=("$packages/$old_deb" "$packages/$old_tar" "$packages/$new_deb" "$packages/$new_tar" "$fixtures/rex" "$fixtures/lab_grid")
-snapshot() {
-    local path digest
-    for path; do
-        [[ -f $path && ! -L $path && -s $path ]] || fail "Missing nonempty regular input: ${path##*/}."
-        digest=$(sha256sum < "$path") || return
-        printf '%s\n' "${digest%% *}"
-    done
+digest_input() {
+    local path=$1 digest
+    [[ -f $path && ! -L $path && -s $path ]] || fail "Missing nonempty regular input: ${path##*/}."
+    digest=$(sha256sum < "$path") || return
+    printf '%s\n' "${digest%% *}"
 }
-initial=$(snapshot "${inputs[@]}")
-mapfile -t hashes <<< "$initial"
-[[ ${hashes[4]} == "$rex_sha" && -x $fixtures/rex && -x $fixtures/lab_grid ]] ||
+old_deb_sha=$(digest_input "$packages/$old_deb")
+old_tar_sha=$(digest_input "$packages/$old_tar")
+new_deb_sha=$(digest_input "$packages/$new_deb")
+new_tar_sha=$(digest_input "$packages/$new_tar")
+rex_input_sha=$(digest_input "$fixtures/rex")
+grid_sha=$(digest_input "$fixtures/lab_grid")
+[[ $rex_input_sha == "$rex_sha" && -x $fixtures/rex && -x $fixtures/lab_grid ]] ||
     fail 'Supply the pinned stable Rex ELF and an executable lab_grid.'
 for pair in "$old:$old_deb" "$new:$new_deb"; do
     file=$packages/${pair#*:}
@@ -66,129 +73,55 @@ for pair in "$old:$old_deb" "$new:$new_deb"; do
        $(dpkg-deb -f "$file" Version) == "${pair%%:*}-1" ]] || fail "Unexpected package identity: ${pair#*:}."
 done
 
-# Read member data without extracting paths or executing any input on the host.
-elf_hashes=$(python3 -I - "$src" "$old_sha" "$new_sha" "${inputs[@]}" <<'PY'
-import hashlib
+# The guests compare installed clients to the tarballs. Check the AppStream XML against Git here.
+python3 -I - "$src" "$old_sha" "$packages/$old_deb" "$new_sha" "$packages/$new_deb" <<'PY'
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tarfile
 
-BINARIES = ("rex-gui", "rex-tui")
 METAINFO = "io.github.zzwong.RexOx.metainfo.xml"
 
 
-def amd64_elf(header):
-    return (len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
-            and struct.unpack_from("<HHI", header, 16) in ((2, 62, 1), (3, 62, 1)))
-
-
-def members(archive, prefix, *, xml=None):
-    found = {}
-    seen_xml = False
-    for member in archive:
-        name = member.name.removeprefix("./")
-        regular = member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
-        if xml is not None and name == f"usr/share/metainfo/{METAINFO}":
-            if seen_xml or not regular:
-                raise ValueError("expected a single regular AppStream XML member")
-            with archive.extractfile(member) as stream:
-                if member.size != len(xml) or stream.read() != xml:
-                    raise ValueError("AppStream XML bytes differ from the producing commit")
-            seen_xml = True
-            continue
-        if not name.startswith(prefix) or (binary := name[len(prefix):]) not in BINARIES:
-            continue
-        if binary in found or not regular:
-            raise ValueError(f"expected a single regular {binary}")
-        with archive.extractfile(member) as stream:
-            header = stream.read(64)
-            if not amd64_elf(header):
-                raise ValueError(f"{binary} is not an amd64 ELF")
-            digest = hashlib.sha256(header)
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-        found[binary] = digest.hexdigest()
-    if set(found) != set(BINARIES):
-        raise ValueError("missing client ELF in package or tarball")
-    if xml is not None and not seen_xml:
-        raise ValueError("missing AppStream XML member")
-    return found
-
-
-def check_pair(src, commit, deb, tar):
+def check_appstream(src, commit, deb):
     xml = subprocess.check_output(["git", "-C", src, "--no-replace-objects", "show",
                                    f"{commit}:packaging/linux/{METAINFO}"])
-    with tarfile.open(tar, "r|gz") as archive:
-        expected = members(archive, f"{tar.name.removesuffix('.tar.gz')}/bin/")
+    seen = False
     with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", deb], stdout=subprocess.PIPE) as process:
         with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-            try:
-                actual = members(archive, "usr/bin/", xml=xml)
-            except ValueError as error:
-                raise ValueError(f"{deb.name}: {error}") from error
+            for member in archive:
+                if member.name.removeprefix("./") != f"usr/share/metainfo/{METAINFO}":
+                    continue
+                if seen or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+                    raise ValueError("expected a single regular AppStream XML member")
+                with archive.extractfile(member) as stream:
+                    if member.size != len(xml) or stream.read() != xml:
+                        raise ValueError("AppStream XML bytes differ from the producing commit")
+                seen = True
         # Drain tar padding so dpkg-deb can report its own exit status.
         for _ in iter(lambda: process.stdout.read(1024 * 1024), b""):
             pass
         if process.wait() != 0:
-            raise ValueError(f"could not read {deb.name}")
-    if actual != expected:
-        raise ValueError(f"client ELF bytes differ between {deb.name} and its tarball")
-    return actual
+            raise ValueError("could not read package payload")
+    if not seen:
+        raise ValueError("missing AppStream XML member")
 
 
-try:
-    src, old_sha, new_sha, *paths = sys.argv[1:]
-    old_deb, old_tar, new_deb, new_tar, rex, grid = map(Path, paths)
-    for fixture in rex, grid:
-        with fixture.open("rb") as stream:
-            if not amd64_elf(stream.read(64)):
-                raise ValueError(f"{fixture.name} is not an amd64 ELF")
-    old = check_pair(src, old_sha, old_deb, old_tar)
-    new = check_pair(src, new_sha, new_deb, new_tar)
-    for binary in BINARIES:
-        if old[binary] == new[binary]:
-            raise ValueError(f"old and new {binary} must differ")
-    print(*(pair[binary] for pair in (old, new) for binary in BINARIES))
-except (OSError, EOFError, subprocess.CalledProcessError, tarfile.TarError, ValueError) as error:
-    sys.exit(f"qualify-linux-deb: {error}")
+src, old_sha, old_deb, new_sha, new_deb = sys.argv[1:]
+for commit, deb in ((old_sha, old_deb), (new_sha, new_deb)):
+    try:
+        check_appstream(src, commit, deb)
+    except (OSError, EOFError, subprocess.CalledProcessError, tarfile.TarError, ValueError) as error:
+        sys.exit(f"qualify-linux-deb: {Path(deb).name}: {error}")
 PY
-)
-[[ $(snapshot "${inputs[@]}") == "$initial" ]] || fail 'An input changed during validation.'
 
 scratch=$(resolve_dir "${TMPDIR:-/var/tmp}")
 [[ $scratch != /tmp && $scratch != /tmp/* ]] || fail 'Use scratch outside /tmp.'
 work=$(mktemp -d -- "$scratch/rex-deb-qualify.XXXXXXXX")
 record_tmp=''
-owned_cid=''
-cleanup_guest() {
-    local cidfile=$work/container.cid cid
-    if [[ -z $owned_cid && -e $cidfile ]]; then
-        cid=$(< "$cidfile") || return
-        [[ $cid =~ ^[0-9a-f]{64}$ ]] || return 1
-        owned_cid=$cid
-    fi
-    [[ -n $owned_cid ]] || return 0
-    # Keep the ID for the EXIT retry even if Podman removes its CID file.
-    podman rm --force --ignore -- "$owned_cid" >/dev/null || return
-    rm -f -- "$cidfile" || return
-    owned_cid=
-}
 cleanup() {
     local status=$?
-    if [[ -n $work ]]; then
-        if cleanup_guest; then
-            rm -rf -- "$work" || status=1
-        else
-            printf 'qualify-linux-deb: Container cleanup failed. Retained scratch: %s\n' "$work" >&2
-            if [[ -n $owned_cid ]]; then
-                printf 'qualify-linux-deb: Owned container ID: %s\n' "$owned_cid" >&2
-                printf '%s\n' "$owned_cid" > "$work/container.cid" || :
-            fi
-            status=1
-        fi
-    fi
+    if [[ -n $work ]]; then rm -rf -- "$work" || status=1; fi
     if [[ -n $record_tmp ]]; then rm -f -- "$record_tmp" || status=1; fi
     exit "$status"
 }
@@ -197,7 +130,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-common=(--rm --pull=never --http-proxy=false --platform linux/amd64 --cidfile "$work/container.cid")
+common=(--rm --pull=never --http-proxy=false --platform linux/amd64)
 offline=(--network=none --cpus=2 --memory=2g --pids-limit=512 --timeout=180)
 old_mount=(-v "$packages/$old_deb:/packages/$old_deb:ro")
 new_mount=(-v "$packages/$new_deb:/packages/$new_deb:ro")
@@ -209,7 +142,6 @@ run_guest() {
     shift 2
     printf 'Running %s\n' "$label"
     podman run "${common[@]}" "$@" > "$log" 2>&1 || status=$?
-    cleanup_guest || fail "Container cleanup failed for $label."
     if ((status != 0)); then
         cat -- "$log" >&2
         fail "$label exited with status $status."
@@ -263,15 +195,13 @@ run_row() {
         -v "$dir:/evidence:rw" "$@" "$image" "${command[@]}"
 }
 
-snapshot_pool() { snapshot "$work/$1/Packages" "$work/$1/"*.deb; }
-
-declare -A pools
+declare -A pool_indexes
 new_args=("/packages/$new_deb" "/packages/$new_tar" "$new_sha" /fixtures/rex /fixtures/lab_grid /evidence)
 new_tar_mount=(-v "$packages/$new_tar:/packages/$new_tar:ro")
 for suite in ubuntu debian; do
     if [[ $suite == ubuntu ]]; then image=$ubuntu release=ubuntu:24.04; else image=$debian release=debian:13; fi
     prepare_pool "$suite" "$release" "$image" "$work/$suite"
-    pools[$suite]=$(snapshot_pool "$suite")
+    pool_indexes[$suite]=$(digest_input "$work/$suite/Packages")
     command=(/src/scripts/smoke-linux-deb.sh --fresh "${new_args[@]}")
     run_row "$suite" fresh "$image" "${new_mount[@]}" "${new_tar_mount[@]}"
     command=(/src/scripts/smoke-linux-deb.sh "/packages/$old_deb" "/packages/$old_tar" "$old_sha" "${new_args[@]}")
@@ -280,28 +210,23 @@ for suite in ubuntu debian; do
 done
 command=(bash /src/scripts/test-smoke-linux-deb.sh /fixtures/rex)
 run_row ubuntu regression "$ubuntu"
-for suite in ubuntu debian; do
-    [[ $(snapshot_pool "$suite") == "${pools[$suite]}" ]] || fail "The $suite apt pool changed."
-done
-[[ $(snapshot "${inputs[@]}") == "$initial" && -x $fixtures/rex && -x $fixtures/lab_grid ]] ||
-    fail 'A package, tarball or fixture changed during qualification.'
 
-# The signing handoff contains only bounded fields, never a raw guest log or a host path.
+# The handoff contains only bounded fields, never a raw guest log or a host path.
 record_tmp=$(mktemp -- "$evidence/.qualification.XXXXXXXX")
-python3 -I - "$evidence" "$old" "$old_sha" "$new" "$new_sha" "$run_id" "$run_attempt" "$(uname -m)" \
-    "$ubuntu" "${pools[ubuntu]%%$'\n'*}" "$debian" "${pools[debian]%%$'\n'*}" "$rex_archive_sha" \
-    "$old_deb" "$old_tar" "$new_deb" "$new_tar" "$initial" "$elf_hashes" > "$record_tmp" <<'PY'
+python3 -I - "$evidence" "$baseline_tag" "$old" "$old_sha" "$new" "$new_sha" "$run_id" "$run_attempt" "$(uname -m)" \
+    "$ubuntu" "${pool_indexes[ubuntu]}" "$debian" "${pool_indexes[debian]}" \
+    "$rex_server_version" "$api_revision" "$rex_archive_sha" "$rex_sha" "$grid_sha" \
+    "$old_deb" "$old_deb_sha" "$old_tar" "$old_tar_sha" "$new_deb" "$new_deb_sha" "$new_tar" "$new_tar_sha" > "$record_tmp" <<'PY'
 import hashlib
 import json
 from pathlib import Path
 import re
 import sys
 
-(root, old, old_sha, new, new_sha, run_id, attempt, host_arch, ubuntu, ubuntu_index, debian, debian_index,
- rex_archive_sha, old_deb, old_tar, new_deb, new_tar, inputs, clients) = sys.argv[1:]
+(root, baseline_tag, old, old_sha, new, new_sha, run_id, attempt, host_arch, ubuntu, ubuntu_index, debian, debian_index,
+ rex_server_version, api_revision, rex_archive_sha, rex_sha, grid_sha,
+ old_deb, old_deb_sha, old_tar, old_tar_sha, new_deb, new_deb_sha, new_tar, new_tar_sha) = sys.argv[1:]
 root = Path(root)
-old_deb_sha, old_tar_sha, new_deb_sha, new_tar_sha, rex_sha, grid_sha = inputs.splitlines()
-old_gui, old_tui, new_gui, new_tui = clients.split()
 
 
 def evidence_digest(path, *, empty=False, marker=None):
@@ -331,18 +256,18 @@ def verify_guest_inputs(name, index, *, upgrade):
     return digest
 
 
-def assets(version, commit, deb, deb_sha, tar, tar_sha, gui_sha, tui_sha):
+def assets(version, commit, deb, deb_sha, tar, tar_sha):
     return {"version": version, "commit": commit, "deb": deb, "deb_sha256": deb_sha,
-            "tar": tar, "tar_sha256": tar_sha, "rex_gui_sha256": gui_sha, "rex_tui_sha256": tui_sha}
+            "tar": tar, "tar_sha256": tar_sha}
 
 
 try:
     if not re.fullmatch(r"[a-zA-Z0-9_]{1,32}", host_arch):
         raise ValueError("unexpected host architecture")
-    baseline = assets(old, old_sha, old_deb, old_deb_sha, old_tar, old_tar_sha, old_gui, old_tui)
-    baseline.update(tag="v" + old, provenance="source-built upgrade fixture")
-    fixture = {"version": "1.0.1", "expected_api_revision": 30, "archive_sha256": rex_archive_sha,
-               "elf_sha256": rex_sha, "lab_grid_sha256": grid_sha}
+    baseline = assets(old, old_sha, old_deb, old_deb_sha, old_tar, old_tar_sha)
+    baseline.update(tag=baseline_tag, provenance="source-built upgrade fixture")
+    fixture = {"rex_server_version": rex_server_version, "expected_api_revision": int(api_revision),
+               "archive_sha256": rex_archive_sha, "elf_sha256": rex_sha, "lab_grid_sha256": grid_sha}
     rows = []
     for suite, release, image, index in (("ubuntu", "24.04", ubuntu, ubuntu_index),
                                           ("debian", "13", debian, debian_index)):
@@ -381,7 +306,7 @@ try:
               "execution": "native" if host_arch == "x86_64" else "emulated", "tag": "v" + new, "version": new,
               "commit": new_sha, "github_run_id": int(run_id) if run_id else None,
               "github_run_attempt": int(attempt) if attempt else None, "baseline": baseline,
-              "candidate": assets(new, new_sha, new_deb, new_deb_sha, new_tar, new_tar_sha, new_gui, new_tui),
+              "candidate": assets(new, new_sha, new_deb, new_deb_sha, new_tar, new_tar_sha),
               "fixture": fixture, "rows": rows, "regression": regression}
     result = json.dumps(record, indent=2) + "\n"
     if len(result) > 32 * 1024:

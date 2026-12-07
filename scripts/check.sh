@@ -42,7 +42,11 @@ run_step() {
             python3 -I -B scripts/test-release-payload.py
             python3 -I -B scripts/test-smoke-linux-pixels.py
             bash scripts/test-linux-runtime-inputs.sh
-            bash scripts/test-linux-deb-qualification.sh
+            if command -v dpkg >/dev/null && command -v dpkg-deb >/dev/null; then
+                bash scripts/test-linux-deb-qualification.sh
+            else
+                echo 'Skipping Debian qualification tests: dpkg and dpkg-deb are required.'
+            fi
             sh scripts/test-install-release.sh
             python3 -I -B scripts/test-workflows.py
             python3 -I -B scripts/test-maintainer-release.py
