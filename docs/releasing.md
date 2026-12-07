@@ -83,82 +83,70 @@ Use a numeric `X.Y.Z` version in `Cargo.toml` and the exact tag `vX.Y.Z`.
 For example, version `1.0.0` uses the tag `v1.0.0`. Pick the number as
 [Choosing the version](#choosing-the-version) says.
 
-**Binary releases are not enabled yet (`1.0.0` is source only).** Tag pushes
-run hosted checks; no workflow creates a draft or builds binary assets from
-a tag push. Create a source release separately, after the protected tag
-passes CI. Do not copy old tags, packages, release notes or caches into the
-public repository.
+**`v1.0.0` is source only.** Pushing a version or rehearsal tag runs CI.
+It does not start a package build. **Linux release candidate** builds and
+qualifies packages when dispatched manually. It cannot sign packages, create
+a release, or change the shipped installer.
 
-The numbered steps below are for binary releases after package qualification
-and explicit enablement by a maintainer.
+1. Review the exact commit on protected `main`. Require tag rulesets that
+   restrict creation, updates, and deletion for rehearsal and release tags.
+   For a rehearsal, protect `rehearsal-linux-*`, then push a unique
+   `rehearsal-linux-<digits>` tag. For a release candidate, use an existing
+   protected `vX.Y.Z` tag that matches the workspace version. Both modes
+   need a version newer than `1.0.0` for the Debian upgrade test. Wait for
+   both required CI jobs (`checks` and `dependencies`) on the tag push to
+   pass on the same current attempt. A later change will gate signing
+   credentials with an environment limited to release tag patterns.
+2. Dispatch **Linux release candidate** on the tag itself. Choose `rehearse`
+   or `release` and enter the full lowercase commit SHA. Use only reviewed
+   source. A read-only token does not make source safe to execute.
+3. Check both package jobs. They build natively on fresh Ubuntu 24.04
+   runners. The x86-64 job qualifies the tarball, RPM and Debian package.
+   The AArch64 job qualifies its tarball. Both jobs must report immutable
+   handoffs from the same build attempt. Each artifact includes a receipt
+   with the source, CI attempt and exact file digests. Each job reports the
+   artifact ID, envelope digest and a separate receipt digest. The x86-64
+   receipt also binds `qualification.json`. The final job rechecks the tag
+   and original CI attempt, downloads both artifacts by ID and verifies the
+   receipts and every file they list.
 
-1. Update the workspace version and `Cargo.lock` on protected `main` if
-   needed. In `CHANGELOG.md`, rename `Unreleased` to the new version and
-   date, and add a new empty `## [Unreleased]` section above it. In the
-   separate [release controller](../ci/maintainer/README.md),
-   run **Maintainer Linux release** from its protected `main`, with the full
-   reviewed source commit SHA and no tag. Have the build reviewer check that
-   commit before approving the jobs. Both targets build and smoke-test fresh
-   tarballs on Ubuntu 24.04. x86-64 also tests the Fedora 44 RPM. The hosted
-   verification job checks each restored handoff against its build job and
-   the approved SHA. Record the results before tagging.
-2. On that commit, run the smoke test against a Rex server of the release
-   preview, and read every line it prints. Point `ZIG` at the version pinned
-   in `mise.toml`:
+Public artifact uploads count as distribution. Before clearing them, record
+redistribution and privacy review for the exact candidate, including the
+[privacy checklist](#candidate-privacy-checklist) and the
+[notice review](package-notices.md). The repository variable
+`LINUX_CANDIDATE_PUBLIC_REF` must match `refs/tags/<tag>@<sha>` with the
+full lowercase commit SHA. Leave it unset while clearance is pending. With
+no matching clearance, a rehearsal can build and test but fails before
+upload. A release candidate stops before building. Passing the package
+checks does not grant redistribution rights.
 
-   ```sh
-   ZIG=/path/to/zig scripts/build-cache.sh run --kache -- \
-       cargo build -p rex-gui
-   tools/lab/lab.py release-smoke smoke --bin target/debug/rex-gui \
-       --rex /absolute/path/to/preview.25/rex
-   ```
+If Debian qualification fails on a cleared ref, look for guest diagnostics
+in `linux-x86_64-debian-failure-attempt-<N>`. This artifact is separate from
+package handoffs and expires after five days.
 
-   It starts its own server, Xvfb, and `rex-gui`, clicks and types through the
-   toolbar, the sidebar, a pane's header, the palette, the main keys, and the
-   **Settings** and **About Rex Ox** windows, and judges each step by session,
-   client, and window state and app-reported controls. A failed step saves a
-   screenshot and prints its path. See [Smoke test](lab.md#smoke-test). The
-   test does not download a server; see
-   [obtaining a fixture](lab.md#obtain-a-server-fixture-optional).
+For a separate desktop check on the same source, use the version of Zig
+pinned in `mise.toml` and a dedicated Rex fixture:
 
-3. Tag the verified commit as `vX.Y.Z` and push the protected tag. Wait for
-   its hosted CI run to succeed. Dispatch **Maintainer Linux release** again
-   with the same full SHA and the existing tag. The controller checks the
-   tag's version, its commit, its presence on public `main`, and its CI run
-   before requesting lab approval. The jobs build and test the packages
-   again; they do not reuse binaries from the rehearsal.
-4. Once enabled, the draft job waits for a separate reviewer after the
-   hosted verification job succeeds. Each handoff comes from the exact
-   artifact ID the successful package job reported in the same run. The
-   verifier matches the run, attempt, source and controller commits, target,
-   file set and checksums. The draft job verifies the files and checks the
-   tag again. It creates a draft only if the CI run selected before the builds
-   is still complete and successful on its current attempt. It will not
-   modify an existing release.
+```sh
+ZIG=/path/to/zig scripts/build-cache.sh run --kache -- cargo build -p rex-gui
+tools/lab/lab.py release-smoke smoke --bin target/debug/rex-gui \
+    --rex /absolute/path/to/1.0.1/rex
+```
 
-   The x86-64 tarball, RPM and both checksum files are required. AArch64 is
-   optional: a failed build omits the AArch64 tarball and checksum. If a
-   build succeeds but its handoff fails verification, no draft is created.
-   Check the recorded requirements, provenance, files and notes before
-   publishing a draft. Build jobs have no release credential or signing key.
-5. Check the published release the way a machine installs it. The installer
-   selects the archive and checksum manifest for the host architecture:
-
-   ```sh
-   d=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-release-check.XXXXXXXX") &&
-       REX_OX_BIN="$d/bin" XDG_DATA_HOME="$d/data" scripts/install-release.sh vX.Y.Z
-   ```
+See [Smoke test](lab.md#smoke-test) for the controls it checks and
+[obtaining a fixture](lab.md#obtain-a-server-fixture-optional) for the server
+input. Review the printed results; `smoke` takes the lab down when it ends.
 
 ### Hosted package previews and dependency cache
 
 Dispatch **Linux package preview** manually on a branch. With **Package
 check to run on this branch** set to the default `preview`, it checks the
 x86-64 tarball on Ubuntu and RPM installation on Fedora. It runs on
-GitHub-hosted Ubuntu 24.04 by default, not on the release lab. A branch
-preview can restore an exact, previously tested package from that branch
-and reruns the smoke tests on those files. A preview on `main` always
-builds and tests fresh packages. The workflow does not run automatically or
-publish anything. Pull requests still get the required hosted checks.
+GitHub-hosted Ubuntu 24.04 by default. A branch preview can restore an
+exact, previously tested package from that branch and reruns the smoke tests
+on those files. A preview on `main` always builds and tests fresh packages.
+The workflow does not run automatically or publish anything. Pull requests
+still get the required hosted checks.
 
 The preview has a separate native release dependency cache. Only manual
 runs on `main` write it, after both smoke tests pass and the job removes
@@ -166,7 +154,7 @@ workspace outputs. Other branches can restore it; on a miss they discard
 both the job's Cargo home and its compiler outputs before building. The
 cache key covers the Cargo manifests, lock file, vendor trees, build
 settings, toolchains and installed native packages, not the source commit.
-The private release controller does not use any hosted preview cache.
+Release candidate jobs do not restore these caches or reuse preview packages.
 
 A repository can set the `CI_RUNS_ON` variable to run the hosted CI jobs on
 its own runners, using a JSON string for one label or a JSON array for a
@@ -227,7 +215,7 @@ update repository.
 ### Rehearse a release manifest offline
 
 The offline manifest producer below rehearses the legacy tag-run cache
-format. It is not connected to the controller's artifact handoff or the
+format. It is not connected to the hosted candidate handoff or the
 source-only release. It does not change what the installer checks, sign
 anything, or prove publisher identity.
 
@@ -311,8 +299,7 @@ the manifest. Two distinct Ubuntu 24.04 builds (glibc floor 2.39) passed
 on native amd64 Ubuntu 24.04 and Debian 13 guests. The checks cover apt
 install and upgrade, dpkg removal and purge, and interactive prompts in
 both installed clients on Xvfb and a PTY. Rerun the checks for each new
-package. This does not add a `.deb` to the release or change the release
-handoff.
+package. The local wrapper does not add files to a release handoff.
 
 ### Verify a Sigstore release offline
 
@@ -659,20 +646,12 @@ python3 -I -B scripts/release_verify.py X.Y.Z x86_64 rpm MANIFEST SIGNATURE RPM 
 
 Use `tar` in place of `rpm` to check a tarball's digest before staging it.
 
-### Recover a missing AArch64 package
+### Recover a missing package handoff
 
-Check the controller run and draft notes first. If a package job failed, fix
-its build or runner and rerun it and the downstream jobs on the same run. If
-an artifact expired, rerun all jobs or dispatch again with the same approved
-SHA and tag. If the fix changes the checkout, use a new release instead of
-moving the tag or borrowing files from another commit.
-
-Use only the tarball and checksum from a verified controller handoff for
-that tag, version and target. Recheck them against the build receipt. A rerun
-never modifies an existing release. Review and attach recovered files to the
-unpublished draft separately, or discard the draft without deleting the tag
-and dispatch again to recreate it. If AArch64 is not qualified, note the
-omission or hold the release.
+If either package job fails or its artifact expires, there is no complete
+candidate. Rerun all jobs or dispatch again on the same protected tag and
+SHA. Do not combine files from different attempts. If the fix changes the
+commit, use a new tag. For a release candidate, bump the version too.
 
 ### Build and runtime
 
@@ -708,43 +687,21 @@ with software Vulkan. They do not qualify Wayland, hardware rendering, a
 later tagged build, or redistribution. Rerun the required checks on the
 exact tag with its final app metadata before offering binaries.
 
-### Tarball and RPM release builds
+### Hosted release candidate builds
 
-The separate release controller uses disposable Ubuntu 24.04 x86-64
-builders. The x86-64 job builds natively and wraps its exact
-tarball in an RPM with Fedora 44 `rpmbuild`. The RPM adds AppStream metadata
-and does not rebuild or strip the clients. Binary release qualification
-requires `scripts/smoke-linux-rpm.sh --installed-smoke` in a clean Fedora
-44 guest. It checks the payload, runs both installed clients and checks
-that removal leaves no package-owned files. There is no AArch64 RPM.
+Release candidate jobs test each tarball against Rex Server 1.0.1 at r30
+in a clean native Ubuntu 24.04 container. AArch64 also runs at client-capped
+r20. The packager checks both ELF machines and interpreters, rejects build
+library paths and measures the glibc floor. The tarballs contain no shared
+libraries.
 
-The AArch64 job cross-compiles to `aarch64-unknown-linux-gnu` inside a
-digest-pinned Ubuntu 24.04 amd64 image. It uses Noble's GNU GCC/G++ 13 and
-binutils, Ubuntu ARM development libraries, and the Rust and Zig versions
-pinned in the checkout. Noble packages follow the archive updates; the
-build logs their resolved versions and ARM `.pc` paths. The controller
-starts each cross-build on a fresh builder and restores no Actions cache.
-A local cross-build keeps its build files under `target/cross-aarch64/` in
-the checkout, not in a shared Actions cache. The build checks each `libghostty-vt`
-archive member and both ELF machines and interpreters. It lists dynamic
-dependencies and checks library paths before packing, then measures the
-glibc symbol floor after packing.
-The release tarballs contain no shared libraries.
-
-The controller's tarball test uses a digest-pinned Ubuntu 24.04 amd64
-image. It checks both clients' version and commit, runs `rex-tui probe`,
-and confirms that `rex-gui` attaches to a disposable server, maps an X11
-window and renders a terminal marker sent after attachment.
-AArch64 clients run under explicit `qemu-aarch64` invocation against
-Ubuntu ARM runtime libraries. Xvfb and the pinned, checksum-verified amd64
-server run natively in the same container; the smoke script checks each
-client's negotiated API revision in its own relay log. The release builders
-test r24 on both targets and repeat AArch64 at r20.
-The build log records the QEMU version for ARM smoke. No binfmt registration
-or privileged emulation is needed. There is no hosted fallback for builds
-and no automatic preview or cache seed on the private lab. Runner admission
-is set outside the workflows: the public repository must not have access to
-the private lab.
+The x86-64 job wraps its exact tarball without rebuilding either client.
+It installs, tests, and removes the RPM in a clean Fedora 44 container. It
+also requires a fresh install and an upgrade of the Debian package in clean
+Ubuntu 24.04 and Debian 13 containers. The job builds the upgrade baseline
+from the source-only `v1.0.0` tag. The baseline stays out of the handoff,
+which includes the qualified `.deb` and its checksum. There is no AArch64
+RPM or Debian package.
 
 If public binary packages are released, the tarballs are the per-user option.
 `SHA256SUMS` names only the x86-64 archive. The AArch64 archive uses `SHA256SUMS-aarch64`. The tarball and

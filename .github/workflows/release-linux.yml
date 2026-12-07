@@ -1,0 +1,251 @@
+name: Linux release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run on a protected rehearsal tag or a protected version tag
+        type: choice
+        default: rehearse
+        options:
+          - rehearse
+          - release
+      sha:
+        description: Full lowercase commit SHA of the reviewed tag
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  approved-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      tag: ${{ steps.source.outputs.tag }}
+      version: ${{ steps.source.outputs.version }}
+      ci-run: ${{ steps.ci.outputs.ci_run }}
+      ci-attempt: ${{ steps.ci.outputs.ci_attempt }}
+      build-attempt: ${{ steps.ci.outputs.build-attempt }}
+    steps:
+      - name: Require a protected tag in this repository
+        shell: bash
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+          INPUT_SHA: ${{ inputs.sha }}
+          MODE: ${{ inputs.mode }}
+          CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
+        run: |
+          if [[ $GITHUB_REPOSITORY != zzwong/rex-ox || $GITHUB_EVENT_NAME != workflow_dispatch ||
+                $GITHUB_REF_TYPE != tag || $REF_PROTECTED != true || ! $INPUT_SHA =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Dispatch this workflow on a protected tag in zzwong/rex-ox with its full lowercase commit SHA.' >&2
+            exit 1
+          fi
+          if [[ $MODE == release && $CLEARED_SOURCE != "$GITHUB_REF@$INPUT_SHA" ]]; then
+            echo 'Release builds are disabled for this ref and commit. Review redistribution and privacy before setting LINUX_CANDIDATE_PUBLIC_REF.' >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the tagged source
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_SHA: ${{ inputs.sha }}
+          MODE: ${{ inputs.mode }}
+        run: bash scripts/release/approved-source.sh "$MODE" "$INPUT_SHA"
+
+      - name: Require both CI jobs on the current tag-push attempt
+        id: ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.source.outputs.tag }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          bash scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA"
+          printf 'build-attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  package-x86_64:
+    needs: approved-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    outputs:
+      artifact-id: ${{ steps.package.outputs.artifact-id }}
+      artifact-digest: ${{ steps.package.outputs.artifact-digest }}
+      receipt-sha: ${{ steps.package.outputs.receipt-sha }}
+      build-attempt: ${{ steps.package.outputs.build-attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approved-source.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/build-release
+        id: package
+        with:
+          arch: x86_64
+          source-attempt: ${{ needs.approved-source.outputs.build-attempt }}
+          mode: ${{ inputs.mode }}
+          sha: ${{ needs.approved-source.outputs.sha }}
+          tag: ${{ needs.approved-source.outputs.tag }}
+          version: ${{ needs.approved-source.outputs.version }}
+          ci-run: ${{ needs.approved-source.outputs.ci-run }}
+          ci-attempt: ${{ needs.approved-source.outputs.ci-attempt }}
+          cleared-source: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
+
+  package-aarch64:
+    needs: approved-source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    outputs:
+      artifact-id: ${{ steps.package.outputs.artifact-id }}
+      artifact-digest: ${{ steps.package.outputs.artifact-digest }}
+      receipt-sha: ${{ steps.package.outputs.receipt-sha }}
+      build-attempt: ${{ steps.package.outputs.build-attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approved-source.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/build-release
+        id: package
+        with:
+          arch: aarch64
+          source-attempt: ${{ needs.approved-source.outputs.build-attempt }}
+          mode: ${{ inputs.mode }}
+          sha: ${{ needs.approved-source.outputs.sha }}
+          tag: ${{ needs.approved-source.outputs.tag }}
+          version: ${{ needs.approved-source.outputs.version }}
+          ci-run: ${{ needs.approved-source.outputs.ci-run }}
+          ci-attempt: ${{ needs.approved-source.outputs.ci-attempt }}
+          cleared-source: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
+
+  candidate:
+    name: Verify both package handoffs
+    needs: [approved-source, package-x86_64, package-aarch64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Recheck the tag after both builds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+        run: bash scripts/release/approved-source.sh "$MODE" "$SOURCE_SHA"
+
+      - name: Require the original tag CI run and attempt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.approved-source.outputs.tag }}
+          SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+          CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+          CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+        run: bash scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA" "$CI_RUN" "$CI_ATTEMPT"
+
+      - name: Require both artifacts from this build attempt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+          X86_ID: ${{ needs.package-x86_64.outputs.artifact-id }}
+          X86_DIGEST: ${{ needs.package-x86_64.outputs.artifact-digest }}
+          X86_RECEIPT: ${{ needs.package-x86_64.outputs.receipt-sha }}
+          X86_ATTEMPT: ${{ needs.package-x86_64.outputs.build-attempt }}
+          ARM_ID: ${{ needs.package-aarch64.outputs.artifact-id }}
+          ARM_DIGEST: ${{ needs.package-aarch64.outputs.artifact-digest }}
+          ARM_RECEIPT: ${{ needs.package-aarch64.outputs.receipt-sha }}
+          ARM_ATTEMPT: ${{ needs.package-aarch64.outputs.build-attempt }}
+        run: |
+          if [[ $X86_ATTEMPT != "$GITHUB_RUN_ATTEMPT" || $ARM_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo 'Both targets must build on this attempt. Rerun all jobs or dispatch again.' >&2
+            exit 1
+          fi
+          if [[ ! $X86_ID =~ ^[1-9][0-9]*$ || ! $ARM_ID =~ ^[1-9][0-9]*$ || $X86_ID == "$ARM_ID" ]]; then
+            echo 'Expected two distinct artifact IDs.' >&2
+            exit 1
+          fi
+          for digest in "$X86_DIGEST" "$ARM_DIGEST" "$X86_RECEIPT" "$ARM_RECEIPT"; do
+            if [[ ! $digest =~ ^[0-9a-f]{64}$ ]]; then
+              echo 'Each target must report its artifact and receipt SHA-256 digests.' >&2
+              exit 1
+            fi
+          done
+          check_artifact() {
+            local arch=$1 id=$2 digest=$3 name
+            name="linux-$arch-$SOURCE_SHA-attempt-$GITHUB_RUN_ATTEMPT"
+            gh api --hostname github.com --method GET "repos/zzwong/rex-ox/actions/artifacts/$id" |
+              jq -es --arg id "$id" --arg digest "sha256:$digest" --arg run "$GITHUB_RUN_ID" \
+                --arg sha "$SOURCE_SHA" --arg name "$name" '
+                length == 1 and (.[0] | (.id | tostring) == $id and .name == $name and .digest == $digest and
+                  .expired == false and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $sha)' >/dev/null
+          }
+          if ! check_artifact x86_64 "$X86_ID" "$X86_DIGEST" || ! check_artifact aarch64 "$ARM_ID" "$ARM_DIGEST"; then
+            echo 'Both artifacts must still be available with their recorded digests on this run.' >&2
+            exit 1
+          fi
+
+      - name: Download the x86-64 handoff by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package-x86_64.outputs.artifact-id }}
+          path: ${{ runner.temp }}/candidate-handoffs/x86_64
+          digest-mismatch: error
+
+      - name: Download the AArch64 handoff by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package-aarch64.outputs.artifact-id }}
+          path: ${{ runner.temp }}/candidate-handoffs/aarch64
+          digest-mismatch: error
+
+      - name: Verify the downloaded receipts and package files
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ needs.approved-source.outputs.tag }}
+          VERSION: ${{ needs.approved-source.outputs.version }}
+          PACKAGE_SHA: ${{ needs.approved-source.outputs.sha }}
+          CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+          CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+          X86_ID: ${{ needs.package-x86_64.outputs.artifact-id }}
+          X86_DIGEST: ${{ needs.package-x86_64.outputs.artifact-digest }}
+          X86_RECEIPT: ${{ needs.package-x86_64.outputs.receipt-sha }}
+          ARM_ID: ${{ needs.package-aarch64.outputs.artifact-id }}
+          ARM_DIGEST: ${{ needs.package-aarch64.outputs.artifact-digest }}
+          ARM_RECEIPT: ${{ needs.package-aarch64.outputs.receipt-sha }}
+        run: |
+          ARCH=x86_64 RECEIPT_SHA="$X86_RECEIPT" python3 -I -B scripts/release/package-receipt.py \
+            verify "$RUNNER_TEMP/candidate-handoffs/x86_64"
+          ARCH=aarch64 RECEIPT_SHA="$ARM_RECEIPT" python3 -I -B scripts/release/package-receipt.py \
+            verify "$RUNNER_TEMP/candidate-handoffs/aarch64"
+          {
+            printf '\nVerified both package handoffs from build attempt %s. Nothing was signed and no release was created.\n\n' "$GITHUB_RUN_ATTEMPT"
+            printf '| Architecture | Artifact ID | Artifact SHA-256 | Receipt SHA-256 |\n|---|---|---|---|\n'
+            # shellcheck disable=SC2016  # The Markdown backticks are literal.
+            printf '| %s | %s | `%s` | `%s` |\n' \
+              x86_64 "$X86_ID" "$X86_DIGEST" "$X86_RECEIPT" aarch64 "$ARM_ID" "$ARM_DIGEST" "$ARM_RECEIPT"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -5,7 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', 'rehearsal-linux-*']
   workflow_dispatch:
   # Check for new advisories even when dependencies have not changed.
   schedule:
