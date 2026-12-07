@@ -124,6 +124,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Both clients use `serde_json` 1.0.157, which fixes a stack overflow when parsing a `Value` from untrusted input (RUSTSEC-2026-0650) and skipped JSON validation when deserializing a `RawValue` from a `Map` (RUSTSEC-2026-0649).
 - Opening a tab menu cancels a pending **Show Program Resume**, so a late focus reply cannot open the card over the menu.
 - On Linux, variable fallback fonts draw CJK text at the requested weight in the terminal and desktop interface.
 - Offline recovery shows the selected release, any unfinished switch, and which version future updates must exceed. Status offers only actions that leave an intact release selected. Rollback keeps the recovery journal if the release it would select is missing or changed. You can still roll back to an intact release when an older installation is damaged.
