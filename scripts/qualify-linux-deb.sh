@@ -173,12 +173,18 @@ run_guest() {
     printf 'Running %s\n' "$label"
     podman run "${common[@]}" "$@" > "$log" 2>&1 || status=$?
     cleanup_guest || fail "Container cleanup failed for $label."
-    [[ $status == 0 ]] || fail "$label exited with status $status. See its log in the evidence root."
+    if ((status != 0)); then
+        cat -- "$log" >&2
+        fail "$label exited with status $status."
+    fi
 }
 
 prepare_pool() {
     local suite=$1 release=$2 image=$3 pool=$4 inspected
-    podman pull --platform linux/amd64 "$image" > "$evidence/$suite-pull.log" 2>&1 || fail "Could not pull the $suite pin."
+    if ! podman pull --platform linux/amd64 "$image" > "$evidence/$suite-pull.log" 2>&1; then
+        cat -- "$evidence/$suite-pull.log" >&2
+        fail "Could not pull the $suite image at its pinned digest."
+    fi
     inspected=$(podman image inspect --format '{{.Digest}} {{.Os}}/{{.Architecture}}' "$image")
     [[ $inspected == "${image##*@} linux/amd64" ]] || fail "Unexpected digest or platform for $suite."
     mkdir -m 755 -- "$pool"
@@ -272,6 +278,19 @@ def evidence_digest(path, *, empty=False, marker=None):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def verify_guest_inputs(name, index, *, upgrade):
+    inputs = [(new_deb_sha, f"/packages/{new_deb}"), (new_tar_sha, f"/packages/{new_tar}"),
+              (rex_sha, "/fixtures/rex"), (grid_sha, "/fixtures/lab_grid"), (index, "/pool/Packages")]
+    if upgrade:
+        inputs[:0] = [(old_deb_sha, f"/packages/{old_deb}"), (old_tar_sha, f"/packages/{old_tar}")]
+    proof = f"{name}/inputs.sha256"
+    digest = evidence_digest(proof)
+    expected = "".join(f"{sha}  {path}\n" for sha, path in inputs).encode()
+    if hashlib.sha256(expected).hexdigest() != digest:
+        raise ValueError(f"guest input digests do not match for {name}")
+    return digest
+
+
 def assets(version, commit, deb, deb_sha, tar, tar_sha, gui_sha, tui_sha):
     return {"version": version, "commit": commit, "deb": deb, "deb_sha256": deb_sha,
             "tar": tar, "tar_sha256": tar_sha, "rex_gui_sha256": gui_sha, "rex_tui_sha256": tui_sha}
@@ -310,6 +329,7 @@ try:
                 may_be_empty += ["old-verify.txt"]
             evidence = {f"{name}/{path}": evidence_digest(f"{name}/{path}") for path in required}
             evidence.update({f"{name}/{path}": evidence_digest(f"{name}/{path}", empty=True) for path in may_be_empty})
+            evidence[f"{name}/inputs.sha256"] = verify_guest_inputs(name, index, upgrade=mode == "upgrade")
             evidence[f"{name}.log"] = evidence_digest(f"{name}.log", marker=(
                 b"PASS: Remove and purge left no package files, server or configuration. Private user files were unchanged."))
             row["evidence_sha256"] = evidence

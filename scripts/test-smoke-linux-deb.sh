@@ -5,9 +5,13 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractiv
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 [[ $EUID == 0 && ${container:-} == podman && -f /run/.containerenv && $(ls /sys/class/net) == lo ]] ||
     fail 'Use a fresh Podman guest with --network=none.'
-[[ $# == 1 ]] || fail 'Supply the dedicated Rex fixture under /fixtures.'
+# shellcheck disable=SC1091
+. /etc/os-release
+[[ $ID == ubuntu && $VERSION_ID == 24.04 && $(dpkg --print-architecture) == amd64 ]] ||
+    fail 'Use the pinned Ubuntu 24.04 amd64 guest.'
+[[ $# == 1 ]] || fail 'Supply the executable Rex fixture under /fixtures.'
 rex=$(realpath -e -- "$1")
-[[ $rex == /fixtures/* && -x $rex && -f $rex ]] || fail 'Supply the dedicated Rex fixture under /fixtures.'
+[[ $rex == /fixtures/* && -x $rex && -f $rex ]] || fail 'Supply the executable Rex fixture under /fixtures.'
 [[ ! -e /usr/bin/rex-gui && ! -e /usr/bin/rex-tui && ! -e /usr/bin/rex && ! -e /usr/local/bin/rex ]] ||
     fail 'Start without Rex or the clients installed.'
 if [[ ! -s /pool/Packages ]] || ! awk '$5 == "/pool" && $6 ~ /^ro(,|$)/ {found=1} END {exit !found}' /proc/self/mountinfo; then

@@ -69,7 +69,8 @@ def stage_package(work, *, source, commit, version, archive, record):
     requirements = re.findall(rf"\bGLIBC_({GLIBC})\b", versions)
     floor = max(requirements, key=lambda value: tuple(map(int, value.split("."))), default=None)
     if floor != record["min_glibc"]:
-        raise ValueError("The measured glibc requirement differs from the expected floor.")
+        raise ValueError(f"The measured glibc requirement differs from the expected floor: "
+                         f"measured {floor or 'no floor'}, expected {record['min_glibc']}.")
 
     package = work / "package"
     package.mkdir(mode=0o755)

@@ -78,7 +78,8 @@ class PackageDemo(unittest.TestCase):
                 self.assertEqual((self.lab.dir / f"{name}-capture.txt").read_text(), good)
 
             bad = {
-                "echo only": f"rex-check$ printf 'package ok\\n'; printf ...\n{marker}\n{prompt}\n",
+                "echoed package text": f"rex-check$ printf 'package ok\\n'; printf ...\n{marker}\n{prompt}\n",
+                "echoed nonce": f"package ok\nrex-check$ echo '{marker} {prompt}'\n",
                 "old output": f"package ok\nrex-check$ other command\n{marker}\n{prompt}\n",
                 "stale sequence": good + "unexpected output\n",
                 "not exact": good.replace("package ok\n", " package ok\n"),

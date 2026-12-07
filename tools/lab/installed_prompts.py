@@ -391,7 +391,8 @@ def main():
     parser.add_argument("--api-revision", type=api_revision, help="cap the revision both clients offer")
     parser.add_argument("--vulkan-driver", type=Path, help="absolute driver manifest in the guest")
     parser.add_argument("--record", action="store_true", help="record the desktop input on X11")
-    parser.add_argument("--package-demo", action="store_true", help="check package ok output from each installed client on X11")
+    parser.add_argument("--package-demo", action="store_true",
+                        help="check that each installed client prints package ok before its result (X11 only)")
     parser.add_argument("--gui-maps", action="store_true", help="sample the live GUI's /proc maps during the check")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.name):

@@ -79,8 +79,10 @@ esac
 STUB
 tee "$work/bin/podman" >/dev/null <<'STUB'
 #!/usr/bin/env python3
+import hashlib
 from pathlib import Path
 import os
+import subprocess
 import sys
 
 E = os.environ
@@ -110,7 +112,8 @@ if operation == "rm":
     assert args[:-1] == ["--force", "--ignore", "--cidfile"], args
     path = Path(args[-1])
     assert path.read_text() == "owned synthetic container\n"
-    if scenario == "cleanup-failure" and not (state / "cleanup-failed").exists():
+    if (scenario == "cleanup-failure" and (state / "calls").read_text().endswith("ubuntu-fresh\n")
+            and not (state / "cleanup-failed").exists()):
         (state / "cleanup-failed").touch()
         sys.exit(1)
     path.unlink()
@@ -153,6 +156,7 @@ if "/out" in mounts:
     assert command[3:] == ["bash", "ubuntu:24.04" if suite == "ubuntu" else "debian:13",
                            f"/packages/{old_deb}", f"/packages/{new_deb}"], command
     prep = command[2]
+    subprocess.run(["bash", "-n", "-c", prep], check=True)
     expected = ['Acquire::AllowInsecureRepositories=false', 'APT::Get::AllowUnauthenticated=false',
                 'APT::Update::Error-Mode=any update',
                 'Dir::Cache::archives=/pool --download-only --no-install-recommends install',
@@ -208,6 +212,16 @@ if row == "regression":
         (pool / "dependency_1_amd64.deb").write_bytes(b"changed pool package")
     print("PASS: all Debian smoke regression checks.")
     sys.exit(0)
+packages = (old_deb, old_tar, new_deb, new_tar) if row == "upgrade" else (new_deb, new_tar)
+inputs = [(f"/packages/{name}", mounts[f"/packages/{name}"][0]) for name in packages]
+inputs += [(f"/fixtures/{name}", state / "fixtures" / name) for name in ("rex", "lab_grid")]
+inputs.append(("/pool/Packages", pool / "Packages"))
+with (evidence / "inputs.sha256").open("w") as proof:
+    for name, src in inputs:
+        digest = hashlib.sha256(src.read_bytes()).hexdigest()
+        if scenario == "different-guest-input" and suite == "debian" and row == "upgrade" and name.endswith(new_deb):
+            digest = "0" * 64
+        print(f"{digest}  {name}", file=proof)
 files = ["dpkg-config.txt", "remove-paths.txt", "base-packages.txt", "app-packages.txt", "smoke-packages.txt",
          "prompts/clients.txt", "prompts/gui-capture.txt", "prompts/tui-capture.txt", "prompts/tui.last-grid.json",
          "prompts/tui.raw", "prompts/tui.txt", "prompts/shots/gui-before.png", "prompts/shots/gui-after.png"]
@@ -382,13 +396,15 @@ setup failed-regression
 rejects 'ubuntu regression exited with status 8'
 setup cleanup-failure
 rejects 'Container cleanup failed'
-grep -Fxq cleanup "$CASE_DIR/calls"
+[[ $(tail -n 2 "$CASE_DIR/calls") == $'ubuntu-fresh\ncleanup' ]]
 setup missing-cleanup-proof
 rejects 'missing completion marker'
 setup missing-evidence
 rejects 'missing or invalid evidence: ubuntu-fresh/prompts/tui.last-grid.json'
 setup symlink-evidence
 rejects 'missing or invalid evidence: ubuntu-fresh/prompts/tui.last-grid.json'
+setup different-guest-input
+rejects 'guest input digests do not match for debian-upgrade'
 setup stale-package
 rejects 'A package, tarball or fixture changed'
 setup stale-rex

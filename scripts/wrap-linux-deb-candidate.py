@@ -53,8 +53,8 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, allow_abbrev=False,
-        epilog="Use only inputs from the checked tar producer. Matching these inputs does not authenticate "
-               "a download. Keep the tarball under your exclusive control until wrapping finishes.",
+        epilog="Use only inputs from the build that produced the tarball. Matching these inputs does not "
+               "authenticate a download. Keep the tarball under your exclusive control until wrapping finishes.",
     )
     parser.add_argument("--source", required=True, type=Path, metavar="CHECKOUT")
     parser.add_argument("--commit", required=True, metavar="SHA")

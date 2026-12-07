@@ -114,7 +114,8 @@ verify_dpkg_policy "$ID" "$evidence"
 stage_expected() {
     local stage=$1 deb=$2 archive=$3 name version
     name=${archive##*/}
-    [[ $name =~ ^rex-ox-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.tar\.gz$ ]] || fail 'Supply a qualified x86-64 tarball.'
+    [[ $name =~ ^rex-ox-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.tar\.gz$ ]] ||
+        fail 'Use a tarball named rex-ox-X.Y.Z-linux-x86_64.tar.gz.'
     version=${BASH_REMATCH[1]}
     [[ $(dpkg-deb -f "$deb" Package) == rex-ox && $(dpkg-deb -f "$deb" Architecture) == amd64 &&
        $(dpkg-deb -f "$deb" Version) == "$version-1" ]] || fail "The package does not match $name."
@@ -186,12 +187,14 @@ else
             fail "Supply two different builds of $binary."
         fi
     done
-    sha256sum -- "$old_deb" "$old_tar"
     printf 'Old commit: %s\n' "$old_commit"
 fi
 printf '%s; %s; dpkg architecture %s; Xvfb (X11), Mesa software Vulkan\n' \
     "$PRETTY_NAME" "$(getconf GNU_LIBC_VERSION)" "$(dpkg --print-architecture)"
-sha256sum -- "$new_deb" "$new_tar" "$rex" "$grid" /pool/Packages
+{
+    if ! $fresh; then sha256sum -- "$old_deb" "$old_tar"; fi
+    sha256sum -- "$new_deb" "$new_tar" "$rex" "$grid" /pool/Packages
+} | tee "$evidence/inputs.sha256"
 printf 'New commit: %s\n' "$new_commit"
 removal_paths "${stages[@]}" > "$evidence/remove-paths.txt"
 require_absent < "$evidence/remove-paths.txt"

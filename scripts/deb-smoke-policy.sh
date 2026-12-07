@@ -90,7 +90,7 @@ stage_tar_payload() {
 
     mkdir "$stage/expected"
     tar -xzf "$archive" -C "$stage/expected" --strip-components=1 --no-same-owner --no-same-permissions \
-        -- "${members[@]/#/$prefix/}" || fail 'The tarball lacks an expected payload file.'
+        -- "${members[@]/#/$prefix/}" || fail 'Could not extract the expected files from the tarball.'
     for path in "${members[@]}"; do
         [[ -f $stage/expected/$path && ! -L $stage/expected/$path && -s $stage/expected/$path ]] ||
             fail "Expected a nonempty regular file in the tarball: $path."
