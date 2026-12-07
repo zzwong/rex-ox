@@ -97,8 +97,13 @@ class WorkflowTests(unittest.TestCase):
         fedora = jobs["fedora-runtime"]
         self.assertIn("sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0", fedora)
         self.assertIn('scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"', fedora)
-        self.assertIn("/src/scripts/package-rpm.sh", fedora)
-        self.assertIn("/src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid", fedora)
+        builder_run, smoke_run = fedora.split("          docker run ")[1:]
+        self.assertEqual(re.findall(r' -v "([^"]+)"', builder_run),
+                         ["$PWD:/src:ro", "$scratch/$asset:/in/$asset:ro", "$scratch/rpms:/rpms"])
+        self.assertIn('/src/scripts/package-rpm.sh "/in/$asset" /rpms', builder_run)
+        self.assertIn('-v "$scratch:/in:ro"', smoke_run)
+        self.assertIn("/src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid", smoke_run)
+        self.assertIn('"/in/rpms/$rpm"', smoke_run)
 
     def test_required_jobs_admit_forks_and_same_repo_pull_requests(self):
         text = CI.read_text()

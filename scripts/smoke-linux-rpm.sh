@@ -82,12 +82,12 @@ if $installed_smoke; then
             fail "Start without $bin on PATH."
         fi
         for path in /usr/bin/"$bin" /usr/local/bin/"$bin" /root/.local/bin/"$bin"; do
-            [[ ! -e $path && ! -L $path ]] || fail "Unexpected Rex entry point: $path"
+            [[ ! -e $path && ! -L $path ]] || fail "Unexpected Rex executable: $path"
         done
     done
     rex=$(realpath -e -- "$rex") && grid=$(realpath -e -- "$grid") &&
         [[ -f $rex && -x $rex && -f $grid && -x $grid ]] ||
-        fail 'Supply a dedicated Rex fixture and an executable lab_grid.'
+        fail 'Supply a dedicated executable Rex fixture and an executable lab_grid.'
     here=$(realpath -e -- "$0")
     lab_tools=${here%/*}/../tools/lab
     [[ -x $lab_tools/check-installed-prompts.sh && -r $lab_tools/lab.py ]] ||

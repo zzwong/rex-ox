@@ -90,11 +90,11 @@ what you could not run.
 For the native package rehearsals, use
 `scripts/fetch-linux-smoke-fixture.sh {amd64|arm64} OUTPUT`. It downloads
 only the stable 1.0.1 GNU archive for commit
-`fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0`. It checks the archive before
-extracting the single regular `rex` member, then checks the executable's
-SHA-256 and ELF machine. Give it a new output path inside private scratch.
-It does not start Rex or consult the channel lists. Do not upload the
-fixture or substitute another build if verification fails.
+`fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0`. It checks the archive's SHA-256
+before extracting the single regular `rex` member, then checks the
+executable's SHA-256 and ELF machine. Give it a new output path inside
+private scratch. It does not start Rex or consult the channel lists. Do not
+upload the fixture or substitute another build if verification fails.
 
 | Architecture | Archive SHA-256 | Executable SHA-256 |
 | --- | --- | --- |
@@ -286,11 +286,12 @@ not prove launcher grouping.
 
 ### Rehearse the Fedora RPM
 
-Use the exact release tarball and a release build of `lab_grid` from the
-same native Ubuntu 24.04 x86-64 checkout. Use the pinned Fedora 44 base for
-both the RPM builder and the clean runtime guest. Run the following after
-installing the native build dependencies and the pinned Rust, `rust-docs`
-and Zig. Run it in a fresh shell so the trap removes scratch on exit.
+On native Ubuntu 24.04 x86-64, install the native build dependencies and
+the checkout's pinned Rust, `rust-docs` and Zig, and make Docker available.
+The commands below build the release tarball and a release `lab_grid` from
+the same checkout, then use the pinned Fedora 44 image for both the RPM
+builder and the clean runtime guest. Run them in a fresh shell so the trap
+removes scratch on exit:
 
 ```bash
 set -euo pipefail
@@ -307,14 +308,20 @@ scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"
 scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
 install -m755 target/release/examples/lab_grid "$scratch/lab_grid"
 chmod 755 "$scratch"
+mkdir "$scratch/rpms"
 builder=$(docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$fedora" \
     -f packaging/linux/Dockerfile.rpm packaging/linux)
-docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$scratch:/in" "$builder" \
-    /src/scripts/package-rpm.sh "/in/$asset" /in
+docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" \
+    -v "$scratch/$asset:/in/$asset:ro" -v "$scratch/rpms:/rpms" "$builder" \
+    /src/scripts/package-rpm.sh "/in/$asset" /rpms
 docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$scratch:/in:ro" "$fedora" \
     /src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid \
-    "/in/$asset" "$version" "$commit" "/in/$rpm"
+    "/in/$asset" "$version" "$commit" "/in/rpms/$rpm"
 ```
+
+The builder reads the tarball without mounting the Rex fixture or `lab_grid`.
+You own the output directory, so the trap can remove the RPM even if the
+builder writes it as root.
 
 The guest needs network access for DNF. The lab uses a private Unix socket,
 Xvfb and lavapipe. It does not use host settings, agents or displays. Both

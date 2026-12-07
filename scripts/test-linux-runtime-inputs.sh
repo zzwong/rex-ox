@@ -93,6 +93,10 @@ elif cmd == "python3":
     os.execv(sys.executable, [sys.executable, *args])
 elif cmd in ("tar", "readelf"):
     real(cmd, args)
+elif cmd == "rm":
+    if env.get("STUB_SCRATCH_REMOVE_FAIL") and Path(args[-1]).name.startswith("rex-package."):
+        sys.exit(39)
+    real(cmd, args)
 elif cmd == "qemu-aarch64":
     assert args == ["--version"], args
     print("synthetic QEMU")
@@ -103,8 +107,14 @@ elif cmd == "useradd":
     assert args == ["--no-create-home", "--shell", "/bin/sh", "rex-smoke"], args
 elif cmd == "runuser":
     if args[:3] == ["-u", "nobody", "--"]:
-        assert any(a.endswith("/check-installed-prompts.sh") for a in args), args
-        sys.exit(int(env["STUB_PROMPT_STATUS"]))
+        if any(a.endswith("/check-installed-prompts.sh") for a in args):
+            i = next(i for i, arg in enumerate(args) if arg.startswith("TMPDIR="))
+            scratch = Path(args[i].removeprefix("TMPDIR="))
+            (scratch / "rex-lab" / "rpm-installed").mkdir(parents=True)
+            sys.exit(int(env["STUB_PROMPT_STATUS"]))
+        assert args[-5:-2] == ["-I", "-B", str(guest / "scripts/../tools/lab/lab.py")], args
+        assert args[-2] == "rpm-installed" and args[-1] in ("down", "check"), args
+        sys.exit(39 if args[-1] == env.get("STUB_LAB_FAIL") else 0)
     assert args[:3] == ["-u", "rex-smoke", "--"], args
 elif cmd in ("dnf", "rpm", "ldconfig", "install"):
     files = root / "payload"
@@ -116,10 +126,15 @@ elif cmd in ("dnf", "rpm", "ldconfig", "install"):
                 shutil.copytree(files, guest / "usr", dirs_exist_ok=True)
                 db.touch()
         elif args[-3:] == ["remove", "--noautoremove", "rex-ox"]:
-            db.unlink()
+            if not env.get("STUB_RPM_DB_RESIDUAL"):
+                db.unlink()
             for path in files.rglob("*"):
-                if path.is_file() and str(path.relative_to(files)) != env["STUB_RESIDUAL"]:
+                if path.is_file() and str(path.relative_to(files)) != env.get("STUB_RESIDUAL"):
                     (guest / "usr" / path.relative_to(files)).unlink()
+            # Report a late failure while leaving the database and payload clean.
+            if env.get("STUB_DNF_REMOVE_FAIL"):
+                print("Synthetic DNF remove failure", file=sys.stderr)
+                sys.exit(39)
         else:
             raise AssertionError(args)
     elif cmd == "rpm":
@@ -184,8 +199,8 @@ class RuntimeInputs(unittest.TestCase):
                     "TEST_PYTHON": sys.executable}
         self.write("stub.py", STUB.encode())
         stub = self.write("stub", b'#!/bin/sh\nexec "$TEST_PYTHON" -I -B "$STUB_ROOT/stub.py" "${0##*/}" "$@"\n', True)
-        real_commands = "bash awk chmod cmp grep gzip mkdir mktemp od realpath rm dirname sed tail sleep"
-        logged_commands = {"ln", "tar", "install", "readelf"}
+        real_commands = "bash awk chmod cmp grep gzip mkdir mktemp od realpath dirname sed tail sleep"
+        logged_commands = {"ln", "tar", "install", "readelf", "rm"}
         for cmd in set(real_commands.split()) | logged_commands:
             path = shutil.which(cmd)
             self.assertIsNotNone(path, f"Missing test prerequisite: {cmd}")
@@ -326,14 +341,61 @@ class RuntimeInputs(unittest.TestCase):
                 self.assertIn(f"SMOKE_REX_BIN={name}", runuser)
                 self.assertNotIn("--native", runuser)
 
-    def guest_smoke(self):
+    def guest_smoke(self, cleanup_body=None):
         # Relocate only guest paths so the fixture and ICD guards still run.
         script = (SCRIPTS / "smoke-linux-package.sh").read_text()
         for path in ("/fixture/rex", "/usr/share/vulkan"):
             script = script.replace(path, "${STUB_ROOT}/guest" + path)
+        if cleanup_body is not None:
+            # Replace the smoke work after trap registration with a synthetic success.
+            boundary = '\nname="rex-ox-'
+            self.assertIn(boundary, script)
+            script = script.split(boundary, 1)[0] + "\n" + cleanup_body + "\nexit 0\n"
         self.write("guest/scripts/smoke-linux-pixels.py")
         self.write("guest/tools/lab/relay.py")
         return self.write("guest/scripts/smoke-linux-package.sh", script.encode())
+
+    def test_guest_cleanup_kills_a_process_that_ignores_sigterm_and_fails(self):
+        child = self.write("stubborn.py", b'''import os
+from pathlib import Path
+import signal
+
+root = Path(os.environ["STUB_ROOT"])
+signal.signal(signal.SIGTERM, lambda *_: (root / "term").touch())
+signal.alarm(12)  # Do not outlive the parent if cleanup regresses.
+(root / "ready").touch()
+while True:
+    signal.pause()
+''')
+        script = self.guest_smoke('''
+python3 "$STUB_ROOT/stubborn.py" &
+pids+=("$!")
+while [[ ! -e $STUB_ROOT/ready ]]; do sleep 0.01; done
+wait() {
+    local child_status=0
+    builtin wait "${pids[0]}" || child_status=$?
+    printf '%s\\n' "$child_status" > "$STUB_ROOT/child-status"
+}
+''')
+        output = self.invoke(script, self.package("amd64"), VERSION, COMMIT, status=1,
+                             message="did not stop after SIGTERM", SMOKE_REX_BIN=str(child))
+        self.assertTrue((self.root / "term").exists())
+        self.assertEqual((self.root / "child-status").read_text(), "137\n")
+        self.assertNotIn("Smoke processes stopped and scratch was removed.", output)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_guest_cleanup_fails_when_scratch_cannot_be_removed(self):
+        script = self.guest_smoke("")
+        archive = self.package("amd64")
+        rex = self.write("approved")
+        self.invoke(script, archive, VERSION, COMMIT, message="scratch was removed", SMOKE_REX_BIN=str(rex))
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        output = self.invoke(script, archive, VERSION, COMMIT, status=1,
+                             message="Could not remove smoke scratch directory", SMOKE_REX_BIN=str(rex),
+                             STUB_SCRATCH_REMOVE_FAIL="1")
+        self.assertNotIn("Smoke processes stopped and scratch was removed.", output)
+        (scratch,) = self.tmp.iterdir()
+        self.assertEqual(self.calls_for("rm"), [["-rf", "--", str(scratch)]])
 
     def test_guest_native_runs_direct_and_legacy_selects_qemu_only_for_arm(self):
         script = self.guest_smoke()
@@ -430,7 +492,7 @@ class RuntimeInputs(unittest.TestCase):
             with self.subTest(message=message):
                 output = self.fetch("arm64", data, status=1, message=message, **env)
                 self.assertFalse(os.path.lexists(output))
-                self.assertEqual([c[0] for c in self.calls if c[0] != "hash-input"], wanted)
+                self.assertEqual([c[0] for c in self.calls if c[0] not in ("hash-input", "rm")], wanted)
 
     def test_fetch_does_not_replace_existing_file_or_dangling_symlink(self):
         output = self.write("publish/rex", b"keep")
@@ -471,9 +533,18 @@ class RuntimeInputs(unittest.TestCase):
         self.write("guest/tools/lab/check-installed-prompts.sh", executable=True)
         self.write("guest/tools/lab/lab.py")
         name = f"rex-ox-{VERSION}-linux-x86_64"
-        files = {README: b"Synthetic README\n", **dict.fromkeys(LEGAL, b"Synthetic license\n")}
+        app = "io.github.zzwong.RexOx"
+        files = {
+            README: b"Synthetic README\n",
+            **dict.fromkeys(LEGAL, b"Synthetic license\n"),
+            f"share/applications/{app}.desktop": b"[Desktop Entry]\nName=Rex Ox\n",
+            f"share/metainfo/{app}.metainfo.xml": (
+                f'<component><id>{app}</id><name>Rex Ox</name>'
+                f'<launchable type="desktop-id">{app}.desktop</launchable></component>'
+            ).encode(),
+        }
         for size in (16, 24, 32, 48, 64, 128, 256, 512):
-            files[f"share/icons/hicolor/{size}x{size}/apps/io.github.zzwong.RexOx.png"] = b"Synthetic icon\n"
+            files[f"share/icons/hicolor/{size}x{size}/apps/{app}.png"] = b"Synthetic icon\n"
         for bin_name in ("rex-gui", "rex-tui"):
             files[f"bin/{bin_name}"] = f"#!/bin/sh\nprintf '%s\\n' '{bin_name} {VERSION} ({COMMIT})'\n".encode()
         for path, data in files.items():
@@ -497,22 +568,44 @@ class RuntimeInputs(unittest.TestCase):
                                      STUB_PROMPT_STATUS=str(prompt), STUB_RESIDUAL=residual)
                 if status != 0:
                     self.assertNotIn(passed, output)
-                prompt_call, = self.calls_for("runuser")
-                self.assertEqual(prompt_call[:5], ["-u", "nobody", "--", "env", "-i"])
-                self.assertIn("rpm-installed", prompt_call)
-                self.assertEqual(prompt_call[prompt_call.index("--rex") + 1], str(args[2]))
-                calls = self.calls
-                remove = [c for c in calls if c[0] == "dnf" and c[-3:] == ["remove", "--noautoremove", "rex-ox"]]
-                self.assertEqual(len(remove), 1, calls)
-                query = ["rpm", "-qa", "--qf", r"%{NAME}\n", "rex-ox"]
-                self.assertLess(calls.index(["runuser", *prompt_call]), calls.index(remove[0]))
-                self.assertLess(calls.index(remove[0]), calls.index(query))
+                self.assert_rpm_cleanup_order(args[2])
                 self.assertFalse((self.root / "rpm-installed").exists())
                 self.assertEqual(list(self.tmp.iterdir()), [])
                 path = self.guest / "usr" / README
                 self.assertEqual(path.exists(), bool(residual))
                 if residual:
                     self.assertIn(str(path), output)
+
+    def assert_rpm_cleanup_order(self, rex):
+        prompt, down, check = self.calls_for("runuser")
+        self.assertEqual(prompt[:5], ["-u", "nobody", "--", "env", "-i"])
+        self.assertIn("rpm-installed", prompt)
+        self.assertEqual(prompt[prompt.index("--rex") + 1], str(rex))
+        self.assertEqual([down[-1], check[-1]], ["down", "check"])
+        (remove,) = [c for c in self.calls_for("dnf") if c[-3:] == ["remove", "--noautoremove", "rex-ox"]]
+        query = ["rpm", "-qa", "--qf", r"%{NAME}\n", "rex-ox"]
+        positions = [self.calls.index(call) for call in (
+            ["runuser", *prompt], ["runuser", *down], ["runuser", *check], ["dnf", *remove], query)]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_fedora_fails_on_lab_teardown_remove_or_remaining_rpm_entry(self):
+        args = self.rpm_inputs()
+        for env, message in (
+            ({"STUB_LAB_FAIL": "down"}, "both binaries match"),
+            ({"STUB_LAB_FAIL": "check"}, "both binaries match"),
+            ({"STUB_DNF_REMOVE_FAIL": "1"}, "Synthetic DNF remove failure"),
+            ({"STUB_RPM_DB_RESIDUAL": "1"}, "rex-ox is still in the RPM database"),
+        ):
+            with self.subTest(env=env):
+                output = self.invoke(*args, status=1, message=message, STUB_PROMPT_STATUS="0", **env)
+                self.assert_rpm_cleanup_order(args[2])
+                self.assertNotIn("PASS: Both installed clients returned to a prompt.", output)
+                self.assertNotIn("Unexpected RPM payload path", output)
+                self.assertFalse((self.guest / "usr" / README).exists())
+                db = self.root / "rpm-installed"
+                self.assertEqual(db.exists(), "STUB_RPM_DB_RESIDUAL" in env)
+                db.unlink(missing_ok=True)
+                self.assertEqual(list(self.tmp.iterdir()), [])
 
 
 unittest.main(verbosity=2)

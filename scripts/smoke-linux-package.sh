@@ -7,7 +7,8 @@ if [[ ${1:-} == --native ]]; then
     shift
 fi
 if [[ $# != 4 && ( $mode == native || $# != 3 ) ]]; then
-    echo 'usage: smoke-linux-package.sh [--native] ARCHIVE VERSION COMMIT [TARGET]' >&2
+    echo 'usage: smoke-linux-package.sh ARCHIVE VERSION COMMIT [TARGET]' >&2
+    echo '   or: smoke-linux-package.sh --native ARCHIVE VERSION COMMIT TARGET' >&2
     exit 2
 fi
 archive=$(realpath -e -- "$1")

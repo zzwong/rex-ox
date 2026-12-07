@@ -4,7 +4,8 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-usage: test-linux-package-runtime.sh [--native] [--rex PATH] ARCHIVE VERSION COMMIT TARGET
+usage: test-linux-package-runtime.sh [--rex PATH] ARCHIVE VERSION COMMIT TARGET
+       test-linux-package-runtime.sh --native --rex PATH ARCHIVE VERSION COMMIT TARGET
        test-linux-package-runtime.sh [--native] --prepare TARGET
 TARGET: x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu
 COMMIT: exact build revision printed by --version (CI uses the short Git SHA)

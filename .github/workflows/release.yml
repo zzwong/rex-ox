@@ -44,7 +44,7 @@ jobs:
           version: 2026.11.12
           cache: false
 
-      - name: Install the pinned Rust toolchain and notices inputs
+      - name: Install the pinned Rust toolchain and rust-docs
         # The Rust setup action resolves its cache action even with caching off.
         run: |
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
@@ -60,7 +60,8 @@ jobs:
           userspace_arch=$(dpkg --print-architecture)
           rust=$(rustc -vV)
           zig=$(zig version)
-          printf 'Runner: %s %s (%s)\nUserspace: %s\n%s\nZig: %s\n' \
+          # shellcheck disable=SC2016  # The Markdown fence is literal.
+          printf '### Build environment\n\n```text\nRunner: %s %s (%s)\nUserspace: %s\n%s\nZig: %s\n```\n' \
             "$ID" "$VERSION_ID" "$runner_arch" "$userspace_arch" "$rust" "$zig" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $ID == ubuntu && $VERSION_ID == 24.04 && $runner_arch == aarch64 && $userspace_arch == arm64 ]]
           grep -Fx 'host: aarch64-unknown-linux-gnu' <<< "$rust"
@@ -70,7 +71,7 @@ jobs:
       - name: Install native build dependencies
         run: scripts/native-release-cache.sh packages
 
-      - name: Build and smoke-test the native ARM tarball at r30 and r20
+      - name: Build and smoke-test the native AArch64 tarball at r30 and r20
         run: |
           umask 022
           scratch=$(mktemp -d /var/tmp/rex-pkg.XXXXXX)
@@ -121,7 +122,7 @@ jobs:
           version: 2026.11.12
           cache: false
 
-      - name: Install the pinned Rust toolchain and notices inputs
+      - name: Install the pinned Rust toolchain and rust-docs
         run: |
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           export PATH="$cargo_bin:$PATH"
@@ -136,7 +137,8 @@ jobs:
           userspace_arch=$(dpkg --print-architecture)
           rust=$(rustc -vV)
           zig=$(zig version)
-          printf 'Runner: %s %s (%s)\nUserspace: %s\n%s\nZig: %s\n' \
+          # shellcheck disable=SC2016  # The Markdown fence is literal.
+          printf '### Build environment\n\n```text\nRunner: %s %s (%s)\nUserspace: %s\n%s\nZig: %s\n```\n' \
             "$ID" "$VERSION_ID" "$runner_arch" "$userspace_arch" "$rust" "$zig" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $ID == ubuntu && $VERSION_ID == 24.04 && $runner_arch == x86_64 && $userspace_arch == amd64 ]]
           grep -Fx 'host: x86_64-unknown-linux-gnu' <<< "$rust"
@@ -168,14 +170,17 @@ jobs:
           scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
           install -m755 target/release/examples/lab_grid "$scratch/lab_grid"
           chmod 755 "$scratch"
+          # The runner owns the output directory and can unlink the builder's RPM.
+          mkdir "$scratch/rpms"
           builder=$(docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$FEDORA_IMAGE" \
             -f packaging/linux/Dockerfile.rpm packaging/linux)
-          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$scratch:/in" "$builder" \
-            /src/scripts/package-rpm.sh "/in/$asset" /in
-          rpm_checksum=$(sha256sum -- "$scratch/$rpm")
+          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" \
+            -v "$scratch/$asset:/in/$asset:ro" -v "$scratch/rpms:/rpms" "$builder" \
+            /src/scripts/package-rpm.sh "/in/$asset" /rpms
+          rpm_checksum=$(sha256sum -- "$scratch/rpms/$rpm")
           printf '\n### Fedora 44 RPM\n\nCheckout: %s\n\nBuild revision: %s\n\nTarball SHA-256: %s\n\nRPM SHA-256: %s\n\nglibc floor: %s\n' \
             "$sha" "$commit" "${checksum%% *}" "${rpm_checksum%% *}" "$glibc" | tee -a "$GITHUB_STEP_SUMMARY"
           docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$scratch:/in:ro" "$FEDORA_IMAGE" \
             /src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid \
-            "/in/$asset" "$version" "$commit" "/in/$rpm"
-          printf '\nBoth RPM-installed clients showed their result and a new prompt. The lab stopped and the RPM payload was removed.\n' >> "$GITHUB_STEP_SUMMARY"
+            "/in/$asset" "$version" "$commit" "/in/rpms/$rpm"
+          printf '\nBoth RPM-installed clients showed their output and a new prompt. The lab stopped, and RPM removal left no package entry or payload files.\n' >> "$GITHUB_STEP_SUMMARY"

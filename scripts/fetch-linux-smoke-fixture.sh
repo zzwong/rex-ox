@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 
 fail() { printf 'fetch-linux-smoke-fixture: %s\n' "$*" >&2; exit 1; }
-usage() { fail 'Usage: fetch-linux-smoke-fixture.sh {amd64|arm64} OUTPUT'; }
+usage() { printf 'Usage: fetch-linux-smoke-fixture.sh {amd64|arm64} OUTPUT\n' >&2; exit 1; }
 
 [[ $# == 2 ]] || usage
 arch=$1
