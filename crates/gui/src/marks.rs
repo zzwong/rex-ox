@@ -139,8 +139,8 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_migration_agent_has_a_badge_whose_mark_stands_out() {
-        for id in crate::agents::MIGRATION_AGENTS {
-            let p = crate::agents::agent_program(id).unwrap_or_else(|| panic!("{id} has no program"));
+        for id in crate::integrations::MIGRATION_AGENTS {
+            let p = crate::integrations::agent_program(id).unwrap_or_else(|| panic!("{id} has no program"));
             let (ground, ink) = badge(p).unwrap_or_else(|| panic!("{} has no badge", p.name()));
             assert!(contrast::ratio(ink, ground) >= MARK_RATIO, "{}: {ink:06x} on {ground:06x}", p.name());
         }

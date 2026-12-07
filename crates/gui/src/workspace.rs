@@ -669,7 +669,7 @@ pub struct Workspace {
     /// the next launch tries that host again.
     record_held: bool,
     /// What `rex skill status` said, once it has been asked.
-    pub(crate) onboarding_agents: Option<Result<crate::agents::SkillStatus, String>>,
+    pub(crate) onboarding_agents: Option<Result<crate::integrations::SkillStatus, String>>,
     /// Whether `agy` is on PATH, once looked up beside `rex skill status`,
     /// which doesn't report it.
     pub(crate) onboarding_agy: Option<bool>,

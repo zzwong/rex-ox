@@ -30,7 +30,7 @@ use crate::icons::{APP_LOGO, IconName, compact, sized};
 
 use crate::{
     a11y::Control,
-    agents::{HarnessStatus, INTEGRATION_AGENTS, MIGRATION_AGENTS, RollupTone, SkillStatus, agent_program},
+    integrations::{HarnessStatus, INTEGRATION_AGENTS, MIGRATION_AGENTS, RollupTone, SkillStatus, agent_program},
     settings::{ColorScheme, Settings},
     settings_window::{
         kit::{self, ButtonStyle, TileSize},
@@ -1490,7 +1490,10 @@ impl Workspace {
             let (result, agy) = cx
                 .background_executor()
                 .spawn(async move {
-                    (crate::agents::probe_status(), crate::diagnostics_window::binary::find_on_path("agy").is_some())
+                    (
+                        crate::integrations::probe_status(),
+                        crate::diagnostics_window::binary::find_on_path("agy").is_some(),
+                    )
                 })
                 .await;
             let _ = this.update(cx, |ws, cx| {
@@ -1512,7 +1515,8 @@ impl Workspace {
         self.onboarding_agents_installing = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (_, status) = cx.background_executor().spawn(async move { crate::agents::run_setup(naming) }).await;
+            let (_, status) =
+                cx.background_executor().spawn(async move { crate::integrations::run_setup(naming) }).await;
             let _ = this.update(cx, |ws, cx| {
                 ws.onboarding_agents_installing = false;
                 ws.onboarding_agents = Some(status);
@@ -1801,7 +1805,7 @@ mod tests {
         let failed: Result<SkillStatus, String> = Err("rex skill status failed".into());
         assert_eq!(skill_badge(Some(&failed)), (RollupTone::Error, "Could not check", SkillAction::Install));
         assert_eq!(agent_state("pi", Some(&failed)), None);
-        let fresh = crate::agents::parse_status_json(
+        let fresh = crate::integrations::parse_status_json(
             r#"{"harnesses":[
                 {"id":"claude","detected":true,"items":[{"kind":"skill","state":"missing"}]},
                 {"id":"codex","detected":false,"items":[{"kind":"skill","state":"missing"}]}
@@ -1811,11 +1815,11 @@ mod tests {
         assert_eq!(agent_state("claude", Some(&fresh)), Some((RollupTone::Muted, "Not installed")));
         assert_eq!(agent_state("codex", Some(&fresh)), Some((RollupTone::Muted, "Not detected")));
         assert_eq!(agent_state("pi", Some(&fresh)), None);
-        let installed = crate::agents::parse_status_json(
+        let installed = crate::integrations::parse_status_json(
             r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"current"}]}]}"#,
         );
         assert_eq!(skill_badge(Some(&installed)), (RollupTone::Ok, "Installed", SkillAction::Reinstall));
-        let partial = crate::agents::parse_status_json(
+        let partial = crate::integrations::parse_status_json(
             r#"{"harnesses":[
                 {"id":"claude","detected":true,"items":[{"kind":"skill","state":"current"}]},
                 {"id":"codex","detected":true,"items":[{"kind":"skill","state":"missing"}]},
@@ -1827,11 +1831,11 @@ mod tests {
             skill_badge(Some(&partial)),
             (RollupTone::Warn, "Partially installed", SkillAction::InstallRemaining)
         );
-        let outdated = crate::agents::parse_status_json(
+        let outdated = crate::integrations::parse_status_json(
             r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"outdated"}]}]}"#,
         );
         assert_eq!(skill_badge(Some(&outdated)), (RollupTone::Warn, "Update available", SkillAction::Update));
-        let foreign = crate::agents::parse_status_json(
+        let foreign = crate::integrations::parse_status_json(
             r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"foreign"}]}]}"#,
         );
         assert_eq!(skill_badge(Some(&foreign)), (RollupTone::Error, "Needs attention", SkillAction::Install));
@@ -1840,7 +1844,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn agents_setup_uses_the_default_when_only_hooks_are_installed() {
         let settings = Settings { agents_name_sessions: true, ..Default::default() };
-        let status = crate::agents::parse_status_json(
+        let status = crate::integrations::parse_status_json(
             r#"{"harnesses":[
                 {"id":"claude","session_naming":null,"items":[
                     {"kind":"skill","state":"missing"},{"kind":"hook","state":"current"}
@@ -1864,7 +1868,7 @@ mod tests {
             r#"{"harnesses":[{"id":"claude","session_naming":false,"items":[{"kind":"skill","state":"missing"}]}]}"#,
             r#"{"harnesses":[{"id":"claude","items":[{"kind":"skill","state":"outdated"}]}]}"#,
         ] {
-            let status = crate::agents::parse_status_json(raw);
+            let status = crate::integrations::parse_status_json(raw);
             assert!(status.is_ok(), "{raw}");
             assert_eq!(agents_setup_naming(&status, &settings), None, "{raw}");
         }
@@ -1874,7 +1878,7 @@ mod tests {
     fn agents_setup_omits_the_flag_when_status_is_unusable() {
         let settings = Settings { agents_name_sessions: true, ..Default::default() };
         for raw in ["{}", r#"{"harnesses":[]}"#] {
-            let status = crate::agents::parse_status_json(raw);
+            let status = crate::integrations::parse_status_json(raw);
             assert_eq!(agents_setup_naming(&status, &settings), None, "{raw}");
         }
     }
@@ -1887,7 +1891,7 @@ mod tests {
         assert!(!checking.can_continue(Some(MigrationChoice::Agent("pi"))));
         assert!(checking.can_continue(Some(MigrationChoice::Skip)));
 
-        let status = crate::agents::parse_status_json(
+        let status = crate::integrations::parse_status_json(
             r#"{"harnesses":[{"id":"pi","detected":true,"items":[]},{"id":"codex","detected":false,"items":[]}]}"#,
         );
         let ready = MigrationPage::new(local, local, Some(&status), Some(false));
@@ -1904,13 +1908,14 @@ mod tests {
         assert_eq!(MIGRATION_AGENTS, ["claude", "codex", "opencode", "pi", "agy"]);
         assert_eq!(MIGRATION_AGENTS.map(agent_name), ["Claude Code", "Codex", "OpenCode", "Pi", "Antigravity"]);
         // The skill step keeps the four `rex skill setup` installs for.
-        assert!(!crate::agents::INTEGRATION_AGENTS.contains(&"agy"));
+        assert!(!crate::integrations::INTEGRATION_AGENTS.contains(&"agy"));
     }
 
     #[::core::prelude::v1::test]
     fn migration_finds_antigravity_on_path_not_in_skill_status() {
         let local = "/lab/server.sock";
-        let status = crate::agents::parse_status_json(r#"{"harnesses":[{"id":"pi","detected":true,"items":[]}]}"#);
+        let status =
+            crate::integrations::parse_status_json(r#"{"harnesses":[{"id":"pi","detected":true,"items":[]}]}"#);
         let failed: Result<SkillStatus, String> = Err("rex skill status failed".into());
         for (status, agy, note) in [
             (None, None, Some("Checking…")),
@@ -1946,7 +1951,7 @@ mod tests {
                 handle
                     .update(app, |ws, _, cx| {
                         let (rt, mut peer) = install_test_terminal_peer(ws);
-                        ws.onboarding_agents = Some(crate::agents::parse_status_json(
+                        ws.onboarding_agents = Some(crate::integrations::parse_status_json(
                             r#"{"harnesses":[{"id":"pi","detected":true,"items":[]}]}"#,
                         ));
                         ws.onboarding_steps.insert("walkthrough".into(), "migrate".into());
@@ -1982,12 +1987,12 @@ mod tests {
     fn migration_uses_interactive_argv_with_the_prompt_as_one_argument() {
         let status = Ok(SkillStatus {
             scope: String::new(),
-            harnesses: crate::agents::INTEGRATION_AGENTS
+            harnesses: crate::integrations::INTEGRATION_AGENTS
                 .iter()
-                .map(|id| crate::agents::HarnessStatus {
+                .map(|id| crate::integrations::HarnessStatus {
                     id: (*id).to_owned(),
                     detected: true,
-                    session_naming: crate::agents::SessionNaming::Unreported,
+                    session_naming: crate::integrations::SessionNaming::Unreported,
                     items: vec![],
                 })
                 .collect(),

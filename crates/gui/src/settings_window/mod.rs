@@ -225,7 +225,7 @@ pub struct SettingsWindow {
     pub recording_shortcut: Option<String>,
     pub show_rex_details: bool,
     developer_cli_path: String,
-    pub agents: crate::agents::IntegrationsState,
+    pub agents: crate::integrations::IntegrationsState,
     /// Integrations' per-agent rows and Refresh, behind Details.
     pub agents_details_open: bool,
 
@@ -639,7 +639,7 @@ impl SettingsWindow {
             recording_shortcut: None,
             show_rex_details: false,
             developer_cli_path: String::new(),
-            agents: crate::agents::IntegrationsState::new(),
+            agents: crate::integrations::IntegrationsState::new(),
             agents_details_open: false,
             _subs: subs,
         };

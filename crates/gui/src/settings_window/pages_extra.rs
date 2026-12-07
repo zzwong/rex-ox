@@ -21,7 +21,7 @@ use crate::{
 };
 
 use crate::{
-    agents::{
+    integrations::{
         ActionKind, ActionOutput, HarnessStatus, InstallRequest, RollupTone, StatusLoad, agent_program, harness_meta,
         integration_logo_ids,
     },
@@ -792,7 +792,7 @@ impl SettingsWindow {
         self.agents.busy = Some(ActionKind::Refresh);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { crate::agents::probe_status() }).await;
+            let result = cx.background_executor().spawn(async move { crate::integrations::probe_status() }).await;
             let _ = this.update(cx, |sw, cx| {
                 if sw.agents.op_seq != seq {
                     return;
@@ -820,7 +820,7 @@ impl SettingsWindow {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (action, status) =
-                cx.background_executor().spawn(async move { crate::agents::run_setup(session_naming) }).await;
+                cx.background_executor().spawn(async move { crate::integrations::run_setup(session_naming) }).await;
             let _ = this.update(cx, |sw, cx| {
                 if sw.agents.op_seq != seq {
                     return;
@@ -848,7 +848,8 @@ impl SettingsWindow {
         self.agents.busy = Some(ActionKind::Remove);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (action, status) = cx.background_executor().spawn(async move { crate::agents::run_remove() }).await;
+            let (action, status) =
+                cx.background_executor().spawn(async move { crate::integrations::run_remove() }).await;
             let _ = this.update(cx, |sw, cx| {
                 if sw.agents.op_seq != seq {
                     return;

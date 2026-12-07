@@ -388,7 +388,7 @@ impl Workspace {
             Command::Diagnostics => self.open_diagnostics(window, cx),
             Command::InstallAgents => {
                 self.in_settings(crate::settings_window::Section::Integrations, window, cx, |sw, _, cx| {
-                    sw.install_agents(crate::agents::InstallRequest::Default, cx);
+                    sw.install_agents(crate::integrations::InstallRequest::Default, cx);
                 });
             }
             // Copy Version Info and Copy Debug Info: the clipboard has the

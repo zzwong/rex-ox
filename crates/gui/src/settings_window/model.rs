@@ -289,8 +289,8 @@ impl RemoteHostStatus {
         }
     }
 
-    pub fn badge(&self) -> (String, crate::agents::RollupTone) {
-        use crate::agents::RollupTone;
+    pub fn badge(&self) -> (String, crate::integrations::RollupTone) {
+        use crate::integrations::RollupTone;
         match self {
             Self::Connected => ("Connected".to_owned(), RollupTone::Ok),
             Self::Connecting => ("Connecting…".to_owned(), RollupTone::Warn),
@@ -546,7 +546,7 @@ mod remote_host_model_tests {
 
     #[::core::prelude::v1::test]
     fn remote_host_status_badges_match_expected_labels() {
-        use crate::agents::RollupTone;
+        use crate::integrations::RollupTone;
         assert_eq!(RemoteHostStatus::Connected.badge(), ("Connected".into(), RollupTone::Ok));
         assert_eq!(RemoteHostStatus::Connecting.badge(), ("Connecting…".into(), RollupTone::Warn));
         assert_eq!(RemoteHostStatus::Paused.badge(), ("Paused".into(), RollupTone::Muted));

@@ -35,7 +35,7 @@ fn remote_onboarding_disables_agents_and_cannot_submit_a_migration_split() {
     use crate::onboarding::{MigrationChoice, MigrationPage};
 
     let local = "/lab/local.sock";
-    let status = crate::agents::parse_status_json(r#"{"harnesses":[{"id":"pi","detected":true,"items":[]}]}"#);
+    let status = crate::integrations::parse_status_json(r#"{"harnesses":[{"id":"pi","detected":true,"items":[]}]}"#);
     let local_page = MigrationPage::new("unix:///lab/local.sock", local, Some(&status), Some(true));
     assert!(local_page.agent_enabled("pi"));
     assert!(local_page.split("session", "walkthrough", "pi").is_some());
