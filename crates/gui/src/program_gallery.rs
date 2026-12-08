@@ -303,7 +303,7 @@ fn source_sample(program: Program) -> impl IntoElement {
         move |bounds, (), window, cx| {
             if !bounds.intersect(&window.content_mask().bounds).is_empty() {
                 let tile = tile_paint::centered(bounds, dimensions, window);
-                let glyph = tile_paint::glyph_bounds(tile, 0.62, window);
+                let glyph = tile_paint::glyph_bounds(tile, window);
                 marks::artwork::paint(program, glyph, window, cx);
             }
         },

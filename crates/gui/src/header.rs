@@ -436,7 +436,7 @@ impl TitleIcon {
             Self::Shell { name, ground, edge, ink } => {
                 let bounds = bounds();
                 tile_paint::plate(bounds, ground, edge, window);
-                icons::paint(name, bounds, ICON, ink, window, cx);
+                icons::paint(name, bounds, tile_paint::shell_side(bounds), ink, window, cx);
             }
             Self::Program(tile) => {
                 let bounds = bounds();

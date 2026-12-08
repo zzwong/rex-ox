@@ -6,6 +6,7 @@ use gpui_kit::{
 };
 
 use super::*;
+use crate::marks::tile_paint;
 
 const UNEQUAL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10.5" height="4.25">
     <rect x="0" y="-4.25" width="2" height="8.5" fill="red"/>
@@ -276,9 +277,9 @@ fn scene_uses_shared_stable_frames_at_each_scale() {
     })
     .unwrap();
 
-    let gallery = cx.add_window(|_, _| Logo(allowed.clone(), 48. * 0.62));
+    let gallery = cx.add_window(|_, _| Logo(allowed.clone(), 48. * tile_paint::GLYPH));
     cx.simulate_window_scale_factor_change(gallery.into(), 2.0);
     draw(&mut cx, gallery.into(), None);
     cx.run_until_parked();
-    draw(&mut cx, gallery.into(), Some((60., 72)));
+    draw(&mut cx, gallery.into(), Some((52., 72)));
 }

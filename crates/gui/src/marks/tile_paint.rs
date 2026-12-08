@@ -16,6 +16,15 @@ use super::{
 
 pub(crate) const ASPECT: f32 = 118.0 / 92.0;
 
+/// The glyph box inside a tile, as a fraction of the tile's height. Colour
+/// artwork and the monochrome mask share it, so a tile's glyph keeps its
+/// size when its artwork arrives or fails.
+pub(crate) const GLYPH: f32 = 0.54;
+
+/// Shell symbols are drawn with their own padding, so they fill more of a
+/// tile's height than a program mask does.
+pub(crate) const SHELL_GLYPH: f32 = 0.7;
+
 pub(crate) fn dimensions(height: f32) -> gpui_kit::Size<Pixels> {
     size(px((height * ASPECT).round()), px(height))
 }
@@ -74,7 +83,7 @@ impl ProgramTile {
             let fill = gradient(tile.top, tile.bottom, self.opacity);
             plate(bounds, fill, alpha(0x000000, 0.12 * self.opacity), window);
             if tile.glyph == Glyph::Colour && self.show_artwork && self.opacity == 1.0 {
-                let glyph = glyph_bounds(bounds, 0.62, window);
+                let glyph = glyph_bounds(bounds, window);
                 if artwork::paint(self.program, glyph, window, cx) {
                     return;
                 }
@@ -90,7 +99,7 @@ impl ProgramTile {
             self.ink
         };
         let ink = ink.opacity(self.opacity);
-        let glyph = glyph_bounds(bounds, 0.54, window);
+        let glyph = glyph_bounds(bounds, window);
         if let Some(path) = path(self.program) {
             let _ = window.paint_svg(glyph, path.into(), None, Default::default(), ink, cx);
         } else {
@@ -100,9 +109,15 @@ impl ProgramTile {
     }
 }
 
-pub(crate) fn glyph_bounds(bounds: Bounds<Pixels>, fraction: f32, window: &Window) -> Bounds<Pixels> {
-    let side = bounds.size.height * fraction;
+pub(crate) fn glyph_bounds(bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let side = bounds.size.height * GLYPH;
     centered(bounds, size(side, side), window)
+}
+
+/// The side a shell symbol is drawn at in `tile`, so the symbol grows and
+/// shrinks with the tile it sits in.
+pub(crate) fn shell_side(tile: Bounds<Pixels>) -> f32 {
+    tile.size.height.as_f32() * SHELL_GLYPH
 }
 
 fn fallback_ink(top: u32, bottom: u32) -> u32 {

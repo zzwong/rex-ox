@@ -2137,7 +2137,7 @@ fn icon_tile(face: IconFace, height: f32) -> Div {
                         IconFace::Symbol { glyph, fill, edge } => {
                             tile_paint::plate(bounds, color(fill), edge, window);
                             if let Some((name, ink)) = glyph {
-                                icons::paint(name, bounds, icons::COMPACT, ink, window, cx);
+                                icons::paint(name, bounds, tile_paint::shell_side(bounds), ink, window, cx);
                             }
                         }
                     }
@@ -2325,6 +2325,64 @@ mod tests {
         }
     }
 
+    /// A shell symbol scales with its tile: it stays inside a small tile and
+    /// grows past the toolbar's compact size on a large one.
+    #[::core::prelude::v1::test]
+    fn shell_glyph_scales_with_its_tile() {
+        use crate::marks::test_scene::SceneProbe;
+
+        struct Tiles;
+
+        impl Render for Tiles {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let tile = |height: f32| {
+                    icon_tile(
+                        IconFace::Symbol {
+                            glyph: Some((IconName::Terminal, color(0xf0f0f0))),
+                            fill: SHELL_PLATE,
+                            edge: tile_paint::neutral_edge(0xffffff, true),
+                        },
+                        height,
+                    )
+                };
+                div().flex().gap(px(8.0)).p(px(10.0)).child(tile(16.0)).child(tile(48.0))
+            }
+        }
+
+        let probe = SceneProbe::default();
+        let mut app = probe.app();
+        let handle = app.open_window(size(px(120.0), px(80.0)), |_, cx| cx.new(|_| Tiles)).unwrap();
+        app.update_window(handle.into(), |_, window, _| {
+            let scene = probe.capture(window);
+            let scale = window.scale_factor();
+            let plate = |height: f32| {
+                let size = tile_paint::dimensions(height).map(|v| window.pixel_snap(v)).scale(scale);
+                scene.quads.iter().find(|quad| quad.bounds.size == size).expect("the shell tile").bounds
+            };
+            let glyph = |height: f32| {
+                let plate = plate(height);
+                *scene
+                    .glyphs
+                    .iter()
+                    .find(|glyph| plate.contains(&glyph.bounds.center()))
+                    .expect("the shell glyph in its tile")
+            };
+            let inside = |outer: Bounds<ScaledPixels>, inner: Bounds<ScaledPixels>| {
+                outer.left() <= inner.left()
+                    && outer.right() >= inner.right()
+                    && outer.top() <= inner.top()
+                    && outer.bottom() >= inner.bottom()
+            };
+            let (small_tile, large_tile) = (plate(16.0), plate(48.0));
+            let (small, large) = (glyph(16.0), glyph(48.0));
+            assert!(inside(small_tile, small.bounds), "the glyph stays inside a 16 px tile");
+            assert!(inside(large_tile, large.bounds), "the glyph stays inside a 48 px tile");
+            assert!(small.bounds.size.height.as_f32() < small_tile.size.height.as_f32());
+            assert!(large.bounds.size.height.as_f32() > 16.0 * scale, "the glyph grows with a large tile");
+        })
+        .unwrap();
+    }
+
     /// Cards behind the lead stand a whole number of device pixels apart at
     /// every display scale, so a fractional step does not alternate between
     /// a short and a long one.
@@ -2417,7 +2475,7 @@ mod tests {
             .open_window(viewport, |window, cx| {
                 let bounds = Bounds { origin: Point::default(), size: tile_paint::dimensions(TAB_ICON_HEIGHT) };
                 let bounds = window.pixel_snap_bounds(bounds);
-                artwork::fail_raster_for_test(Program::Lua, tile_paint::glyph_bounds(bounds, 0.62, window), window, cx);
+                artwork::fail_raster_for_test(Program::Lua, tile_paint::glyph_bounds(bounds, window), window, cx);
                 cx.new(|_| TabTile(1.0))
             })
             .unwrap();
@@ -2449,7 +2507,7 @@ mod tests {
         assert!(ready.glyphs.is_empty());
         let [logo] = ready.artwork.as_slice() else { panic!("expected a painted Lua logo") };
         assert_eq!(logo.opacity, 0.55);
-        assert_eq!(logo.bounds.size, size(px(12.0), px(12.0)).scale(1.0));
+        assert_eq!(logo.bounds.size, size(px(11.0), px(11.0)).scale(1.0));
         let plate = ready.quads.iter().position(|plate| plate.background == dim).unwrap();
         let plate_batch = ready
             .batches
