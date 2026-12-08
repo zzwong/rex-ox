@@ -15,67 +15,52 @@ use rex_core::program::Program;
 
 use crate::{contrast, theme::Theme};
 
+struct MarkSpec {
+    path: &'static str,
+    bytes: &'static [u8],
+    hue: Option<u32>,
+    badge: Option<(u32, u32)>,
+}
+
+macro_rules! define_marks {
+    ($(
+        $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),+],
+                            agent: $agent:literal, hue: $hue:expr, badge: $badge:expr },
+    )+) => {
+        static MARKS: &[MarkSpec] = &[
+            $(MarkSpec {
+                path: concat!("marks/", $key, ".svg"),
+                bytes: include_bytes!(concat!("../assets/marks/", $key, ".svg")),
+                hue: $hue,
+                badge: $badge,
+            }),+
+        ];
+    };
+}
+
+rex_core::for_each_program!(define_marks);
+
+fn spec(p: Program) -> &'static MarkSpec {
+    &MARKS[p as usize]
+}
+
 pub fn path(p: Program) -> &'static str {
-    match p {
-        Program::Aider => "marks/aider.svg",
-        Program::Amp => "marks/amp.svg",
-        Program::Antigravity => "marks/antigravity.svg",
-        Program::ClaudeCode => "marks/claude-code.svg",
-        Program::Codex => "marks/codex.svg",
-        Program::Copilot => "marks/copilot.svg",
-        Program::CursorAgent => "marks/cursor-agent.svg",
-        Program::GeminiCli => "marks/gemini-cli.svg",
-        Program::Herdr => "marks/herdr.svg",
-        Program::OpenCode => "marks/opencode.svg",
-        Program::Pi => "marks/pi.svg",
-        Program::QwenCode => "marks/qwen-code.svg",
-    }
+    spec(p).path
 }
 
-fn svg(p: Program) -> &'static [u8] {
-    match p {
-        Program::Aider => include_bytes!("../assets/marks/aider.svg"),
-        Program::Amp => include_bytes!("../assets/marks/amp.svg"),
-        Program::Antigravity => include_bytes!("../assets/marks/antigravity.svg"),
-        Program::ClaudeCode => include_bytes!("../assets/marks/claude-code.svg"),
-        Program::Codex => include_bytes!("../assets/marks/codex.svg"),
-        Program::Copilot => include_bytes!("../assets/marks/copilot.svg"),
-        Program::CursorAgent => include_bytes!("../assets/marks/cursor-agent.svg"),
-        Program::GeminiCli => include_bytes!("../assets/marks/gemini-cli.svg"),
-        Program::Herdr => include_bytes!("../assets/marks/herdr.svg"),
-        Program::OpenCode => include_bytes!("../assets/marks/opencode.svg"),
-        Program::Pi => include_bytes!("../assets/marks/pi.svg"),
-        Program::QwenCode => include_bytes!("../assets/marks/qwen-code.svg"),
-    }
+pub fn paths() -> impl Iterator<Item = &'static str> {
+    MARKS.iter().map(|mark| mark.path)
 }
 
-/// The SVG behind an asset path, for the app's asset source.
+/// The SVG behind an exact asset path, for the app's asset source.
 pub fn load(asset: &str) -> Option<&'static [u8]> {
-    Program::ALL.into_iter().find(|p| path(*p) == asset).map(svg)
-}
-
-/// The brand's own hue, from the source each mark came from.
-fn hue(p: Program) -> Option<u32> {
-    match p {
-        Program::Antigravity => Some(0x3186ff),
-        Program::ClaudeCode => Some(0xd97757),
-        Program::GeminiCli => Some(0x8e75b2),
-        Program::QwenCode => Some(0x6950ef),
-        _ => None,
-    }
+    MARKS.iter().find(|mark| mark.path == asset).map(|mark| mark.bytes)
 }
 
 /// The ground and ink of an agent's tile in the walkthrough, as the Mac app
 /// draws them: white on the brand's hue, or the brand's own black or white.
 pub fn badge(p: Program) -> Option<(u32, u32)> {
-    match p {
-        Program::Antigravity => Some((0x3186ff, 0xffffff)),
-        Program::ClaudeCode => Some((0xd97757, 0xffffff)),
-        Program::Codex => Some((0xf5f5f5, 0x000000)),
-        Program::OpenCode => Some((0x3a3a3a, 0xffffff)),
-        Program::Pi => Some((0xefebe7, 0x000000)),
-        _ => None,
-    }
+    spec(p).badge
 }
 
 /// Marks are graphics, not text, so they need the 3:1 of WCAG's non-text
@@ -85,7 +70,7 @@ const MARK_RATIO: f32 = 3.0;
 /// The mark's colour on `ground`: its hue, moved toward the theme's text
 /// colour as far as it takes to stand out, or the text colour itself.
 pub fn tint(p: Program, theme: &Theme, ground: u32) -> u32 {
-    let Some(h) = hue(p) else { return theme.text };
+    let Some(h) = spec(p).hue else { return theme.text };
     (0..=10)
         .map(|step| contrast::mix(h, theme.text, step as f32 / 10.0))
         .find(|c| contrast::ratio(*c, ground) >= MARK_RATIO)
@@ -116,13 +101,49 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_program_has_a_mark_that_loads() {
+        assert!(paths().eq(Program::ALL.into_iter().map(path)));
         for p in Program::ALL {
             let bytes = load(path(p)).unwrap_or_else(|| panic!("{} has no mark", p.name()));
             let text = std::str::from_utf8(bytes).expect("utf-8");
-            assert!(text.starts_with("<svg") && text.contains("viewBox=\"0 0 24 24\""), "{}", p.name());
+            let svg = roxmltree::Document::parse(text).unwrap_or_else(|err| panic!("{}: {err}", p.key()));
+            let root = svg.root_element();
+            assert!(root.has_tag_name(("http://www.w3.org/2000/svg", "svg")), "{}", p.key());
+            assert_eq!(root.attribute("viewBox"), Some("0 0 24 24"), "{}", p.key());
+            let mut shapes = root.children().filter(roxmltree::Node::is_element).peekable();
+            assert!(shapes.peek().is_some(), "{} has no shape", p.key());
+            for shape in shapes {
+                assert!(shape.has_tag_name(("http://www.w3.org/2000/svg", "path")), "{}", p.key());
+                assert!(shape.attribute("d").is_some_and(|d| !d.is_empty()), "{}", p.key());
+                assert_eq!(shape.attribute("fill"), Some("#000"), "{}", p.key());
+            }
             assert_eq!(path(p), format!("marks/{}.svg", p.key()));
         }
-        assert!(load("marks/vim.svg").is_none());
+        for absent in ["marks/vim.svg", "marks/HERDR.svg", "marks/herdr", "herdr"] {
+            assert!(load(absent).is_none(), "{absent}");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn original_marks_keep_their_hues_and_badges() {
+        use Program::*;
+
+        for (p, hue, colors) in [
+            (Aider, None, None),
+            (Amp, None, None),
+            (Antigravity, Some(0x3186ff), Some((0x3186ff, 0xffffff))),
+            (ClaudeCode, Some(0xd97757), Some((0xd97757, 0xffffff))),
+            (Codex, None, Some((0xf5f5f5, 0x000000))),
+            (Copilot, None, None),
+            (CursorAgent, None, None),
+            (GeminiCli, Some(0x8e75b2), None),
+            (Herdr, None, None),
+            (OpenCode, None, Some((0x3a3a3a, 0xffffff))),
+            (Pi, None, Some((0xefebe7, 0x000000))),
+            (QwenCode, Some(0x6950ef), None),
+        ] {
+            assert_eq!(spec(p).hue, hue, "{p:?}");
+            assert_eq!(badge(p), colors, "{p:?}");
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -141,8 +162,12 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_migration_agent_has_a_badge_whose_mark_stands_out() {
-        for id in crate::integrations::MIGRATION_AGENTS {
-            let p = crate::integrations::agent_program(id).unwrap_or_else(|| panic!("{id} has no program"));
+        use crate::integrations::{MIGRATION_AGENTS, agent_program};
+
+        assert_eq!(MIGRATION_AGENTS, ["claude", "codex", "opencode", "pi", "agy"]);
+        let programs = [Program::ClaudeCode, Program::Codex, Program::OpenCode, Program::Pi, Program::Antigravity];
+        for (id, p) in MIGRATION_AGENTS.into_iter().zip(programs) {
+            assert_eq!(agent_program(id), Some(p), "{id}");
             let (ground, ink) = badge(p).unwrap_or_else(|| panic!("{} has no badge", p.name()));
             assert!(contrast::ratio(ink, ground) >= MARK_RATIO, "{}: {ink:06x} on {ground:06x}", p.name());
         }

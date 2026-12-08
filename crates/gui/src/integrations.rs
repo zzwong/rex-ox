@@ -15,11 +15,10 @@ pub const INTEGRATION_AGENTS: [&str; 4] = ["claude", "codex", "opencode", "pi"];
 /// skill.
 pub const MIGRATION_AGENTS: [&str; 5] = ["claude", "codex", "opencode", "pi", "agy"];
 
-/// The agent's mark in `crate::marks`: any harness `rex_core::program`
-/// knows gets the program's mark in Settings > Integrations, while an
-/// unknown one keeps a neutral tile instead of invented artwork.
+/// Only programs marked as agents supply a name and mark to
+/// Settings > Integrations. Other IDs keep their reported label and neutral tile.
 pub fn agent_program(id: &str) -> Option<Program> {
-    Program::named(id)
+    Program::named(id).filter(|p| p.is_agent())
 }
 
 /// The harness IDs the Integrations card shows in its top row: the ones
@@ -706,30 +705,36 @@ mod tests {
     }
 
     #[test]
-    fn a_reported_antigravity_harness_is_named_and_shown() {
-        let raw = r#"{"scope":"user","harnesses":[{"id":"agy","detected":true,"items":[{"kind":"skill","state":"current"}]}]}"#;
+    fn reported_harnesses_keep_their_order_and_use_known_names() {
+        let raw = r#"{"scope":"user","harnesses":[
+            {"id":"agy","detected":true,"items":[{"kind":"skill","state":"current"}]},
+            {"id":"herdr-linux-aarch64","detected":true,"items":[]},
+            {"id":"fixture-harness","detected":true,"items":[]}
+        ]}"#;
         let parsed = parse_status_json(raw).unwrap();
-        assert_eq!(parsed.harnesses[0].display_name(), "Antigravity");
+        let names: Vec<_> = parsed.harnesses.iter().map(HarnessStatus::display_name).collect();
+        assert_eq!(names, ["Antigravity", "herdr", "fixture-harness"]);
+        assert_eq!(agent_program(&parsed.harnesses[1].id), Some(Program::Herdr));
+        assert_eq!(agent_program(&parsed.harnesses[2].id), None);
         let status = StatusLoad::Ready(parsed);
-        let ids = integration_logo_ids(&status);
-        assert!(ids.contains(&"agy"), "{ids:?}");
+        assert_eq!(integration_logo_ids(&status), ["agy", "herdr-linux-aarch64", "fixture-harness"]);
     }
 
     #[test]
     fn logo_ids_fall_back_to_the_defaults() {
-        assert_eq!(integration_logo_ids(&StatusLoad::Loading), INTEGRATION_AGENTS);
-        assert_eq!(integration_logo_ids(&StatusLoad::Failed("err".into())), INTEGRATION_AGENTS);
+        let empty = StatusLoad::Ready(SkillStatus { scope: "user".into(), harnesses: vec![] });
+        for status in [StatusLoad::Loading, StatusLoad::Failed("err".into()), empty] {
+            assert_eq!(integration_logo_ids(&status), ["claude", "codex", "opencode", "pi"]);
+        }
     }
 
     #[test]
     fn every_agent_the_integrations_page_lists_has_a_mark() {
-        // Agents the card can name while `marks` has no artwork for them.
-        const WITHOUT_MARK: [&str; 0] = [];
+        use crate::marks;
+
         for id in INTEGRATION_AGENTS {
-            assert!(
-                agent_program(id).is_some() || WITHOUT_MARK.contains(&id),
-                "{id} is listed on Integrations but has no mark"
-            );
+            let program = agent_program(id).unwrap_or_else(|| panic!("{id} has no program"));
+            assert!(marks::load(marks::path(program)).is_some(), "{id} is listed on Integrations but has no mark");
         }
     }
 

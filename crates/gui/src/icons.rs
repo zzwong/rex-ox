@@ -187,7 +187,7 @@ impl AssetSource for AppIcons {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         let mut entries = RexIcons.list(path)?;
         entries.extend(Assets.list(path)?);
-        let marks = rex_core::program::Program::ALL.into_iter().map(crate::marks::path);
+        let marks = crate::marks::paths();
         let bundled = TILE_MASKS.into_iter().map(|(name, _)| name).chain([APP_LOGO]);
         entries.extend(
             marks.chain(crate::glyphs::paths()).chain(bundled).filter(|m| m.starts_with(path)).map(SharedString::from),
@@ -246,6 +246,31 @@ mod tests {
     #[test]
     fn tiled_drag_handle_uses_a_bundled_icon() {
         assert!(matches!(RexIcons.load(&IconName::Move.path()).unwrap(), Some(Cow::Borrowed(_))));
+    }
+
+    #[test]
+    fn marks_are_listed_and_load_as_the_bundled_svgs() {
+        use std::{fs, path::Path};
+
+        use rex_core::program::Program;
+
+        let mut expected = Program::ALL.map(|p| format!("marks/{}.svg", p.key()));
+        expected.sort_unstable();
+        let entries = AppIcons.list("marks/").unwrap();
+        assert_eq!(entries.iter().map(|entry| entry.as_ref()).collect::<Vec<_>>(), expected);
+
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let mut files: Vec<_> = fs::read_dir(assets.join("marks"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|file| file.extension().is_some_and(|ext| ext == "svg"))
+            .collect();
+        files.sort_unstable();
+        assert_eq!(files, expected.each_ref().map(|path| assets.join(path)));
+        for (path, file) in expected.iter().zip(files) {
+            let svg = fs::read(file).unwrap();
+            assert!(matches!(AppIcons.load(path).unwrap(), Some(Cow::Borrowed(bytes)) if bytes == svg), "{path}");
+        }
     }
 
     #[test]
