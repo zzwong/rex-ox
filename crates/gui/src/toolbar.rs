@@ -2053,8 +2053,6 @@ pub(crate) fn tab_icon(
     tab_icon_at_height(theme, program, focus, style, show_artwork, TAB_ICON_HEIGHT)
 }
 
-pub(crate) use tab_icon as sidebar_icon;
-
 pub(crate) fn tab_icon_at_height(
     theme: &Theme,
     program: Option<&TabMark>,

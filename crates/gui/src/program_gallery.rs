@@ -248,7 +248,9 @@ impl Samples<'_> {
         let theme = self.interface;
         let style = self.style;
         let tab = toolbar::tab_icon(theme, mark.as_ref(), FOCUS, style, true);
-        let sidebar = toolbar::sidebar_icon(theme, mark.as_ref(), FOCUS, style, true);
+        // Sidebar rows paint their marks as a card group, as a tab's fan does.
+        let sidebar =
+            toolbar::tab_icon_group(theme, std::slice::from_ref(&mark), FOCUS, None, style, self.step, 1.0, true);
         let large = toolbar::tab_icon_at_height(theme, mark.as_ref(), FOCUS, style, true, SAMPLE_HEIGHT);
         let header = header::gallery_icon(self.header, mark.as_ref(), style);
         let source = match mark {
@@ -278,7 +280,7 @@ impl Samples<'_> {
                     .child(div().truncate().text_size(px(11.0)).text_color(color(theme.muted)).child(key)),
             )
             .child(sample(tab))
-            .child(sample(sidebar))
+            .children(sidebar.map(sample))
             .child(sample(
                 div()
                     .w(px(52.0))
