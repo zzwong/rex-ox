@@ -43,6 +43,7 @@ GUIDANCE = {
     "architecture_mismatch": "Use an installation built for this machine's architecture.",
     "fixture_enrollment": "Update checks are not enabled. Use the original trusted installer with your install paths.",
     "fixture_discovery_ready": "Check GitHub for a newer Linux release.",
+    "production_enrollment": "Check GitHub for a newer Linux release. This copy does not check for updates automatically.",
     "discovery_not_approved": "This build does not support the update policy for this copy. Use the original trusted installer.",
     "install_busy": "Wait for the installer to finish, then reopen this window.",
     "interrupted_install": ("The install did not finish. Use the original trusted installer with your install paths to "
@@ -141,7 +142,11 @@ def no_package(manager, path, result):
         "rpm": b"file " + name + b" is not owned by any package",
         "pacman": b"error: No package owns " + name,
     }
-    return result.returncode == 1 and lines == [expected[manager]]
+    absent = [expected[manager]]
+    if manager == "rpm":
+        # RPM also uses this exact diagnostic for absent paths with no owner.
+        absent.append(b"error: file " + name + b": No such file or directory")
+    return result.returncode == 1 and len(lines) == 1 and lines[0] in absent
 
 
 def run_tool(executable, *args, tool_path):
@@ -491,6 +496,12 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                 enrollment.RESCUE, enrollment.admission_name(key_initial),
                 enrollment.floor_binding(initial)[0], f"{root}/.files.json", *(f"{root}/{name}" for name in payload.FILES),
             }
+            production = initial["profile"] == "production"
+            if production:
+                if key != key_initial or view["object"] != key_initial:
+                    raise Refusal("invalid_enrollment")
+                origin = enrollment.origin_directory(key_initial)
+                evidence.update((origin, f"{origin}/{enrollment.ORIGIN_MANIFEST}", f"{origin}/{enrollment.ORIGIN_BUNDLE}"))
             queries.require_unowned(install.store / name for name in sorted(evidence))
             identity.update(enrollment=record, enrollment_sha256=enrollment.record_digest(record),
                             selected_admission_sha256=enrollment.record_digest(admitted), effective_floor={
@@ -498,7 +509,13 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                                 "archive_sha256": floor["tarball_sha256"], "manifest_sha256": floor["manifest_sha256"],
                             })
             recovery = "verified"
-            if interrupted:
+            if production:
+                if interrupted:
+                    status["guidance"] = ("Use the original trusted installer with your install paths to recover offline. "
+                                          "There is no earlier release.")
+                else:
+                    reason = "production_enrollment"
+            elif interrupted:
                 commands, status["guidance"] = enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch)
             elif view["confirm"] is not None:
                 commands = ["--confirm"]
@@ -543,7 +560,7 @@ def require_policy_binding(record, trust):
     from release_discovery_trust import discovery_policy_identity
 
     identity = discovery_policy_identity(trust)
-    if not generations.same_record(record["discovery"], vars(identity)):
+    if identity.profile != "test" or not generations.same_record(record["discovery"], vars(identity)):
         raise ValueError("This copy does not match the approved update policy. Use the original trusted installer.")
     return identity
 
@@ -712,7 +729,7 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release
                       capabilities={"update": False, "recover": False})
     if status["reason"] == "invalid_install" and status["pending"] == "interrupted":
         status["guidance"] = GUIDANCE["interrupted_install"]
-    elif not status["actions"]:
+    elif not status["actions"] and not (status["identity"] is not None and status["reason"] == "interrupted_install"):
         status["guidance"] = GUIDANCE.get(status["reason"], status["guidance"])
     return status
 
@@ -750,19 +767,21 @@ def read_request(fd):
 def embedded_main(argv, trusted_files):
     from release_discovery_trust import DiscoveryTrust
 
-    args = parse_args(argv, embedded=True)
-    fd = args.exe_fd
-    os.set_inheritable(fd, False)
     policy = trusted_files.get("sigstore-policy-v1.json")
     binding = json.loads(trusted_files.get("discovery-identity.json", b"null"))
-    inputs = {}
-    if policy is not None and binding is not None:
-        inputs = {"bootstrap_policy_sha256": hashlib.sha256(policy).hexdigest(),
-                  "bootstrap_tags": json.loads(policy)["tags"],
-                  "discovery_trust": DiscoveryTrust(binding["profile"], trusted_files["discovery-policy.json"],
-                                                    trusted_files["discovery-root.json"], binding["policy_sha256"])}
-    inputs.update(rescue_digest=frozenset(trusted_files["recovery-pins-v1"].decode("ascii").splitlines()),
-                  launch_path=os.environ.get("REX_OX_STATUS_LAUNCH_PATH"))
+    fixture = policy is not None and binding is not None and binding["profile"] == "test"
+    args = parse_args(argv, embedded=fixture)
+    fd = args.exe_fd
+    os.set_inheritable(fd, False)
+    inputs = {"rescue_digest": frozenset(trusted_files["recovery-pins-v1"].decode("ascii").splitlines()),
+              "launch_path": os.environ.get("REX_OX_STATUS_LAUNCH_PATH")}
+    if not fixture:
+        print(json.dumps(inspect(fd, **inputs), sort_keys=True))
+        return
+    inputs.update(bootstrap_policy_sha256=hashlib.sha256(policy).hexdigest(),
+                  bootstrap_tags=json.loads(policy)["tags"],
+                  discovery_trust=DiscoveryTrust("test", trusted_files["discovery-policy.json"],
+                                                 trusted_files["discovery-root.json"], binding["policy_sha256"]))
     if args.restart_fd is not None:
         from release_apply_update import restart_target
 

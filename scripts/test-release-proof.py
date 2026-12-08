@@ -197,6 +197,121 @@ class ReleaseProofFixture:
 
 
 class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
+    def production_script(self):
+        from release_ownership import receipt_bytes
+        from release_verify import PRODUCTION_ROOT_SHA256, PRODUCTION_WORKFLOW
+
+        policy = self.f.root / "production.json"
+        root = SCRIPTS / "release/sigstore-trusted-root.json"
+        raw = receipt_bytes({"schema": 1, "profile": "production", "expires": "2027-06-01",
+                             "repository": "zzwong/rex-ox", "workflows": [PRODUCTION_WORKFLOW],
+                             "tags": {TAG: COMMIT}, "trusted_root_sha256": PRODUCTION_ROOT_SHA256})
+        policy.write_bytes(raw)
+        installer = self.f.root / "public.sh"
+        subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", installer,
+                        "--sigstore-policy", policy, "--trusted-root", root,
+                        "--approved-policy-sha256", sha256(raw).hexdigest()], check=True, env=self.env)
+        subprocess.run(["sh", "-n", installer], check=True)
+        return installer
+
+    def test_public_installer_refuses_untrusted_proofs_and_verifier_offline(self):
+        from release_verify import BUNDLE_ERROR, PRODUCTION_WORKFLOW
+
+        installer = self.production_script()
+        directory = self.f.root / "downloads"
+        directory.mkdir()
+        metadata, proof, package = self.release()
+        for path in (metadata, proof, package):
+            shutil.copyfile(path, directory / path.name)
+        bundle = directory / proof.name
+        args = ["--verify-only", TAG, directory, "tar"]
+
+        def rejects(message):
+            result = self.run_install(installer, *args)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(message, result.stderr)
+            self.assertFalse(self.f.bin.exists())
+            self.assertFalse(self.f.data.exists())
+            self.assertFalse(self.version_probe.exists())
+            self.assertEqual(self.f.requests(), [])
+
+        rejects(BUNDLE_ERROR)
+        for tag in ("rehearsal-linux-7", TAG):
+            # Even the exact production identity fails when the chain is synthetic.
+            bundle.write_bytes(canonical(self.old.bundle(metadata.read_bytes(), tag, repo="zzwong/rex-ox",
+                                                         workflow=PRODUCTION_WORKFLOW, commit=COMMIT)))
+            rejects(BUNDLE_ERROR)
+        bundle.write_bytes(b"not a bundle")
+        rejects(BUNDLE_ERROR)
+        bundle.unlink()
+        rejects(proof.name)
+        verifier = self.f.tools / "cosign"
+        verifier.unlink()
+        verifier.write_text('#!/bin/sh\ntouch "$REX_TEST_VERSION"\nexit 0\n')
+        verifier.chmod(0o700)
+        rejects("needs Cosign")
+
+    def test_first_install_transaction_with_offline_fixture_authority(self):
+        from types import SimpleNamespace
+
+        script = self.production_script()
+        load = runpy.run_path(SCRIPTS / "release/test-rehearsal-bootstrap.py")["load_installer"]
+        with patch.dict(sys.modules):
+            installer = load(script.read_bytes())
+        policy, root = (path.read_bytes() for path in self.policy())
+        fixture = installer.verify.sigstore_policy(policy, root)
+        self.assertEqual((fixture["profile"], fixture["repository"]), ("test", FIXTURE_REPOSITORY))
+        requests = []
+
+        def fetch(directory, tag, name, limit, _description):
+            self.assertEqual(tag, TAG)
+            requests.append(name)
+            destination = directory / name
+            shutil.copyfile(self.f.release / name, destination)
+            self.assertLessEqual(destination.stat().st_size, limit)
+            return destination
+
+        # Only the QA harness has a fixture authority and local file transport.
+        fake_owner = SimpleNamespace(require_unowned=lambda _: None)
+        fixture_env = self.env | {"PATH": f"{self.f.tools}:{os.environ['PATH']}"}
+        with patch.dict(os.environ, fixture_env, clear=True), patch.object(installer, "download", fetch), \
+                patch.object(installer, "approved_tag", return_value=fixture), patch.object(installer, "ROOT", root), \
+                patch.object(installer.status, "PackageQueries", return_value=fake_owner):
+            metadata, bundle, archive = self.release(min_glibc="99.0")
+            with self.assertRaisesRegex(ValueError, "needs glibc 99.0"):
+                installer.main([TAG])
+            self.assertEqual(requests, [metadata.name, bundle.name])
+            self.assertFalse(self.f.bin.exists())
+            self.assertFalse(self.version_probe.exists())
+            requests.clear()
+            metadata, bundle, archive = self.release()
+            original_archive = archive.read_bytes()
+            archive.write_bytes(original_archive + b"changed")
+            with self.assertRaisesRegex(ValueError, "digest does not match"):
+                installer.main([TAG])
+            self.assertEqual(requests, [metadata.name, bundle.name, archive.name])
+            self.assertFalse(self.f.bin.exists())
+            self.assertFalse(self.version_probe.exists())
+            archive.write_bytes(original_archive)
+            requests.clear()
+            with patch.object(installer.generations.Install, "recover", side_effect=OSError("stopped before selection")):
+                with self.assertRaisesRegex(OSError, "stopped before selection"):
+                    installer.main([TAG])
+            self.assertEqual(requests, [metadata.name, bundle.name, archive.name])
+            self.assertTrue(self.version_probe.exists())
+            self.assertFalse((self.f.bin / "rex-gui").exists())
+
+        tools = self.f.root / "offline-tools"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        env = self.env | {"PATH": str(tools)}
+        subprocess.run(["/bin/sh", script, "--recover"], check=True, env=env)
+        report = subprocess.check_output(["/bin/sh", script, "--status"], env=env, text=True)
+        self.assertIn(f"Selected release: {TAG}", report)
+        self.assertTrue((self.f.bin / "rex-gui").is_symlink())
+        self.assertTrue((self.f.data / "doc/rex-ox/THIRD-PARTY-NOTICES.txt").is_file())
+        self.assertTrue((self.f.data / "licenses/rex-ox/LICENSE").is_file())
+
     def test_install_with_expired_leaf_and_trusted_signing_time(self):
         installer = self.render(*self.policy())
         manifest, bundle, archive = self.release()

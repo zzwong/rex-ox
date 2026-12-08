@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixture exact-tag enrollment and offline recovery."""
+"""Exact-tag enrollment and offline recovery."""
 
 from hashlib import file_digest, sha256
 import os
@@ -8,6 +8,7 @@ import re
 from typing import NamedTuple
 
 import release_generations as generations
+from release_manifest import MAX_BYTES as MAX_ORIGIN_MANIFEST, parse_manifest
 import release_ownership as ownership
 import release_payload as payload
 
@@ -17,6 +18,15 @@ ABI = 1
 MAX_RESCUE = 512 * 1024
 BOOTSTRAP = "sigstore-exact-tag-v1"
 DISCOVERY = "sigstore-discovery-v1"
+PRODUCTION_DISCOVERY_BINDING = {
+    "policy_id": DISCOVERY,
+    "profile": "production",
+    "policy_sha256": "3219814c53af00ac3ec16c31e416c721411b842b9bbd7ccc67140edeba2123d8",
+}
+# The offline reader uses the verifier's bundle limit without loading its toolchain.
+MAX_ORIGIN_BUNDLE = 128 * 1024
+ORIGIN_MANIFEST = "origin-manifest-v1.json"
+ORIGIN_BUNDLE = "origin-manifest-v1.sigstore.json"
 BLOCKED = ("The enrollment evidence does not match. Leave the files in place and use the original "
            "trusted installer with the original roots, or choose empty roots.")
 MISSING = ("There is no validated enrollment preparation at these paths. Nothing was adopted. "
@@ -51,15 +61,23 @@ def read_optional(install, name):
         return None
 
 
+def open_private(fd, name):
+    return os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd), "wb")
+
+
+def write_private(stream, data, mode):
+    stream.write(data)
+    stream.flush()
+    os.fchmod(stream.fileno(), mode)
+    os.fsync(stream.fileno())
+
+
 def publish(install, name, data, mode):
     fd = install.fd
     tmp = ".enroll-" + generations.identifier()
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd), "wb") as stream:
+    with open_private(fd, tmp) as stream:
         try:
-            stream.write(data)
-            stream.flush()
-            os.fchmod(stream.fileno(), mode)
-            os.fsync(stream.fileno())
+            write_private(stream, data, mode)
             generations.rename_noreplace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
         finally:
             generations.unlink_if_present(fd, tmp)
@@ -87,11 +105,75 @@ def admission_name(key):
     return f"admitted-{key}.json"
 
 
-def admission(install, key, origin, policy_digest):
+def admission(install, key, origin, policy_digest, *, bundle_sha256=None):
     with generations.directory(install.store / f"object-{key}") as fd:
         files_digest = generations.file_digest(fd, ".files.json", 0o400)
-    return {"schema": 1, "profile": "test", "policy_sha256": policy_digest,
-            "object": key, "files_sha256": files_digest, **origin._asdict()}
+    result = {"schema": 1, "profile": "test" if bundle_sha256 is None else "production",
+              "policy_sha256": policy_digest, "object": key, "files_sha256": files_digest, **origin._asdict()}
+    if bundle_sha256 is not None:
+        result["bundle_sha256"] = bundle_sha256
+    return result
+
+
+def origin_directory(key):
+    if not generations.valid_id(key):
+        raise ValueError(BLOCKED)
+    return f"origin-{key}"
+
+
+def validate_origin_bytes(admitted, manifest, bundle):
+    if (type(manifest) is not bytes or not 0 < len(manifest) <= MAX_ORIGIN_MANIFEST
+            or type(bundle) is not bytes or not 0 < len(bundle) <= MAX_ORIGIN_BUNDLE
+            or sha256(manifest).hexdigest() != admitted["manifest_sha256"]
+            or sha256(bundle).hexdigest() != admitted["bundle_sha256"]):
+        raise ValueError(BLOCKED)
+    signed = parse_manifest(manifest, version=admitted["tag"][1:], arch=admitted["arch"], commit=admitted["commit"])
+    if not any(asset["kind"] == "tar" and asset["sha256"] == admitted["tarball_sha256"] for asset in signed["assets"]):
+        raise ValueError(BLOCKED)
+
+
+def publish_origin_snapshots(install, key, manifest, bundle):
+    name = origin_directory(key)
+    tmp = ".origin-" + generations.identifier()
+    os.mkdir(tmp, 0o700, dir_fd=install.fd)
+    moved = False
+    try:
+        with generations.directory(install.store / tmp) as fd:
+            for member, data in ((ORIGIN_MANIFEST, manifest), (ORIGIN_BUNDLE, bundle)):
+                with open_private(fd, member) as stream:
+                    write_private(stream, data, 0o400)
+            os.fchmod(fd, 0o500)
+            os.fsync(fd)
+            generations.rename_noreplace(tmp, name, src_dir_fd=install.fd, dst_dir_fd=install.fd)
+            moved = True
+        os.fsync(install.fd)
+    finally:
+        if not moved:
+            with generations.directory(install.store / tmp) as fd:
+                os.fchmod(fd, 0o700)
+                for member in (ORIGIN_MANIFEST, ORIGIN_BUNDLE):
+                    generations.unlink_if_present(fd, member)
+            os.rmdir(tmp, dir_fd=install.fd)
+
+
+def read_origin_snapshots(install, admitted):
+    """Return the original enrolled bytes, not a fresh cryptographic verification."""
+    if admitted.get("profile") != "production":
+        raise ValueError(BLOCKED)
+    with generations.directory(install.store / origin_directory(admitted["object"])) as fd:
+        generations.require_user(fd)
+        if os.fstat(fd).st_mode & 0o7777 != 0o500:
+            raise ValueError(BLOCKED)
+        with os.scandir(fd) as entries:
+            names = {entry.name for entry in (next(entries, None), next(entries, None)) if entry is not None}
+            if names != {ORIGIN_MANIFEST, ORIGIN_BUNDLE} or next(entries, None) is not None:
+                raise ValueError(BLOCKED)
+        with generations.read_regular(fd, ORIGIN_MANIFEST, 0o400) as stream:
+            manifest = stream.read(MAX_ORIGIN_MANIFEST + 1)
+        with generations.read_regular(fd, ORIGIN_BUNDLE, 0o400) as stream:
+            bundle = stream.read(MAX_ORIGIN_BUNDLE + 1)
+    validate_origin_bytes(admitted, manifest, bundle)
+    return manifest, bundle
 
 
 def floor_name(arch, version, archive_sha256):
@@ -113,9 +195,14 @@ def enrollment(install, admitted, recovery_digest, discovery):
 
 
 def validate_origin(install, admitted, *, verify=True):
-    if (not isinstance(admitted, dict) or admitted.keys() != {
-            "schema", "profile", "policy_sha256", "object", "files_sha256", *Origin._fields}
-            or type(admitted["schema"]) is not int or admitted["schema"] != 1 or admitted["profile"] != "test"
+    if not isinstance(admitted, dict) or admitted.get("profile") not in ("test", "production"):
+        raise ValueError(BLOCKED)
+    fields = {"schema", "profile", "policy_sha256", "object", "files_sha256", *Origin._fields}
+    if admitted["profile"] == "production":
+        fields.add("bundle_sha256")
+        if not matches(ownership.SHA256, admitted.get("bundle_sha256")):
+            raise ValueError(BLOCKED)
+    if (admitted.keys() != fields or type(admitted["schema"]) is not int or admitted["schema"] != 1
             or not generations.valid_id(admitted["object"])
             or not matches(rf"v{ownership.VERSION.pattern}", admitted["tag"])
             or not matches(r"[0-9a-f]{40}", admitted["commit"])
@@ -128,21 +215,33 @@ def validate_origin(install, admitted, *, verify=True):
             or obj["version"] != admitted["tag"][1:] or obj["digest"] != admitted["tarball_sha256"]
             or not admitted["commit"].startswith(obj["commit"])
             or not generations.same_record(admitted, admission(
-                install, key, Origin(*(admitted[field] for field in Origin._fields)), admitted["policy_sha256"]))):
+                install, key, Origin(*(admitted[field] for field in Origin._fields)), admitted["policy_sha256"],
+                bundle_sha256=admitted.get("bundle_sha256")))):
         raise ValueError(BLOCKED)
 
 
-def validate_record(install, record, admitted, recovery_digest, *, verify_payload=True):
-    validate_origin(install, admitted, verify=verify_payload)
-    discovery = record.get("discovery") if isinstance(record, dict) else None
+def validate_discovery(admitted, discovery):
+    if admitted["profile"] == "production" and not generations.same_record(discovery, PRODUCTION_DISCOVERY_BINDING):
+        raise ValueError(BLOCKED)
     if discovery is not None and (not isinstance(discovery, dict)
             or discovery.keys() != {"policy_id", "profile", "policy_sha256"}
             or discovery["policy_id"] != DISCOVERY or discovery["profile"] != admitted["profile"]
             or not matches(ownership.SHA256, discovery["policy_sha256"])
             or discovery["policy_sha256"] == admitted["policy_sha256"]):
         raise ValueError(BLOCKED)
+
+
+def validate_record(install, record, admitted, recovery_digest, *, verify_payload=True):
+    validate_origin(install, admitted, verify=verify_payload)
+    discovery = record.get("discovery") if isinstance(record, dict) else None
+    validate_discovery(admitted, discovery)
     if not generations.same_record(record, enrollment(install, admitted, recovery_digest, discovery)):
         raise ValueError(BLOCKED)
+    if admitted["profile"] == "production":
+        try:
+            read_origin_snapshots(install, admitted)
+        except OSError as error:
+            raise ValueError(BLOCKED) from error
 
 
 def validate_prepared_view(install, target, admitted):
@@ -208,7 +307,8 @@ def read_floor(install, floor, arch, record, *, missing=False):
     if key == initial["object"]:
         if binding["admission_sha256"] != initial["admission_sha256"]:
             raise ValueError(BLOCKED)
-    elif (record["discovery"] is None or admitted["policy_sha256"] != record["discovery"]["policy_sha256"]
+    elif (record["discovery"] is None or record["discovery"]["profile"] != "test" or admitted["profile"] != "test"
+          or admitted["policy_sha256"] != record["discovery"]["policy_sha256"]
           or generations.version_key(version) <= generations.version_key(initial["tag"][1:])):
         raise ValueError(BLOCKED)
     return admitted
@@ -360,8 +460,24 @@ def check_v1_install(install, expected):
                     raise ValueError("The installed files do not match the authenticated archive.")
 
 
-def prepare(install, key, origin, policy_digest, rescue, *, discovery, migrate=False):
-    admitted = admission(install, key, origin, policy_digest)
+def prepare(install, key, origin, policy_digest, rescue, *, discovery=None, migrate=False,
+            origin_manifest=None, origin_bundle=None):
+    """Prepare an install from authenticated inputs under the caller's root locks."""
+    production = origin_manifest is not None or origin_bundle is not None
+    if production and (migrate or type(origin_manifest) is not bytes or type(origin_bundle) is not bytes
+                       or not 0 < len(origin_manifest) <= MAX_ORIGIN_MANIFEST
+                       or not 0 < len(origin_bundle) <= MAX_ORIGIN_BUNDLE):
+        raise ValueError(BLOCKED)
+    bundle_digest = sha256(origin_bundle).hexdigest() if production else None
+    admitted = admission(install, key, origin, policy_digest, bundle_sha256=bundle_digest)
+    validate_discovery(admitted, discovery)
+    if production:
+        if (install.enrollment_reserved() or install.current() is not None or install.plan() is not None
+                or install.pointer(generations.CANCELLED) is not None):
+            raise ValueError(BLOCKED)
+        validate_origin(install, admitted, verify=False)
+        validate_origin_bytes(admitted, origin_manifest, origin_bundle)
+        publish_origin_snapshots(install, key, origin_manifest, origin_bundle)
     floor = {"version": origin.tag[1:], "digest": origin.tarball_sha256}
     target = install.reserve_update(key, floor, origin.arch, None)
     # The view and sealed object must survive independently of the preparation.
@@ -393,6 +509,8 @@ def prepared_plan(install, prep, digest, *, verify_payload=True):
     validate_prepared_view(install, target, admitted)
     old = None
     if prep["schema"] == 2:
+        if admitted["profile"] != "test":
+            raise ValueError(BLOCKED)
         # Recovery gets the v1 file set from the already authenticated object.
         obj = install.object(admitted["object"], verify=False)
         old = v1_receipt(install, obj["version"], obj["digest"], obj["files"])
@@ -424,8 +542,9 @@ def validate_preparation(install, prep, digest, *, authorize=None):
     has_floor = check_record(install, floor_file, floor, missing=unjournaled)
     if old is not None and current is None:
         check_v1_install(install, old)
-    if unjournaled and old is None and (ownership.occupied_path(install.bin, install.data) is not None
-                                        or any(os.path.lexists(path) for path in ownership.receipt_paths(install.bin, install.data))):
+    # A different bin root can claim shared data after the first journal is written.
+    if current is None and old is None and (ownership.occupied_path(install.bin, install.data) is not None
+                                           or any(os.path.lexists(path) for path in ownership.receipt_paths(install.bin, install.data))):
         raise ValueError(BLOCKED)
     if current is not None and plan is None:
         install.verify_links()
@@ -531,7 +650,8 @@ def offline(install, action, digest, *, rescue=None, authorize=None):
             print_preparation_status(install, prepared)
             return
         recover(install, prepared, rescue=rescue)
-        print("Finished fixture enrollment offline. Check --status before opening the clients.")
+        label = "fixture enrollment" if prepared.admitted["profile"] == "test" else "enrollment"
+        print(f"Finished {label} offline. Check --status before opening the clients.")
         return
     # Check the bootstrap records and sealed index even if its files are no
     # longer in use. Generation recovery checks the files it selects or returns.
@@ -543,6 +663,8 @@ def offline(install, action, digest, *, rescue=None, authorize=None):
         print_floor(views.effective_floor)
         if record["discovery"] is None:
             print("Update authorization is not enabled.")
+        elif record["discovery"]["profile"] == "production":
+            print("Automatic update checks are not enabled. Check GitHub for a newer Linux release.")
         if plan is not None:
             print_release("Pending", views.pending)
         print_recovery_advice(install, current, views.current, plan)

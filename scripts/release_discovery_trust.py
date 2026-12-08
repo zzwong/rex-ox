@@ -136,7 +136,7 @@ def _x509_reader():
     try:
         from cryptography import x509
     except ImportError:
-        raise ValueError("Update checks need the system Python cryptography package. Install it and try again.") from None
+        raise ValueError("Release verification needs the system Python cryptography package. Install it and try again.") from None
     return x509
 
 

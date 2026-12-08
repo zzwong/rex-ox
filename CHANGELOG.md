@@ -14,6 +14,7 @@ launch is source only; older entries describe development before that launch.
 ### Changed
 
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
+- The checkout's binary installer now refuses checksum-only installs. An independently authenticated installer supports a fresh exact-tag tarball install, offline status and recovery, and offline verification of tarballs, RPMs, and `.deb` packages before installation.
 
 ### Fixed
 

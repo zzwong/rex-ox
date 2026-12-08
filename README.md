@@ -87,9 +87,11 @@ These features describe the `main` branch.
 
 See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements.
 
-## Build from source
+## Install a binary release
 
-The first public release (`1.0.0`) is source only. There are no binary packages yet.
+`v1.0.0` is source only. For a later tag with Linux packages, follow [Binary releases](docs/building.md#binary-releases). Get the exact tag and installer SHA-256 from a separate record you already trust, not from the GitHub release. If you cannot authenticate the installer, build from source instead. Verify an RPM or `.deb` before handing it to a package manager.
+
+## Build from source
 
 To build `main`:
 

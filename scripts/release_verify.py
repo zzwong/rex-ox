@@ -32,8 +32,10 @@ MAX_TRUSTED_ROOT_BYTES = 256 * 1024
 MAX_COSIGN_BYTES = 256 * 1024 * 1024
 BUNDLE_TYPE = "application/vnd.dev.sigstore.bundle.v0.3+json"
 GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
-# Only a release-authority review can authorize the first production policy.
-PRODUCTION_POLICY_V1_SHA256 = None
+PRODUCTION_TAG = r"v(?:0|[1-9][0-9]{0,9})(?:\.(?:0|[1-9][0-9]{0,9})){2}"
+PRODUCTION_REPOSITORY = "zzwong/rex-ox"
+PRODUCTION_WORKFLOW = ".github/workflows/release-linux.yml"
+PRODUCTION_ROOT_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
 COSIGN_VERSION = "3.1.6"
 COSIGN_SHA256 = {
     "x86_64": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6",
@@ -122,16 +124,21 @@ def read_sigstore_trust(policy, root):
             _read_bounded(root, MAX_TRUSTED_ROOT_BYTES, "trusted roots"))
 
 
-def sigstore_policy(policy_bytes, root_bytes):
+def sigstore_policy(policy_bytes, root_bytes, *, approved_policy_sha256=None, production=False):
     policy = _json_object(policy_bytes, POLICY_ERROR)
     if (policy.keys() != {"schema", "profile", "expires", "repository", "workflows", "tags", "trusted_root_sha256"}
             or type(policy["schema"]) is not int or policy["schema"] != 1):
         raise ValueError(POLICY_ERROR)
     if policy["profile"] == "production":
-        if (policy["repository"] != "zzwong/rex-ox"
-                or hashlib.sha256(policy_bytes).hexdigest() != PRODUCTION_POLICY_V1_SHA256):
+        if (policy["repository"] != PRODUCTION_REPOSITORY
+                or policy["workflows"] != [PRODUCTION_WORKFLOW]
+                or not isinstance(policy["tags"], dict) or len(policy["tags"]) != 1 or "v1.0.0" in policy["tags"]
+                or not re.fullmatch(PRODUCTION_TAG, next(iter(policy["tags"])))
+                or policy["trusted_root_sha256"] != PRODUCTION_ROOT_SHA256
+                or hashlib.sha256(policy_bytes).hexdigest() != approved_policy_sha256):
             raise ValueError("Release maintainers have not approved this trust policy. Get an approved installer.")
-    elif policy["profile"] != "test" or policy["repository"] != "release-fixture/rex-ox":
+    elif (production or approved_policy_sha256 is not None or policy["profile"] != "test"
+          or policy["repository"] != "release-fixture/rex-ox"):
         raise ValueError(POLICY_ERROR)
 
     def matches(pattern, value):
@@ -257,13 +264,26 @@ def github_workflow_options(repository, ref, commit):
 
 def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, version, arch, kind="tar"):
     """Use validated local trust and policy to verify exact bytes before parsing."""
+    return verify_sigstore_bytes(_read_bounded(manifest, MAX_BYTES, "manifest"),
+                                 _read_bounded(bundle, MAX_BUNDLE_BYTES, "proof"), policy, trusted_root, cosign,
+                                 version=version, arch=arch, kind=kind)
+
+
+def verify_sigstore_bytes(data, proof, policy, trusted_root, cosign, *, version, arch, kind="tar"):
+    """Authenticate bounded snapshots that can also be retained as enrollment evidence."""
     if kind == "deb" and arch != "x86_64":
         raise ValueError("For an amd64 Debian package, pass x86_64 as the architecture.")
+    if not 0 < len(data) <= MAX_BYTES or not 0 < len(proof) <= MAX_BUNDLE_BYTES:
+        raise ValueError(BUNDLE_ERROR)
     tag = f"v{version}"
     commit = pinned_commit(policy, tag)
-    data = _read_bounded(manifest, MAX_BYTES, "manifest")
-    proof = _read_bounded(bundle, MAX_BUNDLE_BYTES, "proof")
-    _require_blob_proof(proof)
+    production = policy["profile"] == "production"
+    if production:
+        # Match the proof and modern Fulcio claims checked by the signing gate.
+        from release_discovery_trust import _blob_leaf, _verified_source_commit
+        leaf = _blob_leaf(proof)
+    else:
+        _require_blob_proof(proof)
     ref = f"refs/tags/{tag}"
     repo = policy["repository"]
     _verify_blob_signature(
@@ -271,6 +291,8 @@ def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, 
         identities=(f"https://github.com/{repo}/{workflow}@{ref}" for workflow in policy["workflows"]),
         certificate_options=github_workflow_options(repo, ref, commit),
     )
+    if production and _verified_source_commit(leaf, repo, ref) != commit:
+        raise ValueError(BUNDLE_ERROR)
     try:
         if kind == "deb":
             return parse_deb_manifest(data, version=version, commit=commit)
@@ -325,10 +347,13 @@ def main():
     mode.add_argument("--allowed-signers", type=Path, help="independently trusted OpenSSH signer list")
     mode.add_argument("--sigstore-policy", type=Path, help="independently trusted Sigstore policy")
     parser.add_argument("--trusted-root", type=Path, help="local Sigstore trusted root pinned by the policy")
+    parser.add_argument("--approved-policy-sha256", help="production policy SHA-256 from the independent trust record")
     parser.add_argument("--snapshot-dir", metavar="DIR", type=Path,
                         help="trusted absolute path to a directory with no symlinks for OpenSSH signature snapshots "
                              "(default: /var/tmp)")
     args = parser.parse_args()
+    if args.approved_policy_sha256 is not None and not args.sigstore_policy:
+        parser.error("--approved-policy-sha256 requires --sigstore-policy.")
     if bool(args.sigstore_policy) != bool(args.trusted_root):
         parser.error("Supply --sigstore-policy and --trusted-root together.")
     if args.snapshot_dir is not None and not args.allowed_signers:
@@ -338,7 +363,7 @@ def main():
     try:
         if args.sigstore_policy:
             policy, root = read_sigstore_trust(args.sigstore_policy, args.trusted_root)
-            policy = sigstore_policy(policy, root)
+            policy = sigstore_policy(policy, root, approved_policy_sha256=args.approved_policy_sha256)
             with pinned_cosign() as cosign:
                 manifest = verify_sigstore_manifest(args.manifest, args.signature, policy, root, cosign,
                                                     version=args.version, arch=args.arch, kind=args.kind)

@@ -113,21 +113,18 @@ receipt and backup details.
 
 ## Binary releases
 
-The first public release (`1.0.0`) is source only. Once a
-[release](https://github.com/zzwong/rex-ox/releases) publishes Linux
-tarballs or packages, follow
-[Installing a binary release](releasing.md#installing-a-binary-release) for
-the full tarball, checksum, and RPM workflow.
+`v1.0.0` is source only. For a later tag with Linux packages, follow
+[Installing a binary release](releasing.md#installing-a-binary-release).
+Get the exact tag and installer SHA-256 from a separate record you already
+trust. The GitHub release cannot establish that trust. If you cannot get a
+trusted record, stop and [build from source](#building).
 
-For a release that includes a Linux `.tar.gz` tarball for your
-architecture, review `scripts/install-release.sh` first, then run
-`sh scripts/install-release.sh vX.Y.Z` (replacing `vX.Y.Z` with the release
-tag). That checksum installer does not update managed installs or offer
-recoverable updates; see
-[Installing a binary release](releasing.md#installing-a-binary-release). On
-Fedora x86-64, use the verified RPM steps in
-[Installing a binary release](releasing.md#installing-a-binary-release)
-rather than the tarball installer.
+The authenticated `rex-ox-install.sh` installs a tarball into empty Rex Ox
+install roots. Use `--status` to inspect the install and `--recover` to
+finish an interrupted first install offline. There is no `latest`, update,
+or migration mode. For an RPM or `.deb`, use `--verify-only` before running
+the package manager. The checkout's `scripts/install-release.sh` refuses
+binary installation.
 
 ## Local checks
 
@@ -359,13 +356,11 @@ come from a package manager, follow its upgrade instructions. Rebuild a
 source install with `scripts/install-local.sh`.
 
 The status check reads local package databases and recognizes Nix store
-paths. Source installs and the signed installer candidate also record
-ownership. A missing or mismatched receipt leaves ownership unknown. The
-checksum installer and manual installs do not write receipts. The checksum
-installer stops if either destination has a receipt or the bin root has a
-release store. Both tarball installers need read permission on the bin and
-data directories so they can lock them. If an installer cannot open a
-directory for locking, give yourself read permission on it and try again.
+paths. Source installs and signed tarball installs record ownership. A
+missing or mismatched receipt leaves ownership unknown. Historical
+checksum-only and manual installs do not write receipts. The signed
+installer needs read permission on the bin and data directories so it can
+lock them.
 
 If an installer reports a collision, choose different roots or back up and
 move the existing Rex Ox files before installing. For an unrecognized install
@@ -430,14 +425,19 @@ installer has replaced the old entrypoints.
 
 The report's `identity` describes the files the helper checked. An intact
 v1 tarball receipt cannot tell you whether the original bytes were signed.
-For a completed [enrollment fixture](releasing.md#rehearse-fresh-tarball-enrollment),
+For a completed signed install or
+[enrollment fixture](releasing.md#rehearse-fresh-tarball-enrollment),
 `identity.enrollment` shows its recorded origin. The identity is a snapshot
 for comparison. It does not grant permission to change the install.
 
 `recovery: verified` means the helper checked both roots and the recovery
-script against its build inputs. `capabilities.recover` is true only when
-there is also an interrupted operation the verified script can finish with
-`--recover`. If a cancellation is already recorded, that command completes
+script against its build inputs. The public build offers guidance only. If
+its first install stops after preparation, use the original installer with
+`--recover` and the same roots. There is no previous release to roll back to.
+
+In a fixture build, `capabilities.recover` is true only when there is also
+an interrupted operation the verified script can finish with `--recover`.
+If a cancellation is already recorded, that command completes
 the cancellation. If the prepared files are missing or changed, the app
 shows `--rollback` instead. If the selected release needs confirmation and
 the previous release is missing or changed, the app shows `--confirm` without
@@ -509,11 +509,9 @@ replaced install directory.
 
 ### Rehearse a signed tarball update
 
-The shipped checksum installer does not update managed installs, and it
-does not offer recoverable updates. Signed releases are not available yet.
-Only the separately generated
-[signed installer candidate](releasing.md#rehearse-signed-release-verification)
-offers these explicit commands, for local testing with signed fixtures:
+The authenticated release installer does not update or migrate installs.
+These commands are only for local testing with signed fixtures. Generate a
+separate [test installer](releasing.md#rehearse-signed-release-verification):
 
 1. Run `sh /path/to/candidate.sh --update vX.Y.Z` in your test environment.
    Use a tag you obtained independently for the first install. A valid

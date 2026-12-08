@@ -48,7 +48,10 @@ run_step() {
             else
                 echo 'Skipping Debian qualification tests: dpkg and dpkg-deb are required.'
             fi
+            sh -n scripts/install-release.sh
+            sh -n scripts/install-release.in.sh
             sh scripts/test-install-release.sh
+            python3 -I -B scripts/test-release-bootstrap.py
             python3 -I -B scripts/test-workflows.py
             python3 -I -B scripts/test-maintainer-release.py
             ;;
