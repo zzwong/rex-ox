@@ -662,6 +662,7 @@ exec "$REAL_AWK" "$@"
 set -eu
 [[ $ZIG == fixture-zig && -z ${GHOSTTY_VT_LIB_DIR:-} && $# == 4 ]]
 [[ $1 == --tar-only && $2 == --timings && $3 == --ghostty-zig-out ]]
+[[ ! -v GHOSTTY_SOURCE_DIR && ! -v GHOSTTY_VT_FROM_SOURCE ]]
 for ((i=0; i<50; i++)); do
     [[ ! -s $TMPDIR/../memory-samples ]] || break
     sleep 0.02
@@ -684,12 +685,13 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
         package.chmod(0o755)
         self.stub("cargo", '''
 [[ $* == "build --release --locked -p rex-tui --example lab_grid" && $ZIG == /bin/false ]]
+[[ ! -v GHOSTTY_SOURCE_DIR && ! -v GHOSTTY_VT_FROM_SOURCE ]]
 zig_out=$CARGO_TARGET_DIR/zig-out
 [[ $GHOSTTY_VT_LIB_DIR == "$zig_out/lib" && $GHOSTTY_VT_INCLUDE_DIR == "$zig_out/include" ]]
 digest=$(sha256sum < "$zig_out/lib/libghostty-vt.a")
 [[ $GHOSTTY_VT_LIB_SHA256 == "${digest%% *}" ]]
-mkdir -p target/release/examples
-printf 'Synthetic lab_grid\\n' > target/release/examples/lab_grid
+mkdir -p "$CARGO_TARGET_DIR/release/examples"
+printf 'Synthetic lab_grid\\n' > "$CARGO_TARGET_DIR/release/examples/lab_grid"
 ''')
         self.detach_hosted_checkout()
         self.env |= {"HOSTED_RELEASE_DRY_RUN": "true", "CARGO_TARGET_DIR": str(self.temp / "cargo-target")}
@@ -727,7 +729,8 @@ printf 'Synthetic lab_grid\\n' > target/release/examples/lab_grid
                   'esac\n')
         runner = self.temp / "x86-runner"
         runner.mkdir()
-        self.env |= {"ARCH": "x86_64", "RUNNER_TEMP": str(runner), "GHOSTTY_VT_LIB_DIR": "/fixture/other-library"}
+        self.env |= {"ARCH": "x86_64", "RUNNER_TEMP": str(runner), "GHOSTTY_VT_LIB_DIR": "/fixture/other-library",
+                     "GHOSTTY_SOURCE_DIR": "/fixture/other-source", "GHOSTTY_VT_FROM_SOURCE": "1"}
         self.invoke("build-hosted.sh", "check")
         result = self.run_hosted_command(["bash", SCRIPTS / "build-hosted.sh", "tar"], BUILD_FAIL="false")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

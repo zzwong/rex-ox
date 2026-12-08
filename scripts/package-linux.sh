@@ -63,8 +63,12 @@ started=$(date +%s)
 if [ "$arch" = aarch64 ] || [ -n "$zig_out_file" ]; then
     # Cargo identifies the linked archive even with a split build directory
     # or a cached library. A directory glob could pick up an older build.
+    command -v python3 >/dev/null || { echo 'package-linux: Python 3 is required to locate the linked libghostty-vt archive' >&2; exit 1; }
     messages=$(mktemp "${TMPDIR:-/var/tmp}/rex-ox-cargo.XXXXXX")
     trap 'rm -f -- "$messages"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     build_clients "$@" --message-format=json-render-diagnostics > "$messages"
     printf 'release build seconds: %s\n' "$(($(date +%s) - started))"
     lib_dir=$(python3 -I -B - "$messages" <<'PY'
@@ -72,13 +76,20 @@ import json
 import sys
 from pathlib import Path
 
-with open(sys.argv[1]) as stream:
-    messages = (json.loads(line) for line in stream)
-    archives = [Path(path.removeprefix("native="))
-                for msg in messages if msg["reason"] == "build-script-executed"
-                and "#ghostty-vt-sys@" in msg["package_id"]
-                and "static=ghostty-vt" in msg["linked_libs"]
-                for path in msg["linked_paths"] if path.startswith("native=")]
+archives = []
+with open(sys.argv[1], encoding="utf-8", errors="replace") as stream:
+    for line in stream:
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            msg = None
+        if not isinstance(msg, dict) or "reason" not in msg:
+            sys.stderr.write(line)
+        elif (msg["reason"] == "build-script-executed"
+              and "#ghostty-vt-sys@" in msg["package_id"]
+              and "static=ghostty-vt" in msg["linked_libs"]):
+            archives.extend(Path(path.removeprefix("native="))
+                            for path in msg["linked_paths"] if path.startswith("native="))
 if len(archives) != 1 or not (archives[0] / "libghostty-vt.a").is_file():
     sys.exit("package-linux: expected one linked libghostty-vt archive from Cargo")
 print(archives[0])

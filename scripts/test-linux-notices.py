@@ -212,7 +212,7 @@ class PackageTests(unittest.TestCase):
                                             "package_id": "registry+fixture#ghostty-vt-sys@0.9.0",
                                             "linked_libs": ["static=ghostty-vt"],
                                             "linked_paths": [f"native={lib_dir}"],
-                                            "out_dir": str(zig_out.parent)}) + "\n")
+                                            "out_dir": str(zig_out.parent)}) + "\nfixture build diagnostic\n")
             archive = lib_dir / "libghostty-vt.a"
             env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "CARGO_MESSAGES": str(messages),
                    "CARGO_BUILD_TARGET": "aarch64-unknown-linux-gnu"}
@@ -236,6 +236,7 @@ class PackageTests(unittest.TestCase):
                     if machines == (183,):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertIn("1 AArch64 ELF members", result.stdout)
+                        self.assertIn("fixture build diagnostic", result.stderr)
                         self.assertEqual(output.read_text(), f"{zig_out}\n")
                     else:
                         self.assertEqual(result.returncode, 1, result.stderr)

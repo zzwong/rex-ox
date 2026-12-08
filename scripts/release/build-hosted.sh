@@ -63,7 +63,7 @@ build_tar() {
     zig=$(mise which zig)
     # The packager checks both client ELF machines and interpreters and measures their glibc floor.
     env -u GHOSTTY_VT_LIB_DIR -u GHOSTTY_VT_LIB_SHA256 -u GHOSTTY_VT_INCLUDE_DIR \
-        ZIG="$zig" scripts/package-linux.sh --tar-only --timings --ghostty-zig-out "$work/ghostty-zig-out" | tee "$log"
+        -u GHOSTTY_SOURCE_DIR -u GHOSTTY_VT_FROM_SOURCE ZIG="$zig" scripts/package-linux.sh --tar-only --timings --ghostty-zig-out "$work/ghostty-zig-out" | tee "$log"
     floor=$(sh "$scripts_dir/linux-glibc-floor.sh" "$log")
     printf '%s\n' "$floor" > "$log.floor"
 }
@@ -74,11 +74,12 @@ build_lab_grid() {
     sha=$(sha256sum < "$zig_out/lib/libghostty-vt.a")
     # Keep the example's dev features out of the release build. Refuse to run
     # Zig here so the fixture must link the library the release build made.
-    GHOSTTY_VT_LIB_DIR="$zig_out/lib" GHOSTTY_VT_LIB_SHA256="${sha%% *}" \
+    env -u GHOSTTY_SOURCE_DIR -u GHOSTTY_VT_FROM_SOURCE \
+        GHOSTTY_VT_LIB_DIR="$zig_out/lib" GHOSTTY_VT_LIB_SHA256="${sha%% *}" \
         GHOSTTY_VT_INCLUDE_DIR="$zig_out/include" ZIG=/bin/false \
         cargo build --release --locked -p rex-tui --example lab_grid
     printf 'lab_grid build seconds: %s\n' "$((SECONDS - started))"
-    install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
+    install -m755 -- "${CARGO_TARGET_DIR:-target}/release/examples/lab_grid" "$work/fixtures/lab_grid"
 }
 
 start_memory_sampler() {

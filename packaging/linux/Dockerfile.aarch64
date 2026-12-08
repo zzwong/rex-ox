@@ -17,7 +17,7 @@ RUN set -eux; \
         > /etc/apt/sources.list.d/arm64.sources; \
     apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential clang cmake pkg-config ca-certificates curl git time \
+        build-essential clang cmake pkg-config ca-certificates curl git python3 time \
         gcc-13-aarch64-linux-gnu g++-13-aarch64-linux-gnu binutils-aarch64-linux-gnu \
         libc6-dev-arm64-cross libc6-dev:arm64 \
         libfontconfig-dev:arm64 libfreetype-dev:arm64 libwayland-dev:arm64 \
