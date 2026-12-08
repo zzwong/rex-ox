@@ -4,10 +4,12 @@
 from contextlib import redirect_stdout
 from hashlib import sha256
 import io
+import json
 import os
 from pathlib import Path
 import runpy
 import shutil
+import struct
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
@@ -162,8 +164,11 @@ class PackageTests(unittest.TestCase):
             shutil.copyfile(HERE / "package-linux.sh", scripts / "package-linux.sh")
             shutil.copyfile(HERE.parent / config, root / config)
             (root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.0"\n')
+            (root / "libghostty-vt.a").touch()
+            message = json.dumps({"reason": "build-script-executed", "package_id": "registry+fixture#ghostty-vt-sys@0.9.0",
+                                  "linked_libs": ["static=ghostty-vt"], "linked_paths": [f"native={root}"]})
             for name, text in (
-                ("cargo", 'printf "%s\\n" "$@"; env | grep "^AWS_LC_SYS_"'),
+                ("cargo", 'printf "%s\\n" "$@" >&2; env | grep "^AWS_LC_SYS_" >&2; printf "%s\\n" "$CARGO_MESSAGE"'),
                 ("readelf", "printf '%s\\n' 'File: fixture' 'Machine: AArch64'"),
             ):
                 tool = root / name
@@ -173,17 +178,69 @@ class PackageTests(unittest.TestCase):
             for target in GENERATOR["TARGETS"]:
                 with self.subTest(target=target):
                     suffix = target.replace("-", "_")
-                    output = subprocess.check_output(
+                    result = subprocess.run(
                         ["sh", scripts / "package-linux.sh", "--compile-only"],
                         env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "CARGO_BUILD_TARGET": target,
-                             "GHOSTTY_VT_LIB_DIR": str(root), "AWS_LC_SYS_USE_SYSTEM": "1", "AWS_LC_SYS_STATIC": "0"},
-                        text=True, timeout=5,
-                    ).splitlines()
+                             "CARGO_MESSAGE": message, "AWS_LC_SYS_USE_SYSTEM": "1", "AWS_LC_SYS_STATIC": "0"},
+                        capture_output=True, check=True, text=True, timeout=5,
+                    )
+                    output = result.stderr.splitlines()
                     self.assertEqual(output[output.index("--config") + 1], str(root / config))
                     for name, value in (("AWS_LC_SYS_USE_SYSTEM", "0"), ("AWS_LC_SYS_STATIC", "1")):
                         self.assertIn(f"{name}={value}", output)
                         for key in (name, f"{name}_{suffix}"):
                             self.assertEqual(forced[key], {"value": value, "force": True})
+
+    def test_arm_package_checks_the_archive_linked_by_cargo(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            package = root / "scripts/package-linux.sh"
+            shutil.copyfile(HERE / package.name, package)
+            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.0"\n')
+            cargo = root / "cargo"
+            cargo.write_text('#!/bin/sh\nexec cat "$CARGO_MESSAGES"\n')
+            cargo.chmod(0o755)
+            zig_out = root / "split build" / "zig-out"
+            lib_dir = zig_out / "lib"
+            lib_dir.mkdir(parents=True)
+            header = zig_out / "include/ghostty/vt.h"
+            header.parent.mkdir(parents=True)
+            header.touch()
+            messages = root / "cargo.jsonl"
+            messages.write_text(json.dumps({"reason": "build-script-executed",
+                                            "package_id": "registry+fixture#ghostty-vt-sys@0.9.0",
+                                            "linked_libs": ["static=ghostty-vt"],
+                                            "linked_paths": [f"native={lib_dir}"],
+                                            "out_dir": str(zig_out.parent)}) + "\n")
+            archive = lib_dir / "libghostty-vt.a"
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "CARGO_MESSAGES": str(messages),
+                   "CARGO_BUILD_TARGET": "aarch64-unknown-linux-gnu"}
+            env.pop("GHOSTTY_VT_LIB_DIR", None)
+            output = root / "zig-out-path"
+            for machines in ((183,), (62,), (183, 62)):
+                with self.subTest(machines=machines):
+                    objects = []
+                    for i, machine in enumerate(machines):
+                        obj = root / f"member{i}.o"
+                        # ELF64 little-endian relocatable header; readelf needs no target toolchain.
+                        ident = b"\x7fELF\x02\x01\x01".ljust(16, b"\0")
+                        obj.write_bytes(struct.pack("<16sHHIQQQIHHHHHH", ident, 1, machine, 1,
+                                                    0, 0, 0, 0, 64, 0, 0, 0, 0, 0))
+                        objects.append(obj)
+                    archive.unlink(missing_ok=True)
+                    output.unlink(missing_ok=True)
+                    subprocess.run(["ar", "rcS", archive, *objects], check=True, timeout=5)
+                    result = subprocess.run(["sh", package, "--compile-only", "--ghostty-zig-out", output],
+                                            env=env, capture_output=True, text=True, timeout=5)
+                    if machines == (183,):
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn("1 AArch64 ELF members", result.stdout)
+                        self.assertEqual(output.read_text(), f"{zig_out}\n")
+                    else:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("wrong architecture in libghostty-vt.a", result.stderr)
+                        self.assertFalse(output.exists())
 
     def test_needed_rejects_shared_tls_libraries_and_build_paths(self):
         with TemporaryDirectory() as tmp:

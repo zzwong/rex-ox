@@ -17,13 +17,24 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
 fi
 timings=
 compile_only=0
-for arg do
-    case $arg in
+zig_out_file=
+usage() {
+    echo 'usage: package-linux.sh [--tar-only | --compile-only] [--timings] [--ghostty-zig-out FILE] | --version' >&2
+    exit 2
+}
+while [ "$#" -gt 0 ]; do
+    case $1 in
         --tar-only) rpm=0 ;;
         --timings) timings=--timings ;;
         --compile-only) compile_only=1 ;;
-        *) echo 'usage: package-linux.sh [--tar-only | --compile-only] [--timings] | --version' >&2; exit 2 ;;
+        --ghostty-zig-out)
+            [ "$#" -gt 1 ] && [ -n "$2" ] || usage
+            zig_out_file=$2
+            shift
+            ;;
+        *) usage ;;
     esac
+    shift
 done
 target=${CARGO_BUILD_TARGET:-$(rustc -vV | awk '/^host: / {print $2}')}
 case $target in
@@ -44,9 +55,43 @@ out="$here/target/package"
 name="rex-ox-$version-linux-$arch"
 stage="$out/$name"
 
+build_clients() {
+    cargo build --config "$here/packaging/linux/cargo-release.toml" --locked --release "$@" \
+        -p rex-gui -p rex-tui ${timings:+"$timings"}
+}
+started=$(date +%s)
+if [ "$arch" = aarch64 ] || [ -n "$zig_out_file" ]; then
+    # Cargo identifies the linked archive even with a split build directory
+    # or a cached library. A directory glob could pick up an older build.
+    messages=$(mktemp "${TMPDIR:-/var/tmp}/rex-ox-cargo.XXXXXX")
+    trap 'rm -f -- "$messages"' EXIT
+    build_clients "$@" --message-format=json-render-diagnostics > "$messages"
+    printf 'release build seconds: %s\n' "$(($(date +%s) - started))"
+    lib_dir=$(python3 -I -B - "$messages" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+with open(sys.argv[1]) as stream:
+    messages = (json.loads(line) for line in stream)
+    archives = [Path(path.removeprefix("native="))
+                for msg in messages if msg["reason"] == "build-script-executed"
+                and "#ghostty-vt-sys@" in msg["package_id"]
+                and "static=ghostty-vt" in msg["linked_libs"]
+                for path in msg["linked_paths"] if path.startswith("native=")]
+if len(archives) != 1 or not (archives[0] / "libghostty-vt.a").is_file():
+    sys.exit("package-linux: expected one linked libghostty-vt archive from Cargo")
+print(archives[0])
+PY
+    )
+else
+    build_clients "$@"
+    printf 'release build seconds: %s\n' "$(($(date +%s) - started))"
+fi
+
 if [ "$arch" = aarch64 ]; then
     # readelf understands foreign archives without an architecture-specific objdump.
-    vt=$(readelf -h "${GHOSTTY_VT_LIB_DIR:?build ARM packages through scripts/build-cache.sh}/libghostty-vt.a")
+    vt=$(readelf -h "$lib_dir/libghostty-vt.a")
     printf '%s\n' "$vt" | awk -v machine="$machine" '
         /^File:/ { members++ }
         /Machine:/ { seen++; if ($NF != machine) wrong++ }
@@ -55,10 +100,16 @@ if [ "$arch" = aarch64 ]; then
             printf "libghostty-vt.a: %d %s ELF members\n", seen, machine
         }' || { echo "package-linux: wrong architecture in libghostty-vt.a" >&2; exit 1; }
 fi
-started=$(date +%s)
-cargo build --config "$here/packaging/linux/cargo-release.toml" --locked --release "$@" \
-    -p rex-gui -p rex-tui ${timings:+"$timings"}
-printf 'release build seconds: %s\n' "$(($(date +%s) - started))"
+if [ -n "$zig_out_file" ]; then
+    zig_out=${lib_dir%/lib}
+    case $lib_dir in
+        */zig-out/lib) [ -f "$zig_out/include/ghostty/vt.h" ] || zig_out= ;;
+        *) zig_out= ;;
+    esac
+    [ -n "$zig_out" ] || { echo 'package-linux: expected libghostty-vt and headers from Zig' >&2; exit 1; }
+    printf '%s\n' "$zig_out" > "$zig_out_file"
+    echo 'libghostty-vt: built with Zig in the release build'
+fi
 [ "$compile_only" -eq 0 ] || exit 0
 
 rm -rf "$stage"

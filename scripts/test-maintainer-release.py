@@ -657,10 +657,11 @@ exec "$REAL_AWK" "$@"
             (scripts / name).write_text("#!/bin/sh\nexit 0\n")
             (scripts / name).chmod(0o755)
         (scripts / "release_payload.py").write_text("pass\n")
-        cache = scripts / "build-cache.sh"
-        cache.write_text('''#!/bin/bash
+        package = scripts / "package-linux.sh"
+        package.write_text('''#!/bin/bash
 set -eu
-[[ $ZIG == fixture-zig && $* == "run --ensure -- scripts/package-linux.sh --tar-only --timings" ]]
+[[ $ZIG == fixture-zig && -z ${GHOSTTY_VT_LIB_DIR:-} && $# == 4 ]]
+[[ $1 == --tar-only && $2 == --timings && $3 == --ghostty-zig-out ]]
 for ((i=0; i<50; i++)); do
     [[ ! -s $TMPDIR/../memory-samples ]] || break
     sleep 0.02
@@ -672,10 +673,24 @@ printf 'const UNIT_DATA = [%s,%s];\\n' \\
     '{"name":"fixture-fast","version":"1.0.0","target":"","start":0,"duration":0.5}' \\
     '{"name":"fixture-slow","version":"1.0.0","target":" build script","start":1,"duration":4}' \\
     > "$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html"
-printf 'Synthetic tarball\\n' > target/package/rex-ox-1.2.3-linux-aarch64.tar.gz
+printf 'Synthetic tarball\\n' > target/package/rex-ox-1.2.3-linux-"$ARCH".tar.gz
+zig_out=$CARGO_TARGET_DIR/zig-out
+mkdir -p "$zig_out/lib" "$zig_out/include/ghostty"
+printf 'synthetic archive\\n' > "$zig_out/lib/libghostty-vt.a"
+touch "$zig_out/include/ghostty/vt.h"
+printf '%s\\n' "$zig_out" > "$4"
 printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
 ''')
-        cache.chmod(0o755)
+        package.chmod(0o755)
+        self.stub("cargo", '''
+[[ $* == "build --release --locked -p rex-tui --example lab_grid" && $ZIG == /bin/false ]]
+zig_out=$CARGO_TARGET_DIR/zig-out
+[[ $GHOSTTY_VT_LIB_DIR == "$zig_out/lib" && $GHOSTTY_VT_INCLUDE_DIR == "$zig_out/include" ]]
+digest=$(sha256sum < "$zig_out/lib/libghostty-vt.a")
+[[ $GHOSTTY_VT_LIB_SHA256 == "${digest%% *}" ]]
+mkdir -p target/release/examples
+printf 'Synthetic lab_grid\\n' > target/release/examples/lab_grid
+''')
         self.detach_hosted_checkout()
         self.env |= {"HOSTED_RELEASE_DRY_RUN": "true", "CARGO_TARGET_DIR": str(self.temp / "cargo-target")}
         self.invoke("build-hosted.sh", "check")
@@ -699,6 +714,26 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
                     slow = "| `fixture-slow v1.0.0 build script` | 1.00 | 4.00 |"
                     fast = "| `fixture-fast v1.0.0` | 0.00 | 0.50 |"
                     self.assertLess(text.index(slow), text.index(fast))
+                    self.assertRegex(result.stdout, r"tarball ready seconds: [0-9]+")
+        # Use a new runner scratch directory and restore the clean checkout
+        # for the x86-64 leg, which also builds the fixture.
+        shutil.rmtree(self.cwd / "target")
+        self.stub("uname", 'printf "x86_64\\n"\n')
+        self.stub("rustc", 'printf "host: x86_64-unknown-linux-gnu\\n"\n')
+        self.stub("dpkg", 'case "$*" in\n'
+                  '  --print-architecture) echo amd64 ;;\n'
+                  '  "--compare-versions 2.39 le 2.39") exit 0 ;;\n'
+                  '  *) exit 1 ;;\n'
+                  'esac\n')
+        runner = self.temp / "x86-runner"
+        runner.mkdir()
+        self.env |= {"ARCH": "x86_64", "RUNNER_TEMP": str(runner), "GHOSTTY_VT_LIB_DIR": "/fixture/other-library"}
+        self.invoke("build-hosted.sh", "check")
+        result = self.run_hosted_command(["bash", SCRIPTS / "build-hosted.sh", "tar"], BUILD_FAIL="false")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"lab_grid build seconds: [0-9]+")
+        fixture = runner / "rex-ox-candidate/work/fixtures/lab_grid"
+        self.assertEqual(fixture.read_text(), "Synthetic lab_grid\n")
 
     def test_wrong_arch_stops_before_build_setup(self):
         self.stub("uname", 'printf "x86_64\\n"\n')

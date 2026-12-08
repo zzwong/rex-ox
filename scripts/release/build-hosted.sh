@@ -62,9 +62,23 @@ build_tar() {
     [[ $(rustc -vV | awk '/^host: / {print $2}') == "$triple" ]] || fail "Rust must target $triple natively."
     zig=$(mise which zig)
     # The packager checks both client ELF machines and interpreters and measures their glibc floor.
-    ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$log"
+    env -u GHOSTTY_VT_LIB_DIR -u GHOSTTY_VT_LIB_SHA256 -u GHOSTTY_VT_INCLUDE_DIR \
+        ZIG="$zig" scripts/package-linux.sh --tar-only --timings --ghostty-zig-out "$work/ghostty-zig-out" | tee "$log"
     floor=$(sh "$scripts_dir/linux-glibc-floor.sh" "$log")
     printf '%s\n' "$floor" > "$log.floor"
+}
+
+build_lab_grid() {
+    local zig_out sha started=$SECONDS
+    zig_out=$(<"$work/ghostty-zig-out")
+    sha=$(sha256sum < "$zig_out/lib/libghostty-vt.a")
+    # Keep the example's dev features out of the release build. Refuse to run
+    # Zig here so the fixture must link the library the release build made.
+    GHOSTTY_VT_LIB_DIR="$zig_out/lib" GHOSTTY_VT_LIB_SHA256="${sha%% *}" \
+        GHOSTTY_VT_INCLUDE_DIR="$zig_out/include" ZIG=/bin/false \
+        cargo build --release --locked -p rex-tui --example lab_grid
+    printf 'lab_grid build seconds: %s\n' "$((SECONDS - started))"
+    install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
 }
 
 start_memory_sampler() {
@@ -106,7 +120,7 @@ wrap_deb() {
 }
 
 build_deb_baseline() {
-    local baseline_ref=refs/tags/$baseline_tag baseline_digest
+    local baseline_ref=refs/tags/$baseline_tag baseline_digest zig
     dpkg --compare-versions "$old" lt "$VERSION" || fail "The candidate must be newer than the Debian upgrade baseline ($old)."
     mkdir -- "$packages"
 
@@ -124,7 +138,11 @@ build_deb_baseline() {
         rustup component add rust-docs
         mise trust mise.toml
         mise install zig
-        build_tar "$work/baseline.log"
+        [[ $(rustc -vV | awk '/^host: / {print $2}') == "$triple" ]] || fail "Rust must target $triple natively."
+        # The pinned baseline uses its own packager and cache path.
+        zig=$(mise which zig)
+        ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$work/baseline.log"
+        sh "$scripts_dir/linux-glibc-floor.sh" "$work/baseline.log" > "$work/baseline.log.floor"
     )
     local old_asset=rex-ox-$old-linux-x86_64.tar.gz
     install -m644 -- "$baseline/target/package/$old_asset" "$packages/$old_asset"
@@ -207,10 +225,12 @@ case ${1:-} in
         fi
         ;;
     tar)
+        tar_started=$SECONDS
         check_source
         if $dry_run; then start_memory_sampler; fi
         scripts/fetch-linux-smoke-fixture.sh "$guest" "$work/fixtures/rex"
         build_tar "$work/build.log"
+        printf 'tarball ready seconds: %s\n' "$((SECONDS - tar_started))"
         if $dry_run; then
             {
                 printf '\n### Release build\n\n'
@@ -236,10 +256,7 @@ case ${1:-} in
             SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
                 --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
         else
-            zig=$(mise which zig)
-            ZIG="$zig" scripts/build-cache.sh run --ensure -- \
-                cargo build --release --locked -p rex-tui --example lab_grid
-            install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
+            build_lab_grid
         fi
         ;;
     rpm)
