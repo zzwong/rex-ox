@@ -37,7 +37,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
                 self.assertEqual(re.findall(r"^    uses: (.+)$", text, re.M),
                                  ["./.github/workflows/package-linux.yml"] if path == PREVIEW else [])
-                self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|contents: write")
+                self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|id-token:|:[ \t]*write\b")
 
     def test_public_workflows_do_not_name_the_runner_pool(self):
         for path in (CI, PREVIEW, PACKAGE, DISPATCH):
@@ -382,6 +382,25 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
             self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", start)
         self.assertIn("run: scripts/ci.sh wait " + " ".join(names), wait)
 
+    def test_required_checks_run_portable_release_proofs_at_full_scope(self):
+        text = CI.read_text()
+        checks = text.split("\n  dependencies:\n", 1)[0]
+        job, _ = checks.split("    steps:\n", 1)
+        step = checks.split("- name: Test release proofs without network access\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^        if: (.+)$", step), ["steps.scope.outputs.scope == 'full'"])
+        self.assertNotRegex(job + step, r"continue-on-error:")
+        self.assertNotRegex(step, r"runner\.environment|secrets\.|GH_TOKEN|GITHUB_TOKEN")
+        self.assertIn('scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")', step)
+        self.assertIn('trap \'rm -rf -- "$scratch"\' EXIT', step)
+        self.assertIn("if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then",
+                      step)
+        self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography", step)
+        fetch = '/usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"'
+        run = 'PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof'
+        self.assertIn(f"\n          {fetch}\n          {run}", step)
+        self.assertTrue(step.endswith(run))
+        self.assertEqual(text.count("scripts/check.sh release-proof"), 1)
+
     def test_nextest_is_installed_for_build_checks_only(self):
         text = CI.read_text()
         checks = text.split("\n  dependencies:\n", 1)[0]
@@ -438,10 +457,11 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("        default: rehearse\n", triggers)
         self.assertIn("        type: string\n        required: true\n", triggers)
         self.assertIn("\npermissions:\n  contents: read\n", triggers)
-        policy = r"pull_request|actions/cache|secrets[.:]|environment:|: write\b|id-token:|continue-on-error"
-        self.assertNotRegex(DISPATCH.read_text() + BUILD.read_text() + VERIFY.read_text(), policy)
-        self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate"})
-        self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", DISPATCH.read_text()),
+        self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate", "sign"})
+        unsigned = {name: job for name, job in jobs.items() if name != "sign"}
+        policy = r"pull_request|actions/cache|secrets[.:]|environment:|:[ \t]*write\b|id-token:|continue-on-error"
+        self.assertNotRegex(triggers + "".join(unsigned.values()) + BUILD.read_text() + VERIFY.read_text(), policy)
+        self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", "".join(unsigned.values())),
                          ["ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-24.04"])
         admission = jobs["approved-source"]
         self.assertIn("github.ref_protected", admission)
@@ -497,7 +517,12 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertLess(steps.index(recheck), steps.index(upload))
         self.assertLess(steps.index(upload), steps.index(summary))
         self.assertIn("if: success() && steps.upload.outcome == 'success'", summary)
-        self.assertIn('cat "$RUNNER_TEMP/candidate-manifests/summary.md" >> "$GITHUB_STEP_SUMMARY"', summary)
+        self.assertIn('cat "$RUNNER_TEMP/candidate-manifests/summary.md"\n', summary)
+        self.assertIn('} >> "$GITHUB_STEP_SUMMARY"\n', summary)
+        self.assertIn("MANIFEST_ID: ${{ steps.upload.outputs.artifact-id }}", summary)
+        self.assertIn("MANIFEST_DIGEST: ${{ steps.upload.outputs.artifact-digest }}", summary)
+        self.assertIn('"$GITHUB_WORKFLOW_SHA"', summary)
+        self.assertIn('"$MANIFEST_ID" "$MANIFEST_DIGEST"', summary)
 
     def test_uncleared_release_cannot_build_and_neither_mode_can_upload(self):
         _, jobs = self.candidate_jobs()
@@ -625,12 +650,106 @@ esac
         self.assertNotRegex(upload, r"\bif:|overwrite:")
         self.assertEqual(action.count("uses: actions/upload-artifact@"), 1)
         self.assertIn("path: ${{ steps.manifests.outputs.files }}", upload)
+        self.assertIn("compression-level: 0", upload)
         self.assertIn("if-no-files-found: error", upload)
         self.assertIn("name: linux-manifests-${{ inputs.sha }}-attempt-${{ github.run_attempt }}", upload)
         for key in ("artifact-id", "artifact-digest", "x86-manifest-sha", "arm-manifest-sha", "deb-manifest-sha"):
             step = "upload" if key.startswith("artifact-") else "manifests"
             self.assertIn(f"value: ${{{{ steps.{step}.outputs.{key} }}}}", before)
             self.assertIn(f"{key}: ${{{{ steps.verify.outputs.{key} }}}}", jobs["candidate"])
+
+    def test_signing_admits_only_the_enabled_protected_tag_and_current_candidate(self):
+        _, jobs = self.candidate_jobs()
+        job = jobs["sign"]
+        self.assertIn("    needs: [approved-source, candidate]\n", job)
+        condition = job.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertEqual(" ".join(condition.split()),
+                         "success() && needs.candidate.result == 'success' && "
+                         "github.repository == 'zzwong/rex-ox' && github.event_name == 'workflow_dispatch' && "
+                         "github.ref_type == 'tag' && github.ref_protected && "
+                         "needs.approved-source.outputs.build-attempt == github.run_attempt && "
+                         "((inputs.mode == 'release' && startsWith(github.ref, 'refs/tags/v') && "
+                         "vars.ENABLE_RELEASE_SIGNING == 'true') || "
+                         "(inputs.mode == 'rehearse' && startsWith(github.ref, 'refs/tags/rehearsal-linux-') && "
+                         "vars.ENABLE_REHEARSAL_SIGNING == 'true'))")
+        self.assertIn("    runs-on: ubuntu-24.04\n", job)
+        environment = job.split("    environment:\n", 1)[1].split("    permissions:\n", 1)[0]
+        self.assertEqual(environment,
+                         "      name: ${{ inputs.mode == 'release' && 'release-sign' || 'rehearsal-sign' }}\n"
+                         "      url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/"
+                         "${{ github.run_id }}/attempts/${{ github.run_attempt }}#summary\n")
+
+    def test_signing_has_the_only_oidc_grant_and_no_other_write_permissions(self):
+        _, jobs = self.candidate_jobs()
+        job = jobs["sign"]
+        permissions = job.split("    permissions:\n", 1)[1].split("    env:\n", 1)[0]
+        self.assertEqual(permissions, "      contents: read\n      actions: read\n      id-token: write\n")
+        self.assertEqual(re.findall(r"(?m)^ +[\w-]+:[ \t]*write.*$", job), ["      id-token: write"])
+        self.assertEqual(job.count("    permissions:"), 1)
+        self.assertNotRegex(job, r"actions/cache|secrets[.:]|continue-on-error")
+
+    def test_signing_handoffs_verify_before_uploading_only_proofs(self):
+        _, jobs = self.candidate_jobs()
+        header, steps = jobs["sign"].split("    steps:\n", 1)
+        checkout, preflight, download, sign, report, verify, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
+        env, outputs = header.split("    env:\n", 1)[1].split("    outputs:\n", 1)
+        approved = "needs.approved-source.outputs."
+        candidate = "needs.candidate.outputs."
+        self.assertCountEqual(re.findall(r"(?m)^      (\w+): \$\{\{ (.+) \}\}$", env), [
+            ("MODE", "inputs.mode"),
+            ("ENABLE_RELEASE_SIGNING", "vars.ENABLE_RELEASE_SIGNING"),
+            ("ENABLE_REHEARSAL_SIGNING", "vars.ENABLE_REHEARSAL_SIGNING"),
+            ("CLEARED_SOURCE", "vars.LINUX_CANDIDATE_PUBLIC_REF"),
+            ("TAG", approved + "tag"), ("VERSION", approved + "version"), ("SOURCE_SHA", approved + "sha"),
+            ("SOURCE_ATTEMPT", approved + "build-attempt"), ("CI_RUN", approved + "ci-run"),
+            ("CI_ATTEMPT", approved + "ci-attempt"), ("MANIFEST_ID", candidate + "artifact-id"),
+            ("MANIFEST_DIGEST", candidate + "artifact-digest"), ("X86_MANIFEST_SHA", candidate + "x86-manifest-sha"),
+            ("ARM_MANIFEST_SHA", candidate + "arm-manifest-sha"), ("DEB_MANIFEST_SHA", candidate + "deb-manifest-sha"),
+        ])
+        uses = re.findall(r"(?m)^ *(?:- )?uses: ([^@\s]+)", steps)
+        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "actions/upload-artifact"])
+        self.assertTrue(checkout.startswith("uses: actions/checkout@"))
+        self.assertEqual(textwrap.dedent(checkout.split("        with:\n", 1)[1]),
+                         "ref: ${{ github.sha }}\nfetch-depth: 0\npersist-credentials: false\n")
+        scratch = "${{ steps.preflight.outputs.scratch }}"
+        self.assertIn("uses: actions/download-artifact@", download)
+        self.assertEqual(textwrap.dedent(download.split("        with:\n", 1)[1]),
+                         "artifact-ids: ${{ needs.candidate.outputs.artifact-id }}\n"
+                         f"path: {scratch}/download\nskip-decompress: true\ndigest-mismatch: error\n")
+        for phase, step in (("preflight", preflight), ("sign", sign), ("verify", verify)):
+            with self.subTest(phase=phase):
+                args = "" if phase == "preflight" else ' "$SCRATCH"'
+                self.assertIn(f"        id: {phase}\n", step)
+                self.assertIn("        shell: bash\n", step)
+                self.assertIn("          GH_TOKEN: ${{ github.token }}\n", step)
+                self.assertTrue(step.endswith(f"        run: bash scripts/release/sign-manifests.sh {phase}{args}\n"))
+                if args:
+                    self.assertIn(f"          SCRATCH: {scratch}\n", step)
+        self.assertIn("scripts/release/check-proofs.py report", report)
+        self.assertIn("        id: upload\n", upload)
+        self.assertIn("uses: actions/upload-artifact@", upload)
+        self.assertEqual(textwrap.dedent(upload.split("        with:\n", 1)[1]),
+                         "name: linux-manifest-proofs-${{ github.sha }}-attempt-${{ github.run_attempt }}\n"
+                         f"path: {scratch}/verified/\ncompression-level: 0\nretention-days: 5\nif-no-files-found: error\n")
+        # The default success condition blocks upload if any preceding step fails.
+        self.assertNotRegex(checkout + preflight + download + sign + verify + upload, r"\bif:")
+        self.assertIn("if: ${{ always() && steps.preflight.outcome == 'success' }}", cleanup)
+        self.assertCountEqual(re.findall(r"(?m)^      ([\w-]+): \$\{\{ (.+) \}\}$", outputs), [
+            (key, f"steps.{step}.outputs.{key}") for step, keys in (
+                ("upload", ("artifact-id", "artifact-digest")), ("verify", ("x86-proof-sha", "arm-proof-sha", "deb-proof-sha")),
+            ) for key in keys
+        ])
+
+    def test_rehearsal_reports_bundle_format_even_if_signing_fails(self):
+        _, jobs = self.candidate_jobs()
+        steps = re.split(r"(?m)^      - ", jobs["sign"])[1:]
+        report, = (step for step in steps if "scripts/release/check-proofs.py report" in step)
+        self.assertEqual(re.findall(r"(?m)^        if: (.+)$", report), [
+            "${{ !cancelled() && inputs.mode == 'rehearse' && steps.preflight.outcome == 'success' }}",
+        ])
+        self.assertIn("          SCRATCH: ${{ steps.preflight.outputs.scratch }}\n", report)
+        command = '/usr/bin/python3 -I -B scripts/release/check-proofs.py report "$SCRATCH"'
+        self.assertTrue(report.endswith(f"        run: {command}\n"))
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
         for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD, VERIFY):

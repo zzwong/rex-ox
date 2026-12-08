@@ -8,6 +8,7 @@ launch is source only; older entries describe development before that launch.
 ### Added
 
 - Rehearse offline verification of an amd64 `.deb` with its own signed manifest. Production signing remains disabled.
+- Maintainers can approve keyless signatures for the three Linux release manifests. Approval does not publish a release.
 
 ### Changed
 

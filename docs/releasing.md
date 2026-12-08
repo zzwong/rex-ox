@@ -85,8 +85,9 @@ For example, version `1.0.0` uses the tag `v1.0.0`. Pick the number as
 
 **`v1.0.0` is source only.** Pushing a version or rehearsal tag runs CI.
 It does not start a package build. **Linux release candidate** builds and
-qualifies packages when dispatched manually. It cannot sign packages, create
-a release, or change the shipped installer.
+qualifies packages when dispatched manually. If signing is enabled, it
+pauses for approval to sign the three manifests. It cannot create a release
+or change the shipped installer.
 
 1. Review the exact commit on protected `main`. Require tag rulesets that
    restrict creation, updates, and deletion for rehearsal and release tags.
@@ -95,8 +96,7 @@ a release, or change the shipped installer.
    protected `vX.Y.Z` tag that matches the workspace version. Both modes
    need a version newer than `1.0.0` for the Debian upgrade test. Wait for
    both required CI jobs (`checks` and `dependencies`) on the tag push to
-   pass on the same current attempt. A later change will gate signing
-   credentials with an environment limited to release tag patterns.
+   pass on the same current attempt.
 2. Dispatch **Linux release candidate** on the tag itself. Choose `rehearse`
    or `release` and enter the full lowercase commit SHA. Use only reviewed
    source. A read-only token does not make source safe to execute.
@@ -110,11 +110,12 @@ a release, or change the shipped installer.
    downloads both artifacts by ID and checks the archive digests before
    extracting them. It verifies both receipts and every file they list,
    then rechecks the tag and original CI attempt before upload.
-4. Review the final job's summary. It lists the tag, commit, CI and build
-   attempts, both package handoffs, and the SHA-256 of each manifest. The
-   job uploads the x86-64 and AArch64 manifests and the separate Debian
-   manifest as one immutable artifact. The manifests are unsigned. They do
-   not publish an installable release or prove reproducible builds.
+4. Review the **Verify packages and prepare unsigned manifests** summary.
+   It lists the tag, full source and workflow SHAs, CI and build attempts,
+   qualifying jobs, artifact IDs, and the SHA-256 of each manifest. The job
+   uploads the x86-64 and AArch64 manifests and the separate Debian manifest
+   as one immutable artifact. These manifests do not publish an installable
+   release or prove reproducible builds.
 
 Public artifact uploads count as distribution. Before clearing them, record
 redistribution and privacy review for the exact candidate, including the
@@ -129,6 +130,62 @@ checks does not grant redistribution rights.
 If Debian qualification fails on a cleared ref, look for guest diagnostics
 in `linux-x86_64-debian-failure-attempt-<N>`. This artifact is separate from
 package handoffs and expires after five days.
+
+### Approve manifest signatures
+
+Leave `ENABLE_REHEARSAL_SIGNING` and `ENABLE_RELEASE_SIGNING` unset to
+skip signing. To qualify signing, set `ENABLE_REHEARSAL_SIGNING` to `true`
+and dispatch on a protected `rehearsal-linux-<digits>` tag. Review the run
+summary linked from the `rehearsal-sign` environment before approving
+**Approve and sign the three manifests**. Approve only the exact run attempt
+and manifest digests you reviewed. Signing uses GitHub Actions OIDC and a
+public transparency log. Use only public-safe manifests.
+
+Approval permits signatures for those bytes. It does not attest that the
+maintainer compiled or audited the binaries, and it does not publish them.
+The signing job checks the tag, admitted CI and candidate attempt again
+and refuses to sign if they or the manifest digests changed. If a check
+fails, do not retry signing alone. Review a new candidate and approve it
+again.
+
+The rehearsal summary records the bundle media type, log entry kind and
+version, and presence of a signed entry timestamp, inclusion proof,
+checkpoint, and RFC 3161 timestamps. The job uploads only three verified
+proofs, in a separate immutable artifact. If the emitted format is not
+supported, keep production signing and drafting disabled. Qualify any
+new proof format separately on both native targets before using it.
+
+Download the unsigned manifests and the verified proofs into separate
+local directories. From reviewed source on clean x86-64 and AArch64
+recipients with external networking disabled, use the pinned Cosign in
+`PATH`, the system Python `cryptography` package, and the independently
+reviewed exact rehearsal tag, version, and source SHA:
+
+```sh
+/usr/bin/python3 -I -B scripts/release/check-proofs.py verify \
+    rehearse TAG VERSION SOURCE_SHA MANIFESTS PROOFS
+```
+
+This maintainer command does not enroll an installer or trust rehearsal
+signatures for a version tag. Leave `ENABLE_RELEASE_SIGNING` unset until
+the hosted rehearsal and both offline recipient checks pass. When approved
+for production, `ENABLE_RELEASE_SIGNING=true` selects `release-sign` on a
+protected version tag. Verify the actual version-tag proofs with the
+reviewed production installer policy before approving a draft. No draft
+job is part of this workflow.
+
+The signing verifier pins the public [Sigstore TUF target][sigstore-root]
+`trusted_root.json` at SHA-256
+`6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66`.
+The file includes the Fulcio CAs, CT logs and Rekor keys. The active Fulcio
+CA chain expires in 2031. The signing trust review expires at the start of
+`2027-06-01` UTC. Review root rotation, validity and the digest before
+renewing it. The offline verifier does not refresh TUF metadata or enable
+a production installer policy.
+
+[sigstore-root]: https://tuf-repo-cdn.sigstore.dev/14.targets.json
+
+### Run a separate desktop check
 
 For a separate desktop check on the same source, use the version of Zig
 pinned in `mise.toml` and a dedicated Rex fixture:
@@ -145,7 +202,8 @@ input. Review the printed results; `smoke` takes the lab down when it ends.
 
 ### Debian publication gate
 
-Production signing is disabled. Before publishing a Debian package,
+Leave production signing disabled until proof qualification passes.
+Before publishing a Debian package,
 require fresh install and upgrade checks on Ubuntu 24.04 and Debian 13,
 plus the Ubuntu regression check, to pass in the same release-tag build
 attempt. All four install and upgrade rows must record the SHA-256 of
@@ -540,7 +598,9 @@ Use `scripts/check.sh release-proof` to test bootstrap, discovery,
 generation changes, and refusal cases with synthetic releases and pinned
 Cosign. It runs offline on x86-64 Linux from a public checkout. See
 [Rehearse Sigstore verification offline](building.md#rehearse-sigstore-verification-offline)
-for prerequisites and the local-tarball check. The default
+for prerequisites and the local-tarball check. Full-scope hosted CI runs
+this suite as part of `checks`. Run it again on a clean x86-64 checkout
+during release qualification. The default local
 `scripts/check.sh` does not run this suite.
 
 `scripts/check.sh release-generations` covers enrollment and recovery with
