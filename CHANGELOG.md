@@ -5,6 +5,8 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
 ### Added
 
 - `rex-gui` shows marks for PHP, Ruby, Deno, Perl, Python, and Elixir's interactive shell when it cannot identify the program they run. It also shows marks for lazygit, K9s, fzf, Yazi, Zellij, Vim, and GNU Emacs.
