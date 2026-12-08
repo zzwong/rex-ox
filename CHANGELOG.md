@@ -11,10 +11,6 @@ launch is source only; older entries describe development before that launch.
 - Program icons use wide, rounded tiles in tabs, the sidebar, pane headers and **Go to Anything**. **Use color for tab icons** gives each program its own gradient and switches to a neutral tile when color is off. Rex Ox recognizes 126 more terminal programs.
 - Tabs and panes use distinct shell icons for common commands such as `man`, `top` and `wget`.
 
-### Changed
-
-- Tabs and sidebar rows show one tile per pane, each stacked behind the focused pane's.
-
 ## [1.1.0] - 2026-12-08
 
 ### Added
