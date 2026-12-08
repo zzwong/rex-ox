@@ -826,6 +826,16 @@ record = dict(commit=sha, execution='native', platform='linux/amd64', github_run
 
 
 class DebBaselineTests(ScratchTest):
+    def test_baseline_pins_reject_duplicate_keys(self):
+        import deb_baseline
+
+        pins = deb_baseline.load_pins()
+        pin_file = self.temp / "baseline.json"
+        pin_file.write_text('{"tag": "v9.9.9", ' + json.dumps(pins)[1:])
+        with patch.object(deb_baseline, "PIN_FILE", pin_file):
+            with self.assertRaisesRegex(ValueError, "Invalid Debian upgrade baseline pins"):
+                deb_baseline.load_pins()
+
     def test_only_verified_baseline_assets_leave_staging(self):
         sys.path.insert(0, str(SCRIPTS))
         self.addCleanup(sys.path.remove, str(SCRIPTS))
@@ -858,8 +868,10 @@ class DebBaselineTests(ScratchTest):
                 raise ValueError(verify.BUNDLE_ERROR)
             commit = "f" * 40 if case == "wrong commit" and kind == "tar" else pins["commit"]
             asset = dict(kind=kind, name=pins[kind], sha256=pins[f"{kind}_sha256"])
-            return dict(commit=commit, purpose="debian-package", asset=asset, tar_sha256=pins["tar_sha256"]) \
-                if kind == "deb" else dict(commit=commit, assets=[asset])
+            if kind == "deb":
+                tar_digest = "f" * 64 if case == "wrong signed tar digest" else pins["tar_sha256"]
+                return dict(commit=commit, purpose="debian-package", asset=asset, tar_sha256=tar_digest)
+            return dict(commit=commit, assets=[asset])
 
         @contextmanager
         def cosign(**_kwargs):
@@ -867,6 +879,7 @@ class DebBaselineTests(ScratchTest):
 
         for case, message in (("wrong digest", "SHA-256"), ("missing bundle", "Could not download"),
                               ("wrong commit", "pinned commit"), ("failed verification", verify.BUNDLE_ERROR),
+                              ("wrong signed tar digest", "The signed Debian manifest does not match the pinned tarball"),
                               ("pass", None)):
             with self.subTest(case=case):
                 output = self.temp / case

@@ -3,7 +3,6 @@
 
 import argparse
 import hashlib
-import json
 from pathlib import Path
 import re
 import subprocess
@@ -11,20 +10,26 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from release_manifest import deb_manifest_name, manifest_name
+import release_verify as verify
+
+
 PIN_FILE = HERE / "deb-baseline-v1.json"
 PROVENANCE = "published signed release"
 VERSION = r"(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})"
 
 
 def load_pins():
-    pins = json.loads(PIN_FILE.read_bytes())
-    if not isinstance(pins, dict) or pins.keys() != {"tag", "commit", "deb", "deb_sha256", "tar", "tar_sha256"}:
-        raise ValueError("Invalid Debian upgrade baseline pins.")
+    invalid = "Invalid Debian upgrade baseline pins."
+    pins = verify._json_object(PIN_FILE.read_bytes(), invalid)
+    if pins.keys() != {"tag", "commit", "deb", "deb_sha256", "tar", "tar_sha256"}:
+        raise ValueError(invalid)
     if (not all(isinstance(value, str) for value in pins.values())
             or not re.fullmatch(rf"v{VERSION}", pins["tag"])
             or not re.fullmatch(r"[0-9a-f]{40}", pins["commit"])
             or not all(re.fullmatch(r"[0-9a-f]{64}", pins[f"{kind}_sha256"]) for kind in ("deb", "tar"))):
-        raise ValueError("Invalid Debian upgrade baseline pins.")
+        raise ValueError(invalid)
     version = pins["tag"][1:]
     if pins["deb"] != f"rex-ox_{version}-1_amd64.deb" or pins["tar"] != f"rex-ox-{version}-linux-x86_64.tar.gz":
         raise ValueError("The Debian upgrade baseline asset names must match its tag.")
@@ -54,10 +59,6 @@ def fetch_tag(pins):
 
 
 def fetch(pins, output):
-    sys.path.insert(0, str(HERE.parent))
-    import release_verify as verify
-    from release_manifest import deb_manifest_name, manifest_name
-
     tag, commit = pins["tag"], pins["commit"]
     version = tag[1:]
     url = f"https://github.com/zzwong/rex-ox/releases/download/{tag}"
