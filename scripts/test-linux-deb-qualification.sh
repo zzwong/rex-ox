@@ -221,6 +221,17 @@ printf 'Different fixture bytes\n' > "$old_tar"
 rejects baseline-digest 'The baseline inputs do not match the published release pins.'
 mv -- "$work/original-baseline-tarball" "$old_tar"
 
+# Refuse unpinned .deb bytes before dpkg-deb parses them.
+old_deb="$work/packages/rex-ox_${OLD}-1_amd64.deb"
+cp -- "$old_deb" "$work/original-baseline-deb"
+printf 'Not a Debian package\n' > "$old_deb"
+rejects baseline-deb 'The baseline inputs do not match the published release pins.'
+if grep -Fq 'dpkg-deb:' "$work/baseline-deb.log"; then
+    printf '%s\n' 'FAIL: dpkg-deb parsed the unpinned baseline package.' >&2
+    exit 1
+fi
+mv -- "$work/original-baseline-deb" "$old_deb"
+
 # Keep the candidate package identity but substitute the baseline XML.
 cp -- "$work/$OLD/usr/share/metainfo/$meta" "$work/$NEW/usr/share/metainfo/$meta"
 wrong_xml="rex-ox_${NEW}-1_amd64.deb"

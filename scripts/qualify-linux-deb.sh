@@ -68,6 +68,21 @@ rex_input_sha=$(digest_input "$fixtures/rex")
 grid_sha=$(digest_input "$fixtures/lab_grid")
 [[ $rex_input_sha == "$rex_sha" && -x $fixtures/rex && -x $fixtures/lab_grid ]] ||
     fail 'Supply the pinned stable Rex ELF and an executable lab_grid.'
+python3 -I -B - "$src" "$baseline_tag" "$old_sha" "$old_deb" "$old_deb_sha" "$old_tar" "$old_tar_sha" <<'PY'
+from pathlib import Path
+import sys
+
+src, tag, commit, deb, deb_sha, tar, tar_sha = sys.argv[1:]
+sys.path.insert(0, str(Path(src) / "scripts/release"))
+from deb_baseline import load_pins
+
+try:
+    if load_pins() != dict(tag=tag, commit=commit, deb=deb, deb_sha256=deb_sha, tar=tar, tar_sha256=tar_sha):
+        raise ValueError("The baseline inputs do not match the published release pins.")
+except (OSError, ValueError) as error:
+    sys.exit(f"qualify-linux-deb: {error}")
+PY
+
 for pair in "$old:$old_deb" "$new:$new_deb"; do
     file=$packages/${pair#*:}
     [[ $(dpkg-deb -f "$file" Package) == rex-ox && $(dpkg-deb -f "$file" Architecture) == amd64 &&
@@ -75,8 +90,7 @@ for pair in "$old:$old_deb" "$new:$new_deb"; do
 done
 
 # The guests compare tarball files; AppStream XML is only in the .deb, so check it against Git here.
-python3 -I -B - "$src" "$baseline_tag" "$old_sha" "$packages/$old_deb" "$old_deb_sha" \
-    "$old_tar" "$old_tar_sha" "$new_sha" "$packages/$new_deb" <<'PY'
+python3 -I -B - "$src" "$old_sha" "$packages/$old_deb" "$new_sha" "$packages/$new_deb" <<'PY'
 from pathlib import Path
 import subprocess
 import sys
@@ -109,17 +123,7 @@ def check_appstream(src, commit, deb):
         raise ValueError("missing AppStream XML member")
 
 
-src, tag, old_sha, old_deb, deb_sha, old_tar, tar_sha, new_sha, new_deb = sys.argv[1:]
-sys.path.insert(0, str(Path(src) / "scripts/release"))
-from deb_baseline import load_pins
-
-try:
-    if load_pins() != dict(tag=tag, commit=old_sha, deb=Path(old_deb).name, deb_sha256=deb_sha,
-                           tar=old_tar, tar_sha256=tar_sha):
-        raise ValueError("The baseline inputs do not match the published release pins.")
-except (OSError, ValueError) as error:
-    sys.exit(f"qualify-linux-deb: {error}")
-
+src, old_sha, old_deb, new_sha, new_deb = sys.argv[1:]
 for commit, deb in ((old_sha, old_deb), (new_sha, new_deb)):
     try:
         check_appstream(src, commit, deb)
