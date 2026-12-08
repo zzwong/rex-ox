@@ -555,11 +555,13 @@ class HostedBuildTests(ScratchTest):
                               stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
             try:
                 stdout, stderr = process.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired as error:
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
                 # The sampler can keep the captured pipes open after the shell exits.
                 with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
-                error.stdout, error.stderr = process.communicate()
+                stdout, stderr = process.communicate()
+                if isinstance(error, subprocess.TimeoutExpired):
+                    error.stdout, error.stderr = stdout, stderr
                 raise
             return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
