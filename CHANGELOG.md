@@ -12,6 +12,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Changed
 
+- `rex-gui` and `rex-tui` offer hybrid post-quantum key exchange first over TLS. Both still connect to TLS peers that support only classical key exchange.
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
 
 ### Fixed

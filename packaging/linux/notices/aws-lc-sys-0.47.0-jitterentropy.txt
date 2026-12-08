@@ -1,0 +1,7 @@
+Jitter Entropy RNG: source attributions from jitterentropy-gcd.c and
+jitterentropy-health.c in the aws-lc-sys 0.47.0 archive.
+
+Copyright (C) 2021 - 2025, Joshua E. Hill <josh@keypair.us>
+Copyright (C) 2021 - 2025, Stephan Mueller <smueller@chronox.de>
+
+See the BSD 3-Clause License text in aws-lc/LICENSE.

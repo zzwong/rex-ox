@@ -6,17 +6,42 @@ use rex_core::{
     server::{open_ws, open_ws_limited},
 };
 use rustls::{
-    ServerConfig,
+    NamedGroup, ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    server::Acceptor,
 };
 use tokio::{net::TcpListener, process::Command, time::timeout};
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tokio_tungstenite::{
     accept_hdr_async,
     tungstenite::handshake::server::{Request, Response},
 };
 
 const CASE: &str = "REX_TEST_TLS_WEBSOCKET_CASE";
+
+#[tokio::test]
+async fn websocket_offers_hybrid_key_exchange_first() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("https://{}", listener.local_addr().unwrap());
+    let client = open_ws(&address, "/api/control", CONTROL_SUBPROTOCOL);
+    let peer = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await.unwrap();
+        // Check the client's offer before the peer picks a group.
+        assert_eq!(
+            start.client_hello().named_groups().and_then(|groups| groups.first()),
+            Some(&NamedGroup::X25519MLKEM768),
+        );
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            () = peer => (),
+            _ = client => panic!("the WebSocket client finished before the peer saw ClientHello"),
+        }
+    })
+    .await
+    .expect("the peer did not receive ClientHello");
+}
 
 #[tokio::test]
 async fn websocket_certificate_roots() {
