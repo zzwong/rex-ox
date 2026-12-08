@@ -8,12 +8,15 @@ show everything it redistributes.
 The initial audit compared v0.1.11 to a checkout with the same Cargo manifests,
 lockfile, third-party asset bytes and vendored source trees.
 
-New tarballs ship `share/doc/rex-ox/THIRD-PARTY-NOTICES.txt` beside the
+If a release lists Linux packages, verify them before installing as in
+[Installing a binary release](releasing.md#installing-a-binary-release).
+The tarballs include `share/doc/rex-ox/THIRD-PARTY-NOTICES.txt` beside the
 README. The x86-64 RPM installs it under `/usr`, and the per-user installer
-copies it under `$XDG_DATA_HOME`. The file lists the individual Cargo
+exposes it under `$XDG_DATA_HOME`. The `.deb` carries the licence and
+notice text in `/usr/share/doc/rex-ox/copyright`. The notices list Cargo
 versions, their declared terms, a key to the binary obligations, the asset
-inventory, and the available texts and attributions. It is not a
-redistribution clearance. No assets were removed or replaced.
+inventory, and the available texts and attributions. They do not grant
+redistribution clearance.
 
 | Package input | Licence and binary obligation | v0.1.11 disposition |
 | --- | --- | --- |
@@ -77,8 +80,7 @@ designation. HarfBuzz code ported in HarfRust carries MIT-Modern-Variant;
 the X.Org color data carries MIT-open-group and MIT. System libraries such
 as FreeType do not ship in the RPM. A static FreeType build would need
 another licence review. The tag does not assign a licence to undocumented
-artwork. The Arch recipe still pins that pre-launch build; do not carry its
-app-only tag forward without review.
+artwork. The local Arch recipe needs a licence review when you repin it.
 
 For the terms carried directly in a clone or Git archive, including
 source-only files, see [Source licence and credits](source-licences.md).
@@ -124,10 +126,10 @@ notice generator's licence vocabulary is not the Cargo allowlist.
 ## Retained artwork and mark use
 
 The project retains the current launcher illustration, eleven program marks
-and GPUI Kit defaults in source and packages. This decision does not establish
-asset-level grants or blanket permission. The evidence below comes from the
-repository's source records and introducing changes and the cached
-`gpui-kit-assets` 0.11.0 crate at source revision
+and GPUI Kit defaults in the source and in packages built from it. This
+decision does not establish asset-level grants or blanket permission. The
+evidence below comes from the repository's source records and introducing
+changes and the cached `gpui-kit-assets` 0.11.0 crate at source revision
 `e97fe438129c5e4ccab504f2e6fafd9a4e396bba` (`.cargo_vcs_info.json`). Asset
 digests are bound in the reviewed [`review.toml`](../packaging/linux/notices/review.toml).
 Existing notices cover the recorded terms for Lucide, Feather, Fluent UI,

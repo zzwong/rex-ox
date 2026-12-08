@@ -9,8 +9,8 @@ launch is source only; older entries describe development before that launch.
 
 - Build both clients offline with the local x86-64 Nix recipe from a release tarball, its signed manifest and Sigstore bundle, and the pinned Cosign binary. The recipe verifies a private copy of the tarball inside the Nix sandbox using `scripts/install-release.sh --verify-only` from the exact release tag. The installer accepts `--snapshot-dir DIR` for sandboxes without `/var/tmp`. The recipe keeps separate arguments for older OpenSSH inputs. Signed-input qualification on NixOS waits for the first signed release.
 - Maintainers can approve an unpublished Linux release draft when draft creation is enabled, after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release. The signing job also creates GitHub build provenance attestations for the four packages. For published binaries, GitHub's immutable release attestation adds an asset check without replacing the signed manifests. Release notes remain editable.
-- Rehearse offline verification of an amd64 `.deb` with its own signed manifest. Production signing remains disabled.
-- Maintainers can approve keyless Sigstore signatures for the three Linux release manifests when signing is enabled. Production signing stays disabled until a hosted rehearsal qualifies the proofs. Approval does not publish a release.
+- Verify a downloaded amd64 `.deb` offline against its own Sigstore-signed manifest before installing it.
+- Maintainers can approve keyless Sigstore signatures for the three Linux release manifests. Approval does not publish a release.
 - Download `scripts/install-release.sh` (unsigned) over HTTPS from the exact release tag in the GitHub repository. It replaces the checksum installer. It verifies a Sigstore-signed manifest before a fresh tarball install and verifies downloaded tarballs, RPMs, and `.deb` packages offline with `--verify-only`. Starting on 2027-06-01 (00:00 UTC), it stops new installs and package verification. Keep the script from the tag you installed to check status or recover a prepared first install offline.
 
 ### Changed

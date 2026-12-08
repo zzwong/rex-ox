@@ -1,5 +1,11 @@
 # Debian packages
 
+If a release lists an amd64 `.deb`, follow
+[Verify a Sigstore release offline](../../docs/releasing.md#verify-a-sigstore-release-offline)
+to verify and install it. You do not need to rebuild it. The recipe below
+is for local packaging with OpenSSH signing inputs. It does not accept the
+public release's Sigstore bundle.
+
 ## Local signed recipe
 
 Build an amd64 `rex-ox_X.Y.Z-1_amd64.deb` from an authenticated,
@@ -24,7 +30,8 @@ signature and an independently trusted OpenSSH signer list. The principal is
 archive under your exclusive control while the wrapper verifies and stages it.
 For a private rehearsal, sign only the manifest from a verified, locally
 qualified handoff with a disposable key. See
-[Rehearse signed release verification](../../docs/releasing.md#rehearse-signed-release-verification).
+[Rehearse a signed tarball update](../../docs/building.md#rehearse-a-signed-tarball-update)
+for the test signer format.
 
 ```sh
 mkdir -p target/debian
@@ -71,12 +78,11 @@ artifact. Both artifacts expire after five days.
 The job builds two notice-bearing x86-64 release tarballs in separate
 clean checkouts. It resolves the baseline tag to its peeled source commit
 and checks that the build checkout and package match it. The baseline is
-currently `v1.0.0`. It has no published binaries, so the job builds a
-source upgrade fixture using the checkout's pinned Rust, `rust-docs` and
-Zig. An upgrade requires both old executables to differ from the new ones
-and the old Debian version to sort below the candidate. Once signed
-`.deb` releases are available, use the previous published package as the
-baseline. The rehearsal does not yet support that mode.
+`v1.0.0`, which is source only. The job builds the upgrade fixture using
+that checkout's pinned Rust, `rust-docs` and Zig. An upgrade requires both
+old executables to differ from the new ones and the old Debian version to
+sort below the candidate. The rehearsal does not use a published package
+as its baseline.
 
 Use a disposable native Ubuntu 24.04 amd64 builder and the build tools
 listed under **Build** above if you run the candidate path outside Actions.
@@ -226,6 +232,6 @@ using the local preview.25 filename. It installs and removes an inert
 fixture package and checks that the audits reject missing files, leftovers,
 altered filters, and libraries outside the app's dependencies.
 
-No `.deb` is attached to GitHub releases. The package checks cover amd64
-and headless X11. They do not cover Debian 12, an ARM64 package, native
-Wayland, an apt repository, or packaging the Rex server.
+These package checks cover amd64 and headless X11. They do not cover
+Debian 12, an ARM64 package, native Wayland, an apt repository, or
+packaging the Rex server.

@@ -40,18 +40,18 @@ RECIPIENT_VERIFICATION_NOTES = """### Download the installer from tagged source
 Start in an empty directory only you can change. Download `scripts/install-release.sh` over HTTPS from `{tag}` in `zzwong/rex-ox`. Stop if the download fails. Do not follow redirects or pipe the script into a shell.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/{tag}/scripts/install-release.sh"
+curl -q --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/{tag}/scripts/install-release.sh"
 ```
 
-You trust GitHub. The installer script itself is unsigned. Anyone who controls a maintainer's GitHub account or can edit this release page can change what you download. Release notes remain editable even on immutable releases; if these notes differ from the tagged source, follow the tagged source. Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification; use a newer release or build from source.
+You trust GitHub and the project account that controls the tagged source. The installer script is unsigned. Signatures identify the workflow that signed the manifests. They cannot tell you whether the project account is compromised. Release notes remain editable even on immutable releases and can direct you to different downloads. If these notes differ from the tagged source, follow the tagged source. Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification; use a newer release or build from source.
 
 The installer verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/{tag}` in `zzwong/rex-ox` on a GitHub-hosted runner against its embedded Sigstore root. It takes the source commit from the verified certificate, checks that the signed manifest carries that commit, and checks the package against the manifest. It does not look up the live tag.
 
-Install system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6) (`cosign-linux-amd64` or `cosign-linux-arm64` on `PATH` as `cosign`). The installer checks Cosign's SHA-256 pin before running a private copy.
+Install system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6) (`cosign-linux-amd64` or `cosign-linux-arm64` on `PATH` as `cosign`). The installer checks Cosign's SHA-256 pin before running a private copy. Verification needs writable scratch space under `/var/tmp` that allows executables to run.
 
 ### Install a fresh tarball
 
-Do not install a package with the `v1.0.0` checksum installer or the checksum files alone. Install `curl` and, on systems with RPM, Bubblewrap (`bwrap`) for the ownership check. Downloads require direct HTTPS (the script strips proxy variables). Use empty Rex Ox bin and data roots. There is no `latest`, update, or migration mode.
+Do not install a package with the `v1.0.0` checksum installer or the checksum files alone. Install `curl` and the clients' system runtime libraries: Fontconfig, X11 and XCB, xkbcommon, Wayland, EGL, and the Vulkan loader. On systems with an RPM database, install Bubblewrap (`bwrap`) for the ownership check. Downloads require direct HTTPS (the script strips proxy variables). Use empty Rex Ox bin and data roots. There is no `latest`, update, or migration mode.
 
 ```sh
 sh install-release.sh {tag}
@@ -66,7 +66,7 @@ sh install-release.sh --recover
 
 ### Verify downloaded packages offline
 
-Download `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` from the release assets into a private directory owned by you or root and not group- or world-writable. The path must be absolute with no symlinks or `..`, and the three files must have the same ownership and permissions. `--verify-only` selects the native architecture and installs nothing.
+Download `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` from the release assets into a private directory. The path must be absolute with no symlinks or `..`. You or root must own the directory, its parent directories, and the three regular files. Neither the directory nor the files may be group- or world-writable, and any shared writable parent must have the sticky bit set. `--verify-only` selects the native architecture and installs nothing. In a sandbox without `/var/tmp`, append `--snapshot-dir DIR` after the package kind and use a private directory with the same path restrictions.
 
 Replace `/absolute/path/to/downloads` with your directory path. Check a tarball before unpacking:
 
@@ -136,7 +136,7 @@ def notes(version, commit, x86_receipt, arm_receipt):
                        if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
     return f"""These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
 
-Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` was source only and has no signed binary manifests.
+Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` is source only.
 
 ## Packages and install checks
 

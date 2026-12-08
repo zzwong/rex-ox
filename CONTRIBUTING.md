@@ -47,4 +47,4 @@ For UI changes, attach reviewed lab screenshots to a comment, not the descriptio
 - [Protocol](docs/protocol.md), [Rex API compatibility](docs/rex-api-compatibility.md), and [Client scripts](docs/client-scripts.md)
 - [The lab kit](docs/lab.md), [Property tests](docs/property-tests.md), and [Terminal rendering](docs/terminal-rendering.md)
 - [Vendor patches](patches/README.md) and [Windows build investigation](docs/platforms.md)
-- [Releasing](docs/releasing.md) (maintainer process)
+- [Releasing](docs/releasing.md) (maintainer process; tag pushes run CI only, and **Linux release candidate** requires explicit dispatch)

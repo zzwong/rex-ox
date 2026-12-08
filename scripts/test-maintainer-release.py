@@ -1432,20 +1432,25 @@ class DraftTests(DraftFixture):
         release = self.responses[f"{self.api.RELEASES}/{self.draft_id}"]
         self.assertEqual(release["name"], "Rex Ox v1.2.3")
         notes = release["body"]
-        for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
+        for text in (self.approved, "v1.0.0` is source only", "2.38", "2.39", "Fedora 44", "Debian 13",
                      "package regression checks on Ubuntu 24.04",
                      "Do not follow redirects or pipe the script into a shell",
-                     "You trust GitHub. The installer script itself is unsigned.",
-                     "Anyone who controls a maintainer's GitHub account or can edit this release page can change what you download.",
+                     "You trust GitHub and the project account that controls the tagged source.",
+                     "The installer script is unsigned.",
+                     "Signatures identify the workflow that signed the manifests.",
+                     "They cannot tell you whether the project account is compromised.",
                      "Release notes remain editable even on immutable releases",
                      "verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/v1.2.3` in `zzwong/rex-ox`",
                      "takes the source commit from the verified certificate, checks that the signed manifest carries that commit",
                      "checks Cosign's SHA-256 pin before running a private copy",
+                     "Verification needs writable scratch space under `/var/tmp` that allows executables to run.",
                      "Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification",
                      "Do not install a package with the `v1.0.0` checksum installer or the checksum files alone",
                      "strips proxy variables", "Keep `install-release.sh` from `v1.2.3`",
                      "sh install-release.sh v1.2.3", "sh install-release.sh --status", "sh install-release.sh --recover",
-                     "owned by you or root and not group- or world-writable",
+                     "You or root must own the directory, its parent directories, and the three regular files.",
+                     "Neither the directory nor the files may be group- or world-writable",
+                     "any shared writable parent must have the sticky bit set",
                      "The path must be absolute with no symlinks or `..`",
                      "keep the file unchanged between verification and installation",
                      "sh install-release.sh --verify-only v1.2.3 /absolute/path/to/downloads tar",
@@ -1462,7 +1467,7 @@ class DraftTests(DraftFixture):
                      "Neither replaces the signed manifest check or authenticates the installer or release notes"):
             self.assertIn(text, notes)
         self.assertEqual([line for line in notes.splitlines() if line.startswith("curl ")], [
-            'curl --proto \'=https\' --tlsv1.2 -fO '
+            'curl -q --proto \'=https\' --tlsv1.2 -fO '
             '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/scripts/install-release.sh"',
         ])
         for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs",

@@ -1,12 +1,13 @@
 # Local Nix binary recipe
 
-Build both Rex Ox clients offline from a local x86-64 release tarball. The
-recipe installs the desktop entry, all eight icons, documentation, licenses,
-and third-party notices. It installs no Rex server. It does not look up a
-release or provide a default archive pin.
+If a release lists the x86-64 tarball, its signed manifest, and its
+Sigstore bundle, use them to build a local Nix package offline. The recipe
+includes both clients, the desktop entry, all eight icons, documentation,
+licenses, and third-party notices. It installs no Rex server. There is no
+Nix release attachment or default archive pin.
 
-The binary recipe reuses the qualified Linux release payload. A source
-derivation would need to provision the pinned Rust and Zig toolchains, the
+The binary recipe reuses the Linux package payload. A source derivation
+would need to provision the pinned Rust and Zig toolchains, the
 locked Cargo graph including the GPUI Git revision, the already patched
 vendored trees, and Ghostty plus its locked Zig dependency closure offline.
 It would also need the native build libraries and notice-generation inputs.
@@ -27,7 +28,7 @@ output a separate build to verify.
   `rex-ox-X.Y.Z-linux-x86_64.manifest-v1.json`, and its Sigstore bundle
   `rex-ox-X.Y.Z-linux-x86_64.manifest-v1.json.sigstore.json`.
 - The pinned x86-64 Cosign 3.1.6 binary. Use the reviewed upstream bytes as
-  described in [Verify a Sigstore release offline](../../docs/releasing.md#verify-a-sigstore-release-offline).
+  described in [Installing a binary release](../../docs/releasing.md#installing-a-binary-release).
   To fetch it on x86-64 Linux before going offline (requires `curl`), run
   `python3 -I -B scripts/release/fetch-cosign.py PRIVATE_DIR/cosign` with an
   existing private directory and a new `cosign` filename.
@@ -98,10 +99,10 @@ does not use the host's `/var/tmp`, patch Cosign, or fall back to OpenSSH.
 
 ## Verify in a guest
 
-No public signed binary release exists yet. Signed-input NixOS qualification
-and signed-release desktop qualification are both pending publication. After
-a signed release is public, start a disposable native x86-64 NixOS guest
-with the pinned inputs and no prior Rex Ox outputs. Disconnect networking.
+If a release lists the signed x86-64 inputs, start a disposable native
+x86-64 NixOS guest with those inputs and no prior Rex Ox outputs.
+Disconnect networking. Signed-input NixOS qualification and signed-release
+desktop qualification are pending a published release.
 Use Bash, Python 3.11 or newer with `cryptography`, GNU coreutils,
 diffutils, and binutils. Run from the exact release tag with the published
 inputs described above:
