@@ -18,6 +18,8 @@ struct ProgramSpec {
     name: &'static str,
     names: &'static [&'static str],
     runtime_aliases: &'static [&'static str],
+    app_ids: &'static [&'static str],
+    python_scripts: &'static [&'static str],
     agent: bool,
 }
 
@@ -25,6 +27,8 @@ macro_rules! define_programs {
     ($(
         $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),*],
                             $(runtime_aliases: [$($runtime:literal),+],)?
+                            $(app_ids: [$($app_id:literal),+],)?
+                            $(python_scripts: [$($script:literal),+],)?
                             agent: $agent:literal, hue: $hue:expr, badge: $badge:expr $(, art: $art:literal)? },
     )+) => {
         // The discriminants index the core and GUI tables. Persist the key, not the index.
@@ -44,6 +48,8 @@ macro_rules! define_programs {
                 name: $name,
                 names: &[$($alias,)* $($($runtime),+)?],
                 runtime_aliases: &[$($($runtime),+)?],
+                app_ids: &[$($($app_id,)+)?],
+                python_scripts: &[$($($script,)+)?],
                 agent: $agent,
             }),+
         ];
@@ -79,6 +85,21 @@ impl Program {
     pub fn named(name: &str) -> Option<Self> {
         let name = name.trim();
         Self::ALL.into_iter().find(|p| p.spec().names.iter().any(|alias| alias.eq_ignore_ascii_case(name)))
+    }
+
+    /// The program an `app` report stands for, from the app IDs a program
+    /// opts into. Only a status report reaches these; a process or package
+    /// name cannot take a program from this list.
+    pub fn app_id(app: &str) -> Option<Self> {
+        let app = app.trim();
+        Self::ALL.into_iter().find(|p| p.spec().app_ids.iter().any(|id| id.eq_ignore_ascii_case(app)))
+    }
+
+    /// The program whose Python console entry point this script path is,
+    /// by the file name the installed script carries.
+    pub fn python_script(script: &str) -> Option<Self> {
+        let name = basename(script);
+        Self::ALL.into_iter().find(|p| p.spec().python_scripts.iter().any(|s| *s == name))
     }
 }
 
@@ -117,7 +138,11 @@ impl Process {
         let argv0 = self.argv0.as_deref().map(|arg| arg.trim_start_matches('-'));
         let invoked = self.invoked_path.as_deref();
         let target = script
-            .and_then(|path| strong_name(script_base(path)).or_else(|| package(path)))
+            .and_then(|path| {
+                self.python_console(path)
+                    .or_else(|| strong_name(script_base(path)))
+                    .or_else(|| package(path))
+            })
             .or_else(|| argv0.and_then(npm_exec_target));
         if let Some(program) = target {
             return Some(Evidence::Strong(program));
@@ -150,6 +175,18 @@ impl Process {
             }
         }
         fallback.map(Evidence::Weak)
+    }
+
+    /// A Python console entry point names its package in the script file,
+    /// and the interpreter must run in the same process. A native binary of
+    /// the same name, or a title that mentions the interpreter, is not one.
+    fn python_console(&self, script: &str) -> Option<Program> {
+        let program = Program::python_script(script)?;
+        let interpreter = [self.argv0.as_deref(), self.invoked_path.as_deref(), Some(self.name.as_str())]
+            .into_iter()
+            .flatten()
+            .any(|token| matches!(executable(token.trim_start_matches('-')), Some(Evidence::Weak(Program::Python))));
+        interpreter.then_some(program)
     }
 
     fn is(&self, owner: &Owner) -> bool {
@@ -335,7 +372,7 @@ pub fn identify<'a>(front: &[Process], reports: impl IntoIterator<Item = Report<
         if let Some(program) = reports
             .iter()
             .filter(|r| r.owner.is_some_and(|o| process.is(o)))
-            .find_map(|r| Program::named(r.app).filter(|p| *p != Program::Lua))
+            .find_map(|r| reported_program(r.app).filter(|p| *p != Program::Lua))
         {
             return Some(program);
         }
@@ -348,6 +385,12 @@ pub fn identify<'a>(front: &[Process], reports: impl IntoIterator<Item = Report<
         }
     }
     fallback
+}
+
+/// The program an `app` report names: the app IDs a program opts into
+/// first, then the original process and package names.
+fn reported_program(app: &str) -> Option<Program> {
+    Program::app_id(app).or_else(|| Program::named(app))
 }
 
 /// The `app` the nearest process in front reported about itself, whether

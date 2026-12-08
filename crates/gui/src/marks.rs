@@ -62,6 +62,8 @@ macro_rules! define_marks {
     ($(
         $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),*],
                             $(runtime_aliases: [$($runtime:literal),+],)?
+                            $(app_ids: [$($app_id:literal),+],)?
+                            $(python_scripts: [$($script:literal),+],)?
                             agent: $agent:literal, hue: $hue:expr, badge: $badge:expr $(, art: $art:tt)? },
     )+) => {
         static MARKS: &[MarkSpec] = &[
