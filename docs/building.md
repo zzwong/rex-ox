@@ -302,6 +302,11 @@ a check that the real build script refuses a tampered archive.
 This section covers install ownership receipts, backup rules, and local
 signed-update rehearsal used when developing and testing installers.
 
+`scripts/package-linux.sh` links the bundled AWS-LC statically. Cargo
+refuses the build if an `[env]` entry for `AWS_LC_SYS_USE_SYSTEM` or
+`AWS_LC_SYS_STATIC`, including target-specific forms, uses a plain string
+instead of a table. Remove those entries before packaging.
+
 ### Rehearse Sigstore verification offline
 
 Run `scripts/check.sh release-proof` from a public checkout on x86-64 Linux.
