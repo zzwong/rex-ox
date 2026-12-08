@@ -89,7 +89,15 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 
 ## Install
 
-Download the package for your system from the [latest release](https://github.com/zzwong/rex-ox/releases/latest) and install it with your package manager. Each package contains both clients, `rex-gui` and `rex-tui`. You also need a Rex server.
+```sh
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
+```
+
+The installer needs `curl` and `jq`. It uses a system package on x86-64 Ubuntu, Debian, and Fedora, and a per-user tarball on other glibc systems and on AArch64. It prints the versions of `rex-gui` and `rex-tui` after installation. Run the same command again to upgrade. See [One-line install](docs/releasing.md#one-line-install) for options and verification. You also need a Rex server.
+
+### Manual install
+
+Download the package for your system from the [latest release](https://github.com/zzwong/rex-ox/releases/latest) and install it with your package manager.
 
 On Ubuntu 24.04 or Debian 13 (x86-64):
 

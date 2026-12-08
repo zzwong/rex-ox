@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check required CI jobs, preview isolation and native candidate handoffs."""
+"""Check required CI jobs, Pages publishing, and release handoffs."""
 
 from datetime import datetime, timezone
 import hashlib
@@ -22,6 +22,7 @@ CI = PUBLIC / "ci.yml"
 PREVIEW = PUBLIC / "release.yml"
 PACKAGE = PUBLIC / "package-linux.yml"
 DISPATCH = PUBLIC / "release-linux.yml"
+PAGES = PUBLIC / "pages.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
@@ -33,7 +34,7 @@ class WorkflowTests(unittest.TestCase):
     # not these workflows, decides which repositories may use their own runners.
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
-        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH})
+        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH, PAGES})
         for path, runners in ((CI, [runner] * 2),
                               (PREVIEW, ["${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3),
                               (PACKAGE, [runner])):
@@ -45,12 +46,130 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|id-token:|:[ \t]*write\b")
 
     def test_public_workflows_do_not_name_the_runner_pool(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH):
+        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES):
             with self.subTest(workflow=path.name):
                 text = path.read_text()
                 self.assertNotRegex(text, r"(?m)^ +runs-on:[ \t]*\[")
                 self.assertNotIn("self-hosted", text)
                 self.assertNotIn("rex-ox-lab-", text)
+
+    def pages_jobs(self):
+        header, jobs = PAGES.read_text().split("\njobs:\n", 1)
+        sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
+        self.assertEqual(sections[1::2], ["stage", "deploy"])
+        return header, *sections[2::2]
+
+    def test_pages_only_admits_published_releases_and_main_dispatches(self):
+        header, stage, deploy = self.pages_jobs()
+        self.assertEqual(header.split("\non:\n", 1)[1].split("\npermissions:", 1)[0].strip("\n"),
+                         "  release:\n    types: [published]\n  workflow_dispatch:")
+        self.assertIn("\nconcurrency:\n  group: github-pages\n  queue: max\n", header)
+        condition = stage.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertEqual(" ".join(condition.split()),
+                         "github.repository == 'zzwong/rex-ox' && github.run_attempt == '1' && "
+                         "((github.event_name == 'release' && github.ref_type == 'tag' && "
+                         "!github.event.release.draft && !github.event.release.prerelease) || "
+                         "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))")
+        self.assertIn("    outputs:\n      publish: ${{ steps.source.outputs.publish }}\n", stage)
+        self.assertIn("    needs: stage\n", deploy)
+        self.assertIn("    if: github.run_attempt == '1' && needs.stage.outputs.publish == 'true'\n", deploy)
+
+    def test_pages_source_gate_checks_exact_tag_ref_and_latest_release(self):
+        _, stage, _ = self.pages_jobs()
+        source = re.split(r"(?m)^      - ", stage)[1]
+        self.assertIn("        id: source\n", source)
+        self.assertIn("        shell: bash\n", source)
+        self.assertIn("          GH_TOKEN: ${{ github.token }}\n"
+                      "          RELEASE_ID: ${{ github.event.release.id }}\n"
+                      "          RELEASE_TAG: ${{ github.event.release.tag_name }}\n", source)
+        script = textwrap.dedent(source.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            gh = Path(temp) / "gh"
+            gh.write_text('''#!/bin/bash
+set -eu
+[[ $GH_TOKEN == fixture && $# == 6 && $1 == api && $2 == --hostname && $3 == github.com &&
+   $4 == repos/zzwong/rex-ox/releases/latest && $5 == --jq && $6 == '[.id, .tag_name] | @tsv' ]]
+printf '%s\\n' "$LATEST_RELEASE"
+exit "$API_STATUS"
+''')
+            gh.chmod(0o755)
+            output = Path(temp) / "output"
+            env = {"PATH": f"{temp}:{os.defpath}", "GITHUB_OUTPUT": str(output), "GH_TOKEN": "fixture",
+                   "GITHUB_EVENT_NAME": "release", "GITHUB_REF": "refs/tags/v2.3.4", "RELEASE_ID": "42",
+                   "RELEASE_TAG": "v2.3.4", "LATEST_RELEASE": "42\tv2.3.4", "API_STATUS": "0"}
+            for name, update, status, allowed in (
+                ("latest", {}, 0, True),
+                ("older", {"LATEST_RELEASE": "43\tv2.4.0"}, 0, False),
+                ("different release at the same tag", {"LATEST_RELEASE": "43\tv2.3.4"}, 0, False),
+                ("same release with a changed tag", {"LATEST_RELEASE": "42\tv2.4.0"}, 0, False),
+                ("API unavailable", {"API_STATUS": "1"}, 1, False),
+                ("mismatched ref", {"GITHUB_REF": "refs/tags/v2.4.0", "API_STATUS": "1"}, 0, False),
+                ("main dispatch", {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+                                   "API_STATUS": "1"}, 0, True),
+                ("case-mismatched dispatch", {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/Main",
+                                              "API_STATUS": "1"}, 0, False),
+                ("tag dispatch", {"GITHUB_EVENT_NAME": "workflow_dispatch", "API_STATUS": "1"}, 0, False),
+            ):
+                with self.subTest(case=name):
+                    output.unlink(missing_ok=True)
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env | update,
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(output.read_text() if output.exists() else "", "publish=true\n" if allowed else "")
+            for tag in ("v2.3", "v2.3.4-rc.1", "v2.3.4+build", "v02.3.4", "V2.3.4", "rehearsal-linux-234"):
+                with self.subTest(tag=tag):
+                    output.unlink(missing_ok=True)
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                                            env=env | {"GITHUB_REF": f"refs/tags/{tag}", "RELEASE_TAG": tag, "API_STATUS": "1"},
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(output.exists())
+
+    def test_pages_stages_only_the_exact_installer_and_index(self):
+        _, stage, _ = self.pages_jobs()
+        source, checkout, files, upload = re.split(r"(?m)^      - ", stage)[1:]
+        self.assertNotRegex(source, r"(?m)^        if:")
+        for step in (checkout, files, upload):
+            self.assertIn("        if: steps.source.outputs.publish == 'true'\n", step)
+        self.assertEqual(textwrap.dedent(checkout.split("        with:\n", 1)[1]).strip(),
+                         "ref: ${{ github.sha }}\npersist-credentials: false")
+        self.assertIn("        shell: bash\n", files)
+        self.assertIn("        with:\n          path: ${{ runner.temp }}/pages\n", upload)
+        script = textwrap.dedent(files.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "scripts").mkdir()
+            runner_temp = root / "runner temp"
+            runner_temp.mkdir()
+            installer = b"#!/bin/sh\r\n# Fixture installer\r\nexit 13"
+            (root / "scripts/install.sh").write_bytes(installer)
+            (root / "scripts/other.sh").write_bytes(b"Not part of the site.\n")
+            subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root, check=True, timeout=5,
+                           env={"PATH": os.defpath, "RUNNER_TEMP": str(runner_temp)})
+            site = runner_temp / "pages"
+            self.assertEqual({path.name for path in site.iterdir()}, {"install.sh", "index.html"})
+            self.assertEqual((site / "install.sh").read_bytes(), installer)
+            self.assertIn('href="https://github.com/zzwong/rex-ox"', (site / "index.html").read_text())
+
+    def test_pages_pins_actions_and_limits_permissions(self):
+        header, stage, deploy = self.pages_jobs()
+        self.assertIn("\npermissions: {}\n", header)
+        for job, permissions in ((stage, "      contents: read\n"),
+                                 (deploy, "      pages: write\n      id-token: write\n")):
+            self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", job), ["ubuntu-24.04"])
+            self.assertEqual(re.findall(r"(?m)^    permissions:\n((?:      .+\n)+)", job), [permissions])
+        self.assertNotIn("environment:", stage)
+        self.assertIn("    environment:\n      name: github-pages\n", deploy)
+        self.assertNotRegex(header + stage + deploy, r"pull_request|secrets\.|continue-on-error")
+        self.assertEqual((header + stage + deploy).count("github.token"), 1)
+        self.assertEqual(re.findall(r"(?m)^ +(?:- )?uses: (.+)$", stage), [
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+            "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0",
+        ])
+        self.assertEqual(re.findall(r"(?m)^ +(?:- )?uses: (.+)$", deploy), [
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1",
+        ])
+        self.assertNotRegex(deploy, r"(?m)^ +run:")
 
     def test_hosted_package_preview_is_manual_only(self):
         triggers = PREVIEW.read_text().split("permissions:", 1)[0]
@@ -1020,7 +1139,7 @@ esac
                 self.assertEqual(args.args, (timezone.utc,))
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD, VERIFY, RESTORE):
+        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES, BUILD, VERIFY, RESTORE):
             with self.subTest(file=path.name):
                 text = path.read_text()
                 for uses in re.findall(r"(?m)^ +(?:- )?uses: (\S+)", text):

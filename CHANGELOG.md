@@ -5,6 +5,10 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+### Added
+
+- Install or upgrade both clients with the one-line installer in the README.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added

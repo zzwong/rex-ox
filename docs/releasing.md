@@ -327,7 +327,10 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    gh api repos/zzwong/rex-ox/immutable-releases --jq .enabled
    ```
 
-   Require `true`. Only the maintainer chooses **Publish release**.
+   Require `true`. Only the maintainer chooses **Publish release**. The
+   Pages workflow deploys the one-line installer from the published tag
+   when that release is the latest. For the first deploy, run
+   **Publish installer to GitHub Pages** from `main`.
 7. Check the published release by tag:
 
    ```sh
@@ -372,6 +375,25 @@ for one tag, but that does not prevent writes outside the workflow.
 
 ## Installing a binary release
 
+### One-line install
+
+The [README installer](../README.md#install) needs `curl` and `jq`. It
+installs the latest release, or the exact tag you pass with
+`sh -s -- --version vX.Y.Z` in place of `sh`. Pass `--tarball` the same way
+to choose a per-user install. Tarball installs need the runtime libraries
+listed below. Run the same command with the same install roots to upgrade.
+Close both clients before upgrading a tarball install. The installer
+switches both clients and desktop files to the new tarball at once. It stops if it finds an exact-tag install at those roots. Keep
+using the original installer for `--status` and recovery.
+
+The one-line installer has the same trust as a manual download from
+GitHub. It always checks SHA-256 and checks the manifest signature only
+when `cosign` is on `PATH`. With Cosign present, a failed signature check
+stops the install. For pinned tools and stricter offline verification, use
+the exact-tag installer below.
+
+### Exact-tag installer
+
 If a [release](https://github.com/zzwong/rex-ox/releases) lists a package
 for your system, verify it before installing. `v1.0.0` is source only.
 Do not use the `v1.0.0` checksum installer. `SHA256SUMS`,
@@ -388,8 +410,8 @@ curl -q --proto '=https' --tlsv1.2 -fO \
     "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
 ```
 
-Stop if the download fails. Do not follow redirects or pipe the script into
-a shell. You trust GitHub and the project account that controls the tagged
+Stop if the download fails. Do not follow redirects or pipe this exact-tag
+installer into a shell. You trust GitHub and the project account that controls the tagged
 source. The installer script is unsigned. Signatures identify the workflow
 that signed the manifests. They cannot tell you whether the project account
 is compromised. Release notes remain editable even on immutable releases
@@ -558,6 +580,7 @@ sync:
 - `scripts/recovery-pins-v1.txt`: if the rendered recovery script changes,
   add its reviewed digest and keep earlier pins.
 - `scripts/install-release.sh`: regenerate the installer.
+- `scripts/install.sh`: update the embedded root and signer if they change.
 - `docs/releasing.md`: update the expiry date in this guide.
 - `scripts/release/assemble-draft.py`: update the expiry date in the notes
   template.
