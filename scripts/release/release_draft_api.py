@@ -111,7 +111,7 @@ def require_absent(api, tag):
 def require_draft(release, identifier, plan):
     if not (release_id(release) == identifier and release.get("draft") is True and release.get("prerelease") is False
             and release.get("tag_name") == plan.tag and release.get("name") == plan.title and release.get("body") == plan.notes):
-        raise ValueError("The release ID, draft state, tag, title or notes differ from the reviewed draft.")
+        raise ValueError("The release ID, draft or prerelease state, tag, title, or notes differ from the reviewed draft.")
 
 
 def require_attachment(record, asset):
@@ -121,60 +121,72 @@ def require_attachment(record, asset):
     observed = record.get("digest")
     if observed is not None and observed != f"sha256:{asset.digest}":
         raise ValueError(f"GitHub reported a different SHA-256 for {asset.name}.")
-    return observed
 
 
-def write_and_audit(api, plan, *, last_check, open_asset, hash_stream, record_id, confirm_source):
-    if plan.mode != "release" or plan.tag == "v1.0.0":
-        raise ValueError("Draft creation requires a release tag other than v1.0.0.")
-    with ExitStack() as stack:
-        # Check all staged bytes before the first write. Upload those same open files.
-        streams = [stack.enter_context(open_asset(asset)) for asset in plan.assets]
-        known_releases = require_absent(api, plan.tag)
-        last_check()
-        return create_and_audit(api, plan, streams, known_releases, hash_stream, record_id, confirm_source)
-
-
-def create_and_audit(api, plan, streams, known_releases, hash_stream, record_id, confirm_source):
+def write_and_audit(api, plan, *, last_check, open_asset, hash_stream, record_id, confirm_source, report_success):
+    if plan.tag == "v1.0.0":
+        raise ValueError("v1.0.0 is source only. Do not create a binary draft for this tag.")
+    if plan.mode != "release":
+        raise ValueError("Draft creation requires release mode.")
+    creating, identifier = False, None
     try:
-        created = api.create(plan)
-        identifier = release_id(created)
-    except ValueError as error:
-        raise ValueError(f"Draft creation did not return a confirmed ID. Inspect all releases before doing anything else. Do not retry. {error}") from None
+        with ExitStack() as stack:
+            # Check all staged bytes before the first write. Upload those same open files.
+            streams = [stack.enter_context(open_asset(asset)) for asset in plan.assets]
+            last_check()
+            known_releases = require_absent(api, plan.tag)
+            creating = True
+            created = api.create(plan)
+            identifier = release_id(created)
+            record_id(identifier)
+            if identifier in known_releases:
+                raise ValueError("The create response identified a release that already existed.")
+            require_draft(created, identifier, plan)
+            if created.get("assets") != []:
+                raise ValueError("The newly created draft is not empty.")
+            url = upload_and_audit(api, plan, identifier, streams, hash_stream)
+            # Release records name the tag, not the commit the live ref resolves to.
+            confirm_source()
+    except Exception as error:
+        # After POST, keep recovery guidance even for an unexpected local error.
+        detail = f" {error}" if isinstance(error, ValueError) else ""
+        if identifier is not None:
+            raise ValueError(f"Draft {identifier} did not pass read-back. Do not retry or publish it.{detail}") from None
+        if creating:
+            raise ValueError("Draft creation did not return a confirmed ID. Inspect all releases before doing anything else. "
+                             f"Do not retry or publish a draft from this attempt.{detail}") from None
+        raise
     try:
-        record_id(identifier)
-        if identifier in known_releases:
-            raise ValueError("The create response identified a release that already existed.")
-        require_draft(created, identifier, plan)
-        if created.get("assets") != []:
-            raise ValueError("The newly created draft is not empty.")
-        ids = {}
-        for asset, stream in zip(plan.assets, streams, strict=True):
-            uploaded = api.upload(identifier, asset, stream)
-            ids[asset.name] = release_id(uploaded)
-            require_attachment(uploaded, asset)
-        records = api.list(f"/{identifier}/assets")
-        if any(not isinstance(item.get("name"), str) for item in records):
-            raise ValueError("GitHub returned attachment records without valid names.")
-        attachments = {item["name"]: item for item in records}
-        if (len(records) != len(ids) or attachments.keys() != ids.keys() or len(set(ids.values())) != len(ids)):
-            raise ValueError("The draft does not have the exact approved attachment set.")
-        for asset in plan.assets:
-            attachment = attachments[asset.name]
-            asset_id = release_id(attachment)
-            if asset_id != ids[asset.name]:
-                raise ValueError(f"The attachment ID changed for {asset.name}.")
-            if require_attachment(attachment, asset) is None and api.download_digest(asset_id, asset.size, hash_stream) != asset.digest:
-                raise ValueError(f"The downloaded SHA-256 differs for {asset.name}.")
-        release = api.get(identifier)
-        require_draft(release, identifier, plan)
-        url = release.get("html_url")
-        prefix = f"https://github.com/{REPO}/releases/tag/"
-        if not isinstance(url, str) or not url.startswith(prefix) or not re.fullmatch(
-                rf"(?:{re.escape(plan.tag)}|untagged-[0-9a-f]{{1,64}})", url[len(prefix):]):
-            raise ValueError("GitHub did not return a draft URL for this repository.")
-        # Release records name the tag, not the commit the live ref resolves to.
-        confirm_source()
-        return url
-    except (OSError, ValueError) as error:
-        raise ValueError(f"Draft {identifier} did not pass read-back. Do not retry or publish it. {error}") from None
+        report_success(url)
+    except Exception:
+        raise ValueError(f"Draft {identifier} passed read-back, but the job could not write the summary. Do not retry or publish it.") from None
+
+
+def upload_and_audit(api, plan, identifier, streams, hash_stream):
+    ids = {}
+    for asset, stream in zip(plan.assets, streams, strict=True):
+        uploaded = api.upload(identifier, asset, stream)
+        ids[asset.name] = release_id(uploaded)
+        require_attachment(uploaded, asset)
+    records = api.list(f"/{identifier}/assets")
+    if any(not isinstance(item.get("name"), str) for item in records):
+        raise ValueError("GitHub returned attachment records without valid names.")
+    attachments = {item["name"]: item for item in records}
+    if (len(records) != len(ids) or attachments.keys() != ids.keys() or len(set(ids.values())) != len(ids)):
+        raise ValueError("The draft does not have the exact approved attachment set.")
+    for asset in plan.assets:
+        attachment = attachments[asset.name]
+        if release_id(attachment) != ids[asset.name]:
+            raise ValueError(f"The attachment ID changed for {asset.name}.")
+        require_attachment(attachment, asset)
+    for asset in plan.assets:
+        if api.download_digest(ids[asset.name], asset.size, hash_stream) != asset.digest:
+            raise ValueError(f"The downloaded SHA-256 differs for {asset.name}.")
+    release = api.get(identifier)
+    require_draft(release, identifier, plan)
+    url = release.get("html_url")
+    prefix = f"https://github.com/{REPO}/releases/tag/"
+    if not isinstance(url, str) or not url.startswith(prefix) or not re.fullmatch(
+            rf"(?:{re.escape(plan.tag)}|untagged-[0-9a-f]{{1,64}})", url[len(prefix):]):
+        raise ValueError("GitHub did not return a draft URL for this repository.")
+    return url

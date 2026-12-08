@@ -34,6 +34,13 @@ packages = load("prepare-manifests")
 proofs = load("check-proofs")
 receipt = packages.receipt
 
+# Reviewed recipient instructions must land with the production installer policy.
+RECIPIENT_VERIFICATION_NOTES = None
+RECIPIENT_VERIFICATION_PLACEHOLDER = (
+    "**Do not publish: recipient signature verification instructions are pending.** "
+    "Replace this placeholder in reviewed source after the production installer policy is approved."
+)
+
 
 @dataclass(frozen=True)
 class Attachment:
@@ -56,9 +63,21 @@ class Draft:
     assets: tuple[Attachment, ...]
 
 
-def notes(version, commit, x86_glibc, arm_glibc):
+def notes(version, commit, x86_receipt, arm_receipt):
+    # A change to package qualification must not silently change what the notes claim.
+    install_checks = {
+        "x86_64": ["debian-13-deb-fresh", "debian-13-deb-upgrade", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
+                   "ubuntu-24.04-deb-regression", "ubuntu-24.04-deb-upgrade", "ubuntu-24.04-tar-r30"],
+        "aarch64": ["ubuntu-24.04-tar-r20", "ubuntu-24.04-tar-r30"],
+    }
+    for source_receipt in (x86_receipt, arm_receipt):
+        if sorted(source_receipt["qualification"]) != install_checks[source_receipt["arch"]]:
+            raise ValueError("The release notes install checks do not match the verified package receipts.")
+    x86_glibc, arm_glibc = x86_receipt["glibc"], arm_receipt["glibc"]
     x86, arm = (proofs.documents(version)[arch][0] for arch in ("x86", "arm"))
     deb = proofs.documents(version)["deb"][0]
+    x86_tar = f"rex-ox-{version}-linux-x86_64.tar.gz"
+    arm_tar = f"rex-ox-{version}-linux-aarch64.tar.gz"
     rpm = f"rex-ox-{version}-1.x86_64.rpm"
     deb_package = f"rex-ox_{version}-1_amd64.deb"
     return f"""These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
@@ -71,29 +90,31 @@ Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0`
 |---|---|---|
 | x86-64 tarball | {x86_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r30 |
 | AArch64 tarball | {arm_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r30 and with a client cap at r20 |
-| Fedora x86-64 RPM | {x86_glibc} | Install, run and remove on Fedora 44 |
-| amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the source-built `v1.0.0` baseline on Ubuntu 24.04 and Debian 13; Ubuntu regression check |
+| Fedora x86-64 RPM | {x86_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
+| amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the source-built `v1.0.0` baseline on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
 
 The glibc versions describe the client binaries. The RPM and Debian package managers also check system dependencies. There is no AArch64 RPM or Debian package. The desktop checks use X11 in containers; they do not qualify Wayland or hardware rendering.
 
 ## Verify before installing
 
-From the download directory, run `sha256sum --strict -c CHECKSUM`, replacing `CHECKSUM` with the file for your package. A checksum checks the bytes, not who built them.
+Download `PACKAGE` and `CHECKSUM` from the table into the same directory, then run `sha256sum --strict -c CHECKSUM`. A checksum checks the file bytes, not who built the package.
 
-| Package | Checksum file | `ARCH KIND` | Signed manifest (`MANIFEST`) |
-|---|---|---|---|
-| x86-64 tarball | `SHA256SUMS` | `x86_64 tar` | `{x86}` |
-| AArch64 tarball | `SHA256SUMS-aarch64` | `aarch64 tar` | `{arm}` |
-| Fedora x86-64 RPM | `{rpm}.sha256` | `x86_64 rpm` | `{x86}` |
-| amd64 Debian package | `{deb_package}.sha256` | `x86_64 deb` | `{deb}` |
+| Package | File (`PACKAGE`) | Checksum file (`CHECKSUM`) | `ARCH KIND` | Signed manifest (`MANIFEST`) |
+|---|---|---|---|---|
+| x86-64 tarball | `{x86_tar}` | `SHA256SUMS` | `x86_64 tar` | `{x86}` |
+| AArch64 tarball | `{arm_tar}` | `SHA256SUMS-aarch64` | `aarch64 tar` | `{arm}` |
+| Fedora x86-64 RPM | `{rpm}` | `{rpm}.sha256` | `x86_64 rpm` | `{x86}` |
+| amd64 Debian package | `{deb_package}` | `{deb_package}.sha256` | `x86_64 deb` | `{deb}` |
 
-For signature verification, obtain the approved policy (`POLICY`) and trusted root (`TRUSTED_ROOT`) independently of this release. Use the reviewed source and pinned Cosign from the [offline verification guide](https://github.com/{REPO}/blob/{commit}/docs/releasing.md#verify-a-sigstore-release-offline). The proof is the manifest filename with `.sigstore.json` appended. Use the table to fill in `ARCH KIND` and `MANIFEST`, and pass the exact local package filename as `PACKAGE`:
+{RECIPIENT_VERIFICATION_NOTES or RECIPIENT_VERIFICATION_PLACEHOLDER}
+
+As an extra check with the GitHub CLI, run:
 
 ```sh
-python3 -I -B scripts/release_verify.py {version} ARCH KIND MANIFEST MANIFEST.sigstore.json PACKAGE --sigstore-policy POLICY --trusted-root TRUSTED_ROOT
+gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/v{version}
 ```
 
-As an extra check, run `gh attestation verify PACKAGE --repo {REPO}` with the local package filename. GitHub build provenance does not replace the signed manifests or approve installer trust.
+This command rejects attestations from rehearsal refs. GitHub build provenance does not replace the signed manifests or approve installer trust.
 """
 
 
@@ -136,7 +157,7 @@ def assemble(scratch, env):
     for asset in assets:
         asset.path.chmod(0o400)
     x86, arm = (handoff[0] for handoff in handoffs)
-    return Draft(mode, tag, commit, f"Rex Ox v{version}", notes(version, commit, x86["glibc"], arm["glibc"]),
+    return Draft(mode, tag, commit, f"Rex Ox v{version}", notes(version, commit, x86, arm),
                  tuple(sorted(assets, key=lambda asset: asset.name)))
 
 
@@ -164,12 +185,14 @@ def admit(env, *, writing):
                 or env.get("PROOF_ATTEMPT") != env["GITHUB_RUN_ATTEMPT"]):
             raise ValueError("Draft creation requires ENABLE_BINARY_DRAFTS=true and a signed release inventory from this attempt.")
         fields(env, ("REVIEW_SHA",), DIGEST)
+        if not RECIPIENT_VERIFICATION_NOTES:
+            raise ValueError("Draft creation is blocked until reviewed recipient signature verification instructions replace the release notes placeholder.")
 
 
 def check_run(env, *, writing):
     repo_id = current_attempt(env, writing=writing)
     check_artifacts(env, signed=True, repo_id=repo_id)
-    if env["MODE"] == "release" and env.get("ENABLE_BINARY_DRAFTS") == "true":
+    if env["MODE"] == "release" and env.get("ENABLE_BINARY_DRAFTS") == "true" and RECIPIENT_VERIFICATION_NOTES:
         return draft_environment(env, writing=writing)
     return ""
 
@@ -186,13 +209,13 @@ def summary(plan, env, review, *, url=None):
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
         if url:
             print(f"## [Draft release]({url})\n\nRead-back passed for all 14 attachments. The draft is unpublished. "
-                  "Review the notes and check the attachment digests again before publishing.\n", file=stream)
+                  "Review the notes and check the live tag and attachment digests again before using **Publish release**.\n", file=stream)
         elif plan.mode == "rehearse":
             print("## Rehearsal: proposed release draft\n\nNo release or draft was created. "
                   "The proposed notes describe the version, but these proofs authenticate the rehearsal tag only.\n", file=stream)
         else:
-            print("## Verified release inventory\n\nReview this exact run attempt, the attachment digests and the notes. "
-                  "Draft approval, when enabled, permits one new unpublished draft.\n", file=stream)
+            print("## Verified release inventory\n\nNo release or draft was created. Review this exact run attempt, "
+                  "the attachment digests, and the notes. Draft approval, when enabled, permits one new unpublished draft.\n", file=stream)
         print(f"Source: `{plan.tag}` at `{plan.commit}`. Build run {env['GITHUB_RUN_ID']}, attempt {env['GITHUB_RUN_ATTEMPT']}. "
               f"Tag CI run {env['CI_RUN']}, attempt {env['CI_ATTEMPT']}. Review SHA-256: `{review}`.\n", file=stream)
         print("| Handoff | Artifact ID | Archive SHA-256 |\n|---|---:|---|", file=stream)
@@ -241,18 +264,18 @@ def finish(scratch, env, *, writing):
         raise ValueError("The draft no longer matches the reviewed environment, inputs, notes or attachments. Dispatch again.")
 
     def last_check():
-        # GitHub enforces deployment approval on this job. Check that the same
-        # prerequisites still hold after listing releases and before the POST.
+        # GitHub enforces deployment approval on this job. Recheck the same
+        # prerequisites before listing releases for the create-only request.
         admit(env, writing=True)
         if check_run(env, writing=True) != environment:
             raise ValueError("The draft environment or reviewer changed after review. Dispatch again.")
         check_source(env, scratch)
         check_ci(env)
 
-    url = write_and_audit(GitHubReleaseAPI(env), plan, last_check=last_check, open_asset=open_asset,
-                          hash_stream=receipt.stream_sha256, record_id=lambda identifier: record_id(identifier, env),
-                          confirm_source=lambda: check_source(env, scratch))
-    summary(plan, env, review, url=url)
+    write_and_audit(GitHubReleaseAPI(env), plan, last_check=last_check, open_asset=open_asset,
+                    hash_stream=receipt.stream_sha256, record_id=lambda identifier: record_id(identifier, env),
+                    confirm_source=lambda: check_source(env, scratch),
+                    report_success=lambda url: summary(plan, env, review, url=url))
 
 
 def main():
@@ -284,7 +307,7 @@ def main():
     except KeyError:
         sys.exit("Check release draft: Required workflow inputs are missing.")
     except (OSError, subprocess.SubprocessError, BadZipFile):
-        sys.exit("Check release draft: Could not read the approved files or complete a GitHub check. Inspect the run before retrying any step.")
+        sys.exit("Check release draft: Could not read the approved files, write the summary, or complete a GitHub check. Inspect the run and releases before starting a new dispatch; do not retry a write step.")
     except ValueError as error:
         sys.exit(f"Check release draft: {error}")
 

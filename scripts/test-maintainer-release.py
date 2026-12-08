@@ -8,6 +8,7 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -1157,6 +1158,7 @@ class DraftFixture(HandoffTest, ApprovalFixture):
     def setUp(self):
         super().setUp()
         self.draft = load_draft()
+        self.enterContext(patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", "Synthetic recipient verification instructions."))
         self.api = sys.modules["release_draft_api"]
         self.inputs = sys.modules["release_inputs"]
         self.runner = self.temp / "runner"
@@ -1175,9 +1177,9 @@ class DraftFixture(HandoffTest, ApprovalFixture):
         self.uploads = {}
         self.fail_upload = None
         self.create_status = 201
-        self.read_asset = None
+        self.changed_asset_bytes = {}
         self.change_readback = lambda records: records
-        self.after_list = None
+        self.last_listing = None
         self.draft_id = 601
         self.enterContext(chdir(self.cwd))
         self.stub("gh", '''
@@ -1332,6 +1334,7 @@ class DraftTests(DraftFixture):
                     fixture.assertNotIn("Authorization", headers)
                 endpoint = f"/{fixture.api.RELEASES}"
                 if (method, host, path) == ("POST", fixture.api.API, endpoint):
+                    fixture.assertEqual(fixture.queries.read_text().splitlines(), fixture.last_listing)
                     data = json.loads(body)
                     fixture.assertEqual(set(data), {"tag_name", "target_commitish", "name", "body", "draft", "prerelease"})
                     fixture.assertIs(data["draft"], True)
@@ -1364,12 +1367,16 @@ class DraftTests(DraftFixture):
                     self.response = Response(201, record)
                 elif (method, host) == ("GET", fixture.api.API):
                     fixture.assertEqual(headers["Accept"], "application/octet-stream")
-                    filename, data = fixture.read_asset
-                    fixture.assertEqual(path, f"{endpoint}/assets/{fixture.uploads[filename]['id']}")
-                    self.response = Response(302, b"", "https://release-assets.githubusercontent.com/fixture?signature=fixture-token")
+                    prefix = f"{endpoint}/assets/"
+                    fixture.assertTrue(path.startswith(prefix))
+                    identifier = int(path.removeprefix(prefix))
+                    fixture.assertIn(identifier, {record["id"] for record in fixture.uploads.values()})
+                    self.response = Response(302, b"", f"https://release-assets.githubusercontent.com/{identifier}?signature=fixture-token")
                 elif (method, host) == ("GET", "release-assets.githubusercontent.com"):
-                    fixture.assertEqual(path, "/fixture?signature=fixture-token")
-                    self.response = Response(200, fixture.read_asset[1])
+                    names = {f"/{record['id']}?signature=fixture-token": name for name, record in fixture.uploads.items()}
+                    fixture.assertIn(path, names)
+                    name = names[path]
+                    self.response = Response(200, fixture.changed_asset_bytes.get(name, fixture.expected[name]))
                 else:
                     fixture.fail(f"Unexpected request: {method} {host} {path}")
 
@@ -1384,14 +1391,11 @@ class DraftTests(DraftFixture):
     def record_listing(self, env, resource, *, paginate=False):
         if resource == f"releases/{self.draft_id}/assets?per_page=100":
             records = list(self.uploads.values())
-            if self.read_asset:
-                records = [record | {"digest": None} if record["name"] == self.read_asset[0] else record for record in records]
             self.responses[f"--paginate --slurp {self.api.RELEASES}/{self.draft_id}/assets?per_page=100"] = [self.change_readback(records)]
         self.save_responses()
         result = self.inputs.api_get(env, resource, paginate=paginate)
-        if resource == "releases?per_page=100" and self.after_list:
-            self.after_list()
-            self.save_responses()
+        if resource == "releases?per_page=100":
+            self.last_listing = self.queries.read_text().splitlines()
         return result
 
     def check(self):
@@ -1421,14 +1425,20 @@ class DraftTests(DraftFixture):
             self.write()
         self.assertIn("draft release ID 601", stdout.getvalue())
         self.assertEqual(set(self.uploads), set(self.expected))
-        self.assertEqual(len(self.requests), 15)
+        self.assertEqual(len(self.requests), 43)  # 15 POSTs and 14 asset GETs with redirects.
         self.assertEqual(len(self.uploads), 14)
+        self.assertCountEqual(self.requests[15::2], [
+            ("GET", self.api.API, f"/{self.api.RELEASES}/assets/{record['id']}") for record in self.uploads.values()
+        ])
         release = self.responses[f"{self.api.RELEASES}/{self.draft_id}"]
         self.assertEqual(release["name"], "Rex Ox v1.2.3")
         notes = release["body"]
         for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
-                     "Ubuntu regression check", "sha256sum --strict -c", "--sigstore-policy POLICY",
-                     "gh attestation verify PACKAGE --repo zzwong/rex-ox"):
+                     "package regression checks on Ubuntu 24.04", "sha256sum --strict -c", "Synthetic recipient verification instructions.",
+                     "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `SHA256SUMS` |",
+                     "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `SHA256SUMS-aarch64` |",
+                     "gh attestation verify PACKAGE --repo zzwong/rex-ox "
+                     "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3"):
             self.assertIn(text, notes)
         for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs", "example.invalid"):
             self.assertNotIn(text, notes)
@@ -1461,6 +1471,49 @@ class DraftTests(DraftFixture):
                 self.assertNotIn(self.environ, self.queries.read_text())
                 self.assertEqual(self.requests, [])
 
+    def test_refuses_drafting_while_recipient_instructions_are_pending(self):
+        self.check()
+        before = self.queries.read_bytes()
+        result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("recipient signature verification instructions replace the release notes placeholder", result.stderr)
+        self.assertEqual(self.queries.read_bytes(), before)
+        with patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", None):
+            self.refused("recipient signature verification instructions replace the release notes placeholder")
+            self.draft.finish(self.scratch, self.env | {"GITHUB_JOB": "proof-check"}, writing=False)
+        self.assertTrue(Path(self.env["GITHUB_OUTPUT"]).read_text().endswith("draft-ready=false\n"))
+        notes = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
+        self.assertIn("Do not publish: recipient signature verification instructions are pending", notes)
+        self.assertNotIn("obtain the approved policy", notes)
+        self.assertNotIn("/releases?", self.queries.read_text())
+        self.assertEqual(self.requests, [])
+
+    def test_notes_require_the_documented_install_matrix(self):
+        x86 = dict(arch="x86_64", glibc="2.38", qualification=receipt.qualification("x86_64"))
+        arm = dict(arch="aarch64", glibc="2.39", qualification=["ubuntu-24.04-tar-r30"])
+        with self.assertRaisesRegex(ValueError, "install checks do not match the verified package receipts"):
+            self.draft.notes("1.2.3", self.approved, x86, arm)
+
+    def test_v1_0_0_is_source_only_in_shell_and_create_transport(self):
+        ref = "refs/tags/v1.0.0"
+        env = self.env | dict(MODE="release", ENABLE_BINARY_DRAFTS="true", TAG="v1.0.0", VERSION="1.0.0", GITHUB_REF=ref,
+                              GITHUB_WORKFLOW_REF=f"{self.inputs.REPO}/{self.inputs.WORKFLOW}@{ref}",
+                              CLEARED_SOURCE=f"{ref}@{self.approved}", GITHUB_JOB="draft", PROOF_ATTEMPT="2", REVIEW_SHA="a" * 64)
+        message = "v1.0.0 is source only. Do not create a binary draft for this tag."
+        result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        plan = self.draft.Draft("release", "v1.0.0", self.approved, "Rex Ox v1.0.0", "Synthetic source release notes", ())
+
+        def unexpected(*args, **kwargs):
+            self.fail("Source-only tag reached the release write path.")
+
+        with self.assertRaisesRegex(ValueError, re.escape(message)):
+            self.api.write_and_audit(self.api.GitHubReleaseAPI(env), plan, last_check=unexpected, open_asset=unexpected,
+                                     hash_stream=unexpected, record_id=unexpected, confirm_source=unexpected, report_success=unexpected)
+        self.assertFalse(self.queries.exists())
+        self.assertEqual(self.requests, [])
+
     def test_refuses_existing_drafts_or_releases_on_later_authenticated_pages(self):
         self.check()
         for is_draft in (False, True):
@@ -1474,24 +1527,37 @@ class DraftTests(DraftFixture):
 
     def test_refuses_old_review_wrong_guard_or_wrong_producer_without_mutating(self):
         self.check()
-        for key, value in (("PROOF_ATTEMPT", "1"), ("ENABLE_BINARY_DRAFTS", ""), ("GITHUB_JOB", "proof-check"),
-                           ("SOURCE_ATTEMPT", "1"), ("GITHUB_REF_PROTECTED", "false"), ("TAG", "v1.0.0"),
-                           ("SOURCE_SHA", "f" * 40), ("CI_ATTEMPT", "3"), ("REVIEW_SHA", "f" * 64),
-                           ("PROOF_DIGEST", "f" * 64), ("PROOF_ID", "443"), ("ARM_ID", "")):
+        approval = "Draft creation requires ENABLE_BINARY_DRAFTS=true and a signed release inventory from this attempt"
+        source = "Use the release workflow from the admitted protected tag"
+        review = "The draft no longer matches the reviewed environment, inputs, notes or attachments"
+        for key, value, message in (
+            ("PROOF_ATTEMPT", "1", approval), ("ENABLE_BINARY_DRAFTS", "", approval), ("GITHUB_JOB", "proof-check", approval),
+            ("SOURCE_ATTEMPT", "1", "Source admission and both package jobs must run on this attempt"),
+            ("GITHUB_REF_PROTECTED", "false", source), ("SOURCE_SHA", "f" * 40, source),
+            ("CI_ATTEMPT", "3", "The receipt does not match this source, CI attempt"), ("REVIEW_SHA", "f" * 64, review),
+            ("PROOF_DIGEST", "f" * 64, "The proof archive differs from the approved artifact SHA-256"),
+            ("PROOF_ID", "443", "Expected distinct release artifact IDs"), ("ARM_ID", "", "Invalid ARM_ID"),
+        ):
             with self.subTest(key=key):
                 self.stage_handoffs()
-                self.refused(".+", **{key: value})
-        for route, change in ((self.runs, {"run_attempt": 1}), (self.runs, {"head_sha": "f" * 40}),
-                              (self.jobs, {"jobs": self.responses[self.jobs]["jobs"][:-1], "total_count": 5}),
-                              (self.ci, {"run_attempt": 5}), (self.environ, {"can_admins_bypass": True}),
-                              (self.environ, {"id": 78}),
-                              (self.inputs.ENDPOINT + "/actions/artifacts/444", {"id": 445}),
-                              (self.inputs.ENDPOINT + "/actions/artifacts/444", {"digest": "sha256:" + "f" * 64}),
-                              (self.inputs.ENDPOINT + "/actions/artifacts/444", {"name": "linux-manifest-proofs-old-attempt-1"})):
+                self.refused(re.escape(message), **{key: value})
+        attempt = "The release workflow run, source or current attempt changed"
+        proof = self.inputs.ENDPOINT + "/actions/artifacts/444"
+        artifact = "The proof artifact is missing or differs from the verified run, attempt or digest"
+        for route, change, message in (
+            (self.runs, {"run_attempt": 1}, attempt), (self.runs, {"head_sha": "f" * 40}, attempt),
+            (self.jobs, {"jobs": self.responses[self.jobs]["jobs"][:-1], "total_count": 5},
+             "All release prerequisites must pass on this attempt"),
+            (self.ci, {"run_attempt": 5}, "The admitted tag CI run and attempt must still be current and successful"),
+            (self.environ, {"can_admins_bypass": True}, "Check that release-draft requires one user reviewer, blocks admin bypass"),
+            (self.environ, {"id": 78}, "The write job also requires approval"),
+            (proof, {"id": 445}, artifact), (proof, {"digest": "sha256:" + "f" * 64}, artifact),
+            (proof, {"name": "linux-manifest-proofs-old-attempt-1"}, artifact),
+        ):
             with self.subTest(route=route, change=change):
                 self.stage_handoffs()
                 self.responses[route].update(change)
-                self.refused(".+")
+                self.refused(re.escape(message))
         self.stage_handoffs()
         self.responses[self.approvals] = []
         self.refused("requires approval")
@@ -1525,14 +1591,35 @@ class DraftTests(DraftFixture):
                     self.write_metadata("PROOF", new_proofs)
                 self.refused("archive must contain|proof differs|fixture proof|regenerated manifest")
 
-    def test_rechecks_live_tag_and_ci_after_the_listing_before_create(self):
+    def test_rechecks_live_tag_and_ci_before_listing_releases(self):
         self.check()
-        self.after_list = lambda: self.git("tag", "-f", "v1.2.3", self.later)
-        self.refused("live tag")
-        self.git("tag", "-f", "v1.2.3", self.approved)
-        self.stage_handoffs()
-        self.after_list = lambda: self.responses[self.ci].update(run_attempt=5)
-        self.refused("tag CI")
+        open_asset = self.draft.open_asset
+
+        def open_after_change(asset):
+            if asset.name == "SHA256SUMS":
+                change()
+            return open_asset(asset)
+
+        def change_ci():
+            self.responses[self.ci].update(run_attempt=5)
+            self.save_responses()
+
+        changes = ((lambda: self.git("tag", "-f", "v1.2.3", self.later), "live tag"), (change_ci, "tag CI"))
+        for change, message in changes:
+            with self.subTest(message=message):
+                self.stage_handoffs()
+                with patch.object(self.draft, "open_asset", side_effect=open_after_change):
+                    self.refused(message)
+                self.assertIsNone(self.last_listing)
+                self.git("tag", "-f", "v1.2.3", self.approved)
+
+    def test_refuses_to_upload_to_a_previously_listed_release_id(self):
+        self.check()
+        self.responses[self.listing].append([dict(id=self.draft_id, tag_name="v1.2.2", draft=True)])
+        with self.assertRaisesRegex(ValueError, "Draft 601.*Do not retry or publish.*already existed"):
+            self.write()
+        self.assertEqual(self.requests, [("POST", self.api.API, f"/{self.api.RELEASES}")])
+        self.assertEqual(self.uploads, {})
 
     def test_conflict_or_uncertain_create_is_never_retried(self):
         self.check()
@@ -1563,12 +1650,13 @@ class DraftTests(DraftFixture):
         self.assertNotIn("Read-back passed", summary)
 
     def test_missing_service_digest_uses_authenticated_download_by_asset_id(self):
-        name, data = next(iter(self.expected.items()))
-        self.read_asset = (name, data)
         self.check()
+        self.change_readback = lambda records: [records[0] | {"digest": None}, *records[1:]]
         self.write()
-        self.assertEqual([request[:2] for request in self.requests[-2:]],
-                         [("GET", self.api.API), ("GET", "release-assets.githubusercontent.com")])
+        name = next(iter(self.uploads))
+        identifier = self.uploads[name]["id"]
+        self.assertIn(("GET", self.api.API, f"/{self.api.RELEASES}/assets/{identifier}"), self.requests)
+        self.assertEqual(len(self.requests), 43)
 
     def test_read_back_refuses_a_tag_moved_during_upload(self):
         self.check()
@@ -1580,8 +1668,48 @@ class DraftTests(DraftFixture):
         self.change_readback = move_tag
         with self.assertRaisesRegex(ValueError, "Draft 601 did not pass read-back.*live tag"):
             self.write()
-        self.assertEqual(len(self.requests), 15)
+        self.assertEqual(len(self.requests), 43)
         self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_source_check_timeout_after_upload_names_draft_and_forbids_retry(self):
+        self.check()
+        run = subprocess.run
+
+        def expire_source_check(args, **kwargs):
+            if self.uploads and args[:2] == ["bash", SCRIPTS / "approved-source.sh"]:
+                raise subprocess.TimeoutExpired(args, 120, stderr="fixture-token")
+            return run(args, **kwargs)
+
+        with patch.object(self.inputs.subprocess, "run", side_effect=expire_source_check), self.assertRaisesRegex(
+                ValueError, "Draft 601 did not pass read-back. Do not retry or publish it.*live tag") as error:
+            self.write()
+        self.assertNotIn("fixture-token", str(error.exception))
+        self.assertEqual(sum(method == "POST" for method, *_ in self.requests), 15)
+        self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_initial_summary_failure_names_draft_and_stops_before_uploads(self):
+        self.check()
+        with self.assertRaisesRegex(ValueError, "Draft 601 did not pass read-back. Do not retry or publish it"):
+            self.write(GITHUB_STEP_SUMMARY=str(self.temp))
+        self.assertEqual(self.requests, [("POST", self.api.API, f"/{self.api.RELEASES}")])
+        self.assertEqual(self.uploads, {})
+
+    def test_summary_failure_after_read_back_names_draft_and_forbids_retry(self):
+        self.check()
+        with patch.object(self.draft, "summary", side_effect=OSError("fixture-token")), self.assertRaisesRegex(
+                ValueError, "Draft 601.*Do not retry or publish it") as error:
+            self.write()
+        self.assertNotIn("fixture-token", str(error.exception))
+        self.assertEqual(sum(method == "POST" for method, *_ in self.requests), 15)
+        self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_generic_cli_error_does_not_suggest_retrying_a_write_step(self):
+        missing = self.runner / "release-draft.absent00"
+        result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", missing], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Inspect the run and releases before starting a new dispatch; do not retry a write step.", result.stderr)
+        self.assertFalse(self.queries.exists())
+        self.assertEqual(self.requests, [])
 
     def test_read_back_refuses_a_missing_duplicate_or_wrong_digest_attachment(self):
         self.check()
@@ -1599,11 +1727,12 @@ class DraftTests(DraftFixture):
 
     def test_read_back_refuses_bytes_that_differ_at_the_same_size(self):
         name, data = next(iter(self.expected.items()))
-        self.read_asset = (name, b"Z" + data[1:])
+        self.changed_asset_bytes[name] = b"Z" + data[1:]
         self.check()
         with self.assertRaisesRegex(ValueError, "downloaded SHA-256 differs") as error:
             self.write()
-        self.assertEqual(len(self.requests), 17)
+        self.assertEqual(self.uploads[name]["digest"], f"sha256:{hashlib.sha256(data).hexdigest()}")
+        self.assertIn(("GET", self.api.API, f"/{self.api.RELEASES}/assets/{self.uploads[name]['id']}"), self.requests)
         self.assertNotIn("fixture-token", str(error.exception))
         self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
 
