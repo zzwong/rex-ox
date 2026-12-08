@@ -2,7 +2,7 @@
 # Exercise anonymous release downloads with a local stand-in for curl.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-installer=${INSTALL_RELEASE_SCRIPT-"$here/scripts/install-release.sh"}
+installer=${INSTALL_RELEASE_SCRIPT-"$here/scripts/fixtures/install-checksum-release.sh"}
 if [ ! -f "$installer" ] || [ ! -r "$installer" ]; then
     printf 'Cannot read the installer under test: %s\n' "$installer" >&2
     exit 2
@@ -12,6 +12,14 @@ trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/tools" "$scratch/legacy" "$scratch/x86-only" "$scratch/dual" "$scratch/home"
 export HOME="$scratch/home"
 export TMPDIR="$scratch"
+
+sh "$here/scripts/install-release.sh" --help | grep -F 'Usage: sh install-release.sh'
+if sh "$here/scripts/install-release.sh" v1.0.0 > "$scratch/refusal" 2>&1; then
+    echo 'FAIL: signed installer did not refuse the source-only release' >&2
+    exit 1
+fi
+grep -Fq 'v1.0.0 is source only' "$scratch/refusal"
+[ ! -e "$HOME/.local" ]
 
 cat > "$scratch/tools/uname" <<'EOF'
 #!/bin/sh

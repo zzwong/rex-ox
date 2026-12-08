@@ -88,8 +88,7 @@ It does not start a package build. **Linux release candidate** builds and
 qualifies packages when dispatched manually. If signing is enabled, it
 pauses for approval to sign the three manifests. If draft creation is also
 enabled, a separate approval can create an unpublished draft. The workflow
-does not publish the draft, edit or delete existing releases, or change
-the shipped installer.
+never publishes the draft or changes an existing release.
 
 1. Review the exact commit on protected `main`. Require tag rulesets that
    restrict creation, updates, and deletion for rehearsal and release tags.
@@ -99,9 +98,19 @@ the shipped installer.
    need a version newer than `1.0.0` for the Debian upgrade test. Wait for
    both required CI jobs (`checks` and `dependencies`) on the tag push to
    pass on the same current attempt.
-2. Dispatch **Linux release candidate** on the tag itself. Choose `rehearse`
-   or `release` and enter the full lowercase commit SHA. Use only reviewed
-   source. A read-only token does not make source safe to execute.
+2. Before dispatching in `release` mode, turn on **Enable release
+   immutability** in the repository's GitHub settings. Confirm that the
+   repository API returns `"enabled": true`:
+
+   ```sh
+   gh api repos/zzwong/rex-ox/immutable-releases
+   ```
+
+   Do not dispatch in `release` mode if the check fails or immutability is
+   not enabled. Dispatch **Linux release candidate** on the tag itself.
+   Choose `rehearse` or `release` and enter the full lowercase commit SHA.
+   Use only reviewed source. A read-only token does not make source safe
+   to execute.
 3. Check both package jobs. They build natively on fresh Ubuntu 24.04
    runners. The x86-64 job qualifies the tarball, RPM and Debian package.
    The AArch64 job qualifies its tarball. Both jobs must report immutable
@@ -174,8 +183,8 @@ gh attestation verify PACKAGE --repo zzwong/rex-ox \
 ```
 
 Rehearsal builds carry attestations for rehearsal refs, which this command
-rejects. The Sigstore installer candidate trusts the signed manifests, not
-the GitHub attestations. The shipped checksum installer stays unchanged.
+rejects. GitHub attestations supplement the signed manifests. They do not
+change what you trust when downloading the installer.
 
 The rehearsal summary records the bundle media type, log entry count,
 kind, and version, and whether a signed entry timestamp (SET), inclusion
@@ -207,10 +216,8 @@ This maintainer command does not enroll an installer or trust rehearsal
 signatures for a version tag. Leave `ENABLE_RELEASE_SIGNING` unset until
 the hosted rehearsal and both offline recipient checks pass. When
 approved for production, `ENABLE_RELEASE_SIGNING=true` selects
-`release-sign` on a protected version tag. Once a production installer
-policy is reviewed and approved, verify the version-tag proofs against it
-before publishing a release. Draft verification checks the workflow's
-signing identity; it does not approve a recipient policy.
+`release-sign` on a protected version tag. Before publishing, require both
+native recipient checks to pass with the exact tagged installer.
 
 The signing verifier pins the public [Sigstore TUF target][sigstore-root]
 `trusted_root.json` at SHA-256
@@ -218,9 +225,9 @@ The signing verifier pins the public [Sigstore TUF target][sigstore-root]
 The file includes the Fulcio CAs, CT logs, Rekor keys, and timestamp
 authority chain (though the verifier rejects RFC 3161 timestamps). The
 active Fulcio CA chain expires in 2031. The signing trust review expires
-at the start of `2027-06-01` UTC. Review root rotation, validity, and the
-digest before renewing it. The offline verifier does not refresh TUF
-metadata or enable a production installer policy.
+at 2027-06-01 00:00 UTC. Review root rotation, validity, and the digest
+before renewing it. The offline verifier does not refresh TUF metadata.
+Publish a new release with renewed verification pins before the cutoff.
 
 The signer pins `scripts/release/sigstore-signing-config.json` at SHA-256
 `12c877c486ae518aa1fd8765bb6908233facfcce72a30a9dbaed25d3d3c813b6`.
@@ -233,19 +240,39 @@ at `rekor.sigstore.dev`, with no RFC 3161 timestamp authority.
 [sigstore-root]: https://tuf-repo-cdn.sigstore.dev/14.targets.json
 [sigstore-config]: https://tuf-repo-cdn.sigstore.dev/targets/9711a6d5375706957a4859af31c5866a4474f81f0544f9f4b76c9c4f4c8a539c.signing_config.v0.2.json
 
-### Approve a Linux release draft
+### Check the committed installer
 
-Draft creation stays blocked until reviewed recipient signature
-verification instructions replace the placeholder in the release notes
-source. That change needs an approved production installer policy. Do not
-fill the placeholder by editing a draft.
+Recipients download `scripts/install-release.sh` over HTTPS from the exact
+version tag in `zzwong/rex-ox`. Review that file as part of the source
+before tagging. To check that it matches its source inputs, render to a
+new path (`output`) in a private directory and compare the files:
+
+```sh
+python3 -I -B scripts/make-release-installer.py --production "$output"
+cmp "$output" scripts/install-release.sh
+```
+
+Commit any change to the generated installer before tagging. The workflow
+does not publish a separate installer or trust policy. The tagged script
+pins its own verification inputs, including the Sigstore root and the
+Cosign version and Linux architecture digests in `scripts/release_verify.py`.
+
+Require **Qualify the native x86-64 recipient** and **Qualify the native
+AArch64 recipient** to pass for the same attempt before approving a draft.
+The x86-64 recipient checks the tarball, RPM, and `.deb`; AArch64 checks
+its tarball. **Report complete release installer rehearsal** requires both
+native results. Rehearsal signatures cannot authenticate a version tag.
+
+### Approve a Linux release draft
 
 Leave `ENABLE_BINARY_DRAFTS` unset to skip draft creation. Before setting
 it to `true`, qualify the complete hosted rehearsal. Check that **Verify
 signed release inventory** lists 14 proposed attachments and the notes,
 and that no release or draft exists for the rehearsal. Rehearsal records
 an inventory without release write access. It uses only the rehearsal
-signing identity.
+signing identity. Before approval, review the recipient instructions
+against the tagged installer. Do not repair unreviewed instructions in
+a draft.
 
 Confirm that the `release-draft` environment requires one maintainer as a
 user reviewer, blocks admin bypass, and restricts deployments to the `v*`
@@ -254,8 +281,10 @@ approval and again before writing. It uses the job token and needs no
 release secret. GitHub applies approval to the draft job's deployment.
 The job refuses an inventory carried over from an earlier attempt.
 
-1. Dispatch in `release` mode on the reviewed protected version tag and
-   approve signing after checking the exact bytes. Never use `v1.0.0`.
+1. [Enable release immutability](#binary-packaging-workflow-reference)
+   before dispatch. Dispatch in `release` mode on the reviewed protected
+   version tag and approve signing after checking the exact bytes. Never
+   use `v1.0.0`.
 2. Review **Verify signed release inventory**. Check the tag, full source
    SHA, CI run and attempt, build attempt, proposed title and notes, and
    each attachment size and SHA-256. Approve **Approve and create a Linux
@@ -264,11 +293,13 @@ The job refuses an inventory carried over from an earlier attempt.
 3. Open the draft link only after the job reports successful read-back.
    The job downloads and hashes all 14 attachments by ID during read-back.
    Review the populated notes and complete the recipient verification and
-   redistribution checks. The first production check stops here.
-4. Before using **Publish release**, check the draft's tag, `draft: true`
-   state, title, notes, live tag, and all 14 attachments against the
-   inventory. With authenticated GitHub access, substitute `RELEASE_ID`,
-   `ASSET_ID`, `FILE`, and `TAG`:
+   redistribution checks before deciding whether to publish.
+4. Before using **Publish release**, confirm that release immutability is
+   still enabled. Confirm the installer download in the notes serves the
+   reviewed file from the exact tag over HTTPS. Check the draft's tag,
+   `draft: true` state, title, notes, live tag, and all 14 attachments
+   against the inventory. With authenticated GitHub access, substitute
+   `RELEASE_ID`, `ASSET_ID`, `FILE`, and `TAG`:
 
    ```sh
    gh api --paginate 'repos/zzwong/rex-ox/releases/RELEASE_ID/assets'
@@ -288,6 +319,19 @@ The job refuses an inventory carried over from an earlier attempt.
 
    Compare the peeled SHA (`^{}`) if present, or the tag SHA otherwise, to
    the reviewed commit. Only the maintainer publishes.
+5. After publishing, require `.immutable` to be `true` in the published
+   release's API response and require `gh release verify` to succeed for
+   the exact tag:
+
+   ```sh
+   gh api repos/zzwong/rex-ox/releases/RELEASE_ID --jq '.immutable'
+   gh release verify TAG --repo zzwong/rex-ox
+   ```
+
+   If either check fails, withhold the announcement and investigate.
+   GitHub's release attestation covers the release tag and assets. Release
+   notes remain editable. The attestation does not authenticate the notes
+   or the installer downloaded separately from tagged source.
 
 The attachment set is two tarballs, one RPM, one `.deb`, their four
 single-package checksum files, three manifests and three Sigstore proof
@@ -384,55 +428,106 @@ list.
 
 ### Installing a binary release
 
-These steps apply only when a
-[release](https://github.com/zzwong/rex-ox/releases) lists binary assets for
-your architecture. A source-only release has no binary packages to install.
+Use these steps when a [release](https://github.com/zzwong/rex-ox/releases)
+lists Linux packages for your architecture. `v1.0.0` is source only. Do
+not use the `v1.0.0` checksum installer or the checksum files alone to
+install a package.
 
-Install `curl` and `flock` (from `util-linux`). From a checkout or the
-release tag's source archive, review the installer and run it with the
-release tag in place of `vX.Y.Z`:
-
-```sh
-sh scripts/install-release.sh vX.Y.Z
-```
-
-The script needs no account or token. It downloads the named tag's Linux
-tarball and checks `SHA256SUMS` on x86-64 or `SHA256SUMS-aarch64` on AArch64.
-It puts both clients in `~/.local/bin` (or `$REX_OX_BIN`), and the desktop
-entry and icons under `~/.local/share` (or `$XDG_DATA_HOME`). It warns if
-another copy comes first on `PATH`.
-
-This checksum installer does not update managed installs, and it does not
-offer recoverable updates. It installs the binaries and assets one at a time,
-so an interrupted run can leave a partial install. See
-[Rehearse a signed tarball update](building.md#rehearse-a-signed-tarball-update)
-for the separate signed installer candidate used to test recoverable updates
-locally.
-
-For a manual install, download the archive and its checksum file from the
-same release. Run `sha256sum --strict -c SHA256SUMS` (or
-`SHA256SUMS-aarch64`) in the download directory before unpacking. Put both
-binaries on `PATH` and copy the bundled `share/` contents into your XDG data
-directory. These checksums are not signatures. Read the release notes for
-the required glibc version.
-
-If you copied icons into the default data directory, refresh its cache with
-`gtk-update-icon-cache -qtf ~/.local/share/icons/hicolor`. Leave custom,
-modified, or unverified icons in place.
-
-For a system-wide install on Fedora x86-64, use an RPM if the release
-includes one. Download `rex-ox-X.Y.Z-1.x86_64.rpm` and its `.sha256` file
-into the same directory, substitute the release version, then run:
+Download the installer over HTTPS from `refs/tags/` in `zzwong/rex-ox`
+on GitHub. Start in an empty directory only you can change. Set `tag` to
+the exact release tag:
 
 ```sh
-sha256sum --strict -c rex-ox-X.Y.Z-1.x86_64.rpm.sha256 &&
-    sudo dnf install ./rex-ox-X.Y.Z-1.x86_64.rpm
+tag=vX.Y.Z
+curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
 ```
 
-DNF installs both clients in `/usr/bin` and desktop files under `/usr/share`.
-A per-user launcher or binary can still take precedence. To upgrade, verify
-and install the newer RPM the same way. The package does not configure an
-update repository.
+Stop if the download fails. Do not follow redirects or pipe the script
+into a shell. You trust GitHub. The script itself is unsigned. Anyone who
+controls a maintainer's GitHub account or can edit the release page can
+change what you download. Release notes remain editable on immutable
+releases; follow the tagged source if the notes differ.
+
+Use system Python 3.11 or newer with `cryptography` and the
+[pinned native Cosign](#verify-a-sigstore-release-offline). The installer
+checks the Cosign pin itself. Starting on 2027-06-01 (00:00 UTC), this
+installer stops new installs and package verification. Use a newer release
+or [build from source](building.md#building).
+
+For a fresh tarball install, install `curl`. The script strips proxy
+environment variables from its downloads and requires direct HTTPS access.
+On systems with RPM, the install ownership check needs working Bubblewrap
+(`bwrap`) to read the RPM database offline. Run as your user in bin and
+data roots with no existing Rex Ox install:
+
+```sh
+sh install-release.sh "$tag"
+```
+
+The script verifies the native tarball before installing both clients in
+`~/.local/bin` (or `REX_OX_BIN`) and the launcher and icons in
+`~/.local/share` (or `XDG_DATA_HOME`). It does not resolve `latest`, update,
+or migrate an install. To install a later release, choose different bin
+and data roots, or back up and move the existing install first as
+described in [Check install ownership](building.md#check-install-ownership).
+
+For offline status and recovery, keep the installer from the tag you
+installed and use the same bin and data roots. If the first install stops,
+use the installer from the tag you tried to install.
+Check `--status` first. Run `--recover` only if it stopped after
+preparation. Neither command needs Cosign or a network connection, even
+after 2027-06-01:
+
+```sh
+sh install-release.sh --status
+sh install-release.sh --recover
+```
+
+For offline verification, put the exact package, its manifest, and
+`<manifest>.sigstore.json` in a trusted directory. The directory and the
+three files must be owned by you or root and must not be group- or
+world-writable. Use the release notes to identify the files and set
+`directory` to that absolute path, without symlinks or `..`.
+`--verify-only` selects the native architecture and installs nothing. To
+check a tarball before unpacking:
+
+```sh
+sh install-release.sh --verify-only "$tag" "$directory" tar
+```
+
+For packages, set `version=${tag#v}`. Run only the pair for your package.
+The package manager opens the file again; verification does not prevent
+replacement between the check and installation. Keep the file unchanged
+and install only that file after verification succeeds:
+
+```sh
+sh install-release.sh --verify-only "$tag" "$directory" rpm &&
+    sudo dnf install "$directory/rex-ox-${version}-1.x86_64.rpm"
+```
+
+```sh
+sh install-release.sh --verify-only "$tag" "$directory" deb &&
+    sudo apt install "$directory/rex-ox_${version}-1_amd64.deb"
+```
+
+RPM and Debian packages are x86-64 only. The package manager installs the
+clients in `/usr/bin` and desktop files under `/usr/share`. A per-user
+launcher or binary can still take precedence.
+
+For extra online checks, use GitHub CLI 2.102.0 or later. Replace `PACKAGE`
+with the downloaded package's path:
+
+```sh
+gh release verify-asset "$tag" PACKAGE --repo zzwong/rex-ox
+gh attestation verify PACKAGE --repo zzwong/rex-ox \
+    --signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml \
+    --source-ref "refs/tags/$tag"
+```
+
+The first command checks that the file matches GitHub's release attestation
+for the exact tag. The second checks build provenance from the release
+workflow on that ref and rejects rehearsal refs. Neither replaces the
+signed manifest check or authenticates the installer or release notes.
 
 ### Rehearse a release manifest offline
 
@@ -507,8 +602,8 @@ It accepts regular files and directories with GNU or ustar paths, bounds
 the unpacked file data to 256 MiB and the compressed archive to 257 MiB,
 and rejects links, special files, and unexpected metadata. It stages the
 files as the current user and runs no package code. The check is for the
-current payload contract. Historical archives with an SVG icon or missing
-notices still use the existing checksum installer.
+current payload contract. It does not stage historical archives with an
+SVG icon or missing notices.
 
 ### Build a local amd64 Debian package
 
@@ -525,89 +620,77 @@ package. The local wrapper does not add files to a release handoff.
 
 ### Verify a Sigstore release offline
 
-The Sigstore installer candidate verifies who approved a Linux tarball
-before unpacking it or running either client. No production policy is
-approved. The source release and shipped checksum installer stay unchanged.
-The separate OpenSSH rehearsal does not provide a fallback for Sigstore.
+Use the tagged installer from
+[Installing a binary release](#installing-a-binary-release) to verify a
+published package offline. The separate OpenSSH rehearsal is for test
+fixtures and does not provide a fallback for Sigstore.
 
-For each architecture, the signer signs the exact v1 manifest bytes and
-supplies `<manifest>.sigstore.json`. Keep the existing checksum files. Use a
-Sigstore v0.3 blob bundle with the signing certificate, a Rekor v1 signed
-entry timestamp, and an inclusion proof with its signed checkpoint. Cosign
-checks all three against the local trust file, including the certificate
+The signer signs the exact v1 manifest bytes and supplies
+`<manifest>.sigstore.json`. The installer requires a Sigstore v0.3 blob
+bundle with the signing certificate, a Rekor v1 signed entry timestamp,
+and an inclusion proof with its signed checkpoint. Cosign verifies the
+bundle against the embedded Sigstore root. This includes the certificate
 transparency log and the leaf certificate at the signed entry time. An
 expired leaf can still prove a release was signed while it was valid. The
-candidate does not support Rekor v2 bundles.
+installer rejects Rekor v2 and RFC 3161 timestamps.
 
-The version 1 policy pins the GitHub Actions issuer and `zzwong/rex-ox`.
-It specifies the exact signing workflow path at the requested tag and checks
-the certificate's source repository, tag ref, and full source commit. The
-manifest must record the same commit. Its fields are `schema` (integer `1`),
-`profile` (`production`), `repository`, `workflows` (exact paths), `tags`
-(an exact tag to full commit mapping), `trusted_root_sha256`, and `expires`
-(the first invalid UTC date, `YYYY-MM-DD`). The trusted root pins the
-certificate authorities and both logs' public keys and identities. The
-policy must match a digest approved in the installer source. The test-only
-profile uses a synthetic repository and a download address reserved for
-examples. It cannot approve a production release.
-
-Obtain the first installer from the release authority through an independent
-trusted channel. Check its digest against the authority's record before
-running it. Confirm the embedded policy digest, first tag and full source
-commit through that same independent channel. Do not get this trust from
-the release assets. For offline verification, obtain the policy and trusted
-root through the trusted channel too. The installer never downloads trust
-files or a verifier. It requires an exact approved tag; it never asks for
-`latest`. Signatures cannot tell you whether a newer release exists.
+Cosign checks the GitHub Actions issuer
+`https://token.actions.githubusercontent.com` and the exact certificate
+identity for `zzwong/rex-ox`, `.github/workflows/release-linux.yml`, and
+`refs/tags/vX.Y.Z` for the tag you pass. After Cosign succeeds, the installer
+checks the authenticated leaf certificate for the source repository ID
+`1486766547`, source repository owner ID `6979793`, and runner environment
+`github-hosted`. It requires the source commit from that leaf to match the
+commit in the signed manifest. It does not look up the live tag. The
+installer checks the package name and digest against the signed manifest
+and checks the glibc floor for tarballs. It never downloads trust files or
+a verifier. A test signature cannot prove a production release. A valid
+signature cannot tell you whether a newer release exists, and it does not
+protect against control of a maintainer's GitHub account or an edited
+release page.
 
 Install the pinned [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6)
-Linux binary on `PATH` separately. Use `cosign-linux-amd64` on x86-64 or
-`cosign-linux-arm64` on AArch64. Check the binary against the release's
-`cosign_checksums.txt` and the independently reviewed SHA-256 pin in
-`scripts/release_verify.py` before naming it `cosign`. The installer and
-verifier run a private copy only if its digest matches the pin. They remove
-it after verification. Verification uses private directories under the
-system's sticky `/var/tmp`, regardless of `TMPDIR`. `/var/tmp` needs space
-for the copy and must allow executables to run. The clients do not need
-Cosign.
+Linux binary on `PATH` as `cosign`. Use `cosign-linux-amd64` on x86-64 or
+`cosign-linux-arm64` on AArch64. The installer runs a private copy only
+if its digest matches the native pin and removes the copy afterward.
+Verification uses private directories under the system's sticky `/var/tmp`,
+regardless of `TMPDIR`. `/var/tmp` needs space for the copy and must allow
+executables to run. The clients do not need Cosign.
 
-To render a candidate from reviewed inputs, or check a local tarball without
-network access:
+Verification failure stops installation. Starting on 2027-06-01 (00:00
+UTC), the installer stops new installs and package verification. Offline
+status and recovery of the original prepared install still work with the
+installer from that tag.
 
-```sh
-python3 -I -B scripts/make-release-installer.py --sigstore-policy POLICY \
-    --trusted-root TRUSTED_ROOT INSTALLER
-sh INSTALLER vX.Y.Z
-python3 -I -B scripts/release_verify.py X.Y.Z x86_64 tar MANIFEST BUNDLE ARCHIVE \
-    --sigstore-policy POLICY --trusted-root TRUSTED_ROOT
-```
+Before publishing, compare the proof's source repository, workflow, tag
+and source commit claims with the reviewed source and signing summary.
+Require both native recipient checks with networking disabled and the
+pinned Cosign. Keep public-safe results with the release review. Do not
+publish if any check fails.
 
-The installer checks the signed package name, digest and glibc floor before
-staging. It leaves the current install alone when verification fails. To
-finish an interrupted update, use `--recover` before starting a new one.
-Policy expiry blocks new installs and updates but does not change offline
-rollback of previously verified local bytes. Keep rehearsal installs in
-separate bin and data roots.
+Before expiry or a planned root or workflow rotation, review the new pins
+and qualify an updated installer on both native targets for a new release
+tag. Release mode refuses to proceed when fewer than 90 days remain before
+the installer cutoff. Update these inputs together for a renewal:
 
-Before approving the production policy, review a public-safe proof from the
-actual protected signing workflow. Check the source repository, exact
-workflow, tag and source commit claims against the release record. The
-maintainer must approve signing after checking the exact manifest bytes.
-Verify from a clean recipient with independently supplied trust and external
-networking disabled, using the pinned Cosign on each supported architecture.
-Keep the proof and results with the review; do not include OIDC tokens or
-private infrastructure. Do not enable the policy if any check fails. This
-keyless policy still depends on GitHub account and workflow protection,
-the certificate authority, and the transparency log.
+- `PRODUCTION_EXPIRES` in `scripts/release_verify.py`.
+- `ROOT_REVIEW_EXPIRES` in `scripts/release/check-proofs.py`.
+- `expires` in `scripts/release/sigstore-discovery-v1.json` and the digest
+  in `PRODUCTION_DISCOVERY_BINDING` in `scripts/release_enrollment.py`.
+- A new pin on its own line in `scripts/recovery-pins-v1.txt`. Never
+  remove old pins.
+- The regenerated `scripts/install-release.sh`.
+- The dates in `README.md`, the docs, `CHANGELOG.md`, and the notes
+  template in `scripts/release/assemble-draft.py`.
 
-For a planned change, approve a new installer and policy with the old and
-new roots or exact workflows during a limited overlap. Verify each path,
-then ship a new reviewed policy without the retired trust and verify that it
-rejects the retired path. For a suspected compromise, stop signing and
-installing. Revoke access to the affected forge account or workflow, remove
-its trust without overlap, and publish replacement installer and policy
-pins through the independent channel. Tell recipients which releases to
-avoid. Do not use offline rollback to select known-compromised bytes.
+An installer with a new expiry or root does not manage installs made by
+an earlier installer. Keep using the installer from your installed tag
+for offline status and recovery. Publish the renewal release before the
+cutoff. Do not extend expiry locally or add trust from release assets.
+
+If you suspect a compromise, stop signing and installing. Revoke affected
+forge access and tell recipients which releases to avoid. Do not recover
+an install from known-compromised bytes.
 
 The Debian and Nix wrappers still require their separately trusted OpenSSH
 inputs. A Sigstore proof does not replace those inputs. A future packaging
@@ -618,10 +701,10 @@ switching its pins.
 
 ### Authenticate a newly discovered tag
 
-The offline discovery rehearsal checks a later release without downloading
-its tarball or changing the install. It does not change bootstrap: a first
-install still needs an independently approved exact tag and full commit.
-The package verification commands still use their existing trust inputs.
+The offline discovery rehearsal checks a later fixture release without
+downloading its tarball or changing the install. For the first install in
+this rehearsal, use the exact tag and full commit approved for the fixture.
+For public packages, use the [tagged installer](#installing-a-binary-release).
 There is no production update check yet.
 
 Discovery uses a separate policy with purpose `discovery`, its own approved
@@ -669,8 +752,8 @@ before approving signing. Approval cannot make a compromised signer safe.
 For a planned signer or root change, independently review the replacement
 binding. Set an end date for using both bindings, verify both approved paths,
 and retire the old binding. If signing trust is compromised, stop signing
-and checking for updates. Rebootstrap through the independent channel with
-replacement trust. Do not accept a replacement policy from the feed.
+and checking for updates. In the rehearsal, start again with separately
+approved fixture inputs. Do not accept a replacement policy from the feed.
 
 ### Rehearse fresh tarball enrollment
 
@@ -789,9 +872,8 @@ installer does not adopt the files. This is a test-only rehearsal.
 `sh scripts/test-signed-install.sh` renders and exercises a standalone
 candidate installer in private scratch. It uses Python 3.11+, OpenSSH
 `ssh-keygen` with SSH signature support, disposable Ed25519 keys, and a
-local stand-in for `curl`. The shipped `scripts/install-release.sh` remains
-the checksum installer. Activating signed releases requires an approved
-signer policy and a signed release transition.
+local stand-in for `curl`. The rehearsal does not approve a release or
+replace the [tagged release installer](#installing-a-binary-release).
 
 The candidate embeds the helpers and signer list from its trusted build
 inputs. For the rehearsal, give `scripts/make-release-installer.py` a
@@ -819,12 +901,11 @@ the local architecture, stops the install. Signature verification
 authenticates the requested release and cannot establish whether a newer
 release exists.
 
-The candidate also supports the explicit `--update [vX.Y.Z]` command. The
-shipped checksum installer does not expose it. Do not enable it for users
-before the signed release transition. `--update` checks both staged clients'
-`--version` output against the signed manifest before switching, and asks you
-to open both before confirming an update. It never stops or restarts either
-client. See [the rehearsal commands](building.md#rehearse-a-signed-tarball-update).
+The test installer also supports `--update [vX.Y.Z]`. The tagged release
+installer does not offer updates. The test installer checks both
+clients' `--version` output against the signed manifest before switching.
+It asks you to open both before confirming and never restarts them. See
+[the rehearsal commands](building.md#rehearse-a-signed-tarball-update).
 
 The installer stages releases under the bin root in its private
 `.rex-ox-releases-v1` directory. The bin and data roots may be on different
@@ -932,20 +1013,18 @@ from the source-only `v1.0.0` tag. The baseline stays out of the handoff,
 which includes the qualified `.deb` and its checksum. There is no AArch64
 RPM or Debian package.
 
-If public binary packages are released, the tarballs are the per-user option.
-`SHA256SUMS` names only the x86-64 archive. The AArch64 archive uses `SHA256SUMS-aarch64`. The tarball and
-RPM ship eight hicolor PNGs (16 through 512 px) as the launcher icon; older
-releases shipped an SVG. Use the current `scripts/install-release.sh`: an
-older installer can replace the binaries and then fail on the missing SVG. The current installer accepts both layouts. When switching layouts,
-it removes obsolete regular, non-symlink icons only if their checksums match
-what releases shipped.
+If public binary packages are released, the tarballs are the per-user
+option. The tarball and RPM ship eight hicolor PNGs (16 through 512 px)
+as the launcher icon. The tagged installer accepts the current
+layout, which does not use the historical SVG icon.
 
-The tarball and RPM include `share/doc/rex-ox/THIRD-PARTY-NOTICES.txt` (under
-`/usr` for the RPM). An RPM install that excludes docs still keeps both legal
-files. `install-release.sh` copies the notices to `$XDG_DATA_HOME/doc/rex-ox/`
-when present. The build generates the file from the locked target dependency
-graph and the reviewed inputs in `packaging/linux/notices/`. Install the pinned
-toolchain's `rust-docs` component to build a package locally.
+The tarball and RPM include `share/doc/rex-ox/THIRD-PARTY-NOTICES.txt`
+(under `/usr` for the RPM). An RPM install that excludes docs still keeps
+both legal files. The tagged release installer exposes the notices under
+`$XDG_DATA_HOME/doc/rex-ox/`. The build generates the file from the
+locked target dependency graph and the reviewed inputs in
+`packaging/linux/notices/`. Install the pinned toolchain's `rust-docs`
+component to build a package locally.
 
 On the producing checkout with the pinned Rust toolchain, run
 `python3 -I -B scripts/check-linux-package-notices.py X86_TARBALL ARM_TARBALL --rpm X86_RPM`.
@@ -979,13 +1058,13 @@ the icon files by path, so the SVG and PNG layouts need different specs.
 ### Arch Linux
 
 The [binary PKGBUILD](../packaging/arch/README.md) repackages the exact
-smoke-tested x86-64 release tarball and its `SHA256SUMS`. Check the public
-source commit in the release notes and verify the tarball against `SHA256SUMS`.
-The Arch package does not rebuild or strip either client. It is built locally
-on Arch, not produced by the release workflow. There is no AArch64 Arch
-package, Rex server package, or AUR or
-pacman repository. Container qualification does not qualify Omarchy or
-Hyprland desktop behavior.
+smoke-tested x86-64 release tarball and its `SHA256SUMS`. For a signed
+release, [verify the tarball](#installing-a-binary-release) before
+repackaging; the checksum checks only the bytes. The Arch package does
+not rebuild or strip either client. It is built locally on Arch, not
+produced by the release workflow. There is no AArch64 Arch package, Rex
+server package, AUR package, or pacman repository. Container qualification
+does not qualify Omarchy or Hyprland desktop behavior.
 
 ### Nix
 

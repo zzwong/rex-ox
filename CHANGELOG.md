@@ -7,9 +7,10 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
-- Maintainers can approve an unpublished Linux release draft when draft creation is enabled, after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release. The signing job also creates GitHub build provenance attestations for the four packages without replacing the signed manifests.
+- Maintainers can approve an unpublished Linux release draft when draft creation is enabled, after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release. The signing job also creates GitHub build provenance attestations for the four packages. For published binaries, GitHub's immutable release attestation adds an asset check without replacing the signed manifests. Release notes remain editable.
 - Rehearse offline verification of an amd64 `.deb` with its own signed manifest. Production signing remains disabled.
 - Maintainers can approve keyless Sigstore signatures for the three Linux release manifests when signing is enabled. Production signing stays disabled until a hosted rehearsal qualifies the proofs. Approval does not publish a release.
+- Download `scripts/install-release.sh` (unsigned) over HTTPS from the exact release tag in the GitHub repository. It replaces the checksum installer. It verifies a Sigstore-signed manifest before a fresh tarball install and verifies downloaded tarballs, RPMs, and `.deb` packages offline with `--verify-only`. Starting on 2027-06-01 (00:00 UTC), it stops new installs and package verification. Keep the script from the tag you installed to check status or recover a prepared first install offline.
 
 ### Changed
 

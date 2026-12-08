@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Interrupt fixture tarball enrollment without using release services."""
+"""Exercise tarball enrollment and recovery without using release services."""
 
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime
 import errno
 from hashlib import sha256
+from io import StringIO
 import json
 import multiprocessing
 import os
@@ -25,12 +27,16 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent
 GEN = runpy.run_path(str(SCRIPTS / "test-release-generations.py"))
 SIGNED = GEN["signed"]
+from recovery_release import recovery_bytes, render, reviewed_recovery_digests
 from release_discovery_trust import DiscoveryTrust, DiscoveredRelease, discovery_policy_identity
 import release_enrollment as enrollment
 import release_generations as generations
 import release_install_status as install_status
+from release_manifest import KINDS, encode_manifest
+from release_ownership import DESKTOP, destinations, receipt_bytes, receipt_paths, record as write_v1_receipts
 import release_payload as payload
-from release_ownership import DESKTOP, destinations, receipt_bytes, record as write_v1_receipts
+from release_status_bundle import status_sources
+from release_verify import MAX_BUNDLE_BYTES, production_policy
 
 
 TAG = f"v{GEN['A']}"
@@ -1916,6 +1922,241 @@ esac
         self.assertEqual(self.f.requests(), [])
         self.assertEqual((self.f.bin / RECEIPT).read_bytes(), old)
         self.assertFalse(self.store.exists())
+
+
+class ProductionEnrollmentTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-production-enrollment-")))
+        self.enterContext(patch.dict(os.environ, HOME=str(self.root)))
+        self.managed = generations.Install(self.root / "bin", self.root / "data")
+        self.rescue = recovery_bytes()
+        self.pins = reviewed_recovery_digests()
+        self.policy = sha256(production_policy(TAG, GEN["COMMIT"])).hexdigest()
+        self.binding = dict(enrollment.PRODUCTION_DISCOVERY_BINDING)
+        archive = self.root / "payload.tar.gz"
+        GEN["write_asset"](archive, f"rex-ox-{TAG[1:]}-linux-{ARCH}", SIGNED["PAYLOAD_FIXTURE"](ARCH))
+        digests = {kind: "c" * 64 for kind in KINDS[ARCH]}
+        digests["tar"] = sha256(archive.read_bytes()).hexdigest()
+        self.manifest = encode_manifest(version=TAG[1:], arch=ARCH, commit=GEN["COMMIT"], digests=digests,
+                                        min_glibc="2.17")
+        self.bundle = b"synthetic verifier output\n"
+        self.origin = enrollment.Origin(TAG, ARCH, GEN["COMMIT"], sha256(self.manifest).hexdigest(), digests["tar"])
+        with self.managed.open(create=True, exclusive=True):
+            with archive.open("rb") as stream, self.managed.staging() as staging:
+                staged = payload.stage_payload(stream, staging, version=TAG[1:], arch=ARCH)
+                generations.rewrite_launcher(staged, self.managed.bin)
+                self.key = self.managed.publish_object(staged, TAG[1:], digests["tar"], ARCH, GEN["COMMIT"], exclusive=True)
+        self.origin_dir = self.managed.store / enrollment.origin_directory(self.key)
+        self.image = self.managed.store / f"object-{self.key}/bin/rex-gui"
+
+    def prepare(self, **inputs):
+        options = dict(discovery=self.binding, origin_manifest=self.manifest, origin_bundle=self.bundle)
+        enrollment.prepare(self.managed, self.key, self.origin, self.policy, self.rescue, **(options | inputs))
+
+    def authorize(self, admitted, record):
+        if (admitted["profile"] != "production" or admitted["policy_sha256"] != self.policy
+                or admitted["tag"] != TAG or admitted["commit"] != GEN["COMMIT"] or record["discovery"] != self.binding):
+            raise ValueError(enrollment.BLOCKED)
+        self.assertEqual(enrollment.read_origin_snapshots(self.managed, admitted), (self.manifest, self.bundle))
+
+    def recover(self):
+        with redirect_stdout(StringIO()) as output:
+            enrollment.offline(self.managed, "--recover", self.pins, rescue=self.rescue, authorize=self.authorize)
+        self.assertIn("Finished first-install recovery offline", output.getvalue())
+
+    def status(self, **inputs):
+        with patch.object(install_status, "FLATPAK_INFO", self.root / "no-flatpak-info"), \
+                patch.object(install_status.ownership, "PACKAGE_QUERIES", ()), \
+                patch.object(socket, "socket", side_effect=AssertionError("network I/O")), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")), \
+                self.image.open("rb") as stream:
+            return install_status.inspect(stream.fileno(), rescue_digest=self.pins, **inputs)
+
+    def test_committed_installer_refuses_mismatched_enrollment(self):
+        load = runpy.run_path(SCRIPTS / "release/test-rehearsal-bootstrap.py")["load_installer"]
+        with patch.dict(sys.modules):
+            installer = load((SCRIPTS / "install-release.sh").read_bytes())
+        with self.managed.open():
+            self.prepare()
+            prepared = enrollment.read_optional(self.managed, enrollment.PREPARATION)
+        admitted, record = prepared["admission"], prepared["enrollment"]
+        installer.authorize(admitted, record)
+        for label, candidate, binding in (
+            ("policy digest", admitted | {"policy_sha256": "f" * 64}, record),
+            ("profile", admitted | {"profile": "test"}, record),
+            ("discovery digest", admitted, record | {"discovery": self.binding | {"policy_sha256": "f" * 64}}),
+        ):
+            with self.subTest(label=label), self.assertRaises(ValueError) as error:
+                installer.authorize(candidate, binding)
+            self.assertEqual(str(error.exception), enrollment.BLOCKED)
+
+    def test_discovery_record_matches_the_reviewed_root_and_cutoff(self):
+        data = (SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes()
+        policy = json.loads(data)
+        proofs = runpy.run_path(str(SCRIPTS / "release/check-proofs.py"))
+        self.assertEqual(self.binding, {"policy_id": "sigstore-discovery-v1", "profile": policy["profile"],
+                                        "policy_sha256": sha256(data).hexdigest()})
+        self.assertEqual(policy["trusted_root_sha256"], proofs["ROOT_SHA256"])
+        self.assertEqual(policy["trusted_root_sha256"], sha256(proofs["ROOT"].read_bytes()).hexdigest())
+        self.assertEqual(policy["expires"], proofs["ROOT_REVIEW_EXPIRES"].isoformat())
+        self.assertEqual((policy["repository"], policy["workflow"]), (proofs["REPOSITORY"], proofs["WORKFLOW"]))
+        self.assertEqual(enrollment.MAX_ORIGIN_BUNDLE, MAX_BUNDLE_BYTES)
+
+    def test_origin_pair_is_durable_before_preparation(self):
+        trace = []
+        sync, rename = os.fsync, generations.rename_noreplace
+
+        def flush(fd):
+            sync(fd)
+            trace.append(("fsync", Path(os.readlink(f"/proc/self/fd/{fd}")).name))
+
+        def publish(source, target, **kwargs):
+            rename(source, target, **kwargs)
+            trace.append(("rename", target))
+
+        with self.managed.open():
+            with patch.object(os, "fsync", flush), patch.object(generations, "rename_noreplace", publish):
+                self.prepare()
+            pair = trace.index(("rename", self.origin_dir.name))
+            directory_flush = next(i for i, (op, name) in enumerate(trace) if op == "fsync" and name.startswith(".origin-"))
+            self.assertLess(trace.index(("fsync", enrollment.ORIGIN_MANIFEST)), directory_flush)
+            self.assertLess(trace.index(("fsync", enrollment.ORIGIN_BUNDLE)), directory_flush)
+            self.assertLess(directory_flush, pair)
+            preparation = trace.index(("rename", enrollment.PREPARATION))
+            self.assertIn(("fsync", STORE), trace[pair + 1:preparation])
+            self.assertIsNone(self.managed.current())
+            admitted = enrollment.read_optional(self.managed, enrollment.PREPARATION)["admission"]
+            self.assertEqual(admitted["bundle_sha256"], sha256(self.bundle).hexdigest())
+            self.assertEqual(enrollment.read_origin_snapshots(self.managed, admitted), (self.manifest, self.bundle))
+        self.assertEqual(stat.S_IMODE(self.origin_dir.stat().st_mode), 0o500)
+        for member in (enrollment.ORIGIN_MANIFEST, enrollment.ORIGIN_BUNDLE):
+            self.assertEqual(stat.S_IMODE((self.origin_dir / member).stat().st_mode), 0o400)
+
+    def test_rejects_incomplete_or_unreviewed_production_inputs_and_pair_collision(self):
+        with self.managed.open():
+            for inputs in ({"origin_manifest": None}, {"origin_bundle": None}, {"origin_bundle": b""},
+                           {"origin_bundle": b"x" * (enrollment.MAX_ORIGIN_BUNDLE + 1)},
+                           {"origin_manifest": b"x" * (enrollment.MAX_ORIGIN_MANIFEST + 1)},
+                           {"origin_manifest": self.manifest + b" "}, {"discovery": None}, {"migrate": True},
+                           {"discovery": {**self.binding, "policy_sha256": "f" * 64}}):
+                with self.subTest(fields=list(inputs)), self.assertRaises(ValueError):
+                    self.prepare(**inputs)
+                self.assertFalse(self.origin_dir.exists())
+            self.origin_dir.mkdir()
+            with self.assertRaises(FileExistsError):
+                self.prepare()
+            self.assertEqual(list(self.origin_dir.iterdir()), [])
+            self.assertFalse(list(self.managed.store.glob(".origin-*")))
+            self.assertIsNone(enrollment.read_optional(self.managed, enrollment.PREPARATION))
+            self.assertIsNone(self.managed.current())
+
+    def test_journaled_install_refuses_a_competing_data_root_before_selecting(self):
+        with self.managed.open():
+            self.prepare()
+            with patch.object(self.managed, "recover", side_effect=OSError(errno.EIO, "interrupted before selection")):
+                with self.assertRaises(OSError):
+                    self.recover()
+            journal = self.managed.plan()
+            self.assertIsNotNone(journal)
+            _, receipt = receipt_paths(self.managed.bin, self.managed.data)
+            competitor = {**self.managed.marker, "bin": str(self.root / "another-bin")}
+            receipt.write_bytes(receipt_bytes(competitor))
+            before = receipt.read_bytes()
+            for action in ("--status", "--recover"):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, "enrollment evidence"):
+                    enrollment.offline(self.managed, action, self.pins, rescue=self.rescue, authorize=self.authorize)
+                self.assertIsNone(self.managed.current())
+                self.assertEqual(self.managed.plan(), journal)
+                self.assertEqual(receipt.read_bytes(), before)
+
+    def test_corrupt_pair_blocks_offline_recovery_and_read_only_status(self):
+        with self.managed.open():
+            self.prepare()
+            member = self.origin_dir / enrollment.ORIGIN_BUNDLE
+            member.chmod(0o600)
+            member.write_bytes(b"wrong proof")
+            member.chmod(0o400)
+            with self.assertRaisesRegex(ValueError, "enrollment evidence"):
+                self.recover()
+            self.assertIsNone(self.managed.current())
+            member.chmod(0o600)
+            member.write_bytes(self.bundle)
+            member.chmod(0o400)
+            self.recover()
+        self.assertEqual(self.status()["reason"], "production_enrollment")
+        self.origin_dir.chmod(0o700)
+        member.unlink()
+        member.symlink_to(enrollment.ORIGIN_MANIFEST)
+        self.origin_dir.chmod(0o500)
+        status = self.status()
+        self.assertEqual(status["reason"], "invalid_enrollment")
+        self.assertIsNone(status["identity"])
+        self.assertEqual(status["capabilities"], {"recover": False, "update": False})
+
+    def test_original_binding_recovers_offline_and_status_only_offers_guidance(self):
+        with self.managed.open():
+            self.prepare()
+            with self.assertRaisesRegex(ValueError, "enrollment evidence"):
+                with patch.object(self, "policy", "f" * 64):
+                    self.recover()
+            self.assertIsNone(self.managed.current())
+            original_publish = enrollment.publish_record
+
+            def interrupt(install, name, record):
+                if name == enrollment.ENROLLMENT:
+                    raise OSError(errno.EIO, "interrupted before final enrollment publication")
+                original_publish(install, name, record)
+
+            with patch.object(enrollment, "publish_record", interrupt), self.assertRaises(OSError):
+                self.recover()
+        status = self.status()
+        self.assertEqual((status["reason"], status["pending"], status["recovery"]),
+                         ("interrupted_install", "interrupted", "verified"))
+        self.assertEqual(status["actions"], [])
+        self.assertIn("original installer", status["guidance"])
+
+        # Move the clock past the policy expiry without requiring verifier tools or writable scratch.
+        inputs = {"sigstore-root.json": (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes(),
+                  "recovery-v1.sh": self.rescue, "discovery-identity.json": receipt_bytes(self.binding)}
+        template = (SCRIPTS / "install-release.in.sh").read_bytes().replace(b'\nif __name__ == "__main__":', b'''
+class AfterExpiry:
+    @staticmethod
+    def now(tz):
+        from datetime import datetime
+        return datetime(2030, 1, 1, tzinfo=tz)
+
+verify.datetime = AfterExpiry
+
+if __name__ == "__main__":''')
+        installer = self.root / "original.sh"
+        installer.write_bytes(render(template, inputs | status_sources(inputs)))
+        tools = self.root / "offline-tools"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        env = {"HOME": str(self.root), "PATH": str(tools), "TMPDIR": "/dev/null",
+               "REX_OX_BIN": str(self.managed.bin), "XDG_DATA_HOME": str(self.managed.data)}
+        result = subprocess.run(["/bin/sh", installer, "--recover"], capture_output=True, text=True, env=env, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Finished first-install recovery offline", result.stdout)
+        status = self.status(compare_release=lambda *_: self.fail("production update check"))
+        self.assertEqual((status["kind"], status["reason"], status["recovery"]),
+                         ("generation", "production_enrollment", "verified"))
+        self.assertEqual(status["capabilities"], {"recover": False, "update": False})
+        self.assertEqual(status["actions"], [])
+        self.assertEqual(status["selected_version"], TAG[1:])
+        self.assertEqual(status["identity"]["enrollment"]["discovery"], self.binding)
+        result = subprocess.run([self.managed.store / enrollment.RESCUE, "--status"], check=True, capture_output=True,
+                                text=True, env=env, timeout=5)
+        self.assertIn(f"Selected release: {TAG}", result.stdout)
+        self.assertIn("Automatic update checks are not enabled.", result.stdout)
+
+    def test_nonfixture_embedded_helper_refuses_changes(self):
+        for files in ({}, {"discovery-identity.json": receipt_bytes(self.binding)}):
+            for mode in ("--apply-fd", "--select-fd", "--restart-fd"):
+                with self.subTest(mode=mode, files=list(files)), redirect_stderr(StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        install_status.embedded_main(["--exe-fd", "3", mode, "4"], files)
+                    self.assertEqual(error.exception.code, 2)
 
 
 if __name__ == "__main__":

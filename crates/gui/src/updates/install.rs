@@ -394,6 +394,7 @@ enum Reason {
     ArchitectureMismatch,
     FixtureEnrollment,
     FixtureDiscoveryReady,
+    ProductionEnrollment,
     DiscoveryNotApproved,
     DiscoveryUnavailable,
     InstallBusy,
@@ -625,6 +626,10 @@ impl Identity {
             && self.enrollment.as_ref().and_then(|record| record.discovery.as_ref()) == Some(policy)
     }
 
+    fn is_production(&self) -> bool {
+        self.enrollment.as_ref().is_some_and(Enrollment::is_production)
+    }
+
     fn valid(&self, status: &Status, image: FileId) -> bool {
         if self.running != image
             || !absolute(&self.bin)
@@ -673,6 +678,13 @@ impl Identity {
                         || (status.selected_version.as_deref() == initial_version
                             && *admitted == record.initial.admission_sha256))
                     && (!status.capabilities.update || record.discovery.is_some())
+                    && (!record.is_production()
+                        || (self.object.as_deref() == initial_object
+                            && self.selected_object.as_deref() == initial_object
+                            && Some(floor.version.as_str()) == initial_version
+                            && floor.commit == record.initial.commit
+                            && floor.archive_sha256 == record.initial.tarball_sha256
+                            && floor.manifest_sha256 == record.initial.manifest_sha256))
                     && floor.arch == record.initial.arch
                     && hex(&floor.commit, 40)
                     && hex(&floor.archive_sha256, 64)
@@ -687,6 +699,10 @@ impl Identity {
 }
 
 impl Enrollment {
+    fn is_production(&self) -> bool {
+        self.discovery.as_ref().is_some_and(|policy| policy.profile == "production")
+    }
+
     fn valid(&self, identity: &Identity) -> bool {
         self.schema == 1
             && self.kind == "tarball"
@@ -696,7 +712,7 @@ impl Enrollment {
             && hex(&self.bootstrap.sha256, 64)
             && self.discovery.as_ref().is_none_or(|policy| {
                 policy.policy_id == "sigstore-discovery-v1"
-                    && policy.profile == "test"
+                    && matches!(policy.profile.as_str(), "test" | "production")
                     && hex(&policy.policy_sha256, 64)
                     && policy.policy_sha256 != self.bootstrap.sha256
             })
@@ -746,9 +762,17 @@ impl Status {
         {
             return false;
         }
+        let production = self.identity.as_ref().is_some_and(Identity::is_production);
+        if (self.reason == R::ProductionEnrollment && !production)
+            || (production
+                && (!matches!(self.reason, R::ProductionEnrollment | R::InterruptedInstall)
+                    || !self.actions.is_empty()))
+        {
+            return false;
+        }
         let interrupted = verified && self.pending == P::Interrupted;
         if !match self.actions.as_slice() {
-            [] => !interrupted && !(verified && self.pending == P::Unconfirmed),
+            [] => (!interrupted || production) && !(verified && self.pending == P::Unconfirmed),
             [Action::Recover] | [Action::Rollback] | [Action::Recover, Action::Rollback] => interrupted,
             [Action::Confirm] | [Action::Confirm, Action::Rollback] => verified && self.pending == P::Unconfirmed,
             _ => false,
@@ -792,7 +816,8 @@ impl Status {
             R::StaleRunningGeneration => {
                 known && self.kind == K::Generation && matches!(self.pending, P::None | P::Unconfirmed)
             }
-            R::FixtureEnrollment
+            R::ProductionEnrollment
+            | R::FixtureEnrollment
             | R::FixtureDiscoveryReady
             | R::DiscoveryNotApproved
             | R::DiscoveryUnavailable
@@ -1006,6 +1031,27 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         }
         let mut value = report();
         value.as_object_mut().unwrap().remove("identity");
+        assert!(decode(value.to_string().as_bytes()).is_none());
+    }
+
+    #[test]
+    fn production_enrollment_only_offers_manual_guidance() {
+        let mut value = report();
+        value["identity"]["enrollment"]["discovery"]["profile"] = json!("production");
+        value["identity"]["effective_floor"]["version"] = json!("1.2.3");
+        assert!(decode(value.to_string().as_bytes()).is_none());
+
+        value["reason"] = json!("production_enrollment");
+        value["capabilities"]["update"] = json!(false);
+        let status = decode(value.to_string().as_bytes()).unwrap();
+        assert!(!status.can_check());
+        assert_eq!(status.commands().count(), 0);
+
+        value["pending"] = json!("interrupted");
+        value["reason"] = json!("interrupted_install");
+        assert!(decode(value.to_string().as_bytes()).is_some());
+        value["actions"] = json!(["--recover"]);
+        value["capabilities"]["recover"] = json!(true);
         assert!(decode(value.to_string().as_bytes()).is_none());
     }
 

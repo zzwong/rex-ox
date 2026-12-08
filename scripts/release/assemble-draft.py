@@ -34,11 +34,62 @@ packages = load("prepare-manifests")
 proofs = load("check-proofs")
 receipt = packages.receipt
 
-# Reviewed recipient instructions must land with the production installer policy.
-RECIPIENT_VERIFICATION_NOTES = None
+# Keep these instructions in sync with the tagged installer.
+RECIPIENT_VERIFICATION_NOTES = """### Download the installer from tagged source
+
+Start in an empty directory only you can change. Download `scripts/install-release.sh` over HTTPS from `{tag}` in `zzwong/rex-ox`. Stop if the download fails. Do not follow redirects or pipe the script into a shell.
+
+```sh
+curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/{tag}/scripts/install-release.sh"
+```
+
+You trust GitHub. The installer script itself is unsigned. Anyone who controls a maintainer's GitHub account or can edit this release page can change what you download. Release notes remain editable even on immutable releases; if these notes differ from the tagged source, follow the tagged source. Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification; use a newer release or build from source.
+
+The installer verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/{tag}` in `zzwong/rex-ox` on a GitHub-hosted runner against its embedded Sigstore root. It takes the source commit from the verified certificate, checks that the signed manifest carries that commit, and checks the package against the manifest. It does not look up the live tag.
+
+Install system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6) (`cosign-linux-amd64` or `cosign-linux-arm64` on `PATH` as `cosign`). The installer checks Cosign's SHA-256 pin before running a private copy.
+
+### Install a fresh tarball
+
+Do not install a package with the `v1.0.0` checksum installer or the checksum files alone. Install `curl` and, on systems with RPM, Bubblewrap (`bwrap`) for the ownership check. Downloads require direct HTTPS (the script strips proxy variables). Use empty Rex Ox bin and data roots. There is no `latest`, update, or migration mode.
+
+```sh
+sh install-release.sh {tag}
+```
+
+Keep `install-release.sh` from `{tag}` for offline status and first-install recovery, using the same `REX_OX_BIN` and `XDG_DATA_HOME` if set. Neither command needs Cosign or network access, even after 2027-06-01. Run `--status` first, and run `--recover` only if the first install stopped after preparation:
+
+```sh
+sh install-release.sh --status
+sh install-release.sh --recover
+```
+
+### Verify downloaded packages offline
+
+Download `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` from the release assets into a private directory owned by you or root and not group- or world-writable. The path must be absolute with no symlinks or `..`, and the three files must have the same ownership and permissions. `--verify-only` selects the native architecture and installs nothing.
+
+Replace `/absolute/path/to/downloads` with your directory path. Check a tarball before unpacking:
+
+```sh
+sh install-release.sh --verify-only {tag} /absolute/path/to/downloads tar
+```
+
+For an RPM on Fedora x86-64 or a `.deb` on amd64 Ubuntu or Debian, run the matching block. The package manager opens the file again, so keep the file unchanged between verification and installation:
+
+```sh
+directory=/absolute/path/to/downloads
+sh install-release.sh --verify-only {tag} "$directory" rpm &&
+    sudo dnf install "$directory/{rpm}"
+```
+
+```sh
+directory=/absolute/path/to/downloads
+sh install-release.sh --verify-only {tag} "$directory" deb &&
+    sudo apt install "$directory/{deb_package}"
+```"""
 RECIPIENT_VERIFICATION_PLACEHOLDER = (
     "**Do not publish: recipient signature verification instructions are pending.** "
-    "Replace this placeholder in reviewed source after the production installer policy is approved."
+    "Review the tagged installer's verification instructions before creating a draft."
 )
 
 
@@ -80,6 +131,9 @@ def notes(version, commit, x86_receipt, arm_receipt):
     arm_tar = f"rex-ox-{version}-linux-aarch64.tar.gz"
     rpm = f"rex-ox-{version}-1.x86_64.rpm"
     deb_package = f"rex-ox_{version}-1_amd64.deb"
+    tag = f"v{version}"
+    recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag, rpm=rpm, deb_package=deb_package)
+                       if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
     return f"""These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
 
 Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` was source only and has no signed binary manifests.
@@ -97,24 +151,25 @@ The glibc versions describe the client binaries. The RPM and Debian package mana
 
 ## Verify before installing
 
-Download `PACKAGE` and `CHECKSUM` from the table into the same directory, then run `sha256sum --strict -c CHECKSUM`. A checksum checks the file bytes, not who built the package.
+| Package | File (`PACKAGE`) | Signed manifest (`MANIFEST`) |
+|---|---|---|
+| x86-64 tarball | `{x86_tar}` | `{x86}` |
+| AArch64 tarball | `{arm_tar}` | `{arm}` |
+| Fedora x86-64 RPM | `{rpm}` | `{x86}` |
+| amd64 Debian package | `{deb_package}` | `{deb}` |
 
-| Package | File (`PACKAGE`) | Checksum file (`CHECKSUM`) | `ARCH KIND` | Signed manifest (`MANIFEST`) |
-|---|---|---|---|---|
-| x86-64 tarball | `{x86_tar}` | `SHA256SUMS` | `x86_64 tar` | `{x86}` |
-| AArch64 tarball | `{arm_tar}` | `SHA256SUMS-aarch64` | `aarch64 tar` | `{arm}` |
-| Fedora x86-64 RPM | `{rpm}` | `{rpm}.sha256` | `x86_64 rpm` | `{x86}` |
-| amd64 Debian package | `{deb_package}` | `{deb_package}.sha256` | `x86_64 deb` | `{deb}` |
+{recipient_notes}
 
-{RECIPIENT_VERIFICATION_NOTES or RECIPIENT_VERIFICATION_PLACEHOLDER}
+### Check GitHub attestations (optional)
 
-As an extra check with GitHub CLI 2.102.0 or later, run:
+For extra online checks with GitHub CLI 2.102.0 or later, replace `PACKAGE` with the downloaded package's path:
 
 ```sh
-gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/v{version}
+gh release verify-asset {tag} PACKAGE --repo {REPO}
+gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/{tag}
 ```
 
-This command rejects attestations from rehearsal refs. GitHub build provenance does not replace the signed manifests or approve installer trust.
+The first command checks that the file matches GitHub's release attestation for the exact tag. The second checks build provenance from the release workflow on that ref and rejects rehearsal refs. Neither replaces the signed manifest check or authenticates the installer or release notes.
 """
 
 
@@ -209,7 +264,9 @@ def summary(plan, env, review, *, url=None):
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
         if url:
             print(f"## [Draft release]({url})\n\nRead-back passed for all 14 attachments. The draft is unpublished. "
-                  "Review the notes and check the live tag and attachment digests again before using **Publish release**.\n", file=stream)
+                  "Before using **Publish release**, confirm that release immutability is still enabled, review the notes, "
+                  "and recheck the live tag and attachment digests. After publishing, confirm `.immutable` is `true` "
+                  "and run `gh release verify` for the exact tag.\n", file=stream)
         elif plan.mode == "rehearse":
             print("## Rehearsal: proposed release draft\n\nNo release or draft was created. "
                   "The proposed notes describe the version, but these proofs authenticate the rehearsal tag only.\n", file=stream)

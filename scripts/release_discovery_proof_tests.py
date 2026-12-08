@@ -114,11 +114,11 @@ class DiscoveryCases:
         result = subprocess.run([sys.executable, "-I", "-B", renderer, "--sigstore-policy", policy,
                                  "--trusted-root", root, installer], env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("trust policy is invalid", result.stderr)
+        self.assertIn("verification policy is invalid", result.stderr)
         self.assertFalse(installer.exists())
         result = self.offline_verify(policy, root, manifest, bundle, archive)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("trust policy is invalid", result.stderr)
+        self.assertIn("verification policy is invalid", result.stderr)
         self.assertEqual(self.f.requests(), [])
 
     def test_discovery_rejects_wrong_signer_repository_ref_and_issuer(self):

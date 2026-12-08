@@ -338,7 +338,7 @@ class GenerationTests(unittest.TestCase):
         self.assertFalse(self.f.requests())
         self.assertEqual(list(outside.iterdir()), [])
         (self.f.tools / "flock").symlink_to(shutil.which("flock"))
-        legacy = subprocess.run(["/bin/sh", SCRIPTS / "install-release.sh", f"v{B}"], env=self.env,
+        legacy = subprocess.run(["/bin/sh", SCRIPTS / "fixtures/install-checksum-release.sh", f"v{B}"], env=self.env,
                                 capture_output=True, text=True)
         self.assertNotEqual(legacy.returncode, 0)
         self.assertIn("reserved for a managed install", legacy.stderr)
@@ -422,7 +422,7 @@ exec {shutil.which('install')} "$@"
             (tools / tool).symlink_to(shutil.which("true"))
         env = {**self.env, "HOME": str(home), "REX_OX_BIN": str(self.f.bin),
                "PATH": f"{tools}:/usr/bin:/bin"}
-        command = ["/bin/sh", SCRIPTS / "install-release.sh", f"v{A}"]
+        command = ["/bin/sh", SCRIPTS / "fixtures/install-checksum-release.sh", f"v{A}"]
         return home, command, env
 
     def wait_for_checksum(self, process, marker):
@@ -638,10 +638,10 @@ exec {shutil.which('install')} "$@"
         self.assertRegex(backup, r"(?s)Back up the entire `\.rex-ox-releases-v1`.*whenever it\s+exists.*regardless of receipt schema")
         status = re.split(r"\n#{1,3} ", docs.split("### Rehearse a signed tarball update", 1)[1], maxsplit=1)[0]
         self.assertIn("An update was interrupted", status)
-        self.assertIn("does not offer recoverable updates", " ".join(status.split()))
+        self.assertIn("only for local testing with signed fixtures", " ".join(status.split()))
         releasing = (SCRIPTS.parent / "docs/releasing.md").read_text()
         install_bin = re.split(r"\n#{1,3} ", releasing.split("### Installing a binary release", 1)[1], maxsplit=1)[0]
-        self.assertIn("does not offer recoverable updates", " ".join(install_bin.split()))
+        self.assertIn("It does not resolve `latest`, update, or migrate an install.", " ".join(install_bin.split()))
 
     def test_enospc_rollback_uses_reserved_rename_and_read_only_fallback(self):
         self.release(A)

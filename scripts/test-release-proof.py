@@ -2,7 +2,7 @@
 """Verify disposable Sigstore releases with no external network or release credentials."""
 
 import argparse
-from contextlib import ExitStack, redirect_stderr
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from datetime import date
 from fnmatch import fnmatchcase
 from hashlib import file_digest, sha256
@@ -197,6 +197,202 @@ class ReleaseProofFixture:
 
 
 class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
+    def production_script(self, *, day=date(2026, 12, 1)):
+        installer = self.f.root / "public.sh"
+        source = (SCRIPTS / "install-release.sh").read_bytes()
+        installer.write_bytes(source.replace(b'\nif __name__ == "__main__":', f'''
+class FixtureClock:
+    @staticmethod
+    def now(tz):
+        from datetime import datetime
+        return datetime({day.year}, {day.month}, {day.day}, tzinfo=tz)
+
+verify.datetime = FixtureClock
+
+if __name__ == "__main__":'''.encode("ascii")))
+        subprocess.run(["sh", "-n", installer], check=True)
+        return installer
+
+    def load_production_script(self, script):
+        load = runpy.run_path(SCRIPTS / "release/test-rehearsal-bootstrap.py")["load_installer"]
+        with patch.dict(sys.modules):
+            return load(script.read_bytes())
+
+    @contextmanager
+    def fixture_verification(self, installer):
+        policy, root = (path.read_bytes() for path in self.policy())
+        fixture = installer.verify.sigstore_policy(policy, root)
+        self.assertEqual((fixture["profile"], fixture["repository"]), ("test", FIXTURE_REPOSITORY))
+        original_verify = installer.verify.verify_sigstore_bytes
+
+        def authenticate(data, proof, _policy, trusted_root, cosign, **expected):
+            return original_verify(data, proof, fixture, trusted_root, cosign, **expected)
+
+        # Only the test harness has a fixture trust policy and local file transport.
+        fixture_env = self.env | {"PATH": f"{self.f.tools}:{os.environ['PATH']}"}
+        with patch.dict(os.environ, fixture_env, clear=True), patch.object(installer, "ROOT", root), \
+                patch.object(installer.verify, "verify_sigstore_bytes", authenticate):
+            yield
+
+    def test_public_installer_refuses_install_and_verification_at_cutoff(self):
+        installer = self.production_script(day=date(2027, 6, 1))
+        (self.f.tools / "cosign").unlink()
+        for args in ((TAG,), ("--verify-only", TAG, self.f.root, "tar")):
+            with self.subTest(args=args):
+                result = self.run_install(installer, *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("expired on 2027-06-01 UTC", result.stderr)
+                self.assertFalse(self.f.bin.exists())
+                self.assertFalse(self.f.data.exists())
+                self.assertEqual(self.f.requests(), [])
+
+    def test_public_installer_refuses_untrusted_proofs_and_verifier_offline(self):
+        from release_verify import BUNDLE_ERROR, PRODUCTION_REPOSITORY, PRODUCTION_WORKFLOW, production_commit
+
+        installer = self.production_script()
+        directory = self.f.root / "downloads"
+        directory.mkdir()
+        metadata, proof, package = self.release()
+        for path in (metadata, proof, package):
+            shutil.copyfile(path, directory / path.name)
+        bundle = directory / proof.name
+        args = ["--verify-only", TAG, directory, "tar"]
+
+        def rejects(message):
+            result = self.run_install(installer, *args)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(message, result.stderr)
+            self.assertFalse(self.f.bin.exists())
+            self.assertFalse(self.f.data.exists())
+            self.assertFalse(self.version_probe.exists())
+            self.assertEqual(self.f.requests(), [])
+
+        for path in (directory / metadata.name, bundle):
+            with self.subTest(file=path.name):
+                path.chmod(0o664)
+                rejects(f"Unsafe download file: {path.name}")
+                path.chmod(0o644)
+        local_metadata = directory / metadata.name
+        local_metadata.unlink()
+        local_metadata.symlink_to(metadata)
+        rejects("Use a regular file, not a symlink.")
+        local_metadata.unlink()
+        shutil.copyfile(metadata, local_metadata)
+
+        # Reach the package check with an authenticated fixture manifest.
+        module = self.load_production_script(installer)
+        archive = directory / package.name
+        archive.chmod(0o664)
+        with self.fixture_verification(module), self.assertRaisesRegex(ValueError, "Unsafe download file"):
+            module.main(args)
+        archive.chmod(0o644)
+
+        rejects(BUNDLE_ERROR)
+        for repo, tag in ((FIXTURE_REPOSITORY, TAG), (PRODUCTION_REPOSITORY, "rehearsal-linux-7"),
+                          (PRODUCTION_REPOSITORY, TAG)):
+            claims = modern_claims() | {12: f"ASN1:UTF8String:https://github.com/{repo}",
+                                        13: f"ASN1:UTF8String:{COMMIT}", 14: f"ASN1:UTF8String:refs/tags/{tag}"}
+            raw = canonical(self.old.bundle(metadata.read_bytes(), tag, repo=repo, workflow=PRODUCTION_WORKFLOW,
+                                            commit=COMMIT, fulcio_claims=claims))
+            if repo != PRODUCTION_REPOSITORY or tag != TAG:
+                with self.assertRaisesRegex(ValueError, BUNDLE_ERROR):
+                    production_commit(raw, TAG)
+            else:
+                # The expected commit can be read from the leaf, but only Cosign can accept its proof.
+                self.assertEqual(production_commit(raw, TAG), COMMIT)
+                for oid, value in ((15, "1486766548"), (17, "6979794"), (11, "self-hosted")):
+                    with self.subTest(oid=oid), self.assertRaisesRegex(ValueError, BUNDLE_ERROR):
+                        production_commit(canonical(self.old.bundle(metadata.read_bytes(), TAG, repo=repo,
+                                                                     workflow=PRODUCTION_WORKFLOW, commit=COMMIT,
+                                                                     fulcio_claims=claims | {oid: f"ASN1:UTF8String:{value}"})), TAG)
+            bundle.write_bytes(raw)
+            rejects(BUNDLE_ERROR)
+        bundle.write_bytes(b"not a bundle")
+        rejects(BUNDLE_ERROR)
+        bundle.unlink()
+        rejects(proof.name)
+        verifier = self.f.tools / "cosign"
+        verifier.unlink()
+        verifier.write_text('#!/bin/sh\ntouch "$REX_TEST_VERSION"\nexit 0\n')
+        verifier.chmod(0o700)
+        rejects("needs Cosign")
+
+    def test_first_install_transaction_with_offline_fixture_authority(self):
+        from types import SimpleNamespace
+
+        script = self.production_script()
+        installer = self.load_production_script(script)
+        requests = []
+
+        def fetch(directory, tag, name, limit, _description):
+            self.assertEqual(tag, TAG)
+            requests.append(name)
+            destination = directory / name
+            shutil.copyfile(self.f.release / name, destination)
+            self.assertLessEqual(destination.stat().st_size, limit)
+            return destination
+
+        fake_owner = SimpleNamespace(require_unowned=lambda _: None)
+        with self.fixture_verification(installer), patch.object(installer, "download", fetch), \
+                patch.object(installer.status, "PackageQueries", return_value=fake_owner):
+            metadata, bundle, archive = self.release(min_glibc="99.0")
+            with self.assertRaisesRegex(ValueError, "needs glibc 99.0"):
+                installer.main([TAG])
+            self.assertEqual(requests, [metadata.name, bundle.name])
+            self.assertFalse(self.f.bin.exists())
+            self.assertFalse(self.version_probe.exists())
+            requests.clear()
+            metadata, bundle, archive = self.release()
+            original_archive = archive.read_bytes()
+            archive.write_bytes(original_archive + b"changed")
+            with self.assertRaisesRegex(ValueError, "digest does not match"):
+                installer.main([TAG])
+            self.assertEqual(requests, [metadata.name, bundle.name, archive.name])
+            self.assertFalse(self.f.bin.exists())
+            self.assertFalse(self.version_probe.exists())
+            archive.write_bytes(original_archive)
+            requests.clear()
+            with patch.object(installer.generations.Install, "recover", side_effect=OSError("stopped before selection")):
+                with self.assertRaisesRegex(OSError, "stopped before selection"):
+                    installer.main([TAG])
+            self.assertEqual(requests, [metadata.name, bundle.name, archive.name])
+            self.assertTrue(self.version_probe.exists())
+            self.assertFalse((self.f.bin / "rex-gui").exists())
+
+        tools = self.f.root / "offline-tools"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        env = self.env | {"PATH": str(tools)}
+        subprocess.run(["/bin/sh", script, "--recover"], check=True, env=env)
+        report = subprocess.check_output(["/bin/sh", script, "--status"], env=env, text=True)
+        self.assertIn(f"Selected release: {TAG}", report)
+        self.assertTrue((self.f.bin / "rex-gui").is_symlink())
+        self.assertTrue((self.f.data / "doc/rex-ox/THIRD-PARTY-NOTICES.txt").is_file())
+        self.assertTrue((self.f.data / "licenses/rex-ox/LICENSE").is_file())
+
+        requests.clear()
+        with self.fixture_verification(installer), patch.object(installer, "download", fetch), \
+                patch.object(installer.status, "PackageQueries", return_value=fake_owner):
+            with self.assertRaisesRegex(ValueError, "already contain a release store"):
+                installer.main([TAG])
+            self.assertEqual(requests, [])
+            bin_dir = self.f.root / "fresh bin"
+            bin_dir.mkdir()
+            stray = bin_dir / "rex-gui"
+            stray.write_text("Existing file")
+            with patch.dict(os.environ, REX_OX_BIN=str(bin_dir), XDG_DATA_HOME=str(self.f.root / "fresh data")):
+                with self.assertRaisesRegex(ValueError, "already contain Rex Ox files"):
+                    installer.main([TAG])
+                self.assertEqual(requests, [])
+                self.assertEqual(stray.read_text(), "Existing file")
+                stray.unlink()
+                with redirect_stdout(StringIO()) as output:
+                    installer.main([TAG])
+            summary, *notes = output.getvalue().splitlines()
+            self.assertEqual(summary, f"Installed Rex Ox {TAG[1:]}. Open rex-gui, rex-tui, or Rex Ox in your desktop launcher.")
+            self.assertTrue(all(line.startswith("note:") for line in notes), output.getvalue())
+            self.assertEqual(requests, [metadata.name, bundle.name, archive.name])
+
     def test_install_with_expired_leaf_and_trusted_signing_time(self):
         installer = self.render(*self.policy())
         manifest, bundle, archive = self.release()
@@ -876,7 +1072,7 @@ exec "{download}" "$@"
                 self.assertIn("needs Cosign 3.1.6", result.stderr)
                 self.assertFalse(self.version_probe.exists())
         self.env["REX_TEST_EXPIRE"] = "1"
-        self.reject(installer, "trust policy has expired")
+        self.reject(installer, "Release verification expired")
 
     def test_exact_tag_required_and_policy_not_replaceable(self):
         policy, root = self.policy()
@@ -892,18 +1088,18 @@ exec "{download}" "$@"
         self.assertEqual(self.f.requests(), [])
         self.assertFalse(self.stage.exists() or self.version_probe.exists())
 
-    def test_renderer_rejects_unapproved_production_or_substituted_trust(self):
+    def test_renderer_rejects_production_with_fixture_root_or_substituted_trust(self):
         policy, root = self.policy(profile="production", repository="zzwong/rex-ox")
         command = [sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", "--sigstore-policy", policy,
                    "--trusted-root", root, self.f.root / "unapproved.sh"]
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("have not approved", result.stderr)
+        self.assertIn("verification policy is invalid", result.stderr)
         self.policy()
         root.write_bytes(trusted_root(self.new))
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("trust policy is invalid", result.stderr)
+        self.assertIn("verification policy is invalid", result.stderr)
 
 
 class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):

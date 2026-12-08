@@ -1158,7 +1158,6 @@ class DraftFixture(HandoffTest, ApprovalFixture):
     def setUp(self):
         super().setUp()
         self.draft = load_draft()
-        self.enterContext(patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", "Synthetic recipient verification instructions."))
         self.api = sys.modules["release_draft_api"]
         self.inputs = sys.modules["release_inputs"]
         self.runner = self.temp / "runner"
@@ -1434,17 +1433,52 @@ class DraftTests(DraftFixture):
         self.assertEqual(release["name"], "Rex Ox v1.2.3")
         notes = release["body"]
         for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
-                     "package regression checks on Ubuntu 24.04", "sha256sum --strict -c", "Synthetic recipient verification instructions.",
-                     "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `SHA256SUMS` |",
-                     "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `SHA256SUMS-aarch64` |",
-                     "GitHub CLI 2.102.0 or later", "gh attestation verify PACKAGE --repo zzwong/rex-ox "
-                     "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3"):
+                     "package regression checks on Ubuntu 24.04",
+                     "Do not follow redirects or pipe the script into a shell",
+                     "You trust GitHub. The installer script itself is unsigned.",
+                     "Anyone who controls a maintainer's GitHub account or can edit this release page can change what you download.",
+                     "Release notes remain editable even on immutable releases",
+                     "verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/v1.2.3` in `zzwong/rex-ox`",
+                     "takes the source commit from the verified certificate, checks that the signed manifest carries that commit",
+                     "checks Cosign's SHA-256 pin before running a private copy",
+                     "Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification",
+                     "Do not install a package with the `v1.0.0` checksum installer or the checksum files alone",
+                     "strips proxy variables", "Keep `install-release.sh` from `v1.2.3`",
+                     "sh install-release.sh v1.2.3", "sh install-release.sh --status", "sh install-release.sh --recover",
+                     "owned by you or root and not group- or world-writable",
+                     "The path must be absolute with no symlinks or `..`",
+                     "keep the file unchanged between verification and installation",
+                     "sh install-release.sh --verify-only v1.2.3 /absolute/path/to/downloads tar",
+                     'sh install-release.sh --verify-only v1.2.3 "$directory" rpm &&\n'
+                     '    sudo dnf install "$directory/rex-ox-1.2.3-1.x86_64.rpm"',
+                     'sh install-release.sh --verify-only v1.2.3 "$directory" deb &&\n'
+                     '    sudo apt install "$directory/rex-ox_1.2.3-1_amd64.deb"',
+                     "| Package | File (`PACKAGE`) | Signed manifest (`MANIFEST`) |\n|---|---|---|\n",
+                     "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `rex-ox-1.2.3-linux-x86_64.manifest-v1.json` |",
+                     "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `rex-ox-1.2.3-linux-aarch64.manifest-v1.json` |",
+                     "GitHub CLI 2.102.0 or later", "gh release verify-asset v1.2.3 PACKAGE --repo zzwong/rex-ox",
+                     "gh attestation verify PACKAGE --repo zzwong/rex-ox "
+                     "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3",
+                     "Neither replaces the signed manifest check or authenticates the installer or release notes"):
             self.assertIn(text, notes)
-        for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs", "example.invalid"):
+        self.assertEqual([line for line in notes.splitlines() if line.startswith("curl ")], [
+            'curl --proto \'=https\' --tlsv1.2 -fO '
+            '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/scripts/install-release.sh"',
+        ])
+        for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs",
+                     "example.invalid", "SHA256SUMS", ".sha256", "sha256sum", "rex-ox-install.sh",
+                     "sigstore-policy-v1.json", "release authority", "trust record"):
             self.assertNotIn(text, notes)
         summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Read-back passed for all 14 attachments", summary)
+        self.assertIn("After publishing, confirm `.immutable` is `true` and run `gh release verify` for the exact tag", summary)
         self.assertIn(release["html_url"], summary)
+
+    def test_refuses_recipient_notes_that_changed_after_review(self):
+        self.check()
+        changed = self.draft.RECIPIENT_VERIFICATION_NOTES + "\n\nUnreviewed fixture instructions."
+        with patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", changed):
+            self.refused("no longer matches the reviewed environment, inputs, notes or attachments")
 
     def test_rehearsal_records_inventory_and_refuses_the_write_entrypoint(self):
         self.stage_handoffs("rehearse", "rehearsal-linux-007")
@@ -1474,17 +1508,16 @@ class DraftTests(DraftFixture):
     def test_refuses_drafting_while_recipient_instructions_are_pending(self):
         self.check()
         before = self.queries.read_bytes()
-        result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=self.env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("recipient signature verification instructions replace the release notes placeholder", result.stderr)
-        self.assertEqual(self.queries.read_bytes(), before)
+        summary = Path(self.env["GITHUB_STEP_SUMMARY"])
+        summary.unlink()
         with patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", None):
             self.refused("recipient signature verification instructions replace the release notes placeholder")
+            self.assertEqual(self.queries.read_bytes(), before)
             self.draft.finish(self.scratch, self.env | {"GITHUB_JOB": "proof-check"}, writing=False)
         self.assertTrue(Path(self.env["GITHUB_OUTPUT"]).read_text().endswith("draft-ready=false\n"))
-        notes = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
+        notes = summary.read_text()
         self.assertIn("Do not publish: recipient signature verification instructions are pending", notes)
-        self.assertNotIn("obtain the approved policy", notes)
+        self.assertNotIn("### Download the installer from tagged source", notes)
         self.assertNotIn("/releases?", self.queries.read_text())
         self.assertEqual(self.requests, [])
 

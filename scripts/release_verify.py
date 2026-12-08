@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Authenticate a local release manifest and package with independently trusted inputs."""
+"""Verify a local release manifest and package with a release or test policy."""
 
 import argparse
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+import errno
 import hashlib
 import json
 import os
@@ -32,30 +33,47 @@ MAX_TRUSTED_ROOT_BYTES = 256 * 1024
 MAX_COSIGN_BYTES = 256 * 1024 * 1024
 BUNDLE_TYPE = "application/vnd.dev.sigstore.bundle.v0.3+json"
 GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
-# Only a release-authority review can authorize the first production policy.
-PRODUCTION_POLICY_V1_SHA256 = None
+PRODUCTION_TAG = r"v(?:0|[1-9][0-9]{0,9})(?:\.(?:0|[1-9][0-9]{0,9})){2}"
+PRODUCTION_REPOSITORY = "zzwong/rex-ox"
+PRODUCTION_REPOSITORY_ID = "1486766547"
+PRODUCTION_OWNER_ID = "6979793"
+PRODUCTION_RUNNER_ENVIRONMENT = "github-hosted"
+PRODUCTION_WORKFLOW = ".github/workflows/release-linux.yml"
+PRODUCTION_EXPIRES = "2027-06-01"
+PRODUCTION_ROOT_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
 COSIGN_VERSION = "3.1.6"
 COSIGN_SHA256 = {
     "x86_64": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6",
     "aarch64": "bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334",
 }
-POLICY_ERROR = "The release trust policy is invalid. Get a reviewed policy from the release maintainers."
+POLICY_ERROR = "The release verification policy is invalid."
 BUNDLE_ERROR = "The release proof could not be verified. Get the manifest and its proof for the exact release."
 # A private child of the system's sticky directory cannot be renamed by
 # another user. TMPDIR can put the same child under a writable ancestor.
 SNAPSHOT_BASE = "/var/tmp"
 
 
-def open_regular(path):
-    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb")
-    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+def open_regular(path, *, protected=False):
+    try:
+        stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb")
+    except OSError as error:
+        if protected and error.errno == errno.ELOOP:
+            raise ValueError(f"Unsafe download file: {path.name}. Use a regular file, not a symlink.") from None
+        raise
+    try:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path.name} must be a regular file.")
+        if protected and (info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022):
+            raise ValueError(f"Unsafe download file: {path.name}. Use a file owned by you or root without group or world write permission.")
+    except BaseException:
         stream.close()
-        raise ValueError(f"{path.name} must be a regular file.")
+        raise
     return stream
 
 
-def _read_bounded(path, limit, label):
-    with open_regular(path) as stream:
+def _read_bounded(path, limit, label, *, protected=False):
+    with open_regular(path, protected=protected) as stream:
         data = stream.read(limit + 1)
     if not 0 < len(data) <= limit:
         raise ValueError(f"The release {label} is empty or exceeds its size limit.")
@@ -63,18 +81,26 @@ def _read_bounded(path, limit, label):
 
 
 def _trusted_snapshot_dir(path):
-    path = Path(path)
+    return _trusted_directory(Path(path), "--snapshot-dir", "Unsafe signature snapshot directory", private_leaf=False)
+
+
+def trusted_downloads_dir(path):
+    return _trusted_directory(Path(path), "DIRECTORY", "Unsafe download directory", private_leaf=True)
+
+
+def _trusted_directory(path, label, unsafe, *, private_leaf):
     if path.anchor != "/" or ".." in path.parts:
-        raise ValueError("--snapshot-dir must be an absolute directory without '..'.")
+        raise ValueError(f"{label} must be an absolute directory without '..'.")
     # Check parents first so another user cannot replace a checked component.
     for directory in (*reversed(path.parents), path):
         info = directory.lstat()
         shared = bool(info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
         # The filesystem root is the anchor. In a Nix sandbox its owner
         # can be unmapped, but the root is not group- or world-writable.
-        trusted_owner = info.st_uid in (0, os.geteuid()) or (directory == Path("/") and not shared)
-        if not stat.S_ISDIR(info.st_mode) or not trusted_owner or (shared and not info.st_mode & stat.S_ISVTX):
-            raise ValueError(f"Unsafe signature snapshot directory: {directory}.")
+        leaf = private_leaf and directory == path
+        trusted_owner = info.st_uid in (0, os.geteuid()) or (not leaf and directory == Path("/") and not shared)
+        if not stat.S_ISDIR(info.st_mode) or not trusted_owner or (shared and (leaf or not info.st_mode & stat.S_ISVTX)):
+            raise ValueError(f"{unsafe}: {directory}.")
     return path
 
 
@@ -122,15 +148,28 @@ def read_sigstore_trust(policy, root):
             _read_bounded(root, MAX_TRUSTED_ROOT_BYTES, "trusted roots"))
 
 
+def production_policy(tag, commit) -> bytes:
+    policy = {"schema": 1, "profile": "production", "expires": PRODUCTION_EXPIRES,
+              "repository": PRODUCTION_REPOSITORY, "workflows": [PRODUCTION_WORKFLOW], "tags": {tag: commit},
+              "trusted_root_sha256": PRODUCTION_ROOT_SHA256}
+    return (json.dumps(policy, indent=2, sort_keys=True) + "\n").encode("ascii")
+
+
 def sigstore_policy(policy_bytes, root_bytes):
     policy = _json_object(policy_bytes, POLICY_ERROR)
     if (policy.keys() != {"schema", "profile", "expires", "repository", "workflows", "tags", "trusted_root_sha256"}
             or type(policy["schema"]) is not int or policy["schema"] != 1):
         raise ValueError(POLICY_ERROR)
     if policy["profile"] == "production":
-        if (policy["repository"] != "zzwong/rex-ox"
-                or hashlib.sha256(policy_bytes).hexdigest() != PRODUCTION_POLICY_V1_SHA256):
-            raise ValueError("Release maintainers have not approved this trust policy. Get an approved installer.")
+        if (policy["repository"] != PRODUCTION_REPOSITORY
+                or policy["workflows"] != [PRODUCTION_WORKFLOW]
+                or not isinstance(policy["tags"], dict) or len(policy["tags"]) != 1 or "v1.0.0" in policy["tags"]
+                or not re.fullmatch(PRODUCTION_TAG, next(iter(policy["tags"])))
+                or policy["trusted_root_sha256"] != PRODUCTION_ROOT_SHA256):
+            raise ValueError(POLICY_ERROR)
+        tag, commit = next(iter(policy["tags"].items()))
+        if policy_bytes != production_policy(tag, commit):
+            raise ValueError(POLICY_ERROR)
     elif policy["profile"] != "test" or policy["repository"] != "release-fixture/rex-ox":
         raise ValueError(POLICY_ERROR)
 
@@ -150,9 +189,13 @@ def sigstore_policy(policy_bytes, root_bytes):
         expires = date.fromisoformat(policy["expires"])
     except ValueError:
         raise ValueError(POLICY_ERROR) from None
-    if datetime.now(timezone.utc).date() >= expires:
-        raise ValueError("The release trust policy has expired. Get a newer reviewed installer or trust policy.")
+    check_expiry(expires)
     return policy
+
+
+def check_expiry(expires):
+    if datetime.now(timezone.utc).date() >= expires:
+        raise ValueError(f"Release verification expired on {expires.isoformat()} UTC. Use the installer from a newer release.")
 
 
 def _check_cosign(copy=None, *, search_path=None):
@@ -192,7 +235,7 @@ def pinned_cosign(*, search_path=None, scratch_parent=None):
 
 def pinned_commit(policy, tag):
     if tag not in policy["tags"]:
-        raise ValueError("Choose an exact release tag approved by this trust policy.")
+        raise ValueError("Choose an exact release tag listed in the verification policy.")
     return policy["tags"][tag]
 
 
@@ -254,22 +297,51 @@ def github_workflow_options(repository, ref, commit):
             "--certificate-github-workflow-sha", commit)
 
 
+def production_commit(proof, tag):
+    from release_discovery_trust import _blob_leaf, _verified_source_commit
+
+    # Read claims only after Cosign has authenticated the proof for the exact tag identity.
+    return _verified_source_commit(_blob_leaf(proof), PRODUCTION_REPOSITORY, f"refs/tags/{tag}")
+
+
 def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, version, arch, kind="tar"):
     """Use validated local trust and policy to verify exact bytes before parsing."""
+    return verify_sigstore_bytes(_read_bounded(manifest, MAX_BYTES, "manifest"),
+                                 _read_bounded(bundle, MAX_BUNDLE_BYTES, "proof"), policy, trusted_root, cosign,
+                                 version=version, arch=arch, kind=kind)
+
+
+def verify_sigstore_bytes(data, proof, policy, trusted_root, cosign, *, version, arch, kind="tar"):
+    """Verify bounded snapshots. Without a policy, use the production identity for the exact tag."""
     if kind == "deb" and arch != "x86_64":
         raise ValueError("For an amd64 Debian package, pass x86_64 as the architecture.")
+    if not 0 < len(data) <= MAX_BYTES or not 0 < len(proof) <= MAX_BUNDLE_BYTES:
+        raise ValueError(BUNDLE_ERROR)
     tag = f"v{version}"
-    commit = pinned_commit(policy, tag)
-    data = _read_bounded(manifest, MAX_BYTES, "manifest")
-    proof = _read_bounded(bundle, MAX_BUNDLE_BYTES, "proof")
-    _require_blob_proof(proof)
+    production = policy is None or policy["profile"] == "production"
     ref = f"refs/tags/{tag}"
-    repo = policy["repository"]
+    if policy is None:
+        if (not re.fullmatch(PRODUCTION_TAG, tag) or tag == "v1.0.0"
+                or hashlib.sha256(trusted_root).hexdigest() != PRODUCTION_ROOT_SHA256):
+            raise ValueError(POLICY_ERROR)
+        check_expiry(date.fromisoformat(PRODUCTION_EXPIRES))
+        commit, repo, workflows = None, PRODUCTION_REPOSITORY, (PRODUCTION_WORKFLOW,)
+        # Source repository and ref claims are checked on the authenticated leaf below.
+        options = ()
+    else:
+        commit, repo, workflows = pinned_commit(policy, tag), policy["repository"], policy["workflows"]
+        options = github_workflow_options(repo, ref, commit)
+    _require_blob_proof(proof)
     _verify_blob_signature(
         data, proof, trusted_root, cosign, issuer=GITHUB_ACTIONS_ISSUER,
-        identities=(f"https://github.com/{repo}/{workflow}@{ref}" for workflow in policy["workflows"]),
-        certificate_options=github_workflow_options(repo, ref, commit),
+        identities=(f"https://github.com/{repo}/{workflow}@{ref}" for workflow in workflows),
+        certificate_options=options,
     )
+    if production:
+        authenticated = production_commit(proof, tag)
+        if commit is not None and authenticated != commit:
+            raise ValueError(BUNDLE_ERROR)
+        commit = authenticated
     try:
         if kind == "deb":
             return parse_deb_manifest(data, version=version, commit=commit)
@@ -321,8 +393,8 @@ def main():
     parser.add_argument("signature", metavar="PROOF", type=Path, help="Sigstore bundle or OpenSSH detached signature")
     parser.add_argument("asset", type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--allowed-signers", type=Path, help="independently trusted OpenSSH signer list")
-    mode.add_argument("--sigstore-policy", type=Path, help="independently trusted Sigstore policy")
+    mode.add_argument("--allowed-signers", type=Path, help="OpenSSH signer list for a release fixture")
+    mode.add_argument("--sigstore-policy", type=Path, help="local Sigstore verification policy")
     parser.add_argument("--trusted-root", type=Path, help="local Sigstore trusted root pinned by the policy")
     parser.add_argument("--snapshot-dir", metavar="DIR", type=Path,
                         help="trusted absolute path to a directory with no symlinks for OpenSSH signature snapshots "

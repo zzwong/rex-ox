@@ -8,8 +8,9 @@ import re
 
 from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_manifest
 from release_verify import (BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES,
-                            _check_cosign, _json_object, _require_blob_proof, _verify_blob_signature, asset_record,
-                            pinned_cosign)
+                            PRODUCTION_OWNER_ID, PRODUCTION_REPOSITORY, PRODUCTION_REPOSITORY_ID,
+                            PRODUCTION_RUNNER_ENVIRONMENT, _check_cosign, _json_object, _require_blob_proof,
+                            _verify_blob_signature, asset_record, pinned_cosign)
 
 
 DISCOVERY_POLICY_ID = "sigstore-discovery-v1"
@@ -22,7 +23,7 @@ FULCIO_OID = "1.3.6.1.4.1.57264.1"
 
 @dataclass(frozen=True)
 class DiscoveryTrust:
-    """Build input from the independent approval channel, never a feed or runtime setting."""
+    """Build input for update verification, never taken from a feed or runtime setting."""
 
     profile: str
     policy: bytes
@@ -31,7 +32,7 @@ class DiscoveryTrust:
 
 
 # The distributed checker binds these inputs, not a path to a policy or root.
-# An independent release review must replace all three before enabling it.
+# Review the policy, root and digest together before enabling production discovery.
 PRODUCTION_DISCOVERY_TRUST = DiscoveryTrust("production", b"", b"", None)
 
 
@@ -136,7 +137,7 @@ def _x509_reader():
     try:
         from cryptography import x509
     except ImportError:
-        raise ValueError("Update checks need the system Python cryptography package. Install it and try again.") from None
+        raise ValueError("Release verification needs the system Python cryptography package. Install it and try again.") from None
     return x509
 
 
@@ -147,7 +148,7 @@ def require_discovery_prerequisites(*, search_path=None):
 
 
 def _verified_source_commit(leaf, repository, ref):
-    # Interpret the same leaf Cosign just authenticated.
+    # Read exact Fulcio claims; callers must also authenticate the leaf with Cosign.
     x509 = _x509_reader()
     try:
         cert = x509.load_der_x509_certificate(leaf)
@@ -162,6 +163,11 @@ def _verified_source_commit(leaf, repository, ref):
             if (claims.get(f"{FULCIO_OID}.{modern}") != _der_utf8(expected)
                     or claims.get(f"{FULCIO_OID}.{legacy}", raw) != raw):
                 raise ValueError
+        if repository == PRODUCTION_REPOSITORY:
+            for oid, expected in ((15, PRODUCTION_REPOSITORY_ID), (17, PRODUCTION_OWNER_ID),
+                                  (11, PRODUCTION_RUNNER_ENVIRONMENT)):
+                if claims.get(f"{FULCIO_OID}.{oid}") != _der_utf8(expected):
+                    raise ValueError
         # This is the source repository digest, not the build signer or
         # workflow definition digest. The legacy SHA is optional raw ASCII.
         source = claims[f"{FULCIO_OID}.13"]

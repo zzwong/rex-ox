@@ -140,6 +140,9 @@ commonName = supplied
         claims = {oid: f"DER:{value.encode().hex()}" for oid, value in
                   {3: commit, 5: source_repo, 6: source_ref}.items()}
         claims[8] = f"ASN1:UTF8String:{issuer}"
+        if source_repo == "zzwong/rex-ox":
+            claims.update({11: "ASN1:UTF8String:github-hosted", 15: "ASN1:UTF8String:1486766547",
+                           17: "ASN1:UTF8String:6979793"})
         claims.update(fulcio_claims or {})
         for oid, encoding in claims.items():
             if encoding is not None:

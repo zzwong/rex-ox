@@ -3,6 +3,8 @@
 
 import argparse
 from hashlib import sha256
+import json
+import os
 from pathlib import Path
 import sys
 
@@ -10,11 +12,12 @@ import sys
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 from recovery_release import MARKER, recovery_bytes, render, reviewed_recovery_digests
-from release_enrollment import MAX_RESCUE
+from release_enrollment import MAX_RESCUE, PRODUCTION_DISCOVERY_BINDING
 from release_discovery_trust import DiscoveryTrust, discovery_policy_identity
 from release_ownership import receipt_bytes
 from release_status_bundle import status_program, status_sources
-from release_verify import read_sigstore_trust, sigstore_policy
+from release_verify import (MAX_TRUSTED_ROOT_BYTES, PRODUCTION_EXPIRES, PRODUCTION_ROOT_SHA256, _read_bounded,
+                            read_sigstore_trust, sigstore_policy)
 
 
 # Render the helper without fixture inputs from this same checkout to review
@@ -45,20 +48,45 @@ def migration_sources(helper_path, rescue_path, inputs):
             "migration-rescue": rescue}
 
 
+def production_installer():
+    root = _read_bounded(SCRIPTS / "release/sigstore-trusted-root.json", MAX_TRUSTED_ROOT_BYTES, "trusted root")
+    if sha256(root).hexdigest() != PRODUCTION_ROOT_SHA256:
+        raise ValueError("The Sigstore root does not match its pin.")
+    discovery = (SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes()
+    binding = PRODUCTION_DISCOVERY_BINDING
+    if sha256(discovery).hexdigest() != binding["policy_sha256"] or PRODUCTION_EXPIRES != json.loads(discovery)["expires"]:
+        raise ValueError("The discovery policy does not match its pin or the installer's expiry date.")
+    inputs = {"sigstore-root.json": root, "recovery-v1.sh": recovery_bytes(),
+              "discovery-identity.json": receipt_bytes(binding)}
+    return render((SCRIPTS / "install-release.in.sh").read_bytes(), inputs | status_sources(inputs))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("allowed_signers", nargs="?", type=Path, help="trusted OpenSSH signer list to embed")
     parser.add_argument("output", type=Path, help="path for a new standalone shell script")
-    parser.add_argument("--sigstore-policy", type=Path, help="independently trusted Sigstore policy to embed")
+    parser.add_argument("--sigstore-policy", type=Path, help="fixture Sigstore policy to embed")
     parser.add_argument("--trusted-root", type=Path, help="local Sigstore trusted root pinned by the policy")
+    parser.add_argument("--production", action="store_true", help="render the checked-in public installer")
     parser.add_argument("--enroll-test-tarball", action="store_true", help="enroll an exact-tag Sigstore fixture")
     parser.add_argument("--discovery-policy", type=Path, help="reviewed fixture discovery policy to embed")
     parser.add_argument("--discovery-trusted-root", type=Path, help="local root pinned by the fixture discovery policy")
-    parser.add_argument("--approved-discovery-sha256", help="independently approved fixture discovery policy digest")
+    parser.add_argument("--approved-discovery-sha256", help="reviewed fixture discovery policy digest")
     parser.add_argument("--test-status-helper", type=Path, help="render the same fixture inputs for a private GUI build")
     parser.add_argument("--migration-helper", type=Path, help="reviewed unconfigured helper from the installed build")
     parser.add_argument("--migration-rescue", type=Path, help="reviewed recovery script from the installed build")
     args = parser.parse_args()
+    if args.production:
+        if any(value for name, value in vars(args).items() if name not in ("production", "output")):
+            parser.error("--production takes only the output path.")
+        try:
+            installer = production_installer()
+            with args.output.open("xb") as output:
+                output.write(installer)
+                os.fchmod(output.fileno(), 0o755)
+        except (OSError, ValueError) as error:
+            sys.exit(f"make-release-installer: {error}")
+        return
     if (bool(args.sigstore_policy) != bool(args.trusted_root)
             or bool(args.allowed_signers) == bool(args.sigstore_policy)):
         parser.error("Supply either an OpenSSH signer list or both --sigstore-policy and --trusted-root.")
@@ -76,11 +104,11 @@ def main():
         if args.sigstore_policy:
             policy, root = read_sigstore_trust(args.sigstore_policy, args.trusted_root)
             parsed = sigstore_policy(policy, root)
+            if parsed["profile"] != "test":
+                raise ValueError("Use --production to render the public installer.")
             sources = {"sigstore-policy-v1.json": policy, "sigstore-root.json": root,
                        "sigstore-profile": parsed["profile"].encode("ascii")}
             if args.enroll_test_tarball:
-                if parsed["profile"] != "test":
-                    raise ValueError("Only test tarballs can be enrolled.")
                 sources["recovery-v1.sh"] = recovery_bytes()
                 if all(discovery):
                     discovery_policy, discovery_root = read_sigstore_trust(*discovery[:2])
@@ -96,7 +124,7 @@ def main():
                 raise ValueError("Supply a nonempty trusted signer list.")
             sources = {"allowed-signers-v1": signers}
         sources.update(status_sources(sources))
-        installer = render((SCRIPTS / "install-release.in.sh").read_bytes(), sources)
+        installer = render((SCRIPTS / "fixtures/install-signed-fixture.in.sh").read_bytes(), sources)
         with args.output.open("xb") as output:
             output.write(installer)
         if args.test_status_helper:
