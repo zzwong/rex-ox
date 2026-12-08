@@ -43,6 +43,11 @@ PACKAGE = f"rex-ox_{VERSION}-1_amd64.deb"
 
 
 class PackageDebTests(unittest.TestCase):
+    def test_control_contact_and_homepage(self):
+        fields = (deb.ROOT / deb.CONTROL).read_text(encoding="utf-8").splitlines()
+        index = fields.index("Maintainer: zzwong <6979793+zzwong@users.noreply.github.com>")
+        self.assertEqual(fields[index + 1], "Homepage: https://github.com/zzwong/rex-ox")
+
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-test-deb-")))
         self.output = self.work / "out"
