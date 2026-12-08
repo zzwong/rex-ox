@@ -74,11 +74,13 @@ RESCUE = trusted_files["recovery-v1.sh"]
 RECOVERY_PINS = frozenset(trusted_files["recovery-pins-v1"].decode("ascii").splitlines())
 DISCOVERY = json.loads(trusted_files["discovery-identity.json"])
 USAGE = """Usage: sh install-release.sh vX.Y.Z
-       sh install-release.sh --verify-only vX.Y.Z DIRECTORY tar|rpm|deb
+       sh install-release.sh --verify-only vX.Y.Z DIRECTORY tar|rpm|deb [--snapshot-dir DIR]
        sh install-release.sh --status
        sh install-release.sh --recover
 
 Install both clients for the exact release tag, or verify local packages offline.
+For verification in a sandbox without /var/tmp, choose a trusted private
+executable directory with --snapshot-dir. Use an absolute path without symlinks.
 Use the same bin and data roots for status and first-install recovery.
 REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share."""
 
@@ -167,7 +169,7 @@ def check_glibc(required):
 
 
 @contextmanager
-def package(tag, directory, kind, *, online):
+def package(tag, directory, kind, *, online, scratch_parent=None):
     arch = host_arch()
     if kind not in manifest.KINDS[arch] and not (arch == "x86_64" and kind == "deb"):
         raise ValueError(f"There is no {kind} package for {arch}.")
@@ -178,12 +180,14 @@ def package(tag, directory, kind, *, online):
     def path(name, limit, label):
         return download(directory, tag, name, limit, label) if online else directory / name
 
-    with verify.pinned_cosign() as cosign:
+    scratch = {} if scratch_parent is None else {"scratch_parent": scratch_parent}
+    with verify.pinned_cosign(**scratch) as cosign:
         data = verify._read_bounded(path(metadata, manifest.MAX_BYTES, "manifest"), manifest.MAX_BYTES, "manifest",
                                     protected=True)
         bundle = verify._read_bounded(path(proof, verify.MAX_BUNDLE_BYTES, "proof"), verify.MAX_BUNDLE_BYTES, "proof",
                                       protected=True)
-        signed = verify.verify_sigstore_bytes(data, bundle, None, ROOT, cosign, version=version, arch=arch, kind=kind)
+        signed = verify.verify_sigstore_bytes(data, bundle, None, ROOT, cosign,
+                                              version=version, arch=arch, kind=kind, **scratch)
         policy_bytes = verify.production_policy(tag, signed["commit"])
     record = verify.asset_record(signed, kind)
     if kind == "tar":
@@ -266,11 +270,15 @@ def main(args):
     if args == ["--help"]:
         print(USAGE)
         return
-    if len(args) == 4 and args[0] == "--verify-only" and args[3] in ("tar", "rpm", "deb"):
-        _, tag, directory, kind = args
+    if args and args[0] == "--verify-only":
+        if (len(args) not in (4, 6) or args[3] not in ("tar", "rpm", "deb")
+                or (len(args) == 6 and args[4] != "--snapshot-dir")):
+            raise ValueError(USAGE)
+        _, tag, directory, kind = args[:4]
         approved_tag(tag)
         downloads = verify.trusted_downloads_dir(Path(directory))
-        with package(tag, downloads, kind, online=False) as (_, _, record, _, _, _):
+        scratch = verify._trusted_snapshot_dir(args[5], private_leaf=True) if len(args) == 6 else None
+        with package(tag, downloads, kind, online=False, scratch_parent=scratch) as (_, _, record, _, _, _):
             print(f"Verified {record['name']}")
         return
     if len(args) != 1 or (args[0].startswith("-") and args[0] not in ("--status", "--recover")):
