@@ -41,6 +41,9 @@ outputs:
   build-attempt:
     description: Attempt that built and qualified these files.
     value: ${{ steps.receipt.outputs.build-attempt }}
+  glibc:
+    description: Minimum glibc version measured for both clients.
+    value: ${{ steps.receipt.outputs.glibc }}
 runs:
   using: composite
   steps:

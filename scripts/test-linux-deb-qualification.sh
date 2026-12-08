@@ -115,7 +115,12 @@ if scenario != "missing-marker":
 else:
     print("The row did not report purge")
 STUB
-chmod +x "$work/bin/podman" "$SOURCE/scripts/fetch-linux-smoke-fixture.sh"
+tee "$work/bin/uname" >/dev/null <<'STUB'
+#!/usr/bin/env bash
+[[ $* == '-m' ]] || exit 1
+printf '%s\n' x86_64
+STUB
+chmod +x "$work/bin/podman" "$work/bin/uname" "$SOURCE/scripts/fetch-linux-smoke-fixture.sh"
 
 run() {
     local scenario=$1 tag=${2:-v$OLD}
@@ -136,8 +141,9 @@ rejects() {
 }
 
 run record || { grep . "$work/record.log" >&2; exit 1; }
-python3 -I - "$work" <<'PY'
+python3 -I -B - "$work" "$here/release/package-receipt.py" <<'PY'
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -162,8 +168,24 @@ for row in r["rows"]:
     assert row["image"] == os.environ[row["suite"].upper()]
     assert row["deb_sha256"] == candidate["deb_sha256"] and row["tar_sha256"] == candidate["tar_sha256"]
 assert r["regression"]["status"] == "pass"
+
+# Check the actual producer output against the receipt's field and evidence contract.
+# Only the pinned byte fixtures differ in this test; use the production guest and evidence rules.
+spec = importlib.util.spec_from_file_location("package_receipt", sys.argv[2])
+receipt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(receipt)
+receipt.BASELINE_TAG, receipt.BASELINE_COMMIT = r["baseline"]["tag"], r["baseline"]["commit"]
+receipt.REX_FIXTURE |= {
+    "archive_sha256": hashlib.sha256(b"Fixture archive\n").hexdigest(),
+    "elf_sha256": hashlib.sha256((root / "fixtures/rex").read_bytes()).hexdigest(),
+}
+source = dict(version=os.environ["NEW"], commit=os.environ["NEW_SHA"], build_run=os.environ["GITHUB_RUN_ID"],
+              build_attempt=os.environ["GITHUB_RUN_ATTEMPT"])
+digests = {candidate[kind]: hashlib.sha256((root / "packages" / candidate[kind]).read_bytes()).hexdigest()
+           for kind in ("deb", "tar")}
+receipt.verify_deb_qualification(path.read_bytes(), source, digests)
 PY
-printf '%s\n' 'PASS: record binds the four rows to the candidate and the source baseline'
+printf '%s\n' 'PASS: the receipt verifier accepts the produced qualification record'
 rejects baseline-tag 'does not peel to the baseline build commit' v0.9.3
 rejects image-pin 'Pinned reference is missing from RepoDigests'
 rejects image-platform 'Unexpected platform for ubuntu'

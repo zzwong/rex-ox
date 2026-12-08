@@ -8,8 +8,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
+from zipfile import ZipFile, ZipInfo
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts/release"
@@ -185,28 +189,81 @@ exit "${BRANCH_STATUS:-0}"
         self.assertIn("full history", self.dispatch("rehearse", "rehearsal-linux-007", success=False).stderr)
 
 
-class ReceiptTests(ScratchTest):
+def write_deb_qualification(directory, env):
+    """Stage the hosted producer's qualification shape for synthetic amd64 assets."""
+    version, commit = env["VERSION"], env["PACKAGE_SHA"]
+    baseline = dict(version="1.0.0", tag=receipt.BASELINE_TAG, commit=receipt.BASELINE_COMMIT,
+                    provenance="source-built upgrade fixture", deb="rex-ox_1.0.0-1_amd64.deb",
+                    tar="rex-ox-1.0.0-linux-x86_64.tar.gz", deb_sha256="1" * 64, tar_sha256="2" * 64)
+    candidate = dict(version=version, commit=commit, deb=f"rex-ox_{version}-1_amd64.deb",
+                     tar=f"rex-ox-{version}-linux-x86_64.tar.gz")
+    shas = {f"{kind}_sha256": receipt.sha256(directory / candidate[kind]) for kind in ("deb", "tar")}
+    candidate.update(shas)
+    fixture = receipt.REX_FIXTURE | {"lab_grid_sha256": "3" * 64}
+    rows = []
+    for (suite, (release, image)), index_digit in zip(receipt.DEB_GUESTS.items(), "45", strict=True):
+        pool = index_digit * 64
+        context = dict(suite=suite, release=release, image=image, image_digest=image.split("@")[1],
+                       pool_index_sha256=pool, rex_sha256=fixture["elf_sha256"], status="pass")
+        if suite == "ubuntu":
+            regression = context | {"evidence_sha256": {"ubuntu-regression.log": "6" * 64}}
+        for mode in ("fresh", "upgrade"):
+            label = f"{suite}-{mode}"
+            names = receipt.DEB_EVIDENCE + receipt.DEB_MODE_EVIDENCE[mode]
+            evidence = {f"{label}/{name}": "7" * 64 for name in names} | {f"{label}.log": "8" * 64}
+            inputs = ""
+            if mode == "upgrade":
+                inputs += (f'{baseline["deb_sha256"]}  /packages/{baseline["deb"]}\n'
+                           f'{baseline["tar_sha256"]}  /packages/{baseline["tar"]}\n')
+            inputs += (f'{candidate["deb_sha256"]}  /packages/{candidate["deb"]}\n'
+                       f'{candidate["tar_sha256"]}  /packages/{candidate["tar"]}\n'
+                       f'{fixture["elf_sha256"]}  /fixtures/rex\n'
+                       f'{fixture["lab_grid_sha256"]}  /fixtures/lab_grid\n{pool}  /pool/Packages\n')
+            evidence[f"{label}/inputs.sha256"] = hashlib.sha256(inputs.encode("ascii")).hexdigest()
+            row = context | shas | dict(mode=mode, lab_grid_sha256=fixture["lab_grid_sha256"], evidence_sha256=evidence)
+            if mode == "upgrade":
+                row["baseline_commit"] = baseline["commit"]
+            rows.append(row)
+    data = dict(schema=1, purpose="debian-package-qualification", platform="linux/amd64", host_arch="x86_64",
+                execution="native", tag=f"v{version}", version=version, commit=commit,
+                github_run_id=int(env["GITHUB_RUN_ID"]), github_run_attempt=int(env["GITHUB_RUN_ATTEMPT"]),
+                baseline=baseline, candidate=candidate, fixture=fixture, rows=rows, regression=regression)
+    (directory / receipt.DEB_QUALIFICATION).write_text(json.dumps(data, indent=2) + "\n")
+    return data
+
+
+class HandoffTest(ScratchTest):
     def setUp(self):
         super().setUp()
         self.env |= {"PACKAGE_SHA": "a" * 40, "GITHUB_SHA": "a" * 40, "GITHUB_WORKFLOW_SHA": "a" * 40,
                      "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2", "VERSION": "1.2.3", "GLIBC": "2.39",
                      "CI_RUN": "123", "CI_ATTEMPT": "4", "MODE": "release", "TAG": "v1.2.3",
                      "GITHUB_REF": "refs/tags/v1.2.3"}
+
+    @staticmethod
+    def asset(directory, name, manifest, data):
+        (directory / name).write_bytes(data)
+        (directory / manifest).write_text(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+
+    def stage_handoff(self, directory, arch):
+        tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
+        sums = "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"
+        self.asset(directory, tar, sums, f"Synthetic {tar}\n".encode())
+        if arch == "x86_64":
+            for name in ("rex-ox-1.2.3-1.x86_64.rpm", "rex-ox_1.2.3-1_amd64.deb"):
+                self.asset(directory, name, f"{name}.sha256", f"Synthetic {name}\n".encode())
+            write_deb_qualification(directory, self.env)
+
+
+class ReceiptTests(HandoffTest):
+    def setUp(self):
+        super().setUp()
         self.package = self.temp / "package"
         self.package.mkdir()
 
-    def asset(self, name, manifest, data):
-        (self.package / name).write_bytes(data)
-        (self.package / manifest).write_text(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
-
     def stage(self, arch):
         self.env["ARCH"] = arch
-        tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
-        self.asset(tar, "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64", b"tested tarball")
-        if arch == "x86_64":
-            for name in ("rex-ox-1.2.3-1.x86_64.rpm", "rex-ox_1.2.3-1_amd64.deb"):
-                self.asset(name, f"{name}.sha256", b"tested native package")
-            (self.package / receipt.DEB_QUALIFICATION).write_text('{"purpose":"debian-package-qualification"}\n')
+        self.stage_handoff(self.package, arch)
 
     def record(self, arch):
         self.stage(arch)
@@ -214,8 +271,8 @@ class ReceiptTests(ScratchTest):
         outputs = Path(self.env["GITHUB_OUTPUT"]).read_text().splitlines()
         self.env["RECEIPT_SHA"] = outputs[0].removeprefix("receipt-sha=")
         self.assertEqual(self.env["RECEIPT_SHA"], receipt.sha256(self.package / receipt.RECEIPT))
-        self.assertEqual(outputs[1:3], ["build-attempt=2", "files<<RELEASE_FILES"])
-        self.assertEqual(outputs[3:-1], [str(path) for path in sorted(self.package.iterdir())])
+        self.assertEqual(outputs[1:4], ["build-attempt=2", f'glibc={self.env["GLIBC"]}', "files<<RELEASE_FILES"])
+        self.assertEqual(outputs[4:-1], [str(path) for path in sorted(self.package.iterdir())])
         self.assertEqual(outputs[-1], "RELEASE_FILES")
         return data
 
@@ -248,7 +305,7 @@ class ReceiptTests(ScratchTest):
     def test_replacing_rpm_and_its_checksum_is_not_enough(self):
         self.record("x86_64")
         rpm = "rex-ox-1.2.3-1.x86_64.rpm"
-        self.asset(rpm, f"{rpm}.sha256", b"different rpm")
+        self.asset(self.package, rpm, f"{rpm}.sha256", b"different rpm")
         with self.assertRaisesRegex(ValueError, "qualified file set"):
             receipt.verify(self.package, self.env)
 
@@ -258,6 +315,25 @@ class ReceiptTests(ScratchTest):
         (self.package / receipt.RECEIPT).write_text(json.dumps(data))
         with self.assertRaisesRegex(ValueError, "does not match the build job"):
             receipt.verify(self.package, self.env)
+
+    def test_verify_requires_glibc_from_the_producer_output(self):
+        data = self.record("aarch64")
+        without_glibc = self.env.copy()
+        del without_glibc["GLIBC"]
+        for env in (without_glibc, self.env | {"GLIBC": "invalid"}, self.env | {"GLIBC": "2.38"}):
+            with self.subTest(glibc=env.get("GLIBC")), self.assertRaisesRegex(ValueError, "glibc"):
+                receipt.verify(self.package, env)
+        path = self.package / receipt.RECEIPT
+        path.write_bytes(receipt.encode(data | {"glibc": "2.38"}))
+        with self.assertRaisesRegex(ValueError, "glibc floor"):
+            receipt.verify(self.package, self.env | {"RECEIPT_SHA": receipt.sha256(path)})
+
+    def test_canonical_receipt_rejects_duplicate_keys_even_with_matching_digest(self):
+        self.record("aarch64")
+        path = self.package / receipt.RECEIPT
+        path.write_bytes(b'{"schema":1,' + path.read_bytes()[1:])
+        with self.assertRaisesRegex(ValueError, "qualified file set"):
+            receipt.verify(self.package, self.env | {"RECEIPT_SHA": receipt.sha256(path)})
 
     def test_missing_extra_and_linked_files_fail(self):
         self.record("aarch64")
@@ -272,10 +348,30 @@ class ReceiptTests(ScratchTest):
         with self.assertRaisesRegex(ValueError, "regular package"):
             receipt.verify(self.package, self.env)
         sums.unlink()
+        os.link(other, sums)
+        with self.assertRaisesRegex(ValueError, "without links"):
+            receipt.verify(self.package, self.env)
+        sums.unlink()
+        sums.mkdir()
+        (sums / "nested").write_bytes(contents)
+        with self.assertRaisesRegex(ValueError, "regular package"):
+            receipt.verify(self.package, self.env)
+        (sums / "nested").unlink()
+        sums.rmdir()
+        os.mkfifo(sums)
+        with self.assertRaisesRegex(ValueError, "regular package"):
+            receipt.verify(self.package, self.env)
+        sums.unlink()
         sums.write_bytes(contents)
-        (self.package / "extra.txt").touch()
+        extra = self.package / "extra.txt"
+        extra.touch()
         with self.assertRaisesRegex(ValueError, "file set"):
             receipt.verify(self.package, self.env)
+        extra.unlink()
+        alias = self.temp / "alias"
+        alias.symlink_to(self.temp, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "directories must not be symlinks"):
+            receipt.verify(alias / self.package.name, self.env)
 
     def test_missing_deb_and_test_only_upgrade_package_cannot_be_uploaded(self):
         self.stage("x86_64")
@@ -293,15 +389,107 @@ class ReceiptTests(ScratchTest):
     def test_debian_qualification_record_is_required_and_bound_to_receipt(self):
         self.record("x86_64")
         evidence = self.package / receipt.DEB_QUALIFICATION
+        raw = evidence.read_bytes()
         evidence.unlink()
         with self.assertRaisesRegex(ValueError, "file set"):
             receipt.verify(self.package, self.env)
-        evidence.write_text('{"purpose":"different qualification"}\n')
+        evidence.write_bytes(raw + b"\n")
         with self.assertRaisesRegex(ValueError, "qualified file set"):
             receipt.verify(self.package, self.env)
         evidence.write_bytes(b" " * (receipt.DEB_QUALIFICATION_LIMIT + 1))
         with self.assertRaisesRegex(ValueError, "Debian qualification record is too large"):
             receipt.verify(self.package, self.env)
+
+    def test_qualification_is_strict_even_with_matching_supplied_digests(self):
+        data = self.record("x86_64")
+        evidence = self.package / receipt.DEB_QUALIFICATION
+        path = self.package / receipt.RECEIPT
+        raw = evidence.read_bytes()
+        rejected = (
+            (("schema",), True, "metadata"), (("schema",), 1.0, "metadata"),
+            (("tag",), "rehearsal-linux-234", "metadata"), (("commit",), "d" * 40, "metadata"),
+            (("host_arch",), "aarch64", "metadata"), (("execution",), "emulated", "metadata"),
+            (("github_run_id",), 123, "metadata"), (("github_run_attempt",), 4, "metadata"),
+            (("github_run_attempt",), "2", "metadata"), (("unknown",), [], "metadata"),
+            (("baseline", "commit"), "b" * 40, "baseline"), (("baseline", "tag"), "v1.0.1", "baseline"),
+            (("baseline", "provenance"), "binary download", "baseline"),
+            (("baseline", "deb_sha256"), "f" * 64, "ubuntu-upgrade guest input digest"),
+            (("candidate", "tar"), "../rex-ox-1.2.3-linux-x86_64.tar.gz", "candidate packages"),
+            (("candidate", "deb_sha256"), "f" * 64, "candidate packages"),
+            (("candidate", "tar_sha256"), "f" * 64, "candidate packages"),
+            (("fixture", "expected_api_revision"), 30.0, "Rex fixture"),
+            (("fixture", "archive_sha256"), "a" * 64, "Rex fixture"),
+            (("fixture", "lab_grid_sha256"), [], "lab_grid digest"),
+            (("rows",), {}, "four unique"), (("rows", 0), False, "row object"),
+            (("rows", 0, "suite"), ["ubuntu"], "qualification suite"),
+            (("rows", 0, "release"), 24.04, "ubuntu-fresh row"),
+            (("rows", 0, "image"), "docker.io/library/ubuntu:24.04", "ubuntu-fresh row"),
+            (("rows", 0, "image_digest"), "sha256:" + "e" * 64, "ubuntu-fresh row"),
+            (("rows", 0, "rex_sha256"), "e" * 64, "ubuntu-fresh row"),
+            (("rows", 0, "lab_grid_sha256"), "f" * 64, "ubuntu-fresh row"),
+            (("rows", 0, "tar_sha256"), "c" * 64, "ubuntu-fresh row"),
+            (("rows", 0, "baseline_commit"), receipt.BASELINE_COMMIT, "ubuntu-fresh row"),
+            (("rows", 1, "pool_index_sha256"), "c" * 64, "ubuntu-upgrade row"),
+            (("rows", 1, "baseline_commit"), "a" * 40, "ubuntu-upgrade row"),
+            (("rows", 2, "evidence_sha256", "debian-fresh/inputs.sha256"), "c" * 64, "guest input digest"),
+            (("rows", 3, "evidence_sha256", "debian-upgrade.log"), False, "evidence digest"),
+            (("rows", 3, "evidence_sha256", "../extra"), "7" * 64, "evidence file set"),
+            (("regression", "status"), "failure", "Ubuntu regression"),
+            (("regression", "pool_index_sha256"), "f" * 64, "Ubuntu regression"),
+            (("regression", "evidence_sha256"), {}, "evidence file set"),
+        )
+
+        def reject(changed, message):
+            evidence.write_bytes(changed)
+            data["files"][evidence.name] = receipt.sha256(evidence)
+            path.write_bytes(receipt.encode(data))
+            with self.assertRaisesRegex(ValueError, message):
+                receipt.verify(self.package, self.env | {"RECEIPT_SHA": receipt.sha256(path)})
+
+        for (keys, value, message) in rejected:
+            with self.subTest(keys=keys, value=value):
+                changed = json.loads(raw)
+                parent = changed
+                for key in keys[:-1]:
+                    parent = parent[key]
+                parent[keys[-1]] = value
+                reject(json.dumps(changed).encode(), message)
+        changed = json.loads(raw)
+        changed["rows"][-1] = changed["rows"][0]
+        reject(json.dumps(changed).encode(), "Duplicate ubuntu-fresh")
+        changed["rows"].pop()
+        reject(json.dumps(changed).encode(), "four unique")
+        reject(raw.replace(b'"status": "pass"', b'"status": "pass", "status": "pass"', 1), "Duplicate JSON key")
+
+    def test_record_checks_qualification_before_emitting_a_receipt(self):
+        self.stage("x86_64")
+        path = self.package / receipt.DEB_QUALIFICATION
+        data = json.loads(path.read_bytes())
+        del data["rows"][1]["evidence_sha256"]["ubuntu-upgrade/old-verify.txt"]
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "evidence file set"):
+            receipt.record(self.package, self.env)
+        self.assertFalse((self.package / receipt.RECEIPT).exists())
+        self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
+
+    def test_packages_and_sidecars_are_capped_before_hashing(self):
+        self.stage("x86_64")
+        for path in self.package.iterdir():
+            with self.subTest(name=path.name):
+                raw = path.read_bytes()
+                if path.name == receipt.DEB_QUALIFICATION:
+                    cap = receipt.DEB_QUALIFICATION_LIMIT
+                elif path.name == "SHA256SUMS" or path.suffix == ".sha256":
+                    cap = len(raw)
+                else:
+                    cap = receipt.PACKAGE_LIMIT
+                with path.open("r+b") as stream:
+                    stream.truncate(cap + 1)
+                with patch.object(receipt, "stream_sha256", side_effect=AssertionError("Hashed before checking sizes")):
+                    with self.assertRaisesRegex(ValueError, "too large"):
+                        receipt.record(self.package, self.env)
+                path.write_bytes(raw)
+        self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
 
     def test_receipt_is_bounded_even_with_matching_supplied_digest(self):
         self.record("aarch64")
@@ -313,7 +501,9 @@ class ReceiptTests(ScratchTest):
 
     def test_rehearsal_receipt_uses_a_separate_namespace(self):
         self.env |= {"MODE": "rehearse", "TAG": "rehearsal-linux-234", "GITHUB_REF": "refs/tags/rehearsal-linux-234"}
-        data = self.record("aarch64")
+        data = self.record("x86_64")
+        qualification = json.loads((self.package / receipt.DEB_QUALIFICATION).read_bytes())
+        self.assertEqual(qualification["tag"], "v1.2.3")
         self.assertEqual(data["tag"], "rehearsal-linux-234")
         self.assertEqual(receipt.verify(self.package, self.env), data)
 
@@ -400,6 +590,153 @@ record = dict(commit=sha, execution='native', platform='linux/amd64', github_run
                 self.assertEqual(files, expected)
 
 
+class PrepareManifestsTests(HandoffTest):
+    def setUp(self):
+        super().setUp()
+        self.x86 = self.temp / "handoffs/x86_64"
+        self.arm = self.temp / "handoffs/aarch64"
+        self.x86_download = self.temp / "candidate-downloads/x86_64/artifact"
+        self.arm_download = self.temp / "candidate-downloads/aarch64/artifact"
+        self.manifests = self.temp / "candidate-manifests"
+        self.output = Path(self.env["GITHUB_OUTPUT"])
+        self.summary = Path(self.env["GITHUB_STEP_SUMMARY"])
+        self.env |= {"RUNNER_TEMP": str(self.temp), "X86_ID": "100", "ARM_ID": "101"}
+        for directory, download, arch, prefix, floor in ((self.x86, self.x86_download, "x86_64", "X86", "2.38"),
+                                                          (self.arm, self.arm_download, "aarch64", "ARM", "2.39")):
+            directory.mkdir(parents=True)
+            download.parent.mkdir(parents=True)
+            self.stage_handoff(directory, arch)
+            outputs = self.temp / prefix
+            receipt.record(directory, self.env | {"ARCH": arch, "GLIBC": floor, "GITHUB_OUTPUT": str(outputs)})
+            fields = dict(line.split("=", 1) for line in outputs.read_text().splitlines()[:3])
+            self.env[f"{prefix}_RECEIPT"] = fields["receipt-sha"]
+            self.env[f"{prefix}_GLIBC"] = fields["glibc"]
+            self.env[f"{prefix}_DIGEST"] = self.archive(directory, download)
+
+    @staticmethod
+    def archive(directory, download):
+        with ZipFile(download, "w") as archive:
+            for path in sorted(directory.iterdir()):
+                archive.write(path, path.name)
+        return hashlib.sha256(download.read_bytes()).hexdigest()
+
+    def prepare(self, *paths, success=True, message=None, **changes):
+        if paths:
+            command = [sys.executable, "-I", "-B", SCRIPTS / "prepare-manifests.py", *paths]
+        else:
+            action = (ROOT / ".github/actions/verify-release/action.yml").read_text()
+            step = action.split("      id: manifests\n", 1)[1].split("\n    - ", 1)[0]
+            command = ["bash", "-eo", "pipefail", "-c", textwrap.dedent(step.split("      run: |\n", 1)[1])]
+        result = subprocess.run(command, env=self.env | changes, cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        if message:
+            self.assertIn(message, result.stderr)
+
+    def test_all_three_manifests_bind_all_four_packages_and_keep_handoffs_unchanged(self):
+        snapshot = {path: path.read_bytes() for directory in (self.x86, self.arm) for path in directory.iterdir()}
+        archives = {path: path.read_bytes() for path in (self.x86_download, self.arm_download)}
+        self.prepare()
+        self.assertEqual(self.manifests.stat().st_mode & 0o777, 0o700)
+        x86, arm = (f"rex-ox-1.2.3-linux-{arch}.manifest-v1.json" for arch in ("x86_64", "aarch64"))
+        deb = "rex-ox-1.2.3-linux-amd64.deb-manifest-v1.json"
+        names = {"x86": x86, "arm": arm, "deb": deb}
+        self.assertEqual({file.name for file in self.manifests.iterdir()}, set(names.values()))
+        self.assertEqual({path: path.read_bytes() for directory in (self.x86, self.arm) for path in directory.iterdir()},
+                         snapshot)
+        self.assertEqual({path: path.read_bytes() for path in archives}, archives)
+        fields = self.output.read_text().splitlines()
+        outputs = dict(line.split("=", 1) for line in fields[:3])
+        self.assertEqual(fields[3], "files<<MANIFEST_FILES")
+        self.assertEqual(set(fields[4:-1]), {str(self.manifests / name) for name in names.values()})
+        self.assertEqual(fields[-1], "MANIFEST_FILES")
+        summary = self.summary.read_text()
+        self.assertIn("Build run 145, attempt 2", summary)
+        self.assertIn("Tag CI run 123, attempt 4", summary)
+        self.assertIn("refs/tags/v1.2.3", summary)
+        self.assertIn(self.env["PACKAGE_SHA"], summary)
+        documents = {}
+        for key, name in names.items():
+            raw = (self.manifests / name).read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            self.assertEqual(outputs[f"{key}-manifest-sha"], digest)
+            self.assertIn(f"`{name}` | `{digest}`", summary)
+            documents[key] = json.loads(raw)
+        x86_tar, rpm = documents["x86"]["assets"]
+        arm_tar, = documents["arm"]["assets"]
+        deb_asset = documents["deb"]["asset"]
+        for directory, record, kind, floor in ((self.x86, x86_tar, "tar", "2.38"), (self.x86, rpm, "rpm", "2.38"),
+                                                  (self.arm, arm_tar, "tar", "2.39"),
+                                                  (self.x86, deb_asset, "deb", "2.38")):
+            self.assertEqual(record["sha256"], hashlib.sha256(snapshot[directory / record["name"]]).hexdigest())
+            self.assertEqual((record["kind"], record["min_glibc"]), (kind, floor))
+        self.assertEqual(documents["deb"]["tar_sha256"], x86_tar["sha256"])
+        self.prepare(success=False, message="already exists")
+        self.assertEqual(self.output.read_text().splitlines(), fields)
+        self.assertEqual(self.summary.read_text(), summary)
+
+    def test_rejects_overlap_path_aliases_and_an_existing_output(self):
+        self.manifests.mkdir()
+        existing = self.manifests / "preserve"
+        existing.write_bytes(b"fixture")
+        x86, arm = self.x86_download.parent, self.arm_download.parent
+        for output in (x86 / "nested", arm / "nested", x86.parent, self.manifests):
+            with self.subTest(output=output):
+                self.prepare(x86, arm, output, success=False)
+        alias = self.temp / "output-link"
+        alias.symlink_to(x86, target_is_directory=True)
+        self.prepare(x86, arm, alias / "nested", success=False)
+        self.assertEqual(existing.read_bytes(), b"fixture")
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_incomplete_or_mismatched_inputs_without_creating_output(self):
+        for field, wrong in (("GITHUB_RUN_ID", "146"), ("GITHUB_RUN_ATTEMPT", "1"), ("CI_RUN", "124"),
+                             ("CI_ATTEMPT", "3"), ("TAG", "v1.2.4"), ("GITHUB_SHA", "f" * 40),
+                             ("GITHUB_WORKFLOW_SHA", "f" * 40), ("ARM_GLIBC", "2.37"),
+                             ("X86_RECEIPT", "f" * 64), ("ARM_RECEIPT", "f" * 64)):
+            with self.subTest(field=field):
+                self.prepare(success=False, **{field: wrong})
+        x86, arm = self.x86_download.parent, self.arm_download.parent
+        self.prepare(arm, x86, self.manifests, success=False)
+        self.prepare(x86, self.temp / "missing", self.manifests, success=False)
+        for name in ("rex-ox-1.2.3-linux-aarch64.tar.gz", "SHA256SUMS-aarch64"):
+            with self.subTest(name=name):
+                path = self.arm / name
+                data = path.read_bytes()
+                path.write_bytes(b"f" + data[1:])
+                changed = self.archive(self.arm, self.arm_download)
+                self.prepare(success=False, message="does not match the build job's artifact digest")
+                self.prepare(success=False, message="does not match its package", ARM_DIGEST=changed)
+                path.write_bytes(data)
+        self.assertFalse(self.manifests.exists())
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.summary.exists())
+
+    def test_rejects_unexpected_zip_entries_even_with_matching_envelope_digest(self):
+        for name in ("nested/extra", "extra.txt", "SHA256SUMS-aarch64"):
+            with self.subTest(name=name):
+                self.archive(self.arm, self.arm_download)
+                with ZipFile(self.arm_download, "a") as archive:
+                    if name == "SHA256SUMS-aarch64":
+                        with self.assertWarns(UserWarning):
+                            archive.writestr(name, b"duplicate entry")
+                    else:
+                        archive.writestr(name, b"unexpected entry")
+                self.prepare(success=False, message="Wrong package file set in the downloaded archive",
+                             ARM_DIGEST=hashlib.sha256(self.arm_download.read_bytes()).hexdigest())
+        with ZipFile(self.arm_download, "w") as archive:
+            for path in sorted(self.arm.iterdir()):
+                if path.name == "SHA256SUMS-aarch64":
+                    link = ZipInfo(path.name)
+                    link.create_system = 3
+                    link.external_attr = 0o120777 << 16
+                    archive.writestr(link, b"another-file")
+                else:
+                    archive.write(path, path.name)
+        self.prepare(success=False, message="Expected uncompressed regular package files",
+                     ARM_DIGEST=hashlib.sha256(self.arm_download.read_bytes()).hexdigest())
+        self.assertFalse(self.manifests.exists())
+
+
 class TagCITests(ScratchTest):
     sha = "a" * 40
     tag = "v1.2.3"
@@ -416,14 +753,21 @@ class TagCITests(ScratchTest):
     def setUp(self):
         super().setUp()
         self.jobs = [dict(name=name, run_id=123, run_attempt=2, head_sha=self.sha, status="completed",
-                          conclusion="success") for name in ("checks", "dependencies")]
-        self.env |= {"GH_TOKEN": "fixture", "CI_SHA": self.sha, "CI_CURRENT": json.dumps(self.ci_run),
+                          conclusion="success", completed_at="2026-01-01T00:00:01Z")
+                     for name in ("checks", "dependencies")]
+        dispatch = {"id": 321, "head_sha": self.sha, "event": "workflow_dispatch", "created_at": "2026-01-01T00:00:02Z",
+                    "run_started_at": "2026-01-01T00:00:04Z", "run_attempt": 2}
+        self.env |= {"GH_TOKEN": "fixture", "GITHUB_RUN_ID": "321", "DISPATCH": json.dumps(dispatch),
+                     "CI_SHA": self.sha, "CI_CURRENT": json.dumps(self.ci_run),
                      "CI_LIST": self.pages("workflow_runs", [self.ci_run]), "CI_AGAIN": "",
                      "CI_JOBS": self.pages("jobs", self.jobs)}
         self.stub("gh", '''
 [[ $GH_TOKEN == fixture && $1 == api && $2 == --hostname && $3 == github.com && $4 == --method && $5 == GET ]]
 shift 5
 case ${*: -1} in
+    'repos/zzwong/rex-ox/actions/runs/321')
+        [[ $# == 1 ]]
+        printf '%s\\n' "$DISPATCH" ;;
     'repos/zzwong/rex-ox/actions/workflows/ci.yml/runs?per_page=100&event=push&head_sha='"$CI_SHA")
         [[ $1 == --paginate && $2 == --slurp && $# == 3 ]]
         if [[ -e "$HOME/ci-listed" ]]; then
@@ -513,6 +857,12 @@ esac
             with self.subTest(latest=update):
                 self.env["CI_AGAIN"] = self.pages("workflow_runs", [self.ci_run | update])
                 self.assertIn("latest CI run or attempt changed", self.check_ci(success=False).stderr)
+
+    def test_full_rerun_cannot_admit_ci_that_passed_after_original_dispatch(self):
+        for completion in ("2026-01-01T00:00:02Z", "2026-01-01T00:00:03Z", None):
+            with self.subTest(completion=completion):
+                self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | {"completed_at": completion}])
+                self.assertIn("Both tag CI jobs must pass before dispatch", self.check_ci(success=False).stderr)
 
     def test_recheck_never_substitutes_another_successful_run_or_attempt(self):
         for admitted in (("123", "1"), ("122", "2"), ("123", "")):
