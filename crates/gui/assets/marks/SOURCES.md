@@ -97,7 +97,7 @@ The table records details for each source.
 | `ruby.svg` | Ruby | Simple Icons `ruby` ([SVG](https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/ruby.svg), package [16.40.0][si16]), drawn from the [Ruby logo][ruby-logo] | CC BY-SA 2.5; notice below |
 | `deno.svg` | Deno | [official docs SVG](https://raw.githubusercontent.com/denoland/docs/4677938916e6542544bef82205d0b2c451c9c510/static/img/logo.svg), with the white backing disc removed | MIT; notice below |
 | `perl.svg` | Perl | [community camel SVG](https://raw.githubusercontent.com/metacpan/perl-assets/d942561f594feab70c7a8905d70d675c4bdd4d31/blessed/exports/perl-096-64.svg), with the white backing removed | CC BY 4.0; notice below |
-| `python.svg` | Python | Simple Icons `python` ([SVG](https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/python.svg), package [16.40.0][si16]), drawn from the [Python logos page](https://www.python.org/community/logos/). The mask keeps the pinned drawing's path data. The [PSF trademark FAQ][psf-faq] says: “The exact outline of the "two snakes" logo must be retained. In particular, the space between the "snakes", under the "chins", and the size of the "eyes" must exactly match the true logo.” | Simple Icons collection, CC0-1.0; no licence recorded for the icon itself |
+| `python.svg` | Python | Simple Icons `python` ([SVG](https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/python.svg), package [16.40.0][si16]), drawn from the [Python logos page](https://www.python.org/community/logos/). The mask keeps the pinned drawing's path data. The [PSF trademark FAQ][psf-faq] says: “The exact outline of the "two snakes" logo must be retained. In particular, the space between the "snakes", under the "chins", and the size of the "eyes" must exactly match the true logo.” The same FAQ also says: “Color changes to the logo are fine.” | Simple Icons collection, CC0-1.0; no licence recorded for the icon itself |
 | `lazygit.svg` | lazygit | Drawn for rex-gui: a commit graph. No upstream logo used. | Original to this repository, under its terms |
 | `k9s.svg` | K9s | Drawn for rex-gui: a dog's paw print. No K9s logo or Kubernetes helm wheel used. | Original to this repository, under its terms |
 | `fzf.svg` | fzf | Drawn for rex-gui: a funnel. No upstream header artwork used. | Original to this repository, under its terms |
@@ -113,7 +113,7 @@ The table records details for each source.
 [php-logo]: https://www.php.net/download-logos.php
 [ruby-logo]: https://www.ruby-lang.org/en/about/logo/
 [psf-faq]: https://www.python.org/psf/trademarks-faq/
-[vim-logo]: https://github.com/vim/vim/blob/master/runtime/vimlogo.svg
+[vim-logo]: https://github.com/vim/vim/blob/6eb883d43956061e43981126575fbad40a901e1b/runtime/vimlogo.svg
 
 Simple Icons releases its collection under CC0-1.0, and its disclaimer says
 that an icon without a recorded licence is not thereby CC0: the drawing may
@@ -123,7 +123,7 @@ and Antigravity's blue is the one Lobe Icons' `antigravity-color.svg` uses. A
 later mark's hue is the colour its source gives the logo; a black or white
 drawing has none and takes the theme's text colour.
 
-Rex GUI uses Deno's light-background shape as a theme-tinted mask on both
+`rex-gui` uses Deno's light-background shape as a theme-tinted mask on both
 light and dark backgrounds. The [Deno brand guide](https://deno.com/brand)
 calls for different artwork on dark backgrounds.
 

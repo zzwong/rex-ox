@@ -620,12 +620,16 @@ mod tests {
             ..python.clone()
         };
         let invoked = Process { invoked_path: Some("/lab/bin/vim".into()), ..python.clone() };
+        let uv = proc(104, "uv", "uv", None);
+        // `uv run python app.py` lists the interpreter first and uv behind it.
+        let uv_run = Process { script: Some("/lab/app.py".into()), ..python.clone() };
         assert_eq!(script.program(), Some(Vim));
         assert_eq!(nested.program(), Some(Codex));
         assert_eq!(invoked.program(), Some(Vim));
         assert_eq!(identify(&[python.clone(), deno.clone(), vim.clone(), shell()], []), Some(Vim));
         assert_eq!(identify(&[python.clone(), deno.clone(), shell()], []), Some(Python));
         assert_eq!(identify(&[deno.clone(), python.clone()], []), Some(Deno));
+        assert_eq!(identify(&[uv_run, uv], []), Some(Uv));
 
         let o = owner(&python);
         let wrong_name = Owner { name: "pager".into(), ..o.clone() };
