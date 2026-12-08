@@ -191,5 +191,5 @@ runs:
           printf 'Workflow SHA: `%s`.\n\n' "$GITHUB_WORKFLOW_SHA"
           printf 'Qualifying jobs: `checks`, `dependencies`, `package-x86_64`, `package-aarch64`, and `candidate`.\n\n'
           printf 'Unsigned manifest artifact: ID %s, SHA-256 `%s`.\n\n' "$MANIFEST_ID" "$MANIFEST_DIGEST"
-          printf 'If signing is enabled, review this tag, commit, run attempt, and all three manifest digests before approving. Approval allows signatures for these bytes only. It does not publish a release.\n'
+          printf 'If signing is enabled, review this tag, commit, workflow SHA, CI and build attempts, artifact IDs, and all three manifest digests before approving. Approval allows signatures for these bytes only. It does not publish a release.\n'
         } >> "$GITHUB_STEP_SUMMARY"

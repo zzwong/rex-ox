@@ -106,10 +106,11 @@ or change the shipped installer.
    handoffs from the same build attempt. Each artifact includes a receipt
    with the source, CI attempt and exact file digests. Each job reports the
    artifact ID, envelope digest, receipt digest, and measured glibc floor.
-   The x86-64 receipt also binds `qualification.json`. The final job
-   downloads both artifacts by ID and checks the archive digests before
-   extracting them. It verifies both receipts and every file they list,
-   then rechecks the tag and original CI attempt before upload.
+   The x86-64 receipt also binds `qualification.json`. **Verify packages
+   and prepare unsigned manifests** downloads both artifacts by ID and
+   checks the archive digests before extracting them. It verifies both
+   receipts and every file they list, then rechecks the tag and original
+   CI attempt before upload.
 4. Review the **Verify packages and prepare unsigned manifests** summary.
    It lists the tag, full source and workflow SHAs, CI and build attempts,
    qualifying jobs, artifact IDs, and the SHA-256 of each manifest. The job
@@ -133,41 +134,50 @@ package handoffs and expires after five days.
 
 ### Approve manifest signatures
 
-Leave `ENABLE_REHEARSAL_SIGNING` and `ENABLE_RELEASE_SIGNING` unset to
-skip signing. Before setting either flag, require one maintainer reviewer
-and disable admin bypass in its environment. Allow self-review. Restrict
-`rehearsal-sign` to `rehearsal-linux-*` tags and `release-sign` to `v*`
-tags. The workflow checks these protections and does not configure them.
+Leave the repository variables `ENABLE_REHEARSAL_SIGNING` and
+`ENABLE_RELEASE_SIGNING` unset to skip signing. Before setting either
+variable, configure its environment with one user reviewer and admin
+bypass disabled. Restrict `rehearsal-sign` to only the
+`rehearsal-linux-*` tag pattern and `release-sign` to only the `v*` tag
+pattern, using custom deployment policies rather than protected branches.
+The workflow checks these protections and does not configure them. Leave
+self-review allowed if the same maintainer dispatches and approves runs.
 
-To qualify signing, set `ENABLE_REHEARSAL_SIGNING` to `true` and dispatch
-on a protected `rehearsal-linux-<digits>` tag. Review the run summary
-linked from the `rehearsal-sign` environment before approving
-**Approve and sign the three manifests**. Approve only the exact run attempt
-and manifest digests you reviewed. Signing uses GitHub Actions OIDC and a
-public transparency log. Use only public-safe manifests.
+To qualify signing, clear the candidate ref with
+`LINUX_CANDIDATE_PUBLIC_REF`, set `ENABLE_REHEARSAL_SIGNING` to `true`,
+and dispatch on a protected `rehearsal-linux-<digits>` tag. Review the
+run attempt's summary before approving **Approve and sign the three
+manifests**. Approve only the exact run attempt and manifest digests you
+reviewed. Signing uses GitHub Actions OIDC and a public transparency log.
+Use only public-safe manifests.
 
-Approval permits signatures for those bytes. It does not attest that the
-maintainer compiled or audited the binaries, and it does not publish them.
-The signing job checks the tag, admitted CI and candidate attempt again
-and refuses to sign if they or the manifest digests changed. If a check
-fails, do not retry signing alone. Review a new candidate and approve it
-again.
+Approval permits signatures for those bytes. It does not attest that you
+compiled or audited the binaries, and it does not publish them. The
+signing job rechecks the tag, admitted CI, candidate attempt, environment
+approval, and manifest digests, and refuses to sign if any changed. If a
+check fails, do not rerun the signing job alone. Run a new candidate,
+review it, and approve it again.
 
-The rehearsal summary records the bundle media type, log entry kind and
-version, and presence of a signed entry timestamp, inclusion proof,
-checkpoint, and RFC 3161 timestamps. The job uploads only three verified
-proofs, in a separate immutable artifact. The public Sigstore signing
-configuration advertises a timestamp service. The current signing verifier
-rejects RFC 3161 material, even if the bundle also has a Rekor v1 SET. If
-the rehearsal emits an unsupported format, keep production signing and
-drafting disabled. Qualify the exact format separately on both native
-targets before using it.
+The rehearsal summary records the bundle media type, log entry count,
+kind, and version, and whether a signed entry timestamp (SET), inclusion
+proof, checkpoint, and RFC 3161 timestamps are present. The signing step
+logs the Rekor log index for each bundle. The signing verifier accepts
+only a Sigstore v0.3 blob bundle with a leaf certificate, one Rekor v1
+`hashedrekord` 0.0.1 entry, a valid SET, and an inclusion proof with a
+signed checkpoint. It rejects Rekor v2 and any RFC 3161 material, even if
+the bundle also has a Rekor v1 SET. The job uploads the three verified
+proofs in a separate immutable artifact. If signing or verification
+fails in a rehearsal, look for `unverified-rehearsal-bundles-<sha>-attempt-<n>`.
+The diagnostic artifact expires after five days and cannot prove a release.
+If the rehearsal emits an unsupported format, keep production signing
+disabled and do not draft a release. Qualify the exact format separately
+on both native targets before using it.
 
-Download the unsigned manifests and the verified proofs into separate
-local directories. From reviewed source on clean x86-64 and AArch64
-recipients with external networking disabled, use the pinned Cosign in
-`PATH`, the system Python `cryptography` package, and the independently
-reviewed exact rehearsal tag, version, and source SHA:
+Download only the three unsigned manifests and only the three verified
+proofs into separate local directories. From reviewed source on clean
+x86-64 and AArch64 recipients with external networking disabled, use the
+pinned Cosign in `PATH`, the system Python `cryptography` package, and
+the independently reviewed exact rehearsal tag, version, and source SHA:
 
 ```sh
 /usr/bin/python3 -I -B scripts/release/check-proofs.py verify \
@@ -176,22 +186,33 @@ reviewed exact rehearsal tag, version, and source SHA:
 
 This maintainer command does not enroll an installer or trust rehearsal
 signatures for a version tag. Leave `ENABLE_RELEASE_SIGNING` unset until
-the hosted rehearsal and both offline recipient checks pass. When approved
-for production, `ENABLE_RELEASE_SIGNING=true` selects `release-sign` on a
-protected version tag. Verify the actual version-tag proofs with the
-reviewed production installer policy before approving a draft. No draft
-job is part of this workflow.
+the hosted rehearsal and both offline recipient checks pass. When
+approved for production, `ENABLE_RELEASE_SIGNING=true` selects
+`release-sign` on a protected version tag. Once a production installer
+policy is reviewed and approved, verify the version-tag proofs against it
+before creating a release draft. No draft or publish job is part of this
+workflow.
 
 The signing verifier pins the public [Sigstore TUF target][sigstore-root]
 `trusted_root.json` at SHA-256
 `6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66`.
-The file includes the Fulcio CAs, CT logs and Rekor keys. The active Fulcio
-CA chain expires in 2031. The signing trust review expires at the start of
-`2027-06-01` UTC. Review root rotation, validity and the digest before
-renewing it. The offline verifier does not refresh TUF metadata or enable
-a production installer policy.
+The file includes the Fulcio CAs, CT logs, Rekor keys, and timestamp
+authority chain (though the verifier rejects RFC 3161 timestamps). The
+active Fulcio CA chain expires in 2031. The signing trust review expires
+at the start of `2027-06-01` UTC. Review root rotation, validity, and the
+digest before renewing it. The offline verifier does not refresh TUF
+metadata or enable a production installer policy.
+
+The signer pins `scripts/release/sigstore-signing-config.json` at SHA-256
+`12c877c486ae518aa1fd8765bb6908233facfcce72a30a9dbaed25d3d3c813b6`.
+It comes from the [Sigstore TUF signing config target][sigstore-config]
+at SHA-256
+`9711a6d5375706957a4859af31c5866a4474f81f0544f9f4b76c9c4f4c8a539c`,
+with `tsaUrls` and `tsaConfig` removed. It selects Fulcio v1 and Rekor v1
+at `rekor.sigstore.dev`, with no RFC 3161 timestamp authority.
 
 [sigstore-root]: https://tuf-repo-cdn.sigstore.dev/14.targets.json
+[sigstore-config]: https://tuf-repo-cdn.sigstore.dev/targets/9711a6d5375706957a4859af31c5866a4474f81f0544f9f4b76c9c4f4c8a539c.signing_config.v0.2.json
 
 ### Run a separate desktop check
 
@@ -210,13 +231,13 @@ input. Review the printed results; `smoke` takes the lab down when it ends.
 
 ### Debian publication gate
 
-Leave production signing disabled until proof qualification passes.
-Before publishing a Debian package,
-require fresh install and upgrade checks on Ubuntu 24.04 and Debian 13,
-plus the Ubuntu regression check, to pass in the same release-tag build
-attempt. All four install and upgrade rows must record the SHA-256 of
-that attempt's x86-64 binary tarball and amd64 `.deb`. Stop before signing
-if a pin, baseline, apt pool, runtime check, or cleanup fails.
+Leave production signing disabled until proof qualification passes. Before
+publishing a Debian package, require fresh install and upgrade checks on
+Ubuntu 24.04 and Debian 13, plus the Ubuntu regression check, to pass in
+the same release-tag build attempt. All four install and upgrade rows must
+record the SHA-256 of that attempt's x86-64 binary tarball and amd64 `.deb`.
+Stop before signing if a pin, baseline, apt pool, runtime check, or cleanup
+fails.
 
 The qualification record lists each row's image, Rex fixture, `lab_grid`,
 and apt pool index digests. Keep this record with the candidate. Review
@@ -608,8 +629,8 @@ Cosign. It runs offline on x86-64 Linux from a public checkout. See
 [Rehearse Sigstore verification offline](building.md#rehearse-sigstore-verification-offline)
 for prerequisites and the local-tarball check. Full-scope hosted CI runs
 this suite as part of `checks`. Run it again on a clean x86-64 checkout
-during release qualification. The default local
-`scripts/check.sh` does not run this suite.
+during release qualification. The default local `scripts/check.sh` does
+not run this suite.
 
 `scripts/check.sh release-generations` covers enrollment and recovery with
 local test signatures. To test migration of a v1 tarball install, run
