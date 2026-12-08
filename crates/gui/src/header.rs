@@ -35,7 +35,9 @@ const REVEAL: Duration = Duration::from_millis(2600);
 const TITLE_SIZE: f32 = 12.5;
 const TITLE_TILE_HEIGHT: f32 = 16.0;
 const TITLE_ICON_PAD: f32 = 8.0;
-const TITLE_TILE_WIDTH: f32 = (TITLE_TILE_HEIGHT * tile_paint::ASPECT + 0.5) as u32 as f32;
+/// The icon slot's width, in whole even logical pixels, so the tile's centre
+/// and the drag handle over it land on a whole pixel at 1x.
+const TITLE_TILE_WIDTH: f32 = (TITLE_TILE_HEIGHT * tile_paint::ASPECT / 2.0).ceil() * 2.0;
 const TITLE_START: f32 = TITLE_ICON_PAD + TITLE_TILE_WIDTH + 3.0;
 const TITLE_MIN: f32 = TITLE_TILE_WIDTH + 2.0;
 pub(crate) const UI_FONT: &str = ".SystemUIFont";
@@ -1460,7 +1462,7 @@ mod tests {
         let title = title_bar(hb, lead, Some(toggle));
         let buttons = button_rects(hb, TILED);
         let handle = drag_handle_rect(title, title_max(title, &buttons)).unwrap();
-        assert_eq!(handle, b(hb.origin.x.as_f32() + lead + 38.5, 3.0, 24.0, 22.0));
+        assert_eq!(handle, b(hb.origin.x.as_f32() + lead + 39.0, 3.0, 24.0, 22.0));
         assert!(!handle.contains(&toggle.center()));
         assert!(handle.right() <= buttons[0].1.origin.x);
 
