@@ -61,6 +61,7 @@ run_step() {
             fi
             sh -n scripts/install-release.sh
             sh -n scripts/install-release.in.sh
+            bash -n scripts/test-nix-package.sh
             check_release_installer
             sh scripts/test-install-release.sh
             python3 -I -B scripts/test-release-bootstrap.py
@@ -71,6 +72,7 @@ run_step() {
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
         signed-install) sh scripts/test-signed-install.sh ;;
         release-proof-historical) python3 -I -B scripts/test-release-proof.py --historical ;;
+        nix-inputs) python3 -I -B scripts/test-release-proof.py -- NixInputTests ;;
         release-generations)
             python3 -I -B scripts/test-release-generations.py
             python3 -I -B scripts/test-release-enrollment.py

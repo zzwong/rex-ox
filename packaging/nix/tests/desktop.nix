@@ -23,6 +23,7 @@ let
     fileset = lib.fileset.unions [
       ../default.nix
       ../pins.nix
+      (repo + "/Cargo.toml")
       (repo + "/scripts/release_manifest.py")
       (repo + "/scripts/release_payload.py")
       (repo + "/scripts/release_verify.py")

@@ -80,8 +80,8 @@ def _read_bounded(path, limit, label, *, protected=False):
     return data
 
 
-def _trusted_snapshot_dir(path):
-    return _trusted_directory(Path(path), "--snapshot-dir", "Unsafe signature snapshot directory", private_leaf=False)
+def _trusted_snapshot_dir(path, *, private_leaf=False):
+    return _trusted_directory(Path(path), "--snapshot-dir", "Unsafe signature snapshot directory", private_leaf=private_leaf)
 
 
 def trusted_downloads_dir(path):
@@ -311,7 +311,7 @@ def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, 
                                  version=version, arch=arch, kind=kind)
 
 
-def verify_sigstore_bytes(data, proof, policy, trusted_root, cosign, *, version, arch, kind="tar"):
+def verify_sigstore_bytes(data, proof, policy, trusted_root, cosign, *, version, arch, kind="tar", scratch_parent=None):
     """Verify bounded snapshots. Without a policy, use the production identity for the exact tag."""
     if kind == "deb" and arch != "x86_64":
         raise ValueError("For an amd64 Debian package, pass x86_64 as the architecture.")
@@ -335,7 +335,7 @@ def verify_sigstore_bytes(data, proof, policy, trusted_root, cosign, *, version,
     _verify_blob_signature(
         data, proof, trusted_root, cosign, issuer=GITHUB_ACTIONS_ISSUER,
         identities=(f"https://github.com/{repo}/{workflow}@{ref}" for workflow in workflows),
-        certificate_options=options,
+        certificate_options=options, scratch_parent=scratch_parent,
     )
     if production:
         authenticated = production_commit(proof, tag)
