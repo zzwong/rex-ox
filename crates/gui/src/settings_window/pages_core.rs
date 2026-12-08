@@ -39,20 +39,20 @@ use crate::{
     stage::{FONT_FAMILY, FONT_SIZE, Metrics, set_span},
     term::{Look, Span},
     theme::{Theme, alpha, color},
-    toolbar::{IconFocus, TabIconGroup, TabIconStyle},
+    toolbar::{IconFocus, TabIconStyle, tab_icon_group},
 };
 
 const STARTUP_COMMAND_APPLY: &str = "term-startup-command-apply";
 
 fn tab_icon_preview(theme: &Theme, data: &Settings) -> AnyElement {
-    let lua = Some(TabMark::Known(Program::Lua));
+    let git = Some(TabMark::Known(Program::Git));
     let mask = Some(TabMark::Known(Program::ClaudeCode));
     let codex = Some(TabMark::Known(Program::Codex));
     let gemini = Some(TabMark::Known(Program::GeminiCli));
     let style = TabIconStyle { tint: data.tab_icon_color, shell: data.shell_icon_theme };
     let count = usize::from(data.tab_icon_count());
     let sample_tab = |title: &str, active: bool, icons: &[Option<TabMark>]| {
-        let icons = TabIconGroup::fit(&icons[..count.min(icons.len())], f32::INFINITY);
+        let icons = &icons[..count.min(icons.len())];
         let bg = if active { kit::control_hover(theme) } else { kit::control_bg(theme) };
         div()
             .min_h(px(if active { 30.0 } else { 26.0 }))
@@ -65,8 +65,9 @@ fn tab_icon_preview(theme: &Theme, data: &Settings) -> AnyElement {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .children(icons.element(
+            .children(tab_icon_group(
                 theme,
+                icons,
                 IconFocus { tab_active: active, pane_focused: true },
                 None,
                 style,
@@ -85,9 +86,8 @@ fn tab_icon_preview(theme: &Theme, data: &Settings) -> AnyElement {
         .p(px(12.0))
         .child(
             div()
-                .min_h(px(54.0))
+                .h(px(54.0))
                 .px(px(14.0))
-                .py(px(6.0))
                 .rounded(px(9.0))
                 .bg(kit::well_bg(theme))
                 .border_1()
@@ -95,13 +95,12 @@ fn tab_icon_preview(theme: &Theme, data: &Settings) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .flex_wrap()
                 .child(sample_tab(
                     "Feature work",
                     true,
-                    &[lua.clone(), mask.clone(), None, codex.clone(), gemini.clone()],
+                    &[git.clone(), mask.clone(), None, codex.clone(), gemini.clone()],
                 ))
-                .child(sample_tab("Code review", false, &[None, lua, mask, codex, gemini])),
+                .child(sample_tab("Code review", false, &[None, git, mask, codex, gemini])),
         )
         .into_any_element()
 }
@@ -2637,7 +2636,7 @@ mod tests {
     };
 
     use super::{
-        CharacterSpacingUnit, FONT_FAMILY, FONT_SIZES, Metrics, Settings, TabIconColor, Theme, kit,
+        CharacterSpacingUnit, FONT_FAMILY, FONT_SIZES, Metrics, Settings, TabIconColor, Theme, ToolbarLayout, kit,
         preview_cell_offset, preview_metrics, preview_spans, set_span, strip_groups, strip_offset_by, tab_icon_preview,
     };
     use crate::{icons::AppIcons, toolbar::TAB_ICON};
@@ -2657,24 +2656,31 @@ mod tests {
             TabIconPreview(Settings { show_tab_icons: 0, tab_icon_color: TabIconColor::Always, ..Settings::default() })
         });
         let theme = Theme::kiln();
-        for (count, logos) in [(0, 0), (1, 1), (2, 2), (0, 0)] {
+        for (layout, setting, count, logos) in [
+            (ToolbarLayout::Above, 0, 0, 0),
+            (ToolbarLayout::Above, 1, 1, 1),
+            (ToolbarLayout::Above, 3, 3, 2),
+            (ToolbarLayout::Above, 5, 5, 2),
+            (ToolbarLayout::Left, 5, 3, 2),
+            (ToolbarLayout::Left, 0, 0, 0),
+        ] {
             preview.update(|preview, _, cx| {
-                preview.0.show_tab_icons = count;
+                preview.0.toolbar_layout = layout;
+                preview.0.show_tab_icons = setting;
                 cx.notify();
             });
-            // The first paint queues any new Lua artwork before we inspect the settled scene.
+            // The first paint queues the Git logo before we inspect the settled scene.
             preview.draw();
             app.run_until_parked();
             app.update(|cx| {
                 cx.update_window(preview.handle().into(), |_, window, cx| {
                     window.draw(cx).clear(cx);
                     let quads = window.painted_quads();
-                    for fill in [kit::control_hover(&theme), kit::control_bg(&theme)] {
-                        assert!(
-                            quads.iter().any(|quad| quad.background.as_solid() == Some(fill)),
-                            "sample tab missing at count {count}"
-                        );
-                    }
+                    let tabs = [kit::control_hover(&theme), kit::control_bg(&theme)].map(|fill| {
+                        quads.iter().find(|quad| quad.background.as_solid() == Some(fill)).expect("sample tab").bounds
+                    });
+                    assert!(tabs[0].right() < tabs[1].left(), "active tab first");
+                    assert_eq!(tabs[0].center().y, tabs[1].center().y, "samples share a row");
                     let side = px(TAB_ICON).scale(window.scale_factor());
                     let mut tiles = Vec::new();
                     for quad in quads {
@@ -2683,8 +2689,10 @@ mod tests {
                             tiles.push(quad.bounds);
                         }
                     }
-                    assert_eq!(tiles.len(), 2 * usize::from(count), "tiles at count {count}");
-                    assert_eq!(window.painted_polychrome_sprites().len(), logos, "Lua logos at count {count}");
+                    for tab in tabs {
+                        assert_eq!(tiles.iter().filter(|tile| tab.contains(&tile.center())).count(), count);
+                    }
+                    assert_eq!(window.painted_polychrome_sprites().len(), logos, "Git logos at count {count}");
                 })
                 .unwrap();
             });

@@ -26,7 +26,7 @@ pub(crate) const TRAIL_GAP: f32 = 4.0;
 pub(crate) const WIDEST_TRAIL: f32 = MARK_W + MARK_GAP + SPEAKER_W;
 
 /// Working and mute always use the trail. Other status marks use it when
-/// there is no tile or the leading tile needs to keep its artwork clear.
+/// there is no icon tile.
 pub(crate) fn trail_width(status: &TabStatus, status_in_trail: bool) -> f32 {
     let mark = status.mark.is_some_and(|m| m == Mark::Working || status_in_trail);
     let speaker = if status.muted { SPEAKER_W + if mark { MARK_GAP } else { 0.0 } } else { 0.0 };

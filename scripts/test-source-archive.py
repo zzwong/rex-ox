@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 IMAGE = "vendor/gpui-pre/examples/image/exif-orientation-rotate-180.jpg"
 ARGS = "crates/gui/tests/fixtures/mac-setting-args.json"
 ENUMS = "crates/gui/tests/fixtures/mac-setting-enums.json"
+GIT_COLOUR_MARK = "crates/gui/assets/marks/colour/git.svg"
 
 
 class SourceArchiveTest(unittest.TestCase):
@@ -62,6 +63,16 @@ class SourceArchiveTest(unittest.TestCase):
                 result = self.run_checker(replace=path, contents=b"")
                 self.assertEqual(result.returncode, 1, result.stderr.decode())
                 self.assertIn(f"differs from the reviewed file: {path}\n".encode(), result.stderr)
+
+    def test_rejects_missing_colour_mark(self):
+        result = self.run_checker(omit=GIT_COLOUR_MARK)
+        self.assertEqual(result.returncode, 1, result.stderr.decode())
+        self.assertIn(f"source archive lacks {GIT_COLOUR_MARK}\n".encode(), result.stderr)
+
+    def test_rejects_changed_colour_mark(self):
+        result = self.run_checker(replace=GIT_COLOUR_MARK, contents=b"<svg/>")
+        self.assertEqual(result.returncode, 1, result.stderr.decode())
+        self.assertIn(f"differs from the reviewed file: {GIT_COLOUR_MARK}\n".encode(), result.stderr)
 
     def test_rejects_replacement_image(self):
         result = self.run_checker(replace=IMAGE, contents=b"\x89PNG\r\n\x1a\n")

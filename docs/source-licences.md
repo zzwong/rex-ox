@@ -105,6 +105,16 @@ Ghostty v1.2.0. The [permission texts](../packaging/linux/notices/x11-rgb.txt)
 are in the checkout as well as the package notices. The AppStream metadata
 uses CC0-1.0, separately from the program's licence.
 
+## Program artwork
+
+A checkout or Git source archive includes the 31 unmodified official
+colour SVGs under `crates/gui/assets/marks/colour/` alongside the retained
+monochrome masks and the Lua logo. The
+[program mark credits](../crates/gui/assets/marks/SOURCES.md#official-colour-svgs)
+record the pinned sources, hashes, attributions and applicable notices. The
+MPL-2.0 Helix and Syncthing SVGs in the source archive are their exact
+Corresponding Source.
+
 ## Source-only examples and tests
 
 | Input | Disposition |

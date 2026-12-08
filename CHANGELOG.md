@@ -8,7 +8,7 @@ launch is source only; older entries describe development before that launch.
 ### Added
 
 - Install or upgrade both clients with the one-line installer in the README.
-- Show Lua's official logo when color is enabled for its pane.
+- Recognised programs with official colour logos show them when **Use color for tab icons** allows colour. Turning colour off shows the monochrome program icon.
 
 ## [1.1.0] - 2026-12-08
 

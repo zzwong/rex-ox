@@ -35,6 +35,8 @@ fn uniform_contain_keeps_edges_channels_and_alpha() {
 fn rejects_broken_empty_or_external_artwork() {
     for svg in [
         "<svg",
+        r#"<!DOCTYPE svg SYSTEM "file:///unavailable.dtd"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/></svg>"#,
+        r#"<!DOCTYPE svg [<!ENTITY width "12">]><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="&width;" height="12"/></svg>"#,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>"#,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/><image href="file:///unavailable.svg"/></svg>"#,
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/><use href="#missing"/></svg>"##,
@@ -46,20 +48,55 @@ fn rejects_broken_empty_or_external_artwork() {
 }
 
 #[::core::prelude::v1::test]
-fn bundled_lua_is_the_only_colour_asset_and_is_not_a_mask() {
+fn colour_inventory_matches_catalog_and_renders_at_every_bucket() {
+    use std::{collections::BTreeSet, fs, path::Path};
+
     use gpui_kit::AssetSource as _;
-    use sha2::{Digest as _, Sha256};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/marks");
+    let files: BTreeSet<_> = fs::read_dir(root.join("colour"))
+        .unwrap()
+        .map(|entry| format!("colour/{}", entry.unwrap().file_name().into_string().unwrap()))
+        .collect();
+    let listed: Vec<_> = include_str!("../../assets/marks/SOURCES.md")
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `colour/")?.split_once('`').map(|(name, _)| format!("colour/{name}")))
+        .collect();
+    assert_eq!(listed.len(), files.len());
+    assert_eq!(listed.into_iter().collect::<BTreeSet<_>>(), files);
 
     let icons = crate::icons::AppIcons;
-    assert_eq!(Program::ALL.into_iter().filter(|&p| super::super::has_artwork(p)).collect::<Vec<_>>(), [Program::Lua]);
+    let mask_paths = icons.list("marks").unwrap();
+    let mut embedded = BTreeSet::new();
+    for p in Program::ALL {
+        let Some(art) = &spec(p).colour else { continue };
+        let relative = art.path.strip_prefix("marks/").unwrap();
+        assert_eq!(relative, format!("colour/{}.svg", p.key()));
+        assert!(embedded.insert(relative.to_owned()), "{relative}");
+        assert_eq!(fs::read(root.join(relative)).unwrap(), art.bytes, "{relative}");
+        assert!(icons.load(art.path).unwrap().is_none(), "{relative}");
+        assert!(!mask_paths.iter().any(|path| path.as_ref() == art.path), "{relative}");
+        if p != Program::Lua {
+            assert!(super::super::path(p).is_some(), "{relative}");
+        }
+        let tree = parse(art.bytes, p == Program::Lua).unwrap_or_else(|| panic!("could not parse {relative}"));
+        for b in BUCKETS {
+            assert!(raster(&tree, b).is_some(), "could not rasterize {relative} at {b} px");
+        }
+    }
+    assert_eq!(embedded, files);
+}
+
+#[::core::prelude::v1::test]
+fn lua_carrier_keeps_its_reviewed_image_and_is_not_a_mask() {
+    use sha2::{Digest as _, Sha256};
     let lua = spec(Program::Lua).colour.as_ref().unwrap();
     assert_eq!(lua.path, "marks/colour/lua.svg");
     assert_eq!(
         Sha256::digest(lua.bytes).iter().map(|b| format!("{b:02x}")).collect::<String>(),
         "ee0458195f4beb771c9da896e32b177f9457bd036bf15fb9ef1954ef521034c4"
     );
-    assert!(icons.load(lua.path).unwrap().is_none());
-    assert!(!icons.list("marks").unwrap().iter().any(|path| path.as_ref() == lua.path));
+    assert!(super::super::path(Program::Lua).is_none());
     assert!(parse(lua.bytes, false).is_none(), "only the reviewed carrier can embed PNG");
     let tree = parse(lua.bytes, true).unwrap();
     assert_eq!((tree.size().width(), tree.size().height()), (128., 128.));

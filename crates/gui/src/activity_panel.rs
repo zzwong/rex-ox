@@ -387,7 +387,7 @@ impl Workspace {
                 return Some(TabView {
                     window: id.to_owned(),
                     name: self.window_name(w, i),
-                    icons: self.tab_icons(focused, blocks(), icon_limit),
+                    icons: self.tab_icons(front_block, blocks(), icon_limit),
                     mark: self.tab_status(w).mark,
                     front: active == Some(id),
                     front_block: front_block.map(str::to_owned),
@@ -409,7 +409,7 @@ impl Workspace {
             return Some(TabView {
                 window: t.id.clone(),
                 name: t.name_after_handoff(i, &self.activity, self.settings.prefer_generated),
-                icons: self.tab_icons(focused, t.blocks.iter().map(String::as_str), icon_limit),
+                icons: self.tab_icons(t.focused_block_id.as_deref(), t.blocks.iter().map(String::as_str), icon_limit),
                 mark: self.cached_tab_status(session, &t.id).mark,
                 front: false,
                 front_block: t.focused_block_id.clone(),
@@ -613,7 +613,6 @@ impl Workspace {
         grouping: Grouping,
         keep_open: bool,
         scale: Scale,
-        row_width: f32,
         show_artwork: bool,
         side: tooltip::Side,
         wall: SystemTime,
@@ -640,18 +639,22 @@ impl Workspace {
         // Activity keeps an icon column even when the tab strip hides its icons.
         let icons = tab.map(|t| t.icons.as_slice()).filter(|icons| !icons.is_empty()).unwrap_or(&[None]);
         let title = tab.map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
-        // Leave room for the title and its status even when an artwork tile cannot carry the mark.
-        let title_reserve = crate::toolbar::MIN_TITLE + TITLE_ITEM_GAP + crate::tab_status::WIDEST_TRAIL;
-        let icon_budget = (row_width - 2.0 * ROW_PAD_X - ROW_COLUMN_GAP - title_reserve).max(0.0);
-        let group = crate::toolbar::TabIconGroup::fit(icons, icon_budget);
         let focus = crate::toolbar::IconFocus {
             tab_active: line.session == self.shown_id()
                 && tab.is_some_and(|t| self.stage_tab().and_then(|w| w.id()) == Some(t.window.as_str())),
             pane_focused: tab.is_some_and(|t| t.has_focused_pane),
         };
         // Artwork follows tab and pane focus; mask ink follows the Activity row's inactive chrome.
-        let icon = group.element_with_chrome(theme, focus, false, mark, self.tab_icon_style(), 1.0, show_artwork);
-        let trail = group.status_in_trail().then(|| crate::tab_status::icon_mark(mark, theme)).flatten();
+        let icon = crate::toolbar::tab_icon_group_with_chrome(
+            theme,
+            icons,
+            focus,
+            false,
+            mark,
+            self.tab_icon_style(),
+            1.0,
+            show_artwork,
+        );
         let msg = line.message();
         let (session, block) = (line.session.clone(), line.block.clone());
         let menu_session = session.clone();
@@ -707,7 +710,6 @@ impl Workspace {
                                     .text_color(ink)
                                     .child(title),
                             )
-                            .children(trail)
                             .when(working, |d| d.child(div().flex_shrink_0().child(working_dots(soft, now, moving))))
                             .when(grouping == Grouping::Session && r.state == State::Blocked, |d| {
                                 d.child(
@@ -918,7 +920,6 @@ impl Workspace {
                     grouping,
                     false,
                     scale,
-                    w - row_left.as_f32() - row_right.as_f32(),
                     open >= 1.0,
                     tooltip::Side::Right,
                     wall,

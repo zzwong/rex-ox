@@ -168,7 +168,16 @@ fn paint_ready(key: Key, cx: &mut App, draw: impl FnOnce(Arc<RenderImage>) -> an
 }
 
 fn parse(bytes: &[u8], allow_png: bool) -> Option<usvg::Tree> {
-    let xml = roxmltree::Document::parse(std::str::from_utf8(bytes).ok()?).ok()?;
+    // Rclone and Fastlane declare SVG 1.1. roxmltree does not fetch its
+    // external subset; accept that declaration without allowing entity definitions.
+    const SVG_11: &str = r#" svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">"#;
+    let text = std::str::from_utf8(bytes).ok()?;
+    let allow_dtd = text.split_once("<!DOCTYPE").is_some_and(|(_, declaration)| {
+        declaration.strip_prefix(SVG_11).is_some_and(|body| !body.contains("<!DOCTYPE"))
+    });
+    let xml =
+        roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd, ..Default::default() })
+            .ok()?;
     let svg = "http://www.w3.org/2000/svg";
     let internal_ref = |href: &str| {
         href.strip_prefix('#')
@@ -219,7 +228,7 @@ fn parse(bytes: &[u8], allow_png: bool) -> Option<usvg::Tree> {
         },
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_data(bytes, &options).ok()?;
+    let tree = usvg::Tree::from_xmltree(&xml, &options).ok()?;
     (tree.root().has_children() && !unsupported.load(Ordering::Relaxed)).then_some(tree)
 }
 

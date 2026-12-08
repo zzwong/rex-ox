@@ -49,6 +49,7 @@ its Corresponding Source.
 | --- | --- |
 | Program marks from `crates/gui/assets/marks/` | Eighty-four one-colour SVG masks. [Program mark sources](../crates/gui/assets/marks/SOURCES.md) ships with notice texts: Creative Commons terms for `git.svg`, `jq.svg`, `nvim.svg`, `rustc.svg`, `zig.svg`, `yarn.svg`, `php.svg`, `ruby.svg` and `perl.svg`; MIT for `copilot.svg` (Primer Octicons), `amp.svg`, `antigravity.svg`, `codex.svg` (LobeHub), `mise.svg`, `ollama.svg`, `task.svg`, `deno.svg`, `yazi.svg` and `zellij.svg`; BSD-3-Clause for `jupyterlab.svg`; ISC for `tmux.svg`; Apache-2.0 for `herdr.svg`, `maven.svg`, `btop.svg` and `tilt.svg`; CC BY-NC 4.0 with the project's brand usage terms for `llama-cpp.svg`. Trademark notices ship for Helm, Kubernetes, Argo, Flux and Prometheus. The app's `LICENSE` covers `aider.svg`, `lazygit.svg`, `k9s.svg`, `fzf.svg`, `vim.svg` and `emacs.svg`. Retained by project decision: 51 drawings record no artwork licence, including the Python drawing from Simple Icons. |
 | `crates/gui/assets/marks/colour/lua.svg` | One SVG carrier containing the unmodified official Lua logo PNG from the Lua 5.4.8 release. [Lua.org's logo terms](https://www.lua.org/images/) allow copying and redistribution, including commercial use, subject to their conditions. Copyright © 1998 Lua.org. Graphic design by Alexandre Nakonechnyj. The terms and source hashes ship in [Program mark sources](../crates/gui/assets/marks/SOURCES.md#notices). |
+| Official colour program marks from `crates/gui/assets/marks/colour/` | Thirty-one unmodified upstream SVGs ship alongside the retained masks and the Lua logo. [Program mark sources](../crates/gui/assets/marks/SOURCES.md#official-colour-svgs) records the pinned sources, hashes, attributions, and licence and trademark notices. It points to the exact Corresponding Source for the MPL-2.0 Helix and Syncthing SVGs. |
 | Chrome and Settings | GPUI Kit Assets 0.11.0's embedded Lucide 1.43.0 artwork and six retained Lucide variants carry `LICENSE-LUCIDE` (ISC and Feather MIT). Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
 | `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
 | Modified GPUI | `gpui-pre` and `gpui-pre-linux` use the published 0.3.14 sources plus the patches listed in `patches/README.md`. `gpui-pre-wgpu` 0.3.14 uses `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` plus local patches; `gpui-base` 0.11.0 uses `87468a82a8df7794561b8f82e13e8b24c8711bfe`. The modification summary and Apache-2.0 terms ship. |
@@ -66,7 +67,7 @@ notice retains the BSD-3-Clause text and source attributions from the exact
 `aws-lc-sys` archive. `ring` remains a build dependency through the
 `ghostty-vt-sys` downloader and is absent from both Linux release
 inventories. MIT-0 is an alternative in AWS-LC's upstream terms; the RPM
-uses the Apache-2.0 option. The RPM `License:` tag does not change.
+uses the Apache-2.0 option.
 
 Current packages omit the KDE Blur fallback and its generated bindings.
 The normal Linux release graphs no longer include
@@ -80,10 +81,12 @@ AppStream metadata's CC0-1.0 without changing AppStream's MIT project
 designation. HarfBuzz code ported in HarfRust carries MIT-Modern-Variant;
 the X.Org color data carries MIT-open-group and MIT. System libraries such
 as FreeType do not ship in the RPM. A static FreeType build would need
-another licence review. The Lua logo terms and the Creative Commons terms
-for program artwork ship in `THIRD-PARTY-NOTICES.txt` and do not appear in
-the tag. The tag does not assign a licence to undocumented artwork. The
-local Arch recipe needs a licence review when you repin it.
+another licence review. The tag includes `CC-BY-3.0`, `CC-BY-4.0`,
+`CC-BY-SA-2.5` and `CC-BY-SA-4.0` for the official colour logos.
+`THIRD-PARTY-NOTICES.txt` carries the detailed artwork terms, including the
+Lua logo terms and terms specific to the retained masks. The tag does not
+assign a licence to undocumented artwork. The local Arch recipe needs a
+licence review when you repin it.
 
 For the terms carried directly in a clone or Git archive, including
 source-only files, see [Source licence and credits](source-licences.md).
