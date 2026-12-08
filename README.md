@@ -95,6 +95,17 @@ curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 
 The installer needs `curl` and `jq`. It uses a system package on x86-64 Ubuntu, Debian, and Fedora, and a per-user tarball on other glibc systems and on AArch64. It prints the versions of `rex-gui` and `rex-tui` after installation. Run the same command again to upgrade. See [One-line install](docs/releasing.md#one-line-install) for options and verification. You also need a Rex server.
 
+### Arch Linux
+
+There is no AUR package yet. Install the runtime libraries, then run the one-line installer, which puts both clients in `~/.local/bin`:
+
+```sh
+sudo pacman -S --needed curl jq fontconfig libx11 libxcb libxkbcommon libxkbcommon-x11 wayland libglvnd vulkan-icd-loader
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
+```
+
+Make sure `~/.local/bin` is on your `PATH`. Run the installer again to upgrade.
+
 ### Manual install
 
 Download the package for your system from the [latest release](https://github.com/zzwong/rex-ox/releases/latest) and install it with your package manager.
