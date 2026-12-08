@@ -216,6 +216,20 @@ pub fn client_frame_insets(decorations: Decorations) -> Edges<Pixels> {
     }
 }
 
+/// The space inside each frame edge to leave clear for resizing.
+pub(crate) fn frame_resize_clearance(decorations: Decorations) -> Edges<Pixels> {
+    let Decorations::Client { tiling } = decorations else {
+        return Edges::all(px(0.0));
+    };
+    let clearance = |tiled| px(if tiled { 0.0 } else { RESIZE_INNER });
+    Edges {
+        top: clearance(tiling.top),
+        bottom: clearance(tiling.bottom),
+        left: clearance(tiling.left),
+        right: clearance(tiling.right),
+    }
+}
+
 pub fn frame_corner_radii(decorations: Decorations) -> Corners<Pixels> {
     let Decorations::Client { tiling } = decorations else {
         return Corners::all(px(0.0));

@@ -9,10 +9,10 @@ use gpui_kit::{prelude::*, *};
 
 use crate::{
     ABOUT_REX_OX, DESKTOP_APP_ID, DESKTOP_APP_NAME, RESTART_REX_OX,
-    chrome::{client_frame_insets, frame_corner_radii, window_frame},
+    chrome::{client_frame_insets, frame_corner_radii, frame_resize_clearance, window_frame},
     diagnostics::Report,
     icons::{APP_LOGO, IconName, compact, icon, sized},
-    links,
+    links, scrollbars,
     settings_window::kit::{self, ButtonStyle},
     theme::{Theme, color},
     updates,
@@ -59,6 +59,7 @@ pub struct AboutWindow {
     /// Which copy button last ran, while its confirmation shows.
     copied: Option<(Copied, Instant)>,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     update_focus: FocusHandle,
     restart_cancel_focus: FocusHandle,
     restart_confirm_focus: FocusHandle,
@@ -107,6 +108,7 @@ impl AboutWindow {
             _editor_theme_sub: editor_theme_sub,
             copied: None,
             focus,
+            scroll: ScrollHandle::new(),
             update_focus: cx.focus_handle(),
             restart_cancel_focus: cx.focus_handle(),
             restart_confirm_focus: cx.focus_handle(),
@@ -680,6 +682,7 @@ impl Render for AboutWindow {
         let decorations = window.window_decorations();
         let insets = client_frame_insets(decorations);
         let radii = frame_corner_radii(decorations);
+        let Edges { right: resize_right, bottom: resize_bottom, .. } = frame_resize_clearance(decorations);
 
         let version = format!("rex-gui {}", self.report.app_version_info());
         let server = format!("Rex Server {}", self.report.server_info());
@@ -729,62 +732,77 @@ impl Render for AboutWindow {
             )
             .child(
                 div()
-                    .id("about-content")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .relative()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(24.0))
-                    .pt(px(22.0))
-                    .pb(px(20.0))
-                    .child(img(APP_LOGO).size(px(96.0)).flex_shrink_0())
                     .child(
                         div()
-                            .mt(px(12.0))
-                            .text_size(px(17.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(DESKTOP_APP_NAME),
-                    )
-                    .child(line(version))
-                    .child(line(server))
-                    .child(
-                        div()
-                            .w_full()
-                            .whitespace_normal()
-                            .text_center()
-                            .text_size(px(12.0))
-                            .text_color(color(theme.muted))
-                            .child("Unofficial client for Rex. Not affiliated with or endorsed by Superlogical."),
-                    )
-                    .child(self.render_install(&theme, cx))
-                    .child(div().mt(px(4.0)).child(self.render_changelog(&theme)))
-                    .child(
-                        div()
-                            .mt(px(10.0))
+                            .id("about-content")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .mr(resize_right)
+                            .mb(resize_bottom)
                             .flex()
+                            .flex_col()
                             .items_center()
                             .gap(px(6.0))
-                            .child(kit::button(
-                                "about-copy-version",
-                                "Copy Version Info",
-                                ButtonStyle::Neutral,
-                                true,
-                                &theme,
-                                cx.listener(|about, _, _, cx| about.copy(Copied::Version, cx)),
-                            ))
-                            .child(kit::button(
-                                "about-copy-debug",
-                                "Copy Debug Info",
-                                ButtonStyle::Neutral,
-                                true,
-                                &theme,
-                                cx.listener(|about, _, _, cx| about.copy(Copied::Debug, cx)),
-                            )),
+                            .pl(px(24.0))
+                            .pr(px(24.0) - resize_right)
+                            .pt(px(22.0))
+                            .pb(px(20.0) - resize_bottom)
+                            .child(img(APP_LOGO).size(px(96.0)).flex_shrink_0())
+                            .child(
+                                div()
+                                    .mt(px(12.0))
+                                    .text_size(px(17.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(DESKTOP_APP_NAME),
+                            )
+                            .child(line(version))
+                            .child(line(server))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .whitespace_normal()
+                                    .text_center()
+                                    .text_size(px(12.0))
+                                    .text_color(color(theme.muted))
+                                    .child(
+                                        "Unofficial client for Rex. Not affiliated with or endorsed by Superlogical.",
+                                    ),
+                            )
+                            .child(self.render_install(&theme, cx))
+                            .child(div().mt(px(4.0)).child(self.render_changelog(&theme)))
+                            .child(
+                                div()
+                                    .mt(px(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(kit::button(
+                                        "about-copy-version",
+                                        "Copy Version Info",
+                                        ButtonStyle::Neutral,
+                                        true,
+                                        &theme,
+                                        cx.listener(|about, _, _, cx| about.copy(Copied::Version, cx)),
+                                    ))
+                                    .child(kit::button(
+                                        "about-copy-debug",
+                                        "Copy Debug Info",
+                                        ButtonStyle::Neutral,
+                                        true,
+                                        &theme,
+                                        cx.listener(|about, _, _, cx| about.copy(Copied::Debug, cx)),
+                                    )),
+                            )
+                            .children(copied),
                     )
-                    .children(copied),
+                    .child(scrollbars::vertical(&self.scroll, &theme)),
             );
 
         window_frame(content, &theme, decorations, insets, window)
@@ -1131,6 +1149,69 @@ mod tests {
         assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "Enter reaches Cancel check");
         press(&mut app, "escape");
         assert!(app.windows().is_empty(), "Escape closes About Rex Ox");
+    }
+
+    #[::core::prelude::v1::test]
+    fn about_scrollbar_tracks_wheel_and_drag_and_hides_when_content_fits() {
+        crate::workspace::tests::with_test_native_input_workspace(
+            module_path!(),
+            "about_scrollbar_tracks_wheel_and_drag_and_hides_when_content_fits",
+            |_, cx| {
+                let handle = cx.update(|_, cx| {
+                    let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+                    open_window(report, Theme::kiln(), cx).unwrap()
+                });
+                cx.simulate_window_resize(handle.into(), size(px(WIDTH), px(HEIGHT)));
+                cx.simulate_window_decorations_change(
+                    handle.into(),
+                    Decorations::Client { tiling: Default::default() },
+                );
+                let scroll = cx.update(|_, cx| {
+                    handle
+                        .update(cx, |about, _, cx| {
+                            about._install_task = Task::ready(());
+                            about.install = InstallGuidance::Ready(Arc::new(updates::fixture_restart_status()));
+                            about.confirm_restart = true;
+                            about.mutation_message = "Lab update needs verification before restart. Check the installed version and review the update instructions. Lab update needs verification before restart. Check the installed version and review the update instructions.";
+                            cx.notify();
+                            about.scroll.clone()
+                        })
+                        .unwrap()
+                });
+                let mut window = VisualTestContext::from_window(handle.into(), cx);
+                let thumb = |window: &mut VisualTestContext| {
+                    window.update(|window, cx| {
+                        window.draw(cx).clear(cx);
+                        window
+                            .painted_quads()
+                            .into_iter()
+                            .find(|quad| {
+                                quad.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
+                                    && quad.background.as_solid()
+                                        == Some(crate::scrollbar_style::thumb_color(&Theme::kiln()))
+                            })
+                            .map(|quad| quad.bounds.center().map(|p| px(p.0 / window.scale_factor())))
+                    })
+                };
+                let top = thumb(&mut window).expect("overflowing About content needs a thumb");
+                assert!(scroll.max_offset().y > px(0.0));
+                window.simulate_event(ScrollEvent {
+                    position: scroll.bounds().center(),
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-30.0))),
+                    ..Default::default()
+                });
+                assert!(thumb(&mut window).unwrap().y > top.y);
+                let grab = thumb(&mut window).unwrap();
+                window.simulate_mouse_down(grab, MouseButton::Left, Default::default());
+                let to = grab + point(px(0.0), px(50.0));
+                window.simulate_mouse_move(to, MouseButton::Left, Default::default());
+                window.simulate_mouse_up(to, MouseButton::Left, Default::default());
+                assert!(scroll.offset().y < px(-30.0), "the client frame must not consume thumb drags");
+                cx.simulate_window_resize(handle.into(), size(px(WIDTH), px(1000.0)));
+                assert!(thumb(&mut window).is_none());
+                assert_eq!(scroll.max_offset().y, px(0.0));
+            },
+        );
     }
 
     #[::core::prelude::v1::test]

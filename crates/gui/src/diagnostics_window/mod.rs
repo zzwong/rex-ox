@@ -32,11 +32,11 @@ use self::{
 };
 use crate::{
     chrome::{
-        ButtonGroup, client_frame_insets, frame_corner_radii, watch_window_buttons, window_buttons, window_frame,
-        window_menu,
+        ButtonGroup, client_frame_insets, frame_corner_radii, frame_resize_clearance, watch_window_buttons,
+        window_buttons, window_frame, window_menu,
     },
     icons::{IconName, compact},
-    popover,
+    popover, scrollbars,
     settings_window::kit::{self, ButtonStyle, TileSize},
     theme::{Theme, alpha, color},
     workspace::{EditorThemePreview, Workspace, workspace_windows, write_explicit_clipboard},
@@ -103,6 +103,8 @@ pub struct DiagnosticsWindow {
     target_task: Option<Task<()>>,
     theme: Theme,
     focus: FocusHandle,
+    scroll: ScrollHandle,
+    target_scroll: ScrollHandle,
     title_press: bool,
     toast: Option<(SharedString, Instant)>,
     binary: BinaryLoad,
@@ -150,6 +152,8 @@ impl DiagnosticsWindow {
             target_task: None,
             theme,
             focus: focus.clone(),
+            scroll: ScrollHandle::new(),
+            target_scroll: ScrollHandle::new(),
             title_press: false,
             toast: None,
             binary: BinaryLoad::Loading,
@@ -308,6 +312,14 @@ impl DiagnosticsWindow {
     fn copy(&mut self, value: String, label: &str, cx: &mut Context<Self>) {
         write_explicit_clipboard(value, cx);
         self.toast(format!("Copied {label}"), cx);
+    }
+
+    fn dismiss_menus_on_press(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let target = std::mem::take(&mut self.target_menu);
+        let subject = std::mem::take(&mut self.receipt.subject_menu);
+        if target || subject {
+            cx.notify();
+        }
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -705,6 +717,9 @@ impl DiagnosticsWindow {
             cx.listener(|diag, _, window, cx| {
                 diag.sync_targets(window, cx);
                 diag.target_menu = !diag.target_menu;
+                if diag.target_menu {
+                    diag.target_scroll.set_offset(Point::default());
+                }
                 diag.receipt.subject_menu = false;
                 diag.refresh_page(cx);
                 cx.notify();
@@ -736,21 +751,29 @@ impl DiagnosticsWindow {
     }
 
     fn render_target_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mut menu =
-            popover::card(theme, 1.0).p(px(4.0)).min_w(px(180.0)).max_w(px(520.0)).flex().flex_col().gap(px(2.0));
+        let mut rows = div()
+            .id("diag-target-menu")
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.target_scroll)
+            .pr(scrollbars::TRACK_WIDTH)
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
         let selected = self.selection.target.as_ref().map(|target| target.id);
         let hover_bg = kit::control_hover(theme);
         if self.targets.is_empty() {
-            menu = menu.child(kit::footnote("No workspace windows open", theme).pb(px(6.0)));
+            rows = rows.child(kit::footnote("No workspace windows open", theme).pb(px(6.0)));
         }
         for (index, target) in self.targets.iter().enumerate() {
             let id = target.id;
             let label = format!("Window {} · {} — {}", index + 1, target.label, target.endpoint);
-            menu = menu.child(
+            rows = rows.child(
                 div()
                     // A press must not transfer to another row when the list changes.
                     .id(format!("diagnostics-target-{}-{}", id.window, id.entity))
                     .h(px(26.0))
+                    .flex_shrink_0()
                     .px(px(8.0))
                     .rounded(px(6.0))
                     .flex()
@@ -769,7 +792,12 @@ impl DiagnosticsWindow {
                     .child(div().min_w_0().truncate().child(label)),
             );
         }
-        div().id("diag-target-menu").max_h(px(260.0)).overflow_y_scroll().child(menu).into_any_element()
+        popover::card(theme, 1.0)
+            .p(px(4.0))
+            .min_w(px(180.0))
+            .max_w(px(520.0))
+            .child(div().relative().child(rows).child(scrollbars::vertical(&self.target_scroll, theme)))
+            .into_any_element()
     }
 
     fn render_server_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1181,6 +1209,7 @@ impl Render for DiagnosticsWindow {
         let [left_buttons, right_buttons] = window_buttons(window, cx, false);
         let insets = client_frame_insets(decorations);
         let radii = frame_corner_radii(decorations);
+        let Edges { right: resize_right, bottom: resize_bottom, .. } = frame_resize_clearance(decorations);
         let body = self.render_page(&theme, cx);
         let toast = self.render_toast(&theme);
 
@@ -1189,16 +1218,7 @@ impl Render for DiagnosticsWindow {
             .key_context("RexDiagnostics")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|diag, _, _, cx| {
-                    let target = std::mem::take(&mut diag.target_menu);
-                    let subject = std::mem::take(&mut diag.receipt.subject_menu);
-                    if target || subject {
-                        cx.notify();
-                    }
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::dismiss_menus_on_press))
             .overflow_hidden()
             .rounded_tl(radii.top_left)
             .rounded_tr(radii.top_right)
@@ -1224,13 +1244,30 @@ impl Render for DiagnosticsWindow {
                     .child(self.render_header(&theme, right_buttons, window, cx))
                     .child(
                         div()
-                            .id("diagnostics-scroll")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .px(px(26.0))
-                            .py(px(16.0))
-                            .child(div().w_full().max_w(px(CONTENT_MAX_W)).pb(px(24.0)).child(body)),
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("diagnostics-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .mr(resize_right)
+                                    .mb(resize_bottom)
+                                    .pl(px(26.0))
+                                    .pr(px(26.0) - resize_right)
+                                    .pt(px(16.0))
+                                    .pb(px(16.0) - resize_bottom)
+                                    .child(div().w_full().max_w(px(CONTENT_MAX_W)).pb(px(24.0)).child(body)),
+                            )
+                            .child(
+                                scrollbars::vertical(&self.scroll, &theme)
+                                    .on_press(cx.listener(Self::dismiss_menus_on_press)),
+                            ),
                     )
                     .children(toast),
             );
@@ -1296,6 +1333,96 @@ mod tests {
     use gpui_kit::{Keystroke, Modifiers};
 
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn diagnostics_scrollbar_drags_clear_of_the_frame_and_dismisses_menus() {
+        crate::workspace::tests::with_test_native_input_workspace(
+            module_path!(),
+            "diagnostics_scrollbar_drags_clear_of_the_frame_and_dismisses_menus",
+            |_, cx| {
+                let handle = cx.update(|_, cx| {
+                    open_or_raise(None, Some(Page::Api), Theme::kiln(), cx).unwrap();
+                    cx.windows().into_iter().find_map(|w| w.downcast::<DiagnosticsWindow>()).unwrap()
+                });
+                cx.simulate_window_resize(handle.into(), size(px(860.0), px(460.0)));
+                cx.simulate_window_decorations_change(
+                    handle.into(),
+                    Decorations::Client { tiling: Default::default() },
+                );
+                let scroll = cx.update(|_, cx| handle.read(cx).unwrap().scroll.clone());
+                let mut window = VisualTestContext::from_window(handle.into(), cx);
+                let thumb = |window: &mut VisualTestContext| {
+                    window.update(|window, cx| {
+                        window.draw(cx).clear(cx);
+                        window
+                            .painted_quads()
+                            .into_iter()
+                            .find(|quad| {
+                                quad.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
+                                    && quad.background.as_solid()
+                                        == Some(crate::scrollbar_style::thumb_color(&Theme::kiln()))
+                            })
+                            .map(|quad| quad.bounds.center().map(|p| px(p.0 / window.scale_factor())))
+                    })
+                };
+                let grab = thumb(&mut window).expect("overflowing API content needs a thumb");
+                assert!(scroll.max_offset().y > px(0.0));
+                cx.update(|_, cx| {
+                    handle.update(cx, |diag, _, _| diag.receipt.subject_menu = true).unwrap();
+                });
+                window.simulate_mouse_down(grab, MouseButton::Left, Default::default());
+                assert!(cx.update(|_, cx| !handle.read(cx).unwrap().receipt.subject_menu));
+                let to = grab + point(px(0.0), px(60.0));
+                window.simulate_mouse_move(to, MouseButton::Left, Default::default());
+                window.simulate_mouse_up(to, MouseButton::Left, Default::default());
+                assert!(scroll.offset().y < px(0.0), "the client frame must not consume thumb drags");
+                cx.simulate_window_resize(handle.into(), size(px(860.0), px(1200.0)));
+                assert!(thumb(&mut window).is_none());
+                assert_eq!(scroll.max_offset().y, px(0.0));
+
+                let target_scroll = cx.update(|_, cx| {
+                    handle
+                        .update(cx, |diag, _, cx| {
+                            diag.targets = (0..20)
+                                .map(|index| Target {
+                                    id: WorkspaceId { window: index + 100, entity: index + 100 },
+                                    destination_epoch: 0,
+                                    label: format!("Lab {index:02}"),
+                                    endpoint: "example.invalid".into(),
+                                    link: Link::Disconnected,
+                                })
+                                .collect();
+                            diag.target_menu = true;
+                            cx.notify();
+                            diag.target_scroll.clone()
+                        })
+                        .unwrap()
+                });
+                let grab = thumb(&mut window).expect("an overflowing target menu needs its own thumb");
+                window.update(|window, _| {
+                    let scale = window.scale_factor();
+                    let viewport = target_scroll.bounds();
+                    assert!(
+                        window.painted_quads().into_iter().any(|quad| {
+                            quad.background.as_solid() == Some(color(Theme::kiln().raised))
+                                && quad.bounds.left() < viewport.left().scale(scale)
+                                && quad.bounds.right() > viewport.right().scale(scale)
+                                && quad.bounds.top() < viewport.top().scale(scale)
+                                && quad.bounds.bottom() > viewport.bottom().scale(scale)
+                        }),
+                        "the card must surround the entire target viewport and scrollbar lane"
+                    );
+                });
+                assert!(target_scroll.max_offset().y > px(0.0));
+                window.simulate_mouse_down(grab, MouseButton::Left, Default::default());
+                let to = grab + point(px(0.0), px(40.0));
+                window.simulate_mouse_move(to, MouseButton::Left, Default::default());
+                window.simulate_mouse_up(to, MouseButton::Left, Default::default());
+                assert!(target_scroll.offset().y < px(0.0));
+                assert!(cx.update(|_, cx| handle.read(cx).unwrap().target_menu), "dragging must keep the menu open");
+            },
+        );
+    }
 
     /// A second Diagnostics would only repeat the first, so invoking it again
     /// brings the open window forward.
