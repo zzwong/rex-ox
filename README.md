@@ -20,7 +20,7 @@
 
 <!-- package: omit -->
 
-![Rex Ox with a session sidebar, Neovim on Ghostty's Zig source, a coding agent and Rex docs in a terminal browser](docs/images/hero.png)
+![Rex Ox with a session sidebar, Neovim showing Ghostty source, a coding agent, and Rex docs in a terminal browser](docs/images/hero.png)
 
 <!-- /package: omit -->
 
@@ -39,7 +39,7 @@ These features describe the `main` branch.
 
 <!-- package: omit -->
 
-![Rex Ox splits the editor pane, then switches to Lab Beta from the Command Palette](docs/images/clip-a.webp)
+![Rex Ox splits an editor pane, then switches sessions from the Command Palette](docs/images/clip-a.webp)
 *Splitting a pane and switching sessions with **Change Session…** in the **Command Palette**.*
 
 <!-- /package: omit -->
@@ -62,7 +62,7 @@ These features describe the `main` branch.
 
 <!-- package: omit -->
 
-![Rex Ox and the Omarchy desktop recolor together, including Neovim's syntax colors on Ghostty's Zig source, as the theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
+![Rex Ox, Neovim, and the Omarchy desktop recolor together as the theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
 *Following an Omarchy desktop theme from Tokyo Night to Catppuccin Latte to Gruvbox.*
 
 <!-- /package: omit -->
@@ -81,7 +81,7 @@ These features describe the `main` branch.
 
 | Command Palette | Settings > Themes | `rex-tui` |
 | --- | --- | --- |
-| ![The Rex Ox Command Palette over Neovim, a coding agent and a terminal browser](docs/images/palette.png) | ![The Themes page in Rex Ox Settings with Tokyo Night selected](docs/images/settings.png) | ![rex-tui showing Neovim on Ghostty's Metal.zig and its session status line](docs/images/tui.png) |
+| ![The Rex Ox Command Palette over Neovim, a coding agent and a terminal browser](docs/images/palette.png) | ![The Themes page in Rex Ox Settings with Tokyo Night selected](docs/images/settings.png) | ![rex-tui with its session status line and Neovim showing Ghostty source](docs/images/tui.png) |
 
 <!-- /package: omit -->
 
