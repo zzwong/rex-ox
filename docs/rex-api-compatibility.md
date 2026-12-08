@@ -1,9 +1,9 @@
 # Rex server API compatibility
 
-rex-ox offers **r20–r30** by default; `REX_OX_API_REVISION` can lower the
+rex-ox offers **r20–r31** by default; `REX_OX_API_REVISION` can lower the
 maximum. The client checks that the server selects the highest shared
 revision. The floor is r20 so every supported server can undo an undoable
-close. If the server's range excludes r20–r30, use a compatible client or
+close. If the server's range excludes r20–r31, use a compatible client or
 server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
 or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
@@ -11,7 +11,8 @@ the client range and says when the server did not report its range. If
 `rex-gui` can't attach on launch, the [startup recovery
 panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
-1.0.1 advertises r0–r31 and selects r30 with both clients. Snapshot.2742
+1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
+at r30 selects r30. Snapshot.2742
 selects r27, and Settings reports it as compatible with fewer features.
 
 Unlike a server's general omitted-field default of zero, rex-ox deliberately
@@ -49,8 +50,8 @@ key exchange group and may select a classical group. Hybrid key exchange
 does not change certificate authentication. TLS protects traffic only as
 far as the TLS peer, which may be a proxy in front of Rex.
 
-In an isolated lab, both clients attached to stable Rex Server 1.0.1 at the
-default r30 through a loopback TLS relay (Python 3.14.8, OpenSSL 4.0.3).
+In an isolated lab, both clients attached to stable Rex Server 1.0.1 at
+r30 through a loopback TLS relay (Python 3.14.8, OpenSSL 4.0.3).
 The lab recorded the selected group from the relay's TLS 1.3 ServerHello on
 both the control and terminal data connections. Each client sent input and
 displayed the resulting terminal output. The GUI checks used X11 and GNOME
@@ -106,6 +107,37 @@ and error shapes matched after removing the expected r30 pairing member.
 The peers saw 56–57 events each. Only foreground-process sampling varied;
 all other event shapes and counts matched between adjacent pins.
 
+A separate paired Unix replay on stable 1.0.1 compared r30 with r31. At
+both pins the server advertised r0–r31 and a 1,048,576-byte control limit
+and selected the client's exact offer. The replay included the five keyed
+creates, zoom with a focused float, generated-name reset, Undo Close,
+Program Resume, the four non-opening pairing calls, a file ticket, action
+and prompt replies, and a TCP half-close. Control resume kept the client
+ID and rotated the token. The terminal stream used matching handshakes,
+snapshot and resize framing, and resumed without repeating pre-cut output.
+
+| Per pin | r30 | r31 |
+| --- | ---: | ---: |
+| HELLO/WELCOME pairs (fresh app, fresh observer, resumed app) | 3 | 3 |
+| Requests and matching replies | 71 | 71 |
+| App / observer requests | 69 / 2 | 69 / 2 |
+| Success / `method_not_found` / `not_found` | 60 / 6 / 5 | 60 / 6 / 5 |
+| Events (app across both sockets / observer) | 120 (66 / 54) | 120 (66 / 54) |
+| `program_resume_changed` events, included above | 2 | 2 |
+| Terminal stream (ticket / open / resume) | 1 / 1 / 1 | 1 / 1 / 1 |
+| Byte streams (file / TCP) | 1 / 1 | 1 / 1 |
+
+The only reply shape difference was `env` in two [Program Resume](#program-resume)
+replies at r31. A repeat kept the request and reply counts and saw 122
+events at r30 and 120 at r31: one additional `process_changed` event per
+role at r30. Terminal frame sizes and offsets varied across runs. Two
+further attempts stopped when the server refused the replay's terminal
+resume, once at each pin. The client lifecycle probes passed at both pins.
+The three catalogs (`help.all`, `session.help` and `block_creator.list`)
+matched after normalizing fixture paths and IDs. Pairing stayed `off`.
+This replay covers sampled operations on Unix, not all Rex operations or
+transports.
+
 | Revision | What changes for this client |
 | --- | --- |
 | r10 | Optional Tailscale `control_url`. Ignored; no new calls or capability gates are needed. |
@@ -128,7 +160,8 @@ all other event shapes and counts matched between adjacent pins.
 | r27 | A deliberate Program Resume lookup can return `source: "detected"`. On snapshot.2742, events can carry that source and the `detected` reason at older pins, but an r24–r26 lookup omits the source. The card reports only what its own records say. |
 | r28 | Unix socket tunnel info reports the supplied path alongside the resolved path. Both clients continue to forward TCP only. |
 | r29 | Tunnel info identifies a session's SSH agent listener. Neither client starts such a listener. |
-| r30 | Eligible local status and bootstrap include device pairing status. Neither client manages device pairing or adds background reads. The API Console keeps pairing details out of history. |
+| r30 | Eligible local status and bootstrap include device pairing status. Neither client manages device pairing or adds background reads. **Rex API** in **Rex Ox Diagnostics** keeps pairing details out of history. |
+| r31 | A deliberate Program Resume lookup can include environment values retained by a trusted rule. Both clients discard `env` when they decode the record. **Rex API** refuses these lookups at every revision. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -145,10 +178,11 @@ the generated name, including for sessions named at creation. The attached
 window refreshes its view when Rex announces the change. One selection sends
 one request; the app does not retry if Rex does not confirm it.
 
-The reset is qualified on r20–r30. It was checked on preview.25 at r24,
+The reset is qualified on r20–r31. It was checked on preview.25 at r24,
 snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, and
-1.0.1 at r28, r29 and r30. A reset chosen before the connection changes is
-discarded; reopen Rename Session on the current connection to choose it again.
+1.0.1 at r28 through r31. A reset chosen before the connection changes is
+discarded. Reopen **Rename Session** on the current connection to choose it
+again.
 
 Revisions 11 to 16 only add to what r10 sends. The clients offered them
 without new code when they were supported. Operations that depend on
@@ -255,7 +289,7 @@ of program status event or Tailscale sign-in and approval.
 ## Undo Close arguments
 
 Both clients send `undoable: true` for deliberate pane, tab and session
-closes at r20–r30. Do not substitute `undoable_for_secs` from the published
+closes at r20–r31. Do not substitute `undoable_for_secs` from the published
 reference. At every tested pin, `undoable_for_secs: 2` closed the target
 without keeping it for **Undo Close**. If a new revision is offered, qualify
 its close argument before enabling deliberate closes at that revision.
@@ -289,26 +323,11 @@ Each time used a separate close so that an earlier undo could not consume the
 entry. These checks bracket the boolean hold without measuring its exact
 expiry. The probe tested `undoable_for_secs` with `2` and `0` only.
 
-## Revision 31 is not offered
-
-Stable 1.0.1 uses the same close argument at r31 as at r30. The close probe
-does not qualify r31 for general use. Neither client selects r31, even when
-the server offers it.
-
-A trusted rule can retain environment values, which may contain secrets.
-In a Rex Server 1.0.1 lab with a synthetic trusted record, the Program
-Resume lookup returned them as follows:
-
-| Request spelling | r20, r23 | r24, r27, r29, r30 | r31 |
-| --- | --- | --- | --- |
-| Qualified direct method | `revision_too_low` | Records without `env` | Records with `env` |
-| `block.method` with the short name | `revision_too_low` | Records without `env` | Records with `env` |
-| `client.action` with the qualified name | `result.records` with `env` | `result.records` with `env` | `result.records` with `env` |
-
-Both clients refuse all three spellings on generic request paths at every
-revision, before sending them. **Show Program Resume** in `rex-gui` and
-**Inspect Program Resume** in `rex-tui` send the direct lookup and drop
-`env` while decoding the reply.
+Stable 1.0.1 uses the same close argument at r31 as at r30. The paired
+replay restored a pane, tab and session at both pins. An undoable close of
+a detached block left no undo entry at either pin. In the r31 X11 lab,
+**Close Pane**, **Close Tab** and **Close Session** each removed the target.
+**Undo Close** restored the original IDs in all three cases.
 
 ## Shared host edits
 
@@ -383,6 +402,10 @@ ten-byte release; no other pane got input, and the release left the
 reader's new focus intact. An explicit focus request, unlike an addressed
 key, therefore affects what the other client sees. Undo Close also changed
 shared session focus: it switched from T to D and focused F rather than A.
+
+On stable 1.0.1 at r31, the same probe passed all five key-routing cases.
+**Show Pane in Its Own Window** accepts r31 along with r20, r24 and r30.
+Other pins still need their own addressed-key check.
 
 The non-owner's resize was remembered: after the first detach the reader
 could explicitly take F and get its original 72 × 19 without another
@@ -848,6 +871,25 @@ Only the r27 lookup included `source`; the r24–r26 card does not infer that
 missing provenance from an earlier event. With restore on, restarting Rex
 launched the allowed program once more and did not launch the refused one.
 
+On stable 1.0.1, a trusted lookup adds `records[].env` at r31 for both
+`com.superlogical.terminal.program_resume_records` and `block.method` with
+`method: "program_resume_records"`. Both forms omit `env` at r24–r30 and
+return `revision_too_low` below r24. The qualified `client.action` form
+returns `result.records[].env` at every sampled pin (r20, r23, r24, r27,
+r29, r30 and r31). Neither pin in the r30/r31 replay included `env` or
+command arguments in `program_resume_changed` events.
+
+Retained values can contain secrets. Both clients decode only known record
+fields before delivering a reply or publishing a live snapshot, regardless
+of revision. Both clients refuse the direct and wrapped lookup names on
+generic request paths, such as key bindings, palette rows and **Rex API**
+in **Rex Ox Diagnostics**, which also omits them from completions. Only
+**Show Program Resume** and **Inspect Program Resume** use the dedicated
+lookup. The GUI
+shows command arguments only after **Show Arguments**. The TUI discards
+arguments. These rules apply to Program Resume records, not arbitrary text
+from terminal programs or custom actions.
+
 ## `rex open`
 
 On snapshot.2683, an ordinary URL, a localhost URL and a file all arrive as
@@ -1086,7 +1128,8 @@ the `peer`/`unix` check for `rex open`, even if it claims CLI origin. Ordinary
 GUI Remote Control still uses the configured grant for the server connection;
 requester identity does not widen the grant. These are focused candidate
 checks, not a claim that a live paired device or an external relay works.
-Program Resume environment values belong to r31, not r30.
+Stable r31 matched r30 in the paired replay for these local status members
+and four non-opening calls.
 
 ## Byte streams (`rex.data.bytes.v1`)
 
@@ -1140,8 +1183,8 @@ authorizes a release, and an unanswered mouse release is never retried.
 
 ## Verification
 
-For current behavior checks, use stable 1.0.1 at the default r30 and pinned
-r28 and r29, preview.25 at r24, snapshot.2683 at r25 and r20, and
+For current behavior checks, use stable 1.0.1 at the default r31 and pinned
+r28, r29 and r30, preview.25 at r24, snapshot.2683 at r25 and r20, and
 snapshot.2742 at r27 and pinned r26 (see [the lab kit](lab.md)).
 The table lists tested server builds, including builds below the r20 client
 floor.
@@ -1155,7 +1198,7 @@ floor.
 | `0.1.0-snapshot.2683` | `8d139115` | 0–25 | 25 |
 | `0.1.0-snapshot.2742` | `96b88e29` | 0–27 | 25, 26, 27 |
 | `0.1.0-snapshot.2819` | `55e9b634` | 0–30 | 20, 25, 27 (substitution probes); 20, 30 (wire checks) |
-| `1.0.1` (stable) | `fd6318a2` | 0–31 | 27, 28, 29, 30 |
+| `1.0.1` (stable) | `fd6318a2` | 0–31 | 27, 28, 29, 30, 31 |
 
 `snapshot.2819` is recorded here for two narrower scopes rather than a
 separate full client qualification: substitution probes at r20, r25, and r27
@@ -1176,8 +1219,18 @@ r20.
 Preview.14 (0–12) and snapshot.2531 (0–19) passed the same probe while the
 client offered r9–r10, selecting 10. They weren't run again.
 
-All five lifecycle probes passed at the eight server and revision combinations
-listed in the probe matrix below. At r20, the filesystem probe checks refusal.
+The five lifecycle probes passed at all nine server and revision
+combinations in the matrix below. At r20, the filesystem probe checks
+refusal. The pairing probe also passed on stable at r27, r29, r30 and r31,
+on snapshot.2742 at r27, and on snapshot.2683 capped at r20.
+
+Both clients selected r31 on stable 1.0.1, r30 with a client cap, and r27 on
+snapshot.2742. At r31, the GUI card on X11 and headless GNOME Wayland and
+the TUI overlay in a PTY showed a trusted fixture record. The replies
+contained a retained environment field; neither client displayed its
+names or values. On X11, **Restore Generated Name** kept the original
+session ID and replaced the custom label with Rex's generated name.
+
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
 bytes before and after half-close and left no detached block. The r30 GUI
@@ -1202,7 +1255,7 @@ server binary to probe and a fixture shell, then choose the expected revision.
 
 | Server | Default selection | Additional pins to check |
 | --- | ---: | --- |
-| Stable 1.0.1 | 30 | 28, 29 |
+| Stable 1.0.1 | 31 | 28, 29, 30 |
 | snapshot.2742 | 27 | 26 |
 | snapshot.2683 | 25 | 20 |
 | preview.25 | 24 | — |
@@ -1210,7 +1263,7 @@ server binary to probe and a fixture shell, then choose the expected revision.
 For each additional pin, set both `REX_OX_API_REVISION` and
 `REX_API_TEST_REVISION` to that revision for the probe command. Don't export
 the cap: the CI commands must run without it. Keep the stable r27 result as
-a baseline; stable selects r30 by default.
+a baseline. Use a command-local cap of 30 to reproduce the stable r30 run.
 
 ```sh
 lab() { tools/lab/lab.py api "$@"; }
@@ -1218,7 +1271,7 @@ lab server start --rex "$REX_FIXTURES/1.0.1/rex"
 lab session api-compat-fixture -- /bin/sh -i
 d=$(lab path)
 REX_API_TEST_SOCKET="$d/rex-run/server.sock" REX_API_TEST_RELAY="$d/probe-relay.sock" \
-    REX_API_TEST_REVISION=30 cargo test --locked -p rex-core \
+    REX_API_TEST_REVISION=31 cargo test --locked -p rex-core \
     --test api_compatibility live_control_terminal_and_reconnect -- --exact --ignored --nocapture
 ```
 
@@ -1247,8 +1300,11 @@ The same file holds more opt-in probes, run the same way by name:
   takes no relay. Below r23 it checks only that the transfer is refused.
 - `local_pairing_wire_contract` checks status, bootstrap and the four
   non-opening calls in the pairing table. It needs a fresh lab Unix socket
-  and no relay. Use a command-local cap of 29 for the r29 control. Never run
-  it on a server with a pairing window or paired devices.
+  and no relay. Expect `off` and inactive-device `not_found` on stable r31
+  or capped r30. For the stable refusal controls, cap at r29 or r27. For
+  servers without these methods, use snapshot.2742 at r27 or snapshot.2683
+  capped at r20. Never run it on a server with a pairing window or paired
+  devices.
 
 The relay path must be unused before each run. Finish with `lab down`, then
 remove the lab's directory. The probe never uses the default socket.

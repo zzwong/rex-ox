@@ -48,11 +48,12 @@ async fn local_pairing_wire_contract() {
     );
     assert!(matches!(
         (version.rex_version.as_str(), info.server_max_revision, expected),
-        ("1.0.1", 31, 27 | 29 | 30) | ("0.1.0-snapshot.2742", 27, 27) | ("0.1.0-snapshot.2683", 25, 20)
+        ("1.0.1", 31, 27 | 29 | 30 | 31) | ("0.1.0-snapshot.2742", 27, 27) | ("0.1.0-snapshot.2683", 25, 20)
     ));
+    let supports_pairing = matches!(expected, 30 | 31);
     for snapshot in [&status, &bootstrap["server_status"]] {
         assert!(snapshot["instance_id"].as_str().is_some());
-        if expected == 30 {
+        if supports_pairing {
             assert_eq!(snapshot["pairing"], json!({"state": "off"}));
         } else {
             assert!(snapshot.get("pairing").is_none());
@@ -63,12 +64,12 @@ async fn local_pairing_wire_contract() {
     for action in ["close", "confirm", "reject", "remove"] {
         let args = if action == "close" { json!({}) } else { json!({"device_id": device_id}) };
         let result = ctl.call(&format!("server.pairing.{action}"), args).await;
-        if expected == 30 && action == "close" {
+        if supports_pairing && action == "close" {
             assert_eq!(result.unwrap(), json!({"pairing": {"state": "off"}}));
         } else {
-            let code = match (info.server_max_revision, expected) {
-                (_, 30) => "not_found",
-                (31, _) => "revision_too_low",
+            let code = match (info.server_max_revision, supports_pairing) {
+                (_, true) => "not_found",
+                (31, false) => "revision_too_low",
                 _ => "method_not_found",
             };
             assert_eq!(rex_core::control::rpc_error_code(&result.unwrap_err()), Some(code), "{action}");

@@ -84,10 +84,10 @@ class LabTests(unittest.TestCase):
                     self.assertNotIn("REX_OX_API_REVISION", env)
 
     def test_revision_pair_accepts_only_the_qualified_range(self):
-        for revision in (28, 29, 30):
+        for revision in (28, 29, 30, 31):
             self.assertEqual(revision_pair(f"{revision},20"), (revision, 20))
             self.assertEqual(revision_pair(f"27,{revision}"), (27, revision))
-        for pair in ("19,20", "30,31", "31,30", "30", "30,30,30", "invalid,30"):
+        for pair in ("19,20", "31,32", "32,31", "31", "31,31,31", "invalid,31"):
             with self.subTest(pair=pair), self.assertRaises(argparse.ArgumentTypeError):
                 revision_pair(pair)
 

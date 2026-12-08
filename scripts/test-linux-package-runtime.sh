@@ -11,7 +11,7 @@ TARGET: x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu
 COMMIT: exact build revision printed by --version (CI uses the short Git SHA)
 CONTAINER_ENGINE: docker (default) or podman
 SMOKE_API_REVISION: expected revision (defaults to REX_OX_API_REVISION if set,
-                    otherwise 30 in native mode or 24 in legacy mode)
+                    otherwise 31 in native mode or 24 in legacy mode)
 REX_OX_API_REVISION: optional client cap (20 by default when testing r20)
 
 Use --native with a local container engine on a Linux host that matches TARGET.
@@ -24,7 +24,7 @@ for an approved amd64 lab fixture. Test r24 with no overrides and the floor
 with SMOKE_API_REVISION=20 (sets REX_OX_API_REVISION=20).
 For local stable 1.0.1 verification without a cap:
   SMOKE_REX_BIN="$HOME/.local/share/rex-ox/servers/1.0.1/rex" \
-    SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
+    SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
 For local snapshot.2742 verification:
   SMOKE_REX_BIN="$HOME/.local/share/rex-ox/servers/0.1.0-snapshot.2742/rex" \
     SMOKE_API_REVISION=27 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
@@ -80,7 +80,7 @@ if [[ $mode == native ]]; then
     if [[ $guest == arm64 ]]; then
         base=docker.io/library/ubuntu@sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f
     fi
-    default_revision=30
+    default_revision=31
     network_opts=(--network=none)
     if ! $prepare && [[ -z $rex ]]; then
         echo 'Native smoke requires --rex PATH to an approved lab fixture.' >&2
@@ -122,8 +122,8 @@ revision=${SMOKE_API_REVISION:-${cap:-$default_revision}}
 if [[ $revision == 20 && -z $cap ]]; then
     cap=20
 fi
-if [[ ! $revision =~ ^(2[0-9]|30)$ || ( -n $cap && ! $cap =~ ^(2[0-9]|30)$ ) ]]; then
-    echo 'SMOKE_API_REVISION and REX_OX_API_REVISION must be between 20 and 30 when set.' >&2
+if [[ ! $revision =~ ^(2[0-9]|3[01])$ || ( -n $cap && ! $cap =~ ^(2[0-9]|3[01])$ ) ]]; then
+    echo 'SMOKE_API_REVISION and REX_OX_API_REVISION must be between 20 and 31 when set.' >&2
     exit 2
 fi
 

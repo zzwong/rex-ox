@@ -578,7 +578,7 @@ with open(sys.argv[1], 'ab', buffering=0) as log:
         finally:
             pty.close()
         self.assertEqual(pty.after, pty.before)
-        self.assertIn("down welcome r30\n", audit.read_text())
+        self.assertIn("down welcome r31\n", audit.read_text())
 
     def wait_startup_query(self, pty, deadline):
         pty.wait(lambda _: b"\x1b[c" in pty.tail, deadline)
@@ -806,7 +806,7 @@ with Path(sys.argv[1]).open('ab', buffering=0) as log:
         finally:
             pty.close()
         self.assertEqual(pty.after, pty.before)
-        self.assertIn("down welcome r30\n", (self.lab_dir / "logs/relay.log").read_text())
+        self.assertIn("down welcome r31\n", (self.lab_dir / "logs/relay.log").read_text())
         data = handoff_frame[3] if handoff_frame else b"\x1b[x" if pause_sensitive else b"a"
         expected = [data + markers[0], data + markers[0] + data + markers[1]]
         self.assertEqual(observed, expected, "cumulative pane bytes on attach and resume")

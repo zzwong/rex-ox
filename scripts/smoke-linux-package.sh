@@ -34,7 +34,7 @@ if [[ $mode == native ]]; then
         echo 'Mount the approved executable Rex fixture at /fixture/rex. Use test-linux-package-runtime.sh.' >&2
         exit 2
     fi
-    revision=${revision:-30}
+    revision=${revision:-31}
     driver=/usr/share/vulkan/icd.d/lvp_icd.$arch.json
     if [[ ! -r $driver ]]; then
         driver=/usr/share/vulkan/icd.d/lvp_icd.json
@@ -54,8 +54,8 @@ else
         echo 'Legacy executor: linux/amd64 (direct)'
     fi
 fi
-if [[ -n $revision && ! $revision =~ ^(2[0-9]|30)$ ]]; then
-    echo 'SMOKE_API_REVISION must be between 20 and 30.' >&2
+if [[ -n $revision && ! $revision =~ ^(2[0-9]|3[01])$ ]]; then
+    echo 'SMOKE_API_REVISION must be between 20 and 31.' >&2
     exit 2
 fi
 here=$(dirname -- "$(realpath -e -- "$0")")

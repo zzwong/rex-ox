@@ -289,11 +289,26 @@ class RuntimeInputs(unittest.TestCase):
                 self.assertIn(f"{archive}:{entry[0]}:ro", volumes)
                 self.assertIn(f"{SCRIPTS}/smoke-linux-pixels.py:/src/scripts/smoke-linux-pixels.py:ro", volumes)
                 self.assertEqual(calls[1][-12:], ["synthetic-image", "bash", "-se", "--", *entry,
-                                                    "30", "", "/fixture/rex", "native"])
+                                                    "31", "", "/fixture/rex", "native"])
                 self.assertEqual(self.calls_for("runuser"), [["-u", "rex-smoke", "--", "env", "-i",
-                    "PATH=/usr/bin:/bin", f"TMPDIR={self.tmp}", "SMOKE_API_REVISION=30", "REX_OX_API_REVISION=",
+                    "PATH=/usr/bin:/bin", f"TMPDIR={self.tmp}", "SMOKE_API_REVISION=31", "REX_OX_API_REVISION=",
                     "SMOKE_REX_BIN=/fixture/rex", "bash", "/src/scripts/smoke-linux-package.sh", "--native", *entry]])
                 self.no_calls("curl", "qemu-aarch64")
+
+    def test_runtime_revision_bounds(self):
+        script = "test-linux-package-runtime.sh"
+        archive = self.package("amd64")
+        fixture = self.write("approved", elf("amd64"), True)
+        args = ("--native", "--rex", fixture, archive, VERSION, COMMIT, self.target("amd64"))
+        for pin in ("20", "30", "31"):
+            with self.subTest(pin=pin):
+                self.invoke(script, *args, SMOKE_API_REVISION=pin, REX_OX_API_REVISION=pin)
+                self.assertEqual(self.calls_for("docker")[-1][-4:], [pin, pin, "/fixture/rex", "native"])
+        for key in ("SMOKE_API_REVISION", "REX_OX_API_REVISION"):
+            for pin in ("19", "32"):
+                with self.subTest(key=key, pin=pin):
+                    self.invoke(script, *args, status=2, message="between 20 and 31", **{key: pin})
+                    self.no_calls("docker", "podman", "runuser")
 
     def test_native_rejects_bad_host_inputs_before_engine(self):
         script = "test-linux-package-runtime.sh"
@@ -466,6 +481,13 @@ wait() {
         self.assertEqual(list(self.tmp.iterdir()), [])
         self.assertEqual(list(output.parent.glob(".rex-smoke-fixture.*")), [])
         return output
+
+    def test_fetch_reports_the_stable_client_selection(self):
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                pins = self.invoke("fetch-linux-smoke-fixture.sh", "--pins", arch)
+                self.assertEqual(pins.strip().split("\t"), ["1.0.1", "31", *PINS[arch]])
+                self.assertEqual(self.calls, [])
 
     def test_fetch_publishes_both_synthetic_architectures(self):
         for arch in ARCHES:

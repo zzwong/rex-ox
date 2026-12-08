@@ -101,11 +101,11 @@ upload the fixture or substitute another build if verification fails.
 | `amd64` | `5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac` | `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f` |
 | `arm64` | `8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea` | `cfaf772e5aeb287a3ed871efe7cdea42ef73829888110de8047df97567486535` |
 
-For **exact-pin qualification**, use stable 1.0.1 (r28, r29 and r30),
+For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
 preview.25 (r24), snapshot.2683 (r25 and the r20 floor), and snapshot.2742
-(r26 and r27). Run stable without a cap to check the default r30 selection
+(r26 and r27). Run stable without a cap to check the default r31 selection
 and snapshot.2742 without a cap to check its r27 selection. Use explicit
-caps for the lower pins on those builds. See
+caps for the lower pins on those builds, including r30 on stable. See
 [Rex API compatibility](rex-api-compatibility.md) for what those checks cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
@@ -175,7 +175,7 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values below r20, and the client ignores values above r30.
+the kit rejects values below r20, and the client ignores values above r31.
 A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
 
@@ -457,6 +457,7 @@ Both welcomes must select the exact revision passed to `--revision`.
 tools/lab/addressed_key_probe.py keys-r20 --rex "$REX_FIXTURES/0.1.0-snapshot.2683/rex" --revision 20
 tools/lab/addressed_key_probe.py keys-r24 --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24
 tools/lab/addressed_key_probe.py keys-r30 --rex "$REX_FIXTURES/1.0.1/rex" --revision 30
+tools/lab/addressed_key_probe.py keys-r31 --rex "$REX_FIXTURES/1.0.1/rex" --revision 31
 ```
 
 With tab D active and tiled pane A focused, the writer sends `client.key`
@@ -688,7 +689,7 @@ tools/lab/tui_resize_resume.py resize-r30 --tui target/debug/rex-tui \
 ```
 
 Repeat with preview.25 at r24, snapshot.2683 at r20 and snapshot.2742 at r27.
-Only r20 needs a client cap; the driver verifies the negotiated revision
+The driver caps the offer for r20 and r30 and verifies the selected revision
 and that each recovery resumed the same client. The shell measures its size
 with `stty size` and counts `WINCH` signals. The driver checks a resize made
 while offline, an unchanged resume (no signal), and a connected resize
@@ -1041,7 +1042,8 @@ tools/lab/float_tab_gui.py float-menu-x24 --case menu --backend x11 \
 ```
 
 Run `menu`, `palette`, `key`, `refuse`, `lost`, and `only` on X11 and native
-GNOME Wayland (`--backend gnome`), at r24 and at stable 1.0.1's default r30.
+GNOME Wayland (`--backend gnome`), at r24 and at stable 1.0.1's default r31.
+Use `--pin --revision 30` to reproduce the stable r30 check.
 Pass `--shots DIR` to keep images in an existing directory outside the lab.
 The X11 `palette` case also accepts `--clip`; the `menu`, `palette` and
 `only` cases accept `--before` with a build that lacks Float Tab.
@@ -1292,14 +1294,15 @@ a display-only WM smoke is not a server-backed product qualification.
 ## Trace tab drags past the window edge
 
 Build the marker-enabled GUI. Run each backend with a fresh lab name and
-preview.25 at r24 or stable 1.0.1 at its default r30:
+preview.25 at r24 or stable 1.0.1 at its default r31. To reproduce r30, add
+`--api-revision 30` and set `--revision 30`:
 
 ```sh
 cargo build --locked -p rex-gui --features terminal-bench
 tools/lab/tab_drag_out.py drag-x24 --bin target/debug/rex-gui \
     --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24
-tools/lab/tab_drag_out.py drag-w30 --bin target/debug/rex-gui \
-    --rex "$REX_FIXTURES/1.0.1/rex" --backend gnome --revision 30
+tools/lab/tab_drag_out.py drag-w31 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/1.0.1/rex" --backend gnome --revision 31
 ```
 
 The driver needs Python with GTK 4 introspection for a non-Rex window. It
@@ -1323,7 +1326,7 @@ tools/lab/tab_drag_out.py drag-managed-x24 --bin target/debug/rex-gui \
     --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24 --api-revision 24 \
     --xfwm "$PRIVATE_XFWM" --window-state maximized
 tools/lab/tab_drag_out.py drag-managed-x30 --bin target/debug/rex-gui \
-    --rex "$REX_FIXTURES/1.0.1/rex" --backend x11 --revision 30 \
+    --rex "$REX_FIXTURES/1.0.1/rex" --backend x11 --revision 30 --api-revision 30 \
     --xfwm "$PRIVATE_XFWM" --window-state maximized
 ```
 
@@ -1383,7 +1386,7 @@ fixtures on both displays. For example:
 tools/lab/tab_drag_out.py drag-product-x24 --product --bin target/debug/rex-gui \
     --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24 --api-revision 24
 tools/lab/tab_drag_out.py drag-product-w30 --product --bin target/debug/rex-gui \
-    --rex "$REX_FIXTURES/1.0.1/rex" --backend gnome --revision 30
+    --rex "$REX_FIXTURES/1.0.1/rex" --backend gnome --revision 30 --api-revision 30
 ```
 
 The driver uses native pointer events on all four tab-strip locations. It
@@ -1403,7 +1406,7 @@ tools/lab/tab_drag_out.py drag-managed-product-x24 --product --layout above \
     --backend x11 --revision 24 --api-revision 24 --xfwm "$PRIVATE_XFWM"
 tools/lab/tab_drag_out.py drag-managed-product-x30 --product --layout above \
     --bin target/debug/rex-gui --rex "$REX_FIXTURES/1.0.1/rex" \
-    --backend x11 --revision 30 --xfwm "$PRIVATE_XFWM"
+    --backend x11 --revision 30 --api-revision 30 --xfwm "$PRIVATE_XFWM"
 ```
 
 For the managed-maximized product rows, use fresh names and add
@@ -1431,7 +1434,7 @@ tools/lab/x11_second_output.py drag-second-x24 --bin target/debug/rex-gui \
     --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24 --api-revision 24 --xfwm "$PRIVATE_XFWM"
 ```
 
-Repeat with stable 1.0.1 at r30 without the cap. The edge driver tests all
+Repeat with stable 1.0.1 at r31 without the cap. The edge driver tests all
 four edges and corners. It requires one positioned marker and one valid
 numeric request with the same timestamp in each opening's time window, and
 rejects stray markers. Each passing opening row reports the logical request
@@ -1496,7 +1499,7 @@ tools/lab/float_drag_out.py float-x24 --bin target/debug/rex-gui \
 ```
 
 Repeat on native Wayland with `--backend gnome`, and on both backends with
-stable 1.0.1 at `--revision 30` without the cap. `--window-state maximized`
+stable 1.0.1 at `--revision 31` without the cap. `--window-state maximized`
 uses GNOME by default. For a reproducible managed-X11 row, pass an explicit
 private Xfwm executable as well:
 
@@ -1517,7 +1520,7 @@ The outside-drop check requires a reachable destination title strip below the
 panel, not an exact placement that a window manager may override. Managed
 rows support `edge`, `return`, `escape`, and `escape-over-tile`; bare X11
 still has no window manager and rejects `--window-state maximized` alone.
-Repeat this row with stable 1.0.1 at r30 without the cap. These checks use only
+Repeat this row with stable 1.0.1 at r31 without the cap. These checks use only
 private display/server fixtures, never the running desktop or installed server.
 
 `--clip` is X11-only and records passing drag-out,
@@ -1538,7 +1541,7 @@ tools/lab/float_drag_out.py float-divider-x24 --bin target/debug/rex-gui \
     --split --case right --divider-after-drop
 ```
 
-Repeat on GNOME Wayland and at stable r30. For the maximized Xfwm row use
+Repeat on GNOME Wayland and at stable r31. For the maximized Xfwm row use
 `--xfwm "$PRIVATE_XFWM" --window-state maximized --case edge` instead of
 `--case right`. The follow-up requires a passing outside release, cannot be
 combined with `--trace-only` or `--clip`, and runs after the ordinary drag and
@@ -1604,12 +1607,12 @@ Build rex-gui with `--features terminal-bench` for the paint markers. Use
 This case does not enable the lab shortcuts for showing and restoring the presenter. Run a toolbar layout (`--chrome
 above` or `--chrome below` on X11; `--chrome below` on headless GNOME)
 and `--chrome left` on both backends. Use preview.25 at r24 and stable 1.0.1
-at default r30, and pass `--revision` to check the handshake.
+at default r31, and pass `--revision` to check the handshake.
 
 ```sh
 cargo build --locked -p rex-gui --features terminal-bench
-tools/lab/presenter_window.py show-x30 --case public --bin target/debug/rex-gui \
-  --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend x11 --chrome above --clip --out "$PWD/show-x30"
+tools/lab/presenter_window.py show-x31 --case public --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/1.0.1/rex" --revision 31 --backend x11 --chrome above --clip --out "$PWD/show-x31"
 ```
 
 The report compares tab order, focus, layout, clients, direct attachments
@@ -1628,7 +1631,7 @@ palette, activates Main, verifies native focus there, and sends the private prof
 request, the native presenter window and server session to disappear, Main
 to show the standby session, and **Undo Close** to reopen the restored tab
 inline without reviving the presenter. Run the marker build with stable 1.0.1
-and `--revision 30` (no API cap), with the default Above layout on X11 and
+and `--revision 31` (no API cap), with the default Above layout on X11 and
 native GNOME Wayland. On X11, pass `--wm "$PRIVATE_XFWM"` with the
 [private fixture](#provision-a-private-managed-x11-fixture).
 
@@ -1640,8 +1643,8 @@ The marker build also accepts **Ctrl+Shift+F8** to open a presenter for the sele
 cargo build --locked -p rex-gui --features terminal-bench
 tools/lab/presenter_window.py sh-x24 --bin target/debug/rex-gui \
   --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24 --api-revision 24 --backend x11 --out "$PWD/shell-x24"
-tools/lab/presenter_window.py sh-w30 --bin target/debug/rex-gui \
-  --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend gnome --out "$PWD/shell-w30"
+tools/lab/presenter_window.py sh-w31 --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/1.0.1/rex" --revision 31 --backend gnome --out "$PWD/shell-w31"
 ```
 
 Repeat both pins on both backends. X11 needs a compositing window manager that advertises `_GTK_FRAME_EXTENTS` in its private Xvfb (the default `--wm` is `xfwm4`). The GNOME trial uses native Wayland and a private GTK launcher to supply a real activation token. Use a fresh evidence directory outside the lab for each run.
@@ -1663,13 +1666,13 @@ native geometry, WELCOME, paint ID, PTY samples and exact resize requests.
 ### Check live output in two windows
 
 Use `--case live` with the same marker build. Run preview.25 at r24 and
-stable 1.0.1 at its default r30 on both X11 and native GNOME Wayland. Omit
+stable 1.0.1 at its default r31 on both X11 and native GNOME Wayland. Omit
 `--api-revision` to test the default negotiation; `--revision` checks the
 handshake. For example:
 
 ```sh
-tools/lab/presenter_window.py live-w30 --case live --bin target/debug/rex-gui \
-  --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend gnome --out "$PWD/live-w30"
+tools/lab/presenter_window.py live-w31 --case live --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/1.0.1/rex" --revision 31 --backend gnome --out "$PWD/live-w31"
 ```
 
 The lab opens tab T in a presenter and selects tab U in the workspace with
@@ -1696,7 +1699,7 @@ server to check the expected focus atomically with running the binding.
 ### Check terminal sizes in two windows
 
 Use `--case sizing` on both display backends with preview.25 at r24 and
-stable 1.0.1 at default r30. The two windows resize independently; the
+stable 1.0.1 at default r31. The two windows resize independently; the
 report compares the relay requests with the presenting layout and the
 kernel PTY grids. It also checks native key delivery, sizes remembered by
 Rex across a peer's take and detach, and Undo Close from that peer.
@@ -1726,19 +1729,19 @@ pane back when the shelf is crowded.
 ### Show a pane in its own window
 
 Use the marker build and `--case pane-window` with preview.25 at r24 and
-stable 1.0.1 at its default r30, on X11 and native GNOME Wayland:
+stable 1.0.1 at its default r31, on X11 and native GNOME Wayland:
 
 ```sh
-tools/lab/presenter_window.py pane-w30 --case pane-window --bin target/debug/rex-gui \
-  --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend gnome --out "$PWD/pane-w30"
+tools/lab/presenter_window.py pane-w31 --case pane-window --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/1.0.1/rex" --revision 31 --backend gnome --out "$PWD/pane-w31"
 ```
 
 Run both `pane-window` and `pane-window-lifetime` for each backend and server
 pin: eight runs in total. Keep a separate evidence directory per run and use
 the same frozen marker-enabled binary throughout. The JSON report includes its
 SHA-256 and verifies the negotiated revision; omit `--api-revision` for stable's
-default-r30 check. Do not count evidence from an earlier binary as qualification
-of a rebuilt client.
+default r31 check. Use `--api-revision 30 --revision 30` to reproduce a
+stable r30 run. Qualify each rebuilt client separately.
 
 The pane cases need a CSD-capable window manager on private Xvfb (`xfwm4` by
 default, or an executable wrapper passed to `--wm`). They click the actual
@@ -2547,7 +2550,7 @@ another machine.
 
 ```sh
 python3 -I -B tools/lab/file_drop.py drop-x30 --bin target/debug/rex-gui \
-    --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend x11 \
+    --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --api-revision 30 --backend x11 \
     --evidence /path/to/existing/evidence-directory --record
 ```
 

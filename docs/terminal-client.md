@@ -402,12 +402,12 @@ The icon column stays one cell wide even where the terminal treats
 ambiguous-width characters as double. An item without an icon leaves that
 cell blank so the titles stay aligned.
 
-No qualified Rex server (r20 to r30) sends unknown item icon names. Rex Server
-1.0.1, preview.25, snapshot.2683, and snapshot.2742 all leave those names out,
-so the row stays selectable without an icon or a warning. If a server sends an
-unknown name, `rex-tui` leaves the cell blank, adds **Icons omitted** to the
-question's title, and shows the first affected item, its icon name, and a
-count of any other affected items when the question opens.
+In the r20–r30 checks, Rex Server 1.0.1, preview.25, snapshot.2683, and
+snapshot.2742 omitted unknown icon names. Those rows stayed selectable
+without an icon or a warning. If a server sends an unknown name,
+`rex-tui` leaves the cell blank, adds **Icons omitted** to the question's
+title, and shows the first affected item, its icon name, and a count of any
+other affected items when the question opens.
 
 A multiple-select question names how many rows are ticked beside the confirm
 label, such as `Enter Stage 3`, and leaves the label bare when nothing is ticked.

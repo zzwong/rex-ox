@@ -4000,8 +4000,7 @@ mod tests {
         let reply = &fixture["direct_reply"];
         assert_eq!(reply["records"][0]["env"][0], "LAB_ALPHA=lab=only");
         assert_eq!(reply["records"][0]["env"][1], "LAB_FAKE_TOKEN=sk-test-SYNTHETIC-0000");
-        // Replay the r31 payload without offering an unqualified revision.
-        for revision in [20, 21, 22, 23, 24, 27, 28, 29, 30] {
+        for revision in [20, 21, 22, 23, 24, 27, 28, 29, 30, 31] {
             let (listener, endpoint) = Peer::listen().await;
             let (connected, mut peer) =
                 tokio::join!(Control::connect_as(&endpoint, "rex-tui"), Peer::accept(&listener, revision, false));

@@ -121,7 +121,7 @@ The driver downloads dependencies from authenticated distro repositories
 into a separate apt pool for each suite. Each pinned suite runs one fresh
 install and one upgrade offline with its pool mounted read-only. Both
 package-owned clients run against Rex Server 1.0.1 without an API cap.
-The expected revision is r30; this check does not verify the negotiated
+The expected revision is r31; this check does not verify the negotiated
 revision. A fifth fresh Ubuntu guest runs the negative checks. No row mounts
 a host home, display, agent, socket or server.
 
