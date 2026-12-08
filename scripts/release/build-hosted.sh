@@ -93,7 +93,7 @@ stop_memory_sampler() {
             if (!NR) { print "No memory samples recorded."; exit }
             printf "Lowest MemAvailable: %d KiB\n\nHighest swap use: %d KiB\n", available, swap
         }
-    ' "$work/memory-samples" >> "$GITHUB_STEP_SUMMARY"
+    ' "$work/memory-samples" | tee -a "$GITHUB_STEP_SUMMARY"
 }
 
 wrap_deb() {
@@ -214,7 +214,7 @@ case ${1:-} in
                 grep -Ex 'release build seconds: [0-9]+' "$work/build.log"
                 python3 -I -B "$scripts_dir/summarize-cargo-timings.py" \
                     "${CARGO_TARGET_DIR:-target}/cargo-timings/cargo-timing.html"
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
         fi
         install -m644 -- "target/package/$asset" "$tarball"
         (cd "$handoff" && sha256sum -- "$asset" > "$manifest" && sha256sum --strict -c "$manifest")
