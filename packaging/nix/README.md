@@ -1,10 +1,10 @@
 # Local Nix binary recipe
 
-If a release lists the x86-64 tarball, its signed manifest and bundle,
-use them to build a local Nix package offline. The recipe includes both
-clients, the desktop entry, all eight icons, documentation, licences and
-third-party notices. It installs no Rex server. There is no Nix release
-attachment or default archive pin.
+If a release lists the x86-64 tarball, its signed manifest, and its
+Sigstore bundle, use them to build a local Nix package offline. The recipe
+includes both clients, the desktop entry, all eight icons, documentation,
+licenses, and third-party notices. It installs no Rex server. There is no
+Nix release attachment or default archive pin.
 
 The binary recipe reuses the Linux package payload. A source derivation
 would need to provision the pinned Rust and Zig toolchains, the
@@ -99,10 +99,10 @@ does not use the host's `/var/tmp`, patch Cosign, or fall back to OpenSSH.
 
 ## Verify in a guest
 
-Signed-input NixOS qualification and signed-release desktop qualification
-require a published release and are pending. If the release lists the
-signed x86-64 inputs, start a disposable native x86-64 NixOS guest with
-those inputs and no prior Rex Ox outputs. Disconnect networking.
+If a release lists the signed x86-64 inputs, start a disposable native
+x86-64 NixOS guest with those inputs and no prior Rex Ox outputs.
+Disconnect networking. Signed-input NixOS qualification and signed-release
+desktop qualification are pending a published release.
 Use Bash, Python 3.11 or newer with `cryptography`, GNU coreutils,
 diffutils, and binutils. Run from the exact release tag with the published
 inputs described above:

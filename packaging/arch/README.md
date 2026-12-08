@@ -6,9 +6,9 @@ eight hicolor icons, docs and licences (including any notices shipped in
 the archive) as the tested release tarball. It does not build from source,
 install a server, or set up an update repository.
 
-The release workflow does not build an Arch package. The recipe still
-pins an unpublished `0.1.11` build. Before using the recipe with release
-assets, [update its pins](#update-the-recipe), check the
+The **Linux release candidate** workflow does not build an Arch package.
+The recipe still pins an unpublished `0.1.11` build. Before using it with
+release assets, [update its pins](#update-the-recipe), check the
 [package notices](../../docs/package-notices.md) and review the licence
 field for the selected payload.
 
@@ -34,14 +34,15 @@ makepkg --syncdeps
 
 The default output is `rex-ox-X.Y.Z-1-x86_64.pkg.tar.zst`. Here `X.Y.Z` is
 the release being packaged and `A.B.C` is the previous release. To qualify
-the package, use a disposable Arch guest. Build vA.B.C in a separate directory
-using verified inputs and the recipe update steps below. If no older
-binary release is available, skip the first install and its version check.
-Check fresh install and removal, and leave upgrade qualification pending.
-Check each install before moving to the next line. Use the full path to each package if you
-built them outside the guest's working directory. In the official Arch
-container image, remove `usr/share/doc/*` from `NoExtract` in the guest's
-`/etc/pacman.conf` before installing so you can check ownership of the docs.
+the package, use a disposable Arch guest. Build `vA.B.C` in a separate
+directory using verified inputs and the recipe update steps below. If no
+older binary release is available, skip the first install and its version
+check. Check fresh install and removal, and leave upgrade qualification
+pending. Check each install before moving to the next line. Use the full
+path to each package if you built them outside the guest's working
+directory. In the official Arch container image, remove `usr/share/doc/*`
+from `NoExtract` in the guest's `/etc/pacman.conf` before installing so
+you can check ownership of the docs.
 
 ```sh
 sudo pacman -U ./rex-ox-A.B.C-1-x86_64.pkg.tar.zst
@@ -56,9 +57,10 @@ sudo pacman -R rex-ox
 Check that the version matches the installed package at each step. The
 `rex-ox` package should own both binaries under `/usr/bin` and the desktop
 entry, icons, docs and licences under `/usr/share`. After removal, the
-package and its files should be gone. `pacman -R` leaves dependencies, package caches and any user files
-alone. If you also installed the tarball into your home directory, a copy
-there can take precedence over the packaged binary or launcher.
+package and its files should be gone. `pacman -R` leaves dependencies,
+package caches and any user files alone. If you also installed the
+tarball into your home directory, a copy there can take precedence over
+the packaged binary or launcher.
 
 For the desktop, install a Vulkan driver for your GPU (or a software
 Vulkan driver) if your system does not already have one. The container

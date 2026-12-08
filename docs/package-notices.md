@@ -126,10 +126,10 @@ notice generator's licence vocabulary is not the Cargo allowlist.
 ## Retained artwork and mark use
 
 The project retains the current launcher illustration, eleven program marks
-and GPUI Kit defaults in the source and in packages built from it. This decision does not establish
-asset-level grants or blanket permission. The evidence below comes from the
-repository's source records and introducing changes and the cached
-`gpui-kit-assets` 0.11.0 crate at source revision
+and GPUI Kit defaults in the source and in packages built from it. This
+decision does not establish asset-level grants or blanket permission. The
+evidence below comes from the repository's source records and introducing
+changes and the cached `gpui-kit-assets` 0.11.0 crate at source revision
 `e97fe438129c5e4ccab504f2e6fafd9a4e396bba` (`.cargo_vcs_info.json`). Asset
 digests are bound in the reviewed [`review.toml`](../packaging/linux/notices/review.toml).
 Existing notices cover the recorded terms for Lucide, Feather, Fluent UI,

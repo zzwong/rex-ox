@@ -1,10 +1,10 @@
 # Debian packages
 
-If the release lists an amd64 `.deb`, follow
+If a release lists an amd64 `.deb`, follow
 [Verify a Sigstore release offline](../../docs/releasing.md#verify-a-sigstore-release-offline)
 to verify and install it. You do not need to rebuild it. The recipe below
-is for local packaging with OpenSSH test or local signing inputs; it does
-not accept the public release's Sigstore bundle.
+is for local packaging with OpenSSH signing inputs. It does not accept the
+public release's Sigstore bundle.
 
 ## Local signed recipe
 

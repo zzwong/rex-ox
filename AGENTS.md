@@ -67,7 +67,4 @@ Follow these rules in markdown files, pull request descriptions, issues and UI c
 
 ## Releases
 
-[Release qualification and publishing](docs/releasing.md) are maintainer
-tasks, separate from contributor checks. Tag pushes run CI only. The Linux
-release workflow starts only by explicit dispatch on a protected tag. The
-maintainer publishes the approved draft by hand. `v1.0.0` stays source only.
+[Release qualification and publishing](docs/releasing.md) are maintainer tasks, separate from contributor checks. Tag pushes run CI only. **Linux release candidate** starts only by explicit dispatch on a protected tag. The maintainer publishes the approved draft by hand. `v1.0.0` stays source only.

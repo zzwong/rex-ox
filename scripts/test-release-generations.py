@@ -640,8 +640,10 @@ exec {shutil.which('install')} "$@"
         self.assertIn("An update was interrupted", status)
         self.assertIn("only for local testing with signed fixtures", " ".join(status.split()))
         releasing = (SCRIPTS.parent / "docs/releasing.md").read_text()
-        install_bin = re.split(r"\n#{1,3} ", releasing.split("### Installing a binary release", 1)[1], maxsplit=1)[0]
-        self.assertIn("It does not resolve `latest`, update, or migrate an install.", " ".join(install_bin.split()))
+        heading = "\n### Install a fresh tarball\n"
+        self.assertIn(heading, releasing)
+        install_bin = re.split(r"\n#{1,3} ", releasing.split(heading, 1)[1], maxsplit=1)[0]
+        self.assertIn("There is no `latest`, update or migration mode.", " ".join(install_bin.split()))
 
     def test_enospc_rollback_uses_reserved_rename_and_read_only_fallback(self):
         self.release(A)
@@ -883,7 +885,7 @@ exec {shutil.which('install')} "$@"
                 self.assertEqual(custom.read_bytes(), b"my icon")
 
     def test_split_mounts(self):
-        # A caller can place this data test root on a private tmpfs (see releasing.md).
+        # A caller can place this data test root on a private tmpfs (see docs/building.md).
         data_mount = os.environ.get("REX_TEST_DATA_MOUNT")
         if not data_mount:
             self.skipTest("set REX_TEST_DATA_MOUNT to a private directory on a second filesystem")

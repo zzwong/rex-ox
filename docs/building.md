@@ -114,13 +114,12 @@ receipt and backup details.
 
 ## Binary releases
 
-`v1.0.0` is source only. If a
-[release](https://github.com/zzwong/rex-ox/releases) lists a package for
-your system, follow
+If a [release](https://github.com/zzwong/rex-ox/releases) lists a package
+for your system, follow
 [Installing a binary release](releasing.md#installing-a-binary-release)
-for the tagged installer, verification prerequisites and commands.
-See [Check install ownership](#check-install-ownership) before replacing
-an existing copy.
+for the tagged installer, verification prerequisites, and commands. See
+[Check install ownership](#check-install-ownership) before replacing an
+existing copy. `v1.0.0` is source only.
 
 ## Local checks
 
@@ -302,11 +301,28 @@ that branch. Under **Package check to run on this branch**, choose
 `preview` for the x86-64 tarball and Fedora RPM install smoke checks,
 `native-arm` for the native AArch64 tarball, `fedora-runtime` for an
 installed RPM runtime check, `debian-runtime` for the Debian install and
-upgrade matrix, or `nixos-desktop` for the local Nix recipe. A non-`main`
-`preview` can reuse an exact package for that branch and retest it.
-`preview` on `main` builds fresh packages. The other checks build without
-restoring an Actions build or package cache. None publishes release assets
-or replaces qualification on a protected tag.
+upgrade matrix, or `nixos-desktop` for the local Nix recipe. On a
+non-`main` branch, `preview` can reuse an exact package from that branch
+and retest it. On `main`, `preview` builds fresh packages. The other
+checks build without restoring an Actions build or package cache. None
+publishes release assets or replaces qualification on a protected tag.
+
+With Freedesktop Platform and SDK 26.08 installed, run
+`python3 -I -B scripts/package-flatpak.py TARBALL SHA256 OUTPUT_DIR` to
+build a local x86-64 Flatpak bundle from a verified tarball. Use the
+SHA-256 from the verified manifest or a trusted local build. The script
+uses the [Flatpak manifest](../packaging/flatpak/io.github.zzwong.RexOx.json).
+The bundle is not a release attachment.
+
+On x86-64 Linux, pass the build command to `scripts/build-linux-aarch64.sh`
+to cross-build in a container. The script uses Docker by default; set
+`CONTAINER_ENGINE=podman` to use Podman. Install the pinned Rust standard
+library for `aarch64-unknown-linux-gnu` and the pinned Zig toolchain first.
+
+`python3 -I -B scripts/test-release-generations.py` covers split mounts
+when `REX_TEST_DATA_MOUNT` names an empty private directory on a second
+filesystem. Use a private tmpfs of at most 32 MiB there to also test
+rollback on a full filesystem.
 
 `scripts/package-linux.sh` links the bundled AWS-LC statically. Cargo
 refuses the build if an `[env]` entry in a Cargo `config.toml` sets
@@ -531,7 +547,16 @@ use `python3 -I -B scripts/make-release-installer.py TRUSTED_SIGNERS OUTPUT`.
 `rex-ox-release` principal, restricted to the `rex-ox-release-v1`
 namespace. `OUTPUT` is a new shell script path. Sign the exact fixture
 manifest bytes in that namespace and keep the fixture separate from all
-release inputs. With that installer and a signed fixture installed:
+release inputs.
+
+Set `TMPDIR` to a private directory outside `/tmp` for the lab check.
+`tools/lab/check-release-update.sh` takes a dedicated lab server, the
+generated installer, a local `curl` stand-in, two working fixture tags,
+a tag whose clients pass `--version` but fail to open, a private evidence
+directory, `x11` or `wayland`, and an optional API revision, in that order.
+Use absolute paths.
+
+With the fixture installer and a signed fixture installed:
 
 1. Run `sh /path/to/candidate.sh --update vX.Y.Z` in your test environment.
    Use a tag you obtained independently for the first install. A valid

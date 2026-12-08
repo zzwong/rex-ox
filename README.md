@@ -33,7 +33,7 @@ Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a sepa
 
 ## Features
 
-These features describe the version in this checkout.
+These features describe this version.
 
 ### Desktop app (`rex-gui`)
 
@@ -89,12 +89,7 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 
 ## Install a binary release
 
-If the [release](https://github.com/zzwong/rex-ox/releases) lists a Linux
-package for your system, follow
-[Installing a binary release](docs/releasing.md#installing-a-binary-release).
-Use the installer from the exact tag for a fresh x86-64 or AArch64 tarball
-install, or to verify a downloaded tarball, RPM or `.deb` offline before
-installing it. `v1.0.0` is source only.
+If a [release](https://github.com/zzwong/rex-ox/releases) lists a Linux package for your system, follow [Installing a binary release](docs/releasing.md#installing-a-binary-release). Use the exact-tag installer for a fresh x86-64 or AArch64 tarball install, or to verify a downloaded tarball, RPM, or `.deb` offline before installing it. `v1.0.0` is source only.
 
 ## Build from source
 
@@ -105,9 +100,7 @@ git clone https://github.com/zzwong/rex-ox.git
 cd rex-ox
 ```
 
-To build a release, check out its exact tag with `git checkout vX.Y.Z`
-(replace `vX.Y.Z` with the tag), or use
-[Build from an archive](docs/building.md#build-from-an-archive).
+To build a release, check out its exact tag with `git checkout vX.Y.Z` (replace `vX.Y.Z` with the tag), or use [Build from an archive](docs/building.md#build-from-an-archive).
 
 Install the [Linux development packages and the pinned Rust and Zig toolchains](docs/building.md#building). Then point `ZIG` at the Zig executable, build both clients, and check that `--version` prints the workspace version from `Cargo.toml` and the short commit hash for the commit or tag you checked out:
 
