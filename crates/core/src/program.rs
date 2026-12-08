@@ -138,9 +138,7 @@ impl Process {
         let argv0 = self.argv0.as_deref().map(|arg| arg.trim_start_matches('-'));
         let invoked = self.invoked_path.as_deref();
         let target = script
-            .and_then(|path| {
-                self.python_console(path).or_else(|| strong_name(script_base(path))).or_else(|| package(path))
-            })
+            .and_then(|path| self.python_console(path).or_else(|| package(path)).or_else(|| console_entry(path)))
             .or_else(|| argv0.and_then(npm_exec_target));
         if let Some(program) = target {
             return Some(Evidence::Strong(program));
@@ -211,11 +209,17 @@ fn base(path: &str) -> &str {
     strip_extension(basename(path), &[".js", ".mjs", ".cjs", ".ts", ".py", ".exe", ".cmd"])
 }
 
-fn script_base(path: &str) -> &str {
-    // Rex reports these suffixes in script fields, not as executable aliases.
+/// The program whose installed console entry point `path` is. A console
+/// entry point is a bare name in a bin directory; `render.py` is a local
+/// file that merely shares a program's word, and a script under
+/// `node_modules` names its package through `package`.
+fn console_entry(path: &str) -> Option<Program> {
     let name = basename(path);
-    let stem = strip_extension(name, &[".php", ".rb", ".pl"]);
-    if stem == name { base(path) } else { stem }
+    let in_packages = path.split(['/', '\\']).any(|part| part == "node_modules");
+    if name.contains('.') || in_packages {
+        return None;
+    }
+    strong_name(name)
 }
 
 fn strong_name(name: &str) -> Option<Program> {
@@ -278,8 +282,16 @@ fn package_name(name: &str) -> Option<Program> {
         "@anthropic-ai/claude-code" => Some(Program::ClaudeCode),
         "@google/gemini-cli" => Some(Program::GeminiCli),
         "@earendil-works/pi-coding-agent" => Some(Program::Pi),
+        _ if shared_package_name(name) => None,
         _ => strong_name(name),
     }
+}
+
+/// Whether an unrelated npm package also uses this name. Vercel publishes a
+/// `micro` HTTP server, so a package called `micro` is not the Micro editor.
+fn shared_package_name(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    ["micro"].iter().any(|package| package.eq_ignore_ascii_case(name))
 }
 
 /// The last `node_modules` in a script path names the innermost package.
@@ -289,9 +301,9 @@ fn package(path: &str) -> Option<Program> {
     let first = parts.get(at + 1)?;
     if first.starts_with('@') {
         let name = parts.get(at + 2)?;
-        package_name(&format!("{first}/{name}")).or_else(|| strong_name(name))
+        package_name(&format!("{first}/{name}")).or_else(|| package_name(name))
     } else {
-        strong_name(first)
+        package_name(first)
     }
 }
 
@@ -637,8 +649,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<Program>(), 1, "the enum must still fit in u8");
     }
 
-    /// Spellings the review rejected because another tool already uses them
-    /// stay unrecognised, including the skipped `minio-mc` row's `mc`.
+    /// Spellings that another tool already uses stay unrecognised,
+    /// including the skipped `minio-mc` row's `mc`.
     #[test]
     fn reviewed_collisions_keep_the_other_tools_name() {
         for input in [
@@ -724,7 +736,8 @@ mod tests {
         let python = proc(100, "python3", "python3", None);
         let deno = proc(101, "deno", "deno", None);
         let vim = proc(102, "vim", "vim", None);
-        let script = Process { script: Some("/lab/vim.py".into()), ..python.clone() };
+        let script = Process { script: Some("/lab/vim".into()), ..python.clone() };
+        let local_file = Process { script: Some("/lab/vim.py".into()), ..python.clone() };
         let nested = Process {
             script: Some("/lab/node_modules/prettier/node_modules/@openai/codex/main.js".into()),
             ..python.clone()
@@ -734,6 +747,7 @@ mod tests {
         // `uv run python app.py` lists the interpreter first and uv behind it.
         let uv_run = Process { script: Some("/lab/app.py".into()), ..python.clone() };
         assert_eq!(script.program(), Some(Vim));
+        assert_eq!(local_file.program(), Some(Python));
         assert_eq!(nested.program(), Some(Codex));
         assert_eq!(invoked.program(), Some(Vim));
         assert_eq!(identify(&[python.clone(), deno.clone(), vim.clone(), shell()], []), Some(Vim));
@@ -897,8 +911,11 @@ mod tests {
         assert_eq!(identify(&[], [report("vim", Some(&o))]), None);
     }
 
+    /// A runtime process names its program through the console entry point
+    /// it runs. A script file with an extension is a local file, so the
+    /// runtime keeps the pane.
     #[test]
-    fn observed_runtime_scripts_keep_their_program() {
+    fn runtime_scripts_keep_the_runtime_they_run_under() {
         for (name, argv0, path, suffix, runtime) in [
             ("php", "php", "/lab/bin/php", "php", Program::Php),
             ("ruby-mri", "ruby", "/lab/bin/ruby", "rb", Program::Ruby),
@@ -908,11 +925,42 @@ mod tests {
             let mut process = Process { invoked_path: Some(path.into()), ..proc(117, name, argv0, None) };
             assert_eq!(identify(&[process.clone(), shell()], []), Some(runtime));
             process.script = Some(format!("/lab/vim.{suffix}"));
+            assert_eq!(identify(&[process.clone(), shell()], []), Some(runtime));
+            process.script = Some("/lab/vim".into());
             assert_eq!(identify(&[process, shell()], []), Some(Program::Vim));
         }
         for extension in [".php", ".rb", ".pl"] {
             let alias = format!("vim{extension}");
             assert_eq!(proc(118, "unknown", &alias, None).program(), None);
+        }
+    }
+
+    /// A local script named after a program keeps the runtime's mark, and a
+    /// package name that another project publishes names no program.
+    #[test]
+    fn local_scripts_and_shared_package_names_keep_the_runtime() {
+        use Program::*;
+        for (runtime, script) in [
+            (Python, "/home/u/proj/render.py"),
+            (Python, "/home/u/proj/pool.py"),
+            (Python, "/home/u/proj/stripe.py"),
+            (Python, "/home/u/proj/docker.py"),
+            (Python, "/home/u/proj/pack.py"),
+            (Python, "/home/u/proj/proto.py"),
+            (Node, "/home/u/proj/render.js"),
+        ] {
+            let interpreter = if runtime == Python { "python3" } else { "node" };
+            let p = proc(300, interpreter, interpreter, Some(script));
+            assert_eq!(p.program(), Some(runtime), "{script}");
+        }
+        // An installed console entry point carries no extension.
+        assert_eq!(proc(301, "python3", "python3", Some("/usr/bin/render")).program(), Some(Render));
+        // Vercel publishes a `micro` HTTP server on npm and installs it under
+        // `node_modules`, so neither names the Micro editor.
+        assert_ne!(proc(302, "node", "npm exec micro", None).program(), Some(Micro));
+        for script in ["/u/node_modules/.bin/micro", "/u/node_modules/micro/dist/bin/micro.js"] {
+            assert_ne!(proc(303, "node", "node", Some(script)).program(), Some(Micro), "{script}");
+            assert_eq!(proc(303, "node", "node", Some(script)).program(), Some(Node), "{script}");
         }
     }
 
@@ -980,7 +1028,7 @@ mod tests {
         assert_eq!(uvx.program(), Some(Uv));
         assert_eq!(identify(&[uvx.clone(), vim.clone()], []), Some(Vim));
         assert_eq!(identify(&[uv.clone(), vim.clone()], []), Some(Uv));
-        let uv_script = Process { script: Some("/lab/uv.py".into()), ..uvx.clone() };
+        let uv_script = Process { script: Some("/lab/uv".into()), ..uvx.clone() };
         let uv_package = Process { argv0: Some("npm exec uv".into()), ..uvx.clone() };
         assert_eq!(identify(&[uv_script, vim.clone()], []), Some(Uv));
         assert_eq!(identify(&[uv_package, vim.clone()], []), Some(Uv));
@@ -1157,9 +1205,9 @@ mod tests {
         assert_eq!(identify(&f, []), Some(Program::ClaudeCode));
     }
 
-    /// The 1.2.0 program rows, as the review inventory records them: the
-    /// program, whether its names are runtime aliases, its names, the app IDs
-    /// only a status report may use, and its Python console entry points.
+    /// The rows for the programs added with the colour artwork: the program,
+    /// whether its names are runtime aliases, its names, the app IDs only a
+    /// status report may use, and its Python console entry points.
     type NewRow = (Program, bool, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
 
     const NEW_ROWS: &[NewRow] = &[
@@ -1510,6 +1558,9 @@ mod tests {
         ] {
             assert_ne!(p.program(), Some(Hermes), "{p:?}");
         }
+        // Node and Ruby running that script name keep their own runtime.
+        assert_eq!(proc(262, "node", "node", Some("/synthetic/bin/hermes")).program(), Some(Node));
+        assert_eq!(proc(263, "ruby", "ruby", Some("/synthetic/bin/hermes")).program(), Some(Ruby));
         // An unrelated editor nearer the foreground still wins.
         let vim = proc(260, "vim", "vim", None);
         assert_eq!(identify(&[vim, console(261, "python3.12", "python3")], []), Some(Vim));
