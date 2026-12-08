@@ -44,7 +44,7 @@ use crate::{
 
 const STARTUP_COMMAND_APPLY: &str = "term-startup-command-apply";
 
-fn tab_icon_preview(theme: &Theme, data: &Settings) -> AnyElement {
+fn tab_icon_preview(theme: &Theme, data: &Settings, step: Pixels) -> AnyElement {
     let git = Some(TabMark::Known(Program::Git));
     let mask = Some(TabMark::Known(Program::ClaudeCode));
     let codex = Some(TabMark::Known(Program::Codex));
@@ -71,6 +71,7 @@ fn tab_icon_preview(theme: &Theme, data: &Settings) -> AnyElement {
                 IconFocus { tab_active: active, pane_focused: true },
                 None,
                 style,
+                step,
                 1.0,
                 true,
             ))
@@ -624,7 +625,7 @@ impl SettingsWindow {
         col.into_any_element()
     }
 
-    pub fn render_tabs_subpage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_tabs_subpage(&self, theme: &Theme, step: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let mut col = div().flex().flex_col();
         col = col.child(kit::section_heading("Tab behavior", false, theme)).child(kit::card(
             theme,
@@ -678,7 +679,7 @@ impl SettingsWindow {
             )
         });
         let icon_rows = vec![
-            tab_icon_preview(theme, &self.data),
+            tab_icon_preview(theme, &self.data, step),
             self.row(
                 "Show tab icons",
                 Some("Tabs in the sidebar show up to three."),
@@ -2641,14 +2642,14 @@ mod tests {
     };
     use crate::{
         icons::AppIcons,
-        toolbar::{TAB_ICON, tab_icons_width},
+        toolbar::{TAB_ICON, fan_step, tab_icons_width},
     };
 
     struct TabIconPreview(Settings);
 
     impl Render for TabIconPreview {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            tab_icon_preview(&Theme::kiln(), &self.0)
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            tab_icon_preview(&Theme::kiln(), &self.0, fan_step(window))
         }
     }
 

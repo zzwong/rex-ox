@@ -1678,6 +1678,7 @@ impl Workspace {
                 IconFocus { tab_active: p.active, pane_focused: p.has_focused_pane },
                 p.status.mark,
                 self.tab_icon_style(),
+                fan_step(window),
                 if p.presenter.is_some() { 0.55 } else { 1.0 },
                 grown >= 1.0 && row_fade >= 1.0,
             ))
@@ -1976,16 +1977,24 @@ pub(crate) fn tab_icons_width(count: usize) -> f32 {
     if count == 0 { 0.0 } else { TAB_ICON + (count - 1) as f32 * ICON_FAN_STEP }
 }
 
+/// The distance between fanned cards, rounded to whole device pixels so every
+/// card behind the lead stands the same distance from its neighbour.
+pub(crate) fn fan_step(window: &Window) -> Pixels {
+    window.pixel_snap(px(ICON_FAN_STEP))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tab_icon_group(
     theme: &Theme,
     icons: &[Option<TabMark>],
     focus: IconFocus,
     mark: Option<TabStatusMark>,
     style: TabIconStyle,
+    step: Pixels,
     opacity: f32,
     show_artwork: bool,
 ) -> Option<Div> {
-    tab_icon_group_with_chrome(theme, icons, focus, focus.tab_active, mark, style, opacity, show_artwork)
+    tab_icon_group_with_chrome(theme, icons, focus, focus.tab_active, mark, style, step, opacity, show_artwork)
 }
 
 /// Paint back to front so the lead tile and its status are never obscured.
@@ -1997,6 +2006,7 @@ pub(crate) fn tab_icon_group_with_chrome(
     chrome_tab_active: bool,
     mark: Option<TabStatusMark>,
     style: TabIconStyle,
+    step: Pixels,
     opacity: f32,
     show_artwork: bool,
 ) -> Option<Div> {
@@ -2011,18 +2021,18 @@ pub(crate) fn tab_icon_group_with_chrome(
             |d, (i, prog)| {
                 let mark = mark.filter(|_| i == 0);
                 let pie = matches!(mark, Some(TabStatusMark::Progress(_)));
-                let legacy = IconFocus { tab_active: chrome_tab_active, pane_focused: i == 0 };
+                let mask_focus = IconFocus { tab_active: chrome_tab_active, pane_focused: i == 0 };
                 let focus = IconFocus { pane_focused: focus.pane_focused && i == 0, ..focus };
                 let tile = if pie {
                     tab_icon_tile(theme, chrome_tab_active, false)
                 } else {
                     style
-                        .resolve(theme, prog.as_ref(), focus, legacy, true, show_artwork)
+                        .resolve(theme, prog.as_ref(), focus, mask_focus, true, show_artwork)
                         .tile(theme, chrome_tab_active)
                 };
                 d.child(
                     tile.absolute()
-                        .left(px(i as f32 * ICON_FAN_STEP))
+                        .left(px(f32::from(step) * i as f32))
                         .top(px(0.0))
                         .children(crate::tab_status::icon_mark(mark, theme).map(|glyph| {
                             div().child(glyph).when(!pie, |d| d.absolute().top(px(-2.0)).right(px(-2.0)))
@@ -2088,16 +2098,22 @@ struct ResolvedIcon {
 }
 
 impl TabIconStyle {
+    /// Resolves the ink and artwork for one tile. A colour logo follows tab
+    /// and pane focus, which is what the Mac app does. A mask follows
+    /// `mask_focus` instead, because the surfaces that draw beside a live
+    /// preview set their own chrome: an Activity row on the stage is inactive
+    /// chrome, yet the tab in front still carries the pane's logo in colour.
+    /// A single focus would move one of the two against its existing rule.
     fn resolve(
         self,
         theme: &Theme,
         program: Option<&TabMark>,
         focus: IconFocus,
-        legacy: IconFocus,
+        mask_focus: IconFocus,
         tile: bool,
         show_artwork: bool,
     ) -> ResolvedIcon {
-        let tint_focus = if has_artwork(program) { focus } else { legacy };
+        let tint_focus = if has_artwork(program) { focus } else { mask_focus };
         let tinted = icon_tinted(self.tint, tint_focus.tab_active, tint_focus.pane_focused);
         let mut artwork = None;
         let fallback = match program {
@@ -2140,7 +2156,7 @@ impl TabIconStyle {
                     },
                 }
             };
-            alpha(ink, if legacy.tab_active { 1.0 } else { 0.8 })
+            alpha(ink, if mask_focus.tab_active { 1.0 } else { 0.8 })
         };
         ResolvedIcon { artwork, fallback, ink, shell_plate: default_shell }
     }
@@ -2395,6 +2411,61 @@ mod tests {
         }
     }
 
+    /// Cards behind the lead stand a whole number of device pixels apart at
+    /// every display scale, so a fractional step does not alternate between
+    /// a short and a long one.
+    #[::core::prelude::v1::test]
+    fn fan_cards_step_by_whole_device_pixels_at_each_scale() {
+        use crate::marks::test_scene::SceneProbe;
+
+        struct Fan;
+
+        impl Render for Fan {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let icons: [Option<TabMark>; 4] = std::array::from_fn(|_| Some(TabMark::Known(Program::ClaudeCode)));
+                tab_icon_group(
+                    &Theme::paper(),
+                    &icons,
+                    IconFocus { tab_active: true, pane_focused: true },
+                    None,
+                    TabIconStyle { tint: TabIconColor::Always, shell: ShellIconTheme::Theme },
+                    fan_step(window),
+                    1.0,
+                    true,
+                )
+                .unwrap()
+            }
+        }
+
+        let probe = SceneProbe::default();
+        let mut app = probe.app();
+        let window = app.open_window(size(px(80.0), px(40.0)), |_, cx| cx.new(|_| Fan)).unwrap();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            app.simulate_window_scale_factor_change(window.into(), scale);
+            app.update_window(window.into(), |_, window, _| {
+                let scene = probe.capture(window);
+                let expected = f32::from(fan_step(window)) * scale;
+                assert_eq!(expected.fract(), 0.0, "the step is whole device pixels at {scale}x");
+                let tile = size(px(TAB_ICON), px(TAB_ICON)).scale(scale);
+                let mut lefts: Vec<f32> = scene
+                    .quads
+                    .iter()
+                    .filter(|quad| {
+                        quad.bounds.size == tile && quad.background.as_solid() == Some(color(Theme::paper().bg))
+                    })
+                    .map(|quad| quad.bounds.left().as_f32())
+                    .collect();
+                lefts.sort_by(f32::total_cmp);
+                lefts.dedup();
+                assert_eq!(lefts.len(), 4, "four cards at {scale}x");
+                for pair in lefts.windows(2) {
+                    assert_eq!(pair[1] - pair[0], expected, "an even fan step at {scale}x");
+                }
+            })
+            .unwrap();
+        }
+    }
+
     #[::core::prelude::v1::test]
     fn tab_icon_colour_paints_one_plate_and_dims_the_presented_stack() {
         use crate::marks::test_scene::SceneProbe;
@@ -2402,7 +2473,7 @@ mod tests {
         struct TabTile(f32);
 
         impl Render for TabTile {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let icons = [Some(TabMark::Known(Program::Lua))];
                 tab_icon_group(
                     &Theme::paper(),
@@ -2410,6 +2481,7 @@ mod tests {
                     IconFocus { tab_active: true, pane_focused: true },
                     None,
                     TabIconStyle { tint: TabIconColor::Always, shell: ShellIconTheme::Default },
+                    fan_step(window),
                     self.0,
                     true,
                 )

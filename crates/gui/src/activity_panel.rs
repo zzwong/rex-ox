@@ -613,6 +613,7 @@ impl Workspace {
         grouping: Grouping,
         keep_open: bool,
         scale: Scale,
+        step: Pixels,
         show_artwork: bool,
         side: tooltip::Side,
         wall: SystemTime,
@@ -652,6 +653,7 @@ impl Workspace {
             false,
             mark,
             self.tab_icon_style(),
+            step,
             1.0,
             show_artwork,
         );
@@ -855,6 +857,7 @@ impl Workspace {
         right: f32,
         left: Option<f32>,
         viewport: Size<Pixels>,
+        step: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.activity_panel.as_ref()?;
@@ -920,6 +923,7 @@ impl Workspace {
                     grouping,
                     false,
                     scale,
+                    step,
                     open >= 1.0,
                     tooltip::Side::Right,
                     wall,

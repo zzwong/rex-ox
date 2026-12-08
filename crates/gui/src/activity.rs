@@ -2185,7 +2185,7 @@ mod tests {
         a.apply_front("s", "b", &repl, 1);
         check(&a, Some(Program::Deno));
 
-        let script = json!({"foreground": {"pid": 12, "name": "deno", "argv0": "deno", "script": "/lab/prettier.ts"}});
+        let script = json!({"foreground": {"pid": 12, "name": "deno", "argv0": "deno", "script": "/lab/prettier"}});
         a.apply_front("s", "b", &script, 2);
         check(&a, Some(Program::Prettier));
 
@@ -2286,7 +2286,7 @@ mod tests {
         }
         for (name, script, program) in [
             ("bash", "/lab/git", Program::Git),
-            ("node", "/lab/prettier.js", Program::Prettier),
+            ("node", "/lab/prettier", Program::Prettier),
             ("node", "/lab/node_modules/@openai/codex/bin/run.js", Program::Codex),
             ("python3", "/lab/bin/hermes", Program::Hermes),
         ] {

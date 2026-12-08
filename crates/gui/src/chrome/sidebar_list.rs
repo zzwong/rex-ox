@@ -14,7 +14,7 @@ use crate::{
     settings_window::kit,
     sidebar::SessionTabsState,
     theme::{Theme, alpha, color},
-    toolbar::{IconFocus, TAB_ICON, tab_icon_group, tab_icons_width},
+    toolbar::{IconFocus, TAB_ICON, fan_step, tab_icon_group, tab_icons_width},
     workspace::{Command, Workspace},
 };
 
@@ -146,6 +146,7 @@ impl Workspace {
         let mut loading_above = !self.sessions.is_loaded() && self.is_connected();
         let mut y = 0.0;
         let scale = window.scale_factor();
+        let icon_step = fan_step(window);
         let text_size = crate::desktop_text::DesktopTextSize::resolve(self.settings.sidebar_text_size, cx);
         let row_h = sidebar_row_h(text_size);
         // Rows down to the active tab, in device pixels.
@@ -678,6 +679,7 @@ impl Workspace {
                                 IconFocus { tab_active: false, pane_focused: has_focused_pane },
                                 status.mark,
                                 self.tab_icon_style(),
+                                icon_step,
                                 1.0,
                                 true,
                             );
@@ -901,6 +903,7 @@ impl Workspace {
                                     IconFocus { tab_active: is_active, pane_focused: has_focused_pane },
                                     status.mark,
                                     self.tab_icon_style(),
+                                    icon_step,
                                     if presented { 0.55 } else { 1.0 },
                                     true,
                                 ))
@@ -983,7 +986,7 @@ impl Workspace {
         }
 
         if activity_open {
-            rows = self.sidebar_activity_rows(theme, now, cx);
+            rows = self.sidebar_activity_rows(theme, now, icon_step, cx);
         }
 
         if filtering && rows.is_empty() {
