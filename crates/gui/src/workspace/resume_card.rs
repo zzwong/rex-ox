@@ -602,6 +602,8 @@ impl Workspace {
             .join(". ");
         description.push_str(". ");
         description.push_str(CAPTION);
+        #[cfg(test)]
+        tests::record_rendered_text(&description);
         let status = match card.claim.lookup {
             Lookup::Pending => Some("Loading details…"),
             Lookup::Unavailable => Some("Details unavailable"),
@@ -613,8 +615,12 @@ impl Workspace {
             if let Some(details) = card.claim.revealed_details() {
                 let groups = details.arguments.iter().enumerate().map(|(i, args)| {
                     let label = group_label(details, args);
+                    #[cfg(test)]
+                    tests::record_rendered_text(&label);
                     let lines = args.lines.iter().enumerate().map(|(j, line)| {
                         let (text, empty) = argument_text(line);
+                        #[cfg(test)]
+                        tests::record_rendered_text(text.as_ref());
                         div()
                             .id(("program-resume-argument", j))
                             .role(Role::Label)
@@ -651,6 +657,8 @@ impl Workspace {
                         .into_any_element(),
                 );
             } else {
+                #[cfg(test)]
+                tests::record_rendered_text(ARGUMENTS);
                 extra_h = 28.0;
                 extra = Some(
                     crate::bounds::watching(

@@ -3,6 +3,203 @@ use rex_core::program_resume::{Arguments, CommandKind, Details, Reason, Record, 
 use super::{Claim, Lookup, Row, Target, Ticket, argument_text, group_label, record_row, reply_rows, rows};
 use crate::workspace::{Command, SwitchIntent};
 
+thread_local! {
+    static RENDERED_TEXT: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+// Capture the strings passed to the real card's description, group labels
+// and argument labels, including their accessibility values.
+pub(super) fn record_rendered_text(text: &str) {
+    RENDERED_TEXT.with_borrow_mut(|rendered| {
+        if let Some(rendered) = rendered {
+            rendered.push(text.to_owned());
+        }
+    });
+}
+
+fn assert_no_environment(text: &str) {
+    for private in ["LAB_ALPHA", "lab=only", "LAB_FAKE_TOKEN", "sk-test-SYNTHETIC-0000"] {
+        assert!(!text.contains(private), "environment reached the card: {private}");
+    }
+}
+
+#[test]
+fn r31_details_render_metadata_and_only_deliberately_reveal_arguments_at_r30() {
+    use std::time::{Duration, Instant};
+
+    use futures::{SinkExt, StreamExt};
+    use gpui_kit::{AppContext, WindowHandle};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::Message;
+
+    use crate::workspace::{
+        Workspace,
+        tests::{
+            accept_test_peer, bootstrap_test_display, install_test_terminal_control, show_test_snapshot,
+            with_test_clipboard_workspace,
+        },
+    };
+
+    fn draw_card(workspace: WindowHandle<Workspace>, app: &mut gpui_kit::TestApp) -> Vec<String> {
+        RENDERED_TEXT.set(Some(Vec::new()));
+        app.update(|cx| {
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        });
+        RENDERED_TEXT.take().unwrap()
+    }
+
+    with_test_clipboard_workspace(
+        module_path!(),
+        "r31_details_render_metadata_and_only_deliberately_reveal_arguments_at_r30",
+        |workspace, app| {
+            let fixture = rex_core::program_resume::stable_r31_fixture();
+            let reply = &fixture["direct_reply"];
+            assert_eq!(reply["records"][0]["env"][0], "LAB_ALPHA=lab=only");
+            assert_eq!(reply["records"][0]["env"][1], "LAB_FAKE_TOKEN=sk-test-SYNTHETIC-0000");
+            let session = fixture["live_event"]["payload"]["payload"]["session_id"].as_str().unwrap();
+            let block = fixture["live_event"]["payload"]["payload"]["event"]["payload"]["block_id"].as_str().unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let (ctl, mut peer) = rt.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                let (control, peer) = tokio::join!(
+                    rex_core::control::Control::connect_as(&endpoint, "fixture"),
+                    accept_test_peer(&listener, false),
+                );
+                (control.unwrap().0, peer)
+            });
+            assert_eq!(ctl.connection_info().unwrap().revision, 30);
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
+                        bootstrap_test_display(ws, session, ctl.connection());
+                        show_test_snapshot(
+                            ws,
+                            json!({
+                                "session_id": session, "revision": 1, "active_window_id": "w1",
+                                "windows": [{"window_id": "w1", "focused_block_id": block,
+                                    "layers": [{"blocks": [{"block_id": block,
+                                        "flavor": "com.superlogical.terminal.shell"}]}]}]
+                            }),
+                        );
+                        ws.surface.window_active = true;
+                    })
+                    .unwrap()
+            });
+            let model = ctl.program_resume();
+            let mut updates = model.updates();
+            rt.block_on(async {
+                peer.send(Message::text(fixture["live_event"].to_string())).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(2), updates.changed()).await.unwrap().unwrap();
+            });
+            assert!(matches!(model.state(session, block), State::Present { records, .. }
+                if records[0].program.as_deref() == Some("resume-demo")));
+            assert!(draw_card(workspace, app).is_empty(), "an event must not open a card");
+            rt.block_on(async {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(40), peer.next()).await.is_err(),
+                    "observing and rendering must not fetch details"
+                );
+            });
+
+            app.update(|cx| {
+                workspace.update(cx, |ws, window, cx| ws.open_resume_card(window, cx)).unwrap();
+            });
+            app.run_until_parked();
+            let request: Value = rt.block_on(async {
+                let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
+                serde_json::from_str(&frame.into_text().unwrap()).unwrap()
+            });
+            assert_eq!(request["method"], "com.superlogical.terminal.program_resume_records");
+            assert_eq!(request["payload"], json!({"session_id": session, "block_id": block, "args": {}}));
+            rt.block_on(async {
+                peer.send(Message::text(
+                    json!({"type": "response", "id": request["id"], "payload": reply}).to_string(),
+                ))
+                .await
+                .unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                rt.block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
+                app.run_until_parked();
+                let ready = app.update(|cx| {
+                    let ws = workspace.read(cx).unwrap();
+                    matches!(ws.resume_card.as_ref().map(|card| &card.claim.lookup), Some(Lookup::Ready(_)))
+                });
+                if ready {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the real card did not accept its typed reply");
+            }
+            app.update(|cx| {
+                let ws = workspace.read(cx).unwrap();
+                let card = ws.resume_card.as_ref().unwrap();
+                let Lookup::Ready(details) = &card.claim.lookup else { panic!("missing details") };
+                assert_eq!(details.records[0].program.as_deref(), Some("resume-demo"));
+                assert_eq!(details.arguments[0].lines, ["-I", "fixture.py", "--restored"]);
+                assert_no_environment(&format!("{details:?}"));
+                assert!(card.can_reveal());
+                assert!(card.claim.revealed_details().is_none());
+            });
+            let hidden = draw_card(workspace, app).join("\n");
+            assert!(hidden.contains("resume-demo, Reported · Chosen · Trusted"));
+            assert!(hidden.contains("Recorded "));
+            assert!(hidden.contains(super::ARGUMENTS));
+            assert_no_environment(&hidden);
+            for argument in ["-I", "fixture.py", "--restored"] {
+                assert!(!hidden.contains(argument), "arguments must require Show Arguments");
+            }
+
+            app.update(|cx| {
+                workspace.update(cx, |ws, window, cx| ws.reveal_resume_arguments(window, cx)).unwrap();
+            });
+            let revealed = draw_card(workspace, app);
+            assert!(revealed.iter().any(|text| text == "Assembled arguments"));
+            for argument in ["-I", "fixture.py", "--restored"] {
+                assert!(revealed.iter().any(|text| text == argument), "missing revealed argument: {argument}");
+            }
+            assert!(!revealed.iter().any(|text| text == "resume-demo"), "argv[0] stays metadata only");
+            assert_no_environment(&revealed.join("\n"));
+            rt.block_on(async {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(40), peer.next()).await.is_err(),
+                    "revealing arguments must not send another request"
+                );
+                let mut replacement = fixture["live_event"].clone();
+                replacement["seq"] = json!(2);
+                peer.send(Message::text(replacement.to_string())).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(2), updates.changed()).await.unwrap().unwrap();
+            });
+            app.run_until_parked();
+            let expired = draw_card(workspace, app).join("\n");
+            assert!(expired.contains("resume-demo"));
+            assert!(!expired.contains("fixture.py"));
+            assert!(!expired.contains(super::ARGUMENTS));
+            assert_no_environment(&expired);
+            app.update(|cx| {
+                let ws = workspace.read(cx).unwrap();
+                let card = ws.resume_card.as_ref().unwrap();
+                assert!(matches!(card.claim.lookup, Lookup::None));
+                assert!(!card.can_reveal());
+                assert!(card.claim.revealed_details().is_none());
+            });
+            rt.block_on(async {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(40), peer.next()).await.is_err(),
+                    "replacement must expire details without a background lookup"
+                );
+            });
+            ctl.close();
+        },
+    );
+}
+
 #[test]
 fn program_resume_has_a_shortcut_slot_with_no_default_and_cannot_run_from_a_server_action() {
     let action = crate::actions::ClientActions::new();
@@ -451,11 +648,12 @@ fn a_reply_after_the_focused_block_moved_shows_nothing() {
 }
 
 #[test]
-fn a_late_two_group_reply_cannot_be_revealed_after_switching_panes_or_hosts() {
+fn details_and_late_replies_expire_on_pane_host_or_generation_changes() {
     let request = ticket();
     for target in [
         Target { block: "block:next".into(), ..request.target.clone() },
         Target { host: "other.test".into(), ..request.target.clone() },
+        Target { generation: 2, ..request.target.clone() },
     ] {
         let mut card = pending();
         card.retire_if_moved(Some(&target));
@@ -464,6 +662,13 @@ fn a_late_two_group_reply_cannot_be_revealed_after_switching_panes_or_hosts() {
         }
         assert!(!card.can_reveal());
         assert!(card.revealed_details().is_none());
+
+        let mut ready = Claim { lookup: Lookup::Ready(two_groups()), revealed: true, ..pending() };
+        assert!(ready.revealed_details().is_some());
+        ready.retire_if_moved(Some(&target));
+        assert!(matches!(ready.lookup, Lookup::None));
+        assert!(!ready.can_reveal());
+        assert!(ready.revealed_details().is_none());
     }
 }
 

@@ -453,6 +453,11 @@ impl DiagnosticsWindow {
             cx.notify();
             return;
         }
+        if rex_core::program_resume::is_details_method(&method) {
+            self.selection.log.error(&method, at, started.elapsed(), model::PRIVATE_DETAILS_REFUSAL);
+            cx.notify();
+            return;
+        }
         let payload = match model::parse_payload(&self.api.payload_input.read(cx).value()) {
             Ok(payload) => payload,
             Err(message) => {
@@ -464,12 +469,7 @@ impl DiagnosticsWindow {
             }
         };
         if rex_core::program_resume::is_details_request(&method, &payload) {
-            self.selection.log.error(
-                &method,
-                at,
-                started.elapsed(),
-                "This method returns private data and cannot be logged here.",
-            );
+            self.selection.log.error(&method, at, started.elapsed(), model::PRIVATE_DETAILS_REFUSAL);
             cx.notify();
             return;
         }
@@ -1473,60 +1473,278 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn api_send_rejects_private_details_and_an_offline_ticket() {
-        use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
-        use futures::StreamExt as _;
+        use crate::workspace::tests::{install_test_terminal_peer, with_test_clipboard_workspace};
+        use futures::{SinkExt as _, StreamExt as _};
+        use std::sync::{Arc, Mutex};
+        use tokio_tungstenite::tungstenite::Message;
 
-        with_test_workspace(module_path!(), "api_send_rejects_private_details_and_an_offline_ticket", |ws, cx| {
-            let (rt, mut peer) = ws.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
-            ws.update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::Diagnostics, window, cx)).unwrap();
-            let diag = cx.windows().iter().find_map(|w| w.downcast::<DiagnosticsWindow>()).unwrap();
-            let ticket = diag
-                .update(cx, |diag, window, cx| {
-                    let ticket = diag.selection.ticket().expect("live fixture workspace");
-                    for (method, payload) in [
-                        ("com.superlogical.terminal.program_resume_records", ""),
-                        ("block.method", r#"{"method":"program_resume_records"}"#),
-                    ] {
-                        diag.api.method_input.update(cx, |input, cx| input.set_value(method, window, cx));
-                        diag.api.payload_input.update(cx, |input, cx| input.set_value(payload, window, cx));
-                        diag.send(ticket, window, cx);
-                        assert!(diag.selection.pending_call().is_none());
-                        assert_eq!(diag.selection.log.calls[0].outcome, Outcome::Error);
+        with_test_clipboard_workspace(
+            module_path!(),
+            "api_send_rejects_private_details_and_an_offline_ticket",
+            |ws, app| {
+                let (rt, mut peer, control) = app.update(|cx| {
+                    ws.update(cx, |ws, _, _| {
+                        let (rt, peer) = install_test_terminal_peer(ws);
+                        (rt, peer, ws.installed_control().unwrap().clone())
+                    })
+                    .unwrap()
+                });
+                assert_eq!(control.connection_info().unwrap().revision, 30);
+                const SESSION: &str = "session:00000000-0000-7000-8000-000000000001";
+                const BLOCK: &str = "block:00000000-0000-7000-8000-000000000001";
+                const CANARIES: [&str; 4] = ["LAB_FAKE_TOKEN", "sk-test-SYNTHETIC-0000", "LAB_ALPHA", "lab=only"];
+                let fixture = rex_core::program_resume::stable_r31_fixture();
+                for canary in CANARIES {
+                    assert!(fixture["direct_reply"].to_string().contains(canary), "missing fixture canary");
+                }
+                let assert_private_absent = |text: &str| {
+                    for canary in CANARIES {
+                        assert!(!text.contains(canary), "private canary escaped");
                     }
-                    ticket
-                })
-                .unwrap();
-
-            let control = ws.read(cx).unwrap().installed_control().unwrap();
-            control.close();
-            rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), control.wait_closed()).await }).unwrap();
-            diag.update(cx, |diag, window, cx| {
-                diag.api.method_input.update(cx, |input, cx| input.set_value("fixture.offline", window, cx));
-                diag.api.payload_input.update(cx, |input, cx| input.set_value("", window, cx));
-                assert!(diag.live_workspace(ticket, cx).is_none());
-                diag.send(ticket, window, cx);
-                assert!(diag.selection.ticket().is_none());
-                assert!(diag.selection.pending_call().is_none());
-            })
-            .unwrap();
-            rt.block_on(async {
-                let _ = tokio::time::timeout(Duration::from_millis(100), async {
-                    while let Some(Ok(message)) = peer.next().await {
-                        if let Ok(text) = message.to_text()
-                            && let Ok(request) = serde_json::from_str::<Value>(text)
-                            && let Some(method) = request["method"].as_str()
-                        {
-                            assert!(
-                                method != "fixture.offline"
-                                    && !rex_core::program_resume::is_details_request(method, &request["payload"]),
-                                "restricted console request reached the fixture",
-                            );
+                };
+                // Only these deliberate typed requests precede the console transcript.
+                // An r30 peer may still return private fields, including in errors.
+                for failure in [false, true] {
+                    let lookup = control.request_program_resume(control.connection(), SESSION, BLOCK).unwrap();
+                    let details = rt.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(5), async {
+                            let (details, ()) = tokio::join!(lookup, async {
+                                let request: Value =
+                                    serde_json::from_str(&peer.next().await.unwrap().unwrap().into_text().unwrap())
+                                        .unwrap();
+                                assert_eq!(request["method"], "com.superlogical.terminal.program_resume_records");
+                                assert_eq!(
+                                    request["payload"],
+                                    json!({
+                                        "session_id": SESSION, "block_id": BLOCK, "args": {}
+                                    })
+                                );
+                                let response = if failure {
+                                    json!({"type":"response", "seq":2, "id":request["id"], "error": {
+                                        "code":"internal", "message":
+                                            "LAB_FAKE_TOKEN=sk-test-SYNTHETIC-0000 LAB_ALPHA=lab=only"
+                                    }})
+                                } else {
+                                    json!({"type":"response", "seq":1, "id":request["id"],
+                                        "payload":fixture["direct_reply"]})
+                                };
+                                peer.send(Message::text(response.to_string())).await.unwrap();
+                            });
+                            details
+                        })
+                        .await
+                        .expect("typed lookup did not finish")
+                    });
+                    if failure {
+                        assert!(details.is_none());
+                    } else {
+                        let details = details.expect("typed fixture details");
+                        assert!(!details.records.is_empty());
+                        assert!(!details.arguments.is_empty());
+                        assert_private_absent(&format!("{details:?}"));
+                        for arguments in details.arguments {
+                            assert_private_absent(&arguments.lines.join("\n"));
                         }
                     }
-                })
-                .await;
-            });
-        });
+                }
+
+                let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+                let received = requests.clone();
+                let responder = rt.spawn(async move {
+                    let mut seq = 2;
+                    while let Some(Ok(message)) = peer.next().await {
+                        let Ok(request) = serde_json::from_str::<Value>(message.to_text().unwrap_or_default()) else {
+                            continue;
+                        };
+                        let Some(method) = request["method"].as_str() else { continue };
+                        received.lock().unwrap().push(request.clone());
+                        let payload = match method {
+                            "help.all" => json!({"methods": [
+                                {"name":"com.superlogical.terminal.program_resume_records"},
+                                {"name":"program_resume_records"},
+                                {"name":" PROGRAM_RESUME_RECORDS "},
+                                {"name":"block.method"}, {"name":"client.action"}, {"name":"session.list"}
+                            ], "block_types":[{"methods":[
+                                {"name":"program_resume_records", "invoke":{
+                                    "method":" COM.SUPERLOGICAL.TERMINAL.PROGRAM_RESUME_RECORDS "
+                                }}
+                            ]}]}),
+                            "session.list" => json!({"sessions":[]}),
+                            "block.method" => json!({"value":"normal-block"}),
+                            "client.action" => json!({"client_actions":[], "result":{"value":"normal-action"}}),
+                            _ => json!({}),
+                        };
+                        seq += 1;
+                        peer.send(Message::text(
+                            json!({
+                                "type":"response", "seq":seq, "id":request["id"], "payload":payload
+                            })
+                            .to_string(),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                });
+                let diag = app.update(|cx| {
+                    ws.update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::Diagnostics, window, cx))
+                        .unwrap();
+                    let diag = cx.windows().iter().find_map(|w| w.downcast::<DiagnosticsWindow>()).unwrap();
+                    diag.update(cx, |diag, window, cx| diag.navigate(Page::Api, window, cx)).unwrap();
+                    diag
+                });
+                let settle = |app: &mut gpui_kit::TestApp| {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        app.run_until_parked();
+                        rt.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+                        app.run_until_parked();
+                        if app.update(|cx| {
+                            let diag = diag.read(cx).unwrap();
+                            matches!(diag.api.methods, Methods::Ready(_)) && diag.selection.pending_call().is_none()
+                        }) {
+                            break;
+                        }
+                        assert!(Instant::now() < deadline, "console did not finish its ordinary calls");
+                    }
+                };
+                settle(app);
+                let ticket = app.update(|cx| {
+                    diag.update(cx, |diag, window, cx| {
+                        let ticket = diag.selection.ticket().expect("live fixture workspace");
+                        let names = [
+                            "program_resume_records",
+                            "com.superlogical.terminal.program_resume_records",
+                            " PROGRAM_RESUME_RECORDS ",
+                            " COM.SUPERLOGICAL.TERMINAL.PROGRAM_RESUME_RECORDS ",
+                        ];
+                        let mut rejected = Vec::new();
+                        for name in names {
+                            rejected
+                                .push((name, json!({"session_id":SESSION, "block_id":BLOCK, "args":{}}).to_string()));
+                            for (wrapper, key) in [
+                                ("block.method", "method"),
+                                (" BLOCK.METHOD ", "method"),
+                                ("client.action", "action"),
+                                (" CLIENT.ACTION ", "action"),
+                            ] {
+                                let mut payload = json!({"session_id":SESSION, "block_id":BLOCK, "args":{}});
+                                payload[key] = json!(name);
+                                rejected.push((wrapper, payload.to_string()));
+                            }
+                        }
+                        for (wrapper, key) in [("block.method", "method"), ("client.action", "action")] {
+                            let mut payload = json!({"session_id":SESSION, "block_id":BLOCK, "args":{}});
+                            payload[key] = json!("program_resume_records");
+                            rejected
+                                .push((wrapper, payload.to_string().replace("program_resume", r"program_\u0072esume")));
+                        }
+                        // Direct names must also get the fixed refusal before parsing invalid input.
+                        rejected.push((names[0], "not JSON".into()));
+                        for (method, payload) in &rejected {
+                            diag.api.method_input.update(cx, |input, cx| input.set_value(*method, window, cx));
+                            diag.api.payload_input.update(cx, |input, cx| input.set_value(payload.clone(), window, cx));
+                            diag.send(ticket, window, cx);
+                            assert!(diag.selection.pending_call().is_none());
+                            let call = &diag.selection.log.calls[0];
+                            assert_eq!(call.outcome, Outcome::Error);
+                            assert_eq!(call.text, model::PRIVATE_DETAILS_REFUSAL);
+                            assert!(call.details.is_none());
+                        }
+                        assert_eq!(diag.selection.log.calls.len(), rejected.len());
+                        diag.api.query = "program_resume".into();
+                        assert!(diag.api.completions().is_empty());
+                        diag.api.query = "block.".into();
+                        assert_eq!(diag.api.completions(), ["block.method"]);
+                        diag.api.query = "client.".into();
+                        assert_eq!(diag.api.completions(), ["client.action"]);
+                        ticket
+                    })
+                    .unwrap()
+                });
+                for (method, payload, expected) in [
+                    ("session.list", json!({}), json!({"sessions":[]})),
+                    (
+                        "block.method",
+                        json!({"session_id":SESSION, "block_id":BLOCK, "method":"ports", "args":{}}),
+                        json!({"value":"normal-block"}),
+                    ),
+                    (
+                        "client.action",
+                        json!({"session_id":SESSION, "block_id":BLOCK, "action":"fixture.benign", "args":{}}),
+                        json!({"client_actions":[], "result":{"value":"normal-action"}}),
+                    ),
+                ] {
+                    app.update(|cx| {
+                        diag.update(cx, |diag, window, cx| {
+                            diag.api.method_input.update(cx, |input, cx| input.set_value(method, window, cx));
+                            diag.api
+                                .payload_input
+                                .update(cx, |input, cx| input.set_value(payload.to_string(), window, cx));
+                            diag.send(ticket, window, cx);
+                            assert!(diag.selection.pending_call().is_some());
+                        })
+                        .unwrap();
+                    });
+                    settle(app);
+                    app.update(|cx| {
+                        let call = &diag.read(cx).unwrap().selection.log.calls[0];
+                        assert_eq!(call.method, method);
+                        assert_eq!(call.outcome, Outcome::Reply);
+                        assert_eq!(serde_json::from_str::<Value>(&call.text).unwrap(), expected);
+                    });
+                }
+                app.update(|cx| {
+                    diag.update(cx, |diag, _, cx| {
+                        let history = format!("{:?}", diag.selection.log);
+                        assert_private_absent(&history);
+                        assert!(!history.contains("fixture.py") && !history.contains("--restored"));
+                        for call in diag.selection.log.calls.clone() {
+                            for text in std::iter::once(call.text).chain(call.details) {
+                                assert_private_absent(&model::fenced_code(&text));
+                                diag.copy(text.clone(), "fixture reply", cx);
+                                let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+                                assert_eq!(copied, text);
+                                assert_private_absent(&copied);
+                            }
+                        }
+                    })
+                    .unwrap();
+                });
+                control.close();
+                rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), control.wait_closed()).await })
+                    .unwrap();
+                app.update(|cx| {
+                    diag.update(cx, |diag, window, cx| {
+                        diag.api.method_input.update(cx, |input, cx| input.set_value("fixture.offline", window, cx));
+                        diag.api.payload_input.update(cx, |input, cx| input.set_value("", window, cx));
+                        assert!(diag.live_workspace(ticket, cx).is_none());
+                        diag.send(ticket, window, cx);
+                        assert!(diag.selection.ticket().is_none());
+                        assert!(diag.selection.pending_call().is_none());
+                    })
+                    .unwrap();
+                });
+                let transcript = requests.lock().unwrap();
+                assert!(transcript.iter().any(|request| request["method"] == "session.list"));
+                assert!(transcript.iter().any(|request| request["method"] == "block.method"));
+                assert!(transcript.iter().any(|request| request["method"] == "client.action"));
+                assert_eq!(
+                    transcript
+                        .iter()
+                        .filter(|request| {
+                            rex_core::program_resume::is_details_request(
+                                request["method"].as_str().unwrap(),
+                                &request["payload"],
+                            )
+                        })
+                        .count(),
+                    0,
+                    "generic console lookup reached the fixture"
+                );
+                assert!(transcript.iter().all(|request| request["method"] != "fixture.offline"));
+                responder.abort();
+            },
+        );
     }
 
     #[::core::prelude::v1::test]

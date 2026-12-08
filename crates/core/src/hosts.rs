@@ -559,6 +559,7 @@ fn map_one_shot_error(err: OneShotError) -> HostsError {
     match err {
         OneShotError::Rpc { code, message, status } => map_rpc_error(&code, &message, status),
         OneShotError::TooLarge(_) => HostsError::TooLarge,
+        OneShotError::ProgramResumePrivate => HostsError::Connect(ProbeError::Unavailable),
         OneShotError::Probe(probe) | OneShotError::BareHost { reason: probe, .. } => HostsError::Connect(probe),
         OneShotError::Unanswered(probe) => HostsError::Unanswered(probe),
     }

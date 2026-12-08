@@ -3996,6 +3996,11 @@ mod tests {
 
     #[tokio::test]
     async fn resume_lookup_is_deliberate_revision_gated_and_pane_scoped() {
+        let fixture = rex_core::program_resume::stable_r31_fixture();
+        let reply = &fixture["direct_reply"];
+        assert_eq!(reply["records"][0]["env"][0], "LAB_ALPHA=lab=only");
+        assert_eq!(reply["records"][0]["env"][1], "LAB_FAKE_TOKEN=sk-test-SYNTHETIC-0000");
+        // Replay the r31 payload without offering an unqualified revision.
         for revision in [20, 21, 22, 23, 24, 27, 28, 29, 30] {
             let (listener, endpoint) = Peer::listen().await;
             let (connected, mut peer) =
@@ -4013,7 +4018,9 @@ mod tests {
                 data_tx,
                 msg_tx,
             );
+            assert_eq!(ctl.connection_info().unwrap().revision, revision);
             app.render_to(&mut Vec::new()).unwrap();
+            no_request(&mut peer).await;
             app.open_resume(CommandContext { connection: Some(1), layout_epoch: None });
             if revision < 24 {
                 assert!(matches!(&app.overlay, Some(Overlay::Resume(r)) if r.lines[0].contains("unavailable")));
@@ -4033,12 +4040,39 @@ mod tests {
                 } else {
                     request
                 };
-                peer.answer(&request, json!({"records":[{"program":"demo", "command":["demo", "secret-argument"], "trusted":true, "rule":"demo"}]})).await;
+                peer.answer(&request, reply.clone()).await;
                 let msg = msgs.recv().await.unwrap();
                 app.on_msg(msg);
                 let Some(Overlay::Resume(r)) = &app.overlay else { panic!("missing overlay") };
-                assert!(r.lines.join(" ").contains("Trusted"));
-                assert!(!r.lines.join(" ").contains("secret-argument"));
+                let lines = r.lines.join("\n");
+                assert!(lines.contains("resume-demo"));
+                let source = if revision < 27 { "Source not supplied" } else { "Reported" };
+                assert!(lines.contains(&format!("{source} · Chosen · Trusted")));
+                assert!(lines.contains("2000-01-01T00:00:00Z"));
+                let mut output = Vec::new();
+                app.render_to(&mut output).unwrap();
+                let output = String::from_utf8(output).unwrap();
+                let frame = app.prev.as_ref().unwrap();
+                let rendered = (0..frame.rows)
+                    .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(rendered.contains("resume-demo"));
+                assert!(rendered.contains("Chosen · Trusted"));
+                for surface in [&lines, &rendered, &output] {
+                    for private in [
+                        "LAB_ALPHA",
+                        "lab=only",
+                        "LAB_FAKE_TOKEN",
+                        "sk-test-SYNTHETIC-0000",
+                        "-I",
+                        "fixture.py",
+                        "--restored",
+                    ] {
+                        assert!(!surface.contains(private), "private detail reached the TUI: {private}");
+                    }
+                }
+                no_request(&mut peer).await;
                 peer.send(json!({"type":"event", "seq":1, "payload":{"type":"session_event", "payload":{"session_id":"session:00000000-0000-7000-8000-000000000001", "event":{"type":"block_event", "payload":{"block_id":"block:00000000-0000-7000-8000-000000000001", "creator_name":"com.superlogical.terminal", "name":"program_resume_changed", "payload":{"reason":"clear", "records":[]}}}}}})).await;
                 peer.send(json!({"type":"event", "seq":2, "payload":{"type":"barrier"}})).await;
                 assert!(
@@ -4046,6 +4080,7 @@ mod tests {
                 );
                 app.check_resume();
                 assert!(app.overlay.is_none());
+                no_request(&mut peer).await;
                 app.open_resume(CommandContext { connection: Some(1), layout_epoch: None });
                 let request = peer.next().await;
                 app.on_view(

@@ -431,7 +431,11 @@ pub fn rpc_error_kind(err: &anyhow::Error) -> Option<RpcKind> {
 
 /// Whether the server reports an unknown RPC method, not a contextual refusal.
 pub fn is_method_missing(err: &anyhow::Error) -> bool {
-    matches!(rpc_error_code(err), Some("method_not_found" | "unknown_method"))
+    is_missing_method_code(rpc_error_code(err))
+}
+
+fn is_missing_method_code(code: Option<&str>) -> bool {
+    matches!(code, Some("method_not_found" | "unknown_method"))
 }
 
 /// Whether the server refused the method as unavailable for this request.
@@ -458,6 +462,7 @@ pub enum OneShotError {
         status: Option<u16>,
     },
     TooLarge(RequestTooLarge),
+    ProgramResumePrivate,
     /// The connection failed before the request went out.
     Probe(ProbeError),
     /// The connection failed during bare-host resolution, with a safe UI message.
@@ -481,7 +486,7 @@ impl OneShotError {
     pub fn into_probe_error(self) -> ProbeError {
         match self {
             Self::Rpc { code, status, .. } => RpcKind::classify(&code, status).probe_error(),
-            Self::TooLarge(_) => ProbeError::Unavailable,
+            Self::TooLarge(_) | Self::ProgramResumePrivate => ProbeError::Unavailable,
             Self::Probe(reason) | Self::Unanswered(reason) | Self::BareHost { reason, .. } => reason,
         }
     }
@@ -493,6 +498,7 @@ impl std::fmt::Display for OneShotError {
             Self::Rpc { code, message, .. } if message.is_empty() => write!(f, "RPC error ({code})"),
             Self::Rpc { code, message, .. } => write!(f, "{code}: {message}"),
             Self::TooLarge(err) => err.fmt(f),
+            Self::ProgramResumePrivate => f.write_str(program_resume::LOOKUP_REFUSAL),
             Self::Probe(err) | Self::Unanswered(err) => err.fmt(f),
             Self::BareHost { message, .. } => f.write_str(message),
         }
@@ -635,8 +641,20 @@ pub enum Event {
 type Reply = (Value, u64);
 type Pending = Arc<Mutex<HashMap<String, PendingReply>>>;
 
+enum PendingAnswer {
+    Generic(oneshot::Sender<Result<Reply>>),
+    ProgramResume { revision: u64, sender: oneshot::Sender<ProgramResumeAnswer> },
+}
+
+#[derive(Debug)]
+enum ProgramResumeAnswer {
+    Details(program_resume::Details),
+    MethodUnavailable,
+    Unavailable,
+}
+
 struct PendingReply {
-    answer: oneshot::Sender<Result<Reply>>,
+    answer: PendingAnswer,
     // A generation-bound request still in the queue cannot be written after
     // that generation ends. Once a write begins, losing its reply is ambiguous.
     unsent: bool,
@@ -644,8 +662,14 @@ struct PendingReply {
 
 impl PendingReply {
     fn disconnect(self) {
-        if self.unsent {
-            let _ = self.answer.send(Err(NotSubmitted("connection changed before the request was sent".into()).into()));
+        match self.answer {
+            PendingAnswer::Generic(sender) if self.unsent => {
+                let _ = sender.send(Err(NotSubmitted("connection changed before the request was sent".into()).into()));
+            }
+            PendingAnswer::ProgramResume { sender, .. } => {
+                let _ = sender.send(ProgramResumeAnswer::Unavailable);
+            }
+            PendingAnswer::Generic(_) => {}
         }
     }
 }
@@ -993,6 +1017,55 @@ impl Control {
         &self.program_resume
     }
 
+    /// Returns true once the server has reported that the details method is missing.
+    pub fn program_resume_details_refused(&self, connection: u64) -> bool {
+        self.program_resume.details_refused(connection)
+    }
+
+    /// Starts one deliberate, connection-pinned lookup. There is no lookup on
+    /// older revisions and no retry. Only decoded details can leave ingress.
+    pub fn request_program_resume(
+        &self,
+        connection: u64,
+        session: &str,
+        block: &str,
+    ) -> Option<impl Future<Output = Option<program_resume::Details>> + Send + use<>> {
+        let revision = self.info_on_connection(connection).ok()?.revision;
+        if revision < program_resume::MIN_REVISION || self.program_resume_details_refused(connection) {
+            return None;
+        }
+        let method = program_resume::METHOD;
+        let deadline = Instant::now() + self.deadline(method);
+        let (sender, receiver) = oneshot::channel();
+        let waiter = self
+            .start(
+                method,
+                json!({"session_id": session, "block_id": block, "args": {}}),
+                Some(PendingAnswer::ProgramResume { revision, sender }),
+                Some(connection),
+                None,
+            )
+            .map(|id| Waiter { id, pending: self.pending.clone() });
+        let model = self.program_resume.clone();
+        Some(async move {
+            let _waiter = waiter.ok()?;
+            let result = tokio::time::timeout_at(deadline, receiver).await.ok()?.ok()?;
+            // A ready response can win a timeout poll after the deadline.
+            if Instant::now() >= deadline {
+                return None;
+            }
+            match result {
+                ProgramResumeAnswer::Details(details) => Some(details),
+                ProgramResumeAnswer::MethodUnavailable => {
+                    // Other refusals can apply to just this pane.
+                    model.refuse_details(connection);
+                    None
+                }
+                ProgramResumeAnswer::Unavailable => None,
+            }
+        })
+    }
+
     /// Which connection this is, counting from 1; it changes each time the
     /// supervisor connects again, before calls work again.
     pub fn connection(&self) -> u64 {
@@ -1112,7 +1185,7 @@ impl Control {
         async move { Ok(reply.await?.0) }
     }
 
-    pub(crate) fn deadline(&self, method: &str) -> Duration {
+    fn deadline(&self, method: &str) -> Duration {
         SLOW_METHODS.iter().find(|(m, _)| *m == method).map_or(self.answer_within, |&(_, d)| d)
     }
 
@@ -1127,7 +1200,7 @@ impl Control {
     ) -> impl Future<Output = Result<Reply>> + Send + use<> {
         let (tx, mut rx) = oneshot::channel();
         let waiter = self
-            .start(method, payload, Some(tx), connection, dispatched)
+            .start(method, payload, Some(PendingAnswer::Generic(tx)), connection, dispatched)
             .map(|id| Waiter { id, pending: self.pending.clone() });
         let method = method.to_owned();
         async move {
@@ -1163,10 +1236,15 @@ impl Control {
         &self,
         method: &str,
         payload: Value,
-        waiter: Option<oneshot::Sender<Result<Reply>>>,
+        waiter: Option<PendingAnswer>,
         connection: Option<u64>,
         dispatched: Option<oneshot::Sender<()>>,
     ) -> Result<String> {
+        if program_resume::is_details_request(method, &payload)
+            && !(method == program_resume::METHOD && matches!(waiter, Some(PendingAnswer::ProgramResume { .. })))
+        {
+            return Err(NotSubmitted(program_resume::LOOKUP_REFUSAL.into()).into());
+        }
         // A request queued while disconnected would run after the client
         // has read the state again, against a state it never saw.
         let (connection, limit) = {
@@ -1227,6 +1305,9 @@ pub async fn one_shot_call_detailed(
     payload: Value,
     timeout: Duration,
 ) -> std::result::Result<(ConnectionInfo, Value), OneShotError> {
+    if program_resume::is_details_request(method, &payload) {
+        return Err(OneShotError::ProgramResumePrivate);
+    }
     let deadline = Instant::now() + timeout;
     let label = label.map(str::trim).filter(|s| !s.is_empty());
     let (mut ws, welcome, _, _) =
@@ -1655,11 +1736,28 @@ impl Supervisor {
                 let id = v["id"].as_str().unwrap_or_default();
                 let waiter = self.pending.lock().unwrap().remove(id);
                 if let Some(w) = waiter {
-                    let r = match v.get("error").filter(|e| !e.is_null()) {
-                        Some(err) => Err(RpcFailure::parse(err).into()),
-                        None => Ok((v["payload"].clone(), v["seq"].as_u64().unwrap_or(0))),
-                    };
-                    let _ = w.answer.send(r);
+                    let error = v.get("error").filter(|e| !e.is_null());
+                    match w.answer {
+                        PendingAnswer::Generic(sender) => {
+                            let reply = match error {
+                                Some(err) => Err(RpcFailure::parse(err).into()),
+                                None => Ok((v["payload"].clone(), v["seq"].as_u64().unwrap_or(0))),
+                            };
+                            let _ = sender.send(reply);
+                        }
+                        PendingAnswer::ProgramResume { revision, sender } => {
+                            let reply = match error {
+                                Some(err) if is_missing_method_code(err["code"].as_str()) => {
+                                    ProgramResumeAnswer::MethodUnavailable
+                                }
+                                Some(_) => ProgramResumeAnswer::Unavailable,
+                                None => program_resume::Details::decode(&v["payload"], revision)
+                                    .map_or(ProgramResumeAnswer::Unavailable, ProgramResumeAnswer::Details),
+                            };
+                            drop(v);
+                            let _ = sender.send(reply);
+                        }
+                    }
                 }
             }
             Some("event") => {
@@ -2270,7 +2368,10 @@ pub(crate) mod tests {
             // Simulate a send racing reconnect after the caller-side generation check.
             let (answer, discarded) = oneshot::channel();
             let (sent, receipt) = oneshot::channel();
-            ctl.pending.lock().unwrap().insert("stale".into(), PendingReply { answer, unsent: true });
+            ctl.pending
+                .lock()
+                .unwrap()
+                .insert("stale".into(), PendingReply { answer: PendingAnswer::Generic(answer), unsent: true });
             ctl.out
                 .send(Outgoing::Request {
                     id: "stale".into(),
@@ -2383,6 +2484,127 @@ pub(crate) mod tests {
             assert!(!is_outcome_unknown(&error));
         }
         assert_eq!(rpc_error_status(&anyhow!(RpcFailure::parse(&json!({"status":"403"})))), None);
+    }
+
+    #[tokio::test]
+    async fn generic_requests_and_sends_keep_private_lookups_off_the_wire() {
+        for revision in [20, 30] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let peer = async {
+                let mut ws = accept_revision(&listener, revision, 31).await;
+                let request = next_request(&mut ws).await;
+                assert_eq!(request["method"], "block.method");
+                assert_eq!(request["payload"]["method"], "program_resume_records_summary");
+                answer(&mut ws, &request, json!("first")).await;
+                let request = next_request(&mut ws).await;
+                assert_eq!(request["method"], "client.action");
+                assert_eq!(request["payload"]["action"], "fixture.benign");
+                ws.send(Message::text(
+                    json!({"type":"response", "id":request["id"],
+                    "error":{"code":"not_found", "status":404, "message":"normal RPC error"}})
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+                assert!(ws.next().await.unwrap().unwrap().is_close());
+            };
+            let client = async {
+                let (ctl, _) = connect_for_creation_tests(&endpoint, revision).await;
+                let generation = ctl.connection();
+                let mut lookups = Vec::new();
+                for name in [program_resume::METHOD, "program_resume_records"] {
+                    for spelling in [name.to_owned(), format!(" {} ", name.to_ascii_uppercase())] {
+                        lookups.push((spelling.clone(), json!({"args": {"fixture-payload-canary": true}})));
+                        lookups.push((" BLOCK.METHOD ".into(), json!({"method": spelling})));
+                        lookups.push(("client.action".into(), json!({"action": spelling})));
+                    }
+                }
+                for (method, payload) in lookups {
+                    for err in [
+                        ctl.request(&method, payload.clone()).await.unwrap_err(),
+                        ctl.request_on_connection(generation, &method, payload.clone()).await.unwrap_err(),
+                    ] {
+                        assert!(is_not_submitted(&err));
+                        assert_eq!(err.to_string(), program_resume::LOOKUP_REFUSAL);
+                    }
+                    ctl.send(&method, payload.clone());
+                    ctl.send_on_connection(generation, &method, payload);
+                }
+                let first = ctl.request("block.method", json!({"method":"program_resume_records_summary"}));
+                let second = ctl.request("client.action", json!({"action":"fixture.benign"}));
+                let err = second.await.unwrap_err();
+                assert_eq!(rpc_error_details(&err), Some(("not_found", Some(404), "normal RPC error")));
+                assert_eq!(first.await.unwrap(), "first");
+                ctl.close();
+            };
+            tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(peer, client) }).await.unwrap();
+        }
+        let err = one_shot_call_detailed(
+            "http://127.0.0.1:0",
+            "fixture",
+            None,
+            "client.action",
+            json!({"action":program_resume::METHOD}),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, OneShotError::ProgramResumePrivate);
+        assert_eq!(err.to_string(), program_resume::LOOKUP_REFUSAL);
+    }
+
+    #[tokio::test]
+    async fn program_resume_ingress_delivers_only_typed_answers() {
+        let wire = program_resume::stable_r31_fixture();
+        let mut payload = wire["direct_reply"].clone();
+        payload["records"][0]["future"] = json!("future-field-canary");
+        let (endpoint, peer) = serve_one(move |mut ws| async move {
+            for (code, block) in [(None, "b1"), (Some("private-code-canary"), "b2"), (Some("method_not_found"), "b3")] {
+                let request = next_request(&mut ws).await;
+                assert_eq!(request["method"], program_resume::METHOD);
+                assert_eq!(request["payload"], json!({"session_id":"s", "block_id":block, "args":{}}));
+                if let Some(code) = code {
+                    ws.send(Message::text(
+                        json!({"type":"response", "id":request["id"],
+                        "error":{"code":code, "message":"private-error-canary"}})
+                        .to_string(),
+                    ))
+                    .await
+                    .unwrap();
+                } else {
+                    answer(&mut ws, &request, payload.clone()).await;
+                }
+            }
+            assert!(ws.next().await.unwrap().unwrap().is_close());
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (ctl, _events) = Control::connect_as(&endpoint, "fixture").await.unwrap();
+            let connection = ctl.connection();
+            let lookup = ctl.request_program_resume(connection, "s", "b1").unwrap();
+            assert!(matches!(
+                ctl.pending.lock().unwrap().values().next(),
+                Some(PendingReply { answer: PendingAnswer::ProgramResume { revision: 30, .. }, .. })
+            ));
+            let details = lookup.await.unwrap();
+            assert_eq!(details.records[0].program.as_deref(), Some("resume-demo"));
+            assert_eq!(details.arguments[0].lines, ["-I", "fixture.py", "--restored"]);
+            let output = format!("{details:?} {:?}", details.arguments[0].lines);
+            for canary in ["LAB_ALPHA", "lab=only", "LAB_FAKE_TOKEN", "sk-test-SYNTHETIC-0000", "future-field-canary"] {
+                assert!(!output.contains(canary));
+            }
+            assert!(ctl.request_program_resume(connection, "s", "b2").unwrap().await.is_none());
+            assert!(!ctl.program_resume_details_refused(connection));
+            assert!(ctl.request_program_resume(connection, "s", "b3").unwrap().await.is_none());
+            assert!(ctl.program_resume_details_refused(connection));
+            assert!(ctl.request_program_resume(connection, "s", "b4").is_none());
+            assert!(ctl.pending.lock().unwrap().is_empty());
+            ctl.close();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -976,6 +976,152 @@ mod receipt_tests {
     use serde_json::json;
 
     #[::core::prelude::v1::test]
+    fn resume_event_and_deliberate_lookup_do_not_enter_copy_receipt_or_saved_state() {
+        use futures::{SinkExt, StreamExt};
+        use serde_json::Value;
+        use tokio_tungstenite::tungstenite::Message;
+
+        crate::workspace::tests::with_test_clipboard_workspace_configured(
+            module_path!(),
+            "resume_event_and_deliberate_lookup_do_not_enter_copy_receipt_or_saved_state",
+            |child, _| {
+                child.env("REX_OX_API_REVISION", "30");
+            },
+            |handle, app| {
+                let fixture = rex_core::program_resume::stable_r31_fixture();
+                let session_event = &fixture["live_event"]["payload"]["payload"];
+                let session_id = session_event["session_id"].as_str().unwrap();
+                let block_id = session_event["event"]["payload"]["block_id"].as_str().unwrap();
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let (ctl, mut events, mut peer) = rt.block_on(async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                    let (control, peer) = tokio::join!(
+                        rex_core::control::Control::connect_as(&endpoint, "fixture"),
+                        accept_test_peer(&listener, false),
+                    );
+                    let (ctl, events) = control.unwrap();
+                    (ctl, events, peer)
+                });
+                assert_eq!(ctl.connection_info().unwrap().revision, 30);
+                app.update(|cx| {
+                    handle
+                        .update(cx, |ws, _, cx| {
+                            install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
+                            ws.start_receipt(ws.receipt_destination(handle.window_id(), cx.entity_id()), cx).unwrap();
+                        })
+                        .unwrap();
+                });
+                let scratch = tempfile::tempdir().unwrap();
+                let mut capture = |directory: &std::path::Path| {
+                    app.update(|cx| {
+                        handle
+                            .update(cx, |ws, window, cx| {
+                                let expected = ws.report(window);
+                                ws.command_in(Command::CopyVersionInfo, window, cx);
+                                let version = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+                                assert_eq!(version, expected.version_info());
+                                ws.command_in(Command::CopyDebugInfo, window, cx);
+                                let debug = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+                                assert_eq!(debug, expected.debug_info());
+                                let receipt = ws.copy_receipt().unwrap();
+                                assert_eq!(phases(ws), ["connected C1"]);
+
+                                let settings_path = directory.join("settings.json");
+                                ws.settings.save_to_path(&settings_path).unwrap();
+                                let settings = std::fs::read_to_string(settings_path).unwrap();
+                                let last = crate::last_session::LastSession {
+                                    server: ws.endpoint().to_owned(),
+                                    session_id: ws.shown_id().to_owned(),
+                                };
+                                let state_path = directory.join("last-session.json");
+                                crate::last_session::store_at(&state_path, &last).unwrap();
+                                let state = std::fs::read_to_string(state_path).unwrap();
+                                assert_eq!(
+                                    serde_json::from_str::<Value>(&state).unwrap(),
+                                    json!({"server": last.server, "session_id": last.session_id}),
+                                );
+                                (version, debug, receipt, settings, state, ws.settings.to_json())
+                            })
+                            .unwrap()
+                    })
+                };
+                let before = capture(&scratch.path().join("before"));
+                rt.block_on(async {
+                    assert!(tokio::time::timeout(Duration::from_millis(50), peer.next()).await.is_err());
+                });
+
+                let mut event = fixture["live_event"].clone();
+                // A live event must stay private even if a peer adds reply-only fields.
+                let live = &mut event["payload"]["payload"]["event"]["payload"]["payload"];
+                live["records"][0]["env"] = fixture["direct_reply"]["records"][0]["env"].clone();
+                live["records"][0]["future"] = json!("LAB_UNKNOWN_FUTURE_CANARY");
+                let lookup = ctl.request_program_resume(ctl.connection(), session_id, block_id).unwrap();
+                let (details, ()) = rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        tokio::join!(lookup, async {
+                            peer.send(Message::text(event.to_string())).await.unwrap();
+                            let request = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                            let request: Value = serde_json::from_str(&request).unwrap();
+                            assert_eq!(request["method"], "com.superlogical.terminal.program_resume_records");
+                            assert_eq!(
+                                request["payload"],
+                                json!({
+                                    "session_id": session_id, "block_id": block_id, "args": {},
+                                })
+                            );
+                            peer.send(Message::text(
+                                json!({
+                                    "type": "response", "seq": 2, "id": request["id"],
+                                    "payload": fixture["direct_reply"],
+                                })
+                                .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                        })
+                    })
+                    .await
+                    .unwrap()
+                });
+                let details = details.expect("the deliberate typed lookup must succeed");
+                assert_eq!(details.records.len(), 1);
+                assert_eq!(details.arguments[0].lines, ["-I", "fixture.py", "--restored"]);
+                assert!(matches!(
+                    ctl.program_resume().state(session_id, block_id),
+                    rex_core::program_resume::State::Present { .. }
+                ));
+                assert!(matches!(events.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+                let after = capture(&scratch.path().join("after"));
+                assert_eq!(
+                    after, before,
+                    "only explicit connection and local environment fields may be copied or saved"
+                );
+                for text in [&after.0, &after.1, &after.2, &after.3, &after.4, &after.5.to_string()] {
+                    for private in [
+                        "LAB_FAKE_TOKEN",
+                        "sk-test-SYNTHETIC-0000",
+                        "LAB_ALPHA",
+                        "lab=only",
+                        "LAB_UNKNOWN_FUTURE_CANARY",
+                        "resume-demo",
+                        "fixture.py",
+                        "--restored",
+                    ] {
+                        assert!(!text.contains(private), "{text}");
+                    }
+                }
+                rt.block_on(async {
+                    assert!(
+                        tokio::time::timeout(Duration::from_millis(50), peer.next()).await.is_err(),
+                        "copying reports, the receipt and client state must not query Program Resume"
+                    );
+                });
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
     fn receipt_expiry_timer_wakes_without_traffic() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let fd = receipt_timer(boot_time(), rt.handle()).unwrap();

@@ -9,6 +9,9 @@ use serde_json::Value;
 
 use crate::{glyphs::Glyph, settings_window::model::format_server_uptime};
 
+pub(super) const PRIVATE_DETAILS_REFUSAL: &str =
+    "Program Resume lookups return private data and can't be sent from here.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Binary,
@@ -482,7 +485,7 @@ pub(super) fn manages_device_pairing(method: &str) -> bool {
 }
 
 /// The console's methods from `help.all`, sorted and free of duplicates.
-/// The catalog can include pairing methods even on an older negotiated revision.
+/// The catalog can include restricted methods even on an older negotiated revision.
 pub fn method_names(help: &Value) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for method in help["methods"].as_array().into_iter().flatten() {
@@ -498,7 +501,7 @@ pub fn method_names(help: &Value) -> Vec<String> {
             }
         }
     }
-    names.retain(|name| !manages_device_pairing(name));
+    names.retain(|name| !manages_device_pairing(name) && !rex_core::program_resume::is_details_method(name));
     names.sort();
     names.dedup();
     names
@@ -898,6 +901,40 @@ mod tests {
         assert!(completions("pairing", &methods, 8).is_empty());
         assert_eq!(completions("server.", &methods, 8), ["server.status"]);
         assert_eq!(completions("session.", &methods, 8), ["session.bootstrap"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_catalog_cannot_offer_private_details_but_keeps_wrappers_and_unrelated_names() {
+        let help = serde_json::json!({
+            "methods": [
+                {"name": "program_resume_records"},
+                {"name": "com.superlogical.terminal.program_resume_records"},
+                {"name": " PROGRAM_RESUME_RECORDS "},
+                {"name": " COM.SUPERLOGICAL.TERMINAL.PROGRAM_RESUME_RECORDS "},
+                {"name": "block.method"},
+                {"name": "client.action"},
+                {"name": "custom.program_resume_records_summary"}
+            ],
+            "block_types": [{"methods": [
+                {"name": "program_resume_records"},
+                {"name": "details", "invoke": {"method": "com.superlogical.terminal.program_resume_records"}},
+                {"name": "details", "invoke": {"method": " PROGRAM_RESUME_RECORDS "}},
+                {"name": "read", "invoke": {"method": "com.superlogical.terminal.read"}}
+            ]}]
+        });
+        let methods = method_names(&help);
+        assert_eq!(
+            methods,
+            [
+                "block.method",
+                "client.action",
+                "com.superlogical.terminal.read",
+                "custom.program_resume_records_summary"
+            ]
+        );
+        assert_eq!(completions("program_resume", &methods, 8), ["custom.program_resume_records_summary"]);
+        assert_eq!(completions("block.", &methods, 8), ["block.method"]);
+        assert_eq!(completions("client.", &methods, 8), ["client.action"]);
     }
 
     #[::core::prelude::v1::test]

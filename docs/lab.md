@@ -2645,8 +2645,9 @@ The relay logs each connection, stall and held reply to `logs/relay.log`.
 The lost-reply gate logs only its phase and the relay's connection number,
 not the configured method, wire IDs, request data or reply data.
 `relay start --audit-resume` also logs the negotiated revision, allowlisted
-request names, pseudonymous block tags and Program Resume event counts. It
-never dumps request or reply bodies, resume commands or credentials. Use
+request names, pseudonymous block tags and Program Resume event counts. For
+each Program Resume records reply it logs how many records there are and how
+many are chosen, trusted, or carry commands or `env`. It never dumps request or reply bodies, resume commands or credentials. Use
 normal `lab rex` (without `--relay`) for test setup so the audit covers only
 GUI traffic.
 
