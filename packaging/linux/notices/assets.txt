@@ -1,7 +1,7 @@
 App chrome embeds the selected outlines in crates/gui/src/icons.rs and the
 fallback set from gpui-kit-assets. The Lucide ISC and Feather MIT terms and
 copyrights appear below with gpui-kit-assets (LICENSE-LUCIDE). Lucide 1.43.0
-supplies 137 byte-identical SVGs and six retained variants: close.svg,
+supplies 142 byte-identical SVGs and six retained variants: close.svg,
 dash.svg, inspector.svg, sort-ascending.svg, sort-descending.svg and
 star-fill.svg. The crate also embeds five retained GPUI drawings
 (resize-corner.svg, window-close.svg, window-maximize.svg, window-minimize.svg

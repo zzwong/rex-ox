@@ -29,6 +29,7 @@ icon_assets!(
         ArrowUpRight,
         Ban,
         Bell,
+        BookOpen,
         Check,
         ChevronDown,
         ChevronLeft,
@@ -39,10 +40,13 @@ icon_assets!(
         Clock,
         Cloud,
         Code,
+        Coffee,
         Columns2,
+        Container,
         Command,
         Copy,
         Database,
+        Download,
         Ellipsis,
         Eraser,
         ExternalLink,
@@ -51,6 +55,7 @@ icon_assets!(
         FolderOpen,
         GitBranch,
         Globe,
+        Hourglass,
         LassoSelect,
         Laptop,
         Layers2,
@@ -76,6 +81,7 @@ icon_assets!(
         Plus,
         RotateCcw,
         Rows2,
+        ScrollText,
         Search,
         Server,
         Settings2,
@@ -249,6 +255,23 @@ mod tests {
     #[test]
     fn tiled_drag_handle_uses_a_bundled_icon() {
         assert!(matches!(RexIcons.load(&IconName::Move.path()).unwrap(), Some(Cow::Borrowed(_))));
+    }
+
+    #[test]
+    fn shell_icons_are_listed_and_load_from_the_selected_assets() {
+        for name in [
+            IconName::Activity,
+            IconName::BookOpen,
+            IconName::Hourglass,
+            IconName::ScrollText,
+            IconName::Coffee,
+            IconName::Container,
+            IconName::Download,
+        ] {
+            let path = name.path();
+            assert!(RexIcons.list("").unwrap().contains(&path), "{path}");
+            assert!(matches!(RexIcons.load(&path).unwrap(), Some(Cow::Borrowed(bytes)) if !bytes.is_empty()), "{path}");
+        }
     }
 
     #[test]

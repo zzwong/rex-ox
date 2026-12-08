@@ -176,4 +176,36 @@ fn lua_header_paints_failed_fallback_and_ready_artwork_above_the_veil() {
     check(&mut app, true, false);
     app.run_until_parked();
     check(&mut app, true, true);
+
+    app.update_window(window.into(), |root, window, cx| {
+        let workspace = root.downcast::<HeaderScene>().unwrap().read(cx).0.clone();
+        let capture = |window: &Window, cx: &App| {
+            let pane = workspace.read(cx).painted_bounds(SHELL).unwrap();
+            let scene = probe.capture(window);
+            let [(_, glyph)] = header_glyphs(&scene.glyphs, pane, window.scale_factor())[..] else {
+                panic!("expected one shell title glyph");
+            };
+            *glyph
+        };
+        let plain = capture(window, cx);
+        workspace.update(cx, |ws, _| {
+            ws.settings.show_tab_icons = 0;
+            ws.activity.apply_front(SESSION, SHELL, &json!({"foreground":{"pid":43,"name":"sleep"}}), 2);
+        });
+        for &shell in crate::settings::ShellIconTheme::ALL {
+            for &tint in TabIconColor::ALL {
+                workspace.update(cx, |ws, _| {
+                    ws.settings.shell_icon_theme = shell;
+                    ws.settings.tab_icon_color = tint;
+                });
+                window.draw(cx).clear(cx);
+                let role = capture(window, cx);
+                assert_ne!(role.tile, plain.tile);
+                assert_eq!(role.bounds, plain.bounds);
+                assert_eq!(role.color, plain.color);
+                assert_eq!(role.content_mask, plain.content_mask);
+            }
+        }
+    })
+    .unwrap();
 }

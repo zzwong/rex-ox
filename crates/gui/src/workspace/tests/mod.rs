@@ -536,6 +536,30 @@ pub(crate) fn destroy_test_shown(ws: &mut Workspace, window: &mut Window, cx: &m
 }
 
 #[::core::prelude::v1::test]
+fn a_shell_command_exit_invalidates_the_open_anything_picker() {
+    use crate::{activity::TabMark, palette::Mode, shell_roles::ShellRole};
+
+    with_test_workspace(module_path!(), "a_shell_command_exit_invalidates_the_open_anything_picker", |ws, app| {
+        ws.update(app, |ws, window, cx| {
+            let process = |pid, name| json!({"foreground":{"pid":pid,"name":name}});
+            let event = |pid, name| json!({"name":"process_changed","block_id":"b","payload":process(pid, name)});
+            show_test_session(ws, "sample");
+            ws.activity.load_front("sample", "b", &process(11, "sleep"), 2);
+            assert_eq!(ws.activity.tab_mark("b"), Some(TabMark::Shell(ShellRole::Sleep)));
+            ws.open_palette(Mode::Anything, window, cx);
+            ws.palette.as_mut().unwrap().stale = false;
+
+            ws.on_block_event(1, &event(10, "sh"), (1, Instant::now(), window), cx);
+            assert!(!ws.palette.as_ref().unwrap().stale, "an older sample leaves the picker alone");
+            ws.on_block_event(3, &event(10, "sh"), (1, Instant::now(), window), cx);
+            assert!(ws.palette.as_ref().unwrap().stale);
+            assert_eq!(ws.activity.tab_mark("b"), None);
+        })
+        .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_live_socket_is_neither_an_observed_back_nor_direct_attachment() {
     with_test_workspace(
         module_path!(),

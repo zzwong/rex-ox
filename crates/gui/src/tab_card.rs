@@ -386,7 +386,10 @@ mod tests {
             }),
             2,
         );
+        assert_eq!(running.tab_mark("b"), Some(crate::activity::TabMark::Shell(crate::shell_roles::ShellRole::Sleep)));
         assert_eq!(text(&running), ("sleep".to_owned(), Some("/var/tmp".to_owned())), "home kept from the read");
+        let lines = activity_lines(running.terminals.get("b"), &record("working", None, Some(25)));
+        assert_eq!(lines[0], RowLine::Process { text: "sleep".to_owned(), progress: Some(25) });
         running.apply_front(
             "s",
             "b",

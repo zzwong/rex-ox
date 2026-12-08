@@ -2436,8 +2436,10 @@ impl Workspace {
                 self.on_shown_program_status(seq, ev, fields, name, cx);
             }
             Some("process_changed") => {
-                if let Some(block) = ev["block_id"].as_str() {
-                    self.activity.apply_front(self.displayed.shown_id(), block, fields, seq);
+                if let Some(block) = ev["block_id"].as_str()
+                    && self.activity.apply_front(self.displayed.shown_id(), block, fields, seq)
+                {
+                    self.invalidate_anything();
                     self.sync_pane_window_title(block, cx);
                 }
             }

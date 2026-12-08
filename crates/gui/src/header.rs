@@ -558,7 +558,11 @@ impl Workspace {
         if view != rex_core::block_view::View::Terminal {
             return None;
         }
-        let p = self.activity.program(block)?;
+        let p = match self.activity.tab_mark(block)? {
+            crate::activity::TabMark::Known(program) => program,
+            crate::activity::TabMark::Shell(role) => return Some(TitleIcon::glyph(role.icon())),
+            crate::activity::TabMark::Block(_) => return None,
+        };
         let setting = self.settings.tab_icon_color;
         // The tab's focused pane determines colour, not the shelf's representative or window focus.
         let pane_focused = setting == TabIconColor::ActivePanes

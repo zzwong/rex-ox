@@ -73,6 +73,7 @@ mod setting_actions;
 mod settings;
 mod settings_window;
 mod shell_command;
+mod shell_roles;
 mod sidebar;
 mod sidebar_hosts;
 mod sidebar_ssh;

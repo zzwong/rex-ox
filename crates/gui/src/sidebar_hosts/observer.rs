@@ -736,13 +736,11 @@ impl TerminalEvents {
             && newer(seq, sampled.map_or(0, |s| s.process))
         {
             activity.apply_front(session, block, &fields, seq);
-            if let Some(t) = activity.terminals.get_mut(block) {
-                t.front_live = false;
-                if let Some((seq, cwd)) = self.cwd
-                    && newer(seq, sampled.map_or(0, |s| s.process))
-                {
-                    t.cwd = Some(cwd);
-                }
+            if let Some(t) = activity.terminals.get_mut(block)
+                && let Some((seq, cwd)) = self.cwd
+                && newer(seq, sampled.map_or(0, |s| s.process))
+            {
+                t.cwd = Some(cwd);
             }
         }
         if let Some((seq, fields)) = self.title

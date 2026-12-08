@@ -2639,7 +2639,10 @@ mod tests {
         CharacterSpacingUnit, FONT_FAMILY, FONT_SIZES, Metrics, Settings, TabIconColor, Theme, ToolbarLayout, kit,
         preview_cell_offset, preview_metrics, preview_spans, set_span, strip_groups, strip_offset_by, tab_icon_preview,
     };
-    use crate::{icons::AppIcons, toolbar::TAB_ICON};
+    use crate::{
+        icons::AppIcons,
+        toolbar::{TAB_ICON, tab_icons_width},
+    };
 
     struct TabIconPreview(Settings);
 
@@ -2690,7 +2693,14 @@ mod tests {
                         }
                     }
                     for tab in tabs {
-                        assert_eq!(tiles.iter().filter(|tile| tab.contains(&tile.center())).count(), count);
+                        let mut cards: Vec<_> = tiles.iter().filter(|tile| tab.contains(&tile.center())).collect();
+                        cards.sort_unstable_by(|a, b| a.left().as_f32().total_cmp(&b.left().as_f32()));
+                        assert_eq!(cards.len(), count);
+                        if let [lead, .., rear] = cards.as_slice() {
+                            assert!(cards.iter().all(|card| card.top() == lead.top()));
+                            let width = px(tab_icons_width(count)).scale(window.scale_factor());
+                            assert!((rear.right() - lead.left() - width).as_f32().abs() <= 0.5);
+                        }
                     }
                     assert_eq!(window.painted_polychrome_sprites().len(), logos, "Git logos at count {count}");
                 })

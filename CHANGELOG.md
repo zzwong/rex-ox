@@ -9,6 +9,11 @@ launch is source only; older entries describe development before that launch.
 
 - Install or upgrade both clients with the one-line installer in the README.
 - Recognised programs with official colour logos show them when **Use color for tab icons** allows colour. Turning colour off shows the monochrome program icon. 125 more terminal programs are recognised, including Hermes Agent, Node.js and Bun, and show their icons in tabs, the sidebar and panes.
+- Tabs and panes use distinct shell icons for common commands such as `man`, `top` and `wget`.
+
+### Changed
+
+- Tabs and sidebar rows fan out their pane icons horizontally so more of each icon card is visible.
 
 ## [1.1.0] - 2026-12-08
 

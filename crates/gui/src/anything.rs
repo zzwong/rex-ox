@@ -468,13 +468,22 @@ fn pick_tab_tile<'a>(
     tab_active: bool,
     mut mark_for: impl FnMut(&str) -> Option<TabMark>,
 ) -> Tile {
-    let known = focused
-        .into_iter()
-        .chain(blocks.iter().copied().filter(|b| Some(*b) != focused))
-        .find_map(|block| mark_for(block).map(|mark| (block, mark)));
-    let pane_focused =
-        focused.is_some_and(|focus| blocks.contains(&focus) && known.as_ref().is_none_or(|(block, _)| *block == focus));
-    Tile { mark: known.map(|(_, mark)| mark), focus: IconFocus { tab_active, pane_focused } }
+    let focused = focused.filter(|id| blocks.contains(id));
+    let mut order = focused.into_iter().chain(blocks.iter().copied().filter(|b| Some(*b) != focused));
+    let lead = order.next();
+    let lead_mark = lead.and_then(&mut mark_for);
+    let (block, mark) = if matches!(lead_mark, Some(TabMark::Known(_) | TabMark::Block(_))) {
+        (lead, lead_mark)
+    } else {
+        order
+            .find_map(|block| match mark_for(block) {
+                mark @ Some(TabMark::Known(_) | TabMark::Block(_)) => Some((Some(block), mark)),
+                _ => None,
+            })
+            .unwrap_or((lead, lead_mark))
+    };
+    let pane_focused = focused.is_some() && block == focused;
+    Tile { mark, focus: IconFocus { tab_active, pane_focused } }
 }
 
 /// A tab's row, and a row for each of its panes when it has several.
@@ -775,8 +784,14 @@ mod tests {
         use crate::{marks, settings::TabIconColor, toolbar::icon_tinted};
         use rex_core::program::Program;
 
+        use crate::shell_roles::ShellRole;
+
         let blocks = ["shell", "lua"];
-        let mark = |block: &str| (block == "lua").then_some(TabMark::Known(Program::Lua));
+        let role = TabMark::Shell(ShellRole::Manual);
+        let mark = |block: &str| Some(if block == "lua" { TabMark::Known(Program::Lua) } else { role.clone() });
+        let only_shell = pick_tab_tile(&["shell"], Some("shell"), false, mark);
+        assert_eq!(only_shell.mark, Some(role.clone()));
+        assert_eq!(only_shell.focus, IconFocus { tab_active: false, pane_focused: true });
         let preferred = pick_tab_tile(&blocks, Some("shell"), false, mark);
         assert_eq!(preferred.mark, Some(TabMark::Known(Program::Lua)));
         assert_eq!(preferred.focus, IconFocus::default());

@@ -1792,6 +1792,12 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn invalidate_anything(&mut self) {
+        if let Some(p) = self.palette.as_mut().filter(|p| p.mode == Mode::Anything) {
+            p.stale = true;
+        }
+    }
+
     fn refresh_anything_items(&mut self, cx: &App) {
         let Some(p) = self.palette.as_ref().filter(|p| p.stale && p.mode == Mode::Anything) else { return };
         let items = crate::anything::items(self, p.quick_switch.is_some());

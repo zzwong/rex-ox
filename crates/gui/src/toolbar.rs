@@ -83,7 +83,8 @@ const PILL_PAD_R: f32 = 4.0;
 const PILL_PAD_REST: f32 = 10.0;
 const PILL_INNER_GAP: f32 = 7.0;
 pub const TAB_ICON: f32 = 20.0;
-const ICON_OFFSET: f32 = 2.0;
+// Follow the Mac app's fan: expose about 27% of each card behind the lead.
+const ICON_FAN_STEP: f32 = 5.5;
 const CLOSE: f32 = 20.0;
 const CLOSE_ARMED: f32 = 54.0;
 /// A tab asking whether to close keeps room for the question beside its icon.
@@ -98,7 +99,7 @@ fn badge_trail_space(trail: f32, shown: f32) -> f32 {
 /// the title and the close button as well.
 fn visible_icon_count(width: f32, armed: bool, available: usize) -> usize {
     let floor = if armed { ARMED_MIN } else { PILL_MIN } + WIDEST_TRAIL + TRAIL_GAP;
-    let extra = ((width - floor).max(0.0) / ICON_OFFSET) as usize;
+    let extra = ((width - floor).max(0.0) / ICON_FAN_STEP) as usize;
     available.min(1 + extra)
 }
 const BUTTON_W: f32 = 32.0;
@@ -1972,7 +1973,7 @@ fn has_artwork(mark: Option<&TabMark>) -> bool {
 }
 
 pub(crate) fn tab_icons_width(count: usize) -> f32 {
-    if count == 0 { 0.0 } else { TAB_ICON + (count - 1) as f32 * ICON_OFFSET }
+    if count == 0 { 0.0 } else { TAB_ICON + (count - 1) as f32 * ICON_FAN_STEP }
 }
 
 pub(crate) fn tab_icon_group(
@@ -2000,12 +2001,12 @@ pub(crate) fn tab_icon_group_with_chrome(
     show_artwork: bool,
 ) -> Option<Div> {
     (!icons.is_empty()).then(|| {
-        let offset = (icons.len() - 1) as f32 * ICON_OFFSET;
         icons.iter().enumerate().rev().fold(
             div()
                 .relative()
                 .flex_shrink_0()
-                .size(px(tab_icons_width(icons.len())))
+                .w(px(tab_icons_width(icons.len())))
+                .h(px(TAB_ICON))
                 .when(opacity < 1.0, |d| d.opacity(opacity)),
             |d, (i, prog)| {
                 let mark = mark.filter(|_| i == 0);
@@ -2021,8 +2022,8 @@ pub(crate) fn tab_icon_group_with_chrome(
                 };
                 d.child(
                     tile.absolute()
-                        .left(px(i as f32 * ICON_OFFSET))
-                        .top(px(offset - i as f32 * ICON_OFFSET))
+                        .left(px(i as f32 * ICON_FAN_STEP))
+                        .top(px(0.0))
                         .children(crate::tab_status::icon_mark(mark, theme).map(|glyph| {
                             div().child(glyph).when(!pie, |d| d.absolute().top(px(-2.0)).right(px(-2.0)))
                         })),
@@ -2115,12 +2116,13 @@ impl TabIconStyle {
                 }
             }
             Some(TabMark::Block(view)) => IconGlyph::Symbol(crate::block_view::icon(*view)),
+            Some(TabMark::Shell(role)) => IconGlyph::Symbol(role.icon()),
             None => IconGlyph::Symbol(IconName::Terminal),
         };
         let default_shell = tile
             && self.shell == ShellIconTheme::Default
             && !matches!(program, Some(TabMark::Block(_)))
-            && fallback == IconGlyph::Symbol(IconName::Terminal);
+            && matches!(fallback, IconGlyph::Symbol(_));
         let ink = if default_shell {
             // The Default shell keeps its ink at full strength on inactive tabs.
             color(if tinted { SHELL_GREEN } else { SHELL_NEUTRAL })
@@ -2367,6 +2369,33 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn tab_icon_colour_shell_roles_only_replace_the_glyph() {
+        let role = crate::shell_roles::ShellRole::Manual;
+        let mark = TabMark::Shell(role);
+        for theme in [Theme::kiln(), Theme::paper()] {
+            for &tint in TabIconColor::ALL {
+                for &shell in ShellIconTheme::ALL {
+                    let style = TabIconStyle { tint, shell };
+                    for tile in [true, false] {
+                        for tab_active in [true, false] {
+                            for pane_focused in [true, false] {
+                                let focus = IconFocus { tab_active, pane_focused };
+                                let plain = style.resolve(&theme, None, focus, focus, tile, true);
+                                let command = style.resolve(&theme, Some(&mark), focus, focus, tile, true);
+                                assert_eq!(plain.fallback, IconGlyph::Symbol(IconName::Terminal));
+                                assert_eq!(command.fallback, IconGlyph::Symbol(role.icon()));
+                                assert_eq!(command.ink, plain.ink);
+                                assert_eq!(command.artwork, None);
+                                assert_eq!(command.shell_plate, plain.shell_plate);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn tab_icon_colour_paints_one_plate_and_dims_the_presented_stack() {
         use crate::marks::test_scene::SceneProbe;
 
@@ -2458,7 +2487,10 @@ mod tests {
                     title: "Feature work".to_owned(),
                     active: true,
                     status: TabStatus { mark: Some(self.1), ..TabStatus::default() },
-                    icons: vec![Some(TabMark::Known(Program::Lua)), None],
+                    icons: vec![
+                        Some(TabMark::Known(Program::Lua)),
+                        Some(TabMark::Shell(crate::shell_roles::ShellRole::Top)),
+                    ],
                     has_focused_pane: true,
                     armed: false,
                     renaming: false,
@@ -2545,12 +2577,30 @@ mod tests {
                 } else {
                     tile(theme.bg)
                 };
-                assert_eq!(
-                    rear.bounds.origin - lead.bounds.origin,
-                    point(px(ICON_OFFSET), px(-ICON_OFFSET)).scale(scale)
-                );
-                let shell = scene.glyphs.iter().find(|glyph| glyph.bounds.center() == rear.bounds.center()).unwrap();
-                assert!(lead.order > shell.order, "the lead tile covers the rear glyph");
+                assert_eq!(rear.bounds.origin - lead.bounds.origin, point(px(ICON_FAN_STEP), px(0.0)).scale(scale));
+                let shell = scene.glyphs.iter().position(|glyph| glyph.bounds.center() == rear.bounds.center()).unwrap();
+                let shell_batch = scene
+                    .batches
+                    .iter()
+                    .position(|batch| matches!(batch, PrimitiveBatch::MonochromeSprites { range, .. } if range.contains(&shell)))
+                    .unwrap();
+                // Rounded tiles can split their fill into quads with different clip bounds.
+                // Check the part of the lead that actually overlaps the rear glyph.
+                let lead_index = scene
+                    .quads
+                    .iter()
+                    .position(|quad| {
+                        quad.bounds == lead.bounds
+                            && quad.background.as_solid() == lead.background.as_solid()
+                            && quad.content_mask.bounds.contains(&rear.bounds.center())
+                    })
+                    .unwrap();
+                let lead_batch = scene
+                    .batches
+                    .iter()
+                    .position(|batch| matches!(batch, PrimitiveBatch::Quads(range) if range.contains(&lead_index)))
+                    .unwrap();
+                assert!(lead_batch > shell_batch, "the lead tile covers the rear glyph: {mark:?}, {tint:?}");
                 if mark == TabStatusMark::Done {
                     if tint == TabIconColor::Always {
                         let [logo] = scene.artwork.as_slice() else { panic!("expected one Lua logo") };
@@ -2946,8 +2996,17 @@ mod tests {
             assert_eq!(visible_icon_count(0.0, armed, 3), 1);
             assert_eq!(visible_icon_count(floor, armed, 3), 1);
             assert_eq!(visible_icon_count(stack, armed, 3), 1);
-            assert_eq!(visible_icon_count(stack + ICON_OFFSET, armed, 3), 2);
+            for (count, grow) in [(2, 5.5), (3, 11.0), (4, 16.5), (5, 22.0)] {
+                assert_eq!(tab_icons_width(count), TAB_ICON + grow);
+                assert_eq!(visible_icon_count(stack + grow - 0.25, armed, 5), count - 1);
+                assert_eq!(visible_icon_count(stack + grow, armed, 5), count);
+                assert_eq!(visible_icon_count(stack + grow, armed, 1), 1);
+                let fan_lead = lead - TAB_ICON + tab_icons_width(count);
+                let title_room = stack + grow - fan_lead - PILL_INNER_GAP - close - PILL_PAD_R;
+                assert!(title_room >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
+            }
             assert_eq!(visible_icon_count(floor, armed, 0), 0);
+            assert_eq!(tab_icons_width(0), 0.0);
         }
     }
 
