@@ -17,6 +17,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts/release"
+sys.path.insert(0, str(SCRIPTS.parent))
+from release_manifest import deb_manifest_name, encode_deb_manifest, encode_manifest, manifest_name
+
 spec = importlib.util.spec_from_file_location("receipt", SCRIPTS / "package-receipt.py")
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
@@ -891,6 +894,252 @@ esac
             self.check_ci(tag, sha, success=False)
         self.env["GH_TOKEN"] = ""
         self.assertIn("Actions read token", self.check_ci(success=False).stderr)
+
+
+class SigningTests(ScratchTest):
+    def setUp(self):
+        super().setUp()
+        self.release = self.temp / "scripts/release"
+        self.release.mkdir(parents=True)
+        for name in ("sign-manifests.sh", "check-proofs.py", "require-tag-ci.sh", "sigstore-trusted-root.json",
+                     "sigstore-signing-config.json"):
+            shutil.copyfile(SCRIPTS / name, self.release / name)
+        for module in ("release_verify", "release_manifest", "release_payload", "release_discovery_trust"):
+            shutil.copyfile(SCRIPTS.parent / f"{module}.py", self.release.parent / f"{module}.py")
+        # Actual certificate reads and trust expiry are exercised in the
+        # network-isolated proof suite with the system cryptography package.
+        with (self.release.parent / "release_discovery_trust.py").open("a") as fixture:
+            fixture.write("\n_x509_reader = lambda: None\n")
+        checker = self.release / "check-proofs.py"
+        entrypoint = 'if __name__ == "__main__":'
+        checker.write_text(checker.read_text().replace(entrypoint, f"ROOT_REVIEW_EXPIRES = date.max\n\n{entrypoint}"))
+        self.mode, self.tag, self.sha = "rehearse", "rehearsal-linux-007", "a" * 40
+        ref = f"refs/tags/{self.tag}"
+        self.runner = self.temp / "runner"
+        self.runner.mkdir()
+        self.scratch = self.runner / "release-sign.fixture1"
+        self.recording = self.scratch / "signed"
+        self.scratch.mkdir(mode=0o700)
+        download = self.scratch / "download"
+        download.mkdir()
+        self.zip = download / "manifest.zip"
+        common = dict(version="1.2.3", commit=self.sha, min_glibc="2.39")
+        self.docs = {
+            "X86": (manifest_name("1.2.3", "x86_64"), encode_manifest(
+                **common, arch="x86_64", digests={"tar": "1" * 64, "rpm": "2" * 64})),
+            "ARM": (manifest_name("1.2.3", "aarch64"), encode_manifest(
+                **common, arch="aarch64", digests={"tar": "3" * 64})),
+            "DEB": (deb_manifest_name("1.2.3"), encode_deb_manifest(**common, tar_sha256="1" * 64, sha256="4" * 64)),
+        }
+        self.env |= {
+            "RUNNER_TEMP": str(self.runner), "SIGSTORE_ID_TOKEN": "must-not-be-inherited",
+            "GH_TOKEN": "fixture", "GITHUB_REPOSITORY": "zzwong/rex-ox", "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_REF": ref, "GITHUB_WORKFLOW_REF": f"zzwong/rex-ox/.github/workflows/release-linux.yml@{ref}",
+            "GITHUB_SHA": self.sha, "GITHUB_WORKFLOW_SHA": self.sha, "GITHUB_RUN_ID": "321", "GITHUB_RUN_ATTEMPT": "2",
+            "MODE": self.mode, "TAG": self.tag, "SOURCE_SHA": self.sha, "SOURCE_ATTEMPT": "2", "VERSION": "1.2.3",
+            "CLEARED_SOURCE": f"{ref}@{self.sha}", "CI_RUN": "123", "CI_ATTEMPT": "2", "MANIFEST_ID": "501",
+            "ENABLE_REHEARSAL_SIGNING": "true", "ENABLE_RELEASE_SIGNING": "",
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://oidc.example.invalid/", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-fixture",
+        } | {f"{label}_MANIFEST_SHA": hashlib.sha256(raw).hexdigest() for label, (_, raw) in self.docs.items()}
+        dispatcher = dict(id=321, run_attempt=2, head_sha=self.sha, event="workflow_dispatch", status="in_progress",
+                          created_at="2026-01-01T00:00:02Z")
+        self.candidate = dict(name="Verify packages and prepare unsigned manifests", run_attempt=2,
+                              head_sha=self.sha, run_id=321, status="completed", conclusion="success")
+        ci = TagCITests.ci_run | {"head_branch": self.tag}
+        self.env |= {"DISPATCH": json.dumps(dispatcher), "CANDIDATE_JOBS": self.candidate_jobs(self.candidate),
+                     "CI_CURRENT": json.dumps(ci), "CI_LIST": TagCITests.pages("workflow_runs", [ci]),
+                     "CI_JOBS": TagCITests.pages("jobs", [dict(name=name, run_id=123, run_attempt=2, head_sha=self.sha,
+                                                              status="completed", conclusion="success",
+                                                              completed_at="2026-01-01T00:00:01Z")
+                                                         for name in ("checks", "dependencies")])}
+        self.make_archive()
+        self.environment = dict(name="rehearsal-sign", id=77, can_admins_bypass=False,
+                                deployment_branch_policy=dict(custom_branch_policies=True, protected_branches=False),
+                                protection_rules=[dict(type="required_reviewers", prevent_self_review=False,
+                                                       reviewers=[dict(type="User", reviewer=dict(id=38))])])
+        self.tag_policy = dict(total_count=1, branch_policies=[dict(type="tag", name="rehearsal-linux-*")])
+        self.review = dict(state="approved", user=dict(id=38), environments=[dict(id=77, name="rehearsal-sign")])
+        self.env |= dict(ENVIRONMENT=json.dumps(self.environment), TAG_POLICY=json.dumps(self.tag_policy),
+                         REVIEWS=json.dumps([self.review]))
+        self.stub("gh", '''
+[[ $GH_TOKEN == fixture && -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} && $1 == api &&
+   $2 == --hostname && $3 == github.com && $4 == --method && $5 == GET ]]
+case ${*: -1} in
+    'repos/zzwong/rex-ox/environments/rehearsal-sign') printf '%s\\n' "$ENVIRONMENT" ;;
+    'repos/zzwong/rex-ox/environments/rehearsal-sign/deployment-branch-policies') printf '%s\\n' "$TAG_POLICY" ;;
+    'repos/zzwong/rex-ox/actions/runs/321/approvals') printf '%s\\n' "$REVIEWS" ;;
+    'repos/zzwong/rex-ox/actions/runs/321') printf '%s\\n' "$DISPATCH" ;;
+    'repos/zzwong/rex-ox/actions/runs/321/attempts/2/jobs?per_page=100') printf '%s\\n' "$CANDIDATE_JOBS" ;;
+    'repos/zzwong/rex-ox/actions/artifacts/501') printf '%s\\n' "$ARTIFACT" ;;
+    'repos/zzwong/rex-ox/actions/runs/123') printf '%s\\n' "$CI_CURRENT" ;;
+    'repos/zzwong/rex-ox/actions/workflows/ci.yml/runs?per_page=100&event=push&head_sha='"$SOURCE_SHA")
+        printf '%s\\n' "$CI_LIST" ;;
+    'repos/zzwong/rex-ox/actions/runs/123/attempts/2/jobs?per_page=100') printf '%s\\n' "$CI_JOBS" ;;
+    *) exit 98 ;;
+esac
+''')
+        # These fixtures replace transport and signing only. The repository's
+        # archive, attempt and CI validation all run without modification.
+        (self.release / "approved-source.sh").write_text('''
+set -eu
+[[ $1 == "$MODE" && $2 == "$SOURCE_SHA" && -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]
+[[ ! ${TAG_MOVED:-} ]] || { echo 'The live tag moved.' >&2; exit 1; }
+''')
+        (self.release / "fetch-cosign.py").write_text('''
+from pathlib import Path
+import os
+import sys
+assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in os.environ
+out = Path(sys.argv[1])
+out.write_text(''' + repr('''#!/bin/bash
+set -eu
+[[ $# == 10 && $1 == sign-blob && $2 == --yes && $3 == --signing-config && $4 == "$HOME/sigstore-signing-config.json" &&
+   $5 == --trusted-root && $6 == "$HOME/sigstore-trusted-root.json" && $7 == --bundle && $8 == "${10}.sigstore.json" && $9 == -- ]]
+[[ $ACTIONS_ID_TOKEN_REQUEST_TOKEN == oidc-fixture && -z ${GH_TOKEN:-} && -z ${SIGSTORE_ID_TOKEN:-} ]]
+[[ $(stat -c %a .) == 700 && $(stat -c %a "${10}") == 400 && $(stat -c %a "$4") == 400 && $(stat -c %a "$6") == 400 ]]
+sha256sum -- "${10}" >> "$HOME/signed"
+printf '%s\\n' '{"verificationMaterial":{"tlogEntries":[{"logIndex":"12345","canonicalizedBody":"must-not-be-logged"}]}}' > "$8"
+''') + ''')
+out.chmod(0o500)
+''')
+
+    @staticmethod
+    def candidate_jobs(*jobs):
+        return json.dumps({"jobs": jobs, "total_count": len(jobs)})
+
+    def make_archive(self, replacements=None, extra=None):
+        replacements = replacements or {}
+        with ZipFile(self.zip, "w") as archive:
+            for label, (name, raw) in self.docs.items():
+                entry = ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = 0o100600 << 16
+                archive.writestr(entry, replacements.get(label, raw))
+            if extra:
+                archive.writestr(extra, b"unexpected")
+        self.env["MANIFEST_DIGEST"] = hashlib.sha256(self.zip.read_bytes()).hexdigest()
+        self.artifact = dict(id=501, digest=f"sha256:{self.env['MANIFEST_DIGEST']}",
+                             name=f"linux-manifests-{self.sha}-attempt-2", expired=False,
+                             size_in_bytes=self.zip.stat().st_size, workflow_run=dict(id=321, head_sha=self.sha))
+        self.env["ARTIFACT"] = json.dumps(self.artifact)
+
+    def signing(self, operation, *, success=False, message=None, **overrides):
+        args = [] if operation == "preflight" else [self.scratch]
+        if operation == "environment":
+            args = [self.mode]
+            overrides = {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": ""} | overrides
+        result = subprocess.run(["bash", self.release / "sign-manifests.sh", operation, *args],
+                                env=self.env | overrides, cwd=self.cwd, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        if message:
+            self.assertIn(message, result.stderr)
+        if not success and operation != "verify":
+            self.assertFalse(self.recording.exists())
+        if not success and operation == "sign":
+            self.assertFalse((self.scratch / "documents").exists())
+            (self.scratch / "cosign").unlink(missing_ok=True)
+        if not success:
+            self.assertFalse((self.scratch / "verified").exists())
+        return result
+
+    def test_approved_attempt_signs_the_three_bytes_and_never_uploads_unverified_proofs(self):
+        self.signing("preflight", success=True)
+        path = Path(Path(self.env["GITHUB_OUTPUT"]).read_text().strip().split("=", 1)[1])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        self.zip.parent.rename(path / "download")
+        self.scratch = path
+        self.recording = path / "signed"
+        result = self.signing("sign", success=True)
+        self.assertEqual(self.recording.read_text().splitlines(),
+                         [f"{hashlib.sha256(raw).hexdigest()}  {name}" for name, raw in self.docs.values()])
+        self.assertCountEqual(result.stdout.splitlines(),
+                              [f"{name}.sigstore.json: Rekor log index: 12345." for name, _ in self.docs.values()])
+        for filename in ("sigstore-signing-config.json", "sigstore-trusted-root.json"):
+            self.assertEqual((path / filename).read_bytes(), (self.release / filename).read_bytes())
+        # The recording signer never created the pinned executable or a valid bundle.
+        self.signing("verify", message="needs Cosign 3.1.6")
+
+    def test_missing_approval_flag_and_non_dispatch_context_stop_before_signing(self):
+        for name, value in (("ACTIONS_ID_TOKEN_REQUEST_TOKEN", ""), ("ENABLE_REHEARSAL_SIGNING", ""),
+                            ("MODE", "release"), ("GITHUB_REF_TYPE", "branch"), ("GITHUB_EVENT_NAME", "push"),
+                            ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_REF_PROTECTED", "false"),
+                            ("CLEARED_SOURCE", ""), ("SOURCE_ATTEMPT", "1"), ("GITHUB_WORKFLOW_SHA", "b" * 40),
+                            ("CI_RUN", "not-an-id"), ("MANIFEST_ID", "1/other"), ("ARM_MANIFEST_SHA", "foo")):
+            with self.subTest(name=name, value=value):
+                self.signing("preflight", **{name: value})
+                self.signing("sign", **{name: value})
+
+    def test_attempt_must_contain_current_success_and_the_bound_artifact(self):
+        for job in (self.candidate | {"conclusion": "failure"}, self.candidate | {"run_attempt": 1}):
+            self.signing("preflight", message="did not pass", CANDIDATE_JOBS=self.candidate_jobs(job))
+        for change in (dict(id=999), dict(name="old-artifact"), dict(expired=True), dict(size_in_bytes=9999999),
+                       dict(workflow_run={"id": 322, "head_sha": self.sha}), dict(digest=f"sha256:{'f' * 64}")):
+            self.signing("preflight", message="approved manifest artifact", ARTIFACT=json.dumps(self.artifact | change))
+
+    def test_absent_or_unprotected_environment_cannot_request_review_or_sign(self):
+        self.signing("environment", success=True, REVIEWS="[]")
+        self.signing("environment", message="required reviewer", ENVIRONMENT="{}")
+        for changes in (dict(protection_rules=[]), dict(can_admins_bypass=True), dict(name="release-sign"),
+                        dict(deployment_branch_policy=None)):
+            with self.subTest(changes=changes):
+                self.signing("preflight", message="required reviewer", ENVIRONMENT=json.dumps(self.environment | changes))
+        for policies in ([], [{"name": "rehearsal-linux-*", "type": "branch"}], [{"name": "v*", "type": "tag"}]):
+            with self.subTest(policies=policies):
+                self.signing("preflight", message="tag pattern", TAG_POLICY=json.dumps(self.tag_policy | {"branch_policies": policies}))
+        for response in ("[]", json.dumps([self.review | {"state": "rejected"}]),
+                         json.dumps([self.review | {"user": {"id": 39}}]),
+                         json.dumps([self.review | {"environments": [{"id": 78, "name": "rehearsal-sign"}]}])):
+            with self.subTest(response=response):
+                self.signing("preflight", message="no approval", REVIEWS=response)
+
+    def test_changed_tag_or_ci_after_preflight_does_not_sign(self):
+        self.signing("preflight", success=True)
+        for field, value, message in (("TAG_MOVED", "1", "live tag moved"), ("CI_ATTEMPT", "1", "changed after admission"),
+                                      ("CANDIDATE_JOBS", self.candidate_jobs(), "did not pass"),
+                                      ("REVIEWS", "[]", "no approval")):
+            with self.subTest(field=field):
+                self.signing("sign", message=message, **{field: value})
+
+    def test_signing_configuration_rejects_tsa_rekor_v2_and_changed_hash(self):
+        path = self.release / "sigstore-signing-config.json"
+        reviewed = path.read_bytes()
+        config = json.loads(reviewed)
+        with_tsa = config | {"tsaUrls": [{"url": "https://timestamp.example.invalid", "majorApiVersion": 1}]}
+        with_v2 = config | {"rekorTlogUrls": [{"url": "https://log2025-1.rekor.sigstore.dev", "majorApiVersion": 2}]}
+        for label, raw, error in (("TSA", json.dumps(with_tsa).encode(), "without a timestamp service"),
+                                  ("Rekor v2", json.dumps(with_v2).encode(), "Rekor v1 only"),
+                                  ("different bytes", reviewed + b"\n", "does not match the reviewed SHA-256")):
+            with self.subTest(config=label):
+                path.write_bytes(raw)
+                self.signing("sign", message=error)
+
+    def test_wrong_names_extra_file_and_changed_or_swapped_bytes_never_sign(self):
+        approved = {key: self.env[key] for key in ("MANIFEST_DIGEST", "ARTIFACT")}
+        self.make_archive({"ARM": self.docs["ARM"][1] + b"\n"})
+        self.signing("sign", message="artifact SHA-256", **approved)
+        self.signing("sign", message="differs from the approved SHA-256")
+        self.make_archive({"X86": self.docs["ARM"][1]})
+        self.signing("sign", message="differs from the approved SHA-256")
+        self.make_archive(extra="extra.txt")
+        self.signing("sign", message="three approved manifest names")
+        name, raw = self.docs["DEB"]
+        self.docs["DEB"] = (f"../{name}", raw)
+        self.make_archive()
+        self.signing("sign", message="three approved manifest names")
+
+    def test_download_helper_rejects_a_substituted_executable(self):
+        self.stub("curl", '''
+while [[ $1 != --output ]]; do shift; done
+printf '#!/bin/bash\\ntouch "$HOME/bad-cosign-ran"\\n' > "$2"
+''')
+        output = self.scratch / "cosign"
+        result = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "fetch-cosign.py", output], env=self.env,
+                                cwd=self.cwd, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("needs Cosign 3.1.6", result.stderr)
+        self.assertFalse(output.exists())
+        self.assertFalse((self.temp / "bad-cosign-ran").exists())
 
 
 if __name__ == "__main__":

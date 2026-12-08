@@ -173,10 +173,23 @@ runs:
       with:
         name: linux-manifests-${{ inputs.sha }}-attempt-${{ github.run_attempt }}
         path: ${{ steps.manifests.outputs.files }}
+        compression-level: 0
         retention-days: 5
         if-no-files-found: error
 
     - name: Publish the verification summary
       if: success() && steps.upload.outcome == 'success'
       shell: bash
-      run: cat "$RUNNER_TEMP/candidate-manifests/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      env:
+        MANIFEST_ID: ${{ steps.upload.outputs.artifact-id }}
+        MANIFEST_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+      run: |
+        [[ $GITHUB_WORKFLOW_SHA =~ ^[0-9a-f]{40}$ && $MANIFEST_ID =~ ^[1-9][0-9]{0,19}$ &&
+           $MANIFEST_DIGEST =~ ^[0-9a-f]{64}$ ]]
+        {
+          cat "$RUNNER_TEMP/candidate-manifests/summary.md"
+          printf 'Workflow SHA: `%s`.\n\n' "$GITHUB_WORKFLOW_SHA"
+          printf 'Qualifying jobs: `checks`, `dependencies`, `package-x86_64`, `package-aarch64`, and `candidate`.\n\n'
+          printf 'Unsigned manifest artifact: ID %s, SHA-256 `%s`.\n\n' "$MANIFEST_ID" "$MANIFEST_DIGEST"
+          printf 'If signing is enabled, review this tag, commit, workflow SHA, CI and build attempts, artifact IDs, and all three manifest digests before approving. Approval allows signatures for these bytes only. It does not publish a release.\n'
+        } >> "$GITHUB_STEP_SUMMARY"
