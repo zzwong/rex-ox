@@ -1,6 +1,7 @@
-//! Generated from `batch2/tiles/tiles.json`: join each `key` to its `Program`
-//! in catalog order, convert `bg` to RGB hex, and map `glyph` to `Glyph`.
-//! Choose higher-contrast glyphs where fine details get lost at tab size.
+//! The coloured tile for each program: a top and bottom gradient colour and
+//! the ink for its glyph, chosen to match the brand's own artwork. A white
+//! glyph follows the brand too, even where its contrast against the gradient
+//! is modest.
 
 use rex_core::program::Program;
 
