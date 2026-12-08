@@ -175,6 +175,15 @@ jobs:
           arm-receipt: ${{ needs.package-aarch64.outputs.receipt-sha }}
           arm-attempt: ${{ needs.package-aarch64.outputs.build-attempt }}
           arm-glibc: ${{ needs.package-aarch64.outputs.glibc }}
+      - name: Require the protected signing environment before requesting approval
+        if: >-
+          (inputs.mode == 'release' && vars.ENABLE_RELEASE_SIGNING == 'true') ||
+          (inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: bash scripts/release/sign-manifests.sh environment "$MODE"
 
   sign:
     name: Approve and sign the three manifests

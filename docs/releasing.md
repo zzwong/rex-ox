@@ -134,9 +134,14 @@ package handoffs and expires after five days.
 ### Approve manifest signatures
 
 Leave `ENABLE_REHEARSAL_SIGNING` and `ENABLE_RELEASE_SIGNING` unset to
-skip signing. To qualify signing, set `ENABLE_REHEARSAL_SIGNING` to `true`
-and dispatch on a protected `rehearsal-linux-<digits>` tag. Review the run
-summary linked from the `rehearsal-sign` environment before approving
+skip signing. Before setting either flag, require one maintainer reviewer
+and disable admin bypass in its environment. Allow self-review. Restrict
+`rehearsal-sign` to `rehearsal-linux-*` tags and `release-sign` to `v*`
+tags. The workflow checks these protections and does not configure them.
+
+To qualify signing, set `ENABLE_REHEARSAL_SIGNING` to `true` and dispatch
+on a protected `rehearsal-linux-<digits>` tag. Review the run summary
+linked from the `rehearsal-sign` environment before approving
 **Approve and sign the three manifests**. Approve only the exact run attempt
 and manifest digests you reviewed. Signing uses GitHub Actions OIDC and a
 public transparency log. Use only public-safe manifests.
@@ -151,9 +156,12 @@ again.
 The rehearsal summary records the bundle media type, log entry kind and
 version, and presence of a signed entry timestamp, inclusion proof,
 checkpoint, and RFC 3161 timestamps. The job uploads only three verified
-proofs, in a separate immutable artifact. If the emitted format is not
-supported, keep production signing and drafting disabled. Qualify any
-new proof format separately on both native targets before using it.
+proofs, in a separate immutable artifact. The public Sigstore signing
+configuration advertises a timestamp service. The current signing verifier
+rejects RFC 3161 material, even if the bundle also has a Rekor v1 SET. If
+the rehearsal emits an unsupported format, keep production signing and
+drafting disabled. Qualify the exact format separately on both native
+targets before using it.
 
 Download the unsigned manifests and the verified proofs into separate
 local directories. From reviewed source on clean x86-64 and AArch64

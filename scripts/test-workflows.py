@@ -391,10 +391,18 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertNotRegex(job + step, r"continue-on-error:")
         self.assertNotRegex(step, r"runner\.environment|secrets\.|GH_TOKEN|GITHUB_TOKEN")
         self.assertIn('scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")', step)
-        self.assertIn('trap \'rm -rf -- "$scratch"\' EXIT', step)
+        self.assertIn('trap cleanup EXIT', step)
+        self.assertIn('sudo apparmor_parser -R "$profile"', step)
+        self.assertIn('rm -rf -- "$scratch"', step)
         self.assertIn("if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then",
                       step)
         self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography", step)
+        self.assertIn('probe() { bwrap --unshare-net --ro-bind / / -- /usr/bin/true; }', step)
+        self.assertIn('[[ $RUNNER_ENVIRONMENT != github-hosted ]]', step)
+        self.assertIn('install -m 0755 /usr/bin/bwrap "$scratch/bwrap"', step)
+        self.assertIn("'  userns,'", step)
+        self.assertIn('sudo apparmor_parser -r "$scratch/bwrap.profile"', step)
+        self.assertNotRegex(step, r"sysctl|--share-net")
         fetch = '/usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"'
         run = 'PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof'
         self.assertIn(f"\n          {fetch}\n          {run}", step)
@@ -484,7 +492,12 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("fetch-depth: 0", candidate)
         self.assertIn("uses: ./.github/actions/verify-release", candidate)
         self.assertIn("source-attempt: ${{ needs.approved-source.outputs.build-attempt }}", candidate)
-        self.assertNotRegex(candidate, r"\bif:|id-token:|: write\b")
+        self.assertNotRegex(candidate, r"id-token:|: write\b")
+        guard = candidate.split("- name: Require the protected signing environment before requesting approval\n", 1)[1]
+        self.assertIn("(inputs.mode == 'release' && vars.ENABLE_RELEASE_SIGNING == 'true') ||\n", guard)
+        self.assertIn("(inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true')\n", guard)
+        self.assertIn('run: bash scripts/release/sign-manifests.sh environment "$MODE"', guard)
+        self.assertLess(candidate.index("uses: ./.github/actions/verify-release"), candidate.index(guard))
 
     def test_candidate_downloads_only_the_same_run_producers_by_id(self):
         _, jobs = self.candidate_jobs()

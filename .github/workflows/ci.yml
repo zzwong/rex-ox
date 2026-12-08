@@ -178,10 +178,31 @@ jobs:
         timeout-minutes: 10
         run: |
           scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
+          profile=
+          cleanup() {
+            if [[ -n $profile ]]; then sudo apparmor_parser -R "$profile"; fi
+            rm -rf -- "$scratch"
+          }
+          trap cleanup EXIT
           if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography
+          fi
+          export PATH="$scratch:$PATH"
+          probe() { bwrap --unshare-net --ro-bind / / -- /usr/bin/true; }
+          if ! probe; then
+            if [[ $RUNNER_ENVIRONMENT != github-hosted ]] || ! command -v apparmor_parser >/dev/null; then
+              echo 'Release proof tests need Bubblewrap with network namespaces enabled.' >&2
+              exit 1
+            fi
+            # Allow user namespaces for this copy on the disposable hosted VM.
+            # Leave the host-wide AppArmor policy and the network sandbox intact.
+            install -m 0755 /usr/bin/bwrap "$scratch/bwrap"
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+              "profile rex-ox-proof-bwrap \"$scratch/bwrap\" flags=(unconfined) {" '  userns,' '}' > "$scratch/bwrap.profile"
+            sudo apparmor_parser -r "$scratch/bwrap.profile"
+            profile=$scratch/bwrap.profile
+            probe
           fi
           /usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"
           PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof

@@ -7,8 +7,50 @@ refuse() { printf 'Sign manifests: %s\n' "$*" >&2; exit 1; }
 scripts=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 api() { gh api --hostname github.com --method GET "$@"; }
 
+check_environment() {
+    : "${GH_TOKEN:?Pass a read-only GitHub token to this step.}"
+    local environment pattern config id reviewer repo=repos/zzwong/rex-ox
+    case $1 in
+        release) environment=release-sign pattern='v*' ;;
+        rehearse) environment=rehearsal-sign pattern='rehearsal-linux-*' ;;
+        *) refuse 'Choose rehearse or release.' ;;
+    esac
+    # A named environment alone is not an approval gate. GitHub can create
+    # a missing one with no protection rules when the deployment starts.
+    config=$(api "$repo/environments/$environment" |
+        jq -ers --arg name "$environment" '
+            def positive: type == "number" and . > 0 and floor == . and . <= 9007199254740991;
+            select(length == 1) | .[0] |
+            select(.name == $name and (.id | positive) and .can_admins_bypass == false and
+                .deployment_branch_policy.custom_branch_policies == true and
+                .deployment_branch_policy.protected_branches == false) |
+            .id as $id | [.protection_rules[] | select(.type == "required_reviewers")] |
+            select(length == 1) | .[0].reviewers | select(length == 1) | .[0] |
+            select(.type == "User" and (.reviewer.id | positive)) |
+            [$id, .reviewer.id] | @tsv') || refuse "Configure $environment with one required reviewer and no admin bypass."
+    IFS=$'\t' read -r id reviewer <<< "$config"
+    api "$repo/environments/$environment/deployment-branch-policies" |
+        jq -es --arg pattern "$pattern" '
+            length == 1 and (.[0] | .total_count == 1 and (.branch_policies | length) == 1 and
+                .branch_policies[0].type == "tag" and .branch_policies[0].name == $pattern)' >/dev/null ||
+        refuse "Restrict $environment to the $pattern tag pattern."
+    if [[ ${2:-} == approved ]]; then
+        # GitHub enforces approval on this deployment. The history endpoint
+        # confirms a review exists, but does not bind it to an attempt.
+        api "$repo/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -es --arg name "$environment" --arg id "$id" --arg reviewer "$reviewer" '
+                length == 1 and (.[0] | any(.[]; .state == "approved" and (.user.id | tostring) == $reviewer and
+                    any(.environments[]; .name == $name and (.id | tostring) == $id)))' >/dev/null ||
+            refuse 'The run has no approval for this signing environment from its required reviewer.'
+    fi
+}
+
+if [[ $# == 2 && $1 == environment ]]; then
+    check_environment "$2"
+    exit
+fi
 [[ $# == 1 && $1 == preflight || $# == 2 && ( $1 == sign || $1 == verify ) ]] ||
-    refuse 'Usage: sign-manifests.sh preflight | sign PRIVATE_DIR | verify PRIVATE_DIR'
+    refuse 'Usage: sign-manifests.sh environment MODE | preflight | sign PRIVATE_DIR | verify PRIVATE_DIR'
 
 admit() {
     local number='(0|[1-9][0-9]{0,9})' positive='^[1-9][0-9]{0,19}$' digest
@@ -36,8 +78,8 @@ admit() {
     for digest in "${MANIFEST_DIGEST:-}" "${X86_MANIFEST_SHA:-}" "${ARM_MANIFEST_SHA:-}" "${DEB_MANIFEST_SHA:-}"; do
         [[ $digest =~ ^[0-9a-f]{64}$ ]] || refuse 'Expected a SHA-256 for the archive and each approved manifest.'
     done
-    # GitHub issues this capability only when the job starts, after its
-    # environment gate. It is not passed to the API checks or verifier.
+    # Require the signing capability separately from deployment approval.
+    # It is not passed to the API checks or offline verifier.
     [[ -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} && ${ACTIONS_ID_TOKEN_REQUEST_URL:-} == https://* ]] ||
         refuse 'GitHub Actions must authorize the signing job through its protected environment.'
 }
@@ -86,6 +128,7 @@ unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 case $1 in
     preflight)
         current_attempt
+        check_environment "$MODE" approved
         check_manifest_artifact
         scratch=$(mktemp -d -- "$RUNNER_TEMP/release-sign.XXXXXXXX")
         printf 'scratch=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
@@ -99,6 +142,7 @@ case $1 in
             /usr/bin/python3 -I -B "$scripts/check-proofs.py" stage "$scratch"
             /usr/bin/python3 -I -B "$scripts/fetch-cosign.py" "$scratch/cosign"
             recheck_source_and_ci
+            check_environment "$MODE" approved
             check_manifest_artifact
             (
                 cd -- "$scratch/documents"

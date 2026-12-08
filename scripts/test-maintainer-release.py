@@ -953,10 +953,21 @@ class SigningTests(ScratchTest):
                                                               completed_at="2026-01-01T00:00:01Z")
                                                          for name in ("checks", "dependencies")])}
         self.make_archive()
+        self.environment = dict(name="rehearsal-sign", id=77, can_admins_bypass=False,
+                                deployment_branch_policy=dict(custom_branch_policies=True, protected_branches=False),
+                                protection_rules=[dict(type="required_reviewers", prevent_self_review=False,
+                                                       reviewers=[dict(type="User", reviewer=dict(id=38))])])
+        self.tag_policy = dict(total_count=1, branch_policies=[dict(type="tag", name="rehearsal-linux-*")])
+        self.review = dict(state="approved", user=dict(id=38), environments=[dict(id=77, name="rehearsal-sign")])
+        self.env |= dict(ENVIRONMENT=json.dumps(self.environment), TAG_POLICY=json.dumps(self.tag_policy),
+                         REVIEWS=json.dumps([self.review]))
         self.stub("gh", '''
 [[ $GH_TOKEN == fixture && -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} && $1 == api &&
    $2 == --hostname && $3 == github.com && $4 == --method && $5 == GET ]]
 case ${*: -1} in
+    'repos/zzwong/rex-ox/environments/rehearsal-sign') printf '%s\\n' "$ENVIRONMENT" ;;
+    'repos/zzwong/rex-ox/environments/rehearsal-sign/deployment-branch-policies') printf '%s\\n' "$TAG_POLICY" ;;
+    'repos/zzwong/rex-ox/actions/runs/321/approvals') printf '%s\\n' "$REVIEWS" ;;
     'repos/zzwong/rex-ox/actions/runs/321') printf '%s\\n' "$DISPATCH" ;;
     'repos/zzwong/rex-ox/actions/runs/321/attempts/2/jobs?per_page=100') printf '%s\\n' "$CANDIDATE_JOBS" ;;
     'repos/zzwong/rex-ox/actions/artifacts/501') printf '%s\\n' "$ARTIFACT" ;;
@@ -1013,6 +1024,9 @@ out.chmod(0o500)
 
     def signing(self, operation, *, success=False, message=None, **overrides):
         args = [] if operation == "preflight" else [self.scratch]
+        if operation == "environment":
+            args = [self.mode]
+            overrides = {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": ""} | overrides
         result = subprocess.run(["bash", self.release / "sign-manifests.sh", operation, *args],
                                 env=self.env | overrides, cwd=self.cwd, capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode == 0, success, result.stderr)
@@ -1054,10 +1068,27 @@ out.chmod(0o500)
                        dict(workflow_run={"id": 322, "head_sha": self.sha}), dict(digest=f"sha256:{'f' * 64}")):
             self.signing("preflight", message="approved manifest artifact", ARTIFACT=json.dumps(self.artifact | change))
 
+    def test_absent_or_unprotected_environment_cannot_request_review_or_sign(self):
+        self.signing("environment", success=True, REVIEWS="[]")
+        self.signing("environment", message="required reviewer", ENVIRONMENT="{}")
+        for changes in (dict(protection_rules=[]), dict(can_admins_bypass=True), dict(name="release-sign"),
+                        dict(deployment_branch_policy=None)):
+            with self.subTest(changes=changes):
+                self.signing("preflight", message="required reviewer", ENVIRONMENT=json.dumps(self.environment | changes))
+        for policies in ([], [{"name": "rehearsal-linux-*", "type": "branch"}], [{"name": "v*", "type": "tag"}]):
+            with self.subTest(policies=policies):
+                self.signing("preflight", message="tag pattern", TAG_POLICY=json.dumps(self.tag_policy | {"branch_policies": policies}))
+        for response in ("[]", json.dumps([self.review | {"state": "rejected"}]),
+                         json.dumps([self.review | {"user": {"id": 39}}]),
+                         json.dumps([self.review | {"environments": [{"id": 78, "name": "rehearsal-sign"}]}])):
+            with self.subTest(response=response):
+                self.signing("preflight", message="no approval", REVIEWS=response)
+
     def test_changed_tag_or_ci_after_preflight_does_not_sign(self):
         self.signing("preflight", success=True)
         for field, value, message in (("TAG_MOVED", "1", "live tag moved"), ("CI_ATTEMPT", "1", "changed after admission"),
-                                      ("CANDIDATE_JOBS", self.candidate_jobs(), "did not pass")):
+                                      ("CANDIDATE_JOBS", self.candidate_jobs(), "did not pass"),
+                                      ("REVIEWS", "[]", "no approval")):
             with self.subTest(field=field):
                 self.signing("sign", message=message, **{field: value})
                 shutil.rmtree(self.scratch / "documents")
