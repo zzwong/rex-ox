@@ -42,6 +42,28 @@ events and terminal streams. Gate future revision-specific operations on the
 negotiated revision and any required capability, not the server product version
 or advertised maximum.
 
+## TLS key exchange
+
+Both clients offer `X25519MLKEM768` first over TLS. The peer chooses the
+key exchange group and may select a classical group. Hybrid key exchange
+does not change certificate authentication. TLS protects traffic only as
+far as the TLS peer, which may be a proxy in front of Rex.
+
+In an isolated lab, both clients attached to stable Rex Server 1.0.1 at the
+default r30 through a loopback TLS relay (Python 3.14.8, OpenSSL 4.0.3).
+The relay's TLS 1.3 ServerHello recorded the selected group on both the
+control and terminal data connections. Each client sent input and displayed
+the resulting terminal output. The GUI checks used X11 and GNOME Wayland.
+
+| TLS peer allowed | Group selected by the peer | Result in both clients |
+| --- | --- | --- |
+| `X25519MLKEM768` only | `X25519MLKEM768` | Attached at r30 and used the terminal |
+| `X25519` only | `X25519` | Fell back to classical key exchange, attached at r30 and used the terminal |
+
+Hybrid TLS also passed for both clients with preview.25 at r24,
+snapshot.2683 at r20 and r25, snapshot.2742 at r26 and r27, and stable 1.0.1
+at r28 and r29. Those GUI runs used X11.
+
 ## What each revision changes
 
 A server translates every message to the revision the connection selected, so
