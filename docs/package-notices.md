@@ -80,8 +80,10 @@ AppStream metadata's CC0-1.0 without changing AppStream's MIT project
 designation. HarfBuzz code ported in HarfRust carries MIT-Modern-Variant;
 the X.Org color data carries MIT-open-group and MIT. System libraries such
 as FreeType do not ship in the RPM. A static FreeType build would need
-another licence review. The tag does not assign a licence to undocumented
-artwork. The local Arch recipe needs a licence review when you repin it.
+another licence review. `LicenseRef-Lua-Logo` refers to the Lua.org logo
+terms in `THIRD-PARTY-NOTICES.txt`. The tag does not assign a licence to
+undocumented artwork. The local Arch recipe needs a licence review when
+you repin it.
 
 For the terms carried directly in a clone or Git archive, including
 source-only files, see [Source licence and credits](source-licences.md).
