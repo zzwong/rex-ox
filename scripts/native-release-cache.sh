@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 # The native job can discard a partial restore without touching the runner's Cargo home.
 target=target/native-release
 cargo_home=$target/cargo-home
+export AWS_LC_SYS_USE_SYSTEM=0 AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=0
 
 cache_inputs() {
     printf 'target=x86_64-unknown-linux-gnu\nprofile=release\nvt=%s\n' "$1" || return
@@ -50,8 +51,12 @@ case ${1:-} in
             printf 'paths<<NATIVE_CACHE_PATHS\n%s/release/\n' "$target"
             printf '%s\n' "$cargo_home/registry/" "$cargo_home/git/" 'NATIVE_CACHE_PATHS'
         } >> "$GITHUB_OUTPUT"
-        printf 'CARGO_TARGET_DIR=%s\nCARGO_BUILD_BUILD_DIR=%s\nCARGO_HOME=%s/%s\n' \
-            "$target" "$target" "$PWD" "$cargo_home" >> "$GITHUB_ENV"
+        {
+            printf 'CARGO_TARGET_DIR=%s\nCARGO_BUILD_BUILD_DIR=%s\nCARGO_HOME=%s/%s\n' \
+                "$target" "$target" "$PWD" "$cargo_home"
+            printf 'AWS_LC_SYS_USE_SYSTEM=%s\nAWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=%s\n' \
+                "$AWS_LC_SYS_USE_SYSTEM" "$AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu"
+        } >> "$GITHUB_ENV"
         ;;
     restored)
         if [[ ${2:-} == true ]] && git diff --quiet HEAD -- vendor &&

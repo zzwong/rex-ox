@@ -4,6 +4,7 @@
 from contextlib import redirect_stdout
 from hashlib import sha256
 import io
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -104,6 +105,14 @@ class NoticeTests(unittest.TestCase):
                             else GENERATOR["release_crates"](target))
                 self.assertNotIn("wayland-protocols-plasma", {p["name"] for p in packages.values()})
 
+    def test_client_runtime_has_no_ring_provider(self):
+        for target in GENERATOR["TARGETS"]:
+            with self.subTest(target=target):
+                tree = GENERATOR["output"]("cargo", "tree", "--locked", "-e", "normal", "-p", "rex-gui", "-p",
+                                           "rex-tui", "--target", target, "-i", "ring")
+                self.assertFalse(tree.strip(), "Keep AWS-LC as the only runtime rustls provider: a second provider "
+                                              f"makes ClientConfig::builder() panic.\n{tree}")
+
     def test_changed_bytes_and_missing_inputs_fail_review(self):
         real_read_bytes = Path.read_bytes
         for name, (parent, paths) in self.groups.items():
@@ -138,6 +147,31 @@ class NoticeTests(unittest.TestCase):
 
 
 class PackageTests(unittest.TestCase):
+    def test_needed_rejects_system_tls_libraries_and_build_paths(self):
+        with TemporaryDirectory() as tmp:
+            readelf = Path(tmp) / "readelf"
+            readelf.write_text('#!/bin/sh\nprintf "%s\\n" "$DYNAMIC"\n')
+            readelf.chmod(0o755)
+            for tags, error in (
+                ("(NEEDED) Shared library: [libc.so.6]", None),
+                ("(NEEDED) Shared library: [libsslhelper.so.1]", None),
+                ("(NEEDED) Shared library: [libcrypto.so.3]", "links to libcrypto or libssl"),
+                ("(NEEDED) Shared library: [libssl.so]", "links to libcrypto or libssl"),
+                ("(NEEDED) Shared library: [libcrypto-awslc.so]", "links to libcrypto or libssl"),
+                ("(NEEDED) Shared library: [/fixture/libc.so.6]", "refers to build-machine library paths"),
+                ("(RUNPATH) Library runpath: [/fixture]", "refers to build-machine library paths"),
+            ):
+                with self.subTest(tags=tags):
+                    result = subprocess.run(["sh", HERE / "check-linux-needed.sh", "fixture"],
+                                            env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "DYNAMIC": tags},
+                                            capture_output=True, text=True, timeout=5)
+                    if error:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(error, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.strip(), tags)
+
     def test_rpm_payload_requires_one_copy_at_the_install_path(self):
         path = PACKAGE_CHECK["NOTICES"]
         expected = {path: b"notice"}
