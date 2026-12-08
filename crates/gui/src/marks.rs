@@ -24,7 +24,8 @@ struct MarkSpec {
 
 macro_rules! define_marks {
     ($(
-        $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),+],
+        $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),*],
+                            $(runtime_aliases: [$($runtime:literal),+],)?
                             agent: $agent:literal, hue: $hue:expr, badge: $badge:expr },
     )+) => {
         static MARKS: &[MarkSpec] = &[
@@ -101,7 +102,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_program_has_a_mark_that_loads() {
-        assert_eq!(Program::ALL.len(), 72);
+        assert_eq!(Program::ALL.len(), 84);
         assert!(paths().eq(Program::ALL.into_iter().map(path)));
         for p in Program::ALL {
             let bytes = load(path(p)).unwrap_or_else(|| panic!("{} has no mark", p.name()));
@@ -119,7 +120,7 @@ mod tests {
             }
             assert_eq!(path(p), format!("marks/{}.svg", p.key()));
         }
-        for absent in ["marks/vim.svg", "marks/HERDR.svg", "marks/herdr", "herdr"] {
+        for absent in ["marks/vi.svg", "marks/deno-dark.svg", "marks/HERDR.svg", "marks/herdr", "herdr"] {
             assert!(load(absent).is_none(), "{absent}");
         }
     }

@@ -2181,6 +2181,30 @@ mod tests {
     }
 
     #[test]
+    fn runtime_mark_yields_to_known_program_and_clears() {
+        let mut a = Activity::default();
+        let check = |a: &Activity, program: Option<Program>| {
+            assert_eq!(a.program("b"), program);
+            assert_eq!(a.tab_mark("b"), program.map(TabMark::Known));
+        };
+        let repl = json!({"foreground": {"pid": 11, "name": "deno", "argv0": "deno"}});
+        a.apply_front("s", "b", &repl, 1);
+        check(&a, Some(Program::Deno));
+
+        let script = json!({"foreground": {"pid": 12, "name": "deno", "argv0": "deno", "script": "/lab/prettier.ts"}});
+        a.apply_front("s", "b", &script, 2);
+        check(&a, Some(Program::Prettier));
+
+        let report = changed("", json!({"state": "working", "app": "fzf", "owner": {"pid": 12, "name": "deno"}}));
+        a.apply("s", "b", "program_status_changed", &report);
+        check(&a, Some(Program::Fzf));
+
+        let shell = json!({"foreground": {"pid": 10, "name": "sh", "argv0": "/bin/sh"}});
+        a.apply_front("s", "b", &shell, 3);
+        check(&a, None);
+    }
+
+    #[test]
     fn only_known_programs_replace_the_terminal_icon() {
         let shell = json!({"foreground": {"pid": 10, "name": "zsh", "argv0": "-zsh"}});
         let pager = json!({"foreground": {"pid": 30, "name": "pager", "argv0": "pager"}});
