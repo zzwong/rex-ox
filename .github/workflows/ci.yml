@@ -173,12 +173,19 @@ jobs:
           scripts/ci.sh start release-generations scripts/check.sh release-generations
           scripts/ci.sh start linux-notices scripts/check.sh linux-notices
 
-      - name: Test release proofs without network access
+      # The proofs are Python and Cosign, not Cargo, so they run in the
+      # background while the compile checks below proceed. A failing proof test
+      # still fails the job, at the wait step. The scratch directory outlives
+      # this step, so the trap covers a failed start and the wait step removes
+      # it.
+      - name: Start the release proof tests
+        id: start-proof
         if: steps.scope.outputs.scope == 'full'
         timeout-minutes: 10
         run: |
           scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
+          started=
+          trap '[[ -n $started ]] || rm -rf -- "$scratch"' EXIT
           if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography
@@ -208,7 +215,9 @@ jobs:
             probe "$scratch/bwrap"
           fi
           /usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"
-          PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof
+          echo "scratch=$scratch" >> "$GITHUB_OUTPUT"
+          PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/ci.sh start release-proof scripts/check.sh release-proof
+          started=1
 
       - name: Build libghostty-vt
         if: steps.scope.outputs.code != 'false' && steps.restore-vt.outputs.cache-hit != 'true'
@@ -275,6 +284,7 @@ jobs:
         if: steps.scope.outputs.code != 'false'
         env:
           CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
+          CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.clippy || '2' }}
         run: scripts/check.sh clippy "$CHECK_SCOPE"
 
       - name: terminal benchmark hooks and atlas lifetime
@@ -303,6 +313,17 @@ jobs:
         if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}
         timeout-minutes: 10
         run: scripts/ci.sh wait signed-install release-generations linux-notices
+
+      - name: Release proof tests
+        if: ${{ !cancelled() && steps.start-proof.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          SCRATCH: ${{ steps.start-proof.outputs.scratch }}
+        run: |
+          status=0
+          scripts/ci.sh wait release-proof || status=$?
+          rm -rf -- "$SCRATCH"
+          exit "$status"
 
       # Even with the same lockfile, selecting fewer workspace members changes
       # dependency features. Build that selection before publishing a new cache.

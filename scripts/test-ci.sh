@@ -221,19 +221,26 @@ check_test_commands 23 "$tui_nextest" test tui
 check_test_commands 0 "$tui_nextest --no-run" test-build tui
 check_test_commands 0 'clippy --locked -p rex-core -p rex-tui --all-targets -- -D warnings' clippy tui
 
+# Clippy's job count follows the machine rather than the restore: every core
+# on a hosted runner, the job default on the repository's 4 GiB guests.
 check_target_build_jobs() {
-    got=$(scripts/ci.sh target-build-jobs "$1") || got=failed
-    want="test=$2"
+    environment=$1 key=$2
+    got=$(RUNNER_ENVIRONMENT=$environment scripts/ci.sh target-build-jobs "$key") || got=failed
+    want="test=$3
+clippy=$4"
     if [ "$got" = "$want" ]; then
-        printf 'ok   build jobs for cache key %s: test=%s\n' "${1:-<unset>}" "$2"
+        printf 'ok   build jobs for cache key %s on %s: test=%s clippy=%s\n' \
+            "${key:-<unset>}" "${environment:-<unset>}" "$3" "$4"
     else
-        printf 'FAIL build jobs for cache key %s (got %s, wanted %s)\n' "${1:-<unset>}" "$got" "$want"
+        printf 'FAIL build jobs for cache key %s on %s (got %s, wanted %s)\n' \
+            "${key:-<unset>}" "${environment:-<unset>}" "$got" "$want"
         failures=$((failures + 1))
     fi
 }
-check_target_build_jobs '' 1
-check_target_build_jobs rex-ox-lab-target-v1-primary 4
-check_target_build_jobs rex-ox-lab-target-v1-fallback 4
+check_target_build_jobs self-hosted '' 1 2
+check_target_build_jobs self-hosted rex-ox-lab-target-v1-primary 4 2
+check_target_build_jobs self-hosted rex-ox-lab-target-v1-fallback 4 2
+check_target_build_jobs github-hosted rex-ox-lab-target-v1-primary 4 "$(nproc)"
 
 # The hosted image keeps Ubuntu's sources in a deb822 file that takes its
 # mirrors from a list beside them, next to its own third-party sources. The

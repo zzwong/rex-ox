@@ -424,12 +424,14 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         text = CI.read_text()
         checks = text.split("\n  dependencies:\n", 1)[0]
         job, _ = checks.split("    steps:\n", 1)
-        step = checks.split("- name: Test release proofs without network access\n", 1)[1].split("\n\n", 1)[0]
+        step = checks.split("- name: Start the release proof tests\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"(?m)^        if: (.+)$", step), ["steps.scope.outputs.scope == 'full'"])
         self.assertNotRegex(job + step, r"continue-on-error:")
         self.assertNotRegex(step, r"runner\.environment|secrets\.|GH_TOKEN|GITHUB_TOKEN")
         self.assertIn('scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")', step)
-        self.assertIn('trap \'rm -rf -- "$scratch"\' EXIT', step)
+        # The background job needs the directory after this step ends, so the
+        # trap only removes a scratch directory no job was started with.
+        self.assertIn("started=\n          trap '[[ -n $started ]] || rm -rf -- \"$scratch\"' EXIT", step)
         self.assertIn("if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then",
                       step)
         self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography", step)
@@ -441,10 +443,29 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertLess(step.index('chmod 0500 "$scratch/bwrap"'), step.index('probe "$scratch/bwrap"'))
         self.assertNotRegex(step, r"sysctl|apparmor_parser|--share-net")
         fetch = '/usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"'
-        run = 'PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof'
-        self.assertIn(f"\n          {fetch}\n          {run}", step)
-        self.assertTrue(step.endswith(run))
+        output = 'echo "scratch=$scratch" >> "$GITHUB_OUTPUT"'
+        start = ('PATH="$scratch:$PATH" TMPDIR="$scratch" '
+                 'scripts/ci.sh start release-proof scripts/check.sh release-proof')
+        self.assertIn(f"\n          {fetch}\n          {output}\n          {start}\n          started=1", step)
+        self.assertTrue(step.endswith("started=1"))
         self.assertEqual(text.count("scripts/check.sh release-proof"), 1)
+
+        wait = checks.split("- name: Release proof tests\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(
+            re.findall(r"(?m)^        if: (.+)$", wait),
+            ["${{ !cancelled() && steps.start-proof.outcome == 'success' }}"],
+        )
+        self.assertNotRegex(wait, r"continue-on-error:")
+        self.assertIn("SCRATCH: ${{ steps.start-proof.outputs.scratch }}", wait)
+        self.assertIn("scripts/ci.sh wait release-proof", wait)
+        self.assertIn('rm -rf -- "$SCRATCH"', wait)
+        self.assertIn('exit "$status"', wait)
+        # The proofs overlap the compile checks, and a failing proof test stops
+        # the run before target/ is saved.
+        clippy = checks.index("      - name: clippy\n")
+        self.assertLess(checks.index("- name: Start the release proof tests\n"), clippy)
+        self.assertLess(clippy, checks.index("- name: Release proof tests\n"))
+        self.assertLess(checks.index("- name: Release proof tests\n"), checks.index("      - name: Save target/\n"))
 
     def test_nextest_is_installed_for_build_checks_only(self):
         text = CI.read_text()
@@ -471,7 +492,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn('scripts/ci.sh target-build-jobs "$MATCHED_KEY" >> "$GITHUB_OUTPUT"', jobs)
         self.assertLess(checks.index("- name: Restore target/\n"), checks.index(jobs))
         clippy = checks.split("- name: clippy\n", 1)[1].split("\n\n", 1)[0]
-        self.assertNotIn("CARGO_BUILD_JOBS:", clippy)
+        self.assertIn("CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.clippy || '2' }}", clippy)
         for name, key in (("terminal benchmark hooks and atlas lifetime", "test"), ("test", "test")):
             step = checks.split(f"- name: {name}\n", 1)[1].split("\n\n", 1)[0]
             self.assertLess(checks.index(jobs), checks.index(step))

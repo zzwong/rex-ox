@@ -15,7 +15,8 @@
 #   ci.sh verify-target-cache CACHE_HIT
 #                            fail unless the cache service found the saved key
 #   ci.sh target-build-jobs MATCHED_KEY
-#                            choose build jobs based on the target/ restore
+#                            choose test and clippy jobs for this restore
+#                            and this machine
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -337,6 +338,14 @@ cmd_target_build_jobs() {
         printf 'test=4\n'
     else
         printf 'test=1\n'
+    fi
+    # Clippy's job count follows the machine, not the restore. Hosted runners
+    # hold 16 GB and use every core; the repository's own 4 GiB guests keep
+    # the two jobs the job sets.
+    if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+        printf 'clippy=%s\n' "$(nproc)"
+    else
+        printf 'clippy=2\n'
     fi
 }
 
