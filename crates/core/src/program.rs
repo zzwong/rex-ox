@@ -17,12 +17,14 @@ struct ProgramSpec {
     key: &'static str,
     name: &'static str,
     names: &'static [&'static str],
+    runtime_aliases: &'static [&'static str],
     agent: bool,
 }
 
 macro_rules! define_programs {
     ($(
-        $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),+],
+        $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),*],
+                            $(runtime_aliases: [$($runtime:literal),+],)?
                             agent: $agent:literal, hue: $hue:expr, badge: $badge:expr },
     )+) => {
         // The discriminants index the core and GUI tables. Persist the key, not the index.
@@ -37,7 +39,13 @@ macro_rules! define_programs {
         }
 
         static PROGRAM_SPECS: [ProgramSpec; Program::ALL.len()] = [
-            $(ProgramSpec { key: $key, name: $name, names: &[$($alias),+], agent: $agent }),+
+            $(ProgramSpec {
+                key: $key,
+                name: $name,
+                names: &[$($alias,)* $($($runtime),+)?],
+                runtime_aliases: &[$($($runtime),+)?],
+                agent: $agent,
+            }),+
         ];
     };
 }
@@ -96,23 +104,52 @@ impl Process {
         })
     }
 
-    /// The program the process's names say it is. An interpreter or a
-    /// launcher (`node`, `bun`, `python3`, `sh`, `npx`) is not the program:
-    /// its script, if the server names one, is looked at first, then how it
-    /// was started, then the executable, which for a versioned install such
-    /// as `~/.local/share/claude/versions/2.1.0` names only the version.
-    /// `npx` keeps the package it runs in its argv0 (`npm exec
-    /// @openai/codex`), and that package's last part names it.
+    /// The program the process's names say it is, or the runtime if the
+    /// process does not identify what it is running.
     pub fn program(&self) -> Option<Program> {
+        match self.program_match()? {
+            Evidence::Strong(p) | Evidence::Weak(p) => Some(p),
+        }
+    }
+
+    fn program_match(&self) -> Option<Evidence> {
         let script = self.script.as_deref();
-        script
-            .map(base)
+        let argv0 = self.argv0.as_deref().map(|arg| arg.trim_start_matches('-'));
+        let invoked = self.invoked_path.as_deref();
+        let target = script
+            .and_then(|path| strong_name(script_base(path)).or_else(|| package(path)))
+            .or_else(|| argv0.and_then(npm_exec_target));
+        if let Some(program) = target {
+            return Some(Evidence::Strong(program));
+        }
+
+        let uvx = |path| executable_token(path).eq_ignore_ascii_case("uvx");
+        let is_uvx = invoked.is_some_and(uvx)
+            || argv0
+                .into_iter()
+                .chain([self.name.as_str()])
+                .any(|title| !title.trim().contains(|c: char| c.is_ascii_whitespace()) && uvx(title));
+        let candidates = argv0
             .into_iter()
-            .chain(script.and_then(package))
-            .chain(self.argv0.as_deref().map(|a| base(a.trim_start_matches('-'))))
-            .chain(self.invoked_path.as_deref().map(base))
-            .chain([base(&self.name)])
-            .find_map(Program::named)
+            .filter_map(command)
+            .chain(invoked.into_iter().filter_map(executable))
+            .chain(std::iter::once(self.name.as_str()).filter_map(command));
+
+        let mut fallback = None;
+        for evidence in candidates {
+            match evidence {
+                // uv and uvx can be the same binary. Its mark yields to a
+                // payload only when the process actually names uvx.
+                Evidence::Strong(Program::Uv) if is_uvx => {
+                    fallback.get_or_insert(Program::Uv);
+                }
+                Evidence::Strong(_) => return Some(evidence),
+                Evidence::Weak(program) => {
+                    fallback.get_or_insert(program);
+                }
+            }
+        }
+        fallback.map(Evidence::Weak)
     }
 
     fn is(&self, owner: &Owner) -> bool {
@@ -120,25 +157,132 @@ impl Process {
     }
 }
 
-/// The file name in `path`, without an extension a script would carry.
-fn base(path: &str) -> &str {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    [".js", ".mjs", ".cjs", ".ts", ".py", ".exe", ".cmd"]
-        .iter()
-        .find_map(|ext| name.strip_suffix(ext))
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or(name)
+#[derive(Clone, Copy)]
+enum Evidence {
+    Strong(Program),
+    Weak(Program),
 }
 
-/// The npm package a script belongs to, unscoped: `codex` for
-/// `…/node_modules/@openai/codex/bin/codex.js`. A package installed inside
-/// another one is the program that runs, so the last `node_modules` counts.
-fn package(path: &str) -> Option<&str> {
-    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+fn basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn strip_extension<'a>(name: &'a str, extensions: &[&str]) -> &'a str {
+    extensions.iter().find_map(|ext| name.strip_suffix(ext)).filter(|stem| !stem.is_empty()).unwrap_or(name)
+}
+
+/// The file name in `path`, without an extension a script would carry.
+fn base(path: &str) -> &str {
+    strip_extension(basename(path), &[".js", ".mjs", ".cjs", ".ts", ".py", ".exe", ".cmd"])
+}
+
+fn script_base(path: &str) -> &str {
+    // Rex reports these suffixes in script fields, not as executable aliases.
+    let name = basename(path);
+    let stem = strip_extension(name, &[".php", ".rb", ".pl"]);
+    if stem == name { base(path) } else { stem }
+}
+
+fn strong_name(name: &str) -> Option<Program> {
+    Program::named(name).filter(|p| !p.spec().runtime_aliases.iter().any(|a| a.eq_ignore_ascii_case(name.trim())))
+}
+
+fn executable_token(path: &str) -> &str {
+    strip_extension(basename(path).trim(), &[".exe", ".cmd"])
+}
+
+fn executable(path: &str) -> Option<Evidence> {
+    if let Some(program) = strong_name(base(path)) {
+        return Some(Evidence::Strong(program));
+    }
+    // Script extensions and version-like parts of a title are not runtime evidence.
+    let name = executable_token(path);
+    let runtime =
+        Program::named(name).filter(|p| p.spec().runtime_aliases.iter().any(|a| a.eq_ignore_ascii_case(name)));
+    let versioned_python = name.split_once('.').is_some_and(|(stem, minor)| {
+        stem.eq_ignore_ascii_case("python3") && !minor.is_empty() && minor.bytes().all(|b| b.is_ascii_digit())
+    });
+    runtime.or(versioned_python.then_some(Program::Python)).map(Evidence::Weak)
+}
+
+fn command(title: &str) -> Option<Evidence> {
+    let path = command_path(title)?;
+    // Only invoked_path is explicitly a path. With whitespace in a title,
+    // a runtime basename could instead be part of a command's arguments.
+    if path.trim().contains(|c: char| c.is_ascii_whitespace()) {
+        strong_name(base(path)).map(Evidence::Strong)
+    } else {
+        executable(path)
+    }
+}
+
+fn command_path(title: &str) -> Option<&str> {
+    let title = title.trim_ascii();
+    let mut words = title.split_ascii_whitespace();
+    words.next()?;
+    let Some(second) = words.next() else { return Some(title) };
+    // A wrapper title must not name its last path component as the payload.
+    // Other commands can have directory names with spaces.
+    // Consider the whole prefix at each word boundary, since the path to
+    // the wrapper can itself contain spaces. invoked_path needs no test.
+    if title.match_indices(|c: char| c.is_ascii_whitespace()).any(|(end, _)| {
+        let token = executable_token(&title[..end]);
+        ["npm", "npx", "pnpm", "uvx"].iter().any(|launcher| launcher.eq_ignore_ascii_case(token))
+    }) {
+        return None;
+    }
+    let has_argument = std::iter::once(second)
+        .chain(words)
+        .any(|word| word.starts_with(['@', '/', '\\']) || word.starts_with("./") || word.starts_with("../"));
+    (!has_argument).then_some(title)
+}
+
+fn package_name(name: &str) -> Option<Program> {
+    match name {
+        "@openai/codex" => Some(Program::Codex),
+        "@anthropic-ai/claude-code" => Some(Program::ClaudeCode),
+        "@google/gemini-cli" => Some(Program::GeminiCli),
+        "@earendil-works/pi-coding-agent" => Some(Program::Pi),
+        _ => strong_name(name),
+    }
+}
+
+/// The last `node_modules` in a script path names the innermost package.
+fn package(path: &str) -> Option<Program> {
+    let parts: Vec<_> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
     let at = parts.iter().rposition(|p| *p == "node_modules")?;
-    match parts.get(at + 1)? {
-        scope if scope.starts_with('@') => parts.get(at + 2).copied(),
-        name => Some(name),
+    let first = parts.get(at + 1)?;
+    if first.starts_with('@') {
+        let name = parts.get(at + 2)?;
+        package_name(&format!("{first}/{name}")).or_else(|| strong_name(name))
+    } else {
+        strong_name(first)
+    }
+}
+
+/// npm and npx both report `npm exec` as argv0. Rex supplies a title,
+/// not arguments, so only a single literal package token can identify it.
+fn npm_exec_target(title: &str) -> Option<Program> {
+    let mut words = title.split_ascii_whitespace();
+    if basename(words.next()?) != "npm" || words.next() != Some("exec") {
+        return None;
+    }
+    match (words.next(), words.next()) {
+        (Some(target), None) if literal_package(target) => package_name(target),
+        _ => None,
+    }
+}
+
+fn literal_package(target: &str) -> bool {
+    fn component(name: &str) -> bool {
+        let letter_or_digit = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        let mut bytes = name.bytes();
+        bytes.next().is_some_and(letter_or_digit)
+            && bytes.all(|b| letter_or_digit(b) || matches!(b, b'-' | b'_' | b'.'))
+    }
+    match target.strip_prefix('@') {
+        Some(scoped) => scoped.split_once('/').is_some_and(|(scope, name)| component(scope) && component(name)),
+        None => component(target),
     }
 }
 
@@ -170,9 +314,10 @@ pub struct Report<'a> {
 /// `process_changed` list them. `reports` are the terminal's status records,
 /// the root record first.
 ///
-/// The nearest process that can be identified decides, so a known editor
-/// an agent opens over itself takes the pane, while an unknown one leaves
-/// it the agent's. For each process, what it reported about itself comes
+/// The nearest process with a known program decides. A known editor an
+/// agent opens over itself takes the pane; a runtime running an unknown
+/// script yields to the agent. With no stronger evidence in the chain,
+/// the nearest runtime decides. What a process reported about itself comes
 /// before what its names suggest: a node script that reports `app=pi` is
 /// Pi, and when a report and a name both name known programs and disagree,
 /// the report wins. A report naming a program this table doesn't know
@@ -184,13 +329,22 @@ pub struct Report<'a> {
 /// there is no program, which is what a shell at its prompt gets.
 pub fn identify<'a>(front: &[Process], reports: impl IntoIterator<Item = Report<'a>>) -> Option<Program> {
     let reports: Vec<Report<'a>> = reports.into_iter().collect();
-    front.iter().find_map(|p| {
-        reports
-            .iter()
-            .filter(|r| r.owner.is_some_and(|o| p.is(o)))
-            .find_map(|r| Program::named(r.app))
-            .or_else(|| p.program())
-    })
+    let mut fallback = None;
+    for process in front {
+        if let Some(program) =
+            reports.iter().filter(|r| r.owner.is_some_and(|o| process.is(o))).find_map(|r| Program::named(r.app))
+        {
+            return Some(program);
+        }
+        match process.program_match() {
+            Some(Evidence::Strong(program)) => return Some(program),
+            Some(Evidence::Weak(program)) => {
+                fallback.get_or_insert(program);
+            }
+            None => {}
+        }
+    }
+    fallback
 }
 
 /// The `app` the nearest process in front reported about itself, whether
@@ -323,7 +477,7 @@ mod tests {
             ),
             ("a shell at its prompt", shell(), None),
             ("node running something else", proc(40, "node", "node", Some("/srv/app/server.js")), None),
-            ("python -m, which names no script", proc(41, "python3.14", "python3", None), None),
+            ("python -m, which names no script", proc(41, "python3.14", "python3", None), Some(Program::Python)),
             ("sh -c", proc(42, "bash", "sh", None), None),
             ("npx running a local package", proc(43, "node", "npm exec ./tools/devserver", None), None),
             (
@@ -332,7 +486,7 @@ mod tests {
                 Some(Program::ClaudeCode),
             ),
             ("cursor, the editor's launcher", proc(44, "cursor", "cursor", None), None),
-            ("vim", proc(45, "vim", "vim", None), None),
+            ("vim", proc(45, "vim", "vim", None), Some(Program::Vim)),
             ("bat, which is also another program", proc(57, "bat", "bat", None), None),
             ("task, which Taskwarrior and Task share", proc(58, "task", "task", None), None),
             ("pager, a program the table doesn't know", proc(59, "pager", "pager", None), None),
@@ -430,15 +584,266 @@ mod tests {
     /// names no program.
     #[test]
     fn carriers_collisions_and_launchers_name_nothing() {
-        for input in
-            ["node", "bun", "deno", "python3", "python3.14", "sh", "bash", "npx", "uvx", "bat", "task", "sentry"]
-        {
+        for input in [
+            "node",
+            "nodejs",
+            "bun",
+            "bunx",
+            "lua",
+            "julia",
+            "python3.14",
+            "sh",
+            "bash",
+            "npx",
+            "uvx",
+            "bat",
+            "task",
+            "sentry",
+        ] {
             assert_eq!(Program::named(input), None, "{input}");
         }
         assert_eq!(Program::named("go-task"), Some(Program::Task));
         assert_eq!(Program::named("batcat"), Some(Program::Bat));
         assert_eq!(Program::named("rustc"), Some(Program::Rustc));
         assert_eq!(Program::named("cargo"), Some(Program::Rustc));
+    }
+
+    #[test]
+    fn runtime_is_a_fallback_for_the_whole_chain() {
+        use Program::*;
+        let python = proc(100, "python3", "python3", None);
+        let deno = proc(101, "deno", "deno", None);
+        let vim = proc(102, "vim", "vim", None);
+        let script = Process { script: Some("/lab/vim.py".into()), ..python.clone() };
+        let nested = Process {
+            script: Some("/lab/node_modules/prettier/node_modules/@openai/codex/main.js".into()),
+            ..python.clone()
+        };
+        let invoked = Process { invoked_path: Some("/lab/bin/vim".into()), ..python.clone() };
+        let uv = proc(104, "uv", "uv", None);
+        // `uv run python app.py` lists the interpreter first and uv behind it.
+        let uv_run = Process { script: Some("/lab/app.py".into()), ..python.clone() };
+        assert_eq!(script.program(), Some(Vim));
+        assert_eq!(nested.program(), Some(Codex));
+        assert_eq!(invoked.program(), Some(Vim));
+        assert_eq!(identify(&[python.clone(), deno.clone(), vim.clone(), shell()], []), Some(Vim));
+        assert_eq!(identify(&[python.clone(), deno.clone(), shell()], []), Some(Python));
+        assert_eq!(identify(&[deno.clone(), python.clone()], []), Some(Deno));
+        assert_eq!(identify(&[uv_run, uv], []), Some(Uv));
+
+        let o = owner(&python);
+        let wrong_name = Owner { name: "pager".into(), ..o.clone() };
+        let wrong_pid = Owner { pid: 103, ..o.clone() };
+        let report = |app, owner| Report { app, owner };
+        for stale in [Some(&wrong_name), Some(&wrong_pid), None] {
+            assert_eq!(identify(std::slice::from_ref(&python), [report("vim", stale)]), Some(Python));
+        }
+        let reports = [report("pager", Some(&o)), report("lazygit", Some(&o)), report("vim", Some(&o))];
+        assert_eq!(identify(std::slice::from_ref(&script), reports), Some(Lazygit));
+        assert_eq!(identify(&[script, vim], [report("ruby", Some(&o))]), Some(Ruby));
+        assert_eq!(identify(&[deno, python], [report("ruby", Some(&o))]), Some(Ruby));
+        assert_eq!(identify(&[shell()], reports), None);
+        assert_eq!(identify(&[], reports), None);
+    }
+
+    #[test]
+    fn runtime_names_use_only_evidenced_aliases() {
+        use Program::*;
+        for (program, names) in [
+            (Php, &["php", "php8.2", "php8.4"][..]),
+            (Ruby, &["ruby", "irb", "ruby3.1", "irb3.1", "ruby3.3", "irb3.3"]),
+            (Deno, &["deno"]),
+            (Perl, &["perl", "perl5.36.0"]),
+            (Python, &["python", "python3", "pythonw"]),
+            (Elixir, &["elixir", "iex"]),
+        ] {
+            assert_eq!(program.spec().runtime_aliases, names);
+            for &name in names {
+                let runtime = proc(110, name, name, None);
+                let script = format!("/lab/node_modules/{name}/{name}.js");
+                assert_eq!(Program::named(name), Some(program));
+                assert_eq!(runtime.program(), Some(program));
+                assert_eq!(proc(111, "node", "node", Some(&script)).program(), None, "{name}");
+                assert_eq!(identify(&[runtime, proc(112, "vim", "vim", None)], []), Some(Vim));
+            }
+        }
+        for strong in ["elixirc", "mix"] {
+            assert_eq!(identify(&[proc(113, strong, strong, None), proc(112, "vim", "vim", None)], []), Some(Elixir));
+        }
+        for name in ["python3.9", "python3.14", "PYTHON3.14", "/opt/bin/python3.14", "python3.14.exe", "python3.14.cmd"]
+        {
+            for p in [
+                proc(114, "unknown", name, None),
+                proc(114, name, "unknown", None),
+                Process { invoked_path: Some(name.into()), ..proc(114, "unknown", "unknown", None) },
+            ] {
+                assert_eq!(p.program(), Some(Python), "{p:?}");
+            }
+            assert_eq!(Program::named(name), None, "{name}");
+        }
+        for name in [
+            "python3.",
+            "python3.14.1",
+            "python3.14t",
+            "python3.14-dbg",
+            "python3-config",
+            "pythonw3.14",
+            "python2.7",
+            "python3.４",
+            "notpython3.14",
+            "2.1.0",
+            "python3.14 -m app",
+            "python3.14.py",
+            "python3.py",
+            "py",
+            "pyw",
+            "denort",
+            "deno-x86_64-unknown-linux-gnu",
+            "php-fpm",
+            "php-cgi",
+            "php8.3",
+            "ruby3.2",
+            "ruby-build",
+            "jruby",
+            "perldoc",
+            "perl5.38.0",
+            "erl",
+            "beam.smp",
+        ] {
+            assert_eq!(proc(115, "unknown", name, None).program(), None, "{name}");
+            assert_eq!(proc(115, name, "unknown", None).program(), None, "{name}");
+            let invoked = Process { invoked_path: Some(name.into()), ..proc(115, "unknown", "unknown", None) };
+            assert_eq!(invoked.program(), None, "{name}");
+            assert_eq!(Program::named(name), None, "{name}");
+        }
+        for title in ["other relative/bin/python3", "other /opt/bin/python3.14"] {
+            assert_eq!(proc(115, title, title, None).program(), None);
+        }
+        let unknown_script = proc(116, "node", "node", Some("/lab/python3.14.py"));
+        let o = owner(&unknown_script);
+        assert_eq!(identify(&[unknown_script], [Report { app: "python3.14", owner: Some(&o) }]), None);
+    }
+
+    #[test]
+    fn observed_runtime_scripts_keep_their_program() {
+        for (name, argv0, path, suffix, runtime) in [
+            ("php", "php", "/lab/bin/php", "php", Program::Php),
+            ("ruby-mri", "ruby", "/lab/bin/ruby", "rb", Program::Ruby),
+            ("perl", "perl", "/usr/bin/perl", "pl", Program::Perl),
+            ("python3.14", "python3", "/lab/bin/python3", "py", Program::Python),
+        ] {
+            let mut process = Process { invoked_path: Some(path.into()), ..proc(117, name, argv0, None) };
+            assert_eq!(identify(&[process.clone(), shell()], []), Some(runtime));
+            process.script = Some(format!("/lab/vim.{suffix}"));
+            assert_eq!(identify(&[process, shell()], []), Some(Program::Vim));
+        }
+        for extension in [".php", ".rb", ".pl"] {
+            let alias = format!("vim{extension}");
+            assert_eq!(proc(118, "unknown", &alias, None).program(), None);
+        }
+    }
+
+    #[test]
+    fn launcher_titles_name_only_known_literal_targets() {
+        use Program::*;
+        for (title, expected) in [
+            ("npm exec @anthropic-ai/claude-code", ClaudeCode),
+            ("/lab/bin/npm\texec\t@openai/codex", Codex),
+            ("npm exec @google/gemini-cli", GeminiCli),
+            ("npm exec @earendil-works/pi-coding-agent", Pi),
+            ("npm exec @railway/cli", Railway),
+            ("npm exec @sentry/cli", SentryCli),
+            ("npm exec @go-task/cli", Task),
+            ("npm exec prettier", Prettier),
+            ("/Lab Tools/vim", Vim),
+            ("relative dir/vim", Vim),
+        ] {
+            assert_eq!(proc(120, "node", title, None).program(), Some(expected), "{title}");
+        }
+        for title in [
+            "npm",
+            "npx",
+            "uvx",
+            "npm exec",
+            "npm exec ./tools/codex",
+            "npm exec @other/codex",
+            "npm exec https://example.invalid/prettier",
+            "npm exec prettier@3",
+            "npm exec 'prettier'",
+            "npm exec prettier extra",
+            "npm exec @openai//codex",
+            "npm exec -codex",
+            "npm exec @openai/.codex",
+            "npm exec @openai/CODEX",
+            "npm exec python",
+            "other @openai/codex",
+            "npm run @openai/codex",
+            "npx codex",
+            "npx @other/codex",
+            "pnpm dlx prettier@3",
+            "uvx ruff",
+            "uvx tools/bin/ruff",
+            "/Lab Tools/bin/uvx tools/bin/ruff",
+            "npx tools/bin/codex",
+            "pnpm dlx tools/bin/prettier",
+            "uvx --from demo ruff",
+        ] {
+            assert_eq!(proc(121, "node", title, None).program(), None, "{title}");
+        }
+        let child = proc(122, "node", "npm exec ./tools/codex", Some("/lab/node_modules/@other/codex/run.js"));
+        assert_eq!(child.program(), Some(Codex), "script paths keep the unscoped fallback");
+        let invoked =
+            Process { invoked_path: Some("/Lab @Tools/bin/vim".into()), ..proc(122, "unknown", "unknown", None) };
+        assert_eq!(invoked.program(), Some(Vim));
+    }
+
+    #[test]
+    fn launcher_children_and_explicit_aliases_keep_their_identity() {
+        use Program::*;
+        let uv = proc(124, "uv", "/lab/uv/bin/uv", None);
+        let uvx = Process { invoked_path: Some("/Lab Tools/bin/uvx".into()), ..uv.clone() };
+        let pnpm = proc(125, "node", "node", Some("/lab/bin/pnpm"));
+        let vim = proc(126, "vim", "vim", None);
+        assert_eq!(uvx.program(), Some(Uv));
+        assert_eq!(identify(&[uvx.clone(), vim.clone()], []), Some(Vim));
+        assert_eq!(identify(&[uv.clone(), vim.clone()], []), Some(Uv));
+        let uv_script = Process { script: Some("/lab/uv.py".into()), ..uvx.clone() };
+        let uv_package = Process { argv0: Some("npm exec uv".into()), ..uvx.clone() };
+        assert_eq!(identify(&[uv_script, vim.clone()], []), Some(Uv));
+        assert_eq!(identify(&[uv_package, vim.clone()], []), Some(Uv));
+        assert_eq!(identify(&[pnpm, vim], []), Some(Pnpm));
+        let o = owner(&uvx);
+        assert_eq!(identify(&[uvx], [Report { app: "uv", owner: Some(&o) }]), Some(Uv));
+
+        // The captured uvx child names its script, even when the wrapper
+        // exposes only the uv binary rather than the uvx executable name.
+        let ruff = Process {
+            invoked_path: Some("/lab/uv-env/bin/python".into()),
+            ..proc(127, "python3.14", "/lab/uv-env/bin/python", Some("/lab/uv-env/bin/ruff"))
+        };
+        assert_eq!(identify(&[ruff, uv, shell()], []), Some(Ruff));
+    }
+
+    #[test]
+    fn editor_and_tool_aliases_are_specific() {
+        use Program::*;
+        for (program, names) in [
+            (Lazygit, &["lazygit"][..]),
+            (K9s, &["k9s"]),
+            (Fzf, &["fzf"]),
+            (Yazi, &["yazi"]),
+            (Zellij, &["zellij"]),
+            (Vim, &["vim", "gvim", "vimdiff", "gvimdiff", "rvim", "evim"]),
+            (Emacs, &["emacs", "emacsclient"]),
+        ] {
+            assert_eq!(program.spec().names, names);
+            for &name in names {
+                assert_eq!(proc(123, name, name, None).program(), Some(program));
+            }
+        }
+        for alias in ["fzf-tmux", "ya", "vi", "ex", "view"] {
+            assert_eq!(Program::named(alias), None, "{alias}");
+        }
     }
 
     #[test]
@@ -504,10 +909,10 @@ mod tests {
         // Back at the prompt: the idle record the server kept is the agent's.
         assert_eq!(identify(&[shell()], [stale()]), None);
         // Another program in front, unknown or not.
-        assert_eq!(identify(&[proc(71, "vim", "vim", None)], [stale()]), None);
+        assert_eq!(identify(&[proc(71, "pager", "pager", None)], [stale()]), None);
         assert_eq!(identify(&[proc(72, "codex", "codex", None)], [stale()]), Some(Program::Codex));
         // A new process that was given the old one's pid has another name.
-        assert_eq!(identify(&[proc(70, "vim", "vim", None)], [stale()]), None);
+        assert_eq!(identify(&[proc(70, "pager", "pager", None)], [stale()]), None);
         // A report that doesn't say who made it can't be told from one left behind.
         assert_eq!(identify(std::slice::from_ref(&agent), [Report { app: "claude", owner: None }]), None);
         // Nothing in front that the server can read.

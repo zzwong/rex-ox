@@ -1,5 +1,6 @@
 /// Internal to `rex-core` and `rex-gui`. The key names the artwork; only
-/// `names` lists aliases. Core ignores the GUI's hue and badge expressions.
+/// `names` and `runtime_aliases` list aliases. Core ignores the GUI's hue
+/// and badge expressions.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! for_each_program {
@@ -185,7 +186,7 @@ macro_rules! for_each_program {
                         names: ["pulumi"],
                         agent: false, hue: Some(0x8a3391), badge: None },
             Elixir => { key: "elixir", name: "Elixir",
-                        names: ["elixirc", "mix"],
+                        names: ["elixirc", "mix"], runtime_aliases: ["elixir", "iex"],
                         agent: false, hue: Some(0x8847b9), badge: None },
             Prettier => { key: "prettier", name: "Prettier",
                           names: ["prettier"],
@@ -211,6 +212,35 @@ macro_rules! for_each_program {
             Tsc => { key: "tsc", name: "TypeScript",
                      names: ["tsc", "tsserver", "typescript"],
                      agent: false, hue: Some(0x3178c6), badge: None },
+            Php => { key: "php", name: "PHP",
+                     names: [], runtime_aliases: ["php", "php8.2", "php8.4"],
+                     agent: false, hue: Some(0x777bb4), badge: None },
+            Ruby => { key: "ruby", name: "Ruby",
+                      names: [], runtime_aliases: ["ruby", "irb", "ruby3.1", "irb3.1", "ruby3.3", "irb3.3"],
+                      agent: false, hue: Some(0xcc342d), badge: None },
+            Deno => { key: "deno", name: "Deno",
+                      names: [], runtime_aliases: ["deno"],
+                      agent: false, hue: None, badge: None },
+            Perl => { key: "perl", name: "Perl",
+                      names: [], runtime_aliases: ["perl", "perl5.36.0"],
+                      agent: false, hue: None, badge: None },
+            Python => { key: "python", name: "Python",
+                        names: [], runtime_aliases: ["python", "python3", "pythonw"],
+                        agent: false, hue: Some(0x3776ab), badge: None },
+            Lazygit => { key: "lazygit", name: "lazygit", names: ["lazygit"],
+                         agent: false, hue: None, badge: None },
+            K9s => { key: "k9s", name: "K9s", names: ["k9s"],
+                     agent: false, hue: None, badge: None },
+            Fzf => { key: "fzf", name: "fzf", names: ["fzf"],
+                     agent: false, hue: None, badge: None },
+            Yazi => { key: "yazi", name: "Yazi", names: ["yazi"],
+                      agent: false, hue: None, badge: None },
+            Zellij => { key: "zellij", name: "Zellij", names: ["zellij"],
+                        agent: false, hue: None, badge: None },
+            Vim => { key: "vim", name: "Vim", names: ["vim", "gvim", "vimdiff", "gvimdiff", "rvim", "evim"],
+                     agent: false, hue: Some(0x009933), badge: None },
+            Emacs => { key: "emacs", name: "GNU Emacs", names: ["emacs", "emacsclient"],
+                       agent: false, hue: None, badge: None },
         }
     };
 }

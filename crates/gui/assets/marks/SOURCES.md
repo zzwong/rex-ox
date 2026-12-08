@@ -9,14 +9,15 @@ swapped by changing this directory and `crates/gui/src/marks.rs`.
 
 ## Files
 
-Every file was rewritten to one `<svg viewBox="0 0 24 24">` holding only
-`<path>` elements filled black (GPUI draws an SVG as a one-colour mask). Titles,
-sizes, styles and `currentColor` were removed; Lobe Icons' root
-`fill-rule="evenodd"` was moved onto each path. The twelve original marks keep
-their source's path data unchanged except `herdr.svg`. The 60 new marks were
-converted by baking each source's transforms, fitting the drawing to the
-24 × 24 square, and rounding coordinates to three decimals. A row whose
-conversion dropped something says what.
+Each file is one `<svg viewBox="0 0 24 24">` holding only black `<path>`
+elements (GPUI draws the SVG as a one-colour mask). Conversion removes
+metadata and keeps the path fill rule. The first twelve marks retain their
+source path data except `herdr.svg`. The 60-mark batch and the PHP, Ruby,
+Deno and Perl masks bake the source transforms, fit the drawing to the 24 × 24
+square and round coordinates to three decimals. The Python mask retains the
+pinned drawing's path data. The seven terminal tool and editor masks are
+original drawings for rex-gui, two of them redrawn from upstream logos.
+The table records details for each source.
 
 | File | Program | Source | Licence |
 | --- | --- | --- | --- |
@@ -92,11 +93,27 @@ conversion dropped something says what.
 | `bazel.svg` | Bazel | Simple Icons `bazel` ([SVG](https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/bazel.svg), package [16.40.0][si16]), drawn from https://bazel.build | Simple Icons collection, CC0-1.0; no licence recorded for the icon itself |
 | `asciinema.svg` | asciinema | Simple Icons `asciinema` ([SVG](https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/asciinema.svg), package [16.40.0][si16]), drawn from https://github.com/asciinema/asciinema-logo/blob/1c743621830c0d8c92fd0076b4f15f75b4cf79f4/logo-red.svg | Simple Icons collection, CC0-1.0; no licence recorded for the icon itself |
 | `tsc.svg` | TypeScript | [official SVG](https://raw.githubusercontent.com/microsoft/TypeScript-Website/4d5141c3fdf9c241ee2f1a8cf9042c7334778924/packages/typescriptlang-org/static/branding/ts-logo-single-color-black.svg) | no licence recorded |
+| `php.svg` | PHP | Simple Icons `php` ([SVG](https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/php.svg), package [16.40.0][si16]), drawn from the [PHP logo][php-logo] | CC BY-SA 4.0; notice below |
+| `ruby.svg` | Ruby | Simple Icons `ruby` ([SVG](https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/ruby.svg), package [16.40.0][si16]), drawn from the [Ruby logo][ruby-logo] | CC BY-SA 2.5; notice below |
+| `deno.svg` | Deno | [official docs SVG](https://raw.githubusercontent.com/denoland/docs/4677938916e6542544bef82205d0b2c451c9c510/static/img/logo.svg), with the white backing disc removed | MIT; notice below |
+| `perl.svg` | Perl | [community camel SVG](https://raw.githubusercontent.com/metacpan/perl-assets/d942561f594feab70c7a8905d70d675c4bdd4d31/blessed/exports/perl-096-64.svg), with the white backing removed | CC BY 4.0; notice below |
+| `python.svg` | Python | Simple Icons `python` ([SVG](https://cdn.jsdelivr.net/npm/simple-icons@16.40.0/icons/python.svg), package [16.40.0][si16]), drawn from the [Python logos page](https://www.python.org/community/logos/). The mask keeps the pinned drawing's path data. The [PSF trademark FAQ][psf-faq] says: “The exact outline of the "two snakes" logo must be retained. In particular, the space between the "snakes", under the "chins", and the size of the "eyes" must exactly match the true logo.” The same FAQ also says: “Color changes to the logo are fine.” | Simple Icons collection, CC0-1.0; no licence recorded for the icon itself |
+| `lazygit.svg` | lazygit | Drawn for rex-gui: a commit graph. No upstream logo used. | Original to this repository, under its terms |
+| `k9s.svg` | K9s | Drawn for rex-gui: a dog's paw print. No K9s logo or Kubernetes helm wheel used. | Original to this repository, under its terms |
+| `fzf.svg` | fzf | Drawn for rex-gui: a funnel. No upstream header artwork used. | Original to this repository, under its terms |
+| `yazi.svg` | Yazi | Drawn for rex-gui after the [Yazi logo](https://github.com/sxyazi/yazi/blob/d41cd5684e03eaa80e9201a114ad51f966bb56b7/assets/logo.png): a one-colour duck without the orange disc or shading | MIT; notice below |
+| `zellij.svg` | Zellij | Drawn for rex-gui after the [Zellij logo](https://github.com/zellij-org/zellij/blob/714eaffd95cfda59f2bf84350a91fe05327d25d3/assets/logo.svg): a continuous hexagon around a `>_` prompt, without the coloured segments | MIT; notice below |
+| `vim.svg` | Vim | Drawn for rex-gui: a geometric lowercase “vi”. No upstream geometry used. Tint uses `#009933`, the green face of the diamond in [Vim's logo SVG][vim-logo]. | Original to this repository, under its terms |
+| `emacs.svg` | GNU Emacs | Drawn for rex-gui: a lowercase “e” between Lisp parentheses. No upstream logo used. | Original to this repository, under its terms |
 
 [herdr]: https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/assets/logo.svg
 [si]: https://github.com/simple-icons/simple-icons/tree/801eaab5b70f4933137069397ebbd2ce5f9ad56e
 [lobe]: https://github.com/lobehub/lobe-icons/tree/05260484d9f4de68f90cc87a634ae68fa4043efd
 [si16]: https://registry.npmjs.org/simple-icons/-/simple-icons-16.40.0.tgz
+[php-logo]: https://www.php.net/download-logos.php
+[ruby-logo]: https://www.ruby-lang.org/en/about/logo/
+[psf-faq]: https://www.python.org/psf/trademarks-faq/
+[vim-logo]: https://github.com/vim/vim/blob/6eb883d43956061e43981126575fbad40a901e1b/runtime/vimlogo.svg
 
 Simple Icons releases its collection under CC0-1.0, and its disclaimer says
 that an icon without a recorded licence is not thereby CC0: the drawing may
@@ -105,6 +122,14 @@ are the `hex` values Simple Icons records for Claude, Google Gemini and Qwen,
 and Antigravity's blue is the one Lobe Icons' `antigravity-color.svg` uses. A
 later mark's hue is the colour its source gives the logo; a black or white
 drawing has none and takes the theme's text colour.
+
+`rex-gui` uses Deno's light-background shape as a theme-tinted mask on both
+light and dark backgrounds. The [Deno brand guide](https://deno.com/brand)
+calls for different artwork on dark backgrounds.
+
+The Python mask does not include a TM symbol. The
+[PSF trademark policy](https://www.python.org/psf/trademarks/) addresses the
+symbol separately from the FAQ's shape guidance.
 
 ## Notices
 
@@ -962,4 +987,109 @@ Yarn logo, Yarn project assets, https://github.com/yarnpkg/assets/tree/76d30ca2a
 
 ```
 Prometheus is a trademark of The Linux Foundation.
+```
+
+### PHP (`php.svg`)
+
+[PHP logo][php-logo] by Colin Viebrock. The Simple Icons rendition is fitted
+as a one-colour mask. This adaptation uses [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+### Ruby (`ruby.svg`)
+
+[Ruby logo][ruby-logo], Copyright © 2006, Yukihiro Matsumoto. The Simple Icons
+rendition is fitted as a one-colour mask. This adaptation uses
+[CC BY-SA 2.5](https://creativecommons.org/licenses/by-sa/2.5/).
+
+### Deno (`deno.svg`)
+
+The [Deno docs licence](https://github.com/denoland/docs/blob/4677938916e6542544bef82205d0b2c451c9c510/LICENSE)
+covers the source of the light-background mask.
+
+```
+MIT License
+
+Copyright (c) 2018-2024 the Deno authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### Perl (`perl.svg`)
+
+The [Perl Logo](https://github.com/metacpan/perl-assets/blob/d942561f594feab70c7a8905d70d675c4bdd4d31/README.md),
+Copyright (c) 2024 Olaf Alders, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Zach Roszczewski drew the original camel, commissioned by Neil Bowers.
+Sébastien Feugère made the blessed artwork. The mask drops the white backing
+and fits the black geometry to 24 × 24.
+
+### Yazi (`yazi.svg`)
+
+The [Yazi licence](https://github.com/sxyazi/yazi/blob/d41cd5684e03eaa80e9201a114ad51f966bb56b7/LICENSE)
+covers the source logo.
+
+```
+MIT License
+
+Copyright (c) 2023 - sxyazi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Zellij (`zellij.svg`)
+
+The [Zellij licence](https://github.com/zellij-org/zellij/blob/30f0567d8ad889ec7b99f7411f8a8cc23b159d05/LICENSE.md)
+covers the source logo.
+
+```
+MIT License
+
+Copyright (c) 2020 Zellij contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
