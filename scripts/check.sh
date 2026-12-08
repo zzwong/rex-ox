@@ -64,6 +64,7 @@ run_step() {
             bash -n scripts/test-nix-package.sh
             check_release_installer
             sh scripts/test-install-release.sh
+            python3 -I -B scripts/test-install.py
             python3 -I -B scripts/test-release-bootstrap.py
             python3 -I -B scripts/test-workflows.py
             python3 -I -B scripts/test-maintainer-release.py

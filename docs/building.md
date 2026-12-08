@@ -125,7 +125,7 @@ existing copy. `v1.0.0` is source only.
 
 Run this from the checkout after setting up the build tools and `ZIG`. You
 also need Bash, `cargo-nextest` (CI uses 0.9.152), Python 3.11 or later,
-`flock` (from `util-linux`), `dbus-daemon`, and the OpenSSH client tools.
+`flock` (from `util-linux`), `jq`, `dbus-daemon`, and the OpenSSH client tools.
 Install `dpkg` and `dpkg-deb` to run the optional Debian qualification
 script test. These checks do not need a Rex server, a desktop session, or CI
 credentials. The script defaults `TMPDIR` to `/var/tmp`. If you set it

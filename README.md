@@ -87,9 +87,44 @@ These features describe this version.
 
 See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements.
 
-## Install a binary release
+## Install
 
-If a [release](https://github.com/zzwong/rex-ox/releases) lists a Linux package for your system, follow [Installing a binary release](docs/releasing.md#installing-a-binary-release). Use the exact-tag installer for a fresh x86-64 or AArch64 tarball install, or to verify a downloaded tarball, RPM, or `.deb` offline before installing it. `v1.0.0` is source only.
+```sh
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
+```
+
+The installer needs `curl` and `jq`. It uses a system package on x86-64 Ubuntu, Debian, and Fedora. It uses a per-user tarball on Fedora Atomic, other glibc systems, and AArch64. It prints the versions of `rex-gui` and `rex-tui` after installation. Run the same command again to upgrade. See [One-line install](docs/releasing.md#one-line-install) for options and verification. You also need a Rex server.
+
+### Arch Linux
+
+There is no AUR package yet. Install the runtime libraries, then run the one-line installer, which puts both clients in `~/.local/bin`:
+
+```sh
+sudo pacman -S --needed curl jq fontconfig libx11 libxcb libxkbcommon libxkbcommon-x11 wayland libglvnd vulkan-icd-loader
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
+```
+
+Make sure `~/.local/bin` is on your `PATH`. Run the installer again to upgrade.
+
+### Manual install
+
+Download the package for your system from the [latest release](https://github.com/zzwong/rex-ox/releases/latest) and install it with your package manager.
+
+On Ubuntu 24.04 or Debian 13 (x86-64):
+
+```sh
+sudo apt install ./rex-ox_X.Y.Z-1_amd64.deb
+```
+
+On Fedora 44 (x86-64):
+
+```sh
+sudo dnf install ./rex-ox-X.Y.Z-1.x86_64.rpm
+```
+
+Replace `X.Y.Z` with the release version. To upgrade, install the newer package the same way. There is no package repository yet, so check [Releases](https://github.com/zzwong/rex-ox/releases) for new versions.
+
+On other distributions and on AArch64, install the tarball with the release installer: see [Install a fresh tarball](docs/releasing.md#install-a-fresh-tarball). To check a package's signature before installing it, see [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline). `v1.0.0` is source only.
 
 ## Build from source
 
