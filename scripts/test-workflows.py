@@ -59,6 +59,40 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(sections[1::2], ["stage", "deploy"])
         return header, *sections[2::2]
 
+    def pages_step_script(self, step):
+        self.assertIn("        shell: bash\n", step)
+        return textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+    def pages_api_env(self, temp):
+        gh = Path(temp) / "gh"
+        gh.write_text('''#!/bin/bash
+set -eu
+[[ $GH_TOKEN == fixture && $# == 6 && $1 == api && $2 == --hostname && $3 == github.com && $5 == --jq ]]
+case $4 in
+    repos/zzwong/rex-ox/releases/latest)
+        [[ $6 == '[.id, .tag_name] | join(":")' ]]
+        printf '%s\\n' "$LATEST_RELEASE"
+        exit "$API_STATUS"
+        ;;
+    repos/zzwong/rex-ox/git/ref/heads/main)
+        [[ $6 == .object.sha ]]
+        printf '%s\\n' "$MAIN_SHA"
+        exit "$MAIN_API_STATUS"
+        ;;
+    *) exit 2 ;;
+esac
+''')
+        gh.chmod(0o755)
+        return {"PATH": f"{temp}:{os.defpath}", "GITHUB_OUTPUT": str(Path(temp) / "output"),
+                "GH_TOKEN": "fixture", "LATEST_RELEASE": "42:v2.3.4", "API_STATUS": "0"}
+
+    def run_pages_step(self, script, env):
+        output = Path(env["GITHUB_OUTPUT"])
+        output.unlink(missing_ok=True)
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env,
+                                capture_output=True, text=True, timeout=5)
+        return result, output.read_text() if output.exists() else ""
+
     def test_pages_only_admits_published_releases_and_main_dispatches(self):
         header, stage, deploy = self.pages_jobs()
         self.assertEqual(header.split("\non:\n", 1)[1].split("\npermissions:", 1)[0].strip("\n"),
@@ -66,76 +100,111 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("\nconcurrency:\n  group: github-pages\n  queue: max\n", header)
         condition = stage.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
         self.assertEqual(" ".join(condition.split()),
-                         "github.repository == 'zzwong/rex-ox' && github.run_attempt == '1' && "
+                         "github.repository == 'zzwong/rex-ox' && "
                          "((github.event_name == 'release' && github.ref_type == 'tag' && "
                          "!github.event.release.draft && !github.event.release.prerelease) || "
                          "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))")
-        self.assertIn("    outputs:\n      publish: ${{ steps.source.outputs.publish }}\n", stage)
-        self.assertIn("    needs: stage\n", deploy)
-        self.assertIn("    if: github.run_attempt == '1' && needs.stage.outputs.publish == 'true'\n", deploy)
+        self.assertIn("    outputs:\n      publish: ${{ steps.source.outputs.publish }}\n"
+                      "      release: ${{ steps.source.outputs.release }}\n"
+                      "      artifact: ${{ steps.source.outputs.artifact }}\n"
+                      "      fallback_sha: ${{ steps.installer.outputs.fallback_sha }}\n", stage)
+        self.assertIn("    needs: stage\n    if: needs.stage.outputs.publish == 'true'\n", deploy)
 
     def test_pages_source_gate_checks_exact_tag_ref_and_latest_release(self):
         _, stage, _ = self.pages_jobs()
         source = re.split(r"(?m)^      - ", stage)[1]
         self.assertIn("        id: source\n", source)
-        self.assertIn("        shell: bash\n", source)
         self.assertIn("          GH_TOKEN: ${{ github.token }}\n"
                       "          RELEASE_ID: ${{ github.event.release.id }}\n"
                       "          RELEASE_TAG: ${{ github.event.release.tag_name }}\n", source)
-        script = textwrap.dedent(source.split("        run: |\n", 1)[1])
+        script = self.pages_step_script(source)
+        sha = "a" * 40
+        dispatch = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+                    "RELEASE_ID": "", "RELEASE_TAG": ""}
         with tempfile.TemporaryDirectory() as temp:
-            gh = Path(temp) / "gh"
-            gh.write_text('''#!/bin/bash
-set -eu
-[[ $GH_TOKEN == fixture && $# == 6 && $1 == api && $2 == --hostname && $3 == github.com &&
-   $4 == repos/zzwong/rex-ox/releases/latest && $5 == --jq && $6 == '[.id, .tag_name] | @tsv' ]]
-printf '%s\\n' "$LATEST_RELEASE"
-exit "$API_STATUS"
-''')
-            gh.chmod(0o755)
-            output = Path(temp) / "output"
-            env = {"PATH": f"{temp}:{os.defpath}", "GITHUB_OUTPUT": str(output), "GH_TOKEN": "fixture",
-                   "GITHUB_EVENT_NAME": "release", "GITHUB_REF": "refs/tags/v2.3.4", "RELEASE_ID": "42",
-                   "RELEASE_TAG": "v2.3.4", "LATEST_RELEASE": "42\tv2.3.4", "API_STATUS": "0"}
-            for name, update, status, allowed in (
-                ("latest", {}, 0, True),
-                ("older", {"LATEST_RELEASE": "43\tv2.4.0"}, 0, False),
-                ("different release at the same tag", {"LATEST_RELEASE": "43\tv2.3.4"}, 0, False),
-                ("same release with a changed tag", {"LATEST_RELEASE": "42\tv2.4.0"}, 0, False),
-                ("API unavailable", {"API_STATUS": "1"}, 1, False),
-                ("mismatched ref", {"GITHUB_REF": "refs/tags/v2.4.0", "API_STATUS": "1"}, 0, False),
-                ("main dispatch", {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
-                                   "API_STATUS": "1"}, 0, True),
-                ("case-mismatched dispatch", {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/Main",
-                                              "API_STATUS": "1"}, 0, False),
-                ("tag dispatch", {"GITHUB_EVENT_NAME": "workflow_dispatch", "API_STATUS": "1"}, 0, False),
+            env = self.pages_api_env(temp) | {"GITHUB_EVENT_NAME": "release", "GITHUB_REF": "refs/tags/v2.3.4",
+                                             "GITHUB_SHA": sha, "GITHUB_RUN_ATTEMPT": "1",
+                                             "RELEASE_ID": "42", "RELEASE_TAG": "v2.3.4"}
+            for name, update, status, ref in (
+                ("latest release uses event SHA", {}, 0, sha),
+                ("latest release full rerun", {"GITHUB_RUN_ATTEMPT": "2"}, 0, sha),
+                ("stale release full rerun", {"LATEST_RELEASE": "43:v2.4.0", "GITHUB_RUN_ATTEMPT": "2"}, 0, None),
+                ("different release at the same tag", {"LATEST_RELEASE": "43:v2.3.4"}, 0, None),
+                ("same release with a changed tag", {"LATEST_RELEASE": "42:v2.4.0"}, 0, None),
+                ("release API error", {"API_STATUS": "1"}, 1, None),
+                ("mismatched ref", {"GITHUB_REF": "refs/tags/v2.4.0", "API_STATUS": "1"}, 0, None),
+                ("main dispatch uses the exact tag ref", dispatch, 0, "refs/tags/v2.3.4"),
+                ("bootstrap dispatch still starts at the tag", dispatch | {"LATEST_RELEASE": "7:v1.1.0"},
+                 0, "refs/tags/v1.1.0"),
+                ("dispatch API error", dispatch | {"API_STATUS": "1"}, 1, None),
+                ("dispatch empty response", dispatch | {"LATEST_RELEASE": ""}, 1, None),
+                ("dispatch invalid tag", dispatch | {"LATEST_RELEASE": "42:main"}, 1, None),
+                ("case-mismatched dispatch", dispatch | {"GITHUB_REF": "refs/heads/Main", "API_STATUS": "1"}, 0, None),
+                ("tag dispatch", dispatch | {"GITHUB_REF": "refs/tags/v2.3.4", "API_STATUS": "1"}, 0, None),
             ):
                 with self.subTest(case=name):
-                    output.unlink(missing_ok=True)
-                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env | update,
-                                            capture_output=True, text=True, timeout=5)
+                    case_env = env | update
+                    result, output = self.run_pages_step(script, case_env)
                     self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertEqual(output.read_text() if output.exists() else "", "publish=true\n" if allowed else "")
+                    expected = (f"publish=true\nref={ref}\nrelease={case_env['LATEST_RELEASE']}\n"
+                                f"artifact=github-pages-{case_env['GITHUB_RUN_ATTEMPT']}\n") if ref else ""
+                    self.assertEqual(output, expected)
             for tag in ("v2.3", "v2.3.4-rc.1", "v2.3.4+build", "v02.3.4", "V2.3.4", "rehearsal-linux-234"):
                 with self.subTest(tag=tag):
-                    output.unlink(missing_ok=True)
-                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script],
-                                            env=env | {"GITHUB_REF": f"refs/tags/{tag}", "RELEASE_TAG": tag, "API_STATUS": "1"},
-                                            capture_output=True, text=True, timeout=5)
+                    result, output = self.run_pages_step(
+                        script, env | {"GITHUB_REF": f"refs/tags/{tag}", "RELEASE_TAG": tag, "API_STATUS": "1"})
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertFalse(output.exists())
+                    self.assertEqual(output, "")
+
+    def test_pages_dispatch_falls_back_only_when_the_checked_out_tag_lacks_the_installer(self):
+        _, stage, _ = self.pages_jobs()
+        _, checkout, probe, fallback_checkout, _, _ = re.split(r"(?m)^      - ", stage)[1:]
+        self.assertIn("        if: steps.source.outputs.publish == 'true'\n", checkout)
+        self.assertIn("        with:\n          ref: ${{ steps.source.outputs.ref }}\n"
+                      "          persist-credentials: false\n", checkout)
+        self.assertIn("        id: installer\n", probe)
+        self.assertIn("        if: steps.source.outputs.publish == 'true' && github.event_name == 'workflow_dispatch'\n",
+                      probe)
+        self.assertIn("          RELEASE_REF: ${{ steps.source.outputs.ref }}\n", probe)
+        self.assertIn("        if: steps.installer.outputs.fallback_sha != ''\n"
+                      "        with:\n          ref: ${{ steps.installer.outputs.fallback_sha }}\n"
+                      "          persist-credentials: false\n", fallback_checkout)
+        script = self.pages_step_script(probe)
+        with tempfile.TemporaryDirectory() as temp:
+            git = Path(temp) / "git"
+            git.write_text('''#!/bin/bash
+set -eu
+[[ $# == 5 && $1 == ls-tree && $2 == --full-tree && $3 == HEAD && $4 == -- && $5 == scripts/install.sh ]]
+printf '%s' "$TREE_ENTRY"
+exit "$TREE_STATUS"
+''')
+            git.chmod(0o755)
+            env = {"PATH": f"{temp}:{os.defpath}", "GITHUB_OUTPUT": str(Path(temp) / "output"),
+                   "RELEASE_REF": "refs/tags/v1.1.0", "GITHUB_SHA": "a" * 40}
+            for name, entry, status, fallback in (
+                ("tracked installer", f"100755 blob {'b' * 40}\tscripts/install.sh", 0, False),
+                ("missing installer", "", 0, True),
+                ("tree inspection error", "", 128, False),
+            ):
+                with self.subTest(case=name):
+                    result, output = self.run_pages_step(script, env | {"TREE_ENTRY": entry, "TREE_STATUS": str(status)})
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(output, f"fallback_sha={env['GITHUB_SHA']}\n" if fallback else "")
+                    if fallback:
+                        self.assertIn("refs/tags/v1.1.0 has no scripts/install.sh", result.stdout)
+                        self.assertIn(f"main commit from this dispatch ({env['GITHUB_SHA']})", result.stdout)
+                    else:
+                        self.assertEqual(result.stdout, "")
 
     def test_pages_stages_only_the_exact_installer_and_index(self):
         _, stage, _ = self.pages_jobs()
-        source, checkout, files, upload = re.split(r"(?m)^      - ", stage)[1:]
+        source, _, _, _, files, upload = re.split(r"(?m)^      - ", stage)[1:]
         self.assertNotRegex(source, r"(?m)^        if:")
-        for step in (checkout, files, upload):
+        for step in (files, upload):
             self.assertIn("        if: steps.source.outputs.publish == 'true'\n", step)
-        self.assertEqual(textwrap.dedent(checkout.split("        with:\n", 1)[1]).strip(),
-                         "ref: ${{ github.sha }}\npersist-credentials: false")
-        self.assertIn("        shell: bash\n", files)
-        self.assertIn("        with:\n          path: ${{ runner.temp }}/pages\n", upload)
-        script = textwrap.dedent(files.split("        run: |\n", 1)[1])
+        self.assertIn("        with:\n          name: ${{ steps.source.outputs.artifact }}\n"
+                      "          path: ${{ runner.temp }}/pages\n", upload)
+        script = self.pages_step_script(files)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "scripts").mkdir()
@@ -150,26 +219,81 @@ exit "$API_STATUS"
             self.assertEqual({path.name for path in site.iterdir()}, {"install.sh", "index.html"})
             self.assertEqual((site / "install.sh").read_bytes(), installer)
             self.assertIn('href="https://github.com/zzwong/rex-ox"', (site / "index.html").read_text())
+            (root / "scripts/install.sh").unlink()
+            retry_temp = root / "retry temp"
+            retry_temp.mkdir()
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root, timeout=5,
+                                    env={"PATH": os.defpath, "RUNNER_TEMP": str(retry_temp)}, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((retry_temp / "pages/index.html").exists())
+
+    def test_pages_deploy_rechecks_latest_and_uses_the_stage_attempt_artifact(self):
+        _, _, deploy = self.pages_jobs()
+        latest, deployment = re.split(r"(?m)^      - ", deploy)[1:]
+        self.assertIn("        id: latest\n", latest)
+        self.assertIn("          GH_TOKEN: ${{ github.token }}\n"
+                      "          STAGED_RELEASE: ${{ needs.stage.outputs.release }}\n"
+                      "          STAGED_FALLBACK_SHA: ${{ needs.stage.outputs.fallback_sha }}\n", latest)
+        self.assertIn("        if: steps.latest.outputs.publish == 'true'\n"
+                      "        with:\n          artifact_name: ${{ needs.stage.outputs.artifact }}\n", deployment)
+        script = self.pages_step_script(latest)
+        with tempfile.TemporaryDirectory() as temp:
+            env = self.pages_api_env(temp) | {"STAGED_RELEASE": "42:v2.3.4", "STAGED_FALLBACK_SHA": "",
+                                             "GITHUB_RUN_ATTEMPT": "2"}
+            for name, update, status, allowed in (
+                ("deploy-only retry with the current release", {}, 0, True),
+                ("new release since staging", {"LATEST_RELEASE": "43:v2.4.0"}, 0, False),
+                ("release replaced at the same tag", {"LATEST_RELEASE": "43:v2.3.4"}, 0, False),
+                ("release tag changed", {"LATEST_RELEASE": "42:v2.4.0"}, 0, False),
+                ("API unavailable", {"API_STATUS": "1"}, 1, False),
+                ("empty response and missing stage output", {"LATEST_RELEASE": "", "STAGED_RELEASE": ""}, 0, False),
+            ):
+                with self.subTest(case=name):
+                    result, output = self.run_pages_step(script, env | update)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(output, "publish=true\n" if allowed else "")
+
+    def test_pages_deploy_rechecks_main_only_for_a_staged_fallback(self):
+        _, _, deploy = self.pages_jobs()
+        latest, _ = re.split(r"(?m)^      - ", deploy)[1:]
+        script = self.pages_step_script(latest)
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as temp:
+            env = self.pages_api_env(temp) | {"STAGED_RELEASE": "42:v2.3.4", "STAGED_FALLBACK_SHA": sha,
+                                             "MAIN_SHA": sha, "MAIN_API_STATUS": "0", "GITHUB_RUN_ATTEMPT": "2"}
+            for name, update, status, allowed in (
+                ("current fallback retry", {}, 0, True),
+                ("stale fallback retry with the same release", {"MAIN_SHA": "b" * 40}, 0, False),
+                ("unavailable main API despite matching output", {"MAIN_API_STATUS": "1"}, 1, False),
+                ("empty main response", {"MAIN_SHA": ""}, 0, False),
+                ("new release with a current fallback", {"LATEST_RELEASE": "43:v2.4.0"}, 0, False),
+                ("release tag retry ignores main", {"STAGED_FALLBACK_SHA": "", "MAIN_API_STATUS": "1"}, 0, True),
+            ):
+                with self.subTest(case=name):
+                    result, output = self.run_pages_step(script, env | update)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(output, "publish=true\n" if allowed else "")
 
     def test_pages_pins_actions_and_limits_permissions(self):
         header, stage, deploy = self.pages_jobs()
         self.assertIn("\npermissions: {}\n", header)
         for job, permissions in ((stage, "      contents: read\n"),
-                                 (deploy, "      pages: write\n      id-token: write\n")):
+                                 (deploy, "      contents: read\n      pages: write\n      id-token: write\n")):
             self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", job), ["ubuntu-24.04"])
             self.assertEqual(re.findall(r"(?m)^    permissions:\n((?:      .+\n)+)", job), [permissions])
         self.assertNotIn("environment:", stage)
         self.assertIn("    environment:\n      name: github-pages\n", deploy)
         self.assertNotRegex(header + stage + deploy, r"pull_request|secrets\.|continue-on-error")
-        self.assertEqual((header + stage + deploy).count("github.token"), 1)
+        self.assertEqual((header + stage + deploy).count("github.token"), 2)
         self.assertEqual(re.findall(r"(?m)^ +(?:- )?uses: (.+)$", stage), [
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
             "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0",
         ])
         self.assertEqual(re.findall(r"(?m)^ +(?:- )?uses: (.+)$", deploy), [
             "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1",
         ])
-        self.assertNotRegex(deploy, r"(?m)^ +run:")
+        self.assertEqual(len(re.findall(r"(?m)^ +run:", deploy)), 1)
 
     def test_hosted_package_preview_is_manual_only(self):
         triggers = PREVIEW.read_text().split("permissions:", 1)[0]

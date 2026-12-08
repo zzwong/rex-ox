@@ -15,7 +15,7 @@ concurrency:
 jobs:
   stage:
     if: >-
-      github.repository == 'zzwong/rex-ox' && github.run_attempt == '1' &&
+      github.repository == 'zzwong/rex-ox' &&
       ((github.event_name == 'release' && github.ref_type == 'tag' &&
         !github.event.release.draft && !github.event.release.prerelease) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
@@ -24,6 +24,9 @@ jobs:
       contents: read
     outputs:
       publish: ${{ steps.source.outputs.publish }}
+      release: ${{ steps.source.outputs.release }}
+      artifact: ${{ steps.source.outputs.artifact }}
+      fallback_sha: ${{ steps.installer.outputs.fallback_sha }}
     steps:
       - name: Check the publication source
         id: source
@@ -33,26 +36,58 @@ jobs:
           RELEASE_ID: ${{ github.event.release.id }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
+          number='(0|[1-9][0-9]{0,9})'
+          stable_tag="v$number\.$number\.$number"
           if [[ $GITHUB_EVENT_NAME == release ]]; then
-            number='(0|[1-9][0-9]{0,9})'
-            if [[ ! $RELEASE_TAG =~ ^v$number\.$number\.$number$ || $GITHUB_REF != "refs/tags/$RELEASE_TAG" ]]; then
+            if [[ ! $RELEASE_TAG =~ ^$stable_tag$ || $GITHUB_REF != "refs/tags/$RELEASE_TAG" ]]; then
               echo 'Only exact stable release tags can publish the installer.'
-              exit 0
-            fi
-            latest=$(gh api --hostname github.com repos/zzwong/rex-ox/releases/latest --jq '[.id, .tag_name] | @tsv')
-            if [[ $latest != "$RELEASE_ID"$'\t'"$RELEASE_TAG" ]]; then
-              echo 'Only the latest release can publish the installer.'
               exit 0
             fi
           elif [[ $GITHUB_EVENT_NAME != workflow_dispatch || $GITHUB_REF != refs/heads/main ]]; then
             exit 0
           fi
-          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
+          latest=$(gh api --hostname github.com repos/zzwong/rex-ox/releases/latest --jq '[.id, .tag_name] | join(":")')
+          if [[ ! $latest =~ ^[1-9][0-9]*:$stable_tag$ ]]; then
+            echo 'The latest release did not return a release ID and exact stable tag.' >&2
+            exit 1
+          fi
+          if [[ $GITHUB_EVENT_NAME == release ]]; then
+            if [[ $latest != "$RELEASE_ID:$RELEASE_TAG" ]]; then
+              echo 'Only the latest release can publish the installer.'
+              exit 0
+            fi
+            ref=$GITHUB_SHA
+          else
+            ref="refs/tags/${latest#*:}"
+          fi
+          printf 'publish=true\nref=%s\nrelease=%s\nartifact=github-pages-%s\n' \
+            "$ref" "$latest" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.source.outputs.publish == 'true'
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.source.outputs.ref }}
+          persist-credentials: false
+
+      - name: Check whether the release has the installer
+        id: installer
+        if: steps.source.outputs.publish == 'true' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          RELEASE_REF: ${{ steps.source.outputs.ref }}
+        run: |
+          entry=$(git ls-tree --full-tree HEAD -- scripts/install.sh)
+          if [[ -z $entry ]]; then
+            echo "$RELEASE_REF has no scripts/install.sh. Use the main commit from this dispatch ($GITHUB_SHA)."
+            printf 'fallback_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the dispatch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.installer.outputs.fallback_sha != ''
+        with:
+          ref: ${{ steps.installer.outputs.fallback_sha }}
           persist-credentials: false
 
       - name: Stage the installer and index
@@ -74,19 +109,46 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: steps.source.outputs.publish == 'true'
         with:
+          name: ${{ steps.source.outputs.artifact }}
           path: ${{ runner.temp }}/pages
 
   deploy:
     needs: stage
-    # Re-running only this job would reuse the previous source check and artifact.
-    if: github.run_attempt == '1' && needs.stage.outputs.publish == 'true'
+    if: needs.stage.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # A deploy-only retry reuses the source and artifact from the stage job.
+      - name: Check that the staged source is still current
+        id: latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGED_RELEASE: ${{ needs.stage.outputs.release }}
+          STAGED_FALLBACK_SHA: ${{ needs.stage.outputs.fallback_sha }}
+        run: |
+          latest=$(gh api --hostname github.com repos/zzwong/rex-ox/releases/latest --jq '[.id, .tag_name] | join(":")')
+          if [[ -z $STAGED_RELEASE || $latest != "$STAGED_RELEASE" ]]; then
+            echo 'The staged release is no longer the latest release. Skip deployment.'
+            exit 0
+          fi
+          if [[ -n $STAGED_FALLBACK_SHA ]]; then
+            main_sha=$(gh api --hostname github.com repos/zzwong/rex-ox/git/ref/heads/main --jq .object.sha)
+            if [[ $main_sha != "$STAGED_FALLBACK_SHA" ]]; then
+              echo 'The staged fallback is no longer the main tip. Skip deployment.'
+              exit 0
+            fi
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deployment
+        if: steps.latest.outputs.publish == 'true'
+        with:
+          artifact_name: ${{ needs.stage.outputs.artifact }}
