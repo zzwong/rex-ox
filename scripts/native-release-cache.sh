@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 target=target/native-release
 cargo_home=$target/cargo-home
 export AWS_LC_SYS_USE_SYSTEM=0 AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=0
+export AWS_LC_SYS_STATIC=1 AWS_LC_SYS_STATIC_x86_64_unknown_linux_gnu=1
 
 cache_inputs() {
     printf 'target=x86_64-unknown-linux-gnu\nprofile=release\nvt=%s\n' "$1" || return
@@ -31,6 +32,7 @@ cache_inputs() {
     # Ordinary workspace source edits must not create new dependency entries.
     git ls-files --stage -z -- ':(glob)**/Cargo.toml' Cargo.lock .cargo vendor build \
         .github/workflows/package-linux.yml scripts/{build-cache,native-release-cache,package-linux}.sh \
+        packaging/linux/cargo-release.toml \
         rust-toolchain.toml mise.toml
 }
 
@@ -54,8 +56,10 @@ case ${1:-} in
         {
             printf 'CARGO_TARGET_DIR=%s\nCARGO_BUILD_BUILD_DIR=%s\nCARGO_HOME=%s/%s\n' \
                 "$target" "$target" "$PWD" "$cargo_home"
-            printf 'AWS_LC_SYS_USE_SYSTEM=%s\nAWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=%s\n' \
-                "$AWS_LC_SYS_USE_SYSTEM" "$AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu"
+            for name in AWS_LC_SYS_USE_SYSTEM AWS_LC_SYS_STATIC; do
+                target_name=${name}_x86_64_unknown_linux_gnu
+                printf '%s=%s\n%s=%s\n' "$name" "${!name}" "$target_name" "${!target_name}"
+            done
         } >> "$GITHUB_ENV"
         ;;
     restored)

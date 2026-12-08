@@ -106,6 +106,8 @@ printf '%s\n' 'ok   a failed or empty SDK inventory produces no key or cache pat
 test "$(AWS_LC_SYS_USE_SYSTEM=1 AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=1 key)" = "$seed_key"
 grep -Fxq 'AWS_LC_SYS_USE_SYSTEM=0' "$GITHUB_ENV"
 grep -Fxq 'AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=0' "$GITHUB_ENV"
+grep -Fxq 'AWS_LC_SYS_STATIC=1' "$GITHUB_ENV"
+grep -Fxq 'AWS_LC_SYS_STATIC_x86_64_unknown_linux_gnu=1' "$GITHUB_ENV"
 CARGO_HOME=$(grep '^CARGO_HOME=' "$GITHUB_ENV" | cut -d= -f2-)
 CARGO_TARGET_DIR=$(grep '^CARGO_TARGET_DIR=' "$GITHUB_ENV" | cut -d= -f2-)
 CARGO_BUILD_BUILD_DIR=$(grep '^CARGO_BUILD_BUILD_DIR=' "$GITHUB_ENV" | cut -d= -f2-)

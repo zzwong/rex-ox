@@ -8,8 +8,8 @@ if printf '%s\n' "$dynamic" | grep -Eq '\((RPATH|RUNPATH)\)|\(NEEDED\).*\[[^]]*/
     printf 'package-linux: %s refers to build-machine library paths\n' "$binary" >&2
     exit 1
 fi
-if printf '%s\n' "$dynamic" | grep -Eq '\(NEEDED\).*\[lib(crypto|ssl)([.-][^]]*)?\]'; then
-    printf 'package-linux: %s links to libcrypto or libssl; use bundled AWS-LC\n' "$binary" >&2
+if printf '%s\n' "$dynamic" | grep -Eq '\(NEEDED\).*\[lib(crypto|ssl|aws[_-]lc)([._-][^]]*)?\]'; then
+    printf 'package-linux: %s links to a shared TLS library; use bundled static AWS-LC\n' "$binary" >&2
     exit 1
 fi
 printf '%s\n' "$dynamic" | grep '(NEEDED)'

@@ -27,16 +27,11 @@ for arg do
 done
 target=${CARGO_BUILD_TARGET:-$(rustc -vV | awk '/^host: / {print $2}')}
 case $target in
-    x86_64-unknown-linux-gnu)
-        arch=x86_64; machine='Advanced Micro Devices X86-64'; loader=/lib64/ld-linux-x86-64.so.2
-        export AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=0 ;;
-    aarch64-unknown-linux-gnu)
-        arch=aarch64; machine=AArch64; loader=/lib/ld-linux-aarch64.so.1
-        export AWS_LC_SYS_USE_SYSTEM_aarch64_unknown_linux_gnu=0 ;;
+    x86_64-unknown-linux-gnu) arch=x86_64; machine='Advanced Micro Devices X86-64'; loader=/lib64/ld-linux-x86-64.so.2 ;;
+    aarch64-unknown-linux-gnu) arch=aarch64; machine=AArch64; loader=/lib/ld-linux-aarch64.so.1 ;;
     *) echo "package-linux: unsupported Rust target $target" >&2; exit 2 ;;
 esac
-# Ship the pinned AWS-LC sources. The target-specific setting above takes precedence.
-export LC_ALL=C AWS_LC_SYS_USE_SYSTEM=0
+export LC_ALL=C AWS_LC_SYS_USE_SYSTEM=0 AWS_LC_SYS_STATIC=1
 build_dir=${CARGO_TARGET_DIR:-target}
 # Keep implicit native builds in Cargo's native cache layout.
 if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
@@ -61,7 +56,8 @@ if [ "$arch" = aarch64 ]; then
         }' || { echo "package-linux: wrong architecture in libghostty-vt.a" >&2; exit 1; }
 fi
 started=$(date +%s)
-cargo build --locked --release "$@" -p rex-gui -p rex-tui ${timings:+"$timings"}
+cargo build --config "$here/packaging/linux/cargo-release.toml" --locked --release "$@" \
+    -p rex-gui -p rex-tui ${timings:+"$timings"}
 printf 'release build seconds: %s\n' "$(($(date +%s) - started))"
 [ "$compile_only" -eq 0 ] || exit 0
 
