@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise release admission, package qualification and immutable receipts offline."""
 
+from contextlib import chdir, redirect_stdout
 import hashlib
 import importlib.util
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -53,7 +55,7 @@ class ScratchTest(unittest.TestCase):
         return result
 
 
-class ApprovalTests(ScratchTest):
+class ApprovalFixture(ScratchTest):
     def setUp(self):
         super().setUp()
         self.repo = self.temp / "origin"
@@ -115,6 +117,8 @@ exit "${BRANCH_STATUS:-0}"
                      "GITHUB_SHA": sha, "GITHUB_WORKFLOW_SHA": sha} | overrides
         return self.invoke("approved-source.sh", mode, sha, success=success)
 
+
+class ApprovalTests(ApprovalFixture):
     def test_annotated_and_lightweight_tags_read_version_from_commit(self):
         (self.cwd / "Cargo.toml").write_text("not the committed manifest\n")
         output = Path(self.env["GITHUB_OUTPUT"])
@@ -1140,6 +1144,468 @@ printf '#!/bin/bash\\ntouch "$HOME/bad-cosign-ran"\\n' > "$2"
         self.assertIn("needs Cosign 3.1.6", result.stderr)
         self.assertFalse(output.exists())
         self.assertFalse((self.temp / "bad-cosign-ran").exists())
+
+
+def load_draft():
+    spec = importlib.util.spec_from_file_location("assemble_draft", SCRIPTS / "assemble-draft.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class DraftFixture(HandoffTest, ApprovalFixture):
+    def setUp(self):
+        super().setUp()
+        self.draft = load_draft()
+        self.api = sys.modules["release_draft_api"]
+        self.inputs = sys.modules["release_inputs"]
+        self.runner = self.temp / "runner"
+        self.runner.mkdir()
+        self.scratch = self.runner / "release-draft.fixture1"
+        self.responses_path = self.temp / "api-responses.json"
+        self.queries = self.temp / "queries"
+        self.env |= {"RUNNER_TEMP": str(self.runner), "SOURCE_SHA": self.approved, "PACKAGE_SHA": self.approved,
+                     "GITHUB_SHA": self.approved, "GITHUB_WORKFLOW_SHA": self.approved, "GITHUB_REF_PROTECTED": "true",
+                     "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": self.inputs.REPO,
+                     "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_TYPE": "tag", "GITHUB_JOB": "proof-check",
+                     "SOURCE_ATTEMPT": "2", "X86_ATTEMPT": "2", "ARM_ATTEMPT": "2", "ENABLE_BINARY_DRAFTS": "true",
+                     "RESPONSES": str(self.responses_path), "QUERIES": str(self.queries), "GH_TOKEN": "fixture-token"}
+        self.stage_handoffs()
+        self.requests = []
+        self.uploads = {}
+        self.fail_upload = None
+        self.create_status = 201
+        self.read_asset = None
+        self.change_readback = lambda records: records
+        self.after_list = None
+        self.draft_id = 601
+        self.enterContext(chdir(self.cwd))
+        self.stub("gh", '''
+[[ $GH_TOKEN == fixture-token && $1 == api && $2 == --hostname && $3 == github.com && $4 == --method && $5 == GET ]]
+shift 5
+exec /usr/bin/python3 -I -B - "$@" <<'PY'
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+key = ' '.join(args)
+with open(os.environ['QUERIES'], 'a') as stream:
+    print(key, file=stream)
+response = json.loads(Path(os.environ['RESPONSES']).read_text()).get(key)
+if response is None:
+    sys.exit('Unexpected API request: fixture-token')
+print(json.dumps(response))
+PY
+''')
+
+    def stage_handoffs(self, mode="release", tag="v1.2.3", sign=None):
+        ref = f"refs/tags/{tag}"
+        self.env |= {"MODE": mode, "TAG": tag, "GITHUB_REF": ref, "CLEARED_SOURCE": f"{ref}@{self.approved}",
+                     "GITHUB_WORKFLOW_REF": f"{self.inputs.REPO}/{self.inputs.WORKFLOW}@{ref}"}
+        shutil.rmtree(self.scratch, ignore_errors=True)
+        downloads = self.scratch / "downloads"
+        downloads.mkdir(parents=True)
+        self.scratch.chmod(0o700)
+        self.expected = {}
+        handoffs = []
+        for prefix, arch, floor in (("X86", "x86_64", "2.38"), ("ARM", "aarch64", "2.39")):
+            handoff = downloads / prefix.lower()
+            handoff.mkdir()
+            with tempfile.TemporaryDirectory(dir=self.temp) as staging:
+                directory = Path(staging)
+                self.stage_handoff(directory, arch)
+                data = receipt.record(directory, self.env | {"ARCH": arch, "GLIBC": floor, "GITHUB_OUTPUT": os.devnull})
+                handoffs.append((data,))
+                self.env[f"{prefix}_RECEIPT"] = receipt.sha256(directory / receipt.RECEIPT)
+                self.env[f"{prefix}_GLIBC"] = floor
+                assets, _ = receipt.handoff_limits(data, reading=True)
+                self.expected.update({name: (directory / name).read_bytes() for name in (*assets, *assets.values())})
+                archive = handoff / "files.zip"
+                self.write_archive(archive, {file.name: file.read_bytes() for file in directory.iterdir()})
+                self.env[f"{prefix}_DIGEST"] = receipt.sha256(archive)
+        self.manifests, self.proof_files = {}, {}
+        for label, name, raw, _, _ in self.draft.packages.manifest_documents(handoffs):
+            proof = sign(raw, self.env) if sign else b"Synthetic fixture proof for " + hashlib.sha256(raw).digest()
+            self.manifests[name] = raw
+            self.proof_files[self.draft.proofs.proof_name(name)] = proof
+            self.env[f"{label.upper()}_MANIFEST_SHA"] = hashlib.sha256(raw).hexdigest()
+            self.env[f"{label.upper()}_PROOF_SHA"] = hashlib.sha256(proof).hexdigest()
+        self.write_metadata("MANIFEST", self.manifests)
+        self.write_metadata("PROOF", self.proof_files)
+        self.expected |= self.manifests | self.proof_files
+        self.env |= {"X86_ID": "441", "ARM_ID": "442", "MANIFEST_ID": "443", "PROOF_ID": "444"}
+        self.setup_responses()
+
+    def write_metadata(self, prefix, content):
+        location = self.scratch / "downloads" / prefix.lower()
+        location.mkdir(exist_ok=True)
+        self.write_archive(location / "files.zip", content)
+        self.env[f"{prefix}_DIGEST"] = receipt.sha256(location / "files.zip")
+
+    @staticmethod
+    def write_archive(path, content):
+        with ZipFile(path, "w") as archive:
+            for name, data in sorted(content.items()):
+                entry = ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = 0o100600 << 16
+                archive.writestr(entry, data)
+
+    def setup_responses(self):
+        base = self.inputs.ENDPOINT
+        actions = base + "/actions"
+        self.runs = actions + "/runs/145"
+        self.jobs = self.runs + "/attempts/2/jobs?per_page=100"
+        self.approvals = self.runs + "/approvals"
+        self.environ = base + "/environments/release-draft"
+        self.ci = actions + "/runs/123"
+        self.listing = f"--paginate --slurp {base}/releases?per_page=100"
+        self.repo_data = {"id": 831, "full_name": self.inputs.REPO}
+        self.responses = {
+            base + "/branches/main": self.branch,
+            self.runs: dict(id=145, run_attempt=2, head_sha=self.approved, head_branch=self.env["TAG"],
+                            event="workflow_dispatch", status="in_progress", created_at="2026-01-01T00:00:02Z",
+                            path=self.inputs.WORKFLOW, repository=self.repo_data, head_repository=self.repo_data),
+            self.environ: dict(name="release-draft", id=77, can_admins_bypass=False,
+                               deployment_branch_policy=dict(custom_branch_policies=True, protected_branches=False),
+                               protection_rules=[dict(type="required_reviewers", reviewers=[dict(type="User", reviewer=dict(id=38))])]),
+            self.environ + "/deployment-branch-policies": dict(total_count=1, branch_policies=[dict(type="tag", name="v*")]),
+            self.approvals: [dict(state="approved", user=dict(id=38), environments=[dict(id=77, name="release-draft")])],
+            self.listing: [[dict(id=1, tag_name="v1.0.0", draft=False)]],
+        }
+        jobs = [dict(name=name, run_id=145, run_attempt=2, head_sha=self.approved, status="completed", conclusion="success")
+                for name in ("approved-source", *self.inputs.PACKAGE_JOBS, self.inputs.CANDIDATE_JOB,
+                             self.inputs.SIGN_JOB, self.inputs.PROOF_JOB)]
+        self.responses[self.jobs] = {"total_count": len(jobs), "jobs": jobs}
+        for identifier, digest, name in self.inputs.artifact_bindings(self.env, signed=True).values():
+            self.responses[f"{actions}/artifacts/{identifier}"] = dict(id=identifier, name=name, expired=False,
+                digest=f"sha256:{digest}", workflow_run=dict(id=145, head_sha=self.approved, repository_id=831, head_repository_id=831))
+        ci = TagCITests.ci_run | dict(head_sha=self.approved, head_branch=self.env["TAG"], run_attempt=4)
+        query = f"--paginate --slurp {actions}/workflows/ci.yml/runs?per_page=100&event=push&head_sha={self.approved}"
+        self.responses[query] = [dict(total_count=1, workflow_runs=[ci])]
+        self.responses[self.ci] = ci
+        ci_jobs = [dict(name=name, run_id=123, run_attempt=4, head_sha=self.approved, status="completed", conclusion="success",
+                        completed_at="2026-01-01T00:00:01Z") for name in ("checks", "dependencies")]
+        self.responses[f"--paginate --slurp {self.ci}/attempts/4/jobs?per_page=100"] = [dict(total_count=2, jobs=ci_jobs)]
+        self.save_responses()
+
+    def save_responses(self):
+        self.responses_path.write_text(json.dumps(self.responses))
+
+
+class DraftTests(DraftFixture):
+    fixture_proofs = True
+
+    def setUp(self):
+        super().setUp()
+        # Network and fixture signatures are replaced here. The proof suite
+        # runs this same assembly against real Cosign and a fixture authority.
+        if self.fixture_proofs:
+            self.enterContext(patch.object(self.draft.proofs, "verify_set", self.verify_fixture_proofs))
+        self.enterContext(patch.object(self.api, "HTTPSConnection", self.connection))
+        self.enterContext(patch.object(self.api, "api_get", self.record_listing))
+
+    def verify_fixture_proofs(self, mode, tag, version, commit, manifests, proofs, **kwargs):
+        self.assertEqual((mode, tag, version, commit), (self.env["MODE"], self.env["TAG"], "1.2.3", self.approved))
+        for name in self.manifests:
+            expected = b"Synthetic fixture proof for " + hashlib.sha256((manifests / name).read_bytes()).digest()
+            if (proofs / self.draft.proofs.proof_name(name)).read_bytes() != expected:
+                raise ValueError("The fixture proof does not authenticate the manifest.")
+
+    def connection(self, host, *, timeout):
+        fixture = self
+
+        class Response(BytesIO):
+            def __init__(self, status, body, location=None):
+                super().__init__(body if isinstance(body, bytes) else json.dumps(body).encode())
+                self.status = status
+                self.location = location
+
+            def getheader(self, header, default):
+                return self.location if header == "Location" and self.location else default
+
+        class Connection:
+            def request(self, method, path, *, body, headers):
+                fixture.requests.append((method, host, path))
+                if host in (fixture.api.API, fixture.api.UPLOADS):
+                    fixture.assertEqual(headers.get("Authorization"), "Bearer fixture-token")
+                else:
+                    fixture.assertNotIn("Authorization", headers)
+                endpoint = f"/{fixture.api.RELEASES}"
+                if (method, host, path) == ("POST", fixture.api.API, endpoint):
+                    data = json.loads(body)
+                    fixture.assertEqual(set(data), {"tag_name", "target_commitish", "name", "body", "draft", "prerelease"})
+                    fixture.assertIs(data["draft"], True)
+                    fixture.assertIs(data["prerelease"], False)
+                    fixture.assertEqual(data["target_commitish"], fixture.approved)
+                    if fixture.create_status not in (201, "timeout"):
+                        self.response = Response(fixture.create_status, b"fixture-token: server response")
+                        return
+                    draft = data | {"id": fixture.draft_id, "assets": [], "html_url": "https://github.com/zzwong/rex-ox/releases/tag/untagged-0123456789abcdef"}
+                    fixture.responses[f"{fixture.api.RELEASES}/{fixture.draft_id}"] = draft
+                    fixture.responses[fixture.listing].append([draft])
+                    if fixture.create_status == "timeout":
+                        raise TimeoutError("fixture-token")
+                    self.response = Response(201, draft)
+                elif (method, host) == ("POST", fixture.api.UPLOADS):
+                    prefix = f"{endpoint}/{fixture.draft_id}/assets?name="
+                    fixture.assertTrue(path.startswith(prefix))
+                    name = path.removeprefix(prefix)
+                    fixture.assertIn(name, fixture.expected)
+                    fixture.assertNotIn(name, fixture.uploads)
+                    data = body.read()
+                    fixture.assertEqual(data, fixture.expected[name])
+                    fixture.assertEqual(headers["Content-Length"], str(len(data)))
+                    index = len(fixture.uploads)
+                    record = dict(id=1000 + index, name=name, state="uploaded", size=len(data),
+                                  digest=f"sha256:{hashlib.sha256(data).hexdigest()}")
+                    fixture.uploads[name] = record
+                    if index == fixture.fail_upload:
+                        raise TimeoutError("fixture-token")
+                    self.response = Response(201, record)
+                elif (method, host) == ("GET", fixture.api.API):
+                    fixture.assertEqual(headers["Accept"], "application/octet-stream")
+                    filename, data = fixture.read_asset
+                    fixture.assertEqual(path, f"{endpoint}/assets/{fixture.uploads[filename]['id']}")
+                    self.response = Response(302, b"", "https://release-assets.githubusercontent.com/fixture?signature=fixture-token")
+                elif (method, host) == ("GET", "release-assets.githubusercontent.com"):
+                    fixture.assertEqual(path, "/fixture?signature=fixture-token")
+                    self.response = Response(200, fixture.read_asset[1])
+                else:
+                    fixture.fail(f"Unexpected request: {method} {host} {path}")
+
+            def getresponse(self):
+                return self.response
+
+            def close(self):
+                pass
+
+        return Connection()
+
+    def record_listing(self, env, resource, *, paginate=False):
+        if resource == f"releases/{self.draft_id}/assets?per_page=100":
+            records = list(self.uploads.values())
+            if self.read_asset:
+                records = [record | {"digest": None} if record["name"] == self.read_asset[0] else record for record in records]
+            self.responses[f"--paginate --slurp {self.api.RELEASES}/{self.draft_id}/assets?per_page=100"] = [self.change_readback(records)]
+        self.save_responses()
+        result = self.inputs.api_get(env, resource, paginate=paginate)
+        if resource == "releases?per_page=100" and self.after_list:
+            self.after_list()
+            self.save_responses()
+        return result
+
+    def check(self):
+        self.draft.finish(self.scratch, self.env, writing=False)
+        outputs = dict(line.split("=", 1) for line in Path(self.env["GITHUB_OUTPUT"]).read_text().splitlines())
+        self.assertEqual(outputs["attempt"], "2")
+        self.assertEqual(outputs["draft-ready"], "true")
+        self.env |= {"PROOF_ATTEMPT": outputs["attempt"], "REVIEW_SHA": outputs["review-sha"], "GITHUB_JOB": "draft"}
+        # The write job starts fresh, with the same four archives and verifier.
+        for path in ("x86_64", "aarch64", "manifests", "proofs"):
+            shutil.rmtree(self.scratch / path)
+
+    def write(self, **changes):
+        self.save_responses()
+        return self.draft.finish(self.scratch, self.env | changes, writing=True)
+
+    def refused(self, message, **changes):
+        with self.assertRaisesRegex(ValueError, message) as error:
+            self.write(**changes)
+        self.assertNotIn("fixture-token", str(error.exception))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.uploads, {})
+
+    def test_release_creates_once_and_audits_exact_named_bytes_and_public_notes(self):
+        self.check()
+        with redirect_stdout(StringIO()) as stdout:
+            self.write()
+        self.assertIn("draft release ID 601", stdout.getvalue())
+        self.assertEqual(set(self.uploads), set(self.expected))
+        self.assertEqual(len(self.requests), 15)
+        self.assertEqual(len(self.uploads), 14)
+        release = self.responses[f"{self.api.RELEASES}/{self.draft_id}"]
+        self.assertEqual(release["name"], "Rex Ox v1.2.3")
+        notes = release["body"]
+        for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
+                     "Ubuntu regression check", "sha256sum --strict -c", "--sigstore-policy POLICY",
+                     "gh attestation verify PACKAGE --repo zzwong/rex-ox"):
+            self.assertIn(text, notes)
+        for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs", "example.invalid"):
+            self.assertNotIn(text, notes)
+        summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
+        self.assertIn("Read-back passed for all 14 attachments", summary)
+        self.assertIn(release["html_url"], summary)
+
+    def test_rehearsal_records_inventory_and_refuses_the_write_entrypoint(self):
+        self.stage_handoffs("rehearse", "rehearsal-linux-007")
+        self.draft.finish(self.scratch, self.env, writing=False)
+        summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
+        self.assertIn("No release or draft was created", summary)
+        self.assertIn("authenticate the rehearsal tag only", summary)
+        for name, data in self.expected.items():
+            self.assertIn(f"| `{name}` | {len(data)} | `{hashlib.sha256(data).hexdigest()}` |", summary)
+        self.assertNotIn("/releases?", self.queries.read_text())
+        self.assertNotIn(self.environ, self.queries.read_text())
+        result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=self.env,
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("fixture-token", result.stderr)
+        self.assertEqual(self.requests, [])
+
+    def test_mixed_case_or_unset_opt_in_never_marks_the_draft_ready(self):
+        for value in ("TRUE", ""):
+            with self.subTest(value=value):
+                self.stage_handoffs()
+                self.draft.finish(self.scratch, self.env | {"ENABLE_BINARY_DRAFTS": value}, writing=False)
+                self.assertTrue(Path(self.env["GITHUB_OUTPUT"]).read_text().endswith("draft-ready=false\n"))
+                self.assertNotIn(self.environ, self.queries.read_text())
+                self.assertEqual(self.requests, [])
+
+    def test_refuses_existing_drafts_or_releases_on_later_authenticated_pages(self):
+        self.check()
+        for is_draft in (False, True):
+            self.stage_handoffs()
+            self.responses[self.listing].append([dict(id=2, tag_name="v1.2.3", draft=is_draft)])
+            self.refused("already exists")
+        self.stage_handoffs()
+        del self.responses[self.listing]
+        self.refused("complete response")
+        self.assertIn(self.listing, self.queries.read_text())
+
+    def test_refuses_old_review_wrong_guard_or_wrong_producer_without_mutating(self):
+        self.check()
+        for key, value in (("PROOF_ATTEMPT", "1"), ("ENABLE_BINARY_DRAFTS", ""), ("GITHUB_JOB", "proof-check"),
+                           ("SOURCE_ATTEMPT", "1"), ("GITHUB_REF_PROTECTED", "false"), ("TAG", "v1.0.0"),
+                           ("SOURCE_SHA", "f" * 40), ("CI_ATTEMPT", "3"), ("REVIEW_SHA", "f" * 64),
+                           ("PROOF_DIGEST", "f" * 64), ("PROOF_ID", "443"), ("ARM_ID", "")):
+            with self.subTest(key=key):
+                self.stage_handoffs()
+                self.refused(".+", **{key: value})
+        for route, change in ((self.runs, {"run_attempt": 1}), (self.runs, {"head_sha": "f" * 40}),
+                              (self.jobs, {"jobs": self.responses[self.jobs]["jobs"][:-1], "total_count": 5}),
+                              (self.ci, {"run_attempt": 5}), (self.environ, {"can_admins_bypass": True}),
+                              (self.environ, {"id": 78}),
+                              (self.inputs.ENDPOINT + "/actions/artifacts/444", {"id": 445}),
+                              (self.inputs.ENDPOINT + "/actions/artifacts/444", {"digest": "sha256:" + "f" * 64}),
+                              (self.inputs.ENDPOINT + "/actions/artifacts/444", {"name": "linux-manifest-proofs-old-attempt-1"})):
+            with self.subTest(route=route, change=change):
+                self.stage_handoffs()
+                self.responses[route].update(change)
+                self.refused(".+")
+        self.stage_handoffs()
+        self.responses[self.approvals] = []
+        self.refused("requires approval")
+
+    def test_refuses_missing_arm_deb_and_proof_or_different_signed_bytes(self):
+        self.check()
+        shutil.rmtree(self.scratch / "downloads/arm")
+        with self.assertRaises(OSError):
+            self.write()
+        self.assertEqual(self.requests, [])
+        self.stage_handoffs()
+        location = self.scratch / "downloads/x86/files.zip"
+        with ZipFile(location, "r") as archive:
+            files = [(entry, archive.read(entry.filename)) for entry in archive.infolist() if not entry.filename.endswith(".deb")]
+        with ZipFile(location, "w") as archive:
+            for entry, raw in files:
+                archive.writestr(entry, raw)
+        self.refused("Wrong package file set", X86_DIGEST=receipt.sha256(location))
+        for variant in ("missing proof", "wrong proof", "changed manifest"):
+            with self.subTest(variant=variant):
+                self.stage_handoffs()
+                proof = next(name for name in self.proof_files if "aarch64" in name)
+                if variant == "changed manifest":
+                    self.write_metadata("MANIFEST", self.manifests | {next(iter(self.manifests)): b"different"})
+                else:
+                    new_proofs = dict(self.proof_files)
+                    del new_proofs[proof]
+                    if variant == "wrong proof":
+                        new_proofs[proof] = b"fake proof"
+                        self.env["ARM_PROOF_SHA"] = hashlib.sha256(b"fake proof").hexdigest()
+                    self.write_metadata("PROOF", new_proofs)
+                self.refused("archive must contain|proof differs|fixture proof|regenerated manifest")
+
+    def test_rechecks_live_tag_and_ci_after_the_listing_before_create(self):
+        self.check()
+        self.after_list = lambda: self.git("tag", "-f", "v1.2.3", self.later)
+        self.refused("live tag")
+        self.git("tag", "-f", "v1.2.3", self.approved)
+        self.stage_handoffs()
+        self.after_list = lambda: self.responses[self.ci].update(run_attempt=5)
+        self.refused("tag CI")
+
+    def test_conflict_or_uncertain_create_is_never_retried(self):
+        self.check()
+        for status in (422, "timeout"):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "confirmed ID.*Do not retry") as error:
+                self.stage_handoffs()
+                self.requests.clear()
+                self.create_status = status
+                try:
+                    self.write()
+                finally:
+                    self.assertEqual(self.requests, [("POST", self.api.API, f"/{self.api.RELEASES}")])
+                    self.assertEqual(self.uploads, {})
+            self.assertNotIn("fixture-token", str(error.exception))
+            self.assertEqual(f"{self.api.RELEASES}/{self.draft_id}" in self.responses, status == "timeout")
+            self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_upload_timeout_leaves_a_partial_draft_without_retry_or_audit_success(self):
+        self.check()
+        self.fail_upload = 3
+        with self.assertRaisesRegex(ValueError, "Draft 601.*Do not retry or publish") as error:
+            self.write()
+        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.uploads), 4)  # The last POST wrote an asset but lost its response.
+        self.assertNotIn("fixture-token", str(error.exception))
+        summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
+        self.assertIn("Draft release ID: `601`", summary)
+        self.assertNotIn("Read-back passed", summary)
+
+    def test_missing_service_digest_uses_authenticated_download_by_asset_id(self):
+        name, data = next(iter(self.expected.items()))
+        self.read_asset = (name, data)
+        self.check()
+        self.write()
+        self.assertEqual([request[:2] for request in self.requests[-2:]],
+                         [("GET", self.api.API), ("GET", "release-assets.githubusercontent.com")])
+
+    def test_read_back_refuses_a_tag_moved_during_upload(self):
+        self.check()
+
+        def move_tag(records):
+            self.git("tag", "-f", "v1.2.3", self.later)
+            return records
+
+        self.change_readback = move_tag
+        with self.assertRaisesRegex(ValueError, "Draft 601 did not pass read-back.*live tag"):
+            self.write()
+        self.assertEqual(len(self.requests), 15)
+        self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_read_back_refuses_a_missing_duplicate_or_wrong_digest_attachment(self):
+        self.check()
+        for change, message in ((lambda rows: rows[:-1], "exact approved attachment set"),
+                                (lambda rows: rows + [rows[-1] | {"id": 1999}], "exact approved attachment set"),
+                                (lambda rows: rows[:-1] + [rows[-1] | {"digest": "sha256:" + "0" * 64}], "different SHA-256")):
+            self.stage_handoffs()
+            self.uploads.clear()
+            self.requests.clear()
+            self.change_readback = change
+            with self.assertRaisesRegex(ValueError, message):
+                self.write()
+            self.assertEqual(len(self.requests), 15)
+            self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_read_back_refuses_bytes_that_differ_at_the_same_size(self):
+        name, data = next(iter(self.expected.items()))
+        self.read_asset = (name, b"Z" + data[1:])
+        self.check()
+        with self.assertRaisesRegex(ValueError, "downloaded SHA-256 differs") as error:
+            self.write()
+        self.assertEqual(len(self.requests), 17)
+        self.assertNotIn("fixture-token", str(error.exception))
+        self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
 
 
 if __name__ == "__main__":

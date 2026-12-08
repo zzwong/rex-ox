@@ -32,7 +32,6 @@ SIGNING_CONFIG = Path(__file__).with_name("sigstore-signing-config.json")
 SIGNING_CONFIG_SHA256 = "12c877c486ae518aa1fd8765bb6908233facfcce72a30a9dbaed25d3d3c813b6"
 # The first UTC date that requires a fresh review of this snapshot.
 ROOT_REVIEW_EXPIRES = date(2027, 6, 1)
-MAX_ENVELOPE_BYTES = 3 * MAX_BYTES + 64 * 1024
 
 
 def digest(data):
@@ -92,9 +91,8 @@ def documents(version):
 
 def parse(data, version, sha, arch):
     if arch is None:
-        parse_deb_manifest(data, version=version, commit=sha)
-    else:
-        parse_manifest(data, version=version, arch=arch, commit=sha)
+        return parse_deb_manifest(data, version=version, commit=sha)
+    return parse_manifest(data, version=version, arch=arch, commit=sha)
 
 
 def _run_source(env):
@@ -108,36 +106,38 @@ def require_approved_digest(data, expected):
         raise ValueError("A manifest differs from the approved SHA-256. Start a new candidate run.")
 
 
+def restore_documents(download, expected, envelope_digest, *, member_limit, label):
+    if download.is_symlink():
+        raise ValueError("Expected a private download directory.")
+    with os.scandir(download) as entries:
+        entry = next(entries, None)
+        if entry is None or next(entries, None) is not None:
+            raise ValueError(f"Expected one downloaded {label} archive.")
+    envelope = _read_bounded(Path(entry.path), 3 * member_limit + 64 * 1024, f"{label} archive")
+    if digest(envelope) != envelope_digest:
+        raise ValueError(f"The {label} archive differs from the approved artifact SHA-256.")
+    with ZipFile(BytesIO(envelope)) as archive:
+        members = archive.infolist()
+        if len(members) != len(expected) or {member.filename for member in members} != expected:
+            raise ValueError(f"The archive must contain only the three approved {label} names.")
+        for member in members:
+            if (member.orig_filename != member.filename or not stat.S_ISREG(member.external_attr >> 16)
+                    or member.compress_type != ZIP_STORED or member.compress_size != member.file_size
+                    or not 0 < member.file_size <= member_limit or member.flag_bits & 1):
+                raise ValueError("The archive must contain only bounded, uncompressed regular files.")
+        return {name: archive.read(name) for name in sorted(expected)}
+
+
 def stage(scratch, env):
     root, config = trusted_root(), signing_config()
     _, _, version, sha = _run_source(env)
     expected = documents(version)
-    download = scratch / "download"
-    if download.is_symlink():
-        raise ValueError("Expected a private manifest download directory.")
-    with os.scandir(download) as entries:
-        entry = next(entries, None)
-        if entry is None or next(entries, None) is not None:
-            raise ValueError("Expected one downloaded manifest archive.")
-    envelope = _read_bounded(Path(entry.path), MAX_ENVELOPE_BYTES, "manifest archive")
-    if digest(envelope) != env["MANIFEST_DIGEST"]:
-        raise ValueError("The manifest archive differs from the approved artifact SHA-256.")
-    contents = {}
-    with ZipFile(BytesIO(envelope)) as archive:
-        members = archive.infolist()
-        names = {name for name, _ in expected.values()}
-        if len(members) != len(names) or {member.filename for member in members} != names:
-            raise ValueError("The archive must contain only the three approved manifest names.")
-        for member in members:
-            if (member.orig_filename != member.filename or not stat.S_ISREG(member.external_attr >> 16)
-                    or member.compress_type != ZIP_STORED or member.compress_size != member.file_size
-                    or not 0 < member.file_size <= MAX_BYTES or member.flag_bits & 1):
-                raise ValueError("The archive must contain only bounded, uncompressed regular files.")
-        for label, (name, arch) in expected.items():
-            data = archive.read(name)
-            require_approved_digest(data, env[f"{label.upper()}_MANIFEST_SHA"])
-            parse(data, version, sha, arch)
-            contents[name] = data
+    contents = restore_documents(scratch / "download", {name for name, _ in expected.values()},
+                                 env["MANIFEST_DIGEST"], member_limit=MAX_BYTES, label="manifest")
+    for label, (name, arch) in expected.items():
+        data = contents[name]
+        require_approved_digest(data, env[f"{label.upper()}_MANIFEST_SHA"])
+        parse(data, version, sha, arch)
 
     staged = scratch / "documents"
     staged.mkdir(mode=0o700)
@@ -147,7 +147,7 @@ def stage(scratch, env):
         with path.open("xb") as stream:
             stream.write(data)
         path.chmod(0o400)
-    return list(contents)
+    return [name for name, _ in expected.values()]
 
 
 def proof_name(name):
@@ -253,22 +253,33 @@ def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, sea
                                    on_failure=(lambda stderr: report_verify_error(name, stderr)) if mode == "rehearse" else None)
             if _verified_source_commit(leaf, REPOSITORY, ref) != sha:
                 raise ValueError(BUNDLE_ERROR)
-            parse(data, version, sha, arch)
-            verified[label] = (proof_name(name), proof)
+            verified[label] = (proof_name(name), proof, parse(data, version, sha, arch))
     return verified
+
+
+def subject_checksums(verified):
+    # These package records came from the authenticated candidate manifests.
+    records = [asset for _, _, doc in verified.values() for asset in (doc["assets"] if "assets" in doc else [doc["asset"]])]
+    if len(records) != 4 or len({asset["name"] for asset in records}) != 4:
+        raise ValueError("Expected four distinct packages for build provenance.")
+    return "".join(f'{asset["sha256"]}  {asset["name"]}\n' for asset in sorted(records, key=lambda asset: asset["name"]))
 
 
 def publish(scratch, env):
     docs = scratch / "documents"
     verified = verify_set(*_run_source(env), docs, docs, expected=env, search_path=str(scratch), scratch_parent=scratch)
+    subjects = scratch / "package-checksums.txt"
+    with subjects.open("x", encoding="ascii") as stream:
+        stream.write(subject_checksums(verified))
     destination = scratch / "verified"
     destination.mkdir(mode=0o700)
     try:
-        for name, data in verified.values():
+        for name, data, _ in verified.values():
             (destination / name).write_bytes(data)
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            for label, (_, data) in verified.items():
+            for label, (_, data, _) in verified.items():
                 print(f"{label}-proof-sha={digest(data)}", file=stream)
+            print(f"subject-checksums={subjects}", file=stream)
     except BaseException:
         shutil.rmtree(destination)
         raise
@@ -295,7 +306,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "verify":
-            for name, data in verify_set(args.mode, args.tag, args.version, args.sha, args.manifests, args.proofs).values():
+            for name, data, _ in verify_set(args.mode, args.tag, args.version, args.sha, args.manifests, args.proofs).values():
                 print(f"{digest(data)}  {name}")
         elif args.command == "stage":
             print(*stage(args.scratch, os.environ), sep="\n")

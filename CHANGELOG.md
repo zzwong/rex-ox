@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Maintainers can approve an unpublished Linux release draft after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release.
 - Rehearse offline verification of an amd64 `.deb` with its own signed manifest. Production signing remains disabled.
 - Maintainers can approve keyless Sigstore signatures for the three Linux release manifests when signing is enabled. Production signing stays disabled until a hosted rehearsal qualifies the proofs. Approval does not publish a release.
 

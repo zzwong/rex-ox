@@ -21,6 +21,7 @@ PACKAGE = PUBLIC / "package-linux.yml"
 DISPATCH = PUBLIC / "release-linux.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
+RESTORE = ROOT / ".github/actions/restore-release/action.yml"
 
 
 class WorkflowTests(unittest.TestCase):
@@ -464,12 +465,12 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("        default: rehearse\n", triggers)
         self.assertIn("        type: string\n        required: true\n", triggers)
         self.assertIn("\npermissions:\n  contents: read\n", triggers)
-        self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate", "sign"})
-        unsigned = {name: job for name, job in jobs.items() if name != "sign"}
+        self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate", "sign", "proof-check", "draft"})
+        read_only = "".join(job for name, job in jobs.items() if name not in ("sign", "draft"))
         policy = r"pull_request|actions/cache|secrets[.:]|environment:|:[ \t]*write\b|id-token:|continue-on-error"
-        self.assertNotRegex(triggers + "".join(unsigned.values()) + BUILD.read_text() + VERIFY.read_text(), policy)
-        self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", "".join(unsigned.values())),
-                         ["ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-24.04"])
+        self.assertNotRegex(triggers + read_only + BUILD.read_text() + VERIFY.read_text() + RESTORE.read_text(), policy)
+        self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", read_only),
+                         ["ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-24.04", "ubuntu-24.04"])
         admission = jobs["approved-source"]
         self.assertIn("github.ref_protected", admission)
         self.assertLess(admission.index("Require a protected tag"), admission.index("uses: actions/checkout@"))
@@ -612,6 +613,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
     def test_candidate_refuses_incomplete_deleted_mismatched_and_mixed_handoffs(self):
         gate = VERIFY.read_text().split("      run: |\n", 1)[1].split("\n\n    - ", 1)[0]
         script = textwrap.dedent(gate)
+        self.assertEqual(script.strip(), "/usr/bin/python3 -I -B scripts/release/release_inputs.py")
         with tempfile.TemporaryDirectory() as temp:
             sha = "a" * 40
 
@@ -624,7 +626,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
             gh = Path(temp) / "gh"
             gh.write_text('''#!/bin/bash
 set -eu
-[[ $# == 6 && $1 == api && $2 == --hostname && $3 == github.com && $4 == --method && $5 == GET ]]
+[[ $GH_TOKEN == fixture && $# == 6 && $1 == api && $2 == --hostname && $3 == github.com && $4 == --method && $5 == GET ]]
 case $6 in
     repos/zzwong/rex-ox/actions/artifacts/100) printf '%s\\n' "$X86_ARTIFACT" ;;
     repos/zzwong/rex-ox/actions/artifacts/101) printf '%s\\n' "$ARM_ARTIFACT"; exit "$ARM_FETCH_STATUS" ;;
@@ -633,7 +635,7 @@ esac
 ''')
             gh.chmod(0o755)
             base = {
-                "PATH": f"{temp}:{os.environ['PATH']}", "SOURCE_SHA": sha, "GITHUB_RUN_ID": "231",
+                "PATH": f"{temp}:{os.environ['PATH']}", "SOURCE_SHA": sha, "GITHUB_RUN_ID": "231", "GH_TOKEN": "fixture",
                 "GITHUB_STEP_SUMMARY": str(Path(temp) / "summary"), "GITHUB_RUN_ATTEMPT": "2",
                 "X86_ID": "100", "ARM_ID": "101", "SOURCE_ATTEMPT": "2", "X86_ATTEMPT": "2", "ARM_ATTEMPT": "2",
                 "X86_DIGEST": "a" * 64, "ARM_DIGEST": "b" * 64,
@@ -691,19 +693,22 @@ esac
                          "      url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/"
                          "${{ github.run_id }}/attempts/${{ github.run_attempt }}#summary\n")
 
-    def test_signing_has_the_only_oidc_grant_and_no_other_write_permissions(self):
+    def test_only_sign_can_attest_and_only_draft_can_write_releases(self):
         _, jobs = self.candidate_jobs()
-        job = jobs["sign"]
-        permissions = job.split("    permissions:\n", 1)[1].split("    env:\n", 1)[0]
-        self.assertEqual(permissions, "      contents: read\n      actions: read\n      id-token: write\n")
-        self.assertEqual(re.findall(r"(?m)^ +[\w-]+:[ \t]*write.*$", job), ["      id-token: write"])
-        self.assertEqual(job.count("    permissions:"), 1)
-        self.assertNotRegex(job, r"actions/cache|secrets[.:]|continue-on-error")
+        self.assertEqual({name: permissions for name, job in jobs.items()
+                          if (permissions := re.findall(r"(?m)^ +([\w-]+):[ \t]*write\s*$", job))},
+                         {"sign": ["id-token", "attestations"], "draft": ["contents"]})
+        for name, permissions in (("sign", "contents: read\n      actions: read\n      id-token: write\n      attestations: write"),
+                                  ("draft", "contents: write\n      actions: read")):
+            job = jobs[name]
+            self.assertEqual(job.split("    permissions:\n", 1)[1].split("    env:\n", 1)[0], f"      {permissions}\n")
+            self.assertEqual(job.count("    permissions:"), 1)
+            self.assertNotRegex(job, r"actions/cache|secrets[.:]|continue-on-error|pull.requests:")
 
     def test_signing_handoffs_verify_before_uploading_only_proofs(self):
         _, jobs = self.candidate_jobs()
         header, steps = jobs["sign"].split("    steps:\n", 1)
-        checkout, preflight, download, sign, report, verify, rejected, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
+        checkout, preflight, download, sign, report, verify, attest, rejected, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
         env, outputs = header.split("    env:\n", 1)[1].split("    outputs:\n", 1)
         approved = "needs.approved-source.outputs."
         candidate = "needs.candidate.outputs."
@@ -719,7 +724,12 @@ esac
             ("ARM_MANIFEST_SHA", candidate + "arm-manifest-sha"), ("DEB_MANIFEST_SHA", candidate + "deb-manifest-sha"),
         ])
         uses = re.findall(r"(?m)^ *(?:- )?uses: ([^@\s]+)", steps)
-        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "actions/upload-artifact", "actions/upload-artifact"])
+        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "actions/attest-build-provenance",
+                                "actions/upload-artifact", "actions/upload-artifact"])
+        self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", attest)
+        self.assertEqual(textwrap.dedent(attest.split("        with:\n", 1)[1]),
+                         "subject-checksums: ${{ steps.verify.outputs.subject-checksums }}\n")
+        self.assertNotRegex(attest, r"\bif:|subject-path|subject-digest")
         self.assertNotRegex(rejected, r"(?m)^        id:")  # Diagnostic uploads do not supply proof outputs.
         self.assertTrue(checkout.startswith("uses: actions/checkout@"))
         self.assertEqual(textwrap.dedent(checkout.split("        with:\n", 1)[1]),
@@ -757,7 +767,7 @@ esac
         _, jobs = self.candidate_jobs()
         steps = re.split(r"(?m)^      - ", jobs["sign"])[1:]
         rejected, = (step for step in steps if "name: unverified-rehearsal-bundles-" in step)
-        self.assertIn("if: ${{ failure() && inputs.mode == 'rehearse' && steps.sign.outcome != 'skipped' }}", rejected)
+        self.assertIn("if: ${{ failure() && inputs.mode == 'rehearse' && steps.sign.outcome != 'skipped' && steps.verify.outcome != 'success' }}", rejected)
         self.assertEqual(textwrap.dedent(rejected.split("        with:\n", 1)[1]),
                          "name: unverified-rehearsal-bundles-${{ github.sha }}-attempt-${{ github.run_attempt }}\n"
                          "path: ${{ steps.preflight.outputs.scratch }}/documents/*.sigstore.json\n"
@@ -774,8 +784,59 @@ esac
         command = '/usr/bin/python3 -I -B scripts/release/check-proofs.py report "$SCRATCH"'
         self.assertTrue(report.endswith(f"        run: {command}\n"))
 
+    def test_inventory_and_draft_restore_the_same_verified_handoffs(self):
+        triggers, jobs = self.candidate_jobs()
+        self.assertIn("concurrency:\n  group: linux-candidate-${{ github.ref }}\n  cancel-in-progress: false\n", triggers)
+        proof, draft = (jobs[name] for name in ("proof-check", "draft"))
+        prerequisite = "needs: [approved-source, package-x86_64, package-aarch64, candidate, sign"
+        self.assertIn(prerequisite + "]", proof)
+        self.assertIn(prerequisite + ", proof-check]", draft)
+        self.assertIn("if: success() && needs.sign.result == 'success'", proof)
+        self.assertIn("actions: read", proof)
+        self.assertIn("draft-ready: ${{ steps.inventory.outputs.draft-ready }}", proof)
+        self.assertNotIn("create-draft.sh", proof)
+        self.assertNotIn("environment:", proof)
+        for guard in ("success()", "needs.proof-check.result == 'success'", "inputs.mode == 'release'",
+                      "vars.ENABLE_BINARY_DRAFTS == 'true'", "needs.proof-check.outputs.draft-ready == 'true'",
+                      "github.repository == 'zzwong/rex-ox'",
+                      "github.event_name == 'workflow_dispatch'", "github.ref_type == 'tag'", "github.ref_protected",
+                      "startsWith(github.ref, 'refs/tags/v')", "github.ref != 'refs/tags/v1.0.0'",
+                      "needs.proof-check.outputs.attempt == github.run_attempt"):
+            self.assertIn(guard, draft.split("    runs-on:", 1)[0])
+        self.assertIn("environment:\n      name: release-draft", draft)
+        self.assertIn("write-job: 'true'", draft)
+        self.assertIn('run: bash scripts/release/create-draft.sh "$SCRATCH"', draft)
+        self.assertIn("REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}", draft)
+
+        def env(job):
+            block = job.split("    env:\n", 1)[1].split("\n    outputs:", 1)[0].split("\n    steps:", 1)[0]
+            return dict(re.findall(r"(?m)^      (\w+): \$\{\{ (.+) \}\}$", block))
+
+        sources = env(proof)
+        self.assertEqual(sources, {key: value for key, value in env(draft).items() if key not in ("PROOF_ATTEMPT", "REVIEW_SHA")})
+        for label, job in (("X86", "package-x86_64"), ("ARM", "package-aarch64"), ("MANIFEST", "candidate"), ("PROOF", "sign")):
+            for key, output in (("ID", "artifact-id"), ("DIGEST", "artifact-digest")):
+                self.assertEqual(sources[f"{label}_{key}"], f"needs.{job}.outputs.{output}")
+        for label in ("X86", "ARM", "DEB"):
+            self.assertEqual(sources[f"{label}_MANIFEST_SHA"], f"needs.candidate.outputs.{label.lower()}-manifest-sha")
+            self.assertEqual(sources[f"{label}_PROOF_SHA"], f"needs.sign.outputs.{label.lower()}-proof-sha")
+        for job in (proof, draft):
+            self.assertIn("ref: ${{ needs.approved-source.outputs.sha }}", job)
+            self.assertIn("fetch-depth: 0", job)
+            self.assertIn("uses: ./.github/actions/restore-release", job)
+            self.assertEqual(job.count("GH_TOKEN: ${{ github.token }}"), 1)
+        composite = RESTORE.read_text()
+        self.assertEqual(composite.count("uses: actions/download-artifact@"), 4)
+        self.assertEqual(composite.count("skip-decompress: true"), 4)
+        self.assertEqual(composite.count("digest-mismatch: error"), 4)
+        self.assertCountEqual(re.findall(r"artifact-ids: \$\{\{ env\.(\w+) \}\}", composite),
+                              ["X86_ID", "ARM_ID", "MANIFEST_ID", "PROOF_ID"])
+        self.assertLess(composite.index("assemble-draft.py preflight"), composite.index("uses: actions/download-artifact@"))
+        self.assertNotRegex(composite, r"(?m)^ +(?:pattern|repository|run-id|github-token):")
+        self.assertNotIn("create-draft.sh", composite)
+
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD, VERIFY):
+        for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD, VERIFY, RESTORE):
             with self.subTest(file=path.name):
                 text = path.read_text()
                 for uses in re.findall(r"(?m)^ +(?:- )?uses: (\S+)", text):

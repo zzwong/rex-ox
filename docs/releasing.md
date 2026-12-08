@@ -86,8 +86,9 @@ For example, version `1.0.0` uses the tag `v1.0.0`. Pick the number as
 **`v1.0.0` is source only.** Pushing a version or rehearsal tag runs CI.
 It does not start a package build. **Linux release candidate** builds and
 qualifies packages when dispatched manually. If signing is enabled, it
-pauses for approval to sign the three manifests. It cannot create a release
-or change the shipped installer.
+pauses for approval to sign the three manifests. A separate approval can
+create an unpublished draft. The workflow cannot publish the draft and
+does not change the shipped installer.
 
 1. Review the exact commit on protected `main`. Require tag rulesets that
    restrict creation, updates, and deletion for rehearsal and release tags.
@@ -151,12 +152,18 @@ manifests**. Approve only the exact run attempt and manifest digests you
 reviewed. Signing uses GitHub Actions OIDC and a public transparency log.
 Use only public-safe manifests.
 
-Approval permits signatures for those bytes. It does not attest that you
-compiled or audited the binaries, and it does not publish them. The
-signing job rechecks the tag, admitted CI, candidate attempt, environment
-approval, and manifest digests, and refuses to sign if any changed. If a
-check fails, do not rerun the signing job alone. Run a new candidate,
-review it, and approve it again.
+Approval permits signatures for those bytes. It does not publish the
+binaries or mean that the approver built or audited them. The signing job
+rechecks the tag, admitted CI, candidate attempt, environment approval,
+and manifest digests. If a check fails, run a new candidate, review it,
+and approve it again. Do not rerun the signing job alone.
+
+After verifying the three proofs, the signing job uses GitHub build
+provenance to attest the four package digests from the verified manifests.
+It does this in both modes without downloading the packages. For an extra
+check on a local package, run `gh attestation verify <package> --repo zzwong/rex-ox`.
+The Sigstore installer candidate trusts the signed manifests, not the
+GitHub attestations. The shipped checksum installer stays unchanged.
 
 The rehearsal summary records the bundle media type, log entry count,
 kind, and version, and whether a signed entry timestamp (SET), inclusion
@@ -190,8 +197,8 @@ the hosted rehearsal and both offline recipient checks pass. When
 approved for production, `ENABLE_RELEASE_SIGNING=true` selects
 `release-sign` on a protected version tag. Once a production installer
 policy is reviewed and approved, verify the version-tag proofs against it
-before creating a release draft. No draft or publish job is part of this
-workflow.
+before publishing a release. Draft verification checks the workflow's
+signing identity; it does not approve a recipient policy.
 
 The signing verifier pins the public [Sigstore TUF target][sigstore-root]
 `trusted_root.json` at SHA-256
@@ -213,6 +220,67 @@ at `rekor.sigstore.dev`, with no RFC 3161 timestamp authority.
 
 [sigstore-root]: https://tuf-repo-cdn.sigstore.dev/14.targets.json
 [sigstore-config]: https://tuf-repo-cdn.sigstore.dev/targets/9711a6d5375706957a4859af31c5866a4474f81f0544f9f4b76c9c4f4c8a539c.signing_config.v0.2.json
+
+### Approve a Linux release draft
+
+Leave `ENABLE_BINARY_DRAFTS` unset to skip draft creation. Before setting
+it to `true`, qualify the complete hosted rehearsal. Check that **Verify
+signed release inventory** lists 14 proposed attachments and the notes,
+and that no release or draft exists for the rehearsal. Rehearsal records
+an inventory without release write access. It uses only the rehearsal
+signing identity.
+
+Confirm that the `release-draft` environment requires one maintainer as a
+user reviewer, blocks admin bypass, and restricts deployments to the `v*`
+tag pattern. The workflow checks the environment before requesting draft
+approval and again before writing. It uses the job token and needs no
+release secret. GitHub applies approval to the draft job's deployment.
+The job refuses an inventory carried over from an earlier attempt.
+
+1. Dispatch in `release` mode on the reviewed protected version tag and
+   approve signing after checking the exact bytes. Never use `v1.0.0`.
+2. Review **Verify signed release inventory**. Check the tag, full source
+   SHA, CI run and attempt, build attempt, proposed title and notes, and
+   each attachment size and SHA-256. Approve **Approve and create a Linux
+   release draft** only for that run attempt and inventory. Do not create
+   a release for the same tag in parallel.
+3. Open the draft link only after the job reports successful read-back.
+   Check that the tag and notes match your review. Verify all 14 attachments
+   again just before using **Publish release**. With authenticated GitHub
+   access, `gh api --paginate 'repos/zzwong/rex-ox/releases/RELEASE_ID/assets'`
+   lists asset IDs, names, sizes and service digests. If a digest is
+   missing, download that asset by ID with
+   `gh api -H 'Accept: application/octet-stream' 'repos/zzwong/rex-ox/releases/assets/ASSET_ID' > FILE`
+   and run `sha256sum FILE`. Substitute the audited ID and filename. Compare
+   each digest, size and name to the inventory. Confirm the exact tag and
+   `draft: true` with `gh api repos/zzwong/rex-ox/releases/RELEASE_ID`.
+   Check that the live tag still resolves to the reviewed commit. Run
+   `git ls-remote https://github.com/zzwong/rex-ox.git refs/tags/TAG 'refs/tags/TAG^{}'`
+   with the exact version tag. Compare the peeled SHA (`^{}`) if present,
+   or the tag SHA otherwise.
+4. Review the populated notes and complete the recipient verification and
+   redistribution checks. Only the maintainer publishes. The first
+   production check stops at successful draft read-back.
+
+The attachment set is two tarballs, one RPM, one `.deb`, their four
+single-package checksum files, three manifests and three Sigstore proof
+bundles. GitHub's source links are separate. The draft does not include an
+installer, trust policy, receipts, or build evidence.
+
+#### Draft failure
+
+Creating a release and uploading assets are separate requests. An
+interruption can leave an incomplete draft. Check the returned release ID
+with authenticated access. If there is no confirmed ID, list all releases,
+including drafts, and check for that tag. Do not retry a request with an
+unknown outcome. Do not rerun against the draft, change its attachments,
+delete it automatically, or publish it. Hold it for investigation and use
+a new version if needed.
+
+The workflow serializes dispatches for the same tag. It cannot prevent a
+separate writer from creating or changing a release. The job token has
+`contents: write` because GitHub does not offer draft-only permission.
+The reviewed workflow and approval limit how the job uses that token.
 
 ### Run a separate desktop check
 
@@ -953,8 +1021,8 @@ for the banner.
 There is no bundled Rex server, host shell, home grant, Flatpak release asset
 or Flathub package. AArch64 was not qualified. Inside Flatpak, Rex always uses
 the notification portal. Repeat the sandbox, host-handler, notification banner
-and notification click checks on the exact candidate before adding a bundle to
-a draft release.
+and notification click checks on the exact candidate before proposing a
+Flatpak release asset.
 
 ### Rehearse the AArch64 tarball on native ARM
 

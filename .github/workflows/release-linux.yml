@@ -204,6 +204,7 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      attestations: write
     env:
       MODE: ${{ inputs.mode }}
       ENABLE_RELEASE_SIGNING: ${{ vars.ENABLE_RELEASE_SIGNING }}
@@ -265,8 +266,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SCRATCH: ${{ steps.preflight.outputs.scratch }}
         run: bash scripts/release/sign-manifests.sh verify "$SCRATCH"
+      - name: Attest build provenance for the four verified packages
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ steps.verify.outputs.subject-checksums }}
       - name: Keep unverified rehearsal bundles for diagnosis
-        if: ${{ failure() && inputs.mode == 'rehearse' && steps.sign.outcome != 'skipped' }}
+        if: ${{ failure() && inputs.mode == 'rehearse' && steps.sign.outcome != 'skipped' && steps.verify.outcome != 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unverified-rehearsal-bundles-${{ github.sha }}-attempt-${{ github.run_attempt }}
@@ -291,3 +296,128 @@ jobs:
           if [[ $(dirname -- "$SCRATCH") == "$RUNNER_TEMP" && $(basename -- "$SCRATCH") == release-sign.???????? ]]; then
             rm -rf -- "$SCRATCH"
           fi
+
+  proof-check:
+    name: Verify signed release inventory
+    needs: [approved-source, package-x86_64, package-aarch64, candidate, sign]
+    if: success() && needs.sign.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      MODE: ${{ inputs.mode }}
+      ENABLE_BINARY_DRAFTS: ${{ vars.ENABLE_BINARY_DRAFTS }}
+      CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
+      TAG: ${{ needs.approved-source.outputs.tag }}
+      VERSION: ${{ needs.approved-source.outputs.version }}
+      SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+      SOURCE_ATTEMPT: ${{ needs.approved-source.outputs.build-attempt }}
+      CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+      CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+      X86_ID: ${{ needs.package-x86_64.outputs.artifact-id }}
+      X86_DIGEST: ${{ needs.package-x86_64.outputs.artifact-digest }}
+      X86_RECEIPT: ${{ needs.package-x86_64.outputs.receipt-sha }}
+      X86_ATTEMPT: ${{ needs.package-x86_64.outputs.build-attempt }}
+      X86_GLIBC: ${{ needs.package-x86_64.outputs.glibc }}
+      ARM_ID: ${{ needs.package-aarch64.outputs.artifact-id }}
+      ARM_DIGEST: ${{ needs.package-aarch64.outputs.artifact-digest }}
+      ARM_RECEIPT: ${{ needs.package-aarch64.outputs.receipt-sha }}
+      ARM_ATTEMPT: ${{ needs.package-aarch64.outputs.build-attempt }}
+      ARM_GLIBC: ${{ needs.package-aarch64.outputs.glibc }}
+      MANIFEST_ID: ${{ needs.candidate.outputs.artifact-id }}
+      MANIFEST_DIGEST: ${{ needs.candidate.outputs.artifact-digest }}
+      X86_MANIFEST_SHA: ${{ needs.candidate.outputs.x86-manifest-sha }}
+      ARM_MANIFEST_SHA: ${{ needs.candidate.outputs.arm-manifest-sha }}
+      DEB_MANIFEST_SHA: ${{ needs.candidate.outputs.deb-manifest-sha }}
+      PROOF_ID: ${{ needs.sign.outputs.artifact-id }}
+      PROOF_DIGEST: ${{ needs.sign.outputs.artifact-digest }}
+      X86_PROOF_SHA: ${{ needs.sign.outputs.x86-proof-sha }}
+      ARM_PROOF_SHA: ${{ needs.sign.outputs.arm-proof-sha }}
+      DEB_PROOF_SHA: ${{ needs.sign.outputs.deb-proof-sha }}
+    outputs:
+      attempt: ${{ steps.inventory.outputs.attempt }}
+      review-sha: ${{ steps.inventory.outputs.review-sha }}
+      draft-ready: ${{ steps.inventory.outputs.draft-ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approved-source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/restore-release
+        id: restore
+      - name: Verify proofs and record the proposed notes and attachments
+        id: inventory
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCRATCH: ${{ steps.restore.outputs.scratch }}
+        run: /usr/bin/python3 -I -B scripts/release/assemble-draft.py check --scratch "$SCRATCH"
+
+  draft:
+    name: Approve and create a Linux release draft
+    needs: [approved-source, package-x86_64, package-aarch64, candidate, sign, proof-check]
+    if: >-
+      success() && needs.proof-check.result == 'success' && inputs.mode == 'release' &&
+      vars.ENABLE_BINARY_DRAFTS == 'true' && needs.proof-check.outputs.draft-ready == 'true' &&
+      github.repository == 'zzwong/rex-ox' && github.event_name == 'workflow_dispatch' &&
+      github.ref_type == 'tag' && github.ref_protected && startsWith(github.ref, 'refs/tags/v') &&
+      github.ref != 'refs/tags/v1.0.0' && needs.proof-check.outputs.attempt == github.run_attempt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: release-draft
+      url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}#summary
+    permissions:
+      contents: write
+      actions: read
+    env:
+      MODE: ${{ inputs.mode }}
+      ENABLE_BINARY_DRAFTS: ${{ vars.ENABLE_BINARY_DRAFTS }}
+      CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
+      TAG: ${{ needs.approved-source.outputs.tag }}
+      VERSION: ${{ needs.approved-source.outputs.version }}
+      SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+      SOURCE_ATTEMPT: ${{ needs.approved-source.outputs.build-attempt }}
+      CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+      CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+      X86_ID: ${{ needs.package-x86_64.outputs.artifact-id }}
+      X86_DIGEST: ${{ needs.package-x86_64.outputs.artifact-digest }}
+      X86_RECEIPT: ${{ needs.package-x86_64.outputs.receipt-sha }}
+      X86_ATTEMPT: ${{ needs.package-x86_64.outputs.build-attempt }}
+      X86_GLIBC: ${{ needs.package-x86_64.outputs.glibc }}
+      ARM_ID: ${{ needs.package-aarch64.outputs.artifact-id }}
+      ARM_DIGEST: ${{ needs.package-aarch64.outputs.artifact-digest }}
+      ARM_RECEIPT: ${{ needs.package-aarch64.outputs.receipt-sha }}
+      ARM_ATTEMPT: ${{ needs.package-aarch64.outputs.build-attempt }}
+      ARM_GLIBC: ${{ needs.package-aarch64.outputs.glibc }}
+      MANIFEST_ID: ${{ needs.candidate.outputs.artifact-id }}
+      MANIFEST_DIGEST: ${{ needs.candidate.outputs.artifact-digest }}
+      X86_MANIFEST_SHA: ${{ needs.candidate.outputs.x86-manifest-sha }}
+      ARM_MANIFEST_SHA: ${{ needs.candidate.outputs.arm-manifest-sha }}
+      DEB_MANIFEST_SHA: ${{ needs.candidate.outputs.deb-manifest-sha }}
+      PROOF_ID: ${{ needs.sign.outputs.artifact-id }}
+      PROOF_DIGEST: ${{ needs.sign.outputs.artifact-digest }}
+      X86_PROOF_SHA: ${{ needs.sign.outputs.x86-proof-sha }}
+      ARM_PROOF_SHA: ${{ needs.sign.outputs.arm-proof-sha }}
+      DEB_PROOF_SHA: ${{ needs.sign.outputs.deb-proof-sha }}
+      PROOF_ATTEMPT: ${{ needs.proof-check.outputs.attempt }}
+      REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approved-source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/restore-release
+        id: restore
+        with:
+          write-job: 'true'
+      - name: Recheck the approved inventory, create the draft, and audit it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCRATCH: ${{ steps.restore.outputs.scratch }}
+        run: bash scripts/release/create-draft.sh "$SCRATCH"
