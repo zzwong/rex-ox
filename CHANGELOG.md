@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- `rex-gui` shows the herdr mark in tabs, the sidebar, and pane headers when it recognises herdr running in a pane.
 - Build both clients offline with the local x86-64 Nix recipe from a release tarball, its signed manifest and Sigstore bundle, and the pinned Cosign binary. The recipe verifies a private copy of the tarball inside the Nix sandbox using `scripts/install-release.sh --verify-only` from the exact release tag. The installer accepts `--snapshot-dir DIR` for sandboxes without `/var/tmp`. The recipe keeps separate arguments for older OpenSSH inputs. Signed-input qualification on NixOS waits for the first signed release.
 - Maintainers can approve an unpublished Linux release draft when draft creation is enabled, after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release. The signing job also creates GitHub build provenance attestations for the four packages. For published binaries, GitHub's immutable release attestation adds an asset check without replacing the signed manifests. Release notes remain editable.
 - Verify a downloaded amd64 `.deb` offline against its own Sigstore-signed manifest before installing it.

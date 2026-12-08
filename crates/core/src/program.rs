@@ -22,13 +22,14 @@ pub enum Program {
     Copilot,
     CursorAgent,
     GeminiCli,
+    Herdr,
     OpenCode,
     Pi,
     QwenCode,
 }
 
 impl Program {
-    pub const ALL: [Program; 11] = [
+    pub const ALL: [Program; 12] = [
         Self::Aider,
         Self::Amp,
         Self::Antigravity,
@@ -37,6 +38,7 @@ impl Program {
         Self::Copilot,
         Self::CursorAgent,
         Self::GeminiCli,
+        Self::Herdr,
         Self::OpenCode,
         Self::Pi,
         Self::QwenCode,
@@ -53,6 +55,7 @@ impl Program {
             Self::Copilot => "GitHub Copilot CLI",
             Self::CursorAgent => "Cursor Agent",
             Self::GeminiCli => "Gemini CLI",
+            Self::Herdr => "herdr",
             Self::OpenCode => "OpenCode",
             Self::Pi => "Pi",
             Self::QwenCode => "Qwen Code",
@@ -70,6 +73,7 @@ impl Program {
             Self::Copilot => "copilot",
             Self::CursorAgent => "cursor-agent",
             Self::GeminiCli => "gemini-cli",
+            Self::Herdr => "herdr",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
             Self::QwenCode => "qwen-code",
@@ -93,6 +97,9 @@ impl Program {
             "copilot" => Self::Copilot,
             "cursor-agent" => Self::CursorAgent,
             "gemini" | "gemini-cli" => Self::GeminiCli,
+            "herdr" | "herdr-linux-x86_64" | "herdr-linux-aarch64" | "herdr-macos-x86_64" | "herdr-macos-aarch64" => {
+                Self::Herdr
+            }
             "opencode" | "opencode-ai" => Self::OpenCode,
             "pi" | "pi-coding-agent" => Self::Pi,
             "qwen" | "qwen-code" => Self::QwenCode,
@@ -332,6 +339,12 @@ mod tests {
             ("copilot", proc(32, "node", "node", Some("/u/bin/copilot")), Some(Program::Copilot)),
             ("cursor-agent", proc(33, "cursor-agent", "cursor-agent", None), Some(Program::CursorAgent)),
             ("qwen", proc(34, "node", "node", Some("/u/bin/qwen")), Some(Program::QwenCode)),
+            ("herdr, the native binary", proc(39, "herdr", "/u/.local/bin/herdr", None), Some(Program::Herdr)),
+            (
+                "herdr, the release binary",
+                proc(47, "herdr-linux-x86_64", "/u/bin/herdr-linux-x86_64", None),
+                Some(Program::Herdr),
+            ),
             ("a shell at its prompt", shell(), None),
             ("node running something else", proc(40, "node", "node", Some("/srv/app/server.js")), None),
             ("python -m, which names no script", proc(41, "python3.14", "python3", None), None),
