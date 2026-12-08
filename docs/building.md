@@ -306,11 +306,11 @@ signed-update rehearsal used when developing and testing installers.
 
 Run `scripts/check.sh release-proof` from a public checkout on x86-64 Linux.
 You need Bubblewrap (`bwrap`), working user and network namespaces,
-OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), the system Python
-`cryptography` package, and the
+OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), `dpkg-deb`, the system
+Python `cryptography` package, and the
 [pinned Cosign](releasing.md#verify-a-sigstore-release-offline) on `PATH`.
-The suite checks bootstrap, discovery, generation changes, and refusal
-cases with synthetic releases. Bubblewrap blocks external networking.
+The suite checks bootstrap, discovery, generation changes, Debian package
+verification, and refusal cases with synthetic releases. Bubblewrap blocks external networking.
 The suite uses a clean home, disposable certificates, and local downloads
 in a temporary directory. It does not use forge credentials or a Rex server.
 The default `scripts/check.sh` does not run this suite. To run one case,
@@ -321,7 +321,7 @@ scripts/check.sh release-proof ReleaseProofTests.test_offline_asset_command
 ```
 
 To test a locally built tarball on AArch64 Linux, use the same
-prerequisites except `cc`, with the pinned AArch64 Cosign
+prerequisites except `cc` and `dpkg-deb`, with the pinned AArch64 Cosign
 (`cosign-linux-arm64`) on `PATH`. The same command works on x86-64 Linux
 for a locally built x86-64 tarball. Pass the tarball and the full source
 commit used to build it:

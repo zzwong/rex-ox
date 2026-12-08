@@ -5,6 +5,10 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+### Added
+
+- Rehearse offline verification of an amd64 `.deb` with its own signed manifest. Production signing remains disabled.
+
 ### Changed
 
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
