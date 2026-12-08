@@ -1432,11 +1432,11 @@ class DraftTests(DraftFixture):
         release = self.responses[f"{self.api.RELEASES}/{self.draft_id}"]
         self.assertEqual(release["name"], "Rex Ox v1.2.3")
         notes = release["body"]
-        for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
+        for text in (self.approved, "v1.0.0` is source only", "2.38", "2.39", "Fedora 44", "Debian 13",
                      "package regression checks on Ubuntu 24.04",
                      "Do not follow redirects or pipe the script into a shell",
                      "You trust GitHub. The installer script itself is unsigned.",
-                     "Anyone who controls a maintainer's GitHub account or can edit this release page can change what you download.",
+                     "You also trust the project account that controls the tagged source.",
                      "Release notes remain editable even on immutable releases",
                      "verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/v1.2.3` in `zzwong/rex-ox`",
                      "takes the source commit from the verified certificate, checks that the signed manifest carries that commit",
@@ -1462,7 +1462,7 @@ class DraftTests(DraftFixture):
                      "Neither replaces the signed manifest check or authenticates the installer or release notes"):
             self.assertIn(text, notes)
         self.assertEqual([line for line in notes.splitlines() if line.startswith("curl ")], [
-            'curl --proto \'=https\' --tlsv1.2 -fO '
+            'curl -q --proto \'=https\' --tlsv1.2 -fO '
             '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/scripts/install-release.sh"',
         ])
         for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs",

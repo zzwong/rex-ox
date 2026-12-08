@@ -146,7 +146,7 @@ def confirm(env):
         record(env, "GITHUB_STEP_SUMMARY", "## Release installer rehearsal passed\n\n"
                "Both native recipients verified the signed rehearsal packages without networking, installed the native "
                "tarball from the local handoff, and confirmed the production installer rejects rehearsal proofs. "
-               "No release or draft was published.\n")
+               "The rehearsal did not create a release or draft.\n")
 
 
 def main():

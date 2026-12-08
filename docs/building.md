@@ -1,6 +1,7 @@
 # Installing and building
 
-The first public release (`1.0.0`) is source only. Start with the
+If a release lists packages for your system, see
+[Binary releases](#binary-releases). To build from source, start with the
 checkout in the [README](../README.md#build-from-source). Building the
 clients and checking their versions needs no Rex server, GitHub account,
 build cache, or lab. Using either client needs a Rex server, which you
@@ -44,7 +45,7 @@ your `PATH` if it is the pinned minor version, then asks `mise`. If you use
 `mise`, `mise install zig` in the checkout installs the pin and `mise which zig`
 prints its path.
 
-From a checkout of `main` or a release tag such as `v1.0.0`:
+From a checkout of `main` or an exact release tag:
 
 ```sh
 export ZIG=/absolute/path/to/zig
@@ -113,43 +114,13 @@ receipt and backup details.
 
 ## Binary releases
 
-`v1.0.0` is source only. Do not use the `v1.0.0` checksum installer or the
-checksum files alone to install a package. For a later tag with Linux
-packages, follow
+`v1.0.0` is source only. If a
+[release](https://github.com/zzwong/rex-ox/releases) lists a package for
+your system, follow
 [Installing a binary release](releasing.md#installing-a-binary-release)
-for prerequisites. Start in an empty directory only you can change and
-replace `vX.Y.Z` with the exact release tag:
-
-```sh
-tag=vX.Y.Z
-curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
-```
-
-Stop if the download fails. Do not follow redirects or pipe the script
-into a shell. You trust GitHub. The script itself is unsigned. Anyone who
-controls a maintainer's GitHub account or can edit the release page can
-change what you download. Release notes remain editable on immutable
-releases; follow the tagged source if the notes differ.
-
-Then install the prerequisites and run the installer as described in
-[Installing a binary release](releasing.md#installing-a-binary-release).
-
-Run `sh install-release.sh "$tag"` to [verify the manifest signature and
-package digest][verify] and install a tarball into empty Rex Ox install
-roots. Starting on 2027-06-01 (00:00 UTC), this installer stops new
-installs and package verification; use a newer release or build from
-source. There is no `latest`, update, or migration mode. For offline
-`--status` or `--recover`, keep the installer from the tag you installed
-and use the original bin and data roots.
-
-For an RPM or `.deb`, use `--verify-only` before running the package
-manager. Give it an absolute directory path without symlinks or `..`.
-The directory and the downloaded package, manifest, and proof must be owned
-by you or root and must not be group- or world-writable. The package manager
-opens the file again, so keep it unchanged between verification and
-installation.
-
-[verify]: releasing.md#verify-a-sigstore-release-offline
+for the tagged installer, verification prerequisites and commands.
+See [Check install ownership](#check-install-ownership) before replacing
+an existing copy.
 
 ## Local checks
 
@@ -212,9 +183,11 @@ credentials.
 The [Cargo license policy][cargo-license-policy] explains the allowlist and
 exceptions in `deny.toml`. Actions are pinned to commit SHAs. Dependabot
 proposes Cargo and action updates weekly, once a release is a week old. The
-optional hosted build caches do not supply anything to release builds. See
-[Releasing](releasing.md) for the hosted package preview, self-hosted runner
-configuration, and the separate maintainer process.
+optional hosted build caches do not supply anything to release builds.
+A repository can set `CI_RUNS_ON` to a JSON string for one runner label
+or a JSON array for a list. This does not change the release runners.
+Tag pushes run CI only. See [Releasing](releasing.md) for the separate
+maintainer process.
 
 [cargo-license-policy]: package-notices.md#cargo-license-policy
 
@@ -324,6 +297,17 @@ a check that the real build script refuses a tampered archive.
 This section covers install ownership receipts, backup rules, and local
 signed-update rehearsal used when developing and testing installers.
 
+To try a branch build in Actions, dispatch **Linux package preview** on
+that branch. Under **Package check to run on this branch**, choose
+`preview` for the x86-64 tarball and Fedora RPM install smoke checks,
+`native-arm` for the native AArch64 tarball, `fedora-runtime` for an
+installed RPM runtime check, `debian-runtime` for the Debian install and
+upgrade matrix, or `nixos-desktop` for the local Nix recipe. A non-`main`
+`preview` can reuse an exact package for that branch and retest it.
+`preview` on `main` builds fresh packages. The other checks build without
+restoring an Actions build or package cache. None publishes release assets
+or replaces qualification on a protected tag.
+
 `scripts/package-linux.sh` links the bundled AWS-LC statically. Cargo
 refuses the build if an `[env]` entry in a Cargo `config.toml` sets
 `AWS_LC_SYS_USE_SYSTEM` or `AWS_LC_SYS_STATIC` (or a target-specific form)
@@ -335,7 +319,7 @@ Run `scripts/check.sh release-proof` from a public checkout on x86-64 Linux.
 You need Bubblewrap (`bwrap`), working user and network namespaces,
 OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), `dpkg-deb`, the system
 Python `cryptography` package, and the
-[pinned Cosign](releasing.md#verify-a-sigstore-release-offline) on `PATH`.
+[pinned Cosign](releasing.md#installing-a-binary-release) on `PATH`.
 The suite checks bootstrap, discovery, generation changes, Debian package
 verification, and refusal cases with synthetic releases. Bubblewrap blocks
 external networking. The suite uses a clean home, disposable certificates,
@@ -454,8 +438,8 @@ installer has replaced the old entrypoints.
 
 The report's `identity` describes the files the helper checked. An intact
 v1 tarball receipt cannot tell you whether the original bytes were signed.
-For a completed signed install or
-[enrollment fixture](releasing.md#rehearse-fresh-tarball-enrollment),
+For a completed signed install or enrollment fixture from
+[Rehearse Sigstore verification offline](#rehearse-sigstore-verification-offline),
 `identity.enrollment` shows its recorded origin. The identity is a snapshot
 for comparison. It does not grant permission to change the install.
 
@@ -539,8 +523,15 @@ replaced install directory.
 ### Rehearse a signed tarball update
 
 The tagged release installer does not update or migrate installs.
-These commands are only for local testing with signed fixtures. Generate a
-separate [test installer](releasing.md#rehearse-signed-release-verification):
+These commands are only for local testing with signed fixtures. Run
+`sh scripts/test-signed-install.sh` for a complete test with disposable
+keys and a local download stand-in. To render a separate fixture installer,
+use `python3 -I -B scripts/make-release-installer.py TRUSTED_SIGNERS OUTPUT`.
+`TRUSTED_SIGNERS` is a trusted OpenSSH allowed-signers file for the
+`rex-ox-release` principal, restricted to the `rex-ox-release-v1`
+namespace. `OUTPUT` is a new shell script path. Sign the exact fixture
+manifest bytes in that namespace and keep the fixture separate from all
+release inputs. With that installer and a signed fixture installed:
 
 1. Run `sh /path/to/candidate.sh --update vX.Y.Z` in your test environment.
    Use a tag you obtained independently for the first install. A valid

@@ -33,7 +33,7 @@ Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a sepa
 
 ## Features
 
-These features describe the `main` branch.
+These features describe the version in this checkout.
 
 ### Desktop app (`rex-gui`)
 
@@ -89,20 +89,12 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 
 ## Install a binary release
 
-`v1.0.0` is source only. Do not use the `v1.0.0` checksum installer or the checksum files alone to install a package. For a later tag with Linux packages, see [Binary releases](docs/building.md#binary-releases) for prerequisites. Start in an empty directory only you can change and replace `vX.Y.Z` with the exact release tag:
-
-```sh
-tag=vX.Y.Z
-curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
-```
-
-Stop if the download fails. Do not follow redirects or pipe the script into a shell.
-
-Then install the prerequisites and run the installer as described in [Installing a binary release](docs/releasing.md#installing-a-binary-release).
-
-Run `sh install-release.sh "$tag"` to [verify the signed manifest and package](docs/releasing.md#verify-a-sigstore-release-offline) and install a fresh tarball, or use `--verify-only` for downloaded tarballs, RPMs, and `.deb` files.
-
-You trust GitHub. The installer script itself is unsigned. Anyone who controls a maintainer's GitHub account or can edit the release page can change what you download. Release notes remain editable even on immutable releases; follow the tagged source if the notes differ. Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification; use a newer release or build from source.
+If the [release](https://github.com/zzwong/rex-ox/releases) lists a Linux
+package for your system, follow
+[Installing a binary release](docs/releasing.md#installing-a-binary-release).
+Use the installer from the exact tag for a fresh x86-64 or AArch64 tarball
+install, or to verify a downloaded tarball, RPM or `.deb` offline before
+installing it. `v1.0.0` is source only.
 
 ## Build from source
 
@@ -113,11 +105,9 @@ git clone https://github.com/zzwong/rex-ox.git
 cd rex-ox
 ```
 
-To build `1.0.0`, check out the `v1.0.0` tag (or export its source archive as in [Build from an archive](docs/building.md#build-from-an-archive)):
-
-```sh
-git checkout v1.0.0
-```
+To build a release, check out its exact tag with `git checkout vX.Y.Z`
+(replace `vX.Y.Z` with the tag), or use
+[Build from an archive](docs/building.md#build-from-an-archive).
 
 Install the [Linux development packages and the pinned Rust and Zig toolchains](docs/building.md#building). Then point `ZIG` at the Zig executable, build both clients, and check that `--version` prints the workspace version from `Cargo.toml` and the short commit hash for the commit or tag you checked out:
 

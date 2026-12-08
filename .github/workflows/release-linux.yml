@@ -69,7 +69,7 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: bash scripts/release/approved-source.sh "$MODE" "$INPUT_SHA"
 
-      - name: Check installer trust before signing approval
+      - name: Require at least 90 days of installer trust in release mode
         env:
           MODE: ${{ inputs.mode }}
         run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py check-margin "$MODE"

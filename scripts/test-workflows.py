@@ -484,7 +484,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         admission = jobs["approved-source"]
         self.assertIn("github.ref_protected", admission)
         self.assertLess(admission.index("Require a protected tag"), admission.index("uses: actions/checkout@"))
-        margin_step = ('      - name: Check installer trust before signing approval\n'
+        margin_step = ('      - name: Require at least 90 days of installer trust in release mode\n'
                        '        env:\n'
                        '          MODE: ${{ inputs.mode }}\n'
                        '        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py check-margin "$MODE"\n')

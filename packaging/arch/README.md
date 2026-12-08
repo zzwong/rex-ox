@@ -6,26 +6,26 @@ eight hicolor icons, docs and licences (including any notices shipped in
 the archive) as the tested release tarball. It does not build from source,
 install a server, or set up an update repository.
 
-This is a local packaging recipe, not a public binary package. It pins a
-pre-launch 0.1.11 build that was never published. `makepkg --verifysource`
-fails until the recipe is repinned to a release with binaries. No public
-release has binaries yet. Repin and qualify the recipe as described below.
-Review the [package notices](../../docs/package-notices.md) and update the
-licence field for that payload before redistribution.
+The release workflow does not build an Arch package. The recipe still
+pins an unpublished `0.1.11` build. Before using the recipe with release
+assets, [update its pins](#update-the-recipe), check the
+[package notices](../../docs/package-notices.md) and review the licence
+field for the selected payload.
 
 ## Build with local inputs
 
-Copy the recipe to a writable directory. Put the exact qualified x86-64
-tarball and its matching `SHA256SUMS` next to the PKGBUILD. For a future
-public binary release, get both files from that release page; `makepkg`
-uses only your local copies and needs no GitHub credentials. If you don't
-have both inputs, [build the clients from source](../../docs/building.md#building)
-instead.
+Copy the recipe to a writable directory. If the release lists the x86-64
+tarball, signed manifest and bundle, follow
+[Verify a Sigstore release offline](../../docs/releasing.md#verify-a-sigstore-release-offline)
+before using the tarball. Put the verified tarball and its matching
+`SHA256SUMS` next to the `PKGBUILD`. `makepkg` uses the local copies and
+needs no GitHub credentials. If the inputs are missing,
+[build the clients from source](../../docs/building.md#building) instead.
 
 On an up-to-date x86-64 Arch system with `base-devel`, run these commands as
-a regular user. Both the tarball and the manifest must match the recipe's
-pinned `sha256sums`, and the manifest must describe the tarball exactly.
-They are checksums, not release signatures.
+a regular user. The tarball and `SHA256SUMS` must match the recipe's
+pinned `sha256sums`. This checks the local copies and does not verify
+release signatures.
 
 ```sh
 makepkg --verifysource
@@ -35,8 +35,10 @@ makepkg --syncdeps
 The default output is `rex-ox-X.Y.Z-1-x86_64.pkg.tar.zst`. Here `X.Y.Z` is
 the release being packaged and `A.B.C` is the previous release. To qualify
 the package, use a disposable Arch guest. Build vA.B.C in a separate directory
-using its two assets and the recipe update steps below. Check each install
-before moving to the next line. Use the full path to each package if you
+using verified inputs and the recipe update steps below. If no older
+binary release is available, skip the first install and its version check.
+Check fresh install and removal, and leave upgrade qualification pending.
+Check each install before moving to the next line. Use the full path to each package if you
 built them outside the guest's working directory. In the official Arch
 container image, remove `usr/share/doc/*` from `NoExtract` in the guest's
 `/etc/pacman.conf` before installing so you can check ownership of the docs.
@@ -51,10 +53,10 @@ pacman -Ql rex-ox
 sudo pacman -R rex-ox
 ```
 
-The versions should be `A.B.C` and then `X.Y.Z`. Both binaries should be
-owned by `rex-ox` under `/usr/bin`, with the desktop entry, icons, docs and
-licences under `/usr/share`. After removal, the package and its files should
-be gone. `pacman -R` leaves dependencies, package caches and any user files
+Check that the version matches the installed package at each step. The
+`rex-ox` package should own both binaries under `/usr/bin` and the desktop
+entry, icons, docs and licences under `/usr/share`. After removal, the
+package and its files should be gone. `pacman -R` leaves dependencies, package caches and any user files
 alone. If you also installed the tarball into your home directory, a copy
 there can take precedence over the packaged binary or launcher.
 
@@ -64,9 +66,9 @@ check does not test a compositor or a server connection.
 
 ## Update the recipe
 
-1. In a fresh build directory, download the two x86-64 assets for the new
-   tag. Compare the single-line manifest to the archive before updating
-   either pinned checksum:
+1. Download and verify the new x86-64 tarball as above. If the release
+   lists its `SHA256SUMS`, check the single-line checksum file before
+   updating the pins:
    `sha256sum -- rex-ox-X.Y.Z-linux-x86_64.tar.gz | cmp - SHA256SUMS`.
 2. Set `pkgver` to `X.Y.Z` and reset `pkgrel` to `1`. Replace `sha256sums`
    with the digests of the tarball and `SHA256SUMS`, in that order. For a
