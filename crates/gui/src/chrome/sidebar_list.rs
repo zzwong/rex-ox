@@ -14,7 +14,7 @@ use crate::{
     settings_window::kit,
     sidebar::SessionTabsState,
     theme::{Theme, alpha, color},
-    toolbar::{IconFocus, TAB_ICON, fan_step, tab_icon_group, tab_icons_width},
+    toolbar::{IconFocus, TAB_ICON, stack_step, tab_icon_group, tab_icons_width},
     workspace::{Command, Workspace},
 };
 
@@ -146,7 +146,7 @@ impl Workspace {
         let mut loading_above = !self.sessions.is_loaded() && self.is_connected();
         let mut y = 0.0;
         let scale = window.scale_factor();
-        let icon_step = fan_step(window);
+        let icon_step = stack_step(window);
         let text_size = crate::desktop_text::DesktopTextSize::resolve(self.settings.sidebar_text_size, cx);
         let row_h = sidebar_row_h(text_size);
         // Rows down to the active tab, in device pixels.
@@ -871,7 +871,7 @@ impl Workspace {
                                 window,
                             )?;
                             let lead = ROW_PAD
-                                + tab_icons_width(m.tab.icons.len(), icon_step)
+                                + tab_icons_width(m.tab.icons.len())
                                 + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
                             let title_column =
                                 (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32() - lead - reserved;

@@ -399,7 +399,7 @@ impl Render for Workspace {
             right,
             left,
             viewport,
-            crate::toolbar::fan_step(window),
+            crate::toolbar::stack_step(window),
             cx,
         ));
         let root = root.children(self.tab_menu_overlay(&interface, now, &mut animating, viewport, window, cx));

@@ -85,8 +85,9 @@ const PILL_PAD_REST: f32 = 10.0;
 const PILL_INNER_GAP: f32 = 5.0;
 pub(crate) const TAB_ICON_HEIGHT: f32 = 20.0;
 pub(crate) const TAB_ICON: f32 = (TAB_ICON_HEIGHT * tile_paint::ASPECT + 0.5) as u32 as f32;
-// Seven logical pixels expose 27% of the wider card, enough to see the rear colour.
-const ICON_FAN_STEP: f32 = 7.0;
+/// How far each tile in a stack sits right and up from the one in front, so
+/// only a hair of every rear tile shows.
+const ICON_OFFSET: f32 = 2.0;
 const CLOSE: f32 = 20.0;
 const CLOSE_ARMED: f32 = 54.0;
 /// A tab asking whether to close keeps room for the question beside its icon.
@@ -99,9 +100,9 @@ fn badge_trail_space(trail: f32, shown: f32) -> f32 {
 
 /// A stacked icon takes title room only once the widest trail fits beside
 /// the title and the close button as well.
-fn visible_icon_count(width: f32, armed: bool, available: usize, step: Pixels) -> usize {
+fn visible_icon_count(width: f32, armed: bool, available: usize) -> usize {
     let floor = if armed { ARMED_MIN } else { PILL_MIN } + WIDEST_TRAIL + TRAIL_GAP;
-    let extra = ((width - floor).max(0.0) / step.as_f32()) as usize;
+    let extra = ((width - floor).max(0.0) / ICON_OFFSET) as usize;
     available.min(1 + extra)
 }
 const BUTTON_W: f32 = 32.0;
@@ -1521,13 +1522,10 @@ impl Workspace {
             hover
         };
         let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
-        let step = fan_step(window);
-        let icon_count = visible_icon_count(w, p.armed, p.icons.len(), step);
+        let icon_count = visible_icon_count(w, p.armed, p.icons.len());
         let icons = &p.icons[..icon_count];
-        let lead = PILL_EDGES
-            + PILL_PAD_L
-            + tab_icons_width(icon_count, step)
-            + if icons.is_empty() { 0.0 } else { PILL_INNER_GAP };
+        let lead =
+            PILL_EDGES + PILL_PAD_L + tab_icons_width(icon_count) + if icons.is_empty() { 0.0 } else { PILL_INNER_GAP };
         // The label column, at rest and with the close button out.
         let rest_column = w - lead - PILL_PAD_REST;
         let open_column = w - lead - PILL_INNER_GAP - close_w - PILL_PAD_R;
@@ -1680,7 +1678,7 @@ impl Workspace {
                 IconFocus { tab_active: p.active, pane_focused: p.has_focused_pane },
                 p.status.mark,
                 self.tab_icon_style(),
-                step,
+                stack_step(window),
                 if p.presenter.is_some() { 0.55 } else { 1.0 },
                 grown >= 1.0 && row_fade >= 1.0,
             ))
@@ -1971,14 +1969,14 @@ pub(crate) struct IconFocus {
     pub pane_focused: bool,
 }
 
-pub(crate) fn tab_icons_width(count: usize, step: Pixels) -> f32 {
-    if count == 0 { 0.0 } else { TAB_ICON + (count - 1) as f32 * step.as_f32() }
+pub(crate) fn tab_icons_width(count: usize) -> f32 {
+    if count == 0 { 0.0 } else { TAB_ICON + (count - 1) as f32 * ICON_OFFSET }
 }
 
-/// The distance between fanned cards, rounded to whole device pixels so every
-/// card behind the lead stands the same distance from its neighbour.
-pub(crate) fn fan_step(window: &Window) -> Pixels {
-    window.pixel_snap(px(ICON_FAN_STEP))
+/// The gap between stacked tiles, rounded to whole device pixels so every tile
+/// sits the same distance right and up from the one in front.
+pub(crate) fn stack_step(window: &Window) -> Pixels {
+    window.pixel_snap(px(ICON_OFFSET))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2009,12 +2007,14 @@ pub(crate) fn tab_icon_group_with_chrome(
     show_artwork: bool,
 ) -> Option<Div> {
     (!icons.is_empty()).then(|| {
+        let depth = (icons.len() - 1) as f32;
+        let step = f32::from(step);
         icons.iter().enumerate().rev().fold(
             div()
                 .relative()
                 .flex_shrink_0()
-                .w(px(tab_icons_width(icons.len(), step)))
-                .h(px(TAB_ICON_HEIGHT))
+                .w(px(tab_icons_width(icons.len())))
+                .h(px(TAB_ICON_HEIGHT + depth * ICON_OFFSET))
                 .when(opacity < 1.0, |d| d.opacity(opacity)),
             |d, (i, prog)| {
                 let mark = mark.filter(|_| i == 0);
@@ -2032,8 +2032,8 @@ pub(crate) fn tab_icon_group_with_chrome(
                 let tile = icon_tile(face, TAB_ICON_HEIGHT);
                 d.child(
                     tile.absolute()
-                        .left(px(f32::from(step) * i as f32))
-                        .top(px(0.0))
+                        .left(px(step * i as f32))
+                        .top(px(step * (depth - i as f32)))
                         .children(crate::tab_status::icon_mark(mark, theme).map(|glyph| {
                             div().child(glyph).when(!pie, |d| d.absolute().top(px(-1.0)).right(px(-1.0)))
                         })),
@@ -2381,17 +2381,17 @@ mod tests {
         .unwrap();
     }
 
-    /// Cards behind the lead stand a whole number of device pixels apart at
-    /// every display scale, so a fractional step does not alternate between
-    /// a short and a long one. A tile centred in a fractional slot lands on
-    /// whole device pixels too.
+    /// Each tile behind the lead sits a whole number of device pixels right
+    /// and up from its neighbour at every display scale, so the gap does not
+    /// come out as a different fraction per pair. A tile centred in a
+    /// fractional slot lands on whole device pixels too.
     #[::core::prelude::v1::test]
-    fn fan_cards_step_by_whole_device_pixels_at_each_scale() {
+    fn stacked_cards_step_by_whole_device_pixels_at_each_scale() {
         use crate::marks::test_scene::SceneProbe;
 
-        struct Fan;
+        struct Stacked;
 
-        impl Render for Fan {
+        impl Render for Stacked {
             fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let icons: [Option<TabMark>; 4] = std::array::from_fn(|_| Some(TabMark::Known(Program::ClaudeCode)));
                 div().child(
@@ -2401,7 +2401,7 @@ mod tests {
                         IconFocus { tab_active: true, pane_focused: true },
                         None,
                         TabIconStyle { tint: TabIconColor::Always, shell: ShellIconTheme::Theme },
-                        fan_step(window),
+                        stack_step(window),
                         1.0,
                         true,
                     )
@@ -2412,15 +2412,15 @@ mod tests {
 
         let probe = SceneProbe::default();
         let mut app = probe.app();
-        let window = app.open_window(size(px(80.0), px(40.0)), |_, cx| cx.new(|_| Fan)).unwrap();
+        let window = app.open_window(size(px(80.0), px(40.0)), |_, cx| cx.new(|_| Stacked)).unwrap();
         for scale in [1.0, 1.25, 1.5, 2.0] {
             app.simulate_window_scale_factor_change(window.into(), scale);
             app.update_window(window.into(), |_, window, _| {
                 let scene = probe.capture(window);
-                let expected = f32::from(fan_step(window)) * scale;
+                let expected = f32::from(stack_step(window)) * scale;
                 assert_eq!(expected.fract(), 0.0, "the step is whole device pixels at {scale}x");
                 let tile = tile_paint::dimensions(TAB_ICON_HEIGHT).map(|v| window.pixel_snap(v)).scale(scale);
-                let mut lefts: Vec<f32> = scene
+                let mut cards: Vec<(f32, f32)> = scene
                     .quads
                     .iter()
                     .filter(|quad| quad.bounds.size == tile && quad.background.as_solid().is_none())
@@ -2430,14 +2430,15 @@ mod tests {
                         {
                             assert!((edge.as_f32() - edge.as_f32().round()).abs() < 0.001, "{edge:?} at {scale}x");
                         }
-                        quad.bounds.left().as_f32()
+                        (quad.bounds.left().as_f32(), quad.bounds.top().as_f32())
                     })
                     .collect();
-                lefts.sort_by(f32::total_cmp);
-                lefts.dedup();
-                assert_eq!(lefts.len(), 4, "four cards at {scale}x");
-                for pair in lefts.windows(2) {
-                    assert_eq!(pair[1] - pair[0], expected, "an even fan step at {scale}x");
+                cards.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cards.dedup();
+                assert_eq!(cards.len(), 4, "four tiles at {scale}x");
+                for pair in cards.windows(2) {
+                    assert_eq!(pair[1].0 - pair[0].0, expected, "each tile sits {expected} right at {scale}x");
+                    assert_eq!(pair[0].1 - pair[1].1, expected, "and {expected} above at {scale}x");
                 }
 
                 // Layout rounds a card's own offset, so the fractional slot is
@@ -2472,7 +2473,7 @@ mod tests {
                     IconFocus { tab_active: true, pane_focused: true },
                     None,
                     TabIconStyle { tint: TabIconColor::Always, shell: ShellIconTheme::Default },
-                    fan_step(window),
+                    stack_step(window),
                     self.0,
                     true,
                 )
@@ -2531,15 +2532,15 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn program_fan_paints_white_dark_and_colour_glyphs_with_their_plates() {
+    fn stacked_tiles_paint_white_dark_and_colour_glyphs_with_their_plates() {
         use crate::marks::{
             test_scene::SceneProbe,
             tiles::{self, Glyph},
         };
 
         const PROGRAMS: [Program; 3] = [Program::GeminiCli, Program::Pi, Program::Git];
-        struct Fan(TabIconColor);
-        impl Render for Fan {
+        struct Stacked(TabIconColor);
+        impl Render for Stacked {
             fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 tab_icon_group(
                     &Theme::kiln(),
@@ -2547,7 +2548,7 @@ mod tests {
                     IconFocus { tab_active: true, pane_focused: true },
                     None,
                     TabIconStyle { tint: self.0, shell: ShellIconTheme::Default },
-                    fan_step(window),
+                    stack_step(window),
                     1.0,
                     true,
                 )
@@ -2556,7 +2557,8 @@ mod tests {
         }
         let probe = SceneProbe::default();
         let mut app = probe.app();
-        let window = app.open_window(size(px(100.0), px(40.0)), |_, cx| cx.new(|_| Fan(TabIconColor::Always))).unwrap();
+        let window =
+            app.open_window(size(px(100.0), px(40.0)), |_, cx| cx.new(|_| Stacked(TabIconColor::Always))).unwrap();
         app.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
         app.run_until_parked();
         app.update_window(window.into(), |root, window, cx| {
@@ -2571,7 +2573,7 @@ mod tests {
                     .unwrap();
                 assert!(
                     (plate.bounds.left().as_f32()
-                        - (fan_step(window) * i as f32).scale(window.scale_factor()).as_f32())
+                        - (stack_step(window) * i as f32).scale(window.scale_factor()).as_f32())
                     .abs()
                         < 0.01
                 );
@@ -2584,8 +2586,8 @@ mod tests {
                     assert!(plate.bounds.contains(&scene.artwork[0].bounds.center()));
                 }
             }
-            root.downcast::<Fan>().unwrap().update(cx, |fan, cx| {
-                fan.0 = TabIconColor::Never;
+            root.downcast::<Stacked>().unwrap().update(cx, |stacked, cx| {
+                stacked.0 = TabIconColor::Never;
                 cx.notify();
             });
             window.draw(cx).clear(cx);
@@ -2703,7 +2705,8 @@ mod tests {
                 let branded = tint == TabIconColor::Always && mark == TabStatusMark::Done;
                 let lua = crate::marks::tiles::tile(Program::Lua);
                 let lead = tile(if branded { tile_paint::gradient(lua.top, lua.bottom, 1.0) } else { color(theme.bg).into() });
-                assert_eq!(rear.bounds.origin - lead.bounds.origin, point(fan_step(window), px(0.0)).scale(scale));
+                let step = stack_step(window);
+                assert_eq!(rear.bounds.origin - lead.bounds.origin, point(step, -step).scale(scale));
                 let shell = scene.glyphs.iter().position(|glyph| glyph.bounds.center() == rear.bounds.center()).unwrap();
                 let shell_batch = scene
                     .batches
@@ -3108,7 +3111,6 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_squeezed_tab_leaves_room_for_marks_and_close_before_showing_more_icons() {
         assert_eq!(PILL_MIN, 75.0);
-        let step = px(ICON_FAN_STEP);
         for (armed, floor, close) in [(false, PILL_MIN, CLOSE), (true, ARMED_MIN, CLOSE_ARMED)] {
             let lead = PILL_EDGES + PILL_PAD_L + TAB_ICON + PILL_INNER_GAP;
             // At the floor the close button keeps its whole target beside a letter.
@@ -3121,20 +3123,20 @@ mod tests {
             // A second icon waits until the trail fits beside a letter and the close button.
             let stack = floor + WIDEST_TRAIL + TRAIL_GAP;
             assert!(stack - lead - PILL_INNER_GAP - close - PILL_PAD_R >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
-            assert_eq!(visible_icon_count(0.0, armed, 3, step), 1);
-            assert_eq!(visible_icon_count(floor, armed, 3, step), 1);
-            assert_eq!(visible_icon_count(stack, armed, 3, step), 1);
-            for (count, grow) in [(2, 7.0), (3, 14.0), (4, 21.0), (5, 28.0)] {
-                assert_eq!(tab_icons_width(count, step), TAB_ICON + grow);
-                assert_eq!(visible_icon_count(stack + grow - 0.25, armed, 5, step), count - 1);
-                assert_eq!(visible_icon_count(stack + grow, armed, 5, step), count);
-                assert_eq!(visible_icon_count(stack + grow, armed, 1, step), 1);
-                let fan_lead = lead - TAB_ICON + tab_icons_width(count, step);
-                let title_room = stack + grow - fan_lead - PILL_INNER_GAP - close - PILL_PAD_R;
+            assert_eq!(visible_icon_count(0.0, armed, 3), 1);
+            assert_eq!(visible_icon_count(floor, armed, 3), 1);
+            assert_eq!(visible_icon_count(stack, armed, 3), 1);
+            for (count, grow) in [(2, 2.0), (3, 4.0), (4, 6.0), (5, 8.0)] {
+                assert_eq!(tab_icons_width(count), TAB_ICON + grow);
+                assert_eq!(visible_icon_count(stack + grow - 0.25, armed, 5), count - 1);
+                assert_eq!(visible_icon_count(stack + grow, armed, 5), count);
+                assert_eq!(visible_icon_count(stack + grow, armed, 1), 1);
+                let stack_lead = lead - TAB_ICON + tab_icons_width(count);
+                let title_room = stack + grow - stack_lead - PILL_INNER_GAP - close - PILL_PAD_R;
                 assert!(title_room >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
             }
-            assert_eq!(visible_icon_count(floor, armed, 0, step), 0);
-            assert_eq!(tab_icons_width(0, step), 0.0);
+            assert_eq!(visible_icon_count(floor, armed, 0), 0);
+            assert_eq!(tab_icons_width(0), 0.0);
         }
     }
 

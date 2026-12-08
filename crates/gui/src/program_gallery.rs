@@ -108,7 +108,7 @@ impl Render for Gallery {
         let theme = self.theme.for_interface(self.settings.tint_with_theme, dark);
         let style = TabIconStyle { tint: self.settings.tab_icon_color, shell: self.settings.shell_icon_theme };
         let query = self.filter.read(cx).value().trim().to_lowercase();
-        let samples = Samples { interface: &theme, header: &self.theme, style, step: toolbar::fan_step(window) };
+        let samples = Samples { interface: &theme, header: &self.theme, style, step: toolbar::stack_step(window) };
         let programs = section(
             "Programs",
             Program::ALL
@@ -233,7 +233,7 @@ fn column_labels(theme: &Theme) -> Div {
         .text_color(color(theme.muted))
         .text_size(px(12.0))
         .child(div().flex_1().child("Name / key"))
-        .children(["Tab", "Sidebar", "Pane header", "48 px", "Fan", "Color source"].map(sample))
+        .children(["Tab", "Sidebar", "Pane header", "48 px", "Stack", "Color source"].map(sample))
 }
 
 struct Samples<'a> {
@@ -248,7 +248,7 @@ impl Samples<'_> {
         let theme = self.interface;
         let style = self.style;
         let tab = toolbar::tab_icon(theme, mark.as_ref(), FOCUS, style, true);
-        // Sidebar rows paint their marks as a card group, as a tab's fan does.
+        // Sidebar rows paint their marks with a card group, as a tab does.
         let sidebar =
             toolbar::tab_icon_group(theme, std::slice::from_ref(&mark), FOCUS, None, style, self.step, 1.0, true);
         let large = toolbar::tab_icon_at_height(theme, mark.as_ref(), FOCUS, style, true, SAMPLE_HEIGHT);
@@ -264,7 +264,7 @@ impl Samples<'_> {
             .map(|p| Some(TabMark::Known(p)))
             .filter(|p| *p != mark);
         let (first, second) = (companions.next().unwrap(), companions.next().unwrap());
-        let fan = toolbar::tab_icon_group(theme, &[mark, first, second], FOCUS, None, style, self.step, 1.0, true);
+        let stack = toolbar::tab_icon_group(theme, &[mark, first, second], FOCUS, None, style, self.step, 1.0, true);
         div()
             .h(px(SAMPLE_HEIGHT + 12.0))
             .flex()
@@ -293,7 +293,7 @@ impl Samples<'_> {
                     .child(header),
             ))
             .child(sample(large))
-            .children(fan.map(sample))
+            .children(stack.map(sample))
             .child(sample(div().children(source)))
     }
 }

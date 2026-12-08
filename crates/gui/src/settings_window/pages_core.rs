@@ -2642,14 +2642,14 @@ mod tests {
     };
     use crate::{
         icons::AppIcons,
-        toolbar::{TAB_ICON, TAB_ICON_HEIGHT, fan_step, tab_icons_width},
+        toolbar::{TAB_ICON, TAB_ICON_HEIGHT, stack_step, tab_icons_width},
     };
 
     struct TabIconPreview(Settings);
 
     impl Render for TabIconPreview {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            tab_icon_preview(&Theme::kiln(), &self.0, fan_step(window))
+            tab_icon_preview(&Theme::kiln(), &self.0, stack_step(window))
         }
     }
 
@@ -2700,9 +2700,14 @@ mod tests {
                         cards.sort_unstable_by(|a, b| a.left().as_f32().total_cmp(&b.left().as_f32()));
                         assert_eq!(cards.len(), count);
                         if let [lead, .., rear] = cards.as_slice() {
-                            assert!(cards.iter().all(|card| card.top() == lead.top()));
-                            let width = px(tab_icons_width(count, fan_step(window))).scale(window.scale_factor());
-                            assert!((rear.right() - lead.left() - width).as_f32().abs() <= 0.5);
+                            // Each tile behind the lead sits one step right and up.
+                            let step = f32::from(stack_step(window)) * window.scale_factor();
+                            for pair in cards.windows(2) {
+                                assert!(((pair[1].left() - pair[0].left()).as_f32() - step).abs() < 0.001);
+                                assert!(((pair[0].top() - pair[1].top()).as_f32() - step).abs() < 0.001);
+                            }
+                            let width = tab_icons_width(count) * window.scale_factor();
+                            assert!((rear.right() - lead.left()).as_f32() <= width + 0.001);
                         }
                     }
                     assert_eq!(window.painted_polychrome_sprites().len(), logos, "Git logos at count {count}");
