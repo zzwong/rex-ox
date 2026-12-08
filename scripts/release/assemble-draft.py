@@ -37,16 +37,18 @@ receipt = packages.receipt
 # Keep these instructions in sync with the tagged installer.
 RECIPIENT_VERIFICATION_NOTES = """### Download the installer from tagged source
 
-Get the installer over HTTPS from the exact tag in the `zzwong/rex-ox` repository on GitHub. Start in an empty directory only you can change. Save the script as a file; do not pipe it into a shell. Stop if the download fails.
+Get the installer over HTTPS from the exact tag in the `zzwong/rex-ox` repository on GitHub. Start in an empty directory only you can change. Stop if the download fails. Do not follow redirects or pipe the script into a shell.
 
 ```sh
 tag={tag}
-curl -fLO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
+curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
 ```
 
-The installer checks Sigstore signatures from the GitHub Actions issuer `https://token.actions.githubusercontent.com` for `zzwong/rex-ox`, workflow `.github/workflows/release-linux.yml`, and `refs/tags/{tag}`. It requires the certificate's source commit to match the commit in the signed manifest, then checks the package against that manifest. This rejects altered downloads and manifests from a different workflow. It does not look up the live tag during verification. This trusts the tagged source on GitHub. It does not protect against control of a maintainer's GitHub account.
+The script itself is unsigned. You trust GitHub to serve the tagged source over HTTPS and the maintainers to control that source. Release notes remain editable on immutable releases. If the notes differ, use the instructions in tagged source. Verification does not protect against control of a maintainer's GitHub account.
 
-For install and package verification, use system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6). Put the Linux binary for your architecture (`cosign-linux-amd64` or `cosign-linux-arm64`) on `PATH` as `cosign`. The installer checks the native pin before running a private copy. The trust review expires at the start of `2027-06-01` UTC. At or after expiry, do not use this script for new installs or package verification.
+Cosign verifies the manifest signature and Sigstore proof against the pinned root. It checks the GitHub Actions issuer `https://token.actions.githubusercontent.com` and the exact identity for `zzwong/rex-ox`, workflow `.github/workflows/release-linux.yml`, and `refs/tags/{tag}`. After Cosign succeeds, the installer checks the authenticated leaf for source repository ID `1486766547`, source repository owner ID `6979793`, and runner environment `github-hosted`. It requires the source commit from that leaf to match the commit in the signed manifest, then checks the package name and digest against that manifest. It does not look up the live tag during verification.
+
+For install and package verification, use system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6). Put the Linux binary for your architecture (`cosign-linux-amd64` or `cosign-linux-arm64`) on `PATH` as `cosign`. The installer checks the native pin before running a private copy. Starting at `2027-06-01` 00:00 UTC, the installer refuses new installs and package verification. Use a newer release with renewed trust inputs or build from source.
 
 ### Install a fresh tarball
 
@@ -58,7 +60,7 @@ Install `curl` and, on systems with RPM, Bubblewrap (`bwrap`) for the install ow
 sh install-release.sh "$tag"
 ```
 
-Keep the original script for offline status and recovery. If the first install stops, run `--status` first. If the install stopped after preparation, use `--recover`. Neither needs Cosign or a network connection. Use the same install roots (`REX_OX_BIN` and `XDG_DATA_HOME` if set):
+For offline status and recovery, keep the installer from the tag you installed. If the first install stops, use the installer from the tag you tried to install. Run `--status` first. Use `--recover` only if the install stopped after preparation. Neither command needs Cosign or a network connection, even after the trust review expires. Use the same install roots (`REX_OX_BIN` and `XDG_DATA_HOME` if set):
 
 ```sh
 sh install-release.sh --status
@@ -67,7 +69,7 @@ sh install-release.sh --recover
 
 ### Verify downloaded packages offline
 
-Download the exact `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` (append `.sigstore.json` to the manifest filename) from the release assets. Set `directory` to the absolute path to a trusted directory only you can change. Use a path without symlinks or `..`. The verifier selects the native architecture and installs nothing. Check a tarball on x86-64 or AArch64 before unpacking:
+Download the exact `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` (append `.sigstore.json` to the manifest filename) from the release assets. Set `directory` to the absolute path to a trusted directory without symlinks or `..`. The directory and the three files must be owned by you or root and must not be group- or world-writable. The verifier selects the native architecture and installs nothing. Check a tarball on x86-64 or AArch64 before unpacking:
 
 ```sh
 sh install-release.sh --verify-only "$tag" "$directory" tar
@@ -157,15 +159,16 @@ The glibc versions describe the client binaries. The RPM and Debian package mana
 
 {recipient_notes}
 
-### Check GitHub build provenance (optional)
+### Check GitHub attestations (optional)
 
-As an extra check with GitHub CLI 2.102.0 or later, replace `PACKAGE` with the downloaded package's filename:
+For extra online checks with GitHub CLI 2.102.0 or later, replace `PACKAGE` with the downloaded package's path:
 
 ```sh
+gh release verify-asset "$tag" PACKAGE --repo {REPO}
 gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/{tag}
 ```
 
-This command rejects attestations from rehearsal refs. GitHub build provenance does not replace the signed manifests or change what you trust when downloading the installer.
+The first command checks that the file matches GitHub's release attestation for the exact tag. The second checks build provenance from the release workflow on that ref and rejects rehearsal refs. Neither replaces the signed manifest check or authenticates the installer or release notes.
 """
 
 
@@ -260,7 +263,9 @@ def summary(plan, env, review, *, url=None):
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
         if url:
             print(f"## [Draft release]({url})\n\nRead-back passed for all 14 attachments. The draft is unpublished. "
-                  "Review the notes and check the live tag and attachment digests again before using **Publish release**.\n", file=stream)
+                  "Before using **Publish release**, confirm that release immutability is still enabled, review the notes, "
+                  "and recheck the live tag and attachment digests. After publishing, confirm `.immutable` is `true` "
+                  "and run `gh release verify` for the exact tag.\n", file=stream)
         elif plan.mode == "rehearse":
             print("## Rehearsal: proposed release draft\n\nNo release or draft was created. "
                   "The proposed notes describe the version, but these proofs authenticate the rehearsal tag only.\n", file=stream)

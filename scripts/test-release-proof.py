@@ -247,6 +247,11 @@ if __name__ == "__main__":'''))
             else:
                 # The expected commit can be read from the leaf, but only Cosign can accept its proof.
                 self.assertEqual(production_commit(raw, TAG), COMMIT)
+                for oid, value in ((15, "1486766548"), (17, "6979794"), (11, "self-hosted")):
+                    with self.subTest(oid=oid), self.assertRaisesRegex(ValueError, BUNDLE_ERROR):
+                        production_commit(canonical(self.old.bundle(metadata.read_bytes(), TAG, repo=repo,
+                                                                     workflow=PRODUCTION_WORKFLOW, commit=COMMIT,
+                                                                     fulcio_claims=claims | {oid: f"ASN1:UTF8String:{value}"})), TAG)
             bundle.write_bytes(raw)
             rejects(BUNDLE_ERROR)
         bundle.write_bytes(b"not a bundle")
@@ -279,12 +284,16 @@ if __name__ == "__main__":'''))
             self.assertLessEqual(destination.stat().st_size, limit)
             return destination
 
+        original_verify = installer.verify.verify_sigstore_bytes
+
+        def authenticate(data, proof, _policy, trusted_root, cosign, **expected):
+            return original_verify(data, proof, fixture, trusted_root, cosign, **expected)
+
         # Only the QA harness has a fixture authority and local file transport.
         fake_owner = SimpleNamespace(require_unowned=lambda _: None)
         fixture_env = self.env | {"PATH": f"{self.f.tools}:{os.environ['PATH']}"}
         with patch.dict(os.environ, fixture_env, clear=True), patch.object(installer, "download", fetch), \
-                patch.object(installer.verify, "production_commit", return_value=COMMIT), \
-                patch.object(installer.verify, "sigstore_policy", return_value=fixture), patch.object(installer, "ROOT", root), \
+                patch.object(installer.verify, "verify_sigstore_bytes", authenticate), patch.object(installer, "ROOT", root), \
                 patch.object(installer.status, "PackageQueries", return_value=fake_owner):
             metadata, bundle, archive = self.release(min_glibc="99.0")
             with self.assertRaisesRegex(ValueError, "needs glibc 99.0"):
@@ -991,7 +1000,7 @@ exec "{download}" "$@"
                 self.assertIn("needs Cosign 3.1.6", result.stderr)
                 self.assertFalse(self.version_probe.exists())
         self.env["REX_TEST_EXPIRE"] = "1"
-        self.reject(installer, "trust policy has expired")
+        self.reject(installer, "Release verification expired")
 
     def test_exact_tag_required_and_policy_not_replaceable(self):
         policy, root = self.policy()
@@ -1013,12 +1022,12 @@ exec "{download}" "$@"
                    "--trusted-root", root, self.f.root / "unapproved.sh"]
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("trust policy is invalid", result.stderr)
+        self.assertIn("verification policy is invalid", result.stderr)
         self.policy()
         root.write_bytes(trusted_root(self.new))
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("trust policy is invalid", result.stderr)
+        self.assertIn("verification policy is invalid", result.stderr)
 
 
 class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):

@@ -1434,15 +1434,23 @@ class DraftTests(DraftFixture):
         notes = release["body"]
         for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
                      "package regression checks on Ubuntu 24.04",
-                     'tag=v1.2.3\ncurl -fLO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"',
+                     "tag=v1.2.3", "Do not follow redirects or pipe the script into a shell",
+                     "The script itself is unsigned", "You trust GitHub to serve the tagged source over HTTPS",
+                     "Release notes remain editable on immutable releases",
+                     "Cosign verifies the manifest signature and Sigstore proof against the pinned root",
                      "`zzwong/rex-ox`, workflow `.github/workflows/release-linux.yml`, and `refs/tags/v1.2.3`",
-                     "the certificate's source commit to match the commit in the signed manifest",
+                     "After Cosign succeeds, the installer checks the authenticated leaf for source repository ID "
+                     "`1486766547`, source repository owner ID `6979793`, and runner environment `github-hosted`",
+                     "the source commit from that leaf to match the commit in the signed manifest",
                      "does not protect against control of a maintainer's GitHub account",
-                     "checks the native pin before running a private copy", "`2027-06-01` UTC",
+                     "checks the native pin before running a private copy",
+                     "Starting at `2027-06-01` 00:00 UTC, the installer refuses new installs and package verification",
+                     "Use a newer release with renewed trust inputs or build from source",
                      "Do not use the checksum installer from a `v1.0.0` checkout or the compatibility checksums",
-                     "strips proxy environment variables", "Keep the original script for offline status and recovery",
+                     "strips proxy environment variables", "keep the installer from the tag you installed",
                      'sh install-release.sh "$tag"', "sh install-release.sh --status", "sh install-release.sh --recover",
-                     "the absolute path to a trusted directory only you can change",
+                     "the absolute path to a trusted directory without symlinks or `..`",
+                     "The directory and the three files must be owned by you or root and must not be group- or world-writable",
                      "verification does not prevent replacement between the check and installation",
                      'sh install-release.sh --verify-only "$tag" "$directory" tar',
                      'sh install-release.sh --verify-only "$tag" "$directory" rpm &&\n'
@@ -1451,16 +1459,29 @@ class DraftTests(DraftFixture):
                      '    sudo apt install "$directory/rex-ox_${version}-1_amd64.deb"',
                      "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `x86_64 tar` |",
                      "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `aarch64 tar` |",
-                     "GitHub CLI 2.102.0 or later", "gh attestation verify PACKAGE --repo zzwong/rex-ox "
-                     "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3"):
+                     "GitHub CLI 2.102.0 or later", 'gh release verify-asset "$tag" PACKAGE --repo zzwong/rex-ox',
+                     "gh attestation verify PACKAGE --repo zzwong/rex-ox "
+                     "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3",
+                     "Neither replaces the signed manifest check or authenticates the installer or release notes"):
             self.assertIn(text, notes)
+        self.assertEqual([line for line in notes.splitlines() if line.startswith("curl ")], [
+            'curl --proto \'=https\' --tlsv1.2 -fO '
+            '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"',
+        ])
         for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs",
                      "example.invalid", "SHA256SUMS", ".sha256", "sha256sum", "rex-ox-install.sh",
                      "sigstore-policy-v1.json", "release authority", "trust record"):
             self.assertNotIn(text, notes)
         summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Read-back passed for all 14 attachments", summary)
+        self.assertIn("After publishing, confirm `.immutable` is `true` and run `gh release verify` for the exact tag", summary)
         self.assertIn(release["html_url"], summary)
+
+    def test_refuses_recipient_notes_that_changed_after_review(self):
+        self.check()
+        changed = self.draft.RECIPIENT_VERIFICATION_NOTES + "\n\nUnreviewed fixture instructions."
+        with patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", changed):
+            self.refused("no longer matches the reviewed environment, inputs, notes or attachments")
 
     def test_rehearsal_records_inventory_and_refuses_the_write_entrypoint(self):
         self.stage_handoffs("rehearse", "rehearsal-linux-007")

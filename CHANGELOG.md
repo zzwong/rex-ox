@@ -7,14 +7,14 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
-- Maintainers can approve an unpublished Linux release draft when draft creation is enabled, after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release. The signing job also creates GitHub build provenance attestations for the four packages without replacing the signed manifests.
+- Maintainers can approve an unpublished Linux release draft when draft creation is enabled, after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release. The signing job also creates GitHub build provenance attestations for the four packages. For published binaries, GitHub's immutable release attestation adds an asset check without replacing the signed manifests. Release notes remain editable.
 - Rehearse offline verification of an amd64 `.deb` with its own signed manifest. Production signing remains disabled.
 - Maintainers can approve keyless Sigstore signatures for the three Linux release manifests when signing is enabled. Production signing stays disabled until a hosted rehearsal qualifies the proofs. Approval does not publish a release.
 
 ### Changed
 
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
-- Download the Linux installer from the exact release tag in the GitHub repository. It verifies a signed manifest before a fresh tarball install and can verify downloaded tarballs, RPMs, and `.deb` packages offline. Keep the installer to check status or recover a prepared first install offline.
+- Download the unsigned Linux installer over HTTPS from the exact release tag in the GitHub repository. It verifies a signed manifest before a fresh tarball install and can verify downloaded tarballs, RPMs, and `.deb` packages offline. Starting at `2027-06-01` 00:00 UTC, it refuses new installs and package verification. Keep the installer from the tag you installed to check status or recover a prepared first install offline.
 
 ### Fixed
 

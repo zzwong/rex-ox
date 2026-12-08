@@ -11,13 +11,14 @@ import sys
 message = "install-release: Download the installer to a file first, then run it with sh."
 try:
     with open(sys.argv.pop(1), "rb") as installer:
-        code = installer.read().split(b"\n# REX_OX_INSTALL_CODE\n", 1)[1]
-    code, end = code.rsplit(b"\nREX_OX_INSTALL_PYTHON\n", 1)
-except (IndexError, OSError, ValueError):
+        raw = installer.read()
+except OSError:
     sys.exit(message)
-if end:
+code = raw.partition(b"\n# REX_OX_INSTALL_CODE\n")[2]
+end = b"\nREX_OX_INSTALL_PYTHON\n"
+if not code.endswith(end):
     sys.exit(message)
-exec(compile(code, "<release installer>", "exec"))
+exec(compile(code.removesuffix(end), "<release installer>", "exec"))
 ' "$0" "$@"
 exit 0
 # shellcheck disable=SC2317 # Python reads the code from the script file.
@@ -173,23 +174,25 @@ def package(tag, directory, kind, *, online):
         return download(directory, tag, name, limit, label) if online else directory / name
 
     with verify.pinned_cosign() as cosign:
-        data = verify._read_bounded(path(metadata, manifest.MAX_BYTES, "manifest"), manifest.MAX_BYTES, "manifest")
-        bundle = verify._read_bounded(path(proof, verify.MAX_BUNDLE_BYTES, "proof"), verify.MAX_BUNDLE_BYTES, "proof")
-        commit = verify.production_commit(bundle, tag)
-        policy_bytes = verify.production_policy(tag, commit)
-        policy = verify.sigstore_policy(policy_bytes, ROOT, production=True)
-        signed = verify.verify_sigstore_bytes(data, bundle, policy, ROOT, cosign, version=version, arch=arch, kind=kind)
+        data = verify._read_bounded(path(metadata, manifest.MAX_BYTES, "manifest"), manifest.MAX_BYTES, "manifest",
+                                    protected=True)
+        bundle = verify._read_bounded(path(proof, verify.MAX_BUNDLE_BYTES, "proof"), verify.MAX_BUNDLE_BYTES, "proof",
+                                      protected=True)
+        signed = verify.verify_sigstore_bytes(data, bundle, None, ROOT, cosign, version=version, arch=arch, kind=kind)
+        policy_bytes = verify.production_policy(tag, signed["commit"])
     record = verify.asset_record(signed, kind)
     if kind == "tar":
         check_glibc(record["min_glibc"])
     archive = path(record["name"], payload.MAX_ARCHIVE_BYTES, "package")
-    with verify.open_regular(archive) as stream:
+    with verify.open_regular(archive, protected=True) as stream:
         verify.verify_asset(stream, archive.name, record)
         yield stream, signed, record, data, bundle, sha256(policy_bytes).hexdigest()
 
 
 def authorize(admitted, record):
     # Recovery binds the original install without requiring current trust or a verifier.
+    if admitted["profile"] != "production":
+        raise ValueError(enrollment.BLOCKED)
     policy = verify.production_policy(admitted["tag"], admitted["commit"])
     if (admitted["policy_sha256"] != sha256(policy).hexdigest()
             or not generations.same_record(record["discovery"], DISCOVERY)):
@@ -260,7 +263,7 @@ def main(args):
     if len(args) == 4 and args[0] == "--verify-only" and args[3] in ("tar", "rpm", "deb"):
         _, tag, directory, kind = args
         approved_tag(tag)
-        downloads = verify._trusted_snapshot_dir(Path(directory), label="DIRECTORY")
+        downloads = verify.trusted_downloads_dir(Path(directory))
         with package(tag, downloads, kind, online=False) as (_, _, record, _, _, _):
             print(f"Verified {record['name']}")
         return

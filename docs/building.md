@@ -113,28 +113,41 @@ receipt and backup details.
 
 ## Binary releases
 
-`v1.0.0` is source only. For a later tag with Linux packages, follow
+`v1.0.0` is source only. Do not use the checksum installer from a `v1.0.0`
+checkout or the compatibility checksums to install a package. For a later
+tag with Linux packages, follow
 [Installing a binary release](releasing.md#installing-a-binary-release)
-for prerequisites. Set `tag` to the exact version tag from the release
-notes and download the installer as a file:
+for prerequisites. Start in an empty directory only you can change and
+replace `vX.Y.Z` with the exact release tag:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
+tag=vX.Y.Z
+curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
 ```
 
-This trusts the tagged source on GitHub over HTTPS. The installer checks
-that `.github/workflows/release-linux.yml` in `zzwong/rex-ox` signed the
-manifest on that exact tag and that the certificate's source commit
-matches the manifest. A package that differs from the signed manifest
-fails verification. This does not protect against control of a
-maintainer's GitHub account.
+Stop if the download fails. Do not follow redirects or pipe the script
+into a shell. The script itself is unsigned. You trust GitHub to serve
+the tagged source over HTTPS and the maintainers to control that source.
+Release notes remain editable on immutable releases. If the notes differ,
+use the instructions in tagged source. Verification does not protect
+against control of a maintainer's GitHub account.
 
-The script verifies the signed manifest and installs a tarball into empty
-Rex Ox install roots. Keep it for `--status` and offline recovery with
-`--recover`. There is no `latest`, update, or migration mode. For an RPM or
-`.deb`, use `--verify-only` with an absolute path to a directory only you
-can change before running the package manager. The package manager opens
-the file again, so keep it unchanged between verification and installation.
+The script [verifies the manifest signature and package digest][verify]
+before installing a tarball into empty Rex Ox install roots. Starting at
+`2027-06-01` 00:00 UTC, it refuses new installs and package verification.
+Use a newer release with renewed trust inputs or build from source. There
+is no `latest`, update, or migration mode. For offline `--status` or
+`--recover`, keep the installer from the tag you installed and use the
+original bin and data roots.
+
+For an RPM or `.deb`, use `--verify-only` before running the package
+manager. Give it an absolute directory path without symlinks or `..`.
+The directory and the downloaded package, manifest, and proof must be owned
+by you or root and must not be group- or world-writable. The package manager
+opens the file again, so keep it unchanged between verification and
+installation.
+
+[verify]: releasing.md#verify-a-sigstore-release-offline
 
 ## Local checks
 

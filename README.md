@@ -89,13 +89,16 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 
 ## Install a binary release
 
-`v1.0.0` is source only. For a later tag with Linux packages, follow [Binary releases](docs/building.md#binary-releases) for prerequisites. Set `tag` to that exact version tag and download the installer as a file:
+`v1.0.0` is source only. Do not use the checksum installer from a `v1.0.0` checkout or the compatibility checksums to install a package. For a later tag with Linux packages, see [Binary releases](docs/building.md#binary-releases) for prerequisites. Start in an empty directory only you can change and replace `vX.Y.Z` with the exact release tag:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
+tag=vX.Y.Z
+curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
 ```
 
-This trusts the tagged source on GitHub over HTTPS. The installer checks that `.github/workflows/release-linux.yml` in `zzwong/rex-ox` signed the manifest on that exact tag and that the certificate's source commit matches the manifest. A package that differs from the signed manifest fails verification. This does not protect against control of a maintainer's GitHub account.
+Stop if the download fails. Do not follow redirects or pipe the script into a shell. The script itself is unsigned. You trust GitHub to serve the tagged source over HTTPS and the maintainers to control that source. Release notes remain editable even on immutable releases; use the instructions in tagged source if the notes differ.
+
+The installer [verifies the signed manifest and checks the package against it](docs/releasing.md#verify-a-sigstore-release-offline). This does not protect against control of a maintainer's GitHub account. Starting at `2027-06-01` 00:00 UTC, this installer refuses new installs and package verification. Use a newer release with renewed trust inputs or build from source.
 
 ## Build from source
 

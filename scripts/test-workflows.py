@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check required CI jobs, preview isolation and native candidate handoffs."""
 
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -11,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / ".github/workflows"
@@ -892,12 +895,14 @@ esac
         self.assertIn('"--clearenv", "--setenv", "PATH"', gate)
         self.assertIn('"--ro-bind", INSTALLER, "/bootstrap/rex-ox-install.sh"', gate)
 
-    def test_recipient_result_cannot_be_reused_for_a_different_attempt_inventory_or_installer(self):
-        from unittest.mock import patch
-
+    def load_recipient_gates(self):
         spec = importlib.util.spec_from_file_location("recipient_gates", GATES)
         gates = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gates)
+        return gates
+
+    def test_recipient_result_cannot_be_reused_for_a_different_attempt_inventory_or_installer(self):
+        gates = self.load_recipient_gates()
         self.assertEqual(gates.INSTALLER, ROOT / "scripts/install-release.sh")
 
         with tempfile.TemporaryDirectory() as directory:
@@ -906,7 +911,9 @@ esac
                       "PROOF_ATTEMPT": "2", "REVIEW_SHA": "b" * 64}
             original = b"Fixture installer.\n"
             for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-1")):
-                with self.subTest(mode=mode), patch.object(gates, "INSTALLER", installer):
+                with (self.subTest(mode=mode), patch.object(gates, "INSTALLER", installer),
+                      patch.object(gates, "PRODUCTION_EXPIRES", "2027-06-01"), patch.object(gates, "datetime") as clock):
+                    clock.now.return_value = datetime(2027, 1, 1, tzinfo=timezone.utc)
                     installer.write_bytes(original)
                     summary = Path(directory) / f"{mode}-summary"
                     env = common | {"MODE": mode, "TAG": tag, "GITHUB_STEP_SUMMARY": str(summary)}
@@ -929,6 +936,39 @@ esac
                     installer.write_bytes(b"Different fixture installer.\n")
                     with self.assertRaises(ValueError):
                         gates.confirm(env)
+
+    def test_release_recipient_requires_ninety_days_of_installer_trust(self):
+        gates = self.load_recipient_gates()
+        scratch = Path("/fixture/scratch")
+        with (patch.object(gates, "PRODUCTION_EXPIRES", "2027-06-01"), patch.object(gates, "datetime") as clock,
+              patch.object(gates, "recipient_binding") as binding, patch.object(gates, "recheck") as recheck,
+              patch.object(gates.os, "uname", return_value=SimpleNamespace(machine="x86_64")),
+              patch.object(gates, "sandbox") as sandbox, patch.object(gates, "record")):
+            for utc, enough_time in ((datetime(2027, 3, 2, 23, 59, tzinfo=timezone.utc), True),
+                                     (datetime(2027, 3, 3, tzinfo=timezone.utc), True),
+                                     (datetime(2027, 3, 4, tzinfo=timezone.utc), False),
+                                     (datetime(2027, 6, 1, tzinfo=timezone.utc), False)):
+                clock.now.return_value = utc
+                for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-1")):
+                    with self.subTest(utc=utc, mode=mode):
+                        binding.return_value = [mode, tag, "1.2.3", "a" * 40, "21", "2", "b" * 64, "c" * 64]
+                        env = {"MODE": mode, "GITHUB_JOB": "recipient-x86_64", "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2"}
+                        for arch, label in gates.RECIPIENTS.items():
+                            env.update({f"{label}_RECIPIENT_RESULT": "success", f"{label}_RECIPIENT_ATTEMPT": "2",
+                                        f"{label}_QUALIFICATION_SHA": gates.qualification_digest(binding.return_value, arch)})
+                        sandbox.reset_mock()
+                        if enough_time or mode == "rehearse":
+                            gates.qualify(scratch, env)
+                            sandbox.assert_called_once_with(scratch, "x86_64", "1.2.3", recheck.return_value)
+                            gates.confirm(env)
+                        else:
+                            message = "expires on 2027-06-01 UTC.*90 days"
+                            self.assertRaisesRegex(ValueError, message, gates.qualify, scratch, env)
+                            self.assertRaisesRegex(ValueError, message, gates.confirm, env)
+                            sandbox.assert_not_called()
+            self.assertTrue(clock.now.call_args_list)
+            for args in clock.now.call_args_list:
+                self.assertEqual(args.args, (timezone.utc,))
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
         for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD, VERIFY, RESTORE):

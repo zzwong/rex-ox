@@ -8,8 +8,9 @@ import re
 
 from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_manifest
 from release_verify import (BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES,
-                            _check_cosign, _json_object, _require_blob_proof, _verify_blob_signature, asset_record,
-                            pinned_cosign)
+                            PRODUCTION_OWNER_ID, PRODUCTION_REPOSITORY, PRODUCTION_REPOSITORY_ID,
+                            PRODUCTION_RUNNER_ENVIRONMENT, _check_cosign, _json_object, _require_blob_proof,
+                            _verify_blob_signature, asset_record, pinned_cosign)
 
 
 DISCOVERY_POLICY_ID = "sigstore-discovery-v1"
@@ -162,6 +163,11 @@ def _verified_source_commit(leaf, repository, ref):
             if (claims.get(f"{FULCIO_OID}.{modern}") != _der_utf8(expected)
                     or claims.get(f"{FULCIO_OID}.{legacy}", raw) != raw):
                 raise ValueError
+        if repository == PRODUCTION_REPOSITORY:
+            for oid, expected in ((15, PRODUCTION_REPOSITORY_ID), (17, PRODUCTION_OWNER_ID),
+                                  (11, PRODUCTION_RUNNER_ENVIRONMENT)):
+                if claims.get(f"{FULCIO_OID}.{oid}") != _der_utf8(expected):
+                    raise ValueError
         # This is the source repository digest, not the build signer or
         # workflow definition digest. The legacy SHA is optional raw ASCII.
         source = claims[f"{FULCIO_OID}.13"]

@@ -32,29 +32,70 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def rehearsal_verifier(tag, version, commit):
+def rehearsal_verifier(tag, expected_version, commit):
     spec = importlib.util.spec_from_file_location("proof_check", Path(__file__).with_name("check-proofs.py"))
     checker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checker)
-    verified = checker.verify_set("rehearse", tag, version, commit, MANIFESTS, PROOFS)
-    # Substitute only the authority for the rehearsal path. The input to the
-    # installer must be the very same bytes authenticated for that exact ref.
-    snapshots = {}
-    for key, (name, _) in checker.documents(version).items():
-        _, bundle, parsed = verified[key]
-        data = verify._read_bounded(MANIFESTS / name, manifest.MAX_BYTES, "manifest")
-        snapshots[name] = (data, bundle, parsed)
+    documents = checker.documents(expected_version)
+    manifests = {key: verify._read_bounded(MANIFESTS / name, manifest.MAX_BYTES, "manifest")
+                 for key, (name, _) in documents.items()}
+    # Bind the adapter to the bytes Cosign authenticated for the rehearsal ref.
+    expected = {f"{key.upper()}_MANIFEST_SHA": checker.digest(data) for key, data in manifests.items()}
+    verified = checker.verify_set("rehearse", tag, expected_version, commit, MANIFESTS, PROOFS, expected=expected)
+    snapshots = {name: (manifests[key], *verified[key][1:]) for key, (name, _) in documents.items()}
     root = checker.trusted_root()
 
     def authenticate(data, bundle, policy, trusted_root, cosign, *, version, arch, kind):
-        require(policy["tags"] == {f"v{version}": commit} and root == trusted_root,
+        require(version == expected_version and root == trusted_root,
                 "The rehearsal authority does not match the installer inputs.")
         name = manifest.deb_manifest_name(version) if kind == "deb" else manifest.manifest_name(version, arch)
         expected_data, expected_bundle, parsed = snapshots[name]
         require((data, bundle) == (expected_data, expected_bundle), "The input differs from the authenticated rehearsal bytes.")
+        require(parsed["commit"] == commit, "The authenticated manifest has the wrong rehearsal source commit.")
         return parsed
 
-    return authenticate
+    return authenticate, snapshots
+
+
+def reject_rehearsal_proof(installer, tag, rehearsal_tag, commit, data, proof):
+    repo = "zzwong/rex-ox"
+    workflow = f"https://github.com/{repo}/.github/workflows/release-linux.yml"
+    ref = f"refs/tags/{tag}"
+    identity = f"{workflow}@{ref}"
+    rehearsal_identity = f"{workflow}@refs/tags/{rehearsal_tag}"
+    real_run = subprocess.run
+    runs = []
+
+    def record_cosign(command, **kwargs):
+        argv = command[1:]
+        require(len(argv) >= 12, "Expected a production Cosign verify-blob command.")
+        root, bundle, metadata = argv[3], argv[5], argv[-1]
+        options = ["verify-blob", "--new-bundle-format=true", "--trusted-root", root, "--bundle", bundle,
+                   "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
+                   "--certificate-identity", identity]
+        github_claims = ["--certificate-github-workflow-repository", repo, "--certificate-github-workflow-ref", ref]
+        require(argv in ([*options, "--", metadata], [*options, *github_claims, "--", metadata]),
+                "Cosign must verify the exact production identity without bypass flags.")
+        require((Path(metadata).read_bytes(), Path(bundle).read_bytes(), Path(root).read_bytes())
+                == (data, proof, installer.ROOT), "Cosign must check the same rehearsal snapshots against the pinned root.")
+        result = real_run(command, **kwargs)
+        runs.append(result)
+        return result
+
+    # The extraction stub cannot make Cosign reject the proof. Record the
+    # unmodified subprocess result to distinguish ref mismatch from early exits.
+    with (patch.object(installer.verify, "production_commit", return_value=commit) as extract,
+          patch.object(installer.verify.subprocess, "run", record_cosign)):
+        try:
+            installer.main(["--verify-only", tag, str(ASSETS), "tar"])
+        except ValueError as error:
+            if str(error) != installer.verify.BUNDLE_ERROR:
+                raise
+        else:
+            raise ValueError("The production installer accepted a rehearsal proof.")
+    mismatch = f'expected SAN value "{identity}", got "{rehearsal_identity}"'.encode("ascii")
+    require(len(runs) == 1 and runs[0].returncode != 0 and mismatch in runs[0].stderr and not extract.called,
+            "Cosign must reject the rehearsal ref before the installer extracts the source commit.")
 
 
 def load_installer(raw):
@@ -106,23 +147,25 @@ def qualify(args):
     if rehearsal:
         expect(run("/bin/sh", INSTALLER, "--verify-only", args.tag, ASSETS, "tar"), "Choose an exact release tag",
                succeeds=False)
-    # Production can reject the rehearsal ref while reading the certificate,
-    # before passing it to Cosign.
     for kind, name in packages.items():
         expect(run("/bin/sh", INSTALLER, "--verify-only", tag, ASSETS, kind),
                verify.BUNDLE_ERROR if rehearsal else f"Verified {name}", succeeds=not rehearsal)
     if args.arch == "aarch64":
         missing = manifest.manifest_name(args.version, args.arch)
         expect(run("/bin/sh", INSTALLER, "--verify-only", tag, "/x86-only", "tar"), missing, succeeds=False)
-    require(not any((profile / name).exists() for name in ("bin", "data")),
-            "Offline verification must not create install roots.")
-
-    authenticate = rehearsal_verifier(args.tag, args.version, args.commit) if rehearsal else None
-    raw = INSTALLER.read_bytes()
-    installer = load_installer(raw)
 
     tar = packages["tar"]
     metadata = manifest.manifest_name(args.version, args.arch)
+    if rehearsal:
+        authenticate, snapshots = rehearsal_verifier(args.tag, args.version, args.commit)
+    raw = INSTALLER.read_bytes()
+    installer = load_installer(raw)
+    if rehearsal:
+        data, proof, _ = snapshots[metadata]
+        reject_rehearsal_proof(installer, tag, args.tag, args.commit, data, proof)
+    require(not any((profile / name).exists() for name in ("bin", "data")),
+            "Offline verification must not create install roots.")
+
     requests = [metadata, metadata + ".sigstore.json", tar]
     received = []
 

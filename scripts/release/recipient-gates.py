@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bind native recipient qualification to the verified workflow attempt."""
 
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import json
@@ -28,7 +29,16 @@ def load(name):
 
 
 inventory = load("assemble-draft")
-from release_verify import COSIGN_SHA256, COSIGN_VERSION, _read_bounded
+from release_verify import COSIGN_SHA256, COSIGN_VERSION, PRODUCTION_EXPIRES, _read_bounded
+
+
+def require_recipient_margin(mode):
+    if mode != "release":
+        return
+    expires = date.fromisoformat(PRODUCTION_EXPIRES)
+    if expires - datetime.now(timezone.utc).date() < timedelta(days=90):
+        raise ValueError(f"Installer trust expires on {PRODUCTION_EXPIRES} UTC. Releases require at least 90 days "
+                         "of installer trust. Review and renew the trust pins before releasing.")
 
 
 def recipient_binding(env):
@@ -107,6 +117,7 @@ def sandbox(scratch, arch, version, plan):
 def qualify(scratch, env):
     binding = recipient_binding(env)
     mode, tag, version, commit = binding[:4]
+    require_recipient_margin(mode)
     arch = env["GITHUB_JOB"].removeprefix("recipient-")
     if arch not in RECIPIENTS or os.uname().machine != arch:
         raise ValueError("Qualification must run on the matching native architecture.")
@@ -126,6 +137,7 @@ def qualify(scratch, env):
 
 def confirm(env):
     binding = recipient_binding(env)
+    require_recipient_margin(binding[0])
     for arch, prefix in RECIPIENTS.items():
         if (env[f"{prefix}_RECIPIENT_RESULT"] != "success" or env[f"{prefix}_RECIPIENT_ATTEMPT"] != env["GITHUB_RUN_ATTEMPT"]
                 or env[f"{prefix}_QUALIFICATION_SHA"] != qualification_digest(binding, arch)):

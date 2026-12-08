@@ -70,14 +70,14 @@ class BootstrapTests(unittest.TestCase):
             for changes in ({"workflows": [".github/workflows/other.yml"]}, {"repository": "release-fixture/rex-ox"},
                             {"tags": {"v1.0.0": COMMIT}}, {"tags": {TAG: COMMIT, "v9.0.2": "b" * 40}},
                             {"expires": "2030-01-01"}, {"trusted_root_sha256": sha256(b"substitute").hexdigest()}):
-                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "trust policy is invalid"):
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "verification policy is invalid"):
                     verify.sigstore_policy((json.dumps(model | changes, sort_keys=True, indent=2) + "\n").encode(),
                                            root, production=True)
-            with self.assertRaisesRegex(ValueError, "trust policy is invalid"):
+            with self.assertRaisesRegex(ValueError, "verification policy is invalid"):
                 verify.sigstore_policy(policy + b"\n", root, production=True)
         with patch.object(verify, "datetime") as clock:
             clock.now.return_value = datetime.fromisoformat(cutoff).replace(tzinfo=timezone.utc)
-            with self.assertRaisesRegex(ValueError, "expired"):
+            with self.assertRaisesRegex(ValueError, f"expired on {cutoff} UTC.*installer from a newer release"):
                 verify.sigstore_policy(policy, root, production=True)
 
     def test_production_commit_refuses_wrong_repo_or_ref(self):
@@ -88,7 +88,8 @@ class BootstrapTests(unittest.TestCase):
         for repo, ref in ((verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}"),
                           ("release-fixture/rex-ox", f"refs/tags/{TAG}"),
                           (verify.PRODUCTION_REPOSITORY, "refs/tags/rehearsal-linux-9")):
-            claims = {8: verify.GITHUB_ACTIONS_ISSUER, 12: f"https://github.com/{repo}", 13: COMMIT, 14: ref}
+            claims = {8: verify.GITHUB_ACTIONS_ISSUER, 11: "github-hosted", 12: f"https://github.com/{repo}",
+                      13: COMMIT, 14: ref, 15: "1486766547", 17: "6979793"}
             cert = SimpleNamespace(extensions=[
                 SimpleNamespace(oid=SimpleNamespace(dotted_string=f"{discovery.FULCIO_OID}.{oid}"),
                                 value=UnrecognizedExtension(discovery._der_utf8(value))) for oid, value in claims.items()
@@ -103,6 +104,35 @@ class BootstrapTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, verify.BUNDLE_ERROR):
                         verify.production_commit(b"bundle", TAG)
+
+    def test_production_claim_is_read_only_after_cosign_authenticates_the_proof(self):
+        root = (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes()
+        events = []
+
+        def cosign(*args, **options):
+            events.append("verified")
+            identity = f"https://github.com/zzwong/rex-ox/.github/workflows/release-linux.yml@refs/tags/{TAG}"
+            self.assertEqual(tuple(options["identities"]), (identity,))
+
+        def commit(*_):
+            self.assertEqual(events, ["verified"])
+            return COMMIT
+
+        with patch.object(verify, "datetime", ReviewWindow), patch.object(verify, "_require_blob_proof"), \
+                patch.object(verify, "_verify_blob_signature", side_effect=cosign) as signature, \
+                patch.object(verify, "production_commit", side_effect=commit) as source, \
+                patch.object(verify, "parse_manifest", return_value={"commit": COMMIT}) as parse:
+            def verify_package():
+                return verify.verify_sigstore_bytes(b"manifest", b"proof", None, root, Path("cosign"),
+                                                    version=TAG[1:], arch="x86_64")
+
+            self.assertEqual(verify_package(), {"commit": COMMIT})
+            parse.assert_called_once_with(b"manifest", version=TAG[1:], arch="x86_64", commit=COMMIT)
+            source.reset_mock()
+            signature.side_effect = ValueError(verify.BUNDLE_ERROR)
+            with self.assertRaisesRegex(ValueError, verify.BUNDLE_ERROR):
+                verify_package()
+            source.assert_not_called()
 
     def test_public_commands_refuse_invalid_modes_tags_and_pipes(self):
         env = {"PATH": os.defpath}  # Verification must not need a home or install roots.
@@ -120,19 +150,35 @@ class BootstrapTests(unittest.TestCase):
         for shell in ("sh", "/bin/sh"):
             result = subprocess.run([shell], input=raw, capture_output=True, env=env)
             self.assertEqual((result.returncode, result.stderr), (1, expected))
+        truncated = self.directory / "truncated.sh"
+        truncated.write_bytes(raw.removesuffix(b"\nREX_OX_INSTALL_PYTHON\n"))
+        result = subprocess.run(["sh", truncated, "--help"], capture_output=True, env=env)
+        self.assertEqual((result.returncode, result.stderr), (1, expected))
 
     def test_local_verification_checks_directory_before_reading_files(self):
         shared = self.directory / "shared"
         shared.mkdir()
-        shared.chmod(0o777)
+        shared.chmod(0o1777)
+        private = shared / "private"
+        private.mkdir(mode=0o700)
+        self.assertEqual(verify.trusted_downloads_dir(private), private)
         symlink = self.directory / "symlink"
         symlink.symlink_to(self.directory)
         for directory, error in (("relative", "absolute directory"), (str(self.directory / ".."), "absolute directory"),
-                                 (shared, "Unsafe signature snapshot directory"), (symlink, "Unsafe signature snapshot directory")):
+                                 (shared, "Unsafe download directory"), (symlink, "Unsafe download directory")):
             result = subprocess.run(["sh", self.installer, "--verify-only", TAG, directory, "rpm"],
                                     capture_output=True, text=True, env={"PATH": os.defpath})
             self.assertEqual(result.returncode, 1)
             self.assertIn(error, result.stderr)
+
+    def test_download_checks_permissions_on_the_open_file(self):
+        file = self.directory / "download"
+        file.write_bytes(b"package bytes")
+        file.chmod(0o664)
+        with self.assertRaisesRegex(ValueError, "Unsafe download file"):
+            verify._read_bounded(file, 32, "download", protected=True)
+        file.chmod(0o600)
+        self.assertEqual(verify._read_bounded(file, 32, "download", protected=True), b"package bytes")
 
     def test_offline_package_verification_does_not_check_rpm_or_deb_glibc(self):
         module = self.load_installer()
@@ -143,9 +189,7 @@ class BootstrapTests(unittest.TestCase):
             with self.subTest(kind=kind), patch.object(module, "host_arch", return_value="x86_64"), \
                     patch.object(module.verify, "pinned_cosign", return_value=nullcontext()), \
                     patch.object(module.verify, "_read_bounded", return_value=b"test bytes"), \
-                    patch.object(module.verify, "production_commit", return_value=COMMIT), \
-                    patch.object(module.verify, "sigstore_policy"), \
-                    patch.object(module.verify, "verify_sigstore_bytes", return_value={"assets": [asset]}), \
+                    patch.object(module.verify, "verify_sigstore_bytes", return_value={"assets": [asset], "commit": COMMIT}), \
                     patch.object(module, "check_glibc", side_effect=AssertionError("unexpected glibc check")):
                 with module.package(TAG, self.directory, kind, online=False) as (_, _, record, _, _, _):
                     self.assertEqual(record, asset)

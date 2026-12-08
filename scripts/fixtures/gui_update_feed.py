@@ -19,19 +19,21 @@ def endpoint(url):
 
 
 def helper(status, server):
-    program = server.embed_transport(status_program({}))
+    inputs = {"sigstore-policy-v1.json": (FIXTURES / "release-proof-policy.json").read_bytes(),
+              "discovery-policy.json": (FIXTURES / "discovery-proof-policy.json").read_bytes(),
+              "discovery-identity.json": json.dumps(status["identity"]["enrollment"]["discovery"]).encode(),
+              "discovery-root.json": b"unused by the recording verifier"}
+    program = server.embed_transport(status_program(inputs))
     before, marker, after = program.partition(b'sys.modules["release_install_status"].embedded_main')
     assert marker
     # Only the local install classification, transport socket and proof are
     # synthetic. Use the real helper entry point, check and HTTP decoder.
     fixtures = f'''
 import json
-import functools
 _fixture_status = json.loads({json.dumps(status)!r})
 _status = sys.modules["release_install_status"]
 _feed = sys.modules["release_update_feed"]
 _status.inspect = _feed.inspect = lambda *args, **kwargs: _fixture_status
-_feed.check = functools.partial(_feed.check, discovery_trust=None)
 def reject_fixture_proof(*args, **kwargs):
     raise ValueError("unsigned test metadata")
 _feed.verify_discovered_release = reject_fixture_proof
