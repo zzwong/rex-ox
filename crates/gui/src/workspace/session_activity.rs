@@ -288,6 +288,7 @@ impl Workspace {
                             self.activity.apply_sequenced_with_alert_filter(session, block, name, fields, seq, |r| {
                                 crate::notify::activity_state_enabled(&self.settings, r.state)
                             });
+                        self.invalidate_anything();
                         if self.block_muted(session, block) {
                             return;
                         }
@@ -337,6 +338,7 @@ impl Workspace {
         let (raw, alert) = self.activity.apply_sequenced_with_alert_filter(&session, block, name, fields, seq, |r| {
             crate::notify::activity_state_enabled(&self.settings, r.state)
         });
+        self.invalidate_anything();
         let window = self.snapshot().window_of(block).and_then(|w| w.id()).map(str::to_owned);
         if let Some(w) = window.as_deref() {
             if let Some(a) = raw.filter(|a| a.record.is_outcome()) {

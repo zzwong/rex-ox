@@ -274,15 +274,25 @@ pub(crate) struct TerminalTitles {
     /// None means no control sample yet; an empty sample is a reset.
     pub control: Option<OscTitle>,
     pub mirror: Option<String>,
-    process_stamp: Option<(u64, bool)>,
+    process_order: Option<ProcessOrder>,
     title_seq: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcessOrder {
+    through: u64,
+    unsequenced_event: bool,
 }
 
 impl TerminalTitles {
     fn update_process(&mut self, sample: &Value, seq: u64, event: bool) -> bool {
-        // Repeated unsequenced reads still count until an event provides a foreground sample.
-        let newer = title_sample_is_new(self.process_stamp.map(|(seq, _)| seq), seq, event)
-            || (seq == 0 && self.process_stamp == Some((0, false)));
+        let newer = self.process_order.is_none_or(|last| match (seq, event) {
+            (0, true) => true,
+            (0, false) => last.through == 0 && !last.unsequenced_event,
+            (_, true) => seq > last.through,
+            // A reply at the watermark cannot include an unsequenced event after it.
+            (_, false) => seq > last.through || (seq == last.through && !last.unsequenced_event),
+        });
         if !event
             && (newer || self.home.is_none())
             && let Some(home) = sample["home"].as_str()
@@ -295,7 +305,8 @@ impl TerminalTitles {
         if newer && reports_process {
             self.process = TitleProcess::parse(sample);
             self.process_sampled = true;
-            self.process_stamp = Some((seq, event));
+            let through = self.process_order.map_or(seq, |last| last.through.max(seq));
+            self.process_order = Some(ProcessOrder { through, unsequenced_event: seq == 0 && event });
             return true;
         }
         false
@@ -313,7 +324,7 @@ impl TerminalTitles {
     }
 
     pub(crate) fn rebase(&mut self) {
-        self.process_stamp = None;
+        self.process_order = None;
         self.title_seq = None;
     }
 }
@@ -2234,6 +2245,15 @@ mod tests {
         assert!(!a.apply_front("s", "b", &shell, 3));
         assert_eq!(a.tab_mark("b"), None);
         assert_eq!(a.titles("b").unwrap().process.as_ref().unwrap().name, "bash");
+
+        assert!(a.apply_front("s", "b", &command, 10));
+        assert!(a.apply_front("s", "b", &shell, 0));
+        a.load_front("s", "b", &command, 9);
+        a.load_front("s", "b", &command, 10);
+        assert_eq!(a.tab_mark("b"), None, "an unsequenced exit preserves the read watermark");
+        assert_eq!(a.titles("b").unwrap().process.as_ref().unwrap().name, "bash");
+        a.load_front("s", "b", &command, 11);
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(ShellRole::Sleep)));
     }
 
     #[test]

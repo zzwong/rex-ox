@@ -560,6 +560,45 @@ fn a_shell_command_exit_invalidates_the_open_anything_picker() {
 }
 
 #[::core::prelude::v1::test]
+fn owned_status_changes_refresh_shell_icons_in_anything() {
+    use crate::{activity::TabMark, palette::Mode, shell_roles::ShellRole};
+    use rex_core::program::Program;
+
+    with_test_workspace(module_path!(), "owned_status_changes_refresh_shell_icons_in_anything", |ws, app| {
+        ws.update(app, |ws, window, cx| {
+            show_test_session(ws, "sample");
+            ws.open_palette(Mode::Anything, window, cx);
+            let owner = json!({"pid": 11, "name": "sleep"});
+            for (session, block) in [("sample", "shown"), ("other", "cached")] {
+                ws.activity.load_front(session, block, &json!({"foreground": owner}), 1);
+                let shell = Some(TabMark::Shell(ShellRole::Sleep));
+                assert_eq!(ws.activity.tab_mark(block), shell);
+                for (seq, name, fields, expected) in [
+                    (
+                        2,
+                        "program_status_changed",
+                        json!({"id":"","record":{"state":"idle","app":"goose","owner":owner},"reason":"report"}),
+                        Some(TabMark::Known(Program::Goose)),
+                    ),
+                    (3, "program_status_removed", json!({"ids":[""],"reason":"clear"}), shell),
+                ] {
+                    ws.palette.as_mut().unwrap().stale = false;
+                    let event = json!({"name":name,"block_id":block,"payload":fields});
+                    if session == ws.shown_id() {
+                        ws.on_block_event(seq, &event, (1, Instant::now(), window), cx);
+                    } else {
+                        ws.on_other_session_event(seq, session, &json!({"type":"block_event","payload":event}), cx);
+                    }
+                    assert!(ws.palette.as_ref().unwrap().stale);
+                    assert_eq!(ws.activity.tab_mark(block), expected);
+                }
+            }
+        })
+        .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_live_socket_is_neither_an_observed_back_nor_direct_attachment() {
     with_test_workspace(
         module_path!(),
