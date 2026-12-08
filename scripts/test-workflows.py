@@ -856,7 +856,8 @@ esac
         x86, arm = (jobs[name] for name in ("recipient-x86_64", "recipient-aarch64"))
         self.assertEqual(x86.split("    permissions:\n", 1)[1], arm.split("    permissions:\n", 1)[1])
         draft, rehearsal = (jobs[name] for name in ("draft", "rehearsal-complete"))
-        self.assertIn("if: ${{ !cancelled() && inputs.mode == 'rehearse' }}", rehearsal)
+        self.assertIn("if: ${{ !cancelled() && inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true' }}",
+                      rehearsal)
         self.assertEqual(draft.split("      - name: Confirm both recipient results for this inventory\n", 1)[1]
                          .split("      - uses:", 1)[0].strip(),
                          rehearsal.split("      - name: Confirm both recipient results for this inventory\n", 1)[1].strip())
@@ -865,6 +866,7 @@ esac
             dependency = f"needs.recipient-{arch}"
             job = jobs[f"recipient-{arch}"]
             self.assertIn(f"runs-on: {runner}\n", job)
+            self.assertLess(job.index("sudo apt-get remove -y rpm"), job.index("uses: ./.github/actions/restore-release"))
             self.assertIn("candidate, sign, proof-check, bootstrap]", job)
             self.assertIn("needs.bootstrap.outputs.attempt == github.run_attempt", job)
             self.assertIn("artifact-ids: ${{ needs.bootstrap.outputs.artifact-id }}", job)

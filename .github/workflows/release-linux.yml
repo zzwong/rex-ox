@@ -502,6 +502,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography curl \
             libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
             libegl1 libvulkan1 libwayland-client0
+          # This Ubuntu recipient has a dpkg database only. Offline RPM verification does not need rpm.
+          sudo apt-get remove -y rpm
       - uses: ./.github/actions/restore-release
         id: restore
       - name: Check the approved bootstrap artifact before download
@@ -593,6 +595,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography curl \
             libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
             libegl1 libvulkan1 libwayland-client0
+          # This Ubuntu recipient has a dpkg database only. Offline RPM verification does not need rpm.
+          sudo apt-get remove -y rpm
       - uses: ./.github/actions/restore-release
         id: restore
       - name: Check the approved bootstrap artifact before download
@@ -632,7 +636,7 @@ jobs:
   rehearsal-complete:
     name: Report complete signed installer rehearsal
     needs: [approved-source, proof-check, bootstrap, recipient-x86_64, recipient-aarch64]
-    if: ${{ !cancelled() && inputs.mode == 'rehearse' }}
+    if: ${{ !cancelled() && inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
