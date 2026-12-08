@@ -2385,7 +2385,8 @@ mod tests {
 
     /// Cards behind the lead stand a whole number of device pixels apart at
     /// every display scale, so a fractional step does not alternate between
-    /// a short and a long one.
+    /// a short and a long one. A tile centred in a fractional slot lands on
+    /// whole device pixels too.
     #[::core::prelude::v1::test]
     fn fan_cards_step_by_whole_device_pixels_at_each_scale() {
         use crate::marks::test_scene::SceneProbe;
@@ -2395,7 +2396,7 @@ mod tests {
         impl Render for Fan {
             fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let icons: [Option<TabMark>; 4] = std::array::from_fn(|_| Some(TabMark::Known(Program::ClaudeCode)));
-                div().pl(px(2.5)).pt(px(1.5)).child(
+                div().child(
                     tab_icon_group(
                         &Theme::paper(),
                         &icons,
@@ -2439,6 +2440,19 @@ mod tests {
                 assert_eq!(lefts.len(), 4, "four cards at {scale}x");
                 for pair in lefts.windows(2) {
                     assert_eq!(pair[1] - pair[0], expected, "an even fan step at {scale}x");
+                }
+
+                // Layout rounds a card's own offset, so the fractional slot is
+                // made here and handed to the centring the cards use.
+                let dimensions = tile_paint::dimensions(TAB_ICON_HEIGHT);
+                let slot = Bounds { origin: point(px(2.5), px(1.5)), size: dimensions };
+                let centred = tile_paint::centered(slot, dimensions, window);
+                for edge in [centred.left(), centred.top(), centred.size.width, centred.size.height] {
+                    let device = edge.as_f32() * scale;
+                    assert!(
+                        (device - device.round()).abs() < 0.001,
+                        "a centred tile lands on the device grid at {scale}x: {edge:?}"
+                    );
                 }
             })
             .unwrap();
