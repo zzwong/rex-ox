@@ -47,7 +47,7 @@ its Corresponding Source.
 
 | Input | Current disposition and text shipped in `THIRD-PARTY-NOTICES.txt` |
 | --- | --- |
-| Program marks from `crates/gui/assets/marks/` | The MIT terms and attributions for `copilot.svg` (Primer Octicons) and `amp.svg`, `antigravity.svg`, and `codex.svg` (LobeHub) ship with their sources. The Aider placeholder is covered by the app's `LICENSE`. Retained by project decision: Simple Icons' CC0-1.0 collection terms do not establish a grant for `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg`, or `qwen-code.svg`. |
+| Program marks from `crates/gui/assets/marks/` | The MIT terms and attributions for `copilot.svg` (Primer Octicons) and `amp.svg`, `antigravity.svg`, and `codex.svg` (LobeHub) ship with their sources. The Apache-2.0 licence for `herdr.svg` (herdr) ships with its source. The Aider placeholder is covered by the app's `LICENSE`. Retained by project decision: Simple Icons' CC0-1.0 collection terms do not establish a grant for `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg`, or `qwen-code.svg`. |
 | Chrome and Settings | GPUI Kit Assets 0.11.0's embedded Lucide 1.43.0 artwork and six retained Lucide variants carry `LICENSE-LUCIDE` (ISC and Feather MIT). Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
 | `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
 | Modified GPUI | `gpui-pre` and `gpui-pre-linux` use the published 0.3.14 sources plus the patches listed in `patches/README.md`. `gpui-pre-wgpu` 0.3.14 uses `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` plus local patches; `gpui-base` 0.11.0 uses `87468a82a8df7794561b8f82e13e8b24c8711bfe`. The modification summary and Apache-2.0 terms ship. |
@@ -125,7 +125,7 @@ notice generator's licence vocabulary is not the Cargo allowlist.
 
 ## Retained artwork and mark use
 
-The project retains the current launcher illustration, eleven program marks
+The project retains the current launcher illustration, twelve program marks
 and GPUI Kit defaults in the source and in packages built from it. This
 decision does not establish asset-level grants or blanket permission. The
 evidence below comes from the repository's source records and introducing
@@ -133,12 +133,12 @@ changes and the cached `gpui-kit-assets` 0.11.0 crate at source revision
 `e97fe438129c5e4ccab504f2e6fafd9a4e396bba` (`.cargo_vcs_info.json`). Asset
 digests are bound in the reviewed [`review.toml`](../packaging/linux/notices/review.toml).
 Existing notices cover the recorded terms for Lucide, Feather, Fluent UI,
-Primer Octicons and Lobe Icons.
+Primer Octicons, Lobe Icons and herdr.
 
 | Retained artwork | Evidence and distribution |
 | --- | --- |
 | Launcher illustration, eight PNGs under `packaging/linux/icons/hicolor/` | Retained by project decision. The introducing change identifies the illustration and sizes. The change record has no recorded creator, source or grant, and the PNGs contain only image and palette data. Both tarballs and the RPM include all eight sizes of the same illustration. The README displays the 256 px image and the GUI embeds it for About and the launcher badge. |
-| Eleven program marks under `crates/gui/assets/marks/` | Retained by project decision. [Program mark sources](../crates/gui/assets/marks/SOURCES.md) record each source, conversion to a monochrome mask and tinting. Simple Icons' collection disclaimer leaves the terms of six drawings open: `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg` and `qwen-code.svg`. The MIT notices for `copilot.svg`, `amp.svg`, `antigravity.svg` and `codex.svg` record their artwork terms. `aider.svg` is an original placeholder covered by the app's `LICENSE`. `marks.rs` embeds all eleven. |
+| Twelve program marks under `crates/gui/assets/marks/` | Retained by project decision. [Program mark sources](../crates/gui/assets/marks/SOURCES.md) record each source, conversion to a monochrome mask and tinting. Simple Icons' collection disclaimer leaves the terms of six drawings open: `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg` and `qwen-code.svg`. The MIT notices for `copilot.svg`, `amp.svg`, `antigravity.svg` and `codex.svg` record their artwork terms. `herdr.svg` comes from herdr under Apache-2.0. `aider.svg` is an original placeholder covered by the app's `LICENSE`. `marks.rs` embeds all twelve. |
 | `github.svg` from GPUI Kit | Retained by project decision. The pinned crate lists it in `default-icons.txt`. Its `README.md` describes Apache-2.0 for code and `LICENSE-LUCIDE` records ISC and Feather MIT for Lucide artwork. The GitHub drawing has no asset-specific grant in those records. |
 | `resize-corner.svg`, `window-close.svg`, `window-maximize.svg`, `window-minimize.svg`, `window-restore.svg` from GPUI Kit | Retained by project decision. All five appear in the same default list. The crate distinguishes retained artwork from Lucide and supplies no per-drawing provenance for these files. GPUI Component's title bar requests the four window-control paths. |
 
