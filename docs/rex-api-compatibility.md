@@ -829,8 +829,18 @@ still in the foreground process chain. Antigravity names include `agy`,
 `antigravity`, `antigravity-cli`, `google-antigravity` and `Google Antigravity`.
 A wrapper reported only as `bash` needs a recognized `app` report to show
 that mark. Lua has no app ID of its own, so `rex-gui` recognizes it only
-from a Lua executable in the foreground process chain. The mark clears
-when the program exits.
+from a Lua executable in the foreground process chain. These agents have no
+plain process name, so only the evidence below shows their mark:
+
+- goose, Prime Agent and Hermes Agent show their mark only from an `app`
+  report owned by the foreground process. Hermes Agent also matches its
+  Python console script under a Python interpreter in the same process.
+- Mistral Vibe (`vibe`) shows its mark from that report, or when the process
+  is named `mistral-vibe`, `vibe-acp` or `vibe-app-server`.
+- Oh My Pi (`omp`) shows its mark from that report, or from the package name
+  `@oh-my-pi/pi-coding-agent`.
+
+The mark clears when the program exits.
 
 **Settings > Integrations** lists the coding agents reported by
 `rex skill status`. It uses the same known marks and product names. A pane

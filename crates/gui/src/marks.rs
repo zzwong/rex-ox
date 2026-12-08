@@ -169,9 +169,9 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_program_has_a_mark_that_loads() {
-        // 85 programs before the 1.2.0 batch and the 125 rows it adds.
-        assert_eq!(Program::ALL.len(), 85 + 125);
-        assert_eq!(paths().count(), 84 + 125);
+        // 210 programs: 209 with a mask, plus Lua.
+        assert_eq!(Program::ALL.len(), 210);
+        assert_eq!(paths().count(), 209);
         assert!(paths().eq(Program::ALL.into_iter().filter_map(path)));
         for p in Program::ALL {
             if p == Program::Lua {
@@ -228,7 +228,7 @@ mod tests {
     /// preview or onboarding tile treats them as agents.
     #[::core::prelude::v1::test]
     fn later_programs_are_not_agents_and_carry_no_badge() {
-        // The original plain-program cohort: every row before the 1.2.0 batch.
+        // The 73 plain-program rows that follow the twelve agents.
         for p in Program::ALL.into_iter().skip(12).take(73) {
             assert!(!p.is_agent(), "{}", p.key());
             assert_eq!(badge(p), None, "{}", p.key());
