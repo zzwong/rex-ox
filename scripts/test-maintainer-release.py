@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise release admission, package qualification and immutable receipts offline."""
 
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, redirect_stdout, suppress
 import hashlib
 import importlib.util
 from io import BytesIO, StringIO
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -549,6 +550,33 @@ class HostedBuildTests(ScratchTest):
         self.git("checkout", "-q", "--detach", sha)
         self.env |= {"GITHUB_SHA": sha, "PACKAGE_SHA": sha}
 
+    def run_hosted_command(self, command, *, timeout=10, **overrides):
+        with subprocess.Popen(command, cwd=self.cwd, env=self.env | overrides, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired as error:
+                # The sampler can keep the captured pipes open after the shell exits.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                error.stdout, error.stderr = process.communicate()
+                raise
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+    def test_hosted_timeout_stops_child_holding_output_open(self):
+        child = '''
+import os
+import time
+
+if os.fork() == 0:
+    print("child started", flush=True)
+    time.sleep(5)
+    print("child finished", flush=True)
+'''
+        with self.assertRaises(subprocess.TimeoutExpired) as timed_out:
+            self.run_hosted_command([sys.executable, "-I", "-B", "-c", child], timeout=1)
+        self.assertEqual(timed_out.exception.stdout, "child started\n")
+
     def test_branch_dry_run_requires_explicit_opt_in_and_the_clean_detached_dispatch_sha(self):
         self.hosted_checkout()
         self.detach_hosted_checkout()
@@ -558,12 +586,13 @@ class HostedBuildTests(ScratchTest):
         cases = ((branch | {"SOURCE_ATTEMPT": "2"}, "explicitly opt in"),
                  (dry_run | {"HOSTED_RELEASE_DRY_RUN": "false"}, "requires a branch dispatch"),
                  (dry_run | {"GITHUB_EVENT_NAME": "push"}, "requires a branch dispatch"),
-                 (dry_run | {"GITHUB_REF_TYPE": "tag", "GITHUB_REF": "refs/tags/v1.2.3"}, "requires a branch dispatch"),
+                 (dry_run | {"GITHUB_REF_TYPE": "tag"}, "requires a branch dispatch"),
+                 (dry_run | {"GITHUB_REF": "refs/tags/v1.2.3"}, "requires a branch dispatch"),
                  (dry_run | {"GITHUB_SHA": "f" * 40}, "requires a branch dispatch"),
                  (dry_run | {"GITHUB_SHA": "f" * 40, "PACKAGE_SHA": "f" * 40}, "does not match the admitted commit"),
-                 (dry_run | {"MODE": "rehearse"}, "outside release and rehearsal modes"),
-                 (dry_run | {"MODE": "release"}, "outside release and rehearsal modes"),
-                 (dry_run | {"TAG": "v1.2.3"}, "outside release and rehearsal modes"))
+                 (dry_run | {"MODE": "rehearse"}, "requires a branch dispatch"),
+                 (dry_run | {"MODE": "release"}, "requires a branch dispatch"),
+                 (dry_run | {"TAG": "v1.2.3"}, "requires a branch dispatch"))
         for env, message in cases:
             with self.subTest(env={key: value for key, value in env.items() if dry_run.get(key) != value}):
                 self.env = env
@@ -584,12 +613,23 @@ class HostedBuildTests(ScratchTest):
 
     def test_tagged_build_still_requires_this_attempt_and_refuses_dry_run_opt_in(self):
         self.hosted_checkout()
+        scripts = self.cwd / "scripts"
+        scripts.mkdir()
+        fetch = scripts / "fetch-linux-smoke-fixture.sh"
+        fetch.write_text('#!/bin/sh\ntouch "$HOME/fetch-ran"\nexit 1\n')
+        fetch.chmod(0o755)
         self.detach_hosted_checkout()
-        self.env |= {"MODE": "release", "GITHUB_REF_TYPE": "tag", "GITHUB_REF": "refs/tags/v1.2.3",
-                     "SOURCE_ATTEMPT": "2"}
-        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-1")):
-            self.env |= {"MODE": mode, "TAG": tag, "GITHUB_REF": f"refs/tags/{tag}", "HOSTED_RELEASE_DRY_RUN": "true"}
-            self.assertIn("outside release and rehearsal modes", self.invoke("build-hosted.sh", "check", success=False).stderr)
+        root = Path(self.env["RUNNER_TEMP"]) / "rex-ox-candidate"
+        self.env |= {"GITHUB_REF_TYPE": "tag", "SOURCE_ATTEMPT": "2", "HOSTED_RELEASE_DRY_RUN": "true"}
+        for tag in ("v1.2.3", "rehearsal-linux-1"):
+            self.env["GITHUB_REF"] = f"refs/tags/{tag}"
+            for phase in ("check", "tar"):
+                with self.subTest(tag=tag, phase=phase):
+                    result = self.invoke("build-hosted.sh", phase, success=False)
+                    self.assertIn("requires a branch dispatch", result.stderr)
+                    self.assertFalse((self.temp / "fetch-ran").exists())
+                    self.assertFalse(root.exists())
+                    self.assertFalse(Path(self.env["GITHUB_STEP_SUMMARY"]).exists())
         del self.env["HOSTED_RELEASE_DRY_RUN"]
         self.env["SOURCE_ATTEMPT"] = "1"
         self.assertIn("Admit the source on this build attempt", self.invoke("build-hosted.sh", "check", success=False).stderr)
@@ -600,6 +640,15 @@ class HostedBuildTests(ScratchTest):
         self.hosted_checkout()
         self.stub("mise", '[[ $* == "which zig" ]]; printf "fixture-zig\\n"\n')
         self.stub("rustc", 'printf "host: aarch64-unknown-linux-gnu\\n"\n')
+        self.stub("nproc", 'printf "4\\n"\n')
+        self.stub("lscpu", 'printf "CPU(s):       8\\nModel name:   Fixture CPU\\n"\n')
+        self.env["REAL_AWK"] = shutil.which("awk")
+        self.stub("awk", '''
+if [[ $# == 2 && $2 == /proc/meminfo ]]; then
+    printf 'MemTotal:       16384000 kB\\nMemAvailable:   8192000 kB\\n' | exec "$REAL_AWK" "$1"
+fi
+exec "$REAL_AWK" "$@"
+''')
         scripts = self.cwd / "scripts"
         scripts.mkdir()
         for name in ("fetch-linux-smoke-fixture.sh", "test-linux-package-runtime.sh"):
@@ -632,9 +681,7 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
             with self.subTest(build_fail=build_fail):
                 summary = Path(self.env["GITHUB_STEP_SUMMARY"])
                 summary.unlink(missing_ok=True)
-                result = subprocess.run(["bash", SCRIPTS / "build-hosted.sh", "tar"], cwd=self.cwd,
-                                        env=self.env | {"BUILD_FAIL": build_fail}, capture_output=True,
-                                        text=True, timeout=10)
+                result = self.run_hosted_command(["bash", SCRIPTS / "build-hosted.sh", "tar"], BUILD_FAIL=build_fail)
                 self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                 text = summary.read_text()
                 self.assertRegex(text, r"Lowest MemAvailable: [1-9][0-9]* KiB")
@@ -642,7 +689,10 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
                 if status:
                     self.assertNotIn("Cargo release build timings", text)
                 else:
-                    self.assertIn("release build seconds: 42", text)
+                    for line in ("release build seconds: 42", "- Logical CPUs (nproc): 4",
+                                 "- CPU model: Fixture CPU", "- MemTotal: 16384000 KiB"):
+                        self.assertIn(line, text.splitlines())
+                        self.assertIn(line, result.stdout.splitlines())
                     self.assertIn("Slowest 2 of 2 build units", text)
                     slow = "| `fixture-slow v1.0.0 build script` | 1.00 | 4.00 |"
                     fast = "| `fixture-fast v1.0.0` | 0.00 | 0.50 |"

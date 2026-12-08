@@ -170,7 +170,7 @@ if [[ -v HOSTED_RELEASE_DRY_RUN ]]; then
         ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REF_TYPE:-} == branch &&
         ${GITHUB_REF:-} == refs/heads/?* && ${PACKAGE_SHA:-} =~ ^[0-9a-f]{40}$ &&
         $PACKAGE_SHA == "${GITHUB_SHA:-}" ]] ||
-        fail 'The hosted release build dry run requires a branch dispatch at its exact commit, outside release and rehearsal modes.'
+        fail 'The hosted release build dry run requires a branch dispatch at its exact commit.'
     case ${1:-} in
         check|setup|tar|rpm|notices) dry_run=true ;;
         *) fail 'The hosted release build dry run only supports check, setup, tar, rpm and notices.' ;;
@@ -212,6 +212,10 @@ case ${1:-} in
             {
                 printf '\n### Release build\n\n'
                 grep -Ex 'release build seconds: [0-9]+' "$work/build.log"
+                printf '\n- Logical CPUs (nproc): '
+                nproc
+                lscpu | awk '/^Model name:/ { sub(/^Model name:[[:space:]]*/, ""); print "- CPU model: " $0 }'
+                awk '$1 == "MemTotal:" { printf "- MemTotal: %s KiB\n\n", $2 }' /proc/meminfo
                 python3 -I -B "$scripts_dir/summarize-cargo-timings.py" \
                     "${CARGO_TARGET_DIR:-target}/cargo-timings/cargo-timing.html"
             } | tee -a "$GITHUB_STEP_SUMMARY"
