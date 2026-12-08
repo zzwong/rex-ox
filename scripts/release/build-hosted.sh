@@ -33,7 +33,10 @@ fedora=docker.io/library/fedora@sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b078
 
 # Each job starts without a saved Cargo registry, compiler output or libghostty-vt.
 export CARGO_HOME=$work/cargo XDG_CACHE_HOME=$work/cache TMPDIR=$work/tmp
-export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+# Hosted runners have four CPUs and 16 GB, so give Cargo every core. Repository CI runners
+# have 4 GiB and keep their own limit in ci.yml.
+cargo_jobs=$(nproc)
+export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=$cargo_jobs CARGO_INCREMENTAL=0
 
 check_source() {
     [[ ${PACKAGE_SHA:-} =~ ^[0-9a-f]{40}$ && $(git rev-parse HEAD) == "$PACKAGE_SHA" ]] ||
