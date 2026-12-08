@@ -69,6 +69,11 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: bash scripts/release/approved-source.sh "$MODE" "$INPUT_SHA"
 
+      - name: Check installer trust before signing approval
+        env:
+          MODE: ${{ inputs.mode }}
+        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py check-margin "$MODE"
+
       - name: Require both CI jobs on the current tag-push attempt
         id: ci
         shell: bash
@@ -507,7 +512,7 @@ jobs:
           /usr/bin/python3 -I -B scripts/release/recipient-gates.py qualify "$SCRATCH"
 
   rehearsal-complete:
-    name: Report complete signed installer rehearsal
+    name: Report complete release installer rehearsal
     needs: [approved-source, proof-check, recipient-x86_64, recipient-aarch64]
     if: ${{ !cancelled() && inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true' }}
     runs-on: ubuntu-24.04

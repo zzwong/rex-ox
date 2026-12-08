@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify a native installer with approved handoff bytes in an offline QA sandbox."""
+"""Qualify a native installer with approved handoff bytes in an offline sandbox."""
 
 import argparse
 from hashlib import file_digest
@@ -22,7 +22,7 @@ import release_payload as payload
 import release_verify as verify
 
 
-INSTALLER = Path("/bootstrap/rex-ox-install.sh")
+INSTALLER = Path("/release/install-release.sh")
 ASSETS = Path("/assets")
 MANIFESTS, PROOFS = Path("/manifests"), Path("/proofs")
 
@@ -47,7 +47,7 @@ def rehearsal_verifier(tag, expected_version, commit):
 
     def authenticate(data, bundle, policy, trusted_root, cosign, *, version, arch, kind):
         require(version == expected_version and root == trusted_root,
-                "The rehearsal authority does not match the installer inputs.")
+                "The rehearsal verifier inputs do not match the installer.")
         name = manifest.deb_manifest_name(version) if kind == "deb" else manifest.manifest_name(version, arch)
         expected_data, expected_bundle, parsed = snapshots[name]
         require((data, bundle) == (expected_data, expected_bundle), "The input differs from the authenticated rehearsal bytes.")
@@ -68,13 +68,12 @@ def reject_rehearsal_proof(installer, tag, rehearsal_tag, commit, data, proof):
 
     def record_cosign(command, **kwargs):
         argv = command[1:]
-        require(len(argv) >= 12, "Expected a production Cosign verify-blob command.")
+        require(len(argv) == 12, "Expected a production Cosign verify-blob command.")
         root, bundle, metadata = argv[3], argv[5], argv[-1]
-        options = ["verify-blob", "--new-bundle-format=true", "--trusted-root", root, "--bundle", bundle,
-                   "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
-                   "--certificate-identity", identity]
-        github_claims = ["--certificate-github-workflow-repository", repo, "--certificate-github-workflow-ref", ref]
-        require(argv in ([*options, "--", metadata], [*options, *github_claims, "--", metadata]),
+        expected = ["verify-blob", "--new-bundle-format=true", "--trusted-root", root, "--bundle", bundle,
+                    "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
+                    "--certificate-identity", identity, "--", metadata]
+        require(argv == expected,
                 "Cosign must verify the exact production identity without bypass flags.")
         require((Path(metadata).read_bytes(), Path(bundle).read_bytes(), Path(root).read_bytes())
                 == (data, proof, installer.ROOT), "Cosign must check the same rehearsal snapshots against the pinned root.")
@@ -181,8 +180,7 @@ def qualify(args):
 
     with patch.object(installer, "download", download):
         if rehearsal:
-            with (patch.object(installer.verify, "production_commit", return_value=args.commit),
-                  patch.object(installer.verify, "verify_sigstore_bytes", authenticate)):
+            with patch.object(installer.verify, "verify_sigstore_bytes", authenticate):
                 for kind in kinds:
                     installer.main(["--verify-only", tag, str(ASSETS), kind])
                 installer.main([tag])

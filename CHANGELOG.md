@@ -10,12 +10,12 @@ launch is source only; older entries describe development before that launch.
 - Maintainers can approve an unpublished Linux release draft when draft creation is enabled, after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release. The signing job also creates GitHub build provenance attestations for the four packages. For published binaries, GitHub's immutable release attestation adds an asset check without replacing the signed manifests. Release notes remain editable.
 - Rehearse offline verification of an amd64 `.deb` with its own signed manifest. Production signing remains disabled.
 - Maintainers can approve keyless Sigstore signatures for the three Linux release manifests when signing is enabled. Production signing stays disabled until a hosted rehearsal qualifies the proofs. Approval does not publish a release.
+- Download `scripts/install-release.sh` (unsigned) over HTTPS from the exact release tag in the GitHub repository. It replaces the checksum installer. It verifies a Sigstore-signed manifest before a fresh tarball install and verifies downloaded tarballs, RPMs, and `.deb` packages offline with `--verify-only`. Starting on 2027-06-01 (00:00 UTC), it stops new installs and package verification. Keep the script from the tag you installed to check status or recover a prepared first install offline.
 
 ### Changed
 
 - `rex-gui` and `rex-tui` offer hybrid post-quantum key exchange (`X25519MLKEM768`) first over TLS. The server or TLS proxy chooses the group, so a connection uses hybrid key exchange only when that peer selects it. Both clients still connect to peers that support only classical key exchange.
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
-- Download the unsigned Linux installer over HTTPS from the exact release tag in the GitHub repository. It verifies a signed manifest before a fresh tarball install and can verify downloaded tarballs, RPMs, and `.deb` packages offline. Starting at `2027-06-01` 00:00 UTC, it refuses new installs and package verification. Keep the installer from the tag you installed to check status or recover a prepared first install offline.
 
 ### Fixed
 
@@ -80,8 +80,10 @@ launch is source only; older entries describe development before that launch.
 - Review HTTP and HTTPS links from `rex open` in rex-tui and copy them to the outer terminal's clipboard.
 - Swap, move and balance tiled panes in rex-tui with Ctrl+] then `w`, `M` or `B`.
 - Preview followed Ghostty palettes without catalog entries in Settings and the theme picker.
-- Check install ownership with `scripts/install-local.sh --status`. New
-  source installs record the files they own.
+- Check install ownership with `scripts/install-local.sh --status` and record
+  the files owned by new source installs. The checksum installer leaves
+  receipt-managed destinations alone, requires read permission on both install
+  directories to lock them, and does not offer recoverable updates.
 - Record one sidebar host observer's connection status and scheduled retries in Rex Diagnostics.
 - See refused, unconfirmed and discarded terminal input in the local connection receipt.
 - Swipe sideways with two fingers over a pane to show or hide the sidebar in the Left and Right layouts. Choose Swipe, Alt-swipe or Off in Settings > Interface > Window.

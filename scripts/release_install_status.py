@@ -511,7 +511,7 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
             recovery = "verified"
             if production:
                 if interrupted:
-                    status["guidance"] = ("Use the original trusted installer with your install paths to recover offline. "
+                    status["guidance"] = ("Use the original installer with your install paths to recover offline. "
                                           "There is no earlier release.")
                 else:
                     reason = "production_enrollment"

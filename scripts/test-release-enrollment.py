@@ -1962,7 +1962,7 @@ class ProductionEnrollmentTests(unittest.TestCase):
     def recover(self):
         with redirect_stdout(StringIO()) as output:
             enrollment.offline(self.managed, "--recover", self.pins, rescue=self.rescue, authorize=self.authorize)
-        self.assertIn("Finished enrollment offline", output.getvalue())
+        self.assertIn("Finished first-install recovery offline", output.getvalue())
 
     def status(self, **inputs):
         with patch.object(install_status, "FLATPAK_INFO", self.root / "no-flatpak-info"), \
@@ -1971,6 +1971,24 @@ class ProductionEnrollmentTests(unittest.TestCase):
                 patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")), \
                 self.image.open("rb") as stream:
             return install_status.inspect(stream.fileno(), rescue_digest=self.pins, **inputs)
+
+    def test_committed_installer_refuses_mismatched_enrollment(self):
+        load = runpy.run_path(SCRIPTS / "release/test-rehearsal-bootstrap.py")["load_installer"]
+        with patch.dict(sys.modules):
+            installer = load((SCRIPTS / "install-release.sh").read_bytes())
+        with self.managed.open():
+            self.prepare()
+            prepared = enrollment.read_optional(self.managed, enrollment.PREPARATION)
+        admitted, record = prepared["admission"], prepared["enrollment"]
+        installer.authorize(admitted, record)
+        for label, candidate, binding in (
+            ("policy digest", admitted | {"policy_sha256": "f" * 64}, record),
+            ("profile", admitted | {"profile": "test"}, record),
+            ("discovery digest", admitted, record | {"discovery": self.binding | {"policy_sha256": "f" * 64}}),
+        ):
+            with self.subTest(label=label), self.assertRaises(ValueError) as error:
+                installer.authorize(candidate, binding)
+            self.assertEqual(str(error.exception), enrollment.BLOCKED)
 
     def test_discovery_record_matches_the_reviewed_root_and_cutoff(self):
         data = (SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes()
@@ -2095,7 +2113,7 @@ class ProductionEnrollmentTests(unittest.TestCase):
         self.assertEqual((status["reason"], status["pending"], status["recovery"]),
                          ("interrupted_install", "interrupted", "verified"))
         self.assertEqual(status["actions"], [])
-        self.assertIn("original trusted installer", status["guidance"])
+        self.assertIn("original installer", status["guidance"])
 
         # Move the clock past the policy expiry without requiring verifier tools or writable scratch.
         inputs = {"sigstore-root.json": (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes(),
@@ -2119,7 +2137,7 @@ if __name__ == "__main__":''')
                "REX_OX_BIN": str(self.managed.bin), "XDG_DATA_HOME": str(self.managed.data)}
         result = subprocess.run(["/bin/sh", installer, "--recover"], capture_output=True, text=True, env=env, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Finished enrollment offline", result.stdout)
+        self.assertIn("Finished first-install recovery offline", result.stdout)
         status = self.status(compare_release=lambda *_: self.fail("production update check"))
         self.assertEqual((status["kind"], status["reason"], status["recovery"]),
                          ("generation", "production_enrollment", "verified"))

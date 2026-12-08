@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+import errno
 import hashlib
 import json
 import os
@@ -53,7 +54,12 @@ SNAPSHOT_BASE = "/var/tmp"
 
 
 def open_regular(path, *, protected=False):
-    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb")
+    try:
+        stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb")
+    except OSError as error:
+        if protected and error.errno == errno.ELOOP:
+            raise ValueError(f"Unsafe download file: {path.name}. Use a regular file, not a symlink.") from None
+        raise
     try:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
@@ -149,7 +155,7 @@ def production_policy(tag, commit) -> bytes:
     return (json.dumps(policy, indent=2, sort_keys=True) + "\n").encode("ascii")
 
 
-def sigstore_policy(policy_bytes, root_bytes, *, production=False):
+def sigstore_policy(policy_bytes, root_bytes):
     policy = _json_object(policy_bytes, POLICY_ERROR)
     if (policy.keys() != {"schema", "profile", "expires", "repository", "workflows", "tags", "trusted_root_sha256"}
             or type(policy["schema"]) is not int or policy["schema"] != 1):
@@ -164,7 +170,7 @@ def sigstore_policy(policy_bytes, root_bytes, *, production=False):
         tag, commit = next(iter(policy["tags"].items()))
         if policy_bytes != production_policy(tag, commit):
             raise ValueError(POLICY_ERROR)
-    elif production or policy["profile"] != "test" or policy["repository"] != "release-fixture/rex-ox":
+    elif policy["profile"] != "test" or policy["repository"] != "release-fixture/rex-ox":
         raise ValueError(POLICY_ERROR)
 
     def matches(pattern, value):

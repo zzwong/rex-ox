@@ -23,7 +23,7 @@ FULCIO_OID = "1.3.6.1.4.1.57264.1"
 
 @dataclass(frozen=True)
 class DiscoveryTrust:
-    """Build input from the independent approval channel, never a feed or runtime setting."""
+    """Build input for update verification, never taken from a feed or runtime setting."""
 
     profile: str
     policy: bytes
@@ -32,7 +32,7 @@ class DiscoveryTrust:
 
 
 # The distributed checker binds these inputs, not a path to a policy or root.
-# An independent release review must replace all three before enabling it.
+# Review the policy, root and digest together before enabling production discovery.
 PRODUCTION_DISCOVERY_TRUST = DiscoveryTrust("production", b"", b"", None)
 
 

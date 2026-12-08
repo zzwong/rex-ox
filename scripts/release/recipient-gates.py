@@ -105,7 +105,7 @@ def sandbox(scratch, arch, version, plan):
         "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
         "--dev", "/dev", "--proc", "/proc", "--dir", "/tmp",
         "--ro-bind", SCRIPTS.parent, "/scripts", "--ro-bind", scratch / "cosign", "/tools/cosign",
-        "--ro-bind", INSTALLER, "/bootstrap/rex-ox-install.sh", "--ro-bind", scratch / "manifests", "/manifests",
+        "--ro-bind", INSTALLER, "/release/install-release.sh", "--ro-bind", scratch / "manifests", "/manifests",
         "--ro-bind", scratch / "proofs", "/proofs", "--ro-bind", asset_dir, "/assets",
         "--ro-bind", x86_only, "/x86-only", "--bind", writable, "/var/tmp",
         "--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin", "--setenv", "LC_ALL", "C",
@@ -143,8 +143,8 @@ def confirm(env):
                 or env[f"{prefix}_QUALIFICATION_SHA"] != qualification_digest(binding, arch)):
             raise ValueError(f"A matching {arch} recipient result is required from this attempt.")
     if env["MODE"] == "rehearse":
-        record(env, "GITHUB_STEP_SUMMARY", "## Signed installer rehearsal passed\n\n"
-               "Both native recipients authenticated the signed rehearsal bytes without networking, installed the native "
+        record(env, "GITHUB_STEP_SUMMARY", "## Release installer rehearsal passed\n\n"
+               "Both native recipients verified the signed rehearsal packages without networking, installed the native "
                "tarball from the local handoff, and confirmed the production installer rejects rehearsal proofs. "
                "No release or draft was published.\n")
 
@@ -152,13 +152,16 @@ def confirm(env):
 def main():
     os.umask(0o077)
     env = os.environ.copy()
-    command, *paths = sys.argv[1:]
-    if command == "confirm" and not paths:
+    command, *args = sys.argv[1:]
+    if command == "check-margin" and args in (["release"], ["rehearse"]):
+        require_recipient_margin(args[0])
+        return
+    if command == "confirm" and not args:
         confirm(env)
         return
-    if command != "qualify" or len(paths) != 1:
-        raise ValueError("Use qualify SCRATCH or confirm.")
-    scratch = Path(paths[0])
+    if command != "qualify" or len(args) != 1:
+        raise ValueError("Use check-margin MODE, qualify SCRATCH, or confirm.")
+    scratch = Path(args[0])
     if (scratch.parent != Path(env["RUNNER_TEMP"]).resolve(strict=True)
             or not re.fullmatch(r"release-draft\.[a-z0-9_]{8}", scratch.name)):
         raise ValueError("Use the private directory created by the release handoff preflight.")

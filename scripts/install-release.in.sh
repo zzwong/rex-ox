@@ -8,6 +8,8 @@ if [ ! -f "$0" ]; then
 fi
 python3 -I -B -c '
 import sys
+if sys.version_info < (3, 11):
+    sys.exit("install-release: Python 3.11 or newer is required.")
 message = "install-release: Download the installer to a file first, then run it with sh."
 try:
     with open(sys.argv.pop(1), "rb") as installer:
@@ -24,9 +26,11 @@ exit 0
 # shellcheck disable=SC2317 # Python reads the code from the script file.
 : <<'REX_OX_INSTALL_PYTHON'
 # REX_OX_INSTALL_CODE
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+from datetime import date
 import errno
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -131,7 +135,7 @@ def download(directory, tag, name, limit, description):
         if parts.scheme != "https" or parts.netloc not in ASSET_HOSTS or parts.fragment or not parts.path.startswith("/"):
             break
         destination.unlink()
-    raise ValueError(f"Could not download {name} from {tag}. Check that the signed release is public and has this target.")
+    raise ValueError(f"Could not download {name} from {tag}. Check your direct HTTPS connection and confirm that this release is public for your architecture.")
 
 
 def approved_tag(tag):
@@ -139,6 +143,7 @@ def approved_tag(tag):
         raise ValueError("v1.0.0 is source only. It has no signed Linux packages.")
     if not re.fullmatch(verify.PRODUCTION_TAG, tag):
         raise ValueError("Choose an exact release tag (vX.Y.Z).")
+    verify.check_expiry(date.fromisoformat(verify.PRODUCTION_EXPIRES))
 
 
 def host_arch():
@@ -236,7 +241,8 @@ def install(managed, tag):
                         key = managed.publish_object(staged, version, origin.tarball_sha256, arch, build, exclusive=True)
                     enrollment.prepare(managed, key, origin, policy_sha, RESCUE, discovery=DISCOVERY,
                                        origin_manifest=data, origin_bundle=bundle)
-                    enrollment.offline(managed, "--recover", RECOVERY_PINS, rescue=RESCUE, authorize=authorize)
+                    with redirect_stdout(StringIO()):
+                        enrollment.offline(managed, "--recover", RECOVERY_PINS, rescue=RESCUE, authorize=authorize)
     print(f"Installed Rex Ox {version}. Open rex-gui, rex-tui, or Rex Ox in your desktop launcher.")
     ownership.warn_shadowing(managed.bin)
 
@@ -249,7 +255,7 @@ def offline(managed, action):
             print(f"No Rex Ox release at these paths.\nBin root: {managed.bin}\nData root: {managed.data}")
             return
         if not managed.present():
-            raise ValueError(enrollment.MISSING)
+            raise ValueError("There is no prepared first install to recover. Run --status.")
         with managed.open():
             if action == "--recover" and enrollment.read_optional(managed, enrollment.PREPARATION) is None:
                 raise ValueError("There is no prepared first install to recover. Run --status.")
@@ -291,6 +297,10 @@ if __name__ == "__main__":
         if error.errno == errno.ENOSPC:
             sys.exit("install-release: The disk is full. Free space, then run --status.")
         sys.exit("install-release: Could not read or save an install file. Check your install paths.")
+    except KeyError as error:
+        if error.args == ("HOME",):
+            sys.exit("install-release: Set HOME to your home directory and try again.")
+        sys.exit("install-release: A required field is missing from the install data.")
     except (ValueError, TypeError, RecursionError) as error:
         sys.exit(f"install-release: {error}")
 REX_OX_INSTALL_PYTHON

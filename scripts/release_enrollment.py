@@ -33,8 +33,10 @@ MISSING = ("There is no validated enrollment preparation at these paths. Nothing
            "Leave these files in place and choose empty install roots.")
 MIGRATION_REFUSED = ("Could not authenticate this existing v1 tarball install. Leave the files in place and "
                      "install with the trusted installer into empty bin and data roots.")
-RESCUE_MISMATCH = ("The enrollment evidence does not match: the recovery script is missing or damaged. "
-                   "Leave the files in place and restore a matching backup of both install roots, or choose empty roots.")
+RESCUE_MISMATCH = ("The enrollment evidence does not match: the recovery script is missing or damaged, "
+                   "or the install came from a different installer release. Leave the files in place and use "
+                   "the installer from the tag you installed. You can also restore a matching backup of both "
+                   "install roots or choose empty roots.")
 ACTIONS = {"--status", "--recover", "--confirm", "--rollback", "--previous-bin"}
 
 
@@ -650,7 +652,7 @@ def offline(install, action, digest, *, rescue=None, authorize=None):
             print_preparation_status(install, prepared)
             return
         recover(install, prepared, rescue=rescue)
-        label = "fixture enrollment" if prepared.admitted["profile"] == "test" else "enrollment"
+        label = "fixture enrollment" if prepared.admitted["profile"] == "test" else "first-install recovery"
         print(f"Finished {label} offline. Check --status before opening the clients.")
         return
     # Check the bootstrap records and sealed index even if its files are no

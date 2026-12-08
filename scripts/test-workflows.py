@@ -484,6 +484,13 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         admission = jobs["approved-source"]
         self.assertIn("github.ref_protected", admission)
         self.assertLess(admission.index("Require a protected tag"), admission.index("uses: actions/checkout@"))
+        margin_step = ('      - name: Check installer trust before signing approval\n'
+                       '        env:\n'
+                       '          MODE: ${{ inputs.mode }}\n'
+                       '        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py check-margin "$MODE"\n')
+        self.assertLess(admission.index('scripts/release/approved-source.sh "$MODE" "$INPUT_SHA"'),
+                        admission.index(margin_step))
+        self.assertLess(admission.index(margin_step), admission.index("Require both CI jobs"))
         self.assertIn("      actions: read", admission)
         self.assertEqual(admission.count("GH_TOKEN: ${{ github.token }}"), 2)
         self.assertNotIn("download-artifact", admission + BUILD.read_text())
@@ -853,6 +860,7 @@ esac
         x86, arm = (jobs[name] for name in ("recipient-x86_64", "recipient-aarch64"))
         self.assertEqual(x86.split("    permissions:\n", 1)[1], arm.split("    permissions:\n", 1)[1])
         draft, rehearsal = (jobs[name] for name in ("draft", "rehearsal-complete"))
+        self.assertIn("name: Report complete release installer rehearsal\n", rehearsal)
         self.assertIn("needs: [approved-source, proof-check, recipient-x86_64, recipient-aarch64]", rehearsal)
         self.assertIn("if: ${{ !cancelled() && inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true' }}",
                       rehearsal)
@@ -893,7 +901,9 @@ esac
         self.assertIn("inventory.review_digest(plan, env, environment) != env[\"REVIEW_SHA\"]", gate)
         self.assertIn('"--unshare-net", "--unshare-pid"', gate)
         self.assertIn('"--clearenv", "--setenv", "PATH"', gate)
-        self.assertIn('"--ro-bind", INSTALLER, "/bootstrap/rex-ox-install.sh"', gate)
+        self.assertIn('"--ro-bind", INSTALLER, "/release/install-release.sh"', gate)
+        harness = GATES.with_name("test-rehearsal-bootstrap.py").read_text()
+        self.assertIn('INSTALLER = Path("/release/install-release.sh")', harness)
 
     def load_recipient_gates(self):
         spec = importlib.util.spec_from_file_location("recipient_gates", GATES)
@@ -924,7 +934,10 @@ esac
                         env.update({f"{label}_RECIPIENT_RESULT": "success", f"{label}_RECIPIENT_ATTEMPT": "2",
                                     f"{label}_QUALIFICATION_SHA": gates.qualification_digest(binding, arch)})
                     gates.confirm(env)
-                    self.assertEqual(summary.exists(), mode == "rehearse")
+                    if mode == "rehearse":
+                        self.assertTrue(summary.read_text().startswith("## Release installer rehearsal passed\n\n"))
+                    else:
+                        self.assertFalse(summary.exists())
                     changes = ({"ARM_RECIPIENT_RESULT": "skipped"}, {"X86_RECIPIENT_ATTEMPT": "1"},
                                {"ARM_QUALIFICATION_SHA": env["X86_QUALIFICATION_SHA"]}, {"ARM_QUALIFICATION_SHA": ""},
                                {"PROOF_ATTEMPT": "1"}, {"GITHUB_RUN_ID": "22"}, {"REVIEW_SHA": "c" * 64},
@@ -937,10 +950,11 @@ esac
                     with self.assertRaises(ValueError):
                         gates.confirm(env)
 
-    def test_release_recipient_requires_ninety_days_of_installer_trust(self):
+    def test_release_requires_ninety_days_of_installer_trust_at_each_gate(self):
         gates = self.load_recipient_gates()
         scratch = Path("/fixture/scratch")
         with (patch.object(gates, "PRODUCTION_EXPIRES", "2027-06-01"), patch.object(gates, "datetime") as clock,
+              patch.object(gates.os, "umask"),
               patch.object(gates, "recipient_binding") as binding, patch.object(gates, "recheck") as recheck,
               patch.object(gates.os, "uname", return_value=SimpleNamespace(machine="x86_64")),
               patch.object(gates, "sandbox") as sandbox, patch.object(gates, "record")):
@@ -950,19 +964,26 @@ esac
                                      (datetime(2027, 6, 1, tzinfo=timezone.utc), False)):
                 clock.now.return_value = utc
                 for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-1")):
-                    with self.subTest(utc=utc, mode=mode):
+                    with self.subTest(utc=utc, mode=mode), patch.object(sys, "argv", [str(GATES), "check-margin", mode]):
                         binding.return_value = [mode, tag, "1.2.3", "a" * 40, "21", "2", "b" * 64, "c" * 64]
                         env = {"MODE": mode, "GITHUB_JOB": "recipient-x86_64", "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2"}
                         for arch, label in gates.RECIPIENTS.items():
                             env.update({f"{label}_RECIPIENT_RESULT": "success", f"{label}_RECIPIENT_ATTEMPT": "2",
                                         f"{label}_QUALIFICATION_SHA": gates.qualification_digest(binding.return_value, arch)})
+                        allowed = enough_time or mode == "rehearse"
+                        message = "expires on 2027-06-01 UTC.*90 days"
+                        binding.reset_mock()
+                        if allowed:
+                            gates.main()
+                        else:
+                            self.assertRaisesRegex(ValueError, message, gates.main)
+                        binding.assert_not_called()
                         sandbox.reset_mock()
-                        if enough_time or mode == "rehearse":
+                        if allowed:
                             gates.qualify(scratch, env)
                             sandbox.assert_called_once_with(scratch, "x86_64", "1.2.3", recheck.return_value)
                             gates.confirm(env)
                         else:
-                            message = "expires on 2027-06-01 UTC.*90 days"
                             self.assertRaisesRegex(ValueError, message, gates.qualify, scratch, env)
                             self.assertRaisesRegex(ValueError, message, gates.confirm, env)
                             sandbox.assert_not_called()

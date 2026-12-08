@@ -37,30 +37,27 @@ receipt = packages.receipt
 # Keep these instructions in sync with the tagged installer.
 RECIPIENT_VERIFICATION_NOTES = """### Download the installer from tagged source
 
-Get the installer over HTTPS from the exact tag in the `zzwong/rex-ox` repository on GitHub. Start in an empty directory only you can change. Stop if the download fails. Do not follow redirects or pipe the script into a shell.
+Start in an empty directory only you can change. Download `scripts/install-release.sh` over HTTPS from `{tag}` in `zzwong/rex-ox`. Stop if the download fails. Do not follow redirects or pipe the script into a shell.
 
 ```sh
-tag={tag}
-curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
+curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/{tag}/scripts/install-release.sh"
 ```
 
-The script itself is unsigned. You trust GitHub to serve the tagged source over HTTPS and the maintainers to control that source. Release notes remain editable on immutable releases. If the notes differ, use the instructions in tagged source. Verification does not protect against control of a maintainer's GitHub account.
+You trust GitHub. The installer script itself is unsigned. Anyone who controls a maintainer's GitHub account or can edit this release page can change what you download. Release notes remain editable even on immutable releases; if these notes differ from the tagged source, follow the tagged source. Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification; use a newer release or build from source.
 
-Cosign verifies the manifest signature and Sigstore proof against the pinned root. It checks the GitHub Actions issuer `https://token.actions.githubusercontent.com` and the exact identity for `zzwong/rex-ox`, workflow `.github/workflows/release-linux.yml`, and `refs/tags/{tag}`. After Cosign succeeds, the installer checks the authenticated leaf for source repository ID `1486766547`, source repository owner ID `6979793`, and runner environment `github-hosted`. It requires the source commit from that leaf to match the commit in the signed manifest, then checks the package name and digest against that manifest. It does not look up the live tag during verification.
+The installer verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/{tag}` in `zzwong/rex-ox` on a GitHub-hosted runner against its embedded Sigstore root. It takes the source commit from the verified certificate, checks that the signed manifest carries that commit, and checks the package against the manifest. It does not look up the live tag.
 
-For install and package verification, use system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6). Put the Linux binary for your architecture (`cosign-linux-amd64` or `cosign-linux-arm64`) on `PATH` as `cosign`. The installer checks the native pin before running a private copy. Starting at `2027-06-01` 00:00 UTC, the installer refuses new installs and package verification. Use a newer release with renewed trust inputs or build from source.
+Install system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6) (`cosign-linux-amd64` or `cosign-linux-arm64` on `PATH` as `cosign`). The installer checks Cosign's SHA-256 pin before running a private copy.
 
 ### Install a fresh tarball
 
-Do not use the checksum installer from a `v1.0.0` checkout or the compatibility checksums to install a package.
-
-Install `curl` and, on systems with RPM, Bubblewrap (`bwrap`) for the install ownership check. The script downloads and verifies the native tarball before installing. Its downloads require direct HTTPS access: the script strips proxy environment variables. Use bin and data roots with no existing Rex Ox install. There is no `latest`, update, or migration mode.
+Do not install a package with the `v1.0.0` checksum installer or the checksum files alone. Install `curl` and, on systems with RPM, Bubblewrap (`bwrap`) for the ownership check. Downloads require direct HTTPS (the script strips proxy variables). Use empty Rex Ox bin and data roots. There is no `latest`, update, or migration mode.
 
 ```sh
-sh install-release.sh "$tag"
+sh install-release.sh {tag}
 ```
 
-For offline status and recovery, keep the installer from the tag you installed. If the first install stops, use the installer from the tag you tried to install. Run `--status` first. Use `--recover` only if the install stopped after preparation. Neither command needs Cosign or a network connection, even after the trust review expires. Use the same install roots (`REX_OX_BIN` and `XDG_DATA_HOME` if set):
+Keep `install-release.sh` from `{tag}` for offline status and first-install recovery, using the same `REX_OX_BIN` and `XDG_DATA_HOME` if set. Neither command needs Cosign or network access, even after 2027-06-01. Run `--status` first, and run `--recover` only if the first install stopped after preparation:
 
 ```sh
 sh install-release.sh --status
@@ -69,22 +66,26 @@ sh install-release.sh --recover
 
 ### Verify downloaded packages offline
 
-Download the exact `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` (append `.sigstore.json` to the manifest filename) from the release assets. Set `directory` to the absolute path to a trusted directory without symlinks or `..`. The directory and the three files must be owned by you or root and must not be group- or world-writable. The verifier selects the native architecture and installs nothing. Check a tarball on x86-64 or AArch64 before unpacking:
+Download `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` from the release assets into a private directory owned by you or root and not group- or world-writable. The path must be absolute with no symlinks or `..`, and the three files must have the same ownership and permissions. `--verify-only` selects the native architecture and installs nothing.
+
+Replace `/absolute/path/to/downloads` with your directory path. Check a tarball before unpacking:
 
 ```sh
-sh install-release.sh --verify-only "$tag" "$directory" tar
+sh install-release.sh --verify-only {tag} /absolute/path/to/downloads tar
 ```
 
-For an RPM on Fedora x86-64, or a `.deb` on amd64 Ubuntu or Debian, set `version=${{tag#v}}`. Run the matching pair of commands. The package manager opens the file again; verification does not prevent replacement between the check and installation. Keep the file unchanged and install only that file after verification succeeds.
+For an RPM on Fedora x86-64 or a `.deb` on amd64 Ubuntu or Debian, run the matching block. The package manager opens the file again, so keep the file unchanged between verification and installation:
 
 ```sh
-sh install-release.sh --verify-only "$tag" "$directory" rpm &&
-    sudo dnf install "$directory/rex-ox-${{version}}-1.x86_64.rpm"
+directory=/absolute/path/to/downloads
+sh install-release.sh --verify-only {tag} "$directory" rpm &&
+    sudo dnf install "$directory/{rpm}"
 ```
 
 ```sh
-sh install-release.sh --verify-only "$tag" "$directory" deb &&
-    sudo apt install "$directory/rex-ox_${{version}}-1_amd64.deb"
+directory=/absolute/path/to/downloads
+sh install-release.sh --verify-only {tag} "$directory" deb &&
+    sudo apt install "$directory/{deb_package}"
 ```"""
 RECIPIENT_VERIFICATION_PLACEHOLDER = (
     "**Do not publish: recipient signature verification instructions are pending.** "
@@ -131,8 +132,8 @@ def notes(version, commit, x86_receipt, arm_receipt):
     rpm = f"rex-ox-{version}-1.x86_64.rpm"
     deb_package = f"rex-ox_{version}-1_amd64.deb"
     tag = f"v{version}"
-    recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag) if RECIPIENT_VERIFICATION_NOTES
-                       else RECIPIENT_VERIFICATION_PLACEHOLDER)
+    recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag, rpm=rpm, deb_package=deb_package)
+                       if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
     return f"""These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
 
 Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` was source only and has no signed binary manifests.
@@ -150,12 +151,12 @@ The glibc versions describe the client binaries. The RPM and Debian package mana
 
 ## Verify before installing
 
-| Package | File (`PACKAGE`) | `ARCH KIND` | Signed manifest (`MANIFEST`) |
-|---|---|---|---|
-| x86-64 tarball | `{x86_tar}` | `x86_64 tar` | `{x86}` |
-| AArch64 tarball | `{arm_tar}` | `aarch64 tar` | `{arm}` |
-| Fedora x86-64 RPM | `{rpm}` | `x86_64 rpm` | `{x86}` |
-| amd64 Debian package | `{deb_package}` | `x86_64 deb` | `{deb}` |
+| Package | File (`PACKAGE`) | Signed manifest (`MANIFEST`) |
+|---|---|---|
+| x86-64 tarball | `{x86_tar}` | `{x86}` |
+| AArch64 tarball | `{arm_tar}` | `{arm}` |
+| Fedora x86-64 RPM | `{rpm}` | `{x86}` |
+| amd64 Debian package | `{deb_package}` | `{deb}` |
 
 {recipient_notes}
 
@@ -164,7 +165,7 @@ The glibc versions describe the client binaries. The RPM and Debian package mana
 For extra online checks with GitHub CLI 2.102.0 or later, replace `PACKAGE` with the downloaded package's path:
 
 ```sh
-gh release verify-asset "$tag" PACKAGE --repo {REPO}
+gh release verify-asset {tag} PACKAGE --repo {REPO}
 gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/{tag}
 ```
 

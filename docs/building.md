@@ -113,9 +113,9 @@ receipt and backup details.
 
 ## Binary releases
 
-`v1.0.0` is source only. Do not use the checksum installer from a `v1.0.0`
-checkout or the compatibility checksums to install a package. For a later
-tag with Linux packages, follow
+`v1.0.0` is source only. Do not use the `v1.0.0` checksum installer or the
+checksum files alone to install a package. For a later tag with Linux
+packages, follow
 [Installing a binary release](releasing.md#installing-a-binary-release)
 for prerequisites. Start in an empty directory only you can change and
 replace `vX.Y.Z` with the exact release tag:
@@ -126,19 +126,21 @@ curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/re
 ```
 
 Stop if the download fails. Do not follow redirects or pipe the script
-into a shell. The script itself is unsigned. You trust GitHub to serve
-the tagged source over HTTPS and the maintainers to control that source.
-Release notes remain editable on immutable releases. If the notes differ,
-use the instructions in tagged source. Verification does not protect
-against control of a maintainer's GitHub account.
+into a shell. You trust GitHub. The script itself is unsigned. Anyone who
+controls a maintainer's GitHub account or can edit the release page can
+change what you download. Release notes remain editable on immutable
+releases; follow the tagged source if the notes differ.
 
-The script [verifies the manifest signature and package digest][verify]
-before installing a tarball into empty Rex Ox install roots. Starting at
-`2027-06-01` 00:00 UTC, it refuses new installs and package verification.
-Use a newer release with renewed trust inputs or build from source. There
-is no `latest`, update, or migration mode. For offline `--status` or
-`--recover`, keep the installer from the tag you installed and use the
-original bin and data roots.
+Then install the prerequisites and run the installer as described in
+[Installing a binary release](releasing.md#installing-a-binary-release).
+
+Run `sh install-release.sh "$tag"` to [verify the manifest signature and
+package digest][verify] and install a tarball into empty Rex Ox install
+roots. Starting on 2027-06-01 (00:00 UTC), this installer stops new
+installs and package verification; use a newer release or build from
+source. There is no `latest`, update, or migration mode. For offline
+`--status` or `--recover`, keep the installer from the tag you installed
+and use the original bin and data roots.
 
 For an RPM or `.deb`, use `--verify-only` before running the package
 manager. Give it an absolute directory path without symlinks or `..`.
@@ -385,10 +387,9 @@ source install with `scripts/install-local.sh`.
 
 The status check reads local package databases and recognizes Nix store
 paths. Source installs and signed tarball installs record ownership. A
-missing or mismatched receipt leaves ownership unknown. Historical
-checksum-only and manual installs do not write receipts. The signed
-installer needs read permission on the bin and data directories so it can
-lock them.
+missing or mismatched receipt leaves ownership unknown. Checksum-only and
+manual installs do not write receipts. The release installer needs read
+permission on the bin and data directories so it can lock them.
 
 If an installer reports a collision, choose different roots or back up and
 move the existing Rex Ox files before installing. For an unrecognized install

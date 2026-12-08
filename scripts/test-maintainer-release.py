@@ -1434,39 +1434,36 @@ class DraftTests(DraftFixture):
         notes = release["body"]
         for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
                      "package regression checks on Ubuntu 24.04",
-                     "tag=v1.2.3", "Do not follow redirects or pipe the script into a shell",
-                     "The script itself is unsigned", "You trust GitHub to serve the tagged source over HTTPS",
-                     "Release notes remain editable on immutable releases",
-                     "Cosign verifies the manifest signature and Sigstore proof against the pinned root",
-                     "`zzwong/rex-ox`, workflow `.github/workflows/release-linux.yml`, and `refs/tags/v1.2.3`",
-                     "After Cosign succeeds, the installer checks the authenticated leaf for source repository ID "
-                     "`1486766547`, source repository owner ID `6979793`, and runner environment `github-hosted`",
-                     "the source commit from that leaf to match the commit in the signed manifest",
-                     "does not protect against control of a maintainer's GitHub account",
-                     "checks the native pin before running a private copy",
-                     "Starting at `2027-06-01` 00:00 UTC, the installer refuses new installs and package verification",
-                     "Use a newer release with renewed trust inputs or build from source",
-                     "Do not use the checksum installer from a `v1.0.0` checkout or the compatibility checksums",
-                     "strips proxy environment variables", "keep the installer from the tag you installed",
-                     'sh install-release.sh "$tag"', "sh install-release.sh --status", "sh install-release.sh --recover",
-                     "the absolute path to a trusted directory without symlinks or `..`",
-                     "The directory and the three files must be owned by you or root and must not be group- or world-writable",
-                     "verification does not prevent replacement between the check and installation",
-                     'sh install-release.sh --verify-only "$tag" "$directory" tar',
-                     'sh install-release.sh --verify-only "$tag" "$directory" rpm &&\n'
-                     '    sudo dnf install "$directory/rex-ox-${version}-1.x86_64.rpm"',
-                     'sh install-release.sh --verify-only "$tag" "$directory" deb &&\n'
-                     '    sudo apt install "$directory/rex-ox_${version}-1_amd64.deb"',
-                     "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `x86_64 tar` |",
-                     "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `aarch64 tar` |",
-                     "GitHub CLI 2.102.0 or later", 'gh release verify-asset "$tag" PACKAGE --repo zzwong/rex-ox',
+                     "Do not follow redirects or pipe the script into a shell",
+                     "You trust GitHub. The installer script itself is unsigned.",
+                     "Anyone who controls a maintainer's GitHub account or can edit this release page can change what you download.",
+                     "Release notes remain editable even on immutable releases",
+                     "verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/v1.2.3` in `zzwong/rex-ox`",
+                     "takes the source commit from the verified certificate, checks that the signed manifest carries that commit",
+                     "checks Cosign's SHA-256 pin before running a private copy",
+                     "Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification",
+                     "Do not install a package with the `v1.0.0` checksum installer or the checksum files alone",
+                     "strips proxy variables", "Keep `install-release.sh` from `v1.2.3`",
+                     "sh install-release.sh v1.2.3", "sh install-release.sh --status", "sh install-release.sh --recover",
+                     "owned by you or root and not group- or world-writable",
+                     "The path must be absolute with no symlinks or `..`",
+                     "keep the file unchanged between verification and installation",
+                     "sh install-release.sh --verify-only v1.2.3 /absolute/path/to/downloads tar",
+                     'sh install-release.sh --verify-only v1.2.3 "$directory" rpm &&\n'
+                     '    sudo dnf install "$directory/rex-ox-1.2.3-1.x86_64.rpm"',
+                     'sh install-release.sh --verify-only v1.2.3 "$directory" deb &&\n'
+                     '    sudo apt install "$directory/rex-ox_1.2.3-1_amd64.deb"',
+                     "| Package | File (`PACKAGE`) | Signed manifest (`MANIFEST`) |\n|---|---|---|\n",
+                     "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `rex-ox-1.2.3-linux-x86_64.manifest-v1.json` |",
+                     "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `rex-ox-1.2.3-linux-aarch64.manifest-v1.json` |",
+                     "GitHub CLI 2.102.0 or later", "gh release verify-asset v1.2.3 PACKAGE --repo zzwong/rex-ox",
                      "gh attestation verify PACKAGE --repo zzwong/rex-ox "
                      "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3",
                      "Neither replaces the signed manifest check or authenticates the installer or release notes"):
             self.assertIn(text, notes)
         self.assertEqual([line for line in notes.splitlines() if line.startswith("curl ")], [
             'curl --proto \'=https\' --tlsv1.2 -fO '
-            '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"',
+            '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/scripts/install-release.sh"',
         ])
         for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs",
                      "example.invalid", "SHA256SUMS", ".sha256", "sha256sum", "rex-ox-install.sh",

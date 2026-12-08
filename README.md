@@ -89,16 +89,20 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 
 ## Install a binary release
 
-`v1.0.0` is source only. Do not use the checksum installer from a `v1.0.0` checkout or the compatibility checksums to install a package. For a later tag with Linux packages, see [Binary releases](docs/building.md#binary-releases) for prerequisites. Start in an empty directory only you can change and replace `vX.Y.Z` with the exact release tag:
+`v1.0.0` is source only. Do not use the `v1.0.0` checksum installer or the checksum files alone to install a package. For a later tag with Linux packages, see [Binary releases](docs/building.md#binary-releases) for prerequisites. Start in an empty directory only you can change and replace `vX.Y.Z` with the exact release tag:
 
 ```sh
 tag=vX.Y.Z
 curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
 ```
 
-Stop if the download fails. Do not follow redirects or pipe the script into a shell. The script itself is unsigned. You trust GitHub to serve the tagged source over HTTPS and the maintainers to control that source. Release notes remain editable even on immutable releases; use the instructions in tagged source if the notes differ.
+Stop if the download fails. Do not follow redirects or pipe the script into a shell.
 
-The installer [verifies the signed manifest and checks the package against it](docs/releasing.md#verify-a-sigstore-release-offline). This does not protect against control of a maintainer's GitHub account. Starting at `2027-06-01` 00:00 UTC, this installer refuses new installs and package verification. Use a newer release with renewed trust inputs or build from source.
+Then install the prerequisites and run the installer as described in [Installing a binary release](docs/releasing.md#installing-a-binary-release).
+
+Run `sh install-release.sh "$tag"` to [verify the signed manifest and package](docs/releasing.md#verify-a-sigstore-release-offline) and install a fresh tarball, or use `--verify-only` for downloaded tarballs, RPMs, and `.deb` files.
+
+You trust GitHub. The installer script itself is unsigned. Anyone who controls a maintainer's GitHub account or can edit the release page can change what you download. Release notes remain editable even on immutable releases; follow the tagged source if the notes differ. Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification; use a newer release or build from source.
 
 ## Build from source
 

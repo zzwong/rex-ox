@@ -66,19 +66,28 @@ class BootstrapTests(unittest.TestCase):
         policy = verify.production_policy(TAG, COMMIT)
         self.assertEqual(policy, (json.dumps(model, sort_keys=True, indent=2) + "\n").encode())
         with patch.object(verify, "datetime", ReviewWindow):
-            self.assertEqual(verify.sigstore_policy(policy, root, production=True), model)
+            self.assertEqual(verify.sigstore_policy(policy, root), model)
             for changes in ({"workflows": [".github/workflows/other.yml"]}, {"repository": "release-fixture/rex-ox"},
                             {"tags": {"v1.0.0": COMMIT}}, {"tags": {TAG: COMMIT, "v9.0.2": "b" * 40}},
                             {"expires": "2030-01-01"}, {"trusted_root_sha256": sha256(b"substitute").hexdigest()}):
                 with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "verification policy is invalid"):
-                    verify.sigstore_policy((json.dumps(model | changes, sort_keys=True, indent=2) + "\n").encode(),
-                                           root, production=True)
+                    verify.sigstore_policy((json.dumps(model | changes, sort_keys=True, indent=2) + "\n").encode(), root)
             with self.assertRaisesRegex(ValueError, "verification policy is invalid"):
-                verify.sigstore_policy(policy + b"\n", root, production=True)
+                verify.sigstore_policy(policy + b"\n", root)
         with patch.object(verify, "datetime") as clock:
             clock.now.return_value = datetime.fromisoformat(cutoff).replace(tzinfo=timezone.utc)
             with self.assertRaisesRegex(ValueError, f"expired on {cutoff} UTC.*installer from a newer release"):
-                verify.sigstore_policy(policy, root, production=True)
+                verify.sigstore_policy(policy, root)
+
+    def test_direct_production_verification_refuses_at_cutoff(self):
+        root = (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes()
+        cutoff = verify.PRODUCTION_EXPIRES
+        with patch.object(verify, "datetime") as clock, \
+                patch.object(verify, "_require_blob_proof", side_effect=AssertionError("checked proof after expiry")):
+            clock.now.return_value = datetime.fromisoformat(cutoff).replace(tzinfo=timezone.utc)
+            with self.assertRaisesRegex(ValueError, f"expired on {cutoff} UTC"):
+                verify.verify_sigstore_bytes(b"manifest", b"proof", None, root, Path("cosign"),
+                                            version=TAG[1:], arch="x86_64")
 
     def test_production_commit_refuses_wrong_repo_or_ref(self):
         class UnrecognizedExtension:

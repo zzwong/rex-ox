@@ -225,9 +225,9 @@ The signing verifier pins the public [Sigstore TUF target][sigstore-root]
 The file includes the Fulcio CAs, CT logs, Rekor keys, and timestamp
 authority chain (though the verifier rejects RFC 3161 timestamps). The
 active Fulcio CA chain expires in 2031. The signing trust review expires
-at `2027-06-01` 00:00 UTC. Review root rotation, validity, and the digest
+at 2027-06-01 00:00 UTC. Review root rotation, validity, and the digest
 before renewing it. The offline verifier does not refresh TUF metadata.
-Publish a new release with renewed trust inputs before the cutoff.
+Publish a new release with renewed verification pins before the cutoff.
 
 The signer pins `scripts/release/sigstore-signing-config.json` at SHA-256
 `12c877c486ae518aa1fd8765bb6908233facfcce72a30a9dbaed25d3d3c813b6`.
@@ -260,7 +260,7 @@ Cosign version and Linux architecture digests in `scripts/release_verify.py`.
 Require **Qualify the native x86-64 recipient** and **Qualify the native
 AArch64 recipient** to pass for the same attempt before approving a draft.
 The x86-64 recipient checks the tarball, RPM, and `.deb`; AArch64 checks
-its tarball. **Report complete signed installer rehearsal** requires both
+its tarball. **Report complete release installer rehearsal** requires both
 native results. Rehearsal signatures cannot authenticate a version tag.
 
 ### Approve a Linux release draft
@@ -281,7 +281,7 @@ approval and again before writing. It uses the job token and needs no
 release secret. GitHub applies approval to the draft job's deployment.
 The job refuses an inventory carried over from an earlier attempt.
 
-1. [Enable and confirm release immutability](#binary-packaging-workflow-reference)
+1. [Enable release immutability](#binary-packaging-workflow-reference)
    before dispatch. Dispatch in `release` mode on the reviewed protected
    version tag and approve signing after checking the exact bytes. Never
    use `v1.0.0`.
@@ -430,8 +430,8 @@ list.
 
 Use these steps when a [release](https://github.com/zzwong/rex-ox/releases)
 lists Linux packages for your architecture. `v1.0.0` is source only. Do
-not use the checksum installer from a `v1.0.0` checkout or the
-compatibility checksums to install a package.
+not use the `v1.0.0` checksum installer or the checksum files alone to
+install a package.
 
 Download the installer over HTTPS from `refs/tags/` in `zzwong/rex-ox`
 on GitHub. Start in an empty directory only you can change. Set `tag` to
@@ -443,17 +443,16 @@ curl --proto '=https' --tlsv1.2 -fO "https://raw.githubusercontent.com/zzwong/re
 ```
 
 Stop if the download fails. Do not follow redirects or pipe the script
-into a shell. The script itself is unsigned. You trust GitHub to serve
-the tagged source over HTTPS and the maintainers to control that source.
-Release notes remain editable on immutable releases. If the notes differ,
-use the instructions in tagged source. Verification does not protect
-against control of a maintainer's GitHub account.
+into a shell. You trust GitHub. The script itself is unsigned. Anyone who
+controls a maintainer's GitHub account or can edit the release page can
+change what you download. Release notes remain editable on immutable
+releases; follow the tagged source if the notes differ.
 
 Use system Python 3.11 or newer with `cryptography` and the
 [pinned native Cosign](#verify-a-sigstore-release-offline). The installer
-checks the Cosign pin itself. Starting at `2027-06-01` 00:00 UTC, it
-refuses new installs and package verification. Use a newer release with
-renewed trust inputs or [build from source](building.md#building).
+checks the Cosign pin itself. Starting on 2027-06-01 (00:00 UTC), this
+installer stops new installs and package verification. Use a newer release
+or [build from source](building.md#building).
 
 For a fresh tarball install, install `curl`. The script strips proxy
 environment variables from its downloads and requires direct HTTPS access.
@@ -468,12 +467,16 @@ sh install-release.sh "$tag"
 The script verifies the native tarball before installing both clients in
 `~/.local/bin` (or `REX_OX_BIN`) and the launcher and icons in
 `~/.local/share` (or `XDG_DATA_HOME`). It does not resolve `latest`, update,
-or migrate an install. For offline status and recovery, keep the installer
-from the tag you installed and use the same bin and data roots. If the
-first install stops, use the installer from the tag you tried to install.
-Check `--status` first. Run `--recover` only if it stopped after preparation.
-Neither command needs Cosign or a network connection, even after the trust
-review expires:
+or migrate an install. To install a later release, choose different bin
+and data roots, or back up and move the existing install first as
+described in [Check install ownership](building.md#check-install-ownership).
+
+For offline status and recovery, keep the installer from the tag you
+installed and use the same bin and data roots. If the first install stops,
+use the installer from the tag you tried to install.
+Check `--status` first. Run `--recover` only if it stopped after
+preparation. Neither command needs Cosign or a network connection, even
+after 2027-06-01:
 
 ```sh
 sh install-release.sh --status
@@ -642,8 +645,9 @@ commit in the signed manifest. It does not look up the live tag. The
 installer checks the package name and digest against the signed manifest
 and checks the glibc floor for tarballs. It never downloads trust files or
 a verifier. A test signature cannot prove a production release. A valid
-signature cannot tell you if a newer release exists or protect you against
-control of a maintainer's GitHub account.
+signature cannot tell you whether a newer release exists, and it does not
+protect against control of a maintainer's GitHub account or an edited
+release page.
 
 Install the pinned [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6)
 Linux binary on `PATH` as `cosign`. Use `cosign-linux-amd64` on x86-64 or
@@ -653,8 +657,8 @@ Verification uses private directories under the system's sticky `/var/tmp`,
 regardless of `TMPDIR`. `/var/tmp` needs space for the copy and must allow
 executables to run. The clients do not need Cosign.
 
-Verification failure stops installation. Starting at `2027-06-01` 00:00
-UTC, the installer refuses new installs and package verification. Offline
+Verification failure stops installation. Starting on 2027-06-01 (00:00
+UTC), the installer stops new installs and package verification. Offline
 status and recovery of the original prepared install still work with the
 installer from that tag.
 
@@ -666,11 +670,27 @@ publish if any check fails.
 
 Before expiry or a planned root or workflow rotation, review the new pins
 and qualify an updated installer on both native targets for a new release
-tag. Publish the renewal release before the cutoff. Do not extend expiry
-locally or add trust from release assets. If you suspect a compromise,
-stop signing and installing. Revoke affected forge access and tell
-recipients which releases to avoid. Do not recover an install from
-known-compromised bytes.
+tag. Release mode refuses to proceed when fewer than 90 days remain before
+the installer cutoff. Update these inputs together for a renewal:
+
+- `PRODUCTION_EXPIRES` in `scripts/release_verify.py`.
+- `ROOT_REVIEW_EXPIRES` in `scripts/release/check-proofs.py`.
+- `expires` in `scripts/release/sigstore-discovery-v1.json` and the digest
+  in `PRODUCTION_DISCOVERY_BINDING` in `scripts/release_enrollment.py`.
+- A new pin on its own line in `scripts/recovery-pins-v1.txt`. Never
+  remove old pins.
+- The regenerated `scripts/install-release.sh`.
+- The dates in `README.md`, the docs, `CHANGELOG.md`, and the notes
+  template in `scripts/release/assemble-draft.py`.
+
+An installer with a new expiry or root does not manage installs made by
+an earlier installer. Keep using the installer from your installed tag
+for offline status and recovery. Publish the renewal release before the
+cutoff. Do not extend expiry locally or add trust from release assets.
+
+If you suspect a compromise, stop signing and installing. Revoke affected
+forge access and tell recipients which releases to avoid. Do not recover
+an install from known-compromised bytes.
 
 The Debian and Nix wrappers still require their separately trusted OpenSSH
 inputs. A Sigstore proof does not replace those inputs. A future packaging
@@ -853,7 +873,7 @@ installer does not adopt the files. This is a test-only rehearsal.
 candidate installer in private scratch. It uses Python 3.11+, OpenSSH
 `ssh-keygen` with SSH signature support, disposable Ed25519 keys, and a
 local stand-in for `curl`. The rehearsal does not approve a release or
-replace the [authenticated release installer](#installing-a-binary-release).
+replace the [tagged release installer](#installing-a-binary-release).
 
 The candidate embeds the helpers and signer list from its trusted build
 inputs. For the rehearsal, give `scripts/make-release-installer.py` a
@@ -881,8 +901,8 @@ the local architecture, stops the install. Signature verification
 authenticates the requested release and cannot establish whether a newer
 release exists.
 
-The test installer also supports `--update [vX.Y.Z]`. The authenticated
-release installer does not offer updates. The test installer checks both
+The test installer also supports `--update [vX.Y.Z]`. The tagged release
+installer does not offer updates. The test installer checks both
 clients' `--version` output against the signed manifest before switching.
 It asks you to open both before confirming and never restarts them. See
 [the rehearsal commands](building.md#rehearse-a-signed-tarball-update).
@@ -1000,8 +1020,8 @@ layout, which does not use the historical SVG icon.
 
 The tarball and RPM include `share/doc/rex-ox/THIRD-PARTY-NOTICES.txt`
 (under `/usr` for the RPM). An RPM install that excludes docs still keeps
-both legal files. The authenticated tarball installer exposes the notices
-under `$XDG_DATA_HOME/doc/rex-ox/`. The build generates the file from the
+both legal files. The tagged release installer exposes the notices under
+`$XDG_DATA_HOME/doc/rex-ox/`. The build generates the file from the
 locked target dependency graph and the reviewed inputs in
 `packaging/linux/notices/`. Install the pinned toolchain's `rust-docs`
 component to build a package locally.
