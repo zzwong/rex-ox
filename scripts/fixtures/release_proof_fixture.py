@@ -187,8 +187,8 @@ commonName = supplied
         key_id = digest(log.public("rekor"))
         set_data = canonical({"body": b64(body), "integratedTime": signed, "logID": key_id.hex(), "logIndex": log_index})
         # Two leaves give a real inclusion path, not only a single-leaf checkpoint.
-        # The proof index counts within this tree; a sharded public log gives the
-        # entry a larger global index, which only the signed entry timestamp covers.
+        # The proof index is within this tree. A sharded log gives the entry a
+        # global index across shards, which only the signed entry timestamp covers.
         other = digest(b"\x00unused fixture entry")
         root = digest(b"\x01" + digest(b"\x00" + body) + other)
         note = f"rekor.example.invalid - 123\n2\n{b64(root)}\n"
