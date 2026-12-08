@@ -204,11 +204,6 @@ fn strip_extension<'a>(name: &'a str, extensions: &[&str]) -> &'a str {
     extensions.iter().find_map(|ext| name.strip_suffix(ext)).filter(|stem| !stem.is_empty()).unwrap_or(name)
 }
 
-/// The file name in `path`, without an extension a script would carry.
-fn base(path: &str) -> &str {
-    strip_extension(basename(path), &[".js", ".mjs", ".cjs", ".ts", ".py", ".exe", ".cmd"])
-}
-
 /// The program whose installed console entry point `path` is. A console
 /// entry point is a bare name in a bin directory; `render.py` is a local
 /// file that merely shares a program's word, and a script under
@@ -231,11 +226,12 @@ fn executable_token(path: &str) -> &str {
 }
 
 fn executable(path: &str) -> Option<Evidence> {
-    if let Some(program) = strong_name(base(path)) {
+    let name = executable_token(path);
+    // Keep exact catalog aliases such as `kafka-topics.sh`, without promoting local script stems.
+    if let Some(program) = strong_name(name) {
         return Some(Evidence::Strong(program));
     }
     // Script extensions and version-like parts of a title are not runtime evidence.
-    let name = executable_token(path);
     let runtime =
         Program::named(name).filter(|p| p.spec().runtime_aliases.iter().any(|a| a.eq_ignore_ascii_case(name)));
     let versioned_python = name.split_once('.').is_some_and(|(stem, minor)| {
@@ -249,7 +245,8 @@ fn command(title: &str) -> Option<Evidence> {
     // Only invoked_path is explicitly a path. With whitespace in a title,
     // a runtime basename could instead be part of a command's arguments.
     if path.trim().contains(|c: char| c.is_ascii_whitespace()) {
-        strong_name(base(path)).map(Evidence::Strong)
+        let name = executable_token(path);
+        strong_name(name).map(Evidence::Strong)
     } else {
         executable(path)
     }
@@ -953,6 +950,11 @@ mod tests {
             let p = proc(300, interpreter, interpreter, Some(script));
             assert_eq!(p.program(), Some(runtime), "{script}");
         }
+        // `invoked_path` may name the local script even when `script` is absent.
+        let p = Process { invoked_path: Some("/lab/render.py".into()), ..proc(301, "python3", "python3", None) };
+        assert_eq!(p.program(), Some(Python));
+        assert_eq!(proc(301, "render.py", "/lab/render.py", None).program(), None);
+        assert_eq!(Process { invoked_path: Some("/lab/bin/render".into()), ..p }.program(), Some(Render));
         // An installed console entry point carries no extension.
         assert_eq!(proc(301, "python3", "python3", Some("/usr/bin/render")).program(), Some(Render));
         // Vercel publishes a `micro` HTTP server on npm and installs it under
