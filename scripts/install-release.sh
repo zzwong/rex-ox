@@ -92,8 +92,8 @@ USAGE = """Usage: sh install-release.sh vX.Y.Z
        sh install-release.sh --recover
 
 Install both clients for the exact release tag, or verify local packages offline.
-For verification in a sandbox without /var/tmp, choose a trusted private
-executable directory with --snapshot-dir. Use an absolute path without symlinks.
+In a sandbox without /var/tmp, pass --snapshot-dir DIR using an absolute path
+without symlinks or '..' to a private directory that allows executables to run.
 Use the same bin and data roots for status and first-install recovery.
 REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share."""
 

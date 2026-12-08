@@ -5,6 +5,14 @@ recipe installs the desktop entry, all eight icons, documentation, licenses,
 and third-party notices. It installs no Rex server. It does not look up a
 release or provide a default archive pin.
 
+The binary recipe reuses the qualified Linux release payload. A source
+derivation would need to provision the pinned Rust and Zig toolchains, the
+locked Cargo graph including the GPUI Git revision, the already patched
+vendored trees, and Ghostty plus its locked Zig dependency closure offline.
+It would also need the native build libraries and notice-generation inputs.
+The binary recipe needs a smaller input set, and the ELF fixups make its
+output a separate build to verify.
+
 ## Inputs
 
 - A trusted checkout of `zzwong/rex-ox` at the exact release tag. Follow
@@ -15,16 +23,17 @@ release or provide a default archive pin.
 - An unpacked Nixpkgs tree from [pins.nix](pins.nix), without a `.git`
   directory or local edits. Nix checks the tree against the NAR hash from
   the [Home Manager 26.05 lock file at a fixed revision](https://github.com/nix-community/home-manager/blob/8427ce843886296bcba163ed3c6ed4368a676362/flake.lock).
-- The local `rex-ox-X.Y.Z-linux-x86_64.tar.gz`, its `.manifest-v1.json`, and
-  the corresponding `.manifest-v1.json.sigstore.json` bundle.
+- The local tarball `rex-ox-X.Y.Z-linux-x86_64.tar.gz`, its v1 manifest
+  `rex-ox-X.Y.Z-linux-x86_64.manifest-v1.json`, and its Sigstore bundle
+  `rex-ox-X.Y.Z-linux-x86_64.manifest-v1.json.sigstore.json`.
 - The pinned x86-64 Cosign 3.1.6 binary. Use the reviewed upstream bytes as
   described in [Verify a Sigstore release offline](../../docs/releasing.md#verify-a-sigstore-release-offline).
-  If you need to fetch it before going offline, run
+  To fetch it on x86-64 Linux before going offline (requires `curl`), run
   `python3 -I -B scripts/release/fetch-cosign.py PRIVATE_DIR/cosign` with an
-  existing private directory. Never pass credentials or private keys as Nix
-  inputs; files copied into the Nix store are readable by other users.
-- A local JSON release pins file with the fields below. Use the exact tarball
-  SHA-256 from the authenticated manifest.
+  existing private directory and a new `cosign` filename.
+- A local JSON release pins file with the fields below. Use `X.Y.Z` without
+  a leading `v` and copy the exact tarball SHA-256 from the authenticated
+  manifest. The version must match the checkout's `Cargo.toml`.
 
 ```json
 {
@@ -34,14 +43,23 @@ release or provide a default archive pin.
 }
 ```
 
+All file inputs must be regular files, not symlinks. Sigstore mode trusts
+the tagged `zzwong/rex-ox` checkout (including its unsigned installer and
+recipe files), the pinned Nixpkgs tree, the pinned Cosign binary, and the
+embedded Sigstore root and GitHub Actions release workflow identity. Never
+pass credentials or private keys as Nix inputs; files copied into the Nix
+store are readable by other users.
+
 ## Build offline
 
-Set `tag` to the exact release tag. Put the tarball, manifest, and bundle in
-one trusted directory with their original filenames. Set `downloads` to
-its absolute path and `cosign` to the absolute path of the pinned executable
-named `cosign`. Run this check from the tagged checkout before selecting an
-output, even if Nix has already built it. Use Python 3.11 or newer with
-`cryptography` on the machine running the check.
+Set `tag` to the exact release tag (`vX.Y.Z`). Put the tarball, manifest,
+and bundle in one private directory with their exact filenames. The
+directory and three regular files must be owned by you or root, not group-
+or world-writable, and on an absolute path without symlinks or `..`. Set
+`downloads` to that directory's absolute path and `cosign` to the absolute
+path of the pinned executable named `cosign`. Run this check from the tagged
+checkout before selecting an output, even if Nix has already built it. Use
+Python 3.11 or newer with `cryptography` on the machine running the check.
 
 ```sh
 PATH="$(dirname "$cosign"):$PATH" sh scripts/install-release.sh \
@@ -54,9 +72,12 @@ The tagged installer's expiry policy applies even when you verify offline.
 Selecting a cached Nix output does not repeat these checks.
 
 Set `nixpkgs_tree`, `release_pins`, `archive`, `manifest`, and `bundle` to
-absolute paths. Use a sandbox-enabled Nix daemon. Provision the pinned
-build dependencies first; `nix-build --dry-run` with these inputs lists
-missing store paths. Keep the inputs rooted before going offline.
+absolute paths. All five file inputs (including `cosign`) must be regular
+files, and `archive` must keep its `rex-ox-X.Y.Z-linux-x86_64.tar.gz`
+filename. Use a sandbox-enabled Nix daemon. Before going offline, provision
+the pinned build dependencies; `nix-build --dry-run` with the `--argstr`
+inputs below lists missing store paths. Keep the inputs rooted before
+disconnecting.
 
 ```sh
 nix-build packaging/nix/default.nix \
@@ -67,21 +88,23 @@ nix-build packaging/nix/default.nix \
     --argstr bundle "$bundle" --argstr cosignBinary "$cosign"
 ```
 
-Nix checks the archive hash and the Cosign hash. Inside the sandbox the
-recipe copies the package, manifest, and bundle under their fixed names
-into a private directory. The tagged installer verifies that copy before
-anything unpacks it. The installer checks that the private scratch path
-cannot be replaced by another user. Executables must be allowed there.
-The recipe does not need the host's `/var/tmp`, patch Cosign, or fall back
-on another verifier.
+Nix checks the Nixpkgs NAR hash, the archive name and SHA-256, and the
+Cosign SHA-256. Inside the sandbox, the recipe copies the package, manifest,
+bundle, and Cosign binary into private directories under the build root. The
+tagged installer verifies that copy before anything unpacks it. The
+installer checks that the private scratch path cannot be replaced by another
+user. The sandbox build directory must allow executables to run. The recipe
+does not use the host's `/var/tmp`, patch Cosign, or fall back to OpenSSH.
 
 ## Verify in a guest
 
-Real signed-input qualification is pending until a signed release is
-public. After publication, start a disposable native x86-64 NixOS guest
+No public signed binary release exists yet. Signed-input NixOS qualification
+and signed-release desktop qualification are both pending publication. After
+a signed release is public, start a disposable native x86-64 NixOS guest
 with the pinned inputs and no prior Rex Ox outputs. Disconnect networking.
-Use Bash, Python 3 with `cryptography`, GNU coreutils, and binutils. Run
-from the exact release tag with the published inputs described above:
+Use Bash, Python 3.11 or newer with `cryptography`, GNU coreutils,
+diffutils, and binutils. Run from the exact release tag with the published
+inputs described above:
 
 ```sh
 scripts/test-nix-package.sh --sigstore "$nixpkgs_tree" "$release_pins" \
@@ -90,28 +113,48 @@ scripts/test-nix-package.sh --sigstore "$nixpkgs_tree" "$release_pins" \
 
 The checker verifies the downloaded bytes, builds without substitution or
 remote builders, and rebuilds with `--check`. It reports the output path,
-NAR hash, and runtime closure. It compares `share/` with the verified tarball,
+NAR hash, and runtime closure, and rejects a closure with Rex Server or an
+output with `$out/bin/rex`. It compares `share/` with the verified tarball,
 checks the client ELF interpreter and library search paths, and runs both
-wrapped clients with `--version`, an empty `PATH`, and an empty profile.
-The client ELFs change for the Nix store. This check does not test desktop
-behavior. The x86-64 Cosign executable must run unchanged in the guest and
-sandbox. The recipe does not supply an FHS loader for it.
+wrapped clients with `--version`, an empty `PATH`, and clean home and XDG
+directories. It also checks that tampered, mismatched, missing, and mixed
+inputs fail before packaging. The client ELFs change for the Nix store. This
+check does not test desktop behavior. The recipe does not patch Cosign or
+supply an FHS loader, so the pinned x86-64 Cosign binary must run unchanged
+in the guest and sandbox.
 
 On x86-64 Linux, put the pinned `cosign` on `PATH` and run
-`python3 -I -B scripts/test-nix-inputs.py` with Python `cryptography`,
-OpenSSL, and OpenSSH. The positive tests use a synthetic
-Sigstore authority. Use `scripts/check.sh nix-inputs` to run the same tests
-in the release-proof network sandbox. Neither run qualifies a published
-release or a Nix build.
+`python3 -I -B scripts/test-nix-inputs.py` with Bash, Python 3.11 or newer
+with `cryptography`, OpenSSL, and OpenSSH. The positive tests use a
+synthetic Sigstore authority. Use `scripts/check.sh nix-inputs` (requires
+Bubblewrap) to run the same tests in the release-proof network sandbox.
+Neither run qualifies a published release, a Nix build, or desktop behavior.
 
 ## OpenSSH inputs
 
-For an older local input set, provide `signature` and `allowedSigners` in
-place of `bundle` and `cosignBinary`. Use a separately trusted, public
-allowed-signers file for the `rex-ox-release` principal. Keep its pins and
-signer trust separate from production releases. The recipe rejects mixed
-inputs and never tries OpenSSH after a Sigstore failure. To check this mode
-in a guest, also install OpenSSH and use the six-argument invocation:
+For an older local input set, pass `signature` (the detached OpenSSH
+signature `rex-ox-X.Y.Z-linux-x86_64.manifest-v1.json.sig`) and
+`allowedSigners` (a separately trusted, public allowed-signers file for the
+`rex-ox-release` principal) in place of `bundle` and `cosignBinary`. Both
+must be absolute paths to regular files. Keep its pins and signer trust
+separate from production releases.
+
+OpenSSH mode trusts the supplied `allowedSigners` file, the local checkout,
+and the pinned Nixpkgs tree. It does not run Cosign, check Sigstore proofs
+or workflow identities, or enforce the installer expiry. The recipe rejects
+mixed inputs and never tries OpenSSH after a Sigstore failure.
+
+```sh
+nix-build packaging/nix/default.nix \
+    --option sandbox true --option sandbox-fallback false \
+    --option substitute false --option builders '' --no-out-link \
+    --argstr nixpkgsPath "$nixpkgs_tree" --argstr releasePins "$release_pins" \
+    --argstr archive "$archive" --argstr manifest "$manifest" \
+    --argstr signature "$signature" --argstr allowedSigners "$trusted_signers"
+```
+
+To check this mode in a guest, install OpenSSH (Cosign and Python
+`cryptography` are not required) and use the six-argument invocation:
 
 ```sh
 scripts/test-nix-package.sh "$nixpkgs_tree" "$release_pins" \

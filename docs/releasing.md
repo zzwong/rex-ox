@@ -655,10 +655,13 @@ Linux binary on `PATH` as `cosign`. Use `cosign-linux-amd64` on x86-64 or
 if its digest matches the native pin and removes the copy afterward.
 Verification uses private directories under the system's sticky `/var/tmp`,
 regardless of `TMPDIR`. In a sandbox without `/var/tmp`, `--verify-only`
-accepts `--snapshot-dir DIR` for a private, executable directory. Use an
-absolute path without symlinks. Other users must not be able to replace
-any directory in the path or write into `DIR`. The clients do not need
-Cosign.
+accepts `--snapshot-dir DIR` after the package kind to use an existing
+private directory instead. `DIR` must be owned by you or root and must not
+be group- or world-writable. Use an absolute path without symlinks or `..`.
+Shared writable parent directories must have the sticky bit set. Other
+users must not be able to replace any parent directory or write into `DIR`.
+The snapshot directory needs space for the Cosign copy and must allow
+executables to run. The clients do not need Cosign.
 
 Verification failure stops installation. Starting on 2027-06-01 (00:00
 UTC), the installer stops new installs and package verification. Offline
@@ -695,8 +698,9 @@ If you suspect a compromise, stop signing and installing. Revoke affected
 forge access and tell recipients which releases to avoid. Do not recover
 an install from known-compromised bytes.
 
-The [local Nix recipe](../packaging/nix/README.md) can verify the x86-64
-tarball with Sigstore. The local Debian repack script still requires its
+The [local Nix recipe](../packaging/nix/README.md) verifies the x86-64
+tarball with Sigstore. Signed-input NixOS qualification is pending a
+published release. The local Debian repack script still requires its
 separately trusted OpenSSH inputs. A Sigstore proof does not replace those
 inputs.
 
@@ -1069,12 +1073,13 @@ does not qualify Omarchy or Hyprland desktop behavior.
 
 ### Nix
 
-The [local x86-64 Nix recipe](../packaging/nix/README.md) uses the release
-tarball with a fixed digest, its manifest and Sigstore bundle, and pinned
-Cosign. It preserves the desktop assets and legal files and patches the
-client ELFs for the Nix store. The recipe documents offline checks in a
-sandboxed NixOS guest with preloaded inputs. Signed-input qualification is
-pending publication.
+The [local x86-64 Nix recipe](../packaging/nix/README.md) verifies the
+release tarball with a fixed digest, its manifest and Sigstore bundle, and
+the pinned Cosign binary. It also keeps an explicit OpenSSH mode for older
+local inputs. It preserves the desktop assets and legal files and patches
+the client ELFs for the Nix store. The recipe documents offline checks in a
+sandboxed NixOS guest with preloaded inputs. Signed-input qualification on
+NixOS and default release pins are pending a published signed release.
 
 ### Flatpak
 

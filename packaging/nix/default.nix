@@ -25,8 +25,9 @@ let
     path;
   sigstore = bundle != null && cosignBinary != null && signature == null && allowedSigners == null;
   openSsh = signature != null && allowedSigners != null && bundle == null && cosignBinary == null;
-  release = builtins.fromJSON (builtins.readFile (localFile "release pins" releasePins));
+  release = builtins.fromJSON (builtins.readFile (localFile "release pins file" releasePins));
   inherit (release) version;
+  workspaceVersion = (builtins.fromTOML (builtins.readFile ../../Cargo.toml)).workspace.package.version;
   archiveName = "rex-ox-${version}-linux-${pins.arch}.tar.gz";
   archivePath = localFile "archive" archive;
   manifestPath = localFile "manifest" manifest;
@@ -84,6 +85,8 @@ assert require (
   && builtins.isString (release.sha256 or null)
   && builtins.match "[a-f0-9]{64}" release.sha256 != null
 ) "release pins must specify x86_64, a numeric version and a lowercase SHA-256";
+assert require (version == workspaceVersion)
+  "Use a checkout of tag v${version}. This checkout declares version ${workspaceVersion}.";
 assert require (
   builtins.hashFile "sha256" archivePath == release.sha256 && builtins.baseNameOf archive == archiveName
 ) "local archive name or SHA-256 does not match the release pins";

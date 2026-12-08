@@ -62,7 +62,7 @@ if (doc.get("arch") != "x86_64" or not isinstance(v, str)
 print(v, digest)' <"$pins")
 read -r version expected_digest <<< "$pin_values"
 if [[ ! -f $archive || -L $archive ]]; then
-    echo 'Use a local regular archive file.' >&2
+    echo 'The local archive must be a regular file.' >&2
     exit 1
 fi
 digest=$(sha256sum <"$archive")
@@ -151,6 +151,16 @@ expect_failure 'local archive is missing' "$scratch/missing/${archive##*/}" "$pr
 pin_override arch aarch64 >"$scratch/wrong-arch.json"
 expect_failure 'release pins must specify x86_64' "$archive" "$proof" "$scratch/wrong-arch.json"
 
+wrong_version=0.0.0
+if [[ $version == "$wrong_version" ]]; then wrong_version=0.0.1; fi
+wrong_archive="$scratch/tampered/rex-ox-$wrong_version-linux-x86_64.tar.gz"
+cp -- "$bad_archive" "$wrong_archive"
+wrong_digest=$(sha256sum <"$wrong_archive")
+# Match the basename and digest to the wrong version so only the tag guard rejects these pins.
+printf '{"version":"%s","arch":"x86_64","sha256":"%s"}\n' \
+    "$wrong_version" "${wrong_digest%% *}" >"$scratch/wrong-version.json"
+expect_failure "Use a checkout of tag v$wrong_version" "$wrong_archive" "$proof" "$scratch/wrong-version.json"
+
 bad_proof=$scratch/tampered/proof
 printf 'not a release proof\n' >"$bad_proof"
 if [[ $mode == sigstore ]]; then
@@ -159,16 +169,15 @@ if [[ $mode == sigstore ]]; then
     expect_failure 'release asset digest does not match' "$bad_archive" "$proof" "$scratch/new-digest.json"
     cp -- "$bad_archive" "$scratch/wrong-name.tar.gz"
     expect_failure 'local archive name or SHA-256 does not match' "$scratch/wrong-name.tar.gz" "$proof" "$scratch/new-digest.json"
-    wrong_version=0.0.0
-    if [[ $version == "$wrong_version" ]]; then wrong_version=0.0.1; fi
-    pin_override version "$wrong_version" >"$scratch/wrong-version.json"
-    expect_failure 'local archive name or SHA-256 does not match' "$archive" "$proof" "$scratch/wrong-version.json"
     expect_failure 'release proof could not be verified' "$archive" "$bad_proof" "$pins"
     expect_failure 'local Sigstore bundle is missing' "$archive" "$scratch/missing/bundle" "$pins"
     manifest_input="$scratch/missing/manifest" expect_failure 'local manifest is missing' "$archive" "$proof" "$pins"
     cosign_input="$bad_proof" expect_failure 'Cosign binary does not match' "$archive" "$proof" "$pins"
+    cosign_input="$scratch/missing/cosign" expect_failure 'local Cosign binary is missing' "$archive" "$proof" "$pins"
     expect_failure 'without mixing them' "$archive" "$proof" "$pins" --argstr allowedSigners "$bad_proof"
+    expect_failure 'without mixing them' "$archive" "$proof" "$pins" --argstr signature "$bad_proof"
 else
     expect_failure 'release manifest signature did not verify' "$archive" "$bad_proof" "$pins"
+    expect_failure 'without mixing them' "$archive" "$proof" "$pins" --argstr bundle "$bad_proof"
 fi
 printf 'Rejected invalid %s inputs before payload packaging.\n' "$mode"

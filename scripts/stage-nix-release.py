@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify and stage a local Sigstore tarball for the Nix recipe."""
+"""Verify a local release tarball with Sigstore and stage it for the Nix recipe."""
 
 import os
 from pathlib import Path
@@ -26,7 +26,7 @@ def copy(source, destination, mode):
 
 def stage(version, work, archive, manifest, bundle, cosign):
     if not re.fullmatch(VERSION, version):
-        raise ValueError("Use a numeric release version.")
+        raise ValueError("Use a numeric X.Y.Z release version without a leading v.")
     # Protect the parent before creating files or adding any directory to PATH.
     work = _trusted_snapshot_dir(work, private_leaf=True)
     if os.pathsep in str(work):

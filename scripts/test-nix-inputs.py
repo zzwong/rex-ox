@@ -34,8 +34,8 @@ ARCH = "x86_64"
 COMMIT = "a" * 40
 BASE = f"rex-ox-{VERSION}-linux-{ARCH}"
 
-# Keep the production verifier and its certificate-claim checks. Only the
-# fixture certificate authority, identity and clock differ from the tag's.
+# Keep the production verifier and its certificate-claim checks. Make the
+# default snapshot base unavailable so the fixture needs the explicit path.
 FIXTURE_TRUST = '''
 ROOT = {root!r}
 verify.PRODUCTION_ROOT_SHA256 = {digest!r}
@@ -56,6 +56,8 @@ verify.datetime = FixtureClock
 
 def download(*args, **kwargs):
     raise AssertionError("Local package verification must not download files.")
+
+verify.SNAPSHOT_BASE = "/nonexistent-var-tmp"
 '''
 
 
@@ -255,8 +257,11 @@ class NixInputTests(unittest.TestCase):
         child.mkdir(mode=0o700)
         link = self.work / "symlink"
         link.symlink_to(child, target_is_directory=True)
-        # Safe downloads elsewhere must not make an unsafe scratch path acceptable.
-        for path, unsafe in ((child, shared), (shared, shared), (link, link)):
+        sticky = self.work / "sticky"
+        sticky.mkdir()
+        sticky.chmod(0o1777)
+        # Shared sticky directories are safe parents, but must not be the private leaf.
+        for path, unsafe in ((child, shared), (shared, shared), (link, link), (sticky, sticky)):
             with self.subTest(path=path.name):
                 result = subprocess.run(
                     ["sh", self.installer, "--verify-only", TAG, self.downloads, "tar", "--snapshot-dir", path],
@@ -268,6 +273,7 @@ class NixInputTests(unittest.TestCase):
                 self.assertIn(f"Unsafe signature snapshot directory: {unsafe}", result.stderr)
                 self.assertEqual(list(shared.iterdir()), [child])
                 self.assertEqual(list(child.iterdir()), [])
+                self.assertEqual(list(sticky.iterdir()), [])
 
 
 if __name__ == "__main__":
