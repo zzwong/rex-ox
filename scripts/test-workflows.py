@@ -154,7 +154,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("      PACKAGE_SHA: ${{ github.sha }}\n", header)
         self.assertIn("      HOSTED_RELEASE_DRY_RUN: 'true'\n", header)
         self.assertNotRegex(job, r"environment:|\bneeds:|vars\.|upload-artifact|github\.token|\breceipt\b")
-        checkout, check, start, mise, wait, tar, rpm, notices, cancel, finish = re.split(r"(?m)^      - ", steps)[1:]
+        checkout, check, start, mise, wait, tar, rpm, notices, finish, cancel = re.split(r"(?m)^      - ", steps)[1:]
         self.assertRegex(checkout, r"^uses: actions/checkout@[0-9a-f]{40} # v\d")
         self.assertIn("ref: ${{ github.sha }}\n", checkout)
         self.assertIn("persist-credentials: false\n", checkout)
@@ -164,7 +164,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('VERSION=$(scripts/package-linux.sh --version)', check)
         self.assertIn(">> \"$GITHUB_ENV\"", check)
         self.assertEqual(re.findall(r"scripts/release/build-hosted\.sh (\S+)", steps),
-                         ["check", "setup-start", "setup-wait", "tar", "rpm", "notices", "cancel-jobs", "finish-jobs"])
+                         ["check", "setup-start", "setup-wait", "tar", "rpm", "notices", "finish-jobs", "cancel-jobs"])
         self.assertIn("if: matrix.arch == 'x86_64'", rpm)
         self.assertIn("if: cancelled() && env.VERSION != ''", cancel)
         self.assertIn("if: always() && !cancelled() && env.VERSION != ''", finish)
@@ -177,13 +177,13 @@ class WorkflowTests(unittest.TestCase):
         steps = BUILD.read_text().split("\n    - ")[1:]
         commands = re.findall(r"scripts/release/build-hosted\.sh (\S+)", "\n".join(steps))
         self.assertEqual(commands, ["check", "setup-start", "setup-wait", "deb-baseline", "tar", "rpm",
-                                    "deb", "notices", "receipt", "cancel-jobs", "finish-jobs"])
+                                    "deb", "notices", "receipt", "finish-jobs", "cancel-jobs"])
         start, mise, wait = steps[1:4]
         self.assertIn("build-hosted.sh setup-start", start)
         self.assertTrue(mise.startswith("uses: jdx/mise-action@"))
         self.assertIn("build-hosted.sh setup-wait", wait)
-        self.assertIn("if: cancelled()", steps[-2])
-        self.assertIn("if: always() && !cancelled()", steps[-1])
+        self.assertIn("if: always() && !cancelled()", steps[-2])
+        self.assertIn("if: cancelled()", steps[-1])
         for phase in ("setup-start", "setup-wait", "tar", "rpm", "cancel-jobs", "finish-jobs"):
             self.assertIn(f"exec bash scripts/release/build-hosted.sh {phase}\n", BUILD.read_text())
 
@@ -585,13 +585,13 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
         daemon = root / "daemon"
         daemon.mkdir()
         unrelated = daemon / ("d" * 64)
-        unrelated.write_text(f"io.rex-ox.release-job=rpm.{'d' * 32}\n")
+        unrelated.write_text(f"io.rex-ox.release-job=rpm.{'d' * 32}.{'d' * 32}\n")
         stub("bin/docker", '''
             work=$FIXTURE/rex-ox-candidate/work
             daemon=$FIXTURE/daemon
             case $1 in
                 create)
-                    [[ $2 == --pull=never && $3 == --label && $4 =~ ^io\\.rex-ox\\.release-job=(rpm|tar)\\.[0-9a-f]{32}$ ]]
+                    [[ $2 == --pull=never && $3 == --label && $4 =~ ^io\\.rex-ox\\.release-job=(rpm|tar)\\.[0-9a-f]{32}\\.[0-9a-f]{32}$ ]]
                     label=$4
                     if [[ $label == *=tar.* ]]; then
                         [[ $5 == --interactive && $6 == --platform && $7 == linux/arm64 && $8 == --network=none ]]
@@ -617,6 +617,11 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                     else
                         [[ $* == *' /src/scripts/smoke-linux-rpm.sh --installed-smoke '* ]]
                         id=$(printf 'c%.0s' {1..64})
+                    fi
+                    printf '%s %s\\n' "$id" "$label" >> "$FIXTURE/creates"
+                    if [[ $SCENARIO == late-create && $id == c* ]]; then
+                        # The daemon accepted the request, but the CLI never receives its response.
+                        exec sleep 30
                     fi
                     echo "$label" > "$daemon/$id"
                     if [[ $SCENARIO == create-fail ]]; then exit 34; fi
@@ -658,6 +663,7 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                             for container in "$daemon"/*; do
                                 if [[ $7 == "label=$(<"$container")" ]]; then echo "${container##*/}"; fi
                             done
+                            printf '%s\\n' "$7" >> "$FIXTURE/lookups"
                             ;;
                         rm)
                             [[ $3 == --force && $4 == --volumes && $# -ge 5 ]]
@@ -692,7 +698,7 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                 result = run("rpm", ARCH="x86_64", SCENARIO=scenario)
                 self.assertEqual(result.returncode, status, result.stdout)
                 self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
-                self.assertEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
+                self.assertCountEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
                 self.assertTrue((jobs / "rpm.status").read_text().startswith(f"{status} "))
 
     def test_hosted_rpm_cancellation_joins_and_removes_daemon_owned_containers(self):
@@ -730,7 +736,7 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                         (root / "release").touch()
                 self.assert_hosted_cancelled(root, ("rpm",), [])
                 self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
-                self.assertEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
+                self.assertCountEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
 
     def test_hosted_arm_tar_removes_both_revisions_and_preserves_runtime_stdin(self):
         for phase, ids in (("success", "ef"), ("cancel-r31", "e"), ("cancel-r20", "ef")):
@@ -774,7 +780,7 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                                 self.assertLess(time.monotonic(), until, f"Tar {phase} did not attach")
                                 time.sleep(.02)
                             labels = {(root / "daemon" / (char * 64)).read_text() for char in ids}
-                            self.assertEqual(len(labels), 1)
+                            self.assertEqual(len(labels), len(ids))
                             if phase == "cancel-r31":
                                 step.kill()
                                 step.communicate(timeout=2)
@@ -788,7 +794,7 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                         finally:
                             (root / "release").touch()
                 self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
-                self.assertEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
+                self.assertCountEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
                 for char in ids:
                     script = (root / f"stdin-{char * 64}").read_text()
                     self.assertTrue(script.startswith("set -euo pipefail\n"))
@@ -810,9 +816,6 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                 owner, = jobs.glob("rpm.*.docker")
                 self.assertEqual(owner.read_text(), "closed\n")
                 self.assertEqual(len(list(unrelated.parent.iterdir())), 3)
-                failed = run(action, **env)
-                self.assertEqual(failed.returncode, 1, failed.stdout)
-                self.assertTrue(owner.exists())
                 fail.unlink()
                 (jobs / "rpm.log").unlink()
                 result = run(action, **env)
@@ -820,16 +823,77 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                 self.assertFalse(owner.exists())
                 self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
 
-    def test_hosted_create_lock_deadline_preserves_ambiguous_ownership_for_later_cleanup(self):
+    def test_hosted_final_cleanup_polls_for_timed_out_create(self):
+        for action, interrupt_finish in (("finish-jobs", False), ("cancel-jobs", False), ("cancel-jobs", True)):
+            with self.subTest(action=action, interrupt_finish=interrupt_finish), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stub, run, start, jobs = self.hosted_rpm_fixture(root, "sha256:" + "a" * 64 + "\n")
+                unrelated = self.hosted_docker_daemon(root, stub)
+                stub("bin/timeout", '''
+                    [[ $1 == --foreground && $2 == --kill-after=1s && $3 == 30s && $4 == docker && $5 == create ]]
+                    shift 3
+                    exec /usr/bin/timeout --foreground --kill-after=1s .5s "$@"
+                ''')
+                # Leave cleanup to the final workflow step by making the daemon
+                # unavailable for queries until the build step has returned.
+                unavailable = root / "fail-ls"
+                unavailable.touch()
+                env = {"ARCH": "x86_64", "SCENARIO": "late-create"}
+                result = run("rpm", **env)
+                self.assertEqual(result.returncode, 124, result.stdout)
+                self.assertTrue((jobs / "rpm.reported").exists())
+                creates = (root / "creates").read_text()
+                (earlier, first_label), (late, late_label) = [line.split() for line in creates.splitlines()]
+                self.assertEqual(sorted(p.name for p in unrelated.parent.iterdir()), sorted((unrelated.name, earlier)))
+                unavailable.unlink()
+                lookups = root / "lookups"
+
+                def wait_for_lookup(cleanup):
+                    until = time.monotonic() + 4
+                    while not (lookups.exists() and f"label={late_label}" in lookups.read_text().splitlines()):
+                        if cleanup.poll() is not None:
+                            self.fail(cleanup.communicate()[0])
+                        self.assertLess(time.monotonic(), until, "Cleanup did not look up the timed-out create")
+                        time.sleep(.02)
+
+                if interrupt_finish:
+                    with start("finish-jobs", **env) as finish:
+                        try:
+                            wait_for_lookup(finish)
+                        finally:
+                            finish.kill()
+                            finish.communicate(timeout=5)
+                    self.assertEqual(finish.returncode, -signal.SIGKILL)
+                    lookups.unlink()
+                with start(action, **env) as cleanup:
+                    try:
+                        wait_for_lookup(cleanup)
+                        # Publish only after a lookup has scanned the daemon and missed the container.
+                        (root / "late").write_text(f"{late_label}\n")
+                        (root / "late").replace(unrelated.parent / late)
+                        stdout, _ = cleanup.communicate(timeout=5)
+                    finally:
+                        if cleanup.poll() is None:
+                            cleanup.kill()
+                            cleanup.communicate()
+                self.assertEqual(cleanup.returncode, 0, stdout)
+                self.assertNotEqual(first_label, late_label)
+                self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
+                self.assertCountEqual((root / "removed").read_text().splitlines(), [earlier, late])
+                self.assertEqual((root / "creates").read_text(), creates)
+                self.assertEqual(list(jobs.glob("rpm.*.docker")), [])
+
+    def test_hosted_create_lock_and_reconciliation_deadlines_preserve_ambiguous_ownership(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            stub, run, _, jobs = self.hosted_rpm_fixture(root, "")
+            stub, _, _, jobs = self.hosted_rpm_fixture(root, "")
             unrelated = self.hosted_docker_daemon(root, stub)
             # Hold the lock as if create were stuck after sending the request.
             stub("rpm-fixture", '''
                 exec 9>>"$HOSTED_DOCKER_OWNER.lock"
                 flock -x 9
-                printf 'creating\\n' > "$HOSTED_DOCKER_OWNER"
+                nonce=$(printf 'a%.0s' {1..32})
+                touch "${HOSTED_DOCKER_OWNER%.docker}.$nonce.pending"
                 touch "${HOSTED_DOCKER_OWNER%/*}/cancelled"
                 exec sleep 30
             ''')
@@ -838,27 +902,30 @@ import runpy
 import sys
 runner = runpy.run_path(sys.argv[1])
 runner['Jobs'].CREATE_LOCK_WAIT = .25
-raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm'))
+runner['Jobs'].CREATE_RECONCILE_WAIT = .75
+raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).run(sys.argv[4], ['rpm']))
 """
-            result = subprocess.run([sys.executable, "-I", "-B", "-c", code, HOSTED.with_name("hosted-jobs.py"),
-                                     jobs, root / "rpm-fixture"], text=True, capture_output=True, timeout=4)
+            command = [sys.executable, "-I", "-B", "-c", code, HOSTED.with_name("hosted-jobs.py"),
+                       jobs, root / "rpm-fixture"]
+            result = subprocess.run([*command, "supervise"], text=True, capture_output=True, timeout=4)
             self.assertEqual(result.returncode, 143, result.stderr)
             self.assertIn("timed out waiting for the Docker create lock", result.stderr)
             owner, = jobs.glob("rpm.*.docker")
-            self.assertEqual(owner.read_text(), "creating\n")
-            self.assertFalse((jobs / "rpm.reported").exists())
-            (jobs / "rpm.log").touch()
+            self.assertEqual(owner.read_text(), "open\n")
+            pending, = jobs.glob("rpm.*.pending")
+            # The final step must report unresolved ownership even if the worker was already reported.
+            (jobs / "rpm.reported").touch()
             (jobs / "rpm.lock").touch()
-            env = {"ARCH": "x86_64", "SCENARIO": "success"}
-            first = run("finish-jobs", **env)
-            self.assertIn("Docker create did not confirm its outcome", first.stdout)
-            self.assertTrue(owner.exists())
-            late = unrelated.parent / ("b" * 64)
-            late.write_text(f"io.rex-ox.release-job={owner.stem}\n")
-            result = run("cancel-jobs", **env)
-            self.assertEqual(result.returncode, 1, result.stdout)
+            env = os.environ | {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "FIXTURE": str(root)}
+            result = subprocess.run([*command, "cancel"], text=True, capture_output=True, timeout=4, env=env)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("did not become visible within 0.75s; kept pending ownership", result.stderr)
+            lookups = (root / "lookups").read_text().splitlines()
+            self.assertGreaterEqual(len(lookups), 2)
+            self.assertEqual(set(lookups), {f"label=io.rex-ox.release-job={pending.stem}"})
+            self.assertTrue(pending.exists())
+            self.assertEqual(owner.read_text(), "closed\n")
             self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
-            self.assertTrue(owner.exists())
 
     def test_hosted_native_smoke_runs_the_prepared_image_without_building_or_pulling(self):
         with tempfile.TemporaryDirectory() as temp:

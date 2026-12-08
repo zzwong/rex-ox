@@ -80,13 +80,13 @@ jobs:
       - name: Check the packaged legal files
         run: bash scripts/release/build-hosted.sh notices
 
-      - name: Stop background jobs after cancellation
-        if: cancelled() && env.VERSION != ''
-        run: exec bash scripts/release/build-hosted.sh cancel-jobs
-
       - name: Collect remaining background jobs
         if: always() && !cancelled() && env.VERSION != ''
         run: exec bash scripts/release/build-hosted.sh finish-jobs
+
+      - name: Stop background jobs after cancellation
+        if: cancelled() && env.VERSION != ''
+        run: exec bash scripts/release/build-hosted.sh cancel-jobs
 
   native-arm:
     name: Native AArch64 tarball rehearsal

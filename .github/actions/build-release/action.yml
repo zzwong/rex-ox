@@ -174,14 +174,6 @@ runs:
         retention-days: 5
         if-no-files-found: ignore
 
-    - name: Stop background jobs after cancellation
-      if: cancelled()
-      shell: bash
-      env:
-        ARCH: ${{ inputs.arch }}
-        VERSION: ${{ inputs.version }}
-      run: exec bash scripts/release/build-hosted.sh cancel-jobs
-
     - name: Collect remaining background jobs
       if: always() && !cancelled()
       shell: bash
@@ -189,3 +181,11 @@ runs:
         ARCH: ${{ inputs.arch }}
         VERSION: ${{ inputs.version }}
       run: exec bash scripts/release/build-hosted.sh finish-jobs
+
+    - name: Stop background jobs after cancellation
+      if: cancelled()
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: exec bash scripts/release/build-hosted.sh cancel-jobs

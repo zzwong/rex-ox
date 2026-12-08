@@ -58,6 +58,7 @@ class Interrupted(Exception):
 class Jobs:
     # Allow the helper's create timeout to elapse before killing its client.
     CREATE_LOCK_WAIT = 35
+    CREATE_RECONCILE_WAIT = 10
 
     def __init__(self, directory, script):
         self.directory = Path(directory)
@@ -121,7 +122,33 @@ class Jobs:
                     time.sleep(0.05)
             yield
 
+    def reconcile_docker_create(self, record):
+        pending = record.suffix == ".pending"
+        lookup = ["docker", "container", "ls", "--all", "--quiet", "--no-trunc", "--filter",
+                  f"label={DOCKER_LABEL}={record.stem}"]
+        deadline = time.monotonic() + self.CREATE_RECONCILE_WAIT
+        while True:
+            remaining = deadline - time.monotonic()
+            if pending and remaining <= 0:
+                raise TimeoutError(f"Docker create {record.stem} did not become visible within "
+                                   f"{self.CREATE_RECONCILE_WAIT}s; kept pending ownership")
+            ids = subprocess.check_output(lookup, text=True, timeout=remaining if pending else 30).splitlines()
+            if not pending or ids:
+                break
+            time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+        if any(not re.fullmatch(r"[0-9a-f]{64}", cid) for cid in ids):
+            raise ValueError("Docker returned an invalid container ID")
+        if ids:
+            if pending:
+                # Keep the observation if cleanup is interrupted after Docker removes the container.
+                record = record.rename(record.with_suffix(".created"))
+            subprocess.run(["docker", "container", "rm", "--force", "--volumes", *ids], check=True, timeout=30)
+        record.unlink()
+
     def reconcile_docker(self, name):
+        def report(error):
+            print(f"Linux candidate: could not reconcile {name} containers: {error}.", file=sys.stderr, flush=True)
+
         result = 0
         for owner in self.directory.glob(f"{name}.*.docker"):
             if not re.fullmatch(rf"{name}\.[0-9a-f]{{32}}\.docker", owner.name):
@@ -130,30 +157,24 @@ class Jobs:
                 with self.docker_lock(owner):
                     if not owner.exists():
                         continue
-                    state = owner.read_bytes()
-                    if state == b"unused\n":
+                    # Prevent a worker from issuing another create after cleanup begins.
+                    owner.write_bytes(b"closed\n")
+                    records_ok = True
+                    for record in self.directory.glob(f"{owner.stem}.*"):
+                        if not re.fullmatch(rf"{re.escape(owner.stem)}\.[0-9a-f]{{32}}\.(?:pending|created)",
+                                            record.name):
+                            continue
+                        try:
+                            self.reconcile_docker_create(record)
+                        except (OSError, ValueError, subprocess.SubprocessError) as error:
+                            report(error)
+                            records_ok = False
+                    if records_ok:
                         owner.unlink()
-                        continue
-                    settled = state in (b"created\n", b"closed\n")
-                    if state == b"created\n":
-                        # Prevent a worker from issuing another create after cleanup begins.
-                        owner.write_bytes(b"closed\n")
-                    filter_arg = f"label={DOCKER_LABEL}={owner.stem}"
-                    ids = subprocess.check_output(
-                        ["docker", "container", "ls", "--all", "--quiet", "--no-trunc", "--filter", filter_arg],
-                        text=True, timeout=30,
-                    ).splitlines()
-                    if any(not re.fullmatch(r"[0-9a-f]{64}", cid) for cid in ids):
-                        raise ValueError("Docker returned an invalid container ID")
-                    if ids:
-                        subprocess.run(["docker", "container", "rm", "--force", "--volumes", *ids],
-                                       check=True, timeout=30)
-                    if not settled:
-                        # The daemon may still finish a request whose client did not get a reply.
-                        raise ValueError("Docker create did not confirm its outcome; kept ownership for another cleanup")
-                    owner.unlink()
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                print(f"Linux candidate: could not reconcile {name} containers: {error}.", file=sys.stderr, flush=True)
+                    else:
+                        result = 1
+            except OSError as error:
+                report(error)
                 result = 1
         return result
 
@@ -172,7 +193,7 @@ class Jobs:
         else:
             env = None
             if owner is not None:
-                owner.write_bytes(b"unused\n")
+                owner.write_bytes(b"open\n")
                 env = os.environ | {"HOSTED_DOCKER_OWNER": str(owner)}
             process = subprocess.Popen(["bash", self.script, f"worker-{name}"], start_new_session=True, env=env)
             while not child_exited(process.pid):
