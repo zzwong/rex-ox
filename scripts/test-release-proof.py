@@ -542,6 +542,14 @@ enrollment.publish = publish
             fd = image.fileno()
             args = [sys.executable, "-I", "-B", "-", "--exe-fd", str(fd)]
             def inspect(code):
+                # This test compares baked-in trust with launch overrides. Host
+                # package tools and databases must not decide that outcome.
+                entry = b'sys.modules["release_install_status"].embedded_main'
+                fixture = (b'status = sys.modules["release_install_status"]\n'
+                           b'status.PACKAGE_DATABASES = {}\n'
+                           b'status.PACKAGE_TOOL_PATH = ""\n')
+                self.assertEqual(code.count(entry), 1)
+                code = code.replace(entry, fixture + entry)
                 return json.loads(subprocess.check_output(args, input=code, pass_fds=(fd,), env=env, timeout=12))
 
             proved = inspect(helper.read_bytes())
