@@ -248,6 +248,11 @@ def _verify_blob_signature(data, proof, trusted_root, cosign, *, issuer, identit
     raise ValueError(BUNDLE_ERROR)
 
 
+def github_workflow_options(repository, ref, commit):
+    return ("--certificate-github-workflow-repository", repository, "--certificate-github-workflow-ref", ref,
+            "--certificate-github-workflow-sha", commit)
+
+
 def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, version, arch, kind="tar"):
     """Use validated local trust and policy to verify exact bytes before parsing."""
     if kind == "deb" and arch != "x86_64":
@@ -262,8 +267,7 @@ def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, 
     _verify_blob_signature(
         data, proof, trusted_root, cosign, issuer=GITHUB_ACTIONS_ISSUER,
         identities=(f"https://github.com/{repo}/{workflow}@{ref}" for workflow in policy["workflows"]),
-        certificate_options=("--certificate-github-workflow-repository", repo, "--certificate-github-workflow-ref", ref,
-                             "--certificate-github-workflow-sha", commit),
+        certificate_options=github_workflow_options(repo, ref, commit),
     )
     try:
         if kind == "deb":

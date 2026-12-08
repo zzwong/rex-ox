@@ -3,8 +3,10 @@
 
 import argparse
 from contextlib import ExitStack
+from datetime import date
 from fnmatch import fnmatchcase
 from hashlib import file_digest, sha256
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -27,7 +29,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(SCRIPTS / "fixtures"), str(SCRIPTS)]
 from release_discovery_proof_tests import DiscoveryCases, modern_claims
 import release_manifest
-from release_proof_fixture import Authority, canonical, trusted_root
+from release_proof_fixture import Authority, REPOSITORY as FIXTURE_REPOSITORY, canonical, trusted_root
 from release_verify import COSIGN_SHA256, pinned_cosign
 from update_feed_fixture import Response, helper_call, listing, recorder
 
@@ -884,6 +886,164 @@ exec "{download}" "$@"
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("trust policy is invalid", result.stderr)
+
+
+class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
+    build_fixture_clients = False
+    tag = "rehearsal-linux-007"
+
+    def setUp(self):
+        super().setUp()
+        spec = importlib.util.spec_from_file_location("check_proofs", SCRIPTS / "release/check-proofs.py")
+        self.checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.checker)
+        self.root = self.f.root / "test-trusted-root.json"
+        self.root.write_bytes(trusted_root(self.old))
+        self.enterContext(patch.multiple(self.checker, REPOSITORY=FIXTURE_REPOSITORY,
+                                         ROOT=self.root, ROOT_SHA256=sha256(self.root.read_bytes()).hexdigest(),
+                                         ROOT_REVIEW_EXPIRES=date.max))
+        self.docs = self.f.root / "documents"
+        self.docs.mkdir(mode=0o700)
+        self.records = self.checker.documents(TAG[1:])
+        common = dict(version=TAG[1:], commit=COMMIT, min_glibc="2.39")
+        self.data = {
+            "x86": release_manifest.encode_manifest(**common, arch="x86_64", digests={"tar": "1" * 64, "rpm": "2" * 64}),
+            "arm": release_manifest.encode_manifest(**common, arch="aarch64", digests={"tar": "3" * 64}),
+            "deb": release_manifest.encode_deb_manifest(**common, tar_sha256="1" * 64, sha256="4" * 64),
+        }
+        self.approved = {f"{key.upper()}_MANIFEST_SHA": sha256(raw).hexdigest() for key, raw in self.data.items()}
+        # Use the location the signing job will check, with the real pinned
+        # Cosign and temporary authority instead of live Sigstore services.
+        (self.f.root / "cosign").symlink_to(self.cosign)
+
+    def bundle(self, key, *, tag=None, authority=None, **changes):
+        tag = tag or self.tag
+        claims = modern_claims() | {13: "ASN1:UTF8String:" + COMMIT, 14: f"ASN1:UTF8String:refs/tags/{tag}"}
+        opts = {"workflow": self.checker.WORKFLOW, "fulcio_claims": claims} | changes
+        return (authority or self.old).bundle(self.data[key], tag, **opts)
+
+    def write_set(self, tag=None):
+        for key, (name, _) in self.records.items():
+            (self.docs / name).write_bytes(self.data[key])
+            self.proof(key).write_bytes(canonical(self.bundle(key, tag=tag)))
+
+    def proof(self, key):
+        return self.docs / self.checker.proof_name(self.records[key][0])
+
+    def publish(self, mode="rehearse", tag=None, **overrides):
+        env = self.approved | dict(MODE=mode, TAG=tag or self.tag, VERSION=TAG[1:], SOURCE_SHA=COMMIT,
+                                   GITHUB_OUTPUT=str(self.f.root / "outputs")) | overrides
+        self.checker.publish(self.f.root, env)
+
+    def refused(self, message, **overrides):
+        with self.assertRaisesRegex(ValueError, message):
+            self.publish(**overrides)
+        self.assertFalse((self.f.root / "verified").exists())
+        self.assertFalse((self.f.root / "outputs").exists())
+
+    def test_verified_handoff_is_three_bundles_with_exact_file_hashes(self):
+        self.write_set()
+        self.publish()
+        files = self.f.root / "verified"
+        self.assertEqual(set(files.iterdir()), {files / self.proof(key).name for key in self.records})
+        hashes = []
+        for key in self.records:
+            signed = self.proof(key).read_bytes()
+            self.assertEqual((files / self.proof(key).name).read_bytes(), signed)
+            hashes.append(f"{key}-proof-sha={sha256(signed).hexdigest()}")
+        self.assertEqual((self.f.root / "outputs").read_text().splitlines(), hashes)
+
+    def test_rehearsal_and_production_claims_cannot_substitute_for_each_other(self):
+        self.write_set()
+        self.refused("could not be verified", mode="release", tag=TAG)
+        self.refused("workspace version tag", mode="release")
+        self.refused("workspace version tag", tag=TAG)
+        self.write_set(TAG)
+        self.refused("could not be verified")
+        self.publish(mode="release", tag=TAG)
+
+    def test_stale_pin_extra_file_changed_bytes_and_swapped_proofs_fail(self):
+        self.write_set()
+        with patch.object(self.checker, "ROOT_SHA256", "f" * 64):
+            self.refused("does not match the reviewed SHA-256")
+        with patch.object(self.checker, "ROOT_REVIEW_EXPIRES", date(2020, 1, 1)):
+            self.refused("trust review has expired")
+        extra = self.docs / "extra"
+        extra.touch()
+        self.refused("only the three manifests")
+        extra.unlink()
+        manifest = self.docs / self.records["arm"][0]
+        manifest.write_bytes(self.data["arm"] + b"\n")
+        self.refused("differs from the approved SHA-256")
+        manifest.write_bytes(self.data["arm"])
+        self.proof("arm").write_bytes(self.proof("deb").read_bytes())
+        self.refused("could not be verified")
+
+    def test_wrong_exact_identity_and_claims_or_untrusted_time_fail(self):
+        self.write_set()
+        for name, options in (
+                ("tag", {"tag": "rehearsal-linux-008"}), ("issuer", {"issuer": "https://issuer.example.invalid"}),
+                ("workflow", {"workflow": ".github/workflows/preview.yml"}), ("repo", {"repo": "other-fixture/rex-ox"}),
+                ("legacy commit", {"commit": NEXT_COMMIT}), ("legacy ref", {"source_ref": "refs/heads/main"}),
+                ("legacy repo", {"source_repo": "other-fixture/rex-ox"}),
+                ("untrusted CA", {"authority": self.new}), ("untrusted log", {"log": self.new}),
+                ("no SCT", {"sct": False}), ("outside leaf validity", {"signed": 1704326400})):
+            with self.subTest(name=name):
+                self.proof("arm").write_bytes(canonical(self.bundle("arm", **options)))
+                self.refused("could not be verified")
+        claims = modern_claims() | {13: "ASN1:UTF8String:" + COMMIT, 14: f"ASN1:UTF8String:refs/tags/{self.tag}"}
+        for oid, value in ((12, "ASN1:UTF8String:https://github.com/other-fixture/rex-ox"),
+                           (13, "ASN1:UTF8String:" + NEXT_COMMIT), (14, "ASN1:UTF8String:refs/heads/main"),
+                           (12, None), (13, None), (14, None)):
+            with self.subTest(oid=oid, value=value):
+                self.proof("arm").write_bytes(canonical(self.bundle("arm", fulcio_claims=claims | {oid: value})))
+                self.refused("could not be verified")
+
+    def test_bad_rekor_proofs_and_unqualified_formats_fail(self):
+        self.write_set()
+        signed = self.proof("arm").read_bytes()
+        for changed in ("rekor v2", "only RFC3161", "both timestamp types", "no SET", "bad SET",
+                        "no inclusion", "bad inclusion", "no checkpoint", "bad checkpoint"):
+            with self.subTest(changed=changed):
+                bundle = json.loads(signed)
+                material = bundle["verificationMaterial"]
+                entry, = material["tlogEntries"]
+                inclusion = entry["inclusionProof"]
+                if changed == "rekor v2":
+                    entry["kindVersion"] = {"kind": "hashedrekord", "version": "0.0.2"}
+                elif changed in ("only RFC3161", "both timestamp types"):
+                    material["timestampVerificationData"] = {"rfc3161Timestamps": [{"signedTimestamp": "YQ=="}]}
+                    if changed == "only RFC3161":
+                        entry.pop("inclusionPromise")
+                elif changed == "no SET":
+                    entry.pop("inclusionPromise")
+                elif changed == "bad SET":
+                    entry["inclusionPromise"]["signedEntryTimestamp"] = "YQ=="
+                elif changed == "no inclusion":
+                    entry.pop("inclusionProof")
+                elif changed == "bad inclusion":
+                    inclusion["hashes"] = ["A" * 43 + "="]
+                elif changed == "no checkpoint":
+                    inclusion.pop("checkpoint")
+                elif changed == "bad checkpoint":
+                    checkpoint = inclusion["checkpoint"]
+                    checkpoint["envelope"] = checkpoint["envelope"].replace(" - 123", " - 456")
+                self.proof("arm").write_bytes(canonical(bundle))
+                self.refused("could not be verified")
+
+    def test_summary_reports_unsupported_format_without_copying_raw_proof_fields(self):
+        bundle = self.bundle("arm")
+        bundle["verificationMaterial"] = {
+            "tlogEntries": [{"kindVersion": {"kind": "hashedrekord", "version": "0.0.2"},
+                             "inclusionProof": {"checkpoint": {"envelope": "untrusted body"}}}],
+            "timestampVerificationData": {"rfc3161Timestamps": [{"signedTimestamp": "untrusted body"}]},
+        }
+        raw = canonical(bundle)
+        summary = "\n".join(self.checker.proof_description(raw))
+        for text in ("v0.3+json", "`hashedrekord` / `0.0.2`", "SET: No", "inclusion proof: Yes", "checkpoint: Yes",
+                     "RFC 3161 timestamps: Yes"):
+            self.assertIn(text, summary)
+        self.assertNotIn("untrusted body", summary)
 
 
 def native_recipient_tests(package, commit):
