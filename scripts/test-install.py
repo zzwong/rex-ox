@@ -54,7 +54,7 @@ elif name == "curl":
     status, value = json.loads(Path(os.environ["ROUTES"]).read_text()).get(url, [404, ""])
     if status == 200:
         Path(args[args.index("--output") + 1]).write_bytes(Path(value).read_bytes())
-        if url.endswith(".tar.gz") and os.environ["LATE_COLLISION"]:
+        if url.endswith(".tar.gz") and os.environ["LATE_COLLISION"] == "download":
             collision = Path(os.environ["REX_OX_BIN"]) / "rex-gui"
             collision.parent.mkdir(parents=True)
             collision.write_text("Do not replace this file.\\n")
@@ -63,6 +63,10 @@ elif name == "curl":
 elif name == "cosign":
     log(args, *(Path(path).read_bytes().decode() for path in (args[2], args[4], args[-1])))
     sys.exit(int(os.environ["COSIGN_STATUS"]))
+elif name == "ln":
+    if os.environ["LATE_COLLISION"] == "link" and args[-1].endswith("/rex-gui"):
+        Path(args[-1]).write_text("Do not replace this file.\\n")
+    os.execv(os.environ["LN"], [name, *args])
 elif name == "mv":
     current = Path(os.environ["CURRENT"])
     log(args, os.readlink(current) if current.is_symlink() else None)
@@ -91,10 +95,10 @@ class InstallTests(unittest.TestCase):
         self.mock = self.work / "command"
         self.mock.write_text(f"#!{sys.executable}\n" + MOCK)
         self.mock.chmod(0o755)
-        for name in "curl uname getconf awk mv apt dnf sudo rex-gui rex-tui rex-server".split():
+        for name in "curl uname getconf awk ln mv apt dnf sudo rex-gui rex-tui rex-server".split():
             (self.tools / name).symlink_to(self.mock)
         # Only approved utilities are reachable on PATH, not a real cosign or client.
-        utilities = "cat flock grep gzip head id install jq ln mkdir mktemp readlink realpath rm sha256sum stat tar"
+        utilities = "cat flock grep gzip head id install jq mkdir mktemp readlink realpath rm sha256sum stat tar"
         for name in utilities.split():
             (self.tools / name).symlink_to(self.tool(name))
         self.installer = (SCRIPTS / "install.sh").read_bytes()
@@ -152,7 +156,7 @@ class InstallTests(unittest.TestCase):
         return manifest, sums, package
 
     def run_installer(self, *args, tag=TAG, os_id="generic", arch="x86_64", libc="glibc 2.40",
-                      cosign_status=0, late_collision=False, error=None):
+                      cosign_status=0, late_collision="", umask=0o022, error=None):
         routes, events, os_release = (self.work / name for name in ("routes", "events", "os-release"))
         routes.write_text(json.dumps(self.routes))
         events.write_text("")
@@ -160,13 +164,13 @@ class InstallTests(unittest.TestCase):
         env = dict(PATH=str(self.tools), HOME=str(self.home), TMPDIR=str(self.work),
                    REX_OX_BIN=str(self.bin), XDG_DATA_HOME=str(self.data), CURRENT=str(self.current),
                    ROUTES=str(routes), EVENTS=str(events), OS_RELEASE=str(os_release),
-                   ARCH=arch, LIBC=libc, AWK=self.tool("awk"), MV=self.tool("mv"),
-                   COSIGN_STATUS=str(cosign_status), LATE_COLLISION="yes" if late_collision else "")
+                   ARCH=arch, LIBC=libc, AWK=self.tool("awk"), LN=self.tool("ln"), MV=self.tool("mv"),
+                   COSIGN_STATUS=str(cosign_status), LATE_COLLISION=late_collision)
         command = [self.tool("sh"), "-s", "--", *args]
         if tag is not None:
             command += ["--version", tag]
         result = subprocess.run(command, input=self.installer, capture_output=True, env=env,
-                                cwd=self.work, timeout=10, umask=0o022)
+                                cwd=self.work, timeout=10, umask=umask)
         self.events = [json.loads(line) for line in events.read_text().splitlines()]
         self.assertTrue(all(event[0] in ("curl", "cosign", "mv") for event in self.events), self.events)
         self.requests = [event[1] for event in self.events if event[0] == "curl"]
@@ -323,10 +327,30 @@ class InstallTests(unittest.TestCase):
 
     def test_late_collision_is_not_replaced(self):
         self.publish()
-        self.run_installer(late_collision=True, error="Rex Ox files already exist")
-        self.assertEqual((self.bin / "rex-gui").read_text(), "Do not replace this file.\n")
-        self.assertFalse(os.path.lexists(self.store))
-        self.assertEqual(self.renames, [])
+        for step, error in (("download", "Rex Ox files already exist"),
+                            ("link", "Could not install the link")):
+            with self.subTest(step=step):
+                self.run_installer(late_collision=step, error=error)
+                file = self.bin / "rex-gui"
+                self.assertEqual(file.read_text(), "Do not replace this file.\n")
+                self.assertFalse(os.path.lexists(self.current))
+                self.assertEqual(self.renames, [])
+                file.unlink()
+                self.bin.rmdir()
+
+    def test_umask_cannot_make_created_roots_group_writable(self):
+        self.publish()
+        self.assert_selected(self.run_installer(umask=0o002), TAG)
+        for root in (self.bin, self.data, self.data / "applications"):
+            self.assertEqual(root.stat().st_mode & 0o022, 0)
+
+    def test_rerun_repairs_modified_payload(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer(), TAG)
+        (self.bin / "rex-gui").write_text("Damaged client\n")
+        second = self.assert_selected(self.run_installer(), TAG)
+        self.assertNotEqual(second, first)
+        self.assert_rename(second, first)
 
     def test_install_roots_cannot_overlap_file_destinations(self):
         self.bin = self.data / DESKTOP.removeprefix("share/") / "bin"

@@ -183,7 +183,7 @@ create_dir() (
         parent=${1%/*}
         create_dir "${parent:-/}"
         # Do not follow a directory or symlink a different user just created.
-        mkdir -- "$1" || die "Could not create install directory: $1"
+        (umask g-w,o-w; mkdir -- "$1") || die "Could not create install directory: $1"
     fi
     safe_dir "$1"
 )
@@ -203,8 +203,10 @@ make_link() {
     dest_dir=${1%/*}
     create_dir "$dest_dir"
     user_dir "$dest_dir"
-    check_link "$@"
-    if ! exists "$1"; then ln -sT -- "$store/current/$2" "$1"; fi
+    target=$store/current/$2
+    if ! ln -sT -- "$target" "$1" 2>/dev/null; then
+        [ "$(readlink -- "$1" || :)" = "$target" ] || die "Could not install the link at $1. Keep the existing file or choose empty install roots."
+    fi
 }
 
 lock_tarball_roots() {
@@ -287,6 +289,20 @@ stage_tarball() {
     install -m644 "$scratch/desktop" "$desktop"
 }
 
+matches_staged_tarball() (
+    # The archive digest alone does not tell us whether the installed files changed.
+    awk '/^-/ { print $6 }' "$scratch/members" > "$scratch/files" || return 1
+    while IFS= read -r member; do
+        name=${member#*/}
+        source=$staged/$name
+        installed=$store/$old/$name
+        [ "$(realpath -e -- "$installed" 2>/dev/null)" = "$installed" ] && [ -f "$installed" ] || return 1
+        if [ -x "$source" ] && [ ! -x "$installed" ]; then return 1; fi
+        first=$(sha256sum < "$source") && second=$(sha256sum < "$installed") &&
+            [ "$first" = "$second" ] || return 1
+    done < "$scratch/files"
+)
+
 install_tarball() {
     lock_tarball_roots
     if [ -z "$owned" ]; then
@@ -294,12 +310,14 @@ install_tarball() {
         printf '%s\n' "$bin" > "$store/bin-root"
         owned=yes
     fi
-    if [ -n "$old" ] && [ "$(head -n 1 -- "$store/$old/digest")" = "$expected" ]; then
+    staged=$(mktemp -d "$store/release.XXXXXXXX")
+    stage_tarball
+    digest=$store/$old/digest
+    if [ -n "$old" ] && [ -f "$digest" ] && [ ! -L "$digest" ] &&
+        [ "$(head -n 1 -- "$digest")" = "$expected" ] && matches_staged_tarball; then
         links make_link
         say "Rex Ox $version is already installed."
     else
-        staged=$(mktemp -d "$store/release.XXXXXXXX")
-        stage_tarball
         printf '%s\n' "$expected" > "$staged/digest"
         say "Checking Rex Ox $version before switching the tarball install."
         versions "$staged/bin" > /dev/null
