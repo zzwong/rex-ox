@@ -173,7 +173,7 @@ commonName = supplied
 
     def bundle(self, data, tag="v1.2.3", *, repo=REPOSITORY, workflow=WORKFLOW, issuer=ISSUER,
                commit="a" * 40, source_ref=None, source_repo=None, signed=SIGNED, log=None, fulcio_claims=None,
-               sct=True, duplicate=False):
+               sct=True, duplicate=False, log_index=0):
         log = log or self
         cert = self.leaf(repo, workflow, tag, issuer, commit, source_ref or f"refs/tags/{tag}", source_repo or repo,
                          fulcio_claims, sct, duplicate)
@@ -185,8 +185,10 @@ commonName = supplied
                           "publicKey": {"content": b64((self.path / "leaf.pem").read_bytes())}},
         }})
         key_id = digest(log.public("rekor"))
-        set_data = canonical({"body": b64(body), "integratedTime": signed, "logID": key_id.hex(), "logIndex": 0})
+        set_data = canonical({"body": b64(body), "integratedTime": signed, "logID": key_id.hex(), "logIndex": log_index})
         # Two leaves give a real inclusion path, not only a single-leaf checkpoint.
+        # The proof index is within this tree. A sharded log gives the entry a
+        # global index across shards, which only the signed entry timestamp covers.
         other = digest(b"\x00unused fixture entry")
         root = digest(b"\x01" + digest(b"\x00" + body) + other)
         note = f"rekor.example.invalid - 123\n2\n{b64(root)}\n"
@@ -194,7 +196,7 @@ commonName = supplied
         proof = {"logIndex": "0", "rootHash": b64(root), "treeSize": "2", "hashes": [b64(other)],
                  "checkpoint": {"envelope": checkpoint}}
         return {"mediaType": BUNDLE_TYPE, "verificationMaterial": {"certificate": {"rawBytes": b64(cert)},
-                 "tlogEntries": [{"logIndex": "0", "logId": {"keyId": b64(key_id)}, "kindVersion": kind,
+                 "tlogEntries": [{"logIndex": str(log_index), "logId": {"keyId": b64(key_id)}, "kindVersion": kind,
                                   "integratedTime": str(signed), "canonicalizedBody": b64(body),
                                   "inclusionPromise": {"signedEntryTimestamp": b64(log.sign("rekor", set_data))},
                                   "inclusionProof": proof}]}, "messageSignature": {
