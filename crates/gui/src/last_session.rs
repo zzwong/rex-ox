@@ -311,6 +311,43 @@ mod tests {
     }
 
     #[test]
+    fn loaded_state_projects_only_the_server_and_session_id() {
+        let dir = scratch("resume-allowlist");
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.json");
+        let destination = dir.join("last-session.json");
+        let fixture = rex_core::program_resume::stable_r31_fixture();
+        fs::write(
+            &source,
+            json!({"server": LOCAL, "session_id": "session:lab-alpha", "program_resume": fixture}).to_string(),
+        )
+        .unwrap();
+        let loaded = load_from(&source).unwrap();
+        assert_eq!(loaded, last(LOCAL, "session:lab-alpha"));
+        store_at(&destination, &loaded).unwrap();
+        let stored = fs::read_to_string(&destination).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&stored).unwrap(),
+            json!({"server": LOCAL, "session_id": "session:lab-alpha"}),
+        );
+        for text in [stored, format!("{loaded:?}")] {
+            for private in [
+                "LAB_FAKE_TOKEN",
+                "sk-test-SYNTHETIC-0000",
+                "LAB_ALPHA",
+                "lab=only",
+                "resume-demo",
+                "fixture.py",
+                "--restored",
+                "program_resume",
+            ] {
+                assert!(!text.contains(private), "{text}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn garbage_reads_as_nothing_remembered_and_is_replaced() {
         let dir = scratch("garbage");
         fs::create_dir_all(&dir).unwrap();

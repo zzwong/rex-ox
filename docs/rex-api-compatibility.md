@@ -292,10 +292,23 @@ expiry. The probe tested `undoable_for_secs` with `2` and `0` only.
 ## Revision 31 is not offered
 
 Stable 1.0.1 uses the same close argument at r31 as at r30. The close probe
-does not qualify r31 for general use. At r31 a deliberate Program Resume
-lookup can include environment values retained by a trusted rule. These
-values may contain secrets. Neither client selects r31, even when the server
-offers it.
+does not qualify r31 for general use. Neither client selects r31, even when
+the server offers it.
+
+A trusted rule can retain environment values, which may contain secrets.
+In a Rex Server 1.0.1 lab with a synthetic trusted record, the Program
+Resume lookup returned them as follows:
+
+| Request spelling | r20, r23 | r24, r27, r29, r30 | r31 |
+| --- | --- | --- | --- |
+| Qualified direct method | `revision_too_low` | Records without `env` | Records with `env` |
+| `block.method` with the short name | `revision_too_low` | Records without `env` | Records with `env` |
+| `client.action` with the qualified name | `result.records` with `env` | `result.records` with `env` | `result.records` with `env` |
+
+Both clients refuse all three spellings on generic request paths at every
+revision, before sending them. **Show Program Resume** in `rex-gui` and
+**Inspect Program Resume** in `rex-tui` send the direct lookup and drop
+`env` while decoding the reply.
 
 ## Shared host edits
 

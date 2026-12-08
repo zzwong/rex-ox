@@ -23,6 +23,7 @@ launch is source only; older entries describe development before that launch.
 ### Fixed
 
 - **About Rex Ox**, the detail pane and target picker in **Rex Ox Diagnostics**, the workspace sidebar, **Activity**, and onboarding show draggable scrollbars when content does not fit. The light and dark theme strips in onboarding scroll horizontally.
+- **Rex API** in **Rex Ox Diagnostics** refuses Program Resume details lookups, including wrapped actions, and hides them from completions. Both clients also refuse these lookups when a key binding, palette row or other generic request sends them, and show a refusal instead. **Show Program Resume** and **Inspect Program Resume** discard environment data before a reply reaches the view.
 - **Settings** shows draggable scrollbars where content does not fit, including in the page and sidebar.
 - The sidebars in **Settings** and **Rex Ox Diagnostics** follow the rounded window corners when Rex Ox draws the window frame. The dim background behind **Settings** dialogs stays inside all four rounded corners.
 - The local Nix recipe now builds with the Nix sandbox enabled. Signature verification now writes its temporary signature copy in the sandbox build directory instead of `/var/tmp`.

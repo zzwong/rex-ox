@@ -1,0 +1,67 @@
+{
+  "direct_reply": {
+    "records": [
+      {
+        "owner": {"pid": 1234, "name": "resume-demo"},
+        "program": "resume-demo",
+        "cwd": "/home/dev",
+        "reported_at": "2000-01-01T00:00:00Z",
+        "chosen": true,
+        "trusted": true,
+        "rule": "resume_demo",
+        "command": ["resume-demo", "-I", "fixture.py", "--restored"],
+        "env": ["LAB_ALPHA=lab=only", "LAB_FAKE_TOKEN=sk-test-SYNTHETIC-0000"]
+      }
+    ]
+  },
+  "action_reply": {
+    "client_actions": [],
+    "result": {
+      "records": [
+        {
+          "owner": {"pid": 1234, "name": "resume-demo"},
+          "program": "resume-demo",
+          "cwd": "/home/dev",
+          "reported_at": "2000-01-01T00:00:00Z",
+          "chosen": true,
+          "trusted": true,
+          "rule": "resume_demo",
+          "command": ["resume-demo", "-I", "fixture.py", "--restored"],
+          "env": ["LAB_ALPHA=lab=only", "LAB_FAKE_TOKEN=sk-test-SYNTHETIC-0000"]
+        }
+      ]
+    }
+  },
+  "live_event": {
+    "type": "event",
+    "seq": 1,
+    "payload": {
+      "type": "session_event",
+      "payload": {
+        "session_id": "session:00000000-0000-7000-8000-000000000001",
+        "event": {
+          "type": "block_event",
+          "payload": {
+            "block_id": "block:00000000-0000-7000-8000-000000000001",
+            "creator_name": "com.superlogical.terminal",
+            "name": "program_resume_changed",
+            "payload": {
+              "reason": "report",
+              "records": [
+                {
+                  "owner": {"pid": 1234, "name": "resume-demo"},
+                  "program": "resume-demo",
+                  "cwd": "/home/dev",
+                  "reported_at": "2000-01-01T00:00:00Z",
+                  "chosen": true,
+                  "trusted": true,
+                  "rule": "resume_demo"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

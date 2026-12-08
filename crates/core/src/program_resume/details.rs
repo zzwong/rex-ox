@@ -1,22 +1,11 @@
-use std::{fmt, future::Future};
+use std::fmt;
 
-use serde_json::{Value, json};
-use tokio::time::{Instant, timeout_at};
+use serde_json::Value;
 
-use super::{MAX_RECORDS, MIN_REVISION, Record, RecordContext};
-use crate::control::{Control, is_method_missing};
-
-const METHOD: &str = "com.superlogical.terminal.program_resume_records";
+use super::{MAX_RECORDS, Record, RecordContext};
 const MAX_COMMAND_ITEMS: usize = 64;
 const MAX_ITEM_BYTES: usize = 16 * 1024;
 const MAX_COMMAND_BYTES: usize = 64 * 1024;
-
-/// Both ways of calling the method return arguments that do not belong in a
-/// general-purpose request log.
-pub fn is_details_request(method: &str, payload: &Value) -> bool {
-    method == METHOD
-        || method == "block.method" && matches!(payload["method"].as_str(), Some("program_resume_records" | METHOD))
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandKind {
@@ -48,7 +37,7 @@ pub struct Details {
 }
 
 impl Details {
-    pub(super) fn decode(wire: &Value, revision: u64) -> Option<Self> {
+    pub(crate) fn decode(wire: &Value, revision: u64) -> Option<Self> {
         let records = wire.get("records")?.as_array()?;
         if records.len() > MAX_RECORDS {
             return None;
@@ -91,50 +80,6 @@ impl Budget {
         let item = item.as_str()?;
         self.bytes = self.bytes.checked_sub(item.len())?;
         (item.len() <= MAX_ITEM_BYTES).then_some(item)
-    }
-}
-
-impl Control {
-    /// Returns true once the server has reported that the details method is missing.
-    pub fn program_resume_details_refused(&self, connection: u64) -> bool {
-        self.program_resume().details_refused(connection)
-    }
-
-    /// Starts one deliberate, connection-pinned lookup. There is no lookup on
-    /// older revisions, and no retry. Errors may include server-supplied text;
-    /// do not let it or the raw result reach the caller's diagnostics.
-    pub fn request_program_resume(
-        &self,
-        connection: u64,
-        session: &str,
-        block: &str,
-    ) -> Option<impl Future<Output = Option<Details>> + Send + use<>> {
-        let revision = self.connection_info()?.revision;
-        if revision < MIN_REVISION || self.connection() != connection || self.program_resume_details_refused(connection)
-        {
-            return None;
-        }
-        let deadline = Instant::now() + self.deadline(METHOD);
-        let response = self.request_on_connection(
-            connection,
-            METHOD,
-            json!({
-                "session_id": session, "block_id": block, "args": {}
-            }),
-        );
-        let model = self.program_resume().clone();
-        Some(async move {
-            let result = timeout_at(deadline, response).await.ok()?;
-            // A ready response can win a timeout poll after the deadline.
-            if Instant::now() >= deadline {
-                return None;
-            }
-            // Other refusals can apply to just this pane, not the whole connection.
-            if result.as_ref().is_err_and(is_method_missing) {
-                model.refuse_details(connection);
-            }
-            Details::decode(&result.ok()?, revision)
-        })
     }
 }
 

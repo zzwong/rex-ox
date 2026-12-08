@@ -364,6 +364,35 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn clipboard_reports_read_only_the_local_display_environment_allowlist() {
+        let requested = std::cell::RefCell::new(Vec::new());
+        let r = from_parts(
+            |key| {
+                requested.borrow_mut().push(key.to_owned());
+                match key {
+                    "LAB_FAKE_TOKEN" => Some("sk-test-SYNTHETIC-0000".into()),
+                    "LAB_ALPHA" => Some("lab=only".into()),
+                    _ => None,
+                }
+            },
+            None,
+            None,
+            SOCKET_PATH,
+            true,
+            true,
+        );
+        assert_eq!(*requested.borrow(), ["XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP"],);
+        let baseline = from_parts(|_| None, None, None, SOCKET_PATH, true, true);
+        assert_eq!(r.version_info(), baseline.version_info());
+        assert_eq!(r.debug_info(), baseline.debug_info());
+        for text in [r.version_info(), r.debug_info()] {
+            for private in ["LAB_FAKE_TOKEN", "sk-test-SYNTHETIC-0000", "LAB_ALPHA", "lab=only"] {
+                assert!(!text.contains(private), "{text}");
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn debug_info_shows_only_the_transport_for_each_address_form() {
         for (address, label) in [
             ("./fixture/private/rex.sock", "This Computer (Unix socket)"),

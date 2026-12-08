@@ -505,6 +505,51 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn private_event_fields_never_enter_generic_fanout() {
+    let wire = stable_r31_fixture();
+    let mut with_env = wire["live_event"].clone();
+    let row = &mut event_payload(&mut with_env)["records"][0];
+    row["env"] = wire["direct_reply"]["records"][0]["env"].clone();
+    row["future-field-canary"] = json!(true);
+    let mut malformed = with_env.clone();
+    malformed["seq"] = json!(2);
+    event_payload(&mut malformed)["records"][0]["env"] = json!({"malformed-env-canary": [2, null]});
+    let mut invalid_creator = malformed.clone();
+    invalid_creator["seq"] = json!(3);
+    invalid_creator["payload"]["payload"]["event"]["payload"]["creator_name"] = json!({});
+
+    for revision in [23, 30] {
+        let mut fixture = Fixture::connect(revision, Client::App).await;
+        let model = fixture.ctl.program_resume().clone();
+        fixture.deliver(vec![with_env.clone(), malformed.clone(), invalid_creator.clone()]).await;
+        let state = model.state(SESSION, BLOCK);
+        if revision == 23 {
+            assert_eq!(state, State::Unsupported);
+        } else {
+            let details = Details::decode(&wire["direct_reply"], 31).unwrap();
+            assert_eq!(state, State::Present { seq: 2, reason: Reason::Report, records: details.records });
+        }
+        let debug = format!("{model:?} {state:?}");
+        for canary in [
+            "LAB_ALPHA",
+            "lab=only",
+            "LAB_FAKE_TOKEN",
+            "sk-test-SYNTHETIC-0000",
+            "malformed-env-canary",
+            "future-field-canary",
+        ] {
+            assert!(!debug.contains(canary));
+        }
+        fixture.close().await;
+    }
+
+    let model = Model::default();
+    model.connect(2, 30);
+    assert!(observe(&model, 1, &with_env));
+    assert_eq!(model.state(SESSION, BLOCK), State::Unknown);
+}
+
+#[tokio::test]
 async fn selected_r23_and_tui_ignore_resume_and_send_no_request() {
     for (revision, client, expected) in [(23, Client::App, State::Unsupported), (24, Client::Tui, State::Unknown)] {
         let mut fixture = Fixture::connect(revision, client).await;

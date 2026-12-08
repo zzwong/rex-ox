@@ -53,4 +53,16 @@ includes it only at r27. A report with changed arguments has `reported_command`
 in the r25 lookup but not the r24 lookup. The r27 pair also shows an OSC
 report that was chosen but not trusted.
 
+## Stable replies with retained environment values
+
+`stable-1.0.1-r31.json` contains scrubbed shapes from a Linux Rex Server
+1.0.1 lab with a synthetic trusted report. `direct_reply` is the r31
+response payload. At r30 the same call omits `env`. `action_reply` is the
+`client.action` response payload for the qualified lookup name. It has
+`result.records` with the same `env` at both r30 and r31. `live_event` is the
+control event envelope. The event omits both `command` and `env` at both
+pins. The IDs, owner, path and timestamp are synthetic. The environment
+and arguments are test data. Decoder tests use the r31 shape without
+raising the revision the clients offer.
+
 [events]: https://www.superlogical.com/rex/docs/reference/events#terminal-events

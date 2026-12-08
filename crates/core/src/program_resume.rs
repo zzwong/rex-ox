@@ -12,10 +12,32 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 mod details;
-pub use details::{Arguments, CommandKind, Details, is_details_request};
+pub use details::{Arguments, CommandKind, Details};
 mod timestamp;
 
-const MIN_REVISION: u64 = 24;
+pub(crate) const MIN_REVISION: u64 = 24;
+pub(crate) const METHOD: &str = "com.superlogical.terminal.program_resume_records";
+pub(crate) const LOOKUP_REFUSAL: &str = "Open Program Resume from the workspace to look up arguments.";
+
+/// Direct lookup names do not belong in general-purpose API completions.
+pub fn is_details_method(method: &str) -> bool {
+    let method = method.trim();
+    method.eq_ignore_ascii_case(METHOD) || method.eq_ignore_ascii_case("program_resume_records")
+}
+
+/// Only the dedicated inspector may query records. The wrappers can return
+/// private fields even when the negotiated revision omits them from direct replies.
+pub fn is_details_request(method: &str, payload: &Value) -> bool {
+    let method = method.trim();
+    let field = if method.eq_ignore_ascii_case("block.method") {
+        "method"
+    } else if method.eq_ignore_ascii_case("client.action") {
+        "action"
+    } else {
+        return is_details_method(method);
+    };
+    payload[field].as_str().is_some_and(is_details_method)
+}
 const MAX_RECORDS: usize = 8;
 const MAX_NAME_BYTES: usize = 128;
 
@@ -451,6 +473,12 @@ struct Entry {
     seq: u64,
     update: u64,
     snapshot: Snapshot,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn stable_r31_fixture() -> Value {
+    serde_json::from_str(include_str!("../tests/fixtures/program_resume/stable-1.0.1-r31.json")).unwrap()
 }
 
 #[cfg(test)]

@@ -1,13 +1,17 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tokio_tungstenite::{accept_hdr_async, tungstenite::Message};
 
 use super::*;
 use crate::{
-    control::tests::{select_protocol, welcome},
-    program_resume::{Refusal, Source},
+    control::{
+        Control,
+        tests::{select_protocol, welcome},
+    },
+    program_resume::{METHOD, Refusal, Source, is_details_method, is_details_request},
 };
 
 const SESSION: &str = "session:00000000-0000-7000-8000-000000000001";
@@ -23,13 +27,62 @@ fn captured() -> Value {
 }
 
 #[test]
-fn both_lookup_forms_are_private_to_the_card() {
-    assert!(is_details_request(METHOD, &Value::Null));
-    for alias in ["program_resume_records", METHOD] {
-        assert!(is_details_request("block.method", &json!({"method": alias})));
+fn every_lookup_name_is_private_to_the_inspector() {
+    for name in ["program_resume_records", METHOD] {
+        for spelling in [name.to_owned(), format!(" \t{}\n", name.to_ascii_uppercase())] {
+            assert!(is_details_method(&spelling));
+            assert!(is_details_request(&spelling, &Value::Null));
+            assert!(is_details_request(" BLOCK.METHOD ", &json!({"method": spelling})));
+            assert!(is_details_request(" CLIENT.ACTION ", &json!({"action": spelling})));
+        }
     }
-    assert!(!is_details_request("block.method", &json!({"method": "program_status"})));
-    assert!(!is_details_request("server.status", &Value::Null));
+    let escaped = serde_json::from_str(r#"{"action": "program_resume_\u0072ecords"}"#).unwrap();
+    assert!(is_details_request("client.action", &escaped));
+    for (method, payload) in [
+        ("other.program_resume_records", Value::Null),
+        ("program_resume_records_extra", Value::Null),
+        ("block.method", json!({"method": "program_status", "action": METHOD})),
+        ("client.action", json!({"action": "fixture.program_resume_records", "method": METHOD})),
+        ("client.action", json!({"action": [METHOD]})),
+        ("block.method", json!({"args": {"method": METHOD}})),
+        ("server.status", json!({"method": METHOD, "action": METHOD})),
+    ] {
+        assert!(!is_details_request(method, &payload));
+    }
+}
+
+#[test]
+fn environment_and_unknown_fields_do_not_enter_decoded_details() {
+    let wire = crate::program_resume::stable_r31_fixture();
+    let mut reply = wire["direct_reply"].clone();
+    let env = reply["records"][0].as_object_mut().unwrap().remove("env").unwrap();
+    let r30 = Details::decode(&reply, 30).unwrap();
+    let r31 = Details::decode(&wire["direct_reply"], 31).unwrap();
+    let wrapped = Details::decode(&wire["action_reply"]["result"], 30).unwrap();
+    assert_eq!(r30.records, r31.records);
+    assert_eq!(r30.records, wrapped.records);
+    assert_eq!(r31.arguments[0].lines, ["-I", "fixture.py", "--restored"]);
+
+    reply["records"][0]["future"] = json!({"future-field-canary": "x".repeat(900_000)});
+    reply["records"][0]["reported_command"] = json!(["resume-demo", "normal\nargument"]);
+    for env in [env, Value::Null, json!([]), json!({"malformed-env-canary": [null, 3]})] {
+        reply["records"][0]["env"] = env;
+        let decoded = Details::decode(&reply, 31).unwrap();
+        assert_eq!(decoded.records, r30.records);
+        assert_eq!(decoded.arguments[0].lines, r31.arguments[0].lines);
+        assert_eq!(decoded.arguments[1].lines, ["normal\\nargument"]);
+        let output = format!("{decoded:?} {:?} {:?}", decoded.arguments[0].lines, decoded.arguments[1].lines);
+        for canary in [
+            "LAB_ALPHA",
+            "lab=only",
+            "LAB_FAKE_TOKEN",
+            "sk-test-SYNTHETIC-0000",
+            "malformed-env-canary",
+            "future-field-canary",
+        ] {
+            assert!(!output.contains(canary));
+        }
+    }
 }
 
 #[test]
