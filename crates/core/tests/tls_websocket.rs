@@ -7,7 +7,7 @@ use rex_core::{
 };
 use rustls::{
     NamedGroup, ServerConfig,
-    crypto::aws_lc_rs,
+    crypto::{SupportedKxGroup, aws_lc_rs},
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     server::Acceptor,
 };
@@ -48,11 +48,16 @@ async fn websocket_offers_hybrid_key_exchange_first() {
 async fn websocket_certificate_roots() {
     if let Ok(case) = std::env::var(CASE) {
         let expected = match case.as_str() {
-            "file" | "classical-file" | "dir" | "partial" => None,
+            "file" | "hybrid-file" | "classical-file" | "dir" | "partial" => None,
             "default" | "unreadable" => Some("UnknownIssuer"),
             _ => panic!("unknown test case: {case}"),
         };
-        check_connections(expected, case == "classical-file").await;
+        let only_group = match case.as_str() {
+            "hybrid-file" => Some(aws_lc_rs::kx_group::X25519MLKEM768),
+            "classical-file" => Some(aws_lc_rs::kx_group::X25519),
+            _ => None,
+        };
+        check_connections(expected, only_group).await;
         return;
     }
 
@@ -61,6 +66,7 @@ async fn websocket_certificate_roots() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls");
     for (case, file, dir) in [
         ("file", Some("ca/root.pem"), None),
+        ("hybrid-file", Some("ca/root.pem"), None),
         ("classical-file", Some("ca/root.pem"), None),
         ("dir", None, Some("ca")),
         ("partial", Some("missing.pem"), Some("ca")),
@@ -92,15 +98,12 @@ async fn websocket_certificate_roots() {
     }
 }
 
-async fn check_connections(expected: Option<&str>, classical_only: bool) {
+async fn check_connections(expected: Option<&str>, only_group: Option<&'static dyn SupportedKxGroup>) {
     let leaf = CertificateDer::from_pem_slice(include_bytes!("fixtures/tls/loopback.pem")).unwrap();
     let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/tls/loopback-key.pem")).unwrap();
-    let builder = if classical_only {
-        let provider = rustls::crypto::CryptoProvider {
-            kx_groups: vec![aws_lc_rs::kx_group::X25519],
-            ..aws_lc_rs::default_provider()
-        };
-        // Keep TLS 1.3 so this tests group fallback rather than version fallback.
+    let builder = if let Some(group) = only_group {
+        let provider = rustls::crypto::CryptoProvider { kx_groups: vec![group], ..aws_lc_rs::default_provider() };
+        // Keep TLS 1.3 so the test changes the group without changing the TLS version.
         ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
