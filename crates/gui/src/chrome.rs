@@ -22,7 +22,7 @@ pub(crate) use frame::inset_frame;
 pub(crate) use frame::window_frame_on_resize;
 pub(crate) use frame::{ButtonGroup, WINDOW_BORDER, WINDOW_SHADOW, watch_window_buttons, window_buttons, window_menu};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
-pub(crate) use frame::{frame_content_radii, visible_frame};
+pub(crate) use frame::{frame_content_radii, frame_resize_clearance, visible_frame};
 pub use hover::hover_tracker;
 #[cfg(test)]
 pub(crate) use hover::tip_text;
@@ -719,10 +719,6 @@ impl Workspace {
     }
 
     fn chrome_press(&mut self, ev: &MouseDownEvent, pane_strip: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // A press takes down a tab's card, even a press on the tab itself.
-        if self.dismiss_card() {
-            cx.notify();
-        }
         // A press on the chip or the eye is left to their clicks, which
         // close what they opened.
         let claim = self.toolbar.claim.take();
@@ -730,6 +726,7 @@ impl Workspace {
             match ev.button {
                 // Empty space at the top belongs to the toolbar in every layout.
                 MouseButton::Right => {
+                    self.dismiss_card();
                     self.open_toolbar_menu(ev.position, cx);
                     return;
                 }
@@ -744,6 +741,20 @@ impl Workspace {
                 _ => {}
             }
         }
+        self.dismiss_chrome(claim, window, cx);
+        if self.sidebar_filter_focused(window, cx) || self.sidebar_filter_button.is_focused(window) {
+            self.surface.focus.focus(window, cx);
+        }
+        if self.armed_close.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn dismiss_chrome(&mut self, claim: Option<Claim>, window: &mut Window, cx: &mut Context<Self>) {
+        // A press takes down a tab's card, even a press on the tab itself.
+        if self.dismiss_card() {
+            cx.notify();
+        }
         if claim != Some(Claim::Chip) {
             self.close_switcher(window, cx);
         }
@@ -754,12 +765,6 @@ impl Workspace {
         }
         self.close_tab_menu(cx);
         self.settle_open(window, cx);
-        if self.sidebar_filter_focused(window, cx) || self.sidebar_filter_button.is_focused(window) {
-            self.surface.focus.focus(window, cx);
-        }
-        if self.armed_close.take().is_some() {
-            cx.notify();
-        }
     }
 
     /// Saves a rename being typed and dismisses a waiting leader.

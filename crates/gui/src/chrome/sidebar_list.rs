@@ -3,12 +3,13 @@ use std::time::Instant;
 use gpui_kit::{component::input::Input, prelude::*, *};
 
 use super::{
-    TITLE_H, frame_viewport, hint_tip, hover_tracker, icon_button, sidebar_resize, sidebar_ui, tab_shortcut_badge,
-    tab_title_width,
+    TITLE_H, frame_resize_clearance, frame_viewport, hint_tip, hover_tracker, icon_button, sidebar_resize, sidebar_ui,
+    tab_shortcut_badge, tab_title_width,
 };
 use crate::{
     icons::{IconName, compact, icon, sized},
     motion::{Feel, Spring},
+    scrollbars,
     settings::ToolbarLayout,
     settings_window::kit,
     theme::{Theme, alpha, color},
@@ -162,6 +163,13 @@ impl Workspace {
         // The row holds the window's controls at the sidebar's outer edge and
         // the actions at its inner one, mirrored in the Right layout.
         let layout = self.settings.toolbar_layout;
+        // The inner edge resizes a Left sidebar. A Right sidebar instead meets
+        // the window's resize edge. Keep both outside the scroll track.
+        let frame = frame_resize_clearance(window.window_decorations());
+        let scroll_right = if layout.is_right() { frame.right } else { sidebar_resize::BAND_WIDTH };
+        let scroll_top = (frame.top - px(TITLE_H * reveal)).max(px(0.0));
+        let scroll_bottom = if self.activity_sidebar { frame.bottom } else { px(0.0) };
+        let list_width = content_width - scroll_right;
         let buttons = self.toolbar.window_buttons[usize::from(layout.is_right())].width();
         let top = crate::toolbar::sidebar_top_row(
             layout,
@@ -840,7 +848,8 @@ impl Workspace {
                             let lead = ROW_PAD
                                 + crate::toolbar::tab_icons_width(m.tab.icons.len())
                                 + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
-                            let title_column = (content_width - left - right).as_f32() - lead - reserved;
+                            let title_column =
+                                (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32() - lead - reserved;
                             let slack = title_column - title - ROW_GAP;
                             let free = if hover > 0.0 {
                                 slack - trail_space
@@ -1045,7 +1054,7 @@ impl Workspace {
                     .absolute()
                     .top(px((drawn_px(LIST_TOP, scale) + y) / scale))
                     .left(left)
-                    .right(right)
+                    .right(right + scrollbars::TRACK_WIDTH)
                     .h(px(row_h))
                     .rounded_full()
                     .bg(color(theme.raised)),
@@ -1108,66 +1117,91 @@ impl Workspace {
             )
             .child(
                 div()
-                    .when(self.sidebar_reveal_pending || crate::bounds::enabled(), |d| {
-                        let ws = cx.weak_entity();
-                        let track_reveal = self.sidebar_reveal_pending;
-                        let scroll = self.sidebar_scroll.clone();
-                        let offset = scroll.offset();
-                        d.on_children_prepainted(move |_, window, cx| {
-                            if crate::bounds::enabled() {
-                                crate::bounds::painted("sidebar-rows", scroll.bounds(), window);
-                            }
-                            if track_reveal {
-                                let _ = ws.update(cx, |ws, cx| {
-                                    // Compare unscrolled bounds so the reveal itself cannot extend the wait.
-                                    // Loading already sends a redraw when its rows arrive.
-                                    if layout_moving || loading_above {
-                                        ws.sidebar_reveal_layout = None;
-                                    } else {
-                                        let layout = active_ix
-                                            .and_then(|ix| scroll.bounds_for_item(ix))
-                                            .map(|row| (scroll.bounds(), row));
-                                        ws.sidebar_reveal_pending =
-                                            layout.is_some() && layout != ws.sidebar_reveal_layout;
-                                        ws.sidebar_reveal_layout = layout;
-                                    }
-                                    if (!layout_moving && !loading_above && ws.sidebar_reveal_pending)
-                                        || offset != scroll.offset()
-                                    {
-                                        cx.on_next_frame(window, |_, _, cx| cx.notify());
-                                    }
-                                });
-                            }
-                        })
-                    })
-                    .id("sidebar-rows")
-                    .when(!activity_open, |d| d.role(Role::Tree).aria_label("Sessions and tabs"))
                     .relative()
                     .w(content_width)
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .when(self.sidebar_reveal_pending, |d| {
-                        d.on_scroll(cx.listener(|ws, event: &ScrollEvent, _, _| {
-                            if event.delta.pixel_delta(px(1.0)) != Point::default() {
-                                ws.sidebar_reveal_pending = false;
-                            }
-                        }))
-                    })
-                    .when(activity_open, |d| {
-                        // Esc swaps the sessions back; a press in the list is
-                        // not a press elsewhere, which would take it away.
-                        d.track_focus(&self.activity_focus)
-                            .on_key_down(cx.listener(Self::sidebar_activity_key))
-                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    })
-                    .pt(px(LIST_TOP))
-                    .pb(px(SIDE_INSET))
-                    .text_size(px(text_size))
-                    .children(highlight)
-                    .children(rows)
-                    .children(lifted_tab.map(|row| div().absolute().top_0().left_0().w_full().h(px(0.0)).child(row))),
+                    .mb(scroll_bottom)
+                    .child(
+                        div()
+                            .when(self.sidebar_reveal_pending || crate::bounds::enabled(), |d| {
+                                let ws = cx.weak_entity();
+                                let track_reveal = self.sidebar_reveal_pending;
+                                let scroll = self.sidebar_scroll.clone();
+                                let offset = scroll.offset();
+                                d.on_children_prepainted(move |_, window, cx| {
+                                    if crate::bounds::enabled() {
+                                        crate::bounds::painted("sidebar-rows", scroll.bounds(), window);
+                                    }
+                                    if track_reveal {
+                                        let _ = ws.update(cx, |ws, cx| {
+                                            // Compare unscrolled bounds so the reveal itself cannot extend the wait.
+                                            // Loading already sends a redraw when its rows arrive.
+                                            if layout_moving || loading_above {
+                                                ws.sidebar_reveal_layout = None;
+                                            } else {
+                                                let layout = active_ix
+                                                    .and_then(|ix| scroll.bounds_for_item(ix))
+                                                    .map(|row| (scroll.bounds(), row));
+                                                ws.sidebar_reveal_pending =
+                                                    layout.is_some() && layout != ws.sidebar_reveal_layout;
+                                                ws.sidebar_reveal_layout = layout;
+                                            }
+                                            if (!layout_moving && !loading_above && ws.sidebar_reveal_pending)
+                                                || offset != scroll.offset()
+                                            {
+                                                cx.on_next_frame(window, |_, _, cx| cx.notify());
+                                            }
+                                        });
+                                    }
+                                })
+                            })
+                            .id("sidebar-rows")
+                            .when(!activity_open, |d| d.role(Role::Tree).aria_label("Sessions and tabs"))
+                            .relative()
+                            .w(list_width)
+                            .h_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll)
+                            .when(self.sidebar_reveal_pending, |d| {
+                                d.on_scroll(cx.listener(|ws, event: &ScrollEvent, _, _| {
+                                    if event.delta.pixel_delta(px(1.0)) != Point::default() {
+                                        ws.sidebar_reveal_pending = false;
+                                    }
+                                }))
+                            })
+                            .when(activity_open, |d| {
+                                // Esc swaps the sessions back; a press in the list is
+                                // not a press elsewhere, which would take it away.
+                                d.track_focus(&self.activity_focus)
+                                    .on_key_down(cx.listener(Self::sidebar_activity_key))
+                                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                            })
+                            // Reserve the lane even when the list fits, so controls do
+                            // not move when overflow starts or sit under the track.
+                            .pr(scrollbars::TRACK_WIDTH)
+                            .pt(px(LIST_TOP))
+                            .pb(px(SIDE_INSET))
+                            .text_size(px(text_size))
+                            .children(highlight)
+                            .children(rows)
+                            .children(lifted_tab.map(|row| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w(list_width - scrollbars::TRACK_WIDTH)
+                                    .h(px(0.0))
+                                    .child(row)
+                            })),
+                    )
+                    .child(scrollbars::vertical(&self.sidebar_scroll, theme).inset_top(scroll_top).on_press(
+                        cx.listener(|ws, _, window, cx| {
+                            ws.sidebar_reveal_pending = false;
+                            ws.dismiss_chrome(None, window, cx);
+                            cx.notify();
+                        }),
+                    )),
             )
             .when(!activity_open, |d| d.child(bottom_row))
             .children(

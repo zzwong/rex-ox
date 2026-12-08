@@ -23,7 +23,7 @@ mod pages_more;
 mod remote_control;
 #[cfg(test)]
 mod scrollbar_tests;
-mod scrollbars;
+use crate::scrollbars;
 mod search;
 mod search_marks;
 #[cfg(test)]

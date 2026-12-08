@@ -31,6 +31,7 @@ use crate::icons::{APP_LOGO, IconName, compact, sized};
 use crate::{
     a11y::Control,
     integrations::{HarnessStatus, INTEGRATION_AGENTS, MIGRATION_AGENTS, RollupTone, SkillStatus, agent_program},
+    scrollbars,
     settings::{ColorScheme, Settings},
     settings_window::{
         kit::{self, ButtonStyle, TileSize},
@@ -314,6 +315,40 @@ struct Page {
     subtitle: &'static str,
     card: Option<AnyElement>,
     footer: AnyElement,
+}
+
+#[derive(IntoElement)]
+struct PageContent {
+    head: Div,
+    thumb_colors: scrollbars::ThumbColors,
+}
+
+impl RenderOnce for PageContent {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window.use_keyed_state("onboarding-scroll-handle", cx, |_, _| ScrollHandle::new()).read(cx);
+        // Keep the overlay outside the viewport's measured children. Both stay
+        // inside the padded pane, away from its resize boundaries and footer.
+        div()
+            .relative()
+            .w_full()
+            .flex_shrink(1.0)
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("onboarding-scroll")
+                    .w_full()
+                    .flex_shrink(1.0)
+                    .min_h_0()
+                    // The track must stay outside the theme tiles' clickable area.
+                    .pr(scrollbars::TRACK_WIDTH)
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .child(div().w_full().max_w(px(PAGE_WIDTH)).mx_auto().child(self.head)),
+            )
+            .child(scrollbars::vertical_with_colors(scroll, self.thumb_colors).id("onboarding-scroll-thumb"))
+    }
 }
 
 /// The app icon, with a check on the finish page, as the Mac app ends.
@@ -789,13 +824,7 @@ impl Workspace {
             .children(page.card.map(|card| div().w_full().mt(px(20.0)).flex().justify_center().child(card)));
         // The content scrolls on its own and the actions stay below it, so a
         // short pane never pushes Back and Continue out of view.
-        let content = div()
-            .id("onboarding-scroll")
-            .w_full()
-            .flex_shrink(1.0)
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(div().w_full().max_w(px(PAGE_WIDTH)).mx_auto().child(head));
+        let content = PageContent { head, thumb_colors: scrollbars::ThumbColors::new(theme) };
         Some(
             div()
                 .absolute()
@@ -1531,6 +1560,64 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn page_scrollbar_keeps_the_padded_viewport_and_fixed_footer() {
+        struct Fixture {
+            height: Pixels,
+        }
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(320.0))
+                    .h(px(240.0))
+                    .p(px(24.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(PageContent {
+                        head: div().h(self.height),
+                        thumb_colors: scrollbars::ThumbColors::new(&Theme::for_appearance(true)),
+                    })
+                    .child(div().flex_none().mt(px(20.0)).w(px(80.0)).h(px(32.0)).bg(color(0x123456)))
+            }
+        }
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|_, _| Fixture { height: px(400.0) });
+        let sample = |cx: &mut ::gpui::TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                let ink = crate::scrollbar_style::thumb_color(&Theme::for_appearance(true));
+                let quads = window.painted_quads();
+                let thumb = quads.iter().find(|quad| {
+                    quad.bounds.size.width == crate::scrollbar_style::WIDTH.scale(scale)
+                        && quad.background.as_solid() == Some(ink)
+                });
+                let footer = quads.iter().find(|quad| quad.background.as_solid() == Some(color(0x123456))).unwrap();
+                (thumb.map(|quad| quad.bounds), footer.bounds, scale)
+            })
+            .unwrap()
+        };
+        let (thumb, footer, scale) = sample(&mut cx);
+        let thumb = thumb.expect("a short pane needs a scrollbar");
+        assert_eq!(thumb.top(), px(25.0).scale(scale));
+        assert_eq!(thumb.right(), px(295.0).scale(scale));
+        assert!(thumb.bottom() <= px(164.0).scale(scale));
+        assert_eq!(footer, Bounds::new(point(px(120.0), px(184.0)), size(px(80.0), px(32.0))).scale(scale));
+
+        window
+            .update(&mut cx, |fixture, _, cx| {
+                fixture.height = px(40.0);
+                cx.notify();
+            })
+            .unwrap();
+        let (thumb, footer, scale) = sample(&mut cx);
+        assert!(thumb.is_none());
+        assert_eq!(footer, Bounds::new(point(px(120.0), px(134.0)), size(px(80.0), px(32.0))).scale(scale));
+    }
 
     #[::core::prelude::v1::test]
     fn welcome_tab_routes_to_the_footer_and_enter_advances() {

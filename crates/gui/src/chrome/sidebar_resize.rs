@@ -91,6 +91,8 @@ impl Workspace {
     }
 }
 
+pub(super) const BAND_WIDTH: Pixels = px(6.0);
+
 pub(super) fn handle(layout: ToolbarLayout, viewport: f32, cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let this = cx.entity().downgrade();
     canvas(
@@ -144,7 +146,7 @@ pub(super) fn handle(layout: ToolbarLayout, viewport: f32, cx: &Context<Workspac
     .absolute()
     .top_0()
     .h_full()
-    .w(px(6.0))
+    .w(BAND_WIDTH)
     .map(|d| if layout.is_right() { d.left_0() } else { d.right_0() })
 }
 

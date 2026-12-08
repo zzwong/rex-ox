@@ -11,11 +11,17 @@ use crate::{
     theme::{Theme, alpha},
 };
 
-pub(super) const TRACK_WIDTH: Pixels = px(8.0);
+pub(super) const TRACK_WIDTH_PX: f32 = 8.0;
+pub(super) const TRACK_WIDTH: Pixels = px(TRACK_WIDTH_PX);
 
 #[track_caller]
 pub(super) fn vertical<H: ScrollbarHandle + Clone>(handle: &H, theme: &Theme) -> Overlay<H> {
-    Overlay::new(handle, ScrollbarAxis::Vertical, ThumbColors::new(theme))
+    vertical_with_colors(handle, ThumbColors::new(theme))
+}
+
+#[track_caller]
+pub(super) fn vertical_with_colors<H: ScrollbarHandle + Clone>(handle: &H, colors: ThumbColors) -> Overlay<H> {
+    Overlay::new(handle, ScrollbarAxis::Vertical, colors)
 }
 
 #[track_caller]
@@ -31,17 +37,30 @@ pub(super) struct Overlay<H: ScrollbarHandle + Clone> {
     handle: H,
     axis: ScrollbarAxis,
     colors: ThumbColors,
+    inset_top: Pixels,
     on_press: Option<TrackPress>,
 }
 
 impl<H: ScrollbarHandle + Clone> Overlay<H> {
     #[track_caller]
     fn new(handle: &H, axis: ScrollbarAxis, colors: ThumbColors) -> Self {
-        Self { id: std::panic::Location::caller().into(), handle: handle.clone(), axis, colors, on_press: None }
+        Self {
+            id: std::panic::Location::caller().into(),
+            handle: handle.clone(),
+            axis,
+            colors,
+            inset_top: px(0.0),
+            on_press: None,
+        }
     }
 
     pub(super) fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    pub(super) fn inset_top(mut self, inset: Pixels) -> Self {
+        self.inset_top = inset;
         self
     }
 
@@ -55,14 +74,21 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         canvas(
             move |_, window, cx| {
-                let bounds = self.handle.viewport_bounds();
-                let content = self.handle.content_size();
+                let mut bounds = self.handle.viewport_bounds();
+                let mut content = self.handle.content_size();
                 let vertical = self.axis.is_vertical();
                 let (extent, viewport) =
                     if vertical { (content.height, bounds.size.height) } else { (content.width, bounds.size.width) };
                 // Read the range after the viewport lays out. When it stops
                 // overflowing, drop the `Scrollbar` element and any gesture it owns.
                 if viewport <= px(0.0) || extent - viewport <= px(scrollbar_style::OVERFLOW_TOLERANCE) {
+                    return None;
+                }
+                bounds.origin.y += self.inset_top;
+                bounds.size.height -= self.inset_top;
+                // Shorten the track without changing how much content a drag can scroll.
+                content.height -= self.inset_top;
+                if bounds.size.height <= px(0.0) {
                     return None;
                 }
                 let press = self.on_press.map(|on_press| {
@@ -82,8 +108,16 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                     });
                     (hitbox, on_press)
                 });
-                let mut bar =
-                    self.colors.apply(Scrollbar::new(&self.handle).axis(self.axis).id(self.id)).into_any_element();
+                let mut bar = self
+                    .colors
+                    .apply(
+                        Scrollbar::new(&self.handle)
+                            .axis(self.axis)
+                            .id(self.id)
+                            .viewport_bounds(bounds)
+                            .scroll_size(content),
+                    )
+                    .into_any_element();
                 bar.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
                 Some((bar, press))
             },
@@ -104,13 +138,13 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
     }
 }
 
-struct ThumbColors {
+pub(super) struct ThumbColors {
     idle: Hsla,
     active: Hsla,
 }
 
 impl ThumbColors {
-    fn new(theme: &Theme) -> Self {
+    pub(super) fn new(theme: &Theme) -> Self {
         Self { idle: scrollbar_style::thumb_color(theme), active: alpha(theme.text, 0.7) }
     }
 

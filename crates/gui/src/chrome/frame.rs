@@ -194,7 +194,7 @@ pub(crate) const WINDOW_SHADOW: f32 = 20.0;
 pub(crate) const WINDOW_BORDER: f32 = 1.0;
 /// How far outside and inside the visible CSD edge a press resizes the window.
 const RESIZE_OUTER: f32 = 6.0;
-const RESIZE_INNER: f32 = 4.0;
+pub(super) const RESIZE_INNER: f32 = 4.0;
 
 pub(super) fn top_resize_inner(pane_strip: Option<f32>) -> f32 {
     // The top edge can use the shadow and rim without covering a compact drag strip.
@@ -213,6 +213,20 @@ pub fn client_frame_insets(decorations: Decorations) -> Edges<Pixels> {
         bottom: if tiling.bottom { px(0.0) } else { px(WINDOW_SHADOW) },
         left: if tiling.left { px(0.0) } else { px(WINDOW_SHADOW) },
         right: if tiling.right { px(0.0) } else { px(WINDOW_SHADOW) },
+    }
+}
+
+/// The space inside each frame edge to leave clear for resizing.
+pub(crate) fn frame_resize_clearance(decorations: Decorations) -> Edges<Pixels> {
+    let Decorations::Client { tiling } = decorations else {
+        return Edges::all(px(0.0));
+    };
+    let clearance = |tiled| px(if tiled { 0.0 } else { RESIZE_INNER });
+    Edges {
+        top: clearance(tiling.top),
+        bottom: clearance(tiling.bottom),
+        left: clearance(tiling.left),
+        right: clearance(tiling.right),
     }
 }
 
