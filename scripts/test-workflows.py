@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -26,6 +28,7 @@ BUILD = ROOT / ".github/actions/build-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
 GATES = ROOT / "scripts/release/recipient-gates.py"
+HOSTED = ROOT / "scripts/release/build-hosted.sh"
 
 
 class WorkflowTests(unittest.TestCase):
@@ -151,7 +154,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("      PACKAGE_SHA: ${{ github.sha }}\n", header)
         self.assertIn("      HOSTED_RELEASE_DRY_RUN: 'true'\n", header)
         self.assertNotRegex(job, r"environment:|\bneeds:|vars\.|upload-artifact|github\.token|\breceipt\b")
-        checkout, check, mise, setup, tar, rpm, notices = re.split(r"(?m)^      - ", steps)[1:]
+        checkout, check, start, mise, wait, tar, rpm, notices, cancel, finish = re.split(r"(?m)^      - ", steps)[1:]
         self.assertRegex(checkout, r"^uses: actions/checkout@[0-9a-f]{40} # v\d")
         self.assertIn("ref: ${{ github.sha }}\n", checkout)
         self.assertIn("persist-credentials: false\n", checkout)
@@ -161,10 +164,374 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('VERSION=$(scripts/package-linux.sh --version)', check)
         self.assertIn(">> \"$GITHUB_ENV\"", check)
         self.assertEqual(re.findall(r"scripts/release/build-hosted\.sh (\S+)", steps),
-                         ["check", "setup", "tar", "rpm", "notices"])
+                         ["check", "setup-start", "setup-wait", "tar", "rpm", "notices", "cancel-jobs", "finish-jobs"])
         self.assertIn("if: matrix.arch == 'x86_64'", rpm)
-        self.assertNotRegex(checkout + check + mise + setup + tar + notices, r"(?m)^ {8}if:")
+        self.assertIn("if: cancelled() && env.VERSION != ''", cancel)
+        self.assertIn("if: always() && !cancelled() && env.VERSION != ''", finish)
+        for step in (start, wait, tar, rpm, cancel, finish):
+            self.assertNotRegex(step, r"(?m)^ +(?:run: )?bash scripts/release/build-hosted\.sh")
+        self.assertNotRegex(checkout + check + start + mise + wait + tar + notices, r"(?m)^ {8}if:")
         self.assertNotIn("HOSTED_RELEASE_DRY_RUN", DISPATCH.read_text() + BUILD.read_text())
+
+    def test_candidate_starts_setup_before_mise_and_collects_even_after_failure(self):
+        steps = BUILD.read_text().split("\n    - ")[1:]
+        commands = re.findall(r"scripts/release/build-hosted\.sh (\S+)", "\n".join(steps))
+        self.assertEqual(commands, ["check", "setup-start", "setup-wait", "deb-baseline", "tar", "rpm",
+                                    "deb", "notices", "receipt", "cancel-jobs", "finish-jobs"])
+        start, mise, wait = steps[1:4]
+        self.assertIn("build-hosted.sh setup-start", start)
+        self.assertTrue(mise.startswith("uses: jdx/mise-action@"))
+        self.assertIn("build-hosted.sh setup-wait", wait)
+        self.assertIn("if: cancelled()", steps[-2])
+        self.assertIn("if: always() && !cancelled()", steps[-1])
+        for phase in ("setup-start", "setup-wait", "tar", "rpm", "cancel-jobs", "finish-jobs"):
+            self.assertIn(f"exec bash scripts/release/build-hosted.sh {phase}\n", BUILD.read_text())
+
+    def hosted_fixture(self, root):
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (root / "scripts").mkdir()
+        (root / "rex-ox-candidate/work/tmp").mkdir(parents=True)
+        home = root / "home"
+        home.mkdir()
+        env = os.environ | {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "RUNNER_TEMP": str(root),
+                            "ARCH": "aarch64", "VERSION": "1.2.3", "FIXTURE": str(root)}
+        env.pop("HOSTED_RELEASE_DRY_RUN", None)
+
+        def stub(path, body):
+            file = root / path
+            file.write_text("#!/bin/bash\nset -eu\n" + textwrap.dedent(body))
+            file.chmod(0o755)
+
+        def start(phase, **overrides):
+            return subprocess.Popen(["bash", HOSTED, phase], cwd=root, env=env | overrides,
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def run(phase, **overrides):
+            with start(phase, **overrides) as process:
+                try:
+                    stdout, _ = process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                    raise
+                return subprocess.CompletedProcess(process.args, process.returncode, stdout)
+
+        return stub, run, start
+
+    def test_hosted_setup_wait_reports_failures_and_collects_both_jobs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub, run, _ = self.hosted_fixture(root)
+            stub("scripts/native-release-cache.sh", '''
+                [[ $* == packages ]]
+                echo 'Package fixture failed'
+                exit 23
+            ''')
+            stub("scripts/ci.sh", '''
+                [[ $* == rust ]]
+                touch "$FIXTURE/toolchain"
+            ''')
+            stub("bin/rustup", '''
+                [[ -f $FIXTURE/toolchain && $* == 'component add rust-docs' ]]
+                touch "$FIXTURE/docs"
+            ''')
+            stub("bin/cargo", '''
+                [[ -f $FIXTURE/docs && $* == 'fetch --locked' ]]
+                [[ $CARGO_HOME == "$FIXTURE/rex-ox-candidate/work/cargo" ]]
+                echo 'Fetched locked dependencies'
+            ''')
+            start = run("setup-start")
+            self.assertEqual(start.returncode, 0, start.stdout)
+            wait = run("setup-wait")
+            self.assertEqual(wait.returncode, 23, wait.stdout)
+            for line in ("Package fixture failed", "Fetched locked dependencies", "exit status 23", "exit status 0"):
+                self.assertIn(line, wait.stdout)
+            jobs = root / "rex-ox-candidate/work/jobs"
+            self.assertTrue((jobs / "packages.status").read_text().startswith("23 "))
+            self.assertTrue((jobs / "rust.status").read_text().startswith("0 "))
+            self.assertEqual(run("finish-jobs").stdout, "")
+
+    def test_hosted_cleanup_waits_and_reports_even_if_setup_wait_was_skipped(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub, run, start = self.hosted_fixture(root)
+            stub("scripts/native-release-cache.sh", '''
+                touch "$FIXTURE/started"
+                # The start step must return before this child can finish.
+                bash -euc '
+                    for ((i=0; i<250; i++)); do
+                        if [[ -f $FIXTURE/release ]]; then
+                            echo "Package child finished"
+                            exit 29
+                        fi
+                        sleep .02
+                    done
+                    exit 91
+                '
+            ''')
+            for path in ("scripts/ci.sh", "bin/rustup", "bin/cargo"):
+                stub(path, 'echo "Finished: $*"\n')
+            setup = run("setup-start")
+            self.assertEqual(setup.returncode, 0, setup.stdout)
+            jobs = root / "rex-ox-candidate/work/jobs"
+            with start("finish-jobs") as finish:
+                try:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        finish.communicate(timeout=0.2)
+                    self.assertFalse((jobs / "packages.status").exists())
+                finally:
+                    (root / "release").touch()
+                stdout, _ = finish.communicate(timeout=10)
+            self.assertEqual(finish.returncode, 29, stdout)
+            self.assertTrue((root / "started").exists())
+            self.assertIn("Package child finished", stdout)
+            self.assertIn("Finished: fetch --locked", stdout)
+            self.assertTrue((jobs / "packages.status").read_text().startswith("29 "))
+            self.assertTrue((jobs / "rust.status").read_text().startswith("0 "))
+            self.assertEqual(run("finish-jobs").stdout, "")
+
+    def test_hosted_job_status_requires_one_complete_record_and_a_byte_exit_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            _, run, _ = self.hosted_fixture(root)
+            jobs = root / "rex-ox-candidate/work/jobs"
+            jobs.mkdir()
+            for job in ("packages", "rust"):
+                (jobs / f"{job}.lock").touch()
+                (jobs / f"{job}.log").write_text(f"{job} log\n")
+            (jobs / "rust.status").write_bytes(b"0 0\n")
+            status = jobs / "packages.status"
+            for value, code, elapsed in ((b"0 0\n", 0, 0), (b"255 12\n", 255, 12)):
+                with self.subTest(value=value):
+                    status.write_bytes(value)
+                    result = run("setup-wait")
+                    self.assertEqual(result.returncode, code, result.stdout)
+                    self.assertIn(f"ran for {elapsed}s;", result.stdout)
+            bad = (None, b"", b"256 0\n", b"99999999999999 0\n", b"-1 0\n", b"01 0\n", b"0\n", b"0 0",
+                   b"0 forever\n", b"0 -1\n", b"0 0 extra\n", b"0 0\n0 1\n", b"0 0\n\n", b"0\x00 0\n")
+            for value in bad:
+                with self.subTest(value=value):
+                    if value is None:
+                        status.unlink()
+                    else:
+                        status.write_bytes(value)
+                    result = run("setup-wait")
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("packages did not record a valid exit status", result.stdout)
+                    self.assertIn("rust log", result.stdout)
+
+    def hosted_process_tree(self, root):
+        worker = root / "process-tree"
+        worker.write_text(textwrap.dedent('''\
+            #!/usr/bin/python3
+            import os
+            from pathlib import Path
+            import signal
+            import subprocess
+            import sys
+            import time
+
+            role, depth = sys.argv[1], int(sys.argv[2]) if len(sys.argv) == 3 else 0
+            root = Path(os.environ["FIXTURE"])
+            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                signal.signal(sig, signal.SIG_IGN)
+            (root / f"{role}-{depth}.pid").write_text(f"{os.getpid()}\\n")
+            if depth < 2:
+                child = subprocess.Popen([__file__, role, str(depth + 1)], start_new_session=(depth == 1))
+            until = time.monotonic() + 8
+            while time.monotonic() < until and not (root / "release").exists():
+                time.sleep(.02)
+            if depth < 2:
+                child.wait()
+        '''))
+        worker.chmod(0o755)
+
+        def opened_pids(*roles):
+            paths = [root / f"{role}-{depth}.pid" for role in roles for depth in range(3)]
+            until = time.monotonic() + 4
+            while not all(path.exists() and path.stat().st_size > 0 for path in paths):
+                self.assertLess(time.monotonic(), until, "Worker fixtures did not start")
+                time.sleep(.02)
+            pids = [int(path.read_text()) for path in paths]
+            for pid in pids:
+                self.assertTrue(Path(f"/proc/{pid}").exists(), pid)
+            return pids
+
+        return opened_pids
+
+    def assert_hosted_cancelled(self, root, names, pids):
+        jobs = root / "rex-ox-candidate/work/jobs"
+        for name in names:
+            self.assertTrue((jobs / f"{name}.status").read_text().startswith("143 "), name)
+            self.assertTrue((jobs / f"{name}.reported").exists(), name)
+        for pid in pids:
+            # A zombie still has a proc entry, so this checks reaping as well as exit.
+            self.assertFalse(Path(f"/proc/{pid}").exists(), f"Worker descendant {pid} not reaped")
+
+    def test_hosted_cancellation_stops_jobs_started_by_a_previous_step(self):
+        for phase, sig in (("setup-wait", signal.SIGINT), ("finish-jobs", signal.SIGTERM), ("cancel-jobs", None)):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stub, run, start = self.hosted_fixture(root)
+                spawned_pids = self.hosted_process_tree(root)
+                stub("scripts/native-release-cache.sh", 'exec "$FIXTURE/process-tree" packages\n')
+                stub("scripts/ci.sh", 'exec "$FIXTURE/process-tree" rust\n')
+                setup = run("setup-start")
+                self.assertEqual(setup.returncode, 0, setup.stdout)
+                try:
+                    pids = spawned_pids("packages", "rust")
+                    with start(phase) as step:
+                        try:
+                            if sig is not None:
+                                with self.assertRaises(subprocess.TimeoutExpired):
+                                    step.communicate(timeout=.25)
+                                step.send_signal(sig)
+                            stdout, _ = step.communicate(timeout=5)
+                        finally:
+                            (root / "release").touch()
+                    self.assertEqual(step.returncode, 128 + sig if sig is not None else 143, stdout)
+                    self.assert_hosted_cancelled(root, ("packages", "rust"), pids)
+                finally:
+                    (root / "release").touch()
+
+    def test_hosted_tar_step_pid_cancellation_reaps_build_and_all_image_workers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub, run, start = self.hosted_fixture(root)
+            spawned_pids = self.hosted_process_tree(root)
+            sha = self.hosted_tar_fixture(stub)
+            stub("scripts/test-linux-package-runtime.sh", 'exec "$FIXTURE/process-tree" smoke-image\n')
+            stub("scripts/build-cache.sh", 'exec "$FIXTURE/process-tree" build\n')
+            stub("bin/docker", 'exec "$FIXTURE/process-tree" rpm-image\n')
+            stub("bin/podman", 'suite=${4#docker.io/library/}\nexec "$FIXTURE/process-tree" "${suite%@*}-image"\n')
+            names = ("smoke-image", "rpm-image", "ubuntu-image", "debian-image")
+            with start("tar", ARCH="x86_64", PACKAGE_SHA=sha) as step:
+                try:
+                    pids = spawned_pids("build", *names)
+                    step.send_signal(signal.SIGTERM)
+                    stdout, _ = step.communicate(timeout=5)
+                finally:
+                    (root / "release").touch()
+            self.assertEqual(step.returncode, 143, stdout)
+            self.assert_hosted_cancelled(root, names, pids)
+
+    def test_hosted_rpm_builder_timeout_reaps_descendants_and_records_124(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub, _, _ = self.hosted_fixture(root)
+            spawned_pids = self.hosted_process_tree(root)
+            stub("rpm-fixture", '[[ $1 == worker-rpm-image ]]\nexec "$FIXTURE/process-tree" rpm\n')
+            jobs = root / "rex-ox-candidate/work/jobs"
+            jobs.mkdir()
+            code = """
+import runpy
+import sys
+runner = runpy.run_path(sys.argv[1])
+assert runner['TIMEOUTS']['rpm-image'] == 30 * 60
+runner['TIMEOUTS']['rpm-image'] = 2
+raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image'))
+"""
+            with subprocess.Popen([sys.executable, "-I", "-B", "-c", code, HOSTED.with_name("hosted-jobs.py"),
+                                   jobs, root / "rpm-fixture"], env=os.environ | {"FIXTURE": str(root)}) as process:
+                try:
+                    pids = spawned_pids("rpm")
+                    self.assertEqual(process.wait(timeout=5), 124)
+                finally:
+                    (root / "release").touch()
+            self.assertTrue((jobs / "rpm-image.status").read_text().startswith("124 "))
+            for pid in pids:
+                self.assertFalse(Path(f"/proc/{pid}").exists(), f"Worker descendant {pid} not reaped")
+
+    def hosted_tar_fixture(self, stub):
+        sha = "a" * 40
+        stub("bin/git", f'''
+            case $1 in
+                rev-parse) echo {sha} ;;
+                status) exit 0 ;;
+                symbolic-ref) exit 1 ;;
+                *) exit 91 ;;
+            esac
+        ''')
+        stub("bin/rustc", 'echo "host: x86_64-unknown-linux-gnu"\n')
+        stub("bin/mise", 'echo fixture-zig\n')
+        stub("scripts/fetch-linux-smoke-fixture.sh", "exit 0\n")
+        return sha
+
+    def test_hosted_tar_failure_drains_all_image_jobs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub, run, _ = self.hosted_fixture(root)
+            sha = self.hosted_tar_fixture(stub)
+            stub("scripts/test-linux-package-runtime.sh", '''
+                [[ $* == '--native --prepare x86_64-unknown-linux-gnu' ]]
+                for ((i=0; i<250; i++)); do
+                    if [[ -f $FIXTURE/build ]]; then
+                        echo 'Prepared smoke image' >&2
+                        exit 0
+                    fi
+                    sleep .02
+                done
+                exit 91
+            ''')
+            stub("scripts/build-cache.sh", 'touch "$FIXTURE/build"\nexit 31\n')
+            stub("bin/docker", 'echo "Prepared Fedora: $1" >&2\n')
+            stub("bin/podman", '[[ $* == "pull --platform linux/amd64 "* ]]; echo "Prepared guest: $4"\n')
+            result = run("tar", ARCH="x86_64", PACKAGE_SHA=sha)
+            self.assertEqual(result.returncode, 31, result.stdout)
+            for line in ("Prepared smoke image", "Prepared Fedora: pull", "Prepared Fedora: build"):
+                self.assertIn(line, result.stdout)
+            # Preparation and qualification must use the same pinned guests.
+            qualify = (ROOT / "scripts/qualify-linux-deb.sh").read_text()
+            for distro in ("ubuntu", "debian"):
+                pin = re.search(rf"(?m)^{distro}=(\S+)$", qualify)[1]
+                self.assertIn(f"Prepared guest: {pin}", result.stdout)
+            jobs = root / "rex-ox-candidate/work/jobs"
+            for image in ("smoke", "rpm", "ubuntu", "debian"):
+                self.assertTrue((jobs / f"{image}-image.status").read_text().startswith("0 "))
+            self.assertEqual(run("finish-jobs").stdout, "")
+
+    def test_hosted_native_smoke_runs_the_prepared_image_without_building_or_pulling(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub, _, _ = self.hosted_fixture(root)
+            stub("bin/uname", 'echo x86_64\n')
+            stub("bin/dpkg", 'echo amd64\n')
+            stub("bin/readelf", '''
+                echo '  Class: ELF64'
+                echo '  Data: little endian'
+                echo '  Type: EXEC (Executable file)'
+                echo '  Machine: Advanced Micro Devices X86-64'
+            ''')
+            stub("fixture-rex", "exit 90\n")
+            archive = root / "rex-ox-1.2.3-linux-x86_64.tar.gz"
+            archive.touch()
+            script = ROOT / "scripts/test-linux-package-runtime.sh"
+            triple = "x86_64-unknown-linux-gnu"
+            args = ["--rex", root / "fixture-rex", archive, "1.2.3", "abc0123", triple]
+            env = os.environ | {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "REX_OX_API_REVISION": "",
+                                "SMOKE_API_REVISION": "31"}
+            for engine, image in (("docker", f"sha256:{'a' * 64}"), ("podman", "b" * 64)):
+                with self.subTest(engine=engine):
+                    stub(f"bin/{engine}", f'[[ $1 == build && $2 == --quiet ]]\necho {image}\n')
+                    engine_env = env | {"CONTAINER_ENGINE": engine}
+                    prepared = subprocess.check_output([script, "--native", "--prepare", triple], text=True,
+                                                       env=engine_env, timeout=10).strip()
+                    self.assertEqual(prepared, image)
+                    stub(f"bin/{engine}", '[[ $1 == run ]]\nprintf "%s\\n" "$@"\n')
+                    result = subprocess.run([script, "--native", "--image", prepared, *args], env=engine_env,
+                                            text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    flags = result.stdout.splitlines()
+                    for flag in (image, "--pull=never", "--network=none"):
+                        self.assertIn(flag, flags)
+                    self.assertEqual("label=disable" in flags, engine == "podman")
+            for opts in (["--native", "--image", "ubuntu:24.04", *args],
+                         ["--native", "--image", "abcdef012345", *args],
+                         ["--image", image, *args], ["--native", "--image", image, "--prepare", triple]):
+                with self.subTest(opts=opts):
+                    result = subprocess.run([script, *opts], env=env, text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
     def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
         job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1], maxsplit=1)[0]

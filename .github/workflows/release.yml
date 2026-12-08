@@ -59,23 +59,34 @@ jobs:
           bash scripts/release/build-hosted.sh check
           printf 'VERSION=%s\n' "$VERSION" >> "$GITHUB_ENV"
 
+      - name: Start build dependencies and Rust downloads
+        run: exec bash scripts/release/build-hosted.sh setup-start
+
       - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
           version: 2026.11.12
           cache: false
 
-      - name: Install the pinned Rust toolchain, rust-docs and build dependencies
-        run: bash scripts/release/build-hosted.sh setup
+      - name: Wait for build dependencies and Rust downloads
+        run: exec bash scripts/release/build-hosted.sh setup-wait
 
       - name: Build and smoke-test the native tarball
         run: exec bash scripts/release/build-hosted.sh tar
 
       - name: Wrap and qualify the Fedora RPM
         if: matrix.arch == 'x86_64'
-        run: bash scripts/release/build-hosted.sh rpm
+        run: exec bash scripts/release/build-hosted.sh rpm
 
       - name: Check the packaged legal files
         run: bash scripts/release/build-hosted.sh notices
+
+      - name: Stop background jobs after cancellation
+        if: cancelled() && env.VERSION != ''
+        run: exec bash scripts/release/build-hosted.sh cancel-jobs
+
+      - name: Collect remaining background jobs
+        if: always() && !cancelled() && env.VERSION != ''
+        run: exec bash scripts/release/build-hosted.sh finish-jobs
 
   native-arm:
     name: Native AArch64 tarball rehearsal

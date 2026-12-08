@@ -727,7 +727,8 @@ import os
 from pathlib import Path
 import sys
 
-packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
+reuse, packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
+assert reuse == '--reuse-images'
 packages = Path(packages)
 assert tag == 'v1.0.0' and (packages / 'rex-ox_1.0.0-1_amd64.deb').is_file()
 assert Path(fixtures).is_dir()

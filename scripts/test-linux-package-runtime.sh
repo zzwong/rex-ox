@@ -5,7 +5,7 @@ set -euo pipefail
 usage() {
     cat <<'HELP'
 usage: test-linux-package-runtime.sh [--rex PATH] ARCHIVE VERSION COMMIT TARGET
-       test-linux-package-runtime.sh --native --rex PATH ARCHIVE VERSION COMMIT TARGET
+       test-linux-package-runtime.sh --native [--image IMAGE_ID] --rex PATH ARCHIVE VERSION COMMIT TARGET
        test-linux-package-runtime.sh [--native] --prepare TARGET
 TARGET: x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu
 COMMIT: exact build revision printed by --version (CI uses the short Git SHA)
@@ -38,11 +38,20 @@ HELP
 mode=legacy
 prepare=false
 rex=
+image=
 while [[ ${1:-} == -* ]]; do
     case $1 in
         -h|--help) usage; exit 0 ;;
         --native) mode=native ;;
         --prepare) prepare=true ;;
+        --image)
+            if [[ ! ${2:-} =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+                echo 'Use the image ID from --native --prepare.' >&2
+                exit 2
+            fi
+            image=$2
+            shift
+            ;;
         --rex)
             [[ -n ${2:-} && $2 != --* ]] || { usage >&2; exit 2; }
             rex=$2
@@ -53,6 +62,10 @@ while [[ ${1:-} == -* ]]; do
     esac
     shift
 done
+if [[ -n $image ]] && { $prepare || [[ $mode != native ]]; }; then
+    echo '--image requires a native smoke run.' >&2
+    exit 2
+fi
 if $prepare; then
     [[ $# == 1 ]] || { usage >&2; exit 2; }
     target=$1
@@ -159,7 +172,11 @@ if [[ -n $rex ]]; then
 fi
 # Reuse only the runtime package layer. Each revision gets a fresh container,
 # its own verified fixture and its own unprivileged smoke process.
-image=$(runtime_image)
+if [[ -z $image ]]; then
+    image=$(runtime_image)
+else
+    engine_opts+=(--pull=never)
+fi
 exec "$engine" run --rm -i --platform "$platform" "${network_opts[@]}" --env TMPDIR=/var/tmp \
     "${engine_opts[@]}" "${mounts[@]}" "$image" bash -se -- "/package/$name" "$version" "$commit" \
     "$target" "$revision" "$cap" "$fixture" "$mode" <<'RUNTIME'

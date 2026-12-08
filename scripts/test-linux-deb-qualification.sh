@@ -66,10 +66,17 @@ images = {env["UBUNTU"]: "ubuntu", env["DEBIAN"]: "debian"}
 image = next(arg for arg in args if arg in images)
 suite = images[image]
 if operation == "pull":
+    assert args == ["--platform", "linux/amd64", image], args
+    assert scenario not in ("prepulled", "prepulled-wrong-pin", "prepulled-wrong-platform")
+    print(f"Pulled {image}")
     sys.exit(0)
 if operation == "image":
-    print("linux/arm64" if scenario == "image-platform" else "linux/amd64")
-    if scenario != "image-pin":
+    if args[0] == "exists":
+        assert args == ["exists", image], args
+        sys.exit(1 if scenario == "missing-local" else 0)
+    assert args[0] == "inspect", args
+    print("linux/arm64" if scenario in ("image-platform", "prepulled-wrong-platform") else "linux/amd64")
+    if scenario not in ("image-pin", "prepulled-wrong-pin"):
         print(image)
     sys.exit(0)
 assert operation == "run"
@@ -124,8 +131,10 @@ chmod +x "$work/bin/podman" "$work/bin/uname" "$SOURCE/scripts/fetch-linux-smoke
 
 run() {
     local scenario=$1 tag=${2:-v$OLD}
+    local -a opts=()
+    case $scenario in prepulled*|missing-local) opts+=(--reuse-images) ;; esac
     mkdir "$work/$scenario"
-    SCENARIO=$scenario bash "$worker" "$work/packages" "$tag" "$old_sha" "$NEW" "$new_sha" \
+    SCENARIO=$scenario bash "$worker" "${opts[@]}" "$work/packages" "$tag" "$old_sha" "$NEW" "$new_sha" \
         "$FIXTURES" "$work/$scenario" > "$work/$scenario.log" 2>&1
 }
 rejects() {
@@ -187,6 +196,18 @@ digests = {candidate[kind]: hashlib.sha256((root / "packages" / candidate[kind])
 receipt.verify_deb_qualification(path.read_bytes(), source, digests)
 PY
 printf '%s\n' 'PASS: the receipt verifier accepts the produced qualification record'
+for scenario in prepulled missing-local; do
+    run "$scenario" || { grep . "$work/$scenario.log" >&2; exit 1; }
+done
+for spec in "ubuntu:$UBUNTU" "debian:$DEBIAN"; do
+    suite=${spec%%:*} image=${spec#*:}
+    grep -Fxq "Pulled $image" "$work/record/$suite-pull.log"
+    grep -Fxq "Using local $image" "$work/prepulled/$suite-pull.log"
+    grep -Fxq "Pulled $image" "$work/missing-local/$suite-pull.log"
+done
+printf '%s\n' 'PASS: standalone and missing images pull; hosted qualification can reuse local images'
+rejects prepulled-wrong-pin 'Pinned reference is missing from RepoDigests'
+rejects prepulled-wrong-platform 'Unexpected platform for ubuntu'
 rejects baseline-tag 'does not peel to the baseline build commit' v0.9.3
 rejects image-pin 'Pinned reference is missing from RepoDigests'
 rejects image-platform 'Unexpected platform for ubuntu'

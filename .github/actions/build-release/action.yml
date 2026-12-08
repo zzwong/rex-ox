@@ -56,17 +56,24 @@ runs:
         VERSION: ${{ inputs.version }}
       run: bash scripts/release/build-hosted.sh check
 
+    - name: Start build dependencies and Rust downloads
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: exec bash scripts/release/build-hosted.sh setup-start
+
     - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
       with:
         version: 2026.11.12
         cache: false
 
-    - name: Install the pinned Rust toolchain, rust-docs and build dependencies
+    - name: Wait for build dependencies and Rust downloads
       shell: bash
       env:
         ARCH: ${{ inputs.arch }}
         VERSION: ${{ inputs.version }}
-      run: bash scripts/release/build-hosted.sh setup
+      run: exec bash scripts/release/build-hosted.sh setup-wait
 
     - name: Build the Debian upgrade baseline from source
       if: inputs.arch == 'x86_64'
@@ -82,7 +89,7 @@ runs:
         ARCH: ${{ inputs.arch }}
         PACKAGE_SHA: ${{ inputs.sha }}
         VERSION: ${{ inputs.version }}
-      run: bash scripts/release/build-hosted.sh tar
+      run: exec bash scripts/release/build-hosted.sh tar
 
     - name: Wrap and qualify the Fedora RPM
       if: inputs.arch == 'x86_64'
@@ -90,7 +97,7 @@ runs:
       env:
         ARCH: ${{ inputs.arch }}
         VERSION: ${{ inputs.version }}
-      run: bash scripts/release/build-hosted.sh rpm
+      run: exec bash scripts/release/build-hosted.sh rpm
 
     - name: Wrap the Debian package and qualify it on Ubuntu 24.04 and Debian 13
       id: deb
@@ -166,3 +173,19 @@ runs:
         path: ${{ runner.temp }}/debian-candidate-failure/
         retention-days: 5
         if-no-files-found: ignore
+
+    - name: Stop background jobs after cancellation
+      if: cancelled()
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: exec bash scripts/release/build-hosted.sh cancel-jobs
+
+    - name: Collect remaining background jobs
+      if: always() && !cancelled()
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: exec bash scripts/release/build-hosted.sh finish-jobs

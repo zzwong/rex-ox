@@ -6,12 +6,15 @@ umask 077
 
 fail() { printf 'qualify-linux-deb: %s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' 'Usage: qualify-linux-deb.sh PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
+    printf '%s\n' 'Usage: qualify-linux-deb.sh [--reuse-images] PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
+        'With --reuse-images, pull a pinned guest only if it is missing locally.' \
         'Put both tarballs and .deb packages in PACKAGES_DIR, and pass a local vX.Y.Z tag for the source-built baseline.' \
         'Supply the pinned stable amd64 rex and the candidate lab_grid in FIXTURE_DIR.' \
         'Keep the inputs under your exclusive control. EVIDENCE_ROOT must already exist and be empty.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
+reuse_images=false
+if [[ ${1:-} == --reuse-images ]]; then reuse_images=true; shift; fi
 [[ $# == 7 ]] || { usage >&2; exit 2; }
 
 baseline_tag=$2 old_sha=$3 new=$4 new_sha=$5
@@ -150,7 +153,9 @@ run_guest() {
 
 prepare_pool() {
     local suite=$1 release=$2 image=$3 pool=$4 inspected
-    if ! podman pull --platform linux/amd64 "$image" > "$evidence/$suite-pull.log" 2>&1; then
+    if $reuse_images && podman image exists "$image"; then
+        printf 'Using local %s\n' "$image" > "$evidence/$suite-pull.log"
+    elif ! podman pull --platform linux/amd64 "$image" > "$evidence/$suite-pull.log" 2>&1; then
         cat -- "$evidence/$suite-pull.log" >&2
         fail "Could not pull the $suite image at its pinned digest."
     fi

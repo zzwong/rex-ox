@@ -30,6 +30,10 @@ tarball=$handoff/$asset
 rpm=rex-ox-$VERSION-1.x86_64.rpm
 deb=rex-ox_${VERSION}-1_amd64.deb
 fedora=docker.io/library/fedora@sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0
+ubuntu=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+debian=docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
+jobs=$work/jobs
+job_runner=(python3 -I -B "$scripts_dir/release/hosted-jobs.py" "$jobs" "${BASH_SOURCE[0]}")
 
 # Each job starts without a saved Cargo registry, compiler output or libghostty-vt.
 export CARGO_HOME=$work/cargo XDG_CACHE_HOME=$work/cache TMPDIR=$work/tmp
@@ -81,8 +85,6 @@ while True:
 PY
     sampler=$!
     trap stop_memory_sampler EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
 }
 
 stop_memory_sampler() {
@@ -146,7 +148,7 @@ build_deb() {
     read -r deb_digest _ < "$work/deb.sha256"
 
     mkdir -m700 -- "$evidence"
-    scripts/qualify-linux-deb.sh "$packages" "$baseline_tag" "$old_sha" "$VERSION" "$PACKAGE_SHA" \
+    scripts/qualify-linux-deb.sh --reuse-images "$packages" "$baseline_tag" "$old_sha" "$VERSION" "$PACKAGE_SHA" \
         "$work/fixtures" "$evidence"
     jq -es --arg sha "$PACKAGE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
         --arg baseline "$baseline_tag" --arg old_sha "$old_sha" --arg tar "$tar_digest" --arg deb "$deb_digest" '
@@ -175,8 +177,10 @@ if [[ -v HOSTED_RELEASE_DRY_RUN ]]; then
         $PACKAGE_SHA == "${GITHUB_SHA:-}" ]] ||
         fail 'The hosted release build dry run requires a branch dispatch at its exact commit.'
     case ${1:-} in
-        check|setup|tar|rpm|notices) dry_run=true ;;
-        *) fail 'The hosted release build dry run only supports check, setup, tar, rpm and notices.' ;;
+        check|setup-start|setup-wait|tar|rpm|notices|finish-jobs|cancel-jobs|\
+        worker-packages|worker-rust|worker-smoke-image|worker-rpm-image|worker-tar|worker-rpm)
+            dry_run=true ;;
+        *) fail 'The hosted release build dry run only supports local build and smoke checks.' ;;
     esac
 fi
 
@@ -195,9 +199,16 @@ case ${1:-} in
         printf '### Native %s builder\n\nUbuntu 24.04 (%s), detached checkout `%s`.\n\n' \
             "$ARCH" "$guest" "$PACKAGE_SHA" >> "$GITHUB_STEP_SUMMARY"
         ;;
-    setup)
+    setup-start) exec "${job_runner[@]}" start packages rust ;;
+    setup-wait) exec "${job_runner[@]}" wait packages rust ;;
+    finish-jobs) exec "${job_runner[@]}" finish ;;
+    cancel-jobs) exec "${job_runner[@]}" cancel ;;
+    worker-rust)
         scripts/ci.sh rust
         rustup component add rust-docs
+        cargo fetch --locked
+        ;;
+    worker-packages)
         scripts/native-release-cache.sh packages
         if [[ $ARCH == x86_64 ]]; then
             # Ubuntu 24.04 ships rpm2archive in rpm2cpio.
@@ -206,8 +217,26 @@ case ${1:-} in
             command -v rpm2archive >/dev/null || fail 'Install rpm2archive before checking the Fedora package.'
         fi
         ;;
+    worker-smoke-image)
+        scripts/test-linux-package-runtime.sh --native --prepare "$triple" > "$work/smoke-image"
+        ;;
+    worker-rpm-image)
+        docker pull --platform linux/amd64 "$fedora"
+        docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$fedora" \
+            -f packaging/linux/Dockerfile.rpm packaging/linux > "$work/rpm-image"
+        ;;
+    worker-ubuntu-image) podman pull --platform linux/amd64 "$ubuntu" ;;
+    worker-debian-image) podman pull --platform linux/amd64 "$debian" ;;
     tar)
         check_source
+        images=(smoke-image)
+        if [[ $ARCH == x86_64 ]]; then
+            images+=(rpm-image)
+            if ! $dry_run; then images+=(ubuntu-image debian-image); fi
+        fi
+        exec "${job_runner[@]}" overlap tar "${images[@]}"
+        ;;
+    worker-tar)
         if $dry_run; then start_memory_sampler; fi
         scripts/fetch-linux-smoke-fixture.sh "$guest" "$work/fixtures/rex"
         build_tar "$work/build.log"
@@ -230,29 +259,34 @@ case ${1:-} in
         rm -rf -- "$stage"
         commit=$(git rev-parse --short=7 HEAD)
         printf '%s\n' "$commit" > "$work/short-commit"
-        env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh \
-            --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
+        "${job_runner[@]}" wait smoke-image
+        smoke=(--native --image "$(<"$work/smoke-image")" --rex "$work/fixtures/rex"
+            "$tarball" "$VERSION" "$commit" "$triple")
+        env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh "${smoke[@]}"
         if [[ $ARCH == aarch64 ]]; then
-            SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
-                --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
+            SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh "${smoke[@]}"
         else
             zig=$(mise which zig)
             ZIG="$zig" scripts/build-cache.sh run --ensure -- \
                 cargo build --release --locked -p rex-tui --example lab_grid
             install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
+            if ! $dry_run; then "${job_runner[@]}" wait ubuntu-image debian-image; fi
         fi
         ;;
     rpm)
         [[ $ARCH == x86_64 ]] || fail 'The Fedora package is x86-64 only.'
+        exec "${job_runner[@]}" overlap rpm
+        ;;
+    worker-rpm)
+        "${job_runner[@]}" wait rpm-image
         mkdir -- "$work/rpms"
-        builder=$(docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$fedora" \
-            -f packaging/linux/Dockerfile.rpm packaging/linux)
-        docker run --rm --platform linux/amd64 --network=none -v "$PWD:/src:ro" \
+        builder=$(<"$work/rpm-image")
+        docker run --rm --pull=never --platform linux/amd64 --network=none -v "$PWD:/src:ro" \
             -v "$tarball:/in/$asset:ro" -v "$work/rpms:/rpms" "$builder" \
             /src/scripts/package-rpm.sh "/in/$asset" /rpms
         install -m644 -- "$work/rpms/$rpm" "$handoff/$rpm"
         (cd "$handoff" && sha256sum -- "$rpm" > "$rpm.sha256")
-        docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$work/fixtures:/fixtures:ro" \
+        docker run --rm --pull=never --platform linux/amd64 -v "$PWD:/src:ro" -v "$work/fixtures:/fixtures:ro" \
             -v "$handoff:/in:ro" "$fedora" /src/scripts/smoke-linux-rpm.sh --installed-smoke \
             /fixtures/rex /fixtures/lab_grid "/in/$asset" "$VERSION" "$(<"$work/short-commit")" "/in/$rpm"
         ;;
@@ -272,5 +306,5 @@ case ${1:-} in
         GLIBC=$(<"$work/build.log.floor")
         python3 -I -B scripts/release/package-receipt.py record "$handoff"
         ;;
-    *) fail 'Use check, setup, deb-baseline, tar, rpm, deb, notices or receipt.' ;;
+    *) fail 'Use check, setup-start, setup-wait, deb-baseline, tar, rpm, deb, notices, receipt, finish-jobs or cancel-jobs.' ;;
 esac
