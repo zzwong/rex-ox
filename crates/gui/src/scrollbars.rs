@@ -11,11 +11,17 @@ use crate::{
     theme::{Theme, alpha},
 };
 
-pub(super) const TRACK_WIDTH: Pixels = px(8.0);
+pub(super) const TRACK_WIDTH_PX: f32 = 8.0;
+pub(super) const TRACK_WIDTH: Pixels = px(TRACK_WIDTH_PX);
 
 #[track_caller]
 pub(super) fn vertical<H: ScrollbarHandle + Clone>(handle: &H, theme: &Theme) -> Overlay<H> {
-    Overlay::new(handle, ScrollbarAxis::Vertical, ThumbColors::new(theme))
+    vertical_with_colors(handle, ThumbColors::new(theme))
+}
+
+#[track_caller]
+pub(super) fn vertical_with_colors<H: ScrollbarHandle + Clone>(handle: &H, colors: ThumbColors) -> Overlay<H> {
+    Overlay::new(handle, ScrollbarAxis::Vertical, colors)
 }
 
 #[track_caller]
@@ -132,13 +138,13 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
     }
 }
 
-struct ThumbColors {
+pub(super) struct ThumbColors {
     idle: Hsla,
     active: Hsla,
 }
 
 impl ThumbColors {
-    fn new(theme: &Theme) -> Self {
+    pub(super) fn new(theme: &Theme) -> Self {
         Self { idle: scrollbar_style::thumb_color(theme), active: alpha(theme.text, 0.7) }
     }
 
