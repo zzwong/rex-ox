@@ -23,9 +23,11 @@ SHA = r"[0-9a-f]{40}"
 POSITIVE = r"[1-9][0-9]{0,19}"
 GLIBC = r"[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?"
 
-# Match build-hosted.sh, qualify-linux-deb.sh and fetch-linux-smoke-fixture.sh.
-BASELINE_TAG = "v1.0.0"
-BASELINE_COMMIT = "ad9f78ac9eac94176e8522a954ba1880a4fe69b3"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from deb_baseline import PROVENANCE, load_pins
+
+
+# Match qualify-linux-deb.sh and fetch-linux-smoke-fixture.sh.
 DEB_GUESTS = {
     "ubuntu": ("24.04", "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486"),
     "debian": ("13", "docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9"),
@@ -228,15 +230,12 @@ def verify_deb_qualification(raw, source, digests):
                         "github_run_attempt": int(source["build_attempt"])}, "metadata",
                  extra=("baseline", "candidate", "fixture", "rows", "regression"))
 
-    baseline_version = BASELINE_TAG[1:]
-    if tuple(map(int, version.split("."))) <= tuple(map(int, baseline_version.split("."))) or commit == BASELINE_COMMIT:
+    pins = load_pins()
+    baseline_version = pins["tag"][1:]
+    if tuple(map(int, version.split("."))) <= tuple(map(int, baseline_version.split("."))) or commit == pins["commit"]:
         raise ValueError("The Debian candidate must be newer than and distinct from the pinned baseline.")
     baseline = data["baseline"]
-    match_fields(baseline, deb_assets(baseline_version, BASELINE_COMMIT) | {
-        "tag": BASELINE_TAG, "provenance": "source-built upgrade fixture",
-    }, "baseline", extra=("deb_sha256", "tar_sha256"))
-    for kind in ("deb", "tar"):
-        checked(DIGEST, baseline[f"{kind}_sha256"], f"baseline {kind} digest")
+    match_fields(baseline, pins | {"version": baseline_version, "provenance": PROVENANCE}, "baseline")
 
     candidate = deb_assets(version, commit)
     package_shas = {f"{kind}_sha256": digests[candidate[kind]] for kind in ("deb", "tar")}
@@ -264,7 +263,7 @@ def verify_deb_qualification(raw, source, digests):
         context = guest_context(suite, pool_indexes.setdefault(suite, index))
         expected = context | package_shas | {"mode": mode, "lab_grid_sha256": grid}
         if mode == "upgrade":
-            expected["baseline_commit"] = BASELINE_COMMIT
+            expected["baseline_commit"] = pins["commit"]
         match_fields(row, expected, f"{name} row", extra=("evidence_sha256",))
         evidence = row["evidence_sha256"]
         check_evidence(evidence, {f"{name}.log"} | {

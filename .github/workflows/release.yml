@@ -264,12 +264,10 @@ jobs:
           [[ -z ${CARGO_BUILD_TARGET:-} ]]
           scripts/native-release-cache.sh packages
           sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns \
-            binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
+            binutils dpkg-dev desktop-file-utils appstream openssh-client python3-cryptography zlib1g-dev
 
-      - name: Build both source revisions and test the candidate in clean guests
+      - name: Verify the published baseline, build the candidate and test both in clean guests
         id: rehearsal
-        env:
-          BASELINE_TAG: v1.0.0
         run: |
           umask 022
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
@@ -278,74 +276,42 @@ jobs:
           evidence="$diagnostics/qualification"
           mkdir -m 700 "$diagnostics" "$evidence"
           echo 'evidence=true' >> "$GITHUB_OUTPUT"
-          [[ $BASELINE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          old=${BASELINE_TAG#v}
           new=$(scripts/package-linux.sh --version)
           new_sha=$(git rev-parse HEAD)
           [[ $new_sha == "$GITHUB_SHA" ]]
-          if ! dpkg --compare-versions "$old" lt "$new"; then
-            printf 'Candidate %s must sort after baseline %s.\n' "$new" "$BASELINE_TAG" >&2
-            exit 1
-          fi
-          baseline_ref="refs/tags/$BASELINE_TAG"
-          if ! git show-ref --verify --quiet "$baseline_ref"; then
-            git fetch --no-tags origin "$baseline_ref:$baseline_ref"
-          fi
-          old_sha=$(git rev-parse --verify "$baseline_ref^{commit}")
 
           scratch=$(mktemp -d /var/tmp/rex-deb.XXXXXX)
-          cleanup() {
-            local failed=0 source
-            for source in "$scratch/old" "$scratch/new"; do
-              if [[ -e $source/.git ]]; then git worktree remove --force "$source" || failed=1; fi
-            done
-            rm -rf -- "$scratch" || failed=1
-            if ((failed)); then
-              echo 'Could not remove the rehearsal build directories.' >&2
-              exit 1
-            fi
-          }
-          trap cleanup EXIT
+          trap 'rm -rf -- "$scratch"' EXIT
           mkdir "$scratch/packages" "$scratch/fixtures"
+          time /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch "$new" "$scratch/packages"
+          pins=$(/usr/bin/python3 -I -B scripts/release/deb_baseline.py pins)
+          IFS=$'\t' read -r baseline_tag old_sha <<< "$pins"
           scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/fixtures/rex"
 
-          build_and_wrap() {
-            local source=$1 version=$2 sha=$3 asset checksum glibc
-            git worktree add --detach "$source" "$sha"
-            [[ $(git -C "$source" rev-parse HEAD) == "$sha" ]]
-            asset="rex-ox-$version-linux-x86_64.tar.gz"
-            (
-              cd "$source"
-              [[ $(scripts/package-linux.sh --version) == "$version" ]]
-              scripts/ci.sh rust
-              rustup component add rust-docs
-              mise trust mise.toml
-              mise install zig
-              zig=$(mise which zig)
-              rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
-              ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
-            ) 2>&1 | tee "$diagnostics/build-$version.log"
-            glibc=$(sh scripts/linux-glibc-floor.sh "$diagnostics/build-$version.log")
-            cp -- "$source/target/package/$asset" "$scratch/packages/$asset"
-            checksum=$(sha256sum -- "$source/target/package/$asset")
-            [[ $(sha256sum < "$scratch/packages/$asset") == "${checksum%% *}  -" ]]
-            python3 -I -B scripts/wrap-linux-deb-candidate.py --source "$source" \
-              --commit "$sha" --sha256 "${checksum%% *}" --min-glibc "$glibc" \
-              "$version" "$scratch/packages/$asset" "$scratch/packages"
-          }
-
-          build_and_wrap "$scratch/old" "$old" "$old_sha"
-          git worktree remove --force "$scratch/old"
-          build_and_wrap "$scratch/new" "$new" "$new_sha"
+          asset="rex-ox-$new-linux-x86_64.tar.gz"
           (
-            cd "$scratch/new"
+            scripts/ci.sh rust
+            rustup component add rust-docs
+            mise trust mise.toml
+            mise install zig
+            zig=$(mise which zig)
+            rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
+            ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
+          ) 2>&1 | tee "$diagnostics/build-$new.log"
+          glibc=$(sh scripts/linux-glibc-floor.sh "$diagnostics/build-$new.log")
+          cp -- "target/package/$asset" "$scratch/packages/$asset"
+          checksum=$(sha256sum -- "target/package/$asset")
+          [[ $(sha256sum < "$scratch/packages/$asset") == "${checksum%% *}  -" ]]
+          python3 -I -B scripts/wrap-linux-deb-candidate.py --source "$PWD" \
+            --commit "$new_sha" --sha256 "${checksum%% *}" --min-glibc "$glibc" \
+            "$new" "$scratch/packages/$asset" "$scratch/packages"
+          (
             zig=$(mise which zig)
             ZIG="$zig" scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
             install -m755 target/release/examples/lab_grid "$scratch/fixtures/lab_grid"
           ) 2>&1 | tee "$diagnostics/build-lab-grid.log"
-          git worktree remove --force "$scratch/new"
           sh scripts/test-package-deb.sh --require-dpkg
-          scripts/qualify-linux-deb.sh "$scratch/packages" "$BASELINE_TAG" "$old_sha" "$new" "$new_sha" \
+          scripts/qualify-linux-deb.sh "$scratch/packages" "$baseline_tag" "$old_sha" "$new" "$new_sha" \
             "$scratch/fixtures" "$evidence"
           python3 -I -B scripts/stage-deb-rehearsal-evidence.py "$evidence" \
             "$RUNNER_TEMP/debian-rehearsal-evidence"

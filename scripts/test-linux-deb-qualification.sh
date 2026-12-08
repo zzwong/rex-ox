@@ -38,6 +38,24 @@ old_sha=$(git -C "$SOURCE" rev-parse "refs/tags/v$OLD^{commit}")
 new_sha=$(git -C "$SOURCE" rev-parse HEAD)
 git -C "$SOURCE" tag --no-sign v0.9.3 "$new_sha"
 export OLD_SHA=$old_sha NEW_SHA=$new_sha
+mkdir "$SOURCE/scripts/release"
+cp -- "$here/release/deb_baseline.py" "$SOURCE/scripts/release/"
+cp -- "$here"/{release_verify,release_manifest,release_payload}.py "$SOURCE/scripts/"
+python3 -I -B - "$work" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+old = os.environ["OLD"]
+pins = dict(tag=f"v{old}", commit=os.environ["OLD_SHA"],
+            deb=f"rex-ox_{old}-1_amd64.deb", tar=f"rex-ox-{old}-linux-x86_64.tar.gz")
+for kind in ("deb", "tar"):
+    pins[f"{kind}_sha256"] = hashlib.sha256((root / "packages" / pins[kind]).read_bytes()).hexdigest()
+(root / "source/scripts/release/deb-baseline-v1.json").write_text(json.dumps(pins))
+PY
 
 for name in rex lab_grid; do
     printf 'Fixture %s\n' "$name" > "$work/fixtures/$name"
@@ -156,11 +174,13 @@ assert path.stat().st_size < 32 * 1024 and str(root) not in path.read_text()
 assert (r["schema"], r["tag"], r["commit"]) == (1, "v" + os.environ["NEW"], os.environ["NEW_SHA"])
 assert (r["github_run_id"], r["github_run_attempt"]) == (67890, 2)
 assert (r["baseline"]["tag"], r["baseline"]["commit"]) == ("v" + os.environ["OLD"], os.environ["OLD_SHA"])
+assert r["baseline"]["provenance"] == "published signed release"
 assert r["fixture"]["rex_server_version"] == "1.0.1"
 assert r["fixture"]["expected_api_revision"] == 31
 candidate = r["candidate"]
 for kind in ("deb", "tar"):
-    assert candidate[f"{kind}_sha256"] == hashlib.sha256((root / "packages" / candidate[kind]).read_bytes()).hexdigest()
+    for package in (candidate, r["baseline"]):
+        assert package[f"{kind}_sha256"] == hashlib.sha256((root / "packages" / package[kind]).read_bytes()).hexdigest()
 assert [(row["suite"], row["mode"]) for row in r["rows"]] == [
     (suite, mode) for suite in ("ubuntu", "debian") for mode in ("fresh", "upgrade")
 ]
@@ -175,7 +195,8 @@ assert r["regression"]["status"] == "pass"
 spec = importlib.util.spec_from_file_location("package_receipt", sys.argv[2])
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
-receipt.BASELINE_TAG, receipt.BASELINE_COMMIT = r["baseline"]["tag"], r["baseline"]["commit"]
+pins = root / "source/scripts/release/deb-baseline-v1.json"
+receipt.load_pins = lambda: json.loads(pins.read_bytes())
 receipt.REX_FIXTURE |= {
     "archive_sha256": hashlib.sha256(b"Fixture archive\n").hexdigest(),
     "elf_sha256": hashlib.sha256((root / "fixtures/rex").read_bytes()).hexdigest(),
@@ -187,11 +208,29 @@ digests = {candidate[kind]: hashlib.sha256((root / "packages" / candidate[kind])
 receipt.verify_deb_qualification(path.read_bytes(), source, digests)
 PY
 printf '%s\n' 'PASS: the receipt verifier accepts the produced qualification record'
-rejects baseline-tag 'does not peel to the baseline build commit' v0.9.3
+rejects baseline-tag 'does not peel to the baseline source commit' v0.9.3
 rejects image-pin 'Pinned reference is missing from RepoDigests'
 rejects image-platform 'Unexpected platform for ubuntu'
 rejects failed-row 'debian upgrade exited with status 7'
 rejects missing-marker 'missing completion marker'
+
+# Keep the baseline filename but substitute bytes outside the pin.
+old_tar="$work/packages/rex-ox-$OLD-linux-x86_64.tar.gz"
+cp -- "$old_tar" "$work/original-baseline-tarball"
+printf 'Different fixture bytes\n' > "$old_tar"
+rejects baseline-digest 'The baseline inputs do not match the published release pins.'
+mv -- "$work/original-baseline-tarball" "$old_tar"
+
+# Refuse unpinned .deb bytes before dpkg-deb parses them.
+old_deb="$work/packages/rex-ox_${OLD}-1_amd64.deb"
+cp -- "$old_deb" "$work/original-baseline-deb"
+printf 'Not a Debian package\n' > "$old_deb"
+rejects baseline-deb 'The baseline inputs do not match the published release pins.'
+if grep -Fq 'dpkg-deb:' "$work/baseline-deb.log"; then
+    printf '%s\n' 'FAIL: dpkg-deb parsed the unpinned baseline package.' >&2
+    exit 1
+fi
+mv -- "$work/original-baseline-deb" "$old_deb"
 
 # Keep the candidate package identity but substitute the baseline XML.
 cp -- "$work/$OLD/usr/share/metainfo/$meta" "$work/$NEW/usr/share/metainfo/$meta"

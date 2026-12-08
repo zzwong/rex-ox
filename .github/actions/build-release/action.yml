@@ -68,7 +68,7 @@ runs:
         VERSION: ${{ inputs.version }}
       run: bash scripts/release/build-hosted.sh setup
 
-    - name: Build the Debian upgrade baseline from source
+    - name: Verify the published Debian upgrade baseline
       if: inputs.arch == 'x86_64'
       shell: bash
       env:

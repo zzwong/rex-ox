@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise release admission, package qualification and immutable receipts offline."""
 
-from contextlib import chdir, redirect_stdout, suppress
+from contextlib import chdir, contextmanager, redirect_stdout, suppress
 import hashlib
 import importlib.util
 from io import BytesIO, StringIO
@@ -67,7 +67,10 @@ class ApprovalFixture(ScratchTest):
         self.git("config", "user.name", "Release Fixture")
         self.git("config", "user.email", "release@example.invalid")
         (self.repo / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"\n')
-        self.git("add", "Cargo.toml")
+        release = self.repo / "scripts/release"
+        release.mkdir(parents=True)
+        shutil.copyfile(SCRIPTS / "deb-baseline-v1.json", release / "deb-baseline-v1.json")
+        self.git("add", "Cargo.toml", "scripts/release/deb-baseline-v1.json")
         self.git("commit", "-qm", "approved source")
         self.approved = self.git("rev-parse", "HEAD")
         self.git("tag", "-am", "release", "v1.2.3")
@@ -172,6 +175,19 @@ class ApprovalTests(ApprovalFixture):
         result = self.dispatch("rehearse", "rehearsal-linux-9", self.later, success=False)
         self.assertIn("no canonical workspace version", result.stderr)
 
+    def test_refuses_rehearsal_at_the_baseline_version(self):
+        self.git("switch", "-q", "main")
+        version = receipt.load_pins()["tag"][1:]
+        (self.repo / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+        self.git("commit", "-qam", "equal to baseline")
+        equal = self.git("rev-parse", "HEAD")
+        self.git("tag", "rehearsal-linux-10")
+        self.git("fetch", "-q", "origin", "main", "refs/tags/rehearsal-linux-10", root=self.cwd)
+        self.git("checkout", "-q", "--detach", equal, root=self.cwd)
+        self.env["BRANCH_RESPONSE"] = json.dumps(self.branch | {"commit": {"sha": equal}})
+        result = self.dispatch("rehearse", "rehearsal-linux-10", equal, success=False)
+        self.assertIn("must sort after the pinned Debian upgrade baseline", result.stderr)
+
     def test_requires_exact_protected_live_main_metadata(self):
         for change in ({"name": "other"}, {"protected": False}, {"protected": "true"},
                        {"commit": {"sha": self.approved}}):
@@ -201,9 +217,8 @@ class ApprovalTests(ApprovalFixture):
 def write_deb_qualification(directory, env):
     """Stage the hosted producer's qualification shape for synthetic amd64 assets."""
     version, commit = env["VERSION"], env["PACKAGE_SHA"]
-    baseline = dict(version="1.0.0", tag=receipt.BASELINE_TAG, commit=receipt.BASELINE_COMMIT,
-                    provenance="source-built upgrade fixture", deb="rex-ox_1.0.0-1_amd64.deb",
-                    tar="rex-ox-1.0.0-linux-x86_64.tar.gz", deb_sha256="1" * 64, tar_sha256="2" * 64)
+    pins = receipt.load_pins()
+    baseline = pins | dict(version=pins["tag"][1:], provenance="published signed release")
     candidate = dict(version=version, commit=commit, deb=f"rex-ox_{version}-1_amd64.deb",
                      tar=f"rex-ox-{version}-linux-x86_64.tar.gz")
     shas = {f"{kind}_sha256": receipt.sha256(directory / candidate[kind]) for kind in ("deb", "tar")}
@@ -390,10 +405,34 @@ class ReceiptTests(HandoffTest):
         with self.assertRaisesRegex(ValueError, "file set"):
             receipt.record(self.package, self.env)
         deb.write_bytes(content)
-        (self.package / "rex-ox_1.0.0-1_amd64.deb").write_bytes(b"upgrade test input")
-        with self.assertRaisesRegex(ValueError, "file set"):
-            receipt.record(self.package, self.env)
+        for kind in ("deb", "tar"):
+            with self.subTest(kind=kind):
+                baseline = self.package / receipt.load_pins()[kind]
+                baseline.write_bytes(b"upgrade test input")
+                with self.assertRaisesRegex(ValueError, "file set"):
+                    receipt.record(self.package, self.env)
+                baseline.unlink()
         self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
+
+    def test_rehashed_upgrade_rows_cannot_claim_other_baseline_digests(self):
+        data = self.record("x86_64")
+        evidence = self.package / receipt.DEB_QUALIFICATION
+        path = self.package / receipt.RECEIPT
+        raw = evidence.read_bytes()
+        for kind in ("deb", "tar"):
+            with self.subTest(kind=kind):
+                changed = json.loads(raw)
+                changed["baseline"][f"{kind}_sha256"] = "f" * 64
+                for row in changed["rows"]:
+                    if row["mode"] == "upgrade":
+                        row["evidence_sha256"][f'{row["suite"]}-upgrade/inputs.sha256'] = receipt.guest_inputs_sha256(
+                            changed["candidate"], changed["fixture"], row["pool_index_sha256"],
+                            baseline=changed["baseline"])
+                evidence.write_text(json.dumps(changed))
+                data["files"][evidence.name] = receipt.sha256(evidence)
+                path.write_bytes(receipt.encode(data))
+                with self.assertRaisesRegex(ValueError, "baseline"):
+                    receipt.verify(self.package, self.env | {"RECEIPT_SHA": receipt.sha256(path)})
 
     def test_debian_qualification_record_is_required_and_bound_to_receipt(self):
         self.record("x86_64")
@@ -420,9 +459,9 @@ class ReceiptTests(HandoffTest):
             (("host_arch",), "aarch64", "metadata"), (("execution",), "emulated", "metadata"),
             (("github_run_id",), 123, "metadata"), (("github_run_attempt",), 4, "metadata"),
             (("github_run_attempt",), "2", "metadata"), (("unknown",), [], "metadata"),
-            (("baseline", "commit"), "b" * 40, "baseline"), (("baseline", "tag"), "v1.0.1", "baseline"),
-            (("baseline", "provenance"), "binary download", "baseline"),
-            (("baseline", "deb_sha256"), "f" * 64, "ubuntu-upgrade guest input digest"),
+            (("baseline", "commit"), "b" * 40, "baseline"), (("baseline", "tag"), "v9.9.9", "baseline"),
+            (("baseline", "provenance"), "source-built upgrade fixture", "baseline"),
+            (("baseline", "deb_sha256"), "f" * 64, "baseline"),
             (("candidate", "tar"), "../rex-ox-1.2.3-linux-x86_64.tar.gz", "candidate packages"),
             (("candidate", "deb_sha256"), "f" * 64, "candidate packages"),
             (("candidate", "tar_sha256"), "f" * 64, "candidate packages"),
@@ -438,7 +477,7 @@ class ReceiptTests(HandoffTest):
             (("rows", 0, "rex_sha256"), "e" * 64, "ubuntu-fresh row"),
             (("rows", 0, "lab_grid_sha256"), "f" * 64, "ubuntu-fresh row"),
             (("rows", 0, "tar_sha256"), "c" * 64, "ubuntu-fresh row"),
-            (("rows", 0, "baseline_commit"), receipt.BASELINE_COMMIT, "ubuntu-fresh row"),
+            (("rows", 0, "baseline_commit"), receipt.load_pins()["commit"], "ubuntu-fresh row"),
             (("rows", 1, "pool_index_sha256"), "c" * 64, "ubuntu-upgrade row"),
             (("rows", 1, "baseline_commit"), "a" * 40, "ubuntu-upgrade row"),
             (("rows", 2, "evidence_sha256", "debian-fresh/inputs.sha256"), "c" * 64, "guest input digest"),
@@ -729,7 +768,9 @@ import sys
 
 packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
 packages = Path(packages)
-assert tag == 'v1.0.0' and (packages / 'rex-ox_1.0.0-1_amd64.deb').is_file()
+pins = json.loads(os.environ['BASELINE_PINS'])
+assert (tag, old_sha) == (pins['tag'], pins['commit'])
+assert all((packages / pins[kind]).is_file() for kind in ('deb', 'tar'))
 assert Path(fixtures).is_dir()
 digests = {
     'deb_sha256': hashlib.sha256((packages / f'rex-ox_{version}-1_amd64.deb').read_bytes()).hexdigest(),
@@ -748,6 +789,8 @@ record = dict(commit=sha, execution='native', platform='linux/amd64', github_run
 (Path(evidence) / 'qualification.json').write_text(json.dumps(record))
 ''')
         qualify.chmod(0o755)
+        pins = receipt.load_pins()
+        self.env["BASELINE_PINS"] = json.dumps(pins)
         for case in ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression"):
             with self.subTest(case=case):
                 runner = self.temp / case
@@ -756,7 +799,8 @@ record = dict(commit=sha, execution='native', platform='linux/amd64', github_run
                 handoff.mkdir(parents=True)
                 packages = work / "debian"
                 packages.mkdir(parents=True)
-                (packages / "rex-ox_1.0.0-1_amd64.deb").write_bytes(b"upgrade baseline")
+                for kind in ("deb", "tar"):
+                    (packages / pins[kind]).write_bytes(b"upgrade baseline")
                 (work / "fixtures").mkdir()
                 (work / "build.log.floor").write_text("2.39\n")
                 tar = handoff / "rex-ox-1.2.3-linux-x86_64.tar.gz"
@@ -779,6 +823,82 @@ record = dict(commit=sha, execution='native', platform='linux/amd64', github_run
                 else:
                     self.assertIn("Expected all four Ubuntu 24.04 and Debian 13 qualification rows", result.stderr)
                 self.assertEqual(files, expected)
+
+
+class DebBaselineTests(ScratchTest):
+    def test_baseline_pins_reject_duplicate_keys(self):
+        import deb_baseline
+
+        pins = deb_baseline.load_pins()
+        pin_file = self.temp / "baseline.json"
+        pin_file.write_text('{"tag": "v9.9.9", ' + json.dumps(pins)[1:])
+        with patch.object(deb_baseline, "PIN_FILE", pin_file):
+            with self.assertRaisesRegex(ValueError, "Invalid Debian upgrade baseline pins"):
+                deb_baseline.load_pins()
+
+    def test_only_verified_baseline_assets_leave_staging(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import deb_baseline
+        import release_verify as verify
+
+        pins = deb_baseline.load_pins()
+        version = pins["tag"][1:]
+        deb_manifest = deb_manifest_name(version)
+        tar_manifest = manifest_name(version, "x86_64")
+        published = {name: name.encode() for name in (
+            pins["deb"], pins["tar"], deb_manifest, tar_manifest,
+            f"{deb_manifest}.sigstore.json", f"{tar_manifest}.sigstore.json",
+        )}
+        for kind in ("deb", "tar"):
+            pins[f"{kind}_sha256"] = hashlib.sha256(published[pins[kind]]).hexdigest()
+
+        def download(name, url, output, limit):
+            self.assertEqual(url, f'https://github.com/zzwong/rex-ox/releases/download/{pins["tag"]}')
+            if case == "missing bundle" and name == f"{deb_manifest}.sigstore.json":
+                raise ValueError(f"Could not download {name}.")
+            output.write_bytes(b"wrong bytes" if case == "wrong digest" and name == pins["deb"] else published[name])
+
+        def authenticate(data, proof, policy, _root, _cosign, *, version, arch, kind, scratch_parent):
+            self.assertEqual((version, arch), (pins["tag"][1:], "x86_64"))
+            self.assertEqual(policy["tags"], {pins["tag"]: pins["commit"]})
+            name = deb_manifest if kind == "deb" else tar_manifest
+            self.assertEqual((data, proof), (published[name], published[f"{name}.sigstore.json"]))
+            if case == "failed verification" and kind == "tar":
+                raise ValueError(verify.BUNDLE_ERROR)
+            commit = "f" * 40 if case == "wrong commit" and kind == "tar" else pins["commit"]
+            asset = dict(kind=kind, name=pins[kind], sha256=pins[f"{kind}_sha256"])
+            if kind == "deb":
+                tar_digest = "f" * 64 if case == "wrong signed tar digest" else pins["tar_sha256"]
+                return dict(commit=commit, purpose="debian-package", asset=asset, tar_sha256=tar_digest)
+            return dict(commit=commit, assets=[asset])
+
+        @contextmanager
+        def cosign(**_kwargs):
+            yield "fixture-cosign"
+
+        for case, message in (("wrong digest", "SHA-256"), ("missing bundle", "Could not download"),
+                              ("wrong commit", "pinned commit"), ("failed verification", verify.BUNDLE_ERROR),
+                              ("wrong signed tar digest", "The signed Debian manifest does not match the pinned tarball"),
+                              ("pass", None)):
+            with self.subTest(case=case):
+                output = self.temp / case
+                output.mkdir()
+                with (patch.object(deb_baseline, "download", side_effect=download),
+                      patch.object(deb_baseline, "fetch_cosign"), patch.object(verify, "pinned_cosign", cosign),
+                      patch.object(verify, "verify_sigstore_bytes", side_effect=authenticate),
+                      patch.object(deb_baseline, "fetch_tag") as fetch_tag):
+                    if message:
+                        with self.assertRaises(ValueError) as error:
+                            deb_baseline.fetch(pins, output)
+                        self.assertIn(message, str(error.exception))
+                        self.assertEqual(list(output.iterdir()), [])
+                        fetch_tag.assert_not_called()
+                    else:
+                        deb_baseline.fetch(pins, output)
+                        fetch_tag.assert_called_once_with(pins)
+                        self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()},
+                                         {pins[kind]: published[pins[kind]] for kind in ("deb", "tar")})
 
 
 class PrepareManifestsTests(HandoffTest):

@@ -70,4 +70,9 @@ if not isinstance(version, str) or not re.fullmatch(rf"{number}\.{number}\.{numb
 print(version)
 ') || refuse 'The selected commit has no canonical workspace version in Cargo.toml.'
 [[ $mode == rehearse || $tag == "v$version" ]] || refuse 'The workspace version does not match the release tag.'
+baseline=$(git show "$sha:scripts/release/deb-baseline-v1.json" | jq -er --arg pattern "^v$number\.$number\.$number$" '
+    .tag | select(type == "string" and test($pattern))
+') || refuse 'The selected commit has no valid Debian upgrade baseline tag.'
+dpkg --compare-versions "$version" gt "${baseline#v}" ||
+    refuse "The candidate version must sort after the pinned Debian upgrade baseline ($baseline)."
 printf 'tag=%s\nversion=%s\nsha=%s\n' "$tag" "$version" "$sha" >> "$GITHUB_OUTPUT"

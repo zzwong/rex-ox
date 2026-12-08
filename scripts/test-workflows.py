@@ -411,10 +411,13 @@ exit "$TREE_STATUS"
 
     def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
         job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1], maxsplit=1)[0]
-        self.assertNotRegex(job, r"download-artifact|release-assets|\bcosign\b|id-token:")
+        self.assertNotRegex(job, r"download-artifact|release-assets|id-token:|: write\b|git worktree|BASELINE_TAG:")
+        self.assertIn("python3-cryptography", job)
         steps = re.split(r"(?m)^      - ", job)[1:]
         rehearsal = next(step for step in steps if "id: rehearsal" in step)
         commands = re.findall(r"scripts/([\w-]+\.(?:sh|py))", rehearsal)
+        self.assertLess(rehearsal.index("scripts/release/deb_baseline.py fetch"),
+                        rehearsal.index("scripts/package-linux.sh --tar-only"))
         stages = ["package-linux.sh", "wrap-linux-deb-candidate.py", "qualify-linux-deb.sh",
                   "stage-deb-rehearsal-evidence.py"]
         self.assertEqual([commands.index(script) for script in stages],
@@ -850,7 +853,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertEqual(action.count("cache: false"), 1)
         self.assertNotIn("setup-rust-toolchain@", action)
         steps = [action.index(step) for step in (
-            "Build the Debian upgrade baseline", "Build and smoke-test the native tarball",
+            "Verify the published Debian upgrade baseline", "Build and smoke-test the native tarball",
             "Wrap the Debian package", "Check the packaged legal files", "Record the qualified files",
             "Require redistribution and privacy clearance", "uses: actions/upload-artifact@",
         )]

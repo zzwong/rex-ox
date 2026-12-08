@@ -64,8 +64,8 @@ and resulting `.deb` hash with the test results.
 Run the `debian-runtime` choice in **Linux package preview** on a branch
 with a numeric workspace version above the baseline tag and a matching
 `Cargo.lock`. The read-only job builds on native Ubuntu 24.04 amd64. It
-restores no Actions cache, downloads no prebuilt package inputs, and does
-not sign or publish a package.
+restores no Actions cache and does not sign or publish a package. It builds
+only the candidate and verifies the pinned published baseline offline.
 
 After a pass, the job keeps `qualification.json` and named text files in
 `debian-rehearsal-evidence-attempt-<N>`, including the GUI library audit
@@ -75,21 +75,18 @@ failure, check the job log and `debian-rehearsal-failure-attempt-<N>` for
 build and guest evidence. A failure before the build step may leave no
 artifact. Both artifacts expire after five days.
 
-The job builds two notice-bearing x86-64 release tarballs in separate
-clean checkouts. It resolves the baseline tag to its peeled source commit
-and checks that the build checkout and package match it. The baseline is
-`v1.0.0`, which is source only. The job builds the upgrade fixture using
-that checkout's pinned Rust, `rust-docs` and Zig. An upgrade requires both
-old executables to differ from the new ones and the old Debian version to
-sort below the candidate. The rehearsal does not use a published package
-as its baseline.
+The job checks the baseline `.deb` and x86-64 tarball against the SHA-256
+pins in `scripts/release/deb-baseline-v1.json`. It verifies the signed
+manifests with pinned Cosign and checks that the baseline tag peels to the
+pinned commit. Each upgrade row requires the installed executables to
+change and the candidate Debian version to sort after the baseline.
 
 Use a disposable native Ubuntu 24.04 amd64 builder and the build tools
 listed under **Build** above if you run the candidate path outside Actions.
-For each tarball, check the producing checkout and its full commit, compute
-the archive SHA-256, and take `FLOOR` from the package build's
-`requires: glibc` line. Use a separate output directory outside
-`target/release-assets`:
+For the candidate tarball, check the producing checkout and its full
+commit, compute the archive SHA-256, and take `FLOOR` from the package
+build's `requires: glibc` line. Set `OUTPUT_DIR` to a private directory
+outside `target/release-assets`:
 
 ```sh
 python3 -I -B scripts/wrap-linux-deb-candidate.py --source CHECKOUT \
@@ -103,9 +100,17 @@ and both ELF files, uses the producing commit's Debian control and AppStream
 metadata, and runs `dpkg-shlibdeps` against Ubuntu 24.04 amd64 metadata. It
 does not build, run or strip the clients.
 
-Install Podman. Run the driver from the candidate checkout with the
-baseline tag available locally. Supply the full commit of each producing
-checkout. Put both archives and packages in `PACKAGES_DIR`. Fetch Rex
+Install Podman and `python3-cryptography`. Run the following from the
+candidate checkout to fetch and verify the baseline into `OUTPUT_DIR`.
+The command also fetches the baseline tag for the AppStream check. Put the
+candidate tarball and package in the same directory.
+
+```sh
+/usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch VERSION OUTPUT_DIR
+/usr/bin/python3 -I -B scripts/release/deb_baseline.py pins
+```
+
+Use the printed tag and commit as `BASELINE_TAG` and `OLD_SHA`. Fetch Rex
 Server 1.0.1 with `scripts/fetch-linux-smoke-fixture.sh amd64
 FIXTURE_DIR/rex`. On Ubuntu 24.04, build `lab_grid` from the candidate
 with `cargo build --release --locked -p rex-tui --example lab_grid` and
@@ -113,8 +118,8 @@ copy it to `FIXTURE_DIR/lab_grid`. Create an empty writable
 `EVIDENCE_ROOT`. If you set `TMPDIR`, use a directory outside `/tmp`.
 
 ```sh
-scripts/qualify-linux-deb.sh PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION \
-    NEW_SHA FIXTURE_DIR EVIDENCE_ROOT
+scripts/qualify-linux-deb.sh OUTPUT_DIR BASELINE_TAG OLD_SHA VERSION \
+    SHA FIXTURE_DIR EVIDENCE_ROOT
 ```
 
 The driver downloads dependencies from authenticated distro repositories

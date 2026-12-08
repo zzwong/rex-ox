@@ -17,10 +17,6 @@ number='(0|[1-9][0-9]{0,9})'
 root=$RUNNER_TEMP/rex-ox-candidate
 work=$root/work
 handoff=$root/handoff
-baseline=$work/baseline
-baseline_tag=v1.0.0
-old=${baseline_tag#v}
-old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
 packages=$work/debian
 evidence=$work/debian-evidence
 scripts_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -106,39 +102,16 @@ wrap_deb() {
 }
 
 build_deb_baseline() {
-    local baseline_ref=refs/tags/$baseline_tag baseline_digest
-    dpkg --compare-versions "$old" lt "$VERSION" || fail "The candidate must be newer than the Debian upgrade baseline ($old)."
-    mkdir -- "$packages"
-
-    # Build the upgrade input from the pinned source-only tag, never from a prior binary.
-    git -c credential.helper= fetch --no-tags --depth=1 https://github.com/zzwong/rex-ox.git \
-        "$baseline_ref:$baseline_ref"
-    [[ $(git --no-replace-objects rev-parse --verify "$baseline_ref^{commit}") == "$old_sha" ]] ||
-        fail 'The source tag for the Debian upgrade baseline does not match the pinned commit.'
-    git -c core.hooksPath=/dev/null worktree add --detach "$baseline" "$old_sha"
-    trap 'git worktree remove --force "$baseline"' EXIT
-    (
-        cd "$baseline"
-        export CARGO_HOME=$work/baseline-cargo XDG_CACHE_HOME=$work/baseline-cache
-        scripts/ci.sh rust
-        rustup component add rust-docs
-        mise trust mise.toml
-        mise install zig
-        build_tar "$work/baseline.log"
-    )
-    local old_asset=rex-ox-$old-linux-x86_64.tar.gz
-    install -m644 -- "$baseline/target/package/$old_asset" "$packages/$old_asset"
-    baseline_digest=$(sha256sum -- "$packages/$old_asset")
-    wrap_deb "$baseline" "$old_sha" "${baseline_digest%% *}" "$(<"$work/baseline.log.floor")" "$old" "$packages/$old_asset" "$packages"
-    # Keep the wrapped baseline and tag, but free its build and cache space before compiling the candidate.
-    git worktree remove --force "$baseline"
-    trap - EXIT
-    rm -rf -- "$work/baseline-cargo" "$work/baseline-cache"
+    mkdir -m700 -- "$packages"
+    # Use the published signed release now that users have a verified package to upgrade from.
+    /usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" fetch "$VERSION" "$packages"
 }
 
 build_deb() {
     (cd "$handoff" && sha256sum --strict -c "$manifest")
-    local tar_digest deb_digest
+    local tar_digest deb_digest baseline_pins baseline_tag old_sha
+    baseline_pins=$(/usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" pins)
+    IFS=$'\t' read -r baseline_tag old_sha <<< "$baseline_pins"
     read -r tar_digest _ < "$handoff/$manifest"
     install -m644 -- "$tarball" "$packages/$asset"
     wrap_deb "$PWD" "$PACKAGE_SHA" "$tar_digest" "$(<"$work/build.log.floor")" "$VERSION" "$packages/$asset" "$packages"
@@ -202,7 +175,7 @@ case ${1:-} in
         if [[ $ARCH == x86_64 ]]; then
             # Ubuntu 24.04 ships rpm2archive in rpm2cpio.
             sudo apt-get install -y --no-install-recommends rpm rpm2cpio podman uidmap slirp4netns \
-                binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
+                binutils dpkg-dev desktop-file-utils appstream openssh-client python3-cryptography zlib1g-dev
             command -v rpm2archive >/dev/null || fail 'Install rpm2archive before checking the Fedora package.'
         fi
         ;;

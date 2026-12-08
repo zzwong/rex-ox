@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qualify a local Debian package candidate against a source-built baseline in offline Podman guests.
+# Qualify a local Debian package candidate against a published signed baseline in offline Podman guests.
 set -euo pipefail
 export LC_ALL=C
 umask 077
@@ -7,7 +7,8 @@ umask 077
 fail() { printf 'qualify-linux-deb: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Usage: qualify-linux-deb.sh PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
-        'Put both tarballs and .deb packages in PACKAGES_DIR, and pass a local vX.Y.Z tag for the source-built baseline.' \
+        'Put the candidate and verified baseline tarballs and .deb packages in PACKAGES_DIR.' \
+        'Pass the published baseline tag and its full source commit. Fetch that tag locally before running the check.' \
         'Supply the pinned stable amd64 rex and the candidate lab_grid in FIXTURE_DIR.' \
         'Keep the inputs under your exclusive control. EVIDENCE_ROOT must already exist and be empty.'
 }
@@ -17,7 +18,7 @@ if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
 baseline_tag=$2 old_sha=$3 new=$4 new_sha=$5
 version_pattern='(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})'
 [[ $baseline_tag =~ ^v${version_pattern}$ && $old_sha =~ ^[0-9a-f]{40}$ ]] ||
-    fail 'Give a vX.Y.Z baseline tag and its full build commit.'
+    fail 'Give a vX.Y.Z baseline tag and its full source commit.'
 old=${baseline_tag#v}
 [[ $new =~ ^${version_pattern}$ && $new_sha =~ ^[0-9a-f]{40}$ && $new_sha != "$old_sha" ]] ||
     fail 'Give the numeric candidate version and a full candidate commit distinct from the baseline.'
@@ -43,7 +44,7 @@ evidence=$(resolve_dir "$7")
 existing=$(ls -A -- "$evidence")
 [[ -z $existing && -w $evidence ]] || fail 'Use an empty writable evidence root.'
 [[ $(git -C "$src" --no-replace-objects rev-parse --verify "refs/tags/$baseline_tag^{commit}" 2>/dev/null) == "$old_sha" ]] ||
-    fail "The local $baseline_tag tag does not peel to the baseline build commit."
+    fail "The local $baseline_tag tag does not peel to the baseline source commit."
 [[ $(git -C "$src" rev-parse HEAD) == "$new_sha" ]] || fail 'The checkout does not match the candidate commit.'
 
 pins=$("$src/scripts/fetch-linux-smoke-fixture.sh" --pins amd64)
@@ -67,6 +68,21 @@ rex_input_sha=$(digest_input "$fixtures/rex")
 grid_sha=$(digest_input "$fixtures/lab_grid")
 [[ $rex_input_sha == "$rex_sha" && -x $fixtures/rex && -x $fixtures/lab_grid ]] ||
     fail 'Supply the pinned stable Rex ELF and an executable lab_grid.'
+python3 -I -B - "$src" "$baseline_tag" "$old_sha" "$old_deb" "$old_deb_sha" "$old_tar" "$old_tar_sha" <<'PY'
+from pathlib import Path
+import sys
+
+src, tag, commit, deb, deb_sha, tar, tar_sha = sys.argv[1:]
+sys.path.insert(0, str(Path(src) / "scripts/release"))
+from deb_baseline import load_pins
+
+try:
+    if load_pins() != dict(tag=tag, commit=commit, deb=deb, deb_sha256=deb_sha, tar=tar, tar_sha256=tar_sha):
+        raise ValueError("The baseline inputs do not match the published release pins.")
+except (OSError, ValueError) as error:
+    sys.exit(f"qualify-linux-deb: {error}")
+PY
+
 for pair in "$old:$old_deb" "$new:$new_deb"; do
     file=$packages/${pair#*:}
     [[ $(dpkg-deb -f "$file" Package) == rex-ox && $(dpkg-deb -f "$file" Architecture) == amd64 &&
@@ -74,7 +90,7 @@ for pair in "$old:$old_deb" "$new:$new_deb"; do
 done
 
 # The guests compare tarball files; AppStream XML is only in the .deb, so check it against Git here.
-python3 -I - "$src" "$old_sha" "$packages/$old_deb" "$new_sha" "$packages/$new_deb" <<'PY'
+python3 -I -B - "$src" "$old_sha" "$packages/$old_deb" "$new_sha" "$packages/$new_deb" <<'PY'
 from pathlib import Path
 import subprocess
 import sys
@@ -265,7 +281,7 @@ try:
     if not re.fullmatch(r"[a-zA-Z0-9_]{1,32}", host_arch):
         raise ValueError("unexpected host architecture")
     baseline = assets(old, old_sha, old_deb, old_deb_sha, old_tar, old_tar_sha)
-    baseline.update(tag=baseline_tag, provenance="source-built upgrade fixture")
+    baseline.update(tag=baseline_tag, provenance="published signed release")
     fixture = {"rex_server_version": rex_server_version, "expected_api_revision": int(api_revision),
                "archive_sha256": rex_archive_sha, "elf_sha256": rex_sha, "lab_grid_sha256": grid_sha}
     rows = []
@@ -321,4 +337,4 @@ work=
 mv -nT -- "$record_tmp" "$evidence/qualification.json" && [[ ! -e $record_tmp ]] ||
     fail 'Could not write qualification.json without overwriting an existing file.'
 record_tmp=
-printf '%s\n' 'PASS: Four Debian package rows and the Ubuntu regression passed. See qualification.json.'
+printf 'PASS: Four Debian package rows and the Ubuntu regression passed with baseline %s. See qualification.json.\n' "$baseline_tag"
