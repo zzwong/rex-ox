@@ -162,8 +162,10 @@ and approve it again. Do not rerun the signing job alone.
 After verifying the three proofs, the signing job creates GitHub build
 provenance attestations for the four package digests from the verified
 manifests. It does this in both modes without downloading the packages.
-For an extra check on a local package, substitute the package filename
-for `PACKAGE` and the exact release version for `VERSION`:
+For an extra check on a local package, use GitHub CLI 2.102.0 or later.
+Earlier versions can accept the wrong signing workflow or source ref.
+Substitute the package filename for `PACKAGE` and the exact release
+version for `VERSION`:
 
 ```sh
 gh attestation verify PACKAGE --repo zzwong/rex-ox \

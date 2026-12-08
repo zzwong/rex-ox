@@ -1437,7 +1437,7 @@ class DraftTests(DraftFixture):
                      "package regression checks on Ubuntu 24.04", "sha256sum --strict -c", "Synthetic recipient verification instructions.",
                      "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `SHA256SUMS` |",
                      "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `SHA256SUMS-aarch64` |",
-                     "gh attestation verify PACKAGE --repo zzwong/rex-ox "
+                     "GitHub CLI 2.102.0 or later", "gh attestation verify PACKAGE --repo zzwong/rex-ox "
                      "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3"):
             self.assertIn(text, notes)
         for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs", "example.invalid"):

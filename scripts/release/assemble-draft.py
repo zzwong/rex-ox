@@ -108,7 +108,7 @@ Download `PACKAGE` and `CHECKSUM` from the table into the same directory, then r
 
 {RECIPIENT_VERIFICATION_NOTES or RECIPIENT_VERIFICATION_PLACEHOLDER}
 
-As an extra check with the GitHub CLI, run:
+As an extra check with GitHub CLI 2.102.0 or later, run:
 
 ```sh
 gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/v{version}
