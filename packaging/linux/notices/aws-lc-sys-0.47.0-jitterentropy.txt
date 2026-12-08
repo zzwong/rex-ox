@@ -1,6 +1,6 @@
 Jitter Entropy RNG: source attributions from the aws-lc-sys 0.47.0 archive.
-AWS-LC selects BSD-3-Clause. The BSD text below is from
-third_party/jitterentropy/jitterentropy-library/jitterentropy-base-user.h.
+AWS-LC selects BSD-3-Clause. The BSD-3-Clause text below is from
+aws-lc/third_party/jitterentropy/jitterentropy-library/jitterentropy-base-user.h.
 
 Copyright Stephan Mueller <smueller@chronox.de>, 2013 - 2025
 Copyright Stephan Mueller <smueller@chronox.de>, 2014 - 2025

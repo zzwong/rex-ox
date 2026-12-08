@@ -60,8 +60,8 @@ Current packages ship the root licences for `aws-lc-rs` and `aws-lc-sys`,
 plus the bundled AWS-LC and Fiat Crypto licence files. The Jitter Entropy
 notice retains the BSD-3-Clause text and source attributions from the exact
 `aws-lc-sys` archive. `ring` remains a build dependency through the
-`ghostty-vt-sys` downloader and is absent from both Linux runtime
-inventories. `MIT-0` is an alternative in AWS-LC's upstream terms; the RPM
+`ghostty-vt-sys` downloader and is absent from both Linux release
+inventories. MIT-0 is an alternative in AWS-LC's upstream terms; the RPM
 uses the Apache-2.0 option. The RPM `License:` tag does not change.
 
 Current packages omit the KDE Blur fallback and its generated bindings.

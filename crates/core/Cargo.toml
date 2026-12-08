@@ -14,7 +14,7 @@ futures-util = "0.3.34"
 ghostty-vt.workspace = true
 libc = "0.2"
 # Keep one TLS provider so tokio-tungstenite can use it without setup.
-# aws-lc-rs prefers hybrid X25519MLKEM768 and retains classical groups.
+# aws-lc-rs offers hybrid X25519MLKEM768 first and keeps classical groups.
 rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
 serde_json.workspace = true
 tokio.workspace = true
