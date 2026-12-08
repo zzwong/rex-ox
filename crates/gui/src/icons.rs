@@ -29,6 +29,7 @@ icon_assets!(
         ArrowUpRight,
         Ban,
         Bell,
+        BookOpen,
         Check,
         ChevronDown,
         ChevronLeft,
@@ -39,10 +40,13 @@ icon_assets!(
         Clock,
         Cloud,
         Code,
+        Coffee,
         Columns2,
+        Container,
         Command,
         Copy,
         Database,
+        Download,
         Ellipsis,
         Eraser,
         ExternalLink,
@@ -51,6 +55,7 @@ icon_assets!(
         FolderOpen,
         GitBranch,
         Globe,
+        Hourglass,
         LassoSelect,
         Laptop,
         Layers2,
@@ -76,6 +81,7 @@ icon_assets!(
         Plus,
         RotateCcw,
         Rows2,
+        ScrollText,
         Search,
         Server,
         Settings2,
@@ -171,8 +177,11 @@ impl AssetSource for AppIcons {
         if path == APP_LOGO {
             return Ok(Some(Cow::Borrowed(APP_LOGO_PNG)));
         }
+        if path.starts_with("marks/") {
+            return Ok(crate::marks::load(path).map(Cow::Borrowed));
+        }
         let mask = || TILE_MASKS.into_iter().find_map(|(name, svg)| (path == name).then_some(svg));
-        if let Some(svg) = crate::marks::load(path).or_else(|| crate::glyphs::load(path)).or_else(mask) {
+        if let Some(svg) = crate::glyphs::load(path).or_else(mask) {
             return Ok(Some(Cow::Borrowed(svg)));
         }
         if let Some(svg) = scaled_reflection(path).or_else(|| crate::chrome::pie_svg(path)) {
@@ -249,12 +258,30 @@ mod tests {
     }
 
     #[test]
+    fn shell_icons_are_listed_and_load_from_the_selected_assets() {
+        for name in [
+            IconName::Activity,
+            IconName::BookOpen,
+            IconName::Hourglass,
+            IconName::ScrollText,
+            IconName::Coffee,
+            IconName::Container,
+            IconName::Download,
+        ] {
+            let path = name.path();
+            assert!(RexIcons.list("").unwrap().contains(&path), "{path}");
+            assert!(matches!(RexIcons.load(&path).unwrap(), Some(Cow::Borrowed(bytes)) if !bytes.is_empty()), "{path}");
+        }
+    }
+
+    #[test]
     fn marks_are_listed_and_load_as_the_bundled_svgs() {
         use std::{fs, path::Path};
 
         use rex_core::program::Program;
 
-        let mut expected = Program::ALL.map(|p| format!("marks/{}.svg", p.key()));
+        let mut expected: Vec<_> =
+            Program::ALL.into_iter().filter(|&p| p != Program::Lua).map(|p| format!("marks/{}.svg", p.key())).collect();
         expected.sort_unstable();
         let entries = AppIcons.list("marks/").unwrap();
         assert_eq!(entries.iter().map(|entry| entry.as_ref()).collect::<Vec<_>>(), expected);
@@ -266,7 +293,7 @@ mod tests {
             .filter(|file| file.extension().is_some_and(|ext| ext == "svg"))
             .collect();
         files.sort_unstable();
-        assert_eq!(files, expected.each_ref().map(|path| assets.join(path)));
+        assert_eq!(files, expected.iter().map(|path| assets.join(path)).collect::<Vec<_>>());
         for (path, file) in expected.iter().zip(files) {
             let svg = fs::read(file).unwrap();
             assert!(matches!(AppIcons.load(path).unwrap(), Some(Cow::Borrowed(bytes)) if bytes == svg), "{path}");

@@ -197,6 +197,7 @@ impl Record {
 pub enum TabMark {
     Block(rex_core::block_view::View),
     Known(Program),
+    Shell(crate::shell_roles::ShellRole),
 }
 
 /// A process's own name: the script an interpreter runs, else the name it was
@@ -245,12 +246,12 @@ impl TitleProcess {
     }
 }
 
+pub(crate) fn shell_name(name: &str) -> bool {
+    matches!(name, "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "mksh" | "fish" | "csh" | "tcsh" | "nu")
+}
+
 fn interactive_shell(process: &Process) -> bool {
-    process.script.is_none()
-        && matches!(
-            process.name.rsplit('/').next(),
-            Some("sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "mksh" | "fish" | "csh" | "tcsh" | "nu")
-        )
+    process.script.is_none() && process.name.rsplit('/').next().is_some_and(shell_name)
 }
 
 pub(crate) fn clean_title_text(text: &str) -> Option<String> {
@@ -273,13 +274,25 @@ pub(crate) struct TerminalTitles {
     /// None means no control sample yet; an empty sample is a reset.
     pub control: Option<OscTitle>,
     pub mirror: Option<String>,
-    process_seq: Option<u64>,
+    process_order: Option<ProcessOrder>,
     title_seq: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcessOrder {
+    through: u64,
+    unsequenced_event: bool,
+}
+
 impl TerminalTitles {
-    fn update_process(&mut self, sample: &Value, seq: u64, event: bool) {
-        let newer = title_sample_is_new(self.process_seq, seq, event);
+    fn update_process(&mut self, sample: &Value, seq: u64, event: bool) -> bool {
+        let newer = self.process_order.is_none_or(|last| match (seq, event) {
+            (0, true) => true,
+            (0, false) => last.through == 0 && !last.unsequenced_event,
+            (_, true) => seq > last.through,
+            // A reply at the watermark cannot include an unsequenced event after it.
+            (_, false) => seq > last.through || (seq == last.through && !last.unsequenced_event),
+        });
         if !event
             && (newer || self.home.is_none())
             && let Some(home) = sample["home"].as_str()
@@ -292,8 +305,11 @@ impl TerminalTitles {
         if newer && reports_process {
             self.process = TitleProcess::parse(sample);
             self.process_sampled = true;
-            self.process_seq = Some(seq);
+            let through = self.process_order.map_or(seq, |last| last.through.max(seq));
+            self.process_order = Some(ProcessOrder { through, unsequenced_event: seq == 0 && event });
+            return true;
         }
+        false
     }
 
     fn update_title(&mut self, sample: &Value, seq: u64, event: bool) {
@@ -308,7 +324,7 @@ impl TerminalTitles {
     }
 
     pub(crate) fn rebase(&mut self) {
-        self.process_seq = None;
+        self.process_order = None;
         self.title_seq = None;
     }
 }
@@ -350,9 +366,6 @@ pub struct Terminal {
     /// The foreground process, then the processes between it and the
     /// terminal's program.
     pub front: Vec<Process>,
-    /// A `process_changed` has arrived, newer than any `process` read
-    /// before it.
-    pub front_live: bool,
     /// The directory the shell is in, as the last process read or event
     /// said, and the home directory to write paths against.
     pub cwd: Option<String>,
@@ -377,6 +390,10 @@ impl Terminal {
     /// The known program running in the terminal, by `program::identify`.
     pub fn program(&self) -> Option<Program> {
         program::identify(&self.front, self.reports())
+    }
+
+    fn tab_mark(&self) -> Option<TabMark> {
+        self.program().map(TabMark::Known).or_else(|| crate::shell_roles::identify(&self.front).map(TabMark::Shell))
     }
 
     /// What a program in front reported itself as, by `program::reported`.
@@ -810,13 +827,12 @@ impl Activity {
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
         t.session = session.to_owned();
-        t.titles.update_process(result, seq, false);
         // The home directory never changes: take it even when an event has
         // already said more about the processes than this read can.
         if let Some(home) = result["home"].as_str() {
             t.home = Some(home.to_owned());
         }
-        if !t.front_live {
+        if t.titles.update_process(result, seq, false) {
             t.front = program::front(result);
             t.cwd = session_cwd(result);
         } else if t.cwd.is_none() {
@@ -824,41 +840,21 @@ impl Activity {
         }
     }
 
-    pub(crate) fn repair_front(&mut self, session: &str, block: &str, sample: &Value, seq: u64) {
+    /// Apply a `process_changed` event unless the terminal already has a newer sample.
+    pub fn apply_front(&mut self, session: &str, block: &str, payload: &Value, seq: u64) -> bool {
         if self.closed.contains_key(block) {
-            return;
+            return false;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
-        if !title_sample_is_new(t.titles.process_seq, seq, false) {
-            return;
+        if !t.titles.update_process(payload, seq, true) {
+            return false;
         }
         t.session = session.to_owned();
-        t.front = program::front(sample);
-        t.cwd = session_cwd(sample);
-        t.front_live = true;
-        if let Some(home) = sample["home"].as_str() {
-            t.home = Some(home.into());
-        }
-        t.titles.update_process(sample, seq, false);
-    }
-
-    /// Applies a `process_changed` event. It names the processes and their
-    /// directories, but not the host's home, which the full read gives.
-    pub fn apply_front(&mut self, session: &str, block: &str, payload: &Value, seq: u64) {
-        if self.closed.contains_key(block) {
-            return;
-        }
-        let t = self.terminals.entry(block.to_owned()).or_default();
-        if !title_sample_is_new(t.titles.process_seq, seq, true) {
-            return;
-        }
-        t.session = session.to_owned();
-        t.titles.update_process(payload, seq, true);
-        t.front_live = true;
         t.front = program::front(payload);
         if let Some(cwd) = session_cwd(payload) {
             t.cwd = Some(cwd);
         }
+        true
     }
 
     pub(crate) fn titles(&self, block: &str) -> Option<&TerminalTitles> {
@@ -911,14 +907,13 @@ impl Activity {
         self.sampled_title(block).filter(|s| !s.is_empty())
     }
 
-    /// The known program running in `block`, which its pane's header and
-    /// its tab both show.
+    #[cfg(test)]
     pub fn program(&self, block: &str) -> Option<Program> {
         self.terminals.get(block)?.program()
     }
 
     pub fn tab_mark(&self, block: &str) -> Option<TabMark> {
-        self.program(block).map(TabMark::Known)
+        self.terminals.get(block)?.tab_mark()
     }
 
     /// Uses every program in the tab, not the terminal headlines or a session summary.
@@ -1058,7 +1053,6 @@ impl Activity {
         for t in self.terminals.values_mut() {
             t.records.retain(|_, r| !r.inferred);
             t.live = false;
-            t.front_live = false;
             t.titles.rebase();
         }
     }
@@ -2191,7 +2185,7 @@ mod tests {
         a.apply_front("s", "b", &repl, 1);
         check(&a, Some(Program::Deno));
 
-        let script = json!({"foreground": {"pid": 12, "name": "deno", "argv0": "deno", "script": "/lab/prettier.ts"}});
+        let script = json!({"foreground": {"pid": 12, "name": "deno", "argv0": "deno", "script": "/lab/prettier"}});
         a.apply_front("s", "b", &script, 2);
         check(&a, Some(Program::Prettier));
 
@@ -2205,7 +2199,116 @@ mod tests {
     }
 
     #[test]
-    fn only_known_programs_replace_the_terminal_icon() {
+    fn shell_roles_follow_the_foreground_sample_not_pagers_or_reports() {
+        use crate::shell_roles::ShellRole;
+
+        for (name, role) in [("man", ShellRole::Manual), ("journalctl", ShellRole::Log)] {
+            let mut a = Activity::default();
+            let shell = json!({"pid": 10, "name": "bash"});
+            let command = json!({"pid": 20, "name": name});
+            let direct = json!({"foreground": command, "ancestors": [shell]});
+            a.load_front("s", "b", &direct, 1);
+            assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(role)));
+            assert_eq!(a.titles("b").unwrap().process.as_ref().unwrap().name, name);
+
+            let pager = json!({"foreground": {"pid": 30, "name": "less"}, "ancestors": [command, shell]});
+            a.apply_front("s", "b", &pager, 2);
+            assert_eq!(a.tab_mark("b"), None);
+            a.apply_front("s", "b", &direct, 3);
+            assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(role)));
+
+            a.apply_front("s", "b", &json!({"foreground": shell, "last_exit": command}), 4);
+            a.load_front("s", "b", &direct, 3);
+            for owner in [command, shell] {
+                let report = changed("", json!({"state": "idle", "app": name, "owner": owner}));
+                a.apply("s", "b", "program_status_changed", &report);
+                assert_eq!(a.tab_mark("b"), None, "neither a stale nor an owned app report establishes a role");
+            }
+        }
+    }
+
+    #[test]
+    fn a_newer_process_read_clears_the_icon_before_the_exit_event_arrives() {
+        use crate::shell_roles::ShellRole;
+
+        let shell = json!({"foreground": {"pid": 10, "name": "bash"}});
+        let command = json!({"foreground": {"pid": 20, "name": "sleep"}});
+        let mut a = Activity::default();
+        a.load_front("s", "b", &command, 0);
+        a.load_front("s", "b", &shell, 0);
+        assert_eq!(a.tab_mark("b"), None, "unsequenced reads count before the first event");
+        assert!(a.apply_front("s", "b", &command, 0));
+        a.load_front("s", "b", &shell, 0);
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(ShellRole::Sleep)), "unsequenced events beat reads");
+        assert!(a.apply_front("s", "b", &command, 2));
+        a.load_front("s", "b", &shell, 4);
+        assert!(!a.apply_front("s", "b", &shell, 3));
+        assert_eq!(a.tab_mark("b"), None);
+        assert_eq!(a.titles("b").unwrap().process.as_ref().unwrap().name, "bash");
+
+        assert!(a.apply_front("s", "b", &command, 10));
+        assert!(a.apply_front("s", "b", &shell, 0));
+        a.load_front("s", "b", &command, 9);
+        a.load_front("s", "b", &command, 10);
+        assert_eq!(a.tab_mark("b"), None, "an unsequenced exit preserves the read watermark");
+        assert_eq!(a.titles("b").unwrap().process.as_ref().unwrap().name, "bash");
+        a.load_front("s", "b", &command, 11);
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(ShellRole::Sleep)));
+    }
+
+    #[test]
+    fn every_kind_of_program_evidence_outweighs_a_shell_role() {
+        use crate::shell_roles::ShellRole;
+
+        let mark = |front: Value, ancestor: Value| {
+            let mut a = Activity::default();
+            a.load_front("s", "b", &json!({"foreground": front, "ancestors": [ancestor]}), 1);
+            a.tab_mark("b")
+        };
+        let sleep = json!({"pid": 11, "name": "sleep"});
+        for (name, program) in [
+            ("node", Program::Node),
+            ("bun", Program::Bun),
+            ("swift", Program::Swift),
+            ("julia", Program::Julia),
+            ("crystal", Program::Crystal),
+            ("dart", Program::Dart),
+            ("dotnet", Program::Dotnet),
+            ("Rscript", Program::R),
+            ("lua", Program::Lua),
+            ("pi", Program::Pi),
+        ] {
+            let parent = json!({"pid": 10, "name": name});
+            assert_eq!(mark(sleep.clone(), parent), Some(TabMark::Known(program)), "{name}");
+        }
+        for (name, program) in [("htop", Program::Htop), ("btop", Program::Btop), ("curl", Program::Curl)] {
+            assert_eq!(mark(json!({"pid": 12, "name": name}), sleep.clone()), Some(TabMark::Known(program)));
+        }
+        for (name, script, program) in [
+            ("bash", "/lab/git", Program::Git),
+            ("node", "/lab/prettier", Program::Prettier),
+            ("node", "/lab/node_modules/@openai/codex/bin/run.js", Program::Codex),
+            ("python3", "/lab/bin/hermes", Program::Hermes),
+        ] {
+            let parent = json!({"pid": 10, "name": name, "script": script});
+            assert_eq!(mark(sleep.clone(), parent), Some(TabMark::Known(program)), "{script}");
+        }
+        for (name, program) in [("goose", Program::Goose), ("hermes", Program::Hermes)] {
+            let parent = json!({"pid": 10, "name": name});
+            assert_eq!(mark(sleep.clone(), parent.clone()), Some(TabMark::Shell(ShellRole::Sleep)));
+            let mut a = Activity::default();
+            let sample = json!({"foreground": sleep, "ancestors": [parent]});
+            a.load_front("s", "b", &sample, 1);
+            let report = changed("", json!({"state": "working", "app": name, "owner": parent}));
+            a.apply("s", "b", "program_status_changed", &report);
+            assert_eq!(a.tab_mark("b"), Some(TabMark::Known(program)));
+            a.apply_front("s", "b", &json!({"foreground": sleep}), 2);
+            assert_eq!(a.tab_mark("b"), Some(TabMark::Shell(ShellRole::Sleep)));
+        }
+    }
+
+    #[test]
+    fn known_programs_replace_the_terminal_icon() {
         let shell = json!({"foreground": {"pid": 10, "name": "zsh", "argv0": "-zsh"}});
         let pager = json!({"foreground": {"pid": 30, "name": "pager", "argv0": "pager"}});
         let kubectl = json!({"foreground": {"pid": 32, "name": "kubectl", "argv0": "kubectl"}});

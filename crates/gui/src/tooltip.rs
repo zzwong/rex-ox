@@ -334,7 +334,7 @@ const LIST_PAD_X: f32 = 10.0;
 const LIST_PAD_Y: f32 = 8.0;
 const LIST_TITLE_H: f32 = 19.0;
 const LIST_LINE_H: f32 = 19.0;
-const LIST_ICON: f32 = 12.0;
+pub(crate) const LIST_ICON_HEIGHT: f32 = 16.0;
 const LIST_GAP: f32 = 7.0;
 const LIST_TITLE_SIZE: f32 = 12.5;
 const LIST_SIZE: f32 = 12.0;
@@ -360,7 +360,8 @@ impl List {
         let mut widest: f32 = title_w;
         for line in &lines {
             let ink = if line.soft { alpha(theme.muted, show) } else { alpha(theme.text, show) };
-            let mut w = LIST_ICON + LIST_GAP + shape(&line.text, FontWeight::NORMAL, ink, window);
+            let icon = crate::marks::tile_paint::dimensions(LIST_ICON_HEIGHT);
+            let mut w = icon.width.as_f32() + LIST_GAP + shape(&line.text, FontWeight::NORMAL, ink, window);
             if let Some(detail) = &line.detail {
                 w += LIST_GAP + shape(detail, FontWeight::NORMAL, alpha(theme.muted, show), window);
             }
@@ -395,7 +396,10 @@ impl List {
                 .items_center()
                 .gap(px(LIST_GAP))
                 .text_size(px(LIST_SIZE))
-                .child(div().w(px(LIST_ICON)).h(px(LIST_ICON)).flex_shrink_0().child(line.icon))
+                .child({
+                    let icon = crate::marks::tile_paint::dimensions(LIST_ICON_HEIGHT);
+                    div().w(icon.width).h(icon.height).flex_shrink_0().opacity(show).child(line.icon)
+                })
                 .child(
                     div()
                         .flex_1()

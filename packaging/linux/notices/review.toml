@@ -11,12 +11,12 @@ reviewed_licences = [
 # Names and bytes of the reviewed inputs. A matching digest records which
 # files were reviewed; it does not clear the open artwork rights.
 [file_set_sha256]
-marks = "d5b0d9b4b1dc0101a31cf35e47aa91dc4138430903e27194e5f2842d7789ae6d"
+marks = "2c825837829a214b8130df0f66ecaf371be5e2a6f34dacb9c6bc78de38686803"
 glyphs = "737f6ecd2ca0c9be7dd9f20f767f4f49d46e8d96f7b3637988823a5f83bfa24e"
 "settings masks" = "0f5649c4050300eb2e6ba587ca03c257406a9da20cac7d23fc8086946fb5da3e"
 launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
-"GPUI Kit icons" = "39fb5727588d5295b4404f452c9b67403524298b9dca50f1ca761f9bcc7b018a"
-"notice snapshots" = "ca653ffa374265f74cdee14c90f4c8c855693f03d8f001cb3f75e001110db3c6"
+"GPUI Kit icons" = "5238a13bc708e5da7900b9ce5c59cedd7be5be951d78b620cefe16ac6b424880"
+"notice snapshots" = "11151d86c7817f45b30f92f73735ae4ba249b4e6acce689e5245f9f8e6cb75ab"
 "accesskit_atspi_common 0.19.1" = "0d5616f9cf56fcec071bfc8b3da058ac405324fe8d1fc673814b47885778e5a6"
 "gpui-base 0.11.0" = "b9570ae496bb78eac364e835cb0be17bd28208d90f7a017b05116dca2d167215"
 "gpui-pre 0.3.14" = "743a3a4dd8b52b597ba81b48821ca331ee4367fd9e8ac90a267e0cb2eae47092"

@@ -278,7 +278,7 @@ impl Workspace {
                             block.clone(),
                             crate::activity::StatusSample { value, seq, requested_at },
                         ),
-                        TerminalState::Process => self.activity.repair_front(session, block, &value, seq),
+                        TerminalState::Process => self.activity.load_front(session, block, &value, seq),
                         TerminalState::Title => self.note_terminal_title(session, block, &value, seq),
                     }
                     self.sync_pane_window_title(block, cx);

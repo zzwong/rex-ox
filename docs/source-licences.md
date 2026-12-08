@@ -105,6 +105,20 @@ Ghostty v1.2.0. The [permission texts](../packaging/linux/notices/x11-rgb.txt)
 are in the checkout as well as the package notices. The AppStream metadata
 uses CC0-1.0, separately from the program's licence.
 
+## Program artwork
+
+A checkout or Git source archive includes the 209 monochrome masks in
+`crates/gui/assets/marks/` and the 90 unmodified official colour SVGs in
+`crates/gui/assets/marks/colour/`, alongside the Lua logo carrier. The
+[program mark credits](../crates/gui/assets/marks/SOURCES.md) record each
+pinned source, retrieval date, SHA-256, policy label and the stated
+artwork, licence and trademark terms. The rows record Apache-2.0, MIT,
+CC0-1.0, CC BY 4.0, CC BY-SA 4.0, CC BY-NC-SA 4.0 and FSL-1.1-MIT terms;
+36 mask rows and 33 colour rows carry a recorded restricted policy. A
+recorded term is not upstream approval, and trademarks stay with their
+owners. The MPL-2.0 Helix and Syncthing SVGs in the source archive are their
+exact Corresponding Source.
+
 ## Source-only examples and tests
 
 | Input | Disposition |

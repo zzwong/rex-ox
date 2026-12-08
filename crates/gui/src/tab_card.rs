@@ -12,6 +12,7 @@ use crate::{
     dirs,
     sidebar::{CachedTab, SessionTabsState},
     theme::Theme,
+    toolbar::IconFocus,
     tooltip,
     workspace::Workspace,
 };
@@ -110,11 +111,14 @@ impl Workspace {
     /// The lines of an Activity row's card: the process with its progress,
     /// the message and the directory, sharing the tab card's look.
     pub(crate) fn activity_card_lines(&self, row: &ActivityRow, theme: &Theme) -> Vec<tooltip::Line> {
-        activity_lines(self.activity.terminals.get(row.block.as_ref()), &row.record)
+        let block = row.block.as_ref();
+        let terminal = self.activity.terminals.get(block);
+        let focus = terminal.map_or_else(IconFocus::default, |t| self.activity_card_focus(&t.session, block));
+        activity_lines(terminal, &row.record)
             .into_iter()
             .map(|line| match line {
                 RowLine::Process { text, progress } => tooltip::Line {
-                    icon: self.tab_glyph(self.activity.tab_mark(row.block.as_ref()).as_ref(), false, theme),
+                    icon: self.tab_card_icon(self.activity.tab_mark(block).as_ref(), focus, theme),
                     text: text.into(),
                     detail: None,
                     progress,
@@ -131,13 +135,34 @@ impl Workspace {
             .collect()
     }
 
+    fn activity_card_focus(&self, session: &str, block: &str) -> IconFocus {
+        if session == self.shown_id() {
+            return self.snapshot().windows().find(|tab| tab.blocks().any(|b| b.id() == Some(block))).map_or_else(
+                IconFocus::default,
+                |tab| IconFocus {
+                    tab_active: tab.id().is_some_and(|id| self.stage_tab().and_then(|shown| shown.id()) == Some(id)),
+                    pane_focused: tab.focused_block_id() == Some(block),
+                },
+            );
+        }
+        let pane_focused = match self.sidebar_state.tabs_of(session) {
+            Some(SessionTabsState::Loaded { tabs, .. }) => tabs
+                .iter()
+                .any(|tab| tab.focused_block_id.as_deref() == Some(block) && tab.blocks.iter().any(|b| b == block)),
+            _ => false,
+        };
+        IconFocus { tab_active: false, pane_focused }
+    }
+
     /// The panes of a tab of the session on screen, from the view's blocks.
     fn live_tab_lines(&self, window: &str, theme: &Theme) -> Vec<tooltip::Line> {
         let Some(w) = session::windows(self.snapshot().raw()).find(|w| w["window_id"].as_str() == Some(window)) else {
             return Vec::new();
         };
         let focused = w["focused_block_id"].as_str();
+        let tab_active = self.stage_tab().and_then(|tab| tab.id()) == Some(window);
         let blocks: Vec<&str> = session::window_blocks(w).filter_map(|b| b["block_id"].as_str()).collect();
+        let live_focus = focused.filter(|id| !id.is_empty() && blocks.contains(id));
         pane_order(focused, blocks)
             .into_iter()
             .map(|block| {
@@ -145,7 +170,8 @@ impl Workspace {
                 let pane_name =
                     (presentation.view != rex_core::block_view::View::Terminal).then_some(presentation.title);
                 let (text, dir) = pane_text(self.activity.terminals.get(block), pane_name);
-                self.card_line(self.pane_tab_mark(block), text, dir, theme)
+                let focus = IconFocus { tab_active, pane_focused: Some(block) == live_focus };
+                self.card_line(self.pane_tab_mark(block), text, dir, focus, theme)
             })
             .collect()
     }
@@ -153,6 +179,7 @@ impl Workspace {
     /// The panes of a tab the sidebar holds for another session or host.
     fn cached_tab_lines(&self, tab: &CachedTab, activity: &Activity, theme: &Theme) -> Vec<tooltip::Line> {
         let ids: Vec<&str> = tab.blocks.iter().map(String::as_str).collect();
+        let focused = tab.focused_block_id.as_deref().filter(|id| ids.contains(id));
         pane_order(tab.focused_block_id.as_deref(), ids)
             .into_iter()
             .map(|block| {
@@ -168,14 +195,22 @@ impl Workspace {
                 let pane_name =
                     (presentation.view != rex_core::block_view::View::Terminal).then_some(presentation.title);
                 let (text, dir) = pane_text(terminal, pane_name);
-                self.card_line(mark, text, dir, theme)
+                let focus = IconFocus { tab_active: false, pane_focused: Some(block) == focused };
+                self.card_line(mark, text, dir, focus, theme)
             })
             .collect()
     }
 
-    fn card_line(&self, mark: Option<TabMark>, text: String, dir: Option<String>, theme: &Theme) -> tooltip::Line {
+    fn card_line(
+        &self,
+        mark: Option<TabMark>,
+        text: String,
+        dir: Option<String>,
+        focus: IconFocus,
+        theme: &Theme,
+    ) -> tooltip::Line {
         tooltip::Line {
-            icon: self.tab_glyph(mark.as_ref(), false, theme),
+            icon: self.tab_card_icon(mark.as_ref(), focus, theme),
             text: text.into(),
             detail: dir.map(Into::into),
             progress: None,
@@ -351,7 +386,10 @@ mod tests {
             }),
             2,
         );
+        assert_eq!(running.tab_mark("b"), Some(crate::activity::TabMark::Shell(crate::shell_roles::ShellRole::Sleep)));
         assert_eq!(text(&running), ("sleep".to_owned(), Some("/var/tmp".to_owned())), "home kept from the read");
+        let lines = activity_lines(running.terminals.get("b"), &record("working", None, Some(25)));
+        assert_eq!(lines[0], RowLine::Process { text: "sleep".to_owned(), progress: Some(25) });
         running.apply_front(
             "s",
             "b",

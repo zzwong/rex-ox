@@ -31,6 +31,9 @@ use crate::{
 
 const WIDTH: f32 = 320.0;
 const PAD: f32 = 5.0;
+const ROW_PAD_X: f32 = 9.0;
+const ROW_COLUMN_GAP: f32 = 9.0;
+const TITLE_ITEM_GAP: f32 = 6.0;
 /// The size a row's name is drawn at in the popover, which is the interface's.
 /// The sidebar draws the same rows at its own text size, so every length in a
 /// row and a heading is written against this and scaled by [`Scale`].
@@ -81,8 +84,9 @@ pub(crate) struct TabView {
     pub mark: Option<TabStatusMark>,
     /// The tab is the one in front of its session.
     pub front: bool,
-    /// The pane that tab has in front.
+    /// The pane the tab reports in front, used for row selection.
     pub front_block: Option<String>,
+    has_focused_pane: bool,
     /// The tab's place in its session.
     pub index: usize,
 }
@@ -373,21 +377,21 @@ impl Workspace {
             let snapshot = self.snapshot();
             let active = self.main_tab_id();
             for (i, w) in session::windows(snapshot.raw()).enumerate() {
-                if !session::window_blocks(w).any(|b| b["block_id"] == block) {
+                let blocks = || session::window_blocks(w).filter_map(|b| b["block_id"].as_str());
+                if !blocks().any(|b| b == block) {
                     continue;
                 }
                 let id = w["window_id"].as_str().unwrap_or_default();
+                let front_block = w["focused_block_id"].as_str();
+                let focused = front_block.filter(|id| !id.is_empty() && blocks().any(|b| b == *id));
                 return Some(TabView {
                     window: id.to_owned(),
                     name: self.window_name(w, i),
-                    icons: self.tab_icons(
-                        w["focused_block_id"].as_str(),
-                        session::window_blocks(w).filter_map(|b| b["block_id"].as_str()),
-                        icon_limit,
-                    ),
+                    icons: self.tab_icons(front_block, blocks(), icon_limit),
                     mark: self.tab_status(w).mark,
                     front: active == Some(id),
-                    front_block: w["focused_block_id"].as_str().map(str::to_owned),
+                    front_block: front_block.map(str::to_owned),
+                    has_focused_pane: focused.is_some(),
                     index: i,
                 });
             }
@@ -400,6 +404,8 @@ impl Workspace {
             if !t.blocks.iter().any(|b| b == block) {
                 continue;
             }
+            let focused =
+                t.focused_block_id.as_deref().filter(|id| !id.is_empty() && t.blocks.iter().any(|b| b == *id));
             return Some(TabView {
                 window: t.id.clone(),
                 name: t.name_after_handoff(i, &self.activity, self.settings.prefer_generated),
@@ -407,6 +413,7 @@ impl Workspace {
                 mark: self.cached_tab_status(session, &t.id).mark,
                 front: false,
                 front_block: t.focused_block_id.clone(),
+                has_focused_pane: focused.is_some(),
                 index: i,
             });
         }
@@ -606,6 +613,8 @@ impl Workspace {
         grouping: Grouping,
         keep_open: bool,
         scale: Scale,
+        step: Pixels,
+        show_artwork: bool,
         side: tooltip::Side,
         wall: SystemTime,
         theme: &Theme,
@@ -626,14 +635,30 @@ impl Workspace {
         if working && moving {
             self.status_tick();
         }
-        let tab = line.tab.clone();
-        let mark = tab.as_ref().and_then(|t| t.mark);
-        let icons = tab.as_ref().map(|t| t.icons.clone()).filter(|i| !i.is_empty()).unwrap_or_else(|| vec![None]);
-        let title = tab.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
-        let icon = match self.tab_icon_group(&icons, false, mark, theme) {
-            Some(icon) => icon.into_any_element(),
-            None => div().size(px(crate::toolbar::TAB_ICON)).into_any_element(),
+        let tab = line.tab.as_ref();
+        let mark = tab.and_then(|t| t.mark);
+        // Activity keeps an icon column even when the tab strip hides its icons.
+        let icons = tab.map(|t| t.icons.as_slice()).filter(|icons| !icons.is_empty()).unwrap_or(&[None]);
+        let title = tab.map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
+        let focus = crate::toolbar::IconFocus {
+            tab_active: line.session == self.shown_id()
+                && tab.is_some_and(|t| self.stage_tab().and_then(|w| w.id()) == Some(t.window.as_str())),
+            pane_focused: tab.is_some_and(|t| t.has_focused_pane),
         };
+        // Colour follows tab and pane focus for every program. The Activity
+        // row is never the active chrome, so a neutral tile keeps its softer
+        // edge and ink here.
+        let icon = crate::toolbar::tab_icon_group_with_chrome(
+            theme,
+            icons,
+            focus,
+            false,
+            mark,
+            self.tab_icon_style(),
+            step,
+            1.0,
+            show_artwork,
+        );
         let msg = line.message();
         let (session, block) = (line.session.clone(), line.block.clone());
         let menu_session = session.clone();
@@ -650,16 +675,20 @@ impl Workspace {
         let row = div()
             .id(row_id.clone())
             .h(scale.row(line, grouping))
-            .px(px(9.0))
+            .px(px(ROW_PAD_X))
             .flex()
             .items_start()
-            .gap(px(9.0))
+            .gap(px(ROW_COLUMN_GAP))
             .rounded(px(8.0))
             .when_some(style.fill, |d, fill| d.bg(fill))
             .when_some(style.hover, |d, hover| d.hover(move |s| s.bg(hover)))
             // The icon shares the name's line, so the two stay level however
             // far the row grows below them and whatever size it is drawn at.
-            .child(div().flex_shrink_0().pt(top).child(div().h(title_h).flex().items_center().child(icon)))
+            .children(
+                icon.map(|icon| {
+                    div().flex_shrink_0().pt(top).child(div().h(title_h).flex().items_center().child(icon))
+                }),
+            )
             .child(
                 div()
                     .flex_1()
@@ -673,7 +702,7 @@ impl Workspace {
                             .h(title_h)
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(TITLE_ITEM_GAP))
                             .min_w_0()
                             .child(
                                 div()
@@ -830,6 +859,7 @@ impl Workspace {
         right: f32,
         left: Option<f32>,
         viewport: Size<Pixels>,
+        step: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.activity_panel.as_ref()?;
@@ -895,6 +925,8 @@ impl Workspace {
                     grouping,
                     false,
                     scale,
+                    step,
+                    open >= 1.0,
                     tooltip::Side::Right,
                     wall,
                     theme,

@@ -39,10 +39,72 @@ use crate::{
     stage::{FONT_FAMILY, FONT_SIZE, Metrics, set_span},
     term::{Look, Span},
     theme::{Theme, alpha, color},
-    toolbar::tab_icon_group,
+    toolbar::{IconFocus, TabIconStyle, tab_icon_group},
 };
 
 const STARTUP_COMMAND_APPLY: &str = "term-startup-command-apply";
+
+fn tab_icon_preview(theme: &Theme, data: &Settings, step: Pixels) -> AnyElement {
+    let git = Some(TabMark::Known(Program::Git));
+    let mask = Some(TabMark::Known(Program::ClaudeCode));
+    let codex = Some(TabMark::Known(Program::Codex));
+    let gemini = Some(TabMark::Known(Program::GeminiCli));
+    let style = TabIconStyle { tint: data.tab_icon_color, shell: data.shell_icon_theme };
+    let count = usize::from(data.tab_icon_count());
+    let sample_tab = |title: &str, active: bool, icons: &[Option<TabMark>]| {
+        let icons = &icons[..count.min(icons.len())];
+        let bg = if active { kit::control_hover(theme) } else { kit::control_bg(theme) };
+        div()
+            .min_h(px(if active { 30.0 } else { 26.0 }))
+            .py(px(1.0))
+            .px(px(10.0))
+            .rounded(px(8.0))
+            .bg(bg)
+            .border_1()
+            .border_color(kit::hairline(theme))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .children(tab_icon_group(
+                theme,
+                icons,
+                IconFocus { tab_active: active, pane_focused: true },
+                None,
+                style,
+                step,
+                1.0,
+                true,
+            ))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .when(active, |d| d.font_weight(FontWeight::MEDIUM).text_color(color(theme.text)))
+                    .when(!active, |d| d.text_color(color(theme.muted)))
+                    .child(title.to_owned()),
+            )
+    };
+    div()
+        .p(px(12.0))
+        .child(
+            div()
+                .h(px(54.0))
+                .px(px(14.0))
+                .rounded(px(9.0))
+                .bg(kit::well_bg(theme))
+                .border_1()
+                .border_color(kit::hairline(theme))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(sample_tab(
+                    "Feature work",
+                    true,
+                    &[git.clone(), mask.clone(), None, codex.clone(), gemini.clone()],
+                ))
+                .child(sample_tab("Code review", false, &[None, git, mask, codex, gemini])),
+        )
+        .into_any_element()
+}
 
 /// The Remove button of the fallback font at `idx`, in the order it is shown.
 fn fallback_remove_id(idx: usize) -> SharedString {
@@ -563,7 +625,7 @@ impl SettingsWindow {
         col.into_any_element()
     }
 
-    pub fn render_tabs_subpage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_tabs_subpage(&self, theme: &Theme, step: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let mut col = div().flex().flex_col();
         col = col.child(kit::section_heading("Tab behavior", false, theme)).child(kit::card(
             theme,
@@ -587,61 +649,6 @@ impl SettingsWindow {
                 .into_any_element(),
             ],
         ));
-
-        let sample_icons = [
-            None,
-            Some(TabMark::Known(Program::ClaudeCode)),
-            Some(TabMark::Known(Program::Codex)),
-            Some(TabMark::Known(Program::GeminiCli)),
-            Some(TabMark::Known(Program::OpenCode)),
-        ];
-        let icons = &sample_icons[..usize::from(self.data.tab_icon_count()).min(sample_icons.len())];
-        let sample_tab = |title: &str, active: bool| {
-            let bg = if active { kit::control_hover(theme) } else { kit::control_bg(theme) };
-            div()
-                .min_h(px(if active { 30.0 } else { 26.0 }))
-                .py(px(1.0))
-                .px(px(10.0))
-                .rounded(px(8.0))
-                .bg(bg)
-                .border_1()
-                .border_color(kit::hairline(theme))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .children(tab_icon_group(
-                    theme,
-                    icons,
-                    active,
-                    None,
-                    self.data.tab_icon_color,
-                    self.data.shell_icon_theme,
-                ))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .when(active, |d| d.font_weight(FontWeight::MEDIUM).text_color(color(theme.text)))
-                        .when(!active, |d| d.text_color(color(theme.muted)))
-                        .child(title.to_owned()),
-                )
-        };
-        let preview = div()
-            .p(px(12.0))
-            .child(
-                div()
-                    .h(px(54.0))
-                    .px(px(14.0))
-                    .rounded(px(9.0))
-                    .bg(kit::well_bg(theme))
-                    .border_1()
-                    .border_color(kit::hairline(theme))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(sample_tab("Feature work", true))
-                    .child(sample_tab("Code review", false)),
-            )
-            .into_any_element();
 
         let icon_color_open = self.menu_is_open("tabs-icon-color");
         let shell_theme_open = self.menu_is_open("tabs-shell-theme");
@@ -672,7 +679,7 @@ impl SettingsWindow {
             )
         });
         let icon_rows = vec![
-            preview,
+            tab_icon_preview(theme, &self.data, step),
             self.row(
                 "Show tab icons",
                 Some("Tabs in the sidebar show up to three."),
@@ -697,7 +704,7 @@ impl SettingsWindow {
             .into_any_element(),
             self.row(
                 "Use color for tab icons",
-                None,
+                Some(super::search::TAB_ICON_COLOR_HELP),
                 kit::dropdown(
                     self.popup_trigger(
                         "tabs-icon-color-btn",
@@ -2624,12 +2631,91 @@ impl_enum_label!(
 mod tests {
     use std::{rc::Rc, sync::Arc};
 
-    use gpui_kit::{NoopTextSystem, TextSystem, WindowTextSystem, px};
+    use gpui_kit::{
+        AppContext, Context, IntoElement, NoopTextSystem, Render, TestApp, TextSystem, Window, WindowTextSystem, px,
+        size,
+    };
 
     use super::{
-        CharacterSpacingUnit, FONT_FAMILY, FONT_SIZES, Metrics, Settings, Theme, kit, preview_cell_offset,
-        preview_metrics, preview_spans, set_span, strip_groups, strip_offset_by,
+        CharacterSpacingUnit, FONT_FAMILY, FONT_SIZES, Metrics, Settings, TabIconColor, Theme, ToolbarLayout, kit,
+        preview_cell_offset, preview_metrics, preview_spans, set_span, strip_groups, strip_offset_by, tab_icon_preview,
     };
+    use crate::{
+        icons::AppIcons,
+        toolbar::{TAB_ICON, TAB_ICON_HEIGHT, stack_step, tab_icons_width},
+    };
+
+    struct TabIconPreview(Settings);
+
+    impl Render for TabIconPreview {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            tab_icon_preview(&Theme::kiln(), &self.0, stack_step(window))
+        }
+    }
+
+    #[test]
+    fn tab_icon_preview_paints_the_selected_number_of_icons() {
+        let mut app = TestApp::with_text_system_and_assets(Arc::new(NoopTextSystem), Arc::new(AppIcons));
+        let mut preview = app.open_window(|_, _| {
+            TabIconPreview(Settings { show_tab_icons: 0, tab_icon_color: TabIconColor::Always, ..Settings::default() })
+        });
+        let theme = Theme::kiln();
+        for (layout, setting, count, logos) in [
+            (ToolbarLayout::Above, 0, 0, 0),
+            (ToolbarLayout::Above, 1, 1, 1),
+            (ToolbarLayout::Above, 3, 3, 2),
+            (ToolbarLayout::Above, 5, 5, 2),
+            (ToolbarLayout::Left, 5, 3, 2),
+            (ToolbarLayout::Left, 0, 0, 0),
+        ] {
+            preview.update(|preview, _, cx| {
+                preview.0.toolbar_layout = layout;
+                preview.0.show_tab_icons = setting;
+                cx.notify();
+            });
+            // The first paint queues the Git logo before we inspect the settled scene.
+            preview.draw();
+            app.run_until_parked();
+            app.update(|cx| {
+                cx.update_window(preview.handle().into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let quads = window.painted_quads();
+                    let tabs = [kit::control_hover(&theme), kit::control_bg(&theme)].map(|fill| {
+                        quads.iter().find(|quad| quad.background.as_solid() == Some(fill)).expect("sample tab").bounds
+                    });
+                    assert!(tabs[0].right() < tabs[1].left(), "active tab first");
+                    assert_eq!(tabs[0].center().y, tabs[1].center().y, "samples share a row");
+                    let tile_size = size(px(TAB_ICON), px(TAB_ICON_HEIGHT))
+                        .map(|v| window.pixel_snap(v))
+                        .scale(window.scale_factor());
+                    let mut tiles = Vec::new();
+                    for quad in quads {
+                        if quad.bounds.size == tile_size && !tiles.contains(&quad.bounds) {
+                            // Rounded tiles can emit several quads for the same bounds.
+                            tiles.push(quad.bounds);
+                        }
+                    }
+                    for tab in tabs {
+                        let mut cards: Vec<_> = tiles.iter().filter(|tile| tab.contains(&tile.center())).collect();
+                        cards.sort_unstable_by(|a, b| a.left().as_f32().total_cmp(&b.left().as_f32()));
+                        assert_eq!(cards.len(), count);
+                        if let [lead, .., rear] = cards.as_slice() {
+                            // Each tile behind the lead sits one step right and up.
+                            let step = f32::from(stack_step(window)) * window.scale_factor();
+                            for pair in cards.windows(2) {
+                                assert!(((pair[1].left() - pair[0].left()).as_f32() - step).abs() < 0.001);
+                                assert!(((pair[0].top() - pair[1].top()).as_f32() - step).abs() < 0.001);
+                            }
+                            let width = tab_icons_width(count) * window.scale_factor();
+                            assert!((rear.right() - lead.left()).as_f32() <= width + 0.001);
+                        }
+                    }
+                    assert_eq!(window.painted_polychrome_sprites().len(), logos, "Git logos at count {count}");
+                })
+                .unwrap();
+            });
+        }
+    }
 
     const CUSTOM: [&str; 3] = ["Custom A", "Custom B", "Custom C"];
     const BUILT_IN: [&str; 3] = ["Built-in A", "Built-in B", "Built-in C"];

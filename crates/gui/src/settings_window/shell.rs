@@ -187,7 +187,7 @@ impl SettingsWindow {
         let body = if searching {
             self.render_search_results(&interface, cx)
         } else {
-            self.render_page(&page, &interface, cx)
+            self.render_page(&page, &interface, crate::toolbar::stack_step(window), cx)
         };
         if std::mem::take(&mut self.search_scroll_pending) {
             self.search_results_anchor.scroll_to(window, cx);

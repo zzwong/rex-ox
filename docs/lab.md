@@ -188,6 +188,13 @@ that variable, which would look for the installed server's socket instead.
 `gui start` waits for the **Rex Ox** workspace title. When checking an older
 build, add `--legacy-title` to also accept **Rex**.
 
+Set `REX_GUI_PROGRAM_GALLERY=1` on `gui start` to open **Rex Ox — Program
+Gallery** instead of a workspace. The gallery reads the lab's theme and
+icon settings without saving them; filter the samples by name or key.
+To launch without a server fixture, use `Lab.spawn` with `display_env(lab)`
+and `REX_GUI_PROGRAM_GALLERY=1` in the lab environment, since `gui start`
+requires a server socket.
+
 And a `rex-tui` transcript, against the same server:
 
 ```sh

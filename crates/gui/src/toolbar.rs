@@ -23,10 +23,11 @@ use crate::{
         tab_drag::{Axis, Grab, Layout},
     },
     commands::{NAVIGATE_BACK, NAVIGATE_FORWARD},
-    icons::{IconName, compact, icon},
+    icons::{self, IconName, compact, icon},
+    marks::tile_paint::{self, ProgramTile},
     motion::{Feel, SIDEBAR_HIDE, SIDEBAR_SHOW, Spring, Style, TOOLBAR_TAB, ease_out_cubic},
     rename::Target,
-    settings::{ToolbarBehavior, ToolbarLayout},
+    settings::{ShellIconTheme, TabIconColor, ToolbarBehavior, ToolbarLayout},
     tab_status::{TRAIL_GAP, WIDEST_TRAIL},
     theme::{Theme, alpha, color},
     themes::mix,
@@ -75,13 +76,17 @@ const PILL_MIN: f32 = PILL_EDGES + PILL_PAD_L + TAB_ICON + 2.0 * PILL_INNER_GAP 
 const PILL_EDGES: f32 = 2.0;
 const MIN_TITLE: f32 = 7.0;
 const RENAME_MIN: f32 = 200.0;
-const PILL_PAD_L: f32 = 8.0;
+// The wider icon takes room from the gaps, not the title or the close button.
+const PILL_PAD_L: f32 = 6.0;
 /// The right padding with the close button out, and without it, when a
 /// title cut short stops clear of the divider.
 const PILL_PAD_R: f32 = 4.0;
 const PILL_PAD_REST: f32 = 10.0;
-const PILL_INNER_GAP: f32 = 7.0;
-pub const TAB_ICON: f32 = 20.0;
+const PILL_INNER_GAP: f32 = 5.0;
+pub(crate) const TAB_ICON_HEIGHT: f32 = 20.0;
+pub(crate) const TAB_ICON: f32 = (TAB_ICON_HEIGHT * tile_paint::ASPECT + 0.5) as u32 as f32;
+/// How far each tile in a stack sits right and up from the one in front, so
+/// only a hair of every rear tile shows.
 const ICON_OFFSET: f32 = 2.0;
 const CLOSE: f32 = 20.0;
 const CLOSE_ARMED: f32 = 54.0;
@@ -577,6 +582,7 @@ struct PillInfo {
     active: bool,
     status: TabStatus,
     icons: Vec<Option<TabMark>>,
+    has_focused_pane: bool,
     armed: bool,
     renaming: bool,
     presenter: Option<PresenterToken>,
@@ -1393,6 +1399,9 @@ impl Workspace {
                     active: id == active,
                     status: self.tab_status(w),
                     icons: self.tab_programs(w),
+                    has_focused_pane: w["focused_block_id"].as_str().is_some_and(|id| {
+                        !id.is_empty() && session::window_blocks(w).any(|block| block["block_id"].as_str() == Some(id))
+                    }),
                     armed,
                     renaming,
                     presenter: self.presented_tab(&id),
@@ -1428,22 +1437,13 @@ impl Workspace {
         }
     }
 
-    /// The glyph a tab's icon tile holds for `mark`: the one its pane's
-    /// header and its row or chip draw, and the one its hover card lists.
-    pub(crate) fn tab_glyph(&self, mark: Option<&TabMark>, active: bool, theme: &Theme) -> AnyElement {
-        // The card lists every pane on its own line, so each takes the colour
-        // a focused pane's icon has.
-        tab_icon_glyph(theme, mark, active, true, self.settings.tab_icon_color, self.settings.shell_icon_theme, false)
+    pub(crate) fn tab_card_icon(&self, mark: Option<&TabMark>, focus: IconFocus, theme: &Theme) -> AnyElement {
+        tab_icon_at_height(theme, mark, focus, self.tab_icon_style(), true, crate::tooltip::LIST_ICON_HEIGHT)
+            .into_any_element()
     }
 
-    pub(crate) fn tab_icon_group(
-        &self,
-        icons: &[Option<TabMark>],
-        active: bool,
-        mark: Option<TabStatusMark>,
-        theme: &Theme,
-    ) -> Option<Div> {
-        tab_icon_group(theme, icons, active, mark, self.settings.tab_icon_color, self.settings.shell_icon_theme)
+    pub(crate) fn tab_icon_style(&self) -> TabIconStyle {
+        TabIconStyle { tint: self.settings.tab_icon_color, shell: self.settings.shell_icon_theme }
     }
 
     pub(crate) fn tab_restore_button(
@@ -1523,13 +1523,13 @@ impl Workspace {
         };
         let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
         let icon_count = visible_icon_count(w, p.armed, p.icons.len());
-        let lead = PILL_EDGES
-            + PILL_PAD_L
-            + if icon_count == 0 { 0.0 } else { TAB_ICON + (icon_count - 1) as f32 * ICON_OFFSET + PILL_INNER_GAP };
+        let icons = &p.icons[..icon_count];
+        let lead =
+            PILL_EDGES + PILL_PAD_L + tab_icons_width(icon_count) + if icons.is_empty() { 0.0 } else { PILL_INNER_GAP };
         // The label column, at rest and with the close button out.
         let rest_column = w - lead - PILL_PAD_REST;
         let open_column = w - lead - PILL_INNER_GAP - close_w - PILL_PAD_R;
-        let trail = crate::tab_status::trail_width(&p.status, p.icons.is_empty());
+        let trail = crate::tab_status::trail_width(&p.status, icons.is_empty());
         // At rest the trail may take the padding that keeps a cut title clear
         // of the divider; that is what fits the widest trail at the floor.
         let pad_rest = PILL_PAD_REST - (trail - rest_column).clamp(0.0, PILL_PAD_REST - PILL_PAD_R);
@@ -1672,13 +1672,19 @@ impl Workspace {
             .pl(px(PILL_PAD_L))
             .pr(px(pad_r))
             .when(!p.renaming, |d| d.overflow_hidden())
-            .children(
-                self.tab_icon_group(&p.icons[..icon_count], p.active, p.status.mark, theme)
-                    .map(|d| d.when(p.presenter.is_some(), |d| d.opacity(0.55))),
-            )
+            .children(tab_icon_group(
+                theme,
+                icons,
+                IconFocus { tab_active: p.active, pane_focused: p.has_focused_pane },
+                p.status.mark,
+                self.tab_icon_style(),
+                stack_step(window),
+                if p.presenter.is_some() { 0.55 } else { 1.0 },
+                grown >= 1.0 && row_fade >= 1.0,
+            ))
             .child({
                 let label =
-                    self.with_fading_status_trail(label, &p.status, p.icons.is_empty(), Some(now), trail_shown, theme);
+                    self.with_fading_status_trail(label, &p.status, icons.is_empty(), Some(now), trail_shown, theme);
                 if p.presenter.is_some() {
                     div().flex_1().min_w_0().opacity(0.55).child(label).into_any_element()
                 } else {
@@ -1947,57 +1953,90 @@ fn tool_button(id: &'static str, label: &'static str, theme: &Theme, pressed: bo
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
 
-/// A known program keeps its agent glyph; an unknown report is still a terminal.
-/// Whether an icon takes its program's colour: Always every icon, For
-/// active panes only the focused pane's, For active tabs only one in the
-/// shown tab, and Never none.
-pub(crate) fn icon_tinted(color: crate::settings::TabIconColor, tab_active: bool, pane_focused: bool) -> bool {
+/// Whether an icon takes its program's colour, independent of highlights.
+pub(crate) fn icon_tinted(color: TabIconColor, tab_active: bool, pane_focused: bool) -> bool {
     match color {
-        crate::settings::TabIconColor::Always => true,
-        crate::settings::TabIconColor::ActivePanes => pane_focused,
-        crate::settings::TabIconColor::ActiveOnly => tab_active,
-        crate::settings::TabIconColor::Never => false,
+        TabIconColor::Always => true,
+        TabIconColor::ActivePanes => pane_focused,
+        TabIconColor::ActiveOnly => tab_active,
+        TabIconColor::Never => false,
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct IconFocus {
+    pub tab_active: bool,
+    pub pane_focused: bool,
 }
 
 pub(crate) fn tab_icons_width(count: usize) -> f32 {
     if count == 0 { 0.0 } else { TAB_ICON + (count - 1) as f32 * ICON_OFFSET }
 }
 
-/// Paint back to front so the focused pane and its status are never obscured.
+/// The gap between stacked tiles, rounded to whole device pixels so every tile
+/// sits the same distance right and up from the one in front.
+pub(crate) fn stack_step(window: &Window) -> Pixels {
+    window.pixel_snap(px(ICON_OFFSET))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tab_icon_group(
     theme: &Theme,
     icons: &[Option<TabMark>],
-    active: bool,
+    focus: IconFocus,
     mark: Option<TabStatusMark>,
-    tint: crate::settings::TabIconColor,
-    shell: crate::settings::ShellIconTheme,
+    style: TabIconStyle,
+    step: Pixels,
+    opacity: f32,
+    show_artwork: bool,
+) -> Option<Div> {
+    tab_icon_group_with_chrome(theme, icons, focus, focus.tab_active, mark, style, step, opacity, show_artwork)
+}
+
+/// Paint back to front so the lead tile and its status are never obscured.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tab_icon_group_with_chrome(
+    theme: &Theme,
+    icons: &[Option<TabMark>],
+    focus: IconFocus,
+    chrome_tab_active: bool,
+    mark: Option<TabStatusMark>,
+    style: TabIconStyle,
+    step: Pixels,
+    opacity: f32,
+    show_artwork: bool,
 ) -> Option<Div> {
     (!icons.is_empty()).then(|| {
-        let offset = (icons.len() - 1) as f32 * ICON_OFFSET;
+        let depth = (icons.len() - 1) as f32;
+        let step = f32::from(step);
         icons.iter().enumerate().rev().fold(
-            div().relative().flex_shrink_0().size(px(tab_icons_width(icons.len()))),
+            div()
+                .relative()
+                .flex_shrink_0()
+                .w(px(tab_icons_width(icons.len())))
+                .h(px(TAB_ICON_HEIGHT + depth * ICON_OFFSET))
+                .when(opacity < 1.0, |d| d.opacity(opacity)),
             |d, (i, prog)| {
                 let mark = mark.filter(|_| i == 0);
                 let pie = matches!(mark, Some(TabStatusMark::Progress(_)));
-                let tile = tab_icon_tile(theme, active, !pie && default_shell(prog.as_ref(), shell));
-                // The focused pane's icon comes first, so only it counts
-                // as an active pane when the icons are stacked.
-                let tile = if pie {
-                    tile
+                let focus = IconFocus { pane_focused: focus.pane_focused && i == 0, ..focus };
+                let face = if pie {
+                    IconFace::Symbol {
+                        glyph: None,
+                        fill: theme.bg,
+                        edge: tile_paint::neutral_edge(theme.text, chrome_tab_active),
+                    }
                 } else {
-                    tile.child(tab_icon_glyph(theme, prog.as_ref(), active, i == 0, tint, shell, true))
+                    style.resolve(theme, prog.as_ref(), focus, chrome_tab_active, show_artwork)
                 };
+                let tile = icon_tile(face, TAB_ICON_HEIGHT);
                 d.child(
-                    tile.absolute().left(px(i as f32 * ICON_OFFSET)).top(px(offset - i as f32 * ICON_OFFSET)).children(
-                        crate::tab_status::icon_mark(mark, theme).map(|glyph| {
-                            if pie {
-                                div().child(glyph)
-                            } else {
-                                div().absolute().top(px(-2.0)).right(px(-2.0)).child(glyph)
-                            }
-                        }),
-                    ),
+                    tile.absolute()
+                        .left(px(step * i as f32))
+                        .top(px(step * (depth - i as f32)))
+                        .children(crate::tab_status::icon_mark(mark, theme).map(|glyph| {
+                            div().child(glyph).when(!pie, |d| d.absolute().top(px(-1.0)).right(px(-1.0)))
+                        })),
                 )
             },
         )
@@ -2007,72 +2046,104 @@ pub(crate) fn tab_icon_group(
 pub(crate) fn tab_icon(
     theme: &Theme,
     program: Option<&TabMark>,
-    active: bool,
-    icons: crate::settings::TabIconColor,
-    shell: crate::settings::ShellIconTheme,
-) -> impl IntoElement {
-    tab_icon_tile(theme, active, default_shell(program, shell))
-        .child(tab_icon_glyph(theme, program, active, true, icons, shell, true))
+    focus: IconFocus,
+    style: TabIconStyle,
+    show_artwork: bool,
+) -> Div {
+    tab_icon_at_height(theme, program, focus, style, show_artwork, TAB_ICON_HEIGHT)
 }
 
-// Sampled from the Mac's Default artwork and fixed so the tile reads the same in every theme.
-// The neutral is chosen for readability when tint is disabled.
+pub(crate) fn tab_icon_at_height(
+    theme: &Theme,
+    program: Option<&TabMark>,
+    focus: IconFocus,
+    style: TabIconStyle,
+    show_artwork: bool,
+    height: f32,
+) -> Div {
+    icon_tile(style.resolve(theme, program, focus, true, show_artwork), height)
+}
+
+// Keep the Default shell ground and ink independent of the theme.
 const SHELL_PLATE: u32 = 0x2a2d31;
 const SHELL_GREEN: u32 = 0x6fc478;
 const SHELL_NEUTRAL: u32 = 0xaeb5b1;
 
-fn default_shell(program: Option<&TabMark>, shell: crate::settings::ShellIconTheme) -> bool {
-    program.is_none() && shell == crate::settings::ShellIconTheme::Default
+#[derive(Clone, Copy)]
+pub(crate) struct TabIconStyle {
+    pub tint: TabIconColor,
+    pub shell: ShellIconTheme,
 }
 
-fn tab_icon_tile(theme: &Theme, active: bool, default_shell_plate: bool) -> Div {
+#[derive(Debug, PartialEq)]
+enum IconFace {
+    Program(ProgramTile),
+    Symbol { glyph: Option<(IconName, Hsla)>, fill: u32, edge: Hsla },
+}
+
+impl TabIconStyle {
+    fn resolve(
+        self,
+        theme: &Theme,
+        program: Option<&TabMark>,
+        focus: IconFocus,
+        active: bool,
+        show_artwork: bool,
+    ) -> IconFace {
+        let tinted = icon_tinted(self.tint, focus.tab_active, focus.pane_focused);
+        if let Some(TabMark::Known(p)) = program {
+            return IconFace::Program(ProgramTile::new(*p, theme, tinted, active, show_artwork));
+        }
+        let (name, is_shell) = match program {
+            Some(TabMark::Block(view)) => (crate::block_view::icon(*view), false),
+            Some(TabMark::Shell(role)) => (role.icon(), true),
+            _ => (IconName::Terminal, true),
+        };
+        let (ink, fill, edge) = if is_shell && self.shell == ShellIconTheme::Default {
+            (color(if tinted { SHELL_GREEN } else { SHELL_NEUTRAL }), SHELL_PLATE, 0xffffff)
+        } else {
+            let ink = if !tinted || !is_shell {
+                theme.muted
+            } else if self.shell == ShellIconTheme::Accent {
+                theme.accent
+            } else {
+                theme.fg
+            };
+            (alpha(ink, if active { 1.0 } else { 0.8 }), theme.bg, theme.text)
+        };
+        IconFace::Symbol { glyph: Some((name, ink)), fill, edge: tile_paint::neutral_edge(edge, active) }
+    }
+}
+
+fn icon_tile(face: IconFace, height: f32) -> Div {
+    let dimensions = tile_paint::dimensions(height);
     div()
-        .size(px(TAB_ICON))
+        .relative()
+        .w(dimensions.width)
+        .h(dimensions.height)
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.0))
-        .bg(color(if default_shell_plate { SHELL_PLATE } else { theme.bg }))
-        .border_1()
-        .border_color(if default_shell_plate {
-            alpha(0xffffff, if active { 0.12 } else { 0.07 })
-        } else {
-            alpha(theme.text, if active { 0.12 } else { 0.07 })
-        })
-}
-
-fn tab_icon_glyph(
-    theme: &Theme,
-    program: Option<&TabMark>,
-    active: bool,
-    focused: bool,
-    icons: crate::settings::TabIconColor,
-    shell: crate::settings::ShellIconTheme,
-    tile: bool,
-) -> AnyElement {
-    if tile && default_shell(program, shell) {
-        // The Mac's Default artwork keeps its ink at full strength on inactive tabs.
-        let ink = if icon_tinted(icons, active, focused) { SHELL_GREEN } else { SHELL_NEUTRAL };
-        return compact(IconName::Terminal).text_color(color(ink)).into_any_element();
-    }
-    let shell_ink = match shell {
-        crate::settings::ShellIconTheme::Default => theme.ansi[2],
-        crate::settings::ShellIconTheme::Theme => theme.fg,
-        crate::settings::ShellIconTheme::Accent => theme.accent,
-    };
-    let ink = match program {
-        Some(TabMark::Known(p)) => crate::marks::tint(*p, theme, theme.bg),
-        Some(TabMark::Block(_)) => theme.muted,
-        None => shell_ink,
-    };
-    let ink = if icon_tinted(icons, active, focused) { ink } else { theme.muted };
-    let ink = alpha(ink, if active { 1.0 } else { 0.8 });
-    match program {
-        Some(TabMark::Known(p)) => crate::marks::icon(*p, crate::marks::SIDE).text_color(ink).into_any_element(),
-        Some(TabMark::Block(view)) => compact(crate::block_view::icon(*view)).text_color(ink).into_any_element(),
-        None => compact(IconName::Terminal).text_color(ink).into_any_element(),
-    }
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    let bounds = tile_paint::centered(bounds, dimensions, window);
+                    match face {
+                        IconFace::Program(tile) => tile.paint(bounds, window, cx),
+                        IconFace::Symbol { glyph, fill, edge } => {
+                            tile_paint::plate(bounds, color(fill), edge, window);
+                            if let Some((name, ink)) = glyph {
+                                icons::paint(name, bounds, tile_paint::shell_side(bounds), ink, window, cx);
+                            }
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
 }
 
 /// The side a tab's card takes beside a sidebar row: away from the window's
@@ -2134,8 +2205,9 @@ pub const CONTROLS_W: f32 = 96.0;
 
 #[cfg(test)]
 mod tests {
+    use rex_core::program::Program;
+
     use super::*;
-    use crate::settings::TabIconColor;
 
     #[::core::prelude::v1::test]
     fn toolbar_button_frames_export_their_names() {
@@ -2197,6 +2269,495 @@ mod tests {
         // For active tabs colours every icon of the tab on screen.
         assert!(icon_tinted(TabIconColor::ActiveOnly, true, false));
         assert!(!icon_tinted(TabIconColor::ActiveOnly, false, true));
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_icon_colour_follows_tab_and_pane_focus_even_when_artwork_is_hidden() {
+        let theme = Theme::kiln();
+        for &tint in TabIconColor::ALL {
+            let style = TabIconStyle { tint, shell: ShellIconTheme::Default };
+            for program in [Program::ClaudeCode, Program::Lua] {
+                for (tab_active, pane_focused) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let focus = IconFocus { tab_active, pane_focused };
+                    let allowed = icon_tinted(tint, tab_active, pane_focused);
+                    for show_artwork in [false, true] {
+                        let mark = TabMark::Known(program);
+                        let IconFace::Program(tile) = style.resolve(&theme, Some(&mark), focus, true, show_artwork)
+                        else {
+                            panic!("expected a program tile")
+                        };
+                        assert_eq!(tile.colour, allowed);
+                        assert_eq!(tile.show_artwork, show_artwork);
+                        assert_eq!(tile.backdrop, theme.bg);
+                    }
+                }
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_icon_colour_shell_roles_only_replace_the_glyph() {
+        let role = crate::shell_roles::ShellRole::Manual;
+        let mark = TabMark::Shell(role);
+        for theme in [Theme::kiln(), Theme::paper()] {
+            for &tint in TabIconColor::ALL {
+                for &shell in ShellIconTheme::ALL {
+                    let style = TabIconStyle { tint, shell };
+                    for tab_active in [true, false] {
+                        for pane_focused in [true, false] {
+                            let focus = IconFocus { tab_active, pane_focused };
+                            let plain = style.resolve(&theme, None, focus, true, true);
+                            let IconFace::Symbol { glyph: Some((IconName::Terminal, ink)), fill, edge } = plain else {
+                                panic!("expected shell tile")
+                            };
+                            let command = style.resolve(&theme, Some(&mark), focus, true, true);
+                            assert_eq!(command, IconFace::Symbol { glyph: Some((role.icon(), ink)), fill, edge });
+                            if shell == ShellIconTheme::Default {
+                                let tinted = icon_tinted(tint, tab_active, pane_focused);
+                                assert_eq!(ink, color(if tinted { SHELL_GREEN } else { SHELL_NEUTRAL }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A shell symbol scales with its tile: it stays inside a small tile and
+    /// grows past the toolbar's compact size on a large one.
+    #[::core::prelude::v1::test]
+    fn shell_glyph_scales_with_its_tile() {
+        use crate::marks::test_scene::SceneProbe;
+
+        struct Tiles;
+
+        impl Render for Tiles {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let tile = |height: f32| {
+                    icon_tile(
+                        IconFace::Symbol {
+                            glyph: Some((IconName::Terminal, color(0xf0f0f0))),
+                            fill: SHELL_PLATE,
+                            edge: tile_paint::neutral_edge(0xffffff, true),
+                        },
+                        height,
+                    )
+                };
+                div().flex().gap(px(8.0)).p(px(10.0)).child(tile(16.0)).child(tile(48.0))
+            }
+        }
+
+        let probe = SceneProbe::default();
+        let mut app = probe.app();
+        let handle = app.open_window(size(px(120.0), px(80.0)), |_, cx| cx.new(|_| Tiles)).unwrap();
+        app.update_window(handle.into(), |_, window, _| {
+            let scene = probe.capture(window);
+            let scale = window.scale_factor();
+            let plate = |height: f32| {
+                let size = tile_paint::dimensions(height).map(|v| window.pixel_snap(v)).scale(scale);
+                scene.quads.iter().find(|quad| quad.bounds.size == size).expect("the shell tile").bounds
+            };
+            let glyph = |height: f32| {
+                let plate = plate(height);
+                *scene
+                    .glyphs
+                    .iter()
+                    .find(|glyph| plate.contains(&glyph.bounds.center()))
+                    .expect("the shell glyph in its tile")
+            };
+            let inside = |outer: Bounds<ScaledPixels>, inner: Bounds<ScaledPixels>| {
+                outer.left() <= inner.left()
+                    && outer.right() >= inner.right()
+                    && outer.top() <= inner.top()
+                    && outer.bottom() >= inner.bottom()
+            };
+            let (small_tile, large_tile) = (plate(16.0), plate(48.0));
+            let (small, large) = (glyph(16.0), glyph(48.0));
+            assert!(inside(small_tile, small.bounds), "the glyph stays inside a 16 px tile");
+            assert!(inside(large_tile, large.bounds), "the glyph stays inside a 48 px tile");
+            assert!(small.bounds.size.height.as_f32() < small_tile.size.height.as_f32());
+            assert!(large.bounds.size.height.as_f32() > 16.0 * scale, "the glyph grows with a large tile");
+        })
+        .unwrap();
+    }
+
+    /// Each tile behind the lead sits a whole number of device pixels right
+    /// and up from its neighbour at every display scale, so the gap does not
+    /// come out as a different fraction per pair. A tile centred in a
+    /// fractional slot lands on whole device pixels too.
+    #[::core::prelude::v1::test]
+    fn stacked_cards_step_by_whole_device_pixels_at_each_scale() {
+        use crate::marks::test_scene::SceneProbe;
+
+        struct Stacked;
+
+        impl Render for Stacked {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let icons: [Option<TabMark>; 4] = std::array::from_fn(|_| Some(TabMark::Known(Program::ClaudeCode)));
+                div().child(
+                    tab_icon_group(
+                        &Theme::paper(),
+                        &icons,
+                        IconFocus { tab_active: true, pane_focused: true },
+                        None,
+                        TabIconStyle { tint: TabIconColor::Always, shell: ShellIconTheme::Theme },
+                        stack_step(window),
+                        1.0,
+                        true,
+                    )
+                    .unwrap(),
+                )
+            }
+        }
+
+        let probe = SceneProbe::default();
+        let mut app = probe.app();
+        let window = app.open_window(size(px(80.0), px(40.0)), |_, cx| cx.new(|_| Stacked)).unwrap();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            app.simulate_window_scale_factor_change(window.into(), scale);
+            app.update_window(window.into(), |_, window, _| {
+                let scene = probe.capture(window);
+                let expected = f32::from(stack_step(window)) * scale;
+                assert_eq!(expected.fract(), 0.0, "the step is whole device pixels at {scale}x");
+                let tile = tile_paint::dimensions(TAB_ICON_HEIGHT).map(|v| window.pixel_snap(v)).scale(scale);
+                let mut cards: Vec<(f32, f32)> = scene
+                    .quads
+                    .iter()
+                    .filter(|quad| quad.bounds.size == tile && quad.background.as_solid().is_none())
+                    .map(|quad| {
+                        for edge in
+                            [quad.bounds.left(), quad.bounds.top(), quad.bounds.size.width, quad.bounds.size.height]
+                        {
+                            assert!((edge.as_f32() - edge.as_f32().round()).abs() < 0.001, "{edge:?} at {scale}x");
+                        }
+                        (quad.bounds.left().as_f32(), quad.bounds.top().as_f32())
+                    })
+                    .collect();
+                cards.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cards.dedup();
+                assert_eq!(cards.len(), 4, "four tiles at {scale}x");
+                for pair in cards.windows(2) {
+                    assert_eq!(pair[1].0 - pair[0].0, expected, "each tile sits {expected} right at {scale}x");
+                    assert_eq!(pair[0].1 - pair[1].1, expected, "and {expected} above at {scale}x");
+                }
+
+                // Layout rounds a card's own offset, so the fractional slot is
+                // made here and handed to the centring the cards use.
+                let dimensions = tile_paint::dimensions(TAB_ICON_HEIGHT);
+                let slot = Bounds { origin: point(px(2.5), px(1.5)), size: dimensions };
+                let centred = tile_paint::centered(slot, dimensions, window);
+                for edge in [centred.left(), centred.top(), centred.size.width, centred.size.height] {
+                    let device = edge.as_f32() * scale;
+                    assert!(
+                        (device - device.round()).abs() < 0.001,
+                        "a centred tile lands on the device grid at {scale}x: {edge:?}"
+                    );
+                }
+            })
+            .unwrap();
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_icon_colour_paints_one_plate_and_dims_the_presented_stack() {
+        use crate::marks::{artwork, test_scene::SceneProbe, tiles};
+
+        struct TabTile(f32);
+
+        impl Render for TabTile {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let icons = [Some(TabMark::Known(Program::Lua))];
+                tab_icon_group(
+                    &Theme::paper(),
+                    &icons,
+                    IconFocus { tab_active: true, pane_focused: true },
+                    None,
+                    TabIconStyle { tint: TabIconColor::Always, shell: ShellIconTheme::Default },
+                    stack_step(window),
+                    self.0,
+                    true,
+                )
+                .unwrap()
+            }
+        }
+
+        let probe = SceneProbe::default();
+        let mut app = probe.app();
+        let viewport = size(px(120.0), px(40.0));
+        let failed = app
+            .open_window(viewport, |window, cx| {
+                let bounds = Bounds { origin: Point::default(), size: tile_paint::dimensions(TAB_ICON_HEIGHT) };
+                let bounds = window.pixel_snap_bounds(bounds);
+                artwork::fail_raster_for_test(Program::Lua, tile_paint::glyph_bounds(bounds, window), window, cx);
+                cx.new(|_| TabTile(1.0))
+            })
+            .unwrap();
+        let presented = app.open_window(viewport, |_, cx| cx.new(|_| TabTile(0.55))).unwrap();
+        let capture = |app: &mut HeadlessAppContext, window| {
+            app.update_window(window, |_, window, _| probe.capture(window)).unwrap()
+        };
+        let failure = capture(&mut app, failed.into());
+        let [glyph] = failure.glyphs.as_slice() else { panic!("expected a painted terminal glyph") };
+        let tile = tiles::tile(Program::Lua);
+        let fill = tile_paint::gradient(tile.top, tile.bottom, 1.0);
+        let dim = fill.opacity(0.55);
+        assert_eq!(glyph.color, color(0x171717));
+        assert!(failure.artwork.is_empty());
+        assert!(
+            failure
+                .quads
+                .iter()
+                .any(|plate| { plate.background == fill && plate.bounds.contains(&glyph.bounds.center()) })
+        );
+
+        app.simulate_window_scale_factor_change(presented.into(), 1.0);
+        let pending = capture(&mut app, presented.into());
+        assert!(pending.artwork.is_empty());
+        assert_eq!(pending.glyphs.len(), 1);
+        assert!(pending.quads.iter().any(|plate| plate.background == dim));
+        app.run_until_parked();
+        let ready = capture(&mut app, presented.into());
+        assert!(ready.glyphs.is_empty());
+        let [logo] = ready.artwork.as_slice() else { panic!("expected a painted Lua logo") };
+        assert_eq!(logo.opacity, 0.55);
+        assert_eq!(logo.bounds.size, size(px(11.0), px(11.0)).scale(1.0));
+        let plate = ready.quads.iter().position(|plate| plate.background == dim).unwrap();
+        let plate_batch = ready
+            .batches
+            .iter()
+            .position(|batch| matches!(batch, PrimitiveBatch::Quads(range) if range.contains(&plate)));
+        let logo_batch =
+            ready.batches.iter().position(|batch| matches!(batch, PrimitiveBatch::PolychromeSprites { .. }));
+        assert!(plate_batch.unwrap() < logo_batch.unwrap());
+    }
+
+    #[::core::prelude::v1::test]
+    fn stacked_tiles_paint_white_dark_and_colour_glyphs_with_their_plates() {
+        use crate::marks::{
+            test_scene::SceneProbe,
+            tiles::{self, Glyph},
+        };
+
+        const PROGRAMS: [Program; 3] = [Program::GeminiCli, Program::Pi, Program::Git];
+        struct Stacked(TabIconColor);
+        impl Render for Stacked {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                tab_icon_group(
+                    &Theme::kiln(),
+                    &PROGRAMS.map(|p| Some(TabMark::Known(p))),
+                    IconFocus { tab_active: true, pane_focused: true },
+                    None,
+                    TabIconStyle { tint: self.0, shell: ShellIconTheme::Default },
+                    stack_step(window),
+                    1.0,
+                    true,
+                )
+                .unwrap()
+            }
+        }
+        let probe = SceneProbe::default();
+        let mut app = probe.app();
+        let window =
+            app.open_window(size(px(100.0), px(40.0)), |_, cx| cx.new(|_| Stacked(TabIconColor::Always))).unwrap();
+        app.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        app.run_until_parked();
+        app.update_window(window.into(), |root, window, cx| {
+            let scene = probe.capture(window);
+            let [white, dark, colour] = PROGRAMS.map(tiles::tile);
+            assert_eq!([white.glyph, dark.glyph, colour.glyph], [Glyph::White, Glyph::Dark, Glyph::Colour]);
+            for (i, tile) in [white, dark, colour].into_iter().enumerate() {
+                let plate = scene
+                    .quads
+                    .iter()
+                    .find(|q| q.background == tile_paint::gradient(tile.top, tile.bottom, 1.0))
+                    .unwrap();
+                assert!(
+                    (plate.bounds.left().as_f32()
+                        - (stack_step(window) * i as f32).scale(window.scale_factor()).as_f32())
+                    .abs()
+                        < 0.01
+                );
+                if let Some(ink) = [Some(0xffffff), Some(0x171717), None][i] {
+                    assert!(
+                        scene.glyphs.iter().any(|g| g.color == color(ink) && plate.bounds.contains(&g.bounds.center()))
+                    );
+                } else {
+                    assert_eq!(scene.artwork.len(), 1);
+                    assert!(plate.bounds.contains(&scene.artwork[0].bounds.center()));
+                }
+            }
+            root.downcast::<Stacked>().unwrap().update(cx, |stacked, cx| {
+                stacked.0 = TabIconColor::Never;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            let scene = probe.capture(window);
+            let mut grounds: Vec<_> = scene
+                .quads
+                .iter()
+                .filter(|q| q.background.as_solid() == Some(color(Theme::kiln().bg)))
+                .map(|q| q.bounds.left().as_f32())
+                .collect();
+            grounds.sort_by(f32::total_cmp);
+            grounds.dedup();
+            assert_eq!(grounds.len(), 3);
+            assert!(scene.artwork.is_empty());
+            assert_eq!(scene.glyphs.len(), 3);
+            assert!(scene.glyphs.iter().all(|g| g.color == color(Theme::kiln().text)));
+        })
+        .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_icon_colour_stacks_mixed_tiles_and_paints_status_on_the_lead() {
+        use crate::{
+            marks::test_scene::SceneProbe,
+            workspace::tests::{test_workspace_child, test_workspace_root},
+        };
+
+        const NAME: &str = "tab_icon_colour_stacks_mixed_tiles_and_paints_status_on_the_lead";
+        if !test_workspace_child(module_path!(), NAME, |_, _| {}) {
+            return;
+        }
+
+        struct PillScene(Entity<Workspace>, TabStatusMark, TabIconColor);
+
+        impl Render for PillScene {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = Theme::paper();
+                let pill = PillInfo {
+                    id: "sample-tab".to_owned(),
+                    title: "Feature work".to_owned(),
+                    active: true,
+                    status: TabStatus { mark: Some(self.1), ..TabStatus::default() },
+                    icons: vec![
+                        Some(TabMark::Known(Program::Lua)),
+                        Some(TabMark::Shell(crate::shell_roles::ShellRole::Top)),
+                    ],
+                    has_focused_pane: true,
+                    armed: false,
+                    renaming: false,
+                    presenter: None,
+                };
+                div().relative().size_full().child(self.0.update(cx, |ws, cx| {
+                    let focus = ws.toolbar.focus.clone();
+                    ws.settings.tab_icon_color = self.2;
+                    ws.pill(
+                        &pill,
+                        0.0,
+                        PILL_IDEAL,
+                        1.0,
+                        0.0,
+                        false,
+                        false,
+                        1.0,
+                        &StripColors::new(&theme),
+                        &theme,
+                        &focus,
+                        None,
+                        window,
+                        Instant::now(),
+                        &mut false,
+                        cx,
+                    )
+                }))
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let probe = SceneProbe::default();
+        let mut app = probe.app();
+        let tab = app
+            .open_window(size(px(PILL_IDEAL), px(60.0)), |window, cx| {
+                gpui_kit::init(cx);
+                let workspace = cx.new(|cx| {
+                    let mut ws = test_workspace_root(rt.handle(), window, cx);
+                    ws.settings.shell_icon_theme = ShellIconTheme::Default;
+                    ws
+                });
+                cx.new(|_| PillScene(workspace, TabStatusMark::Done, TabIconColor::Always))
+            })
+            .unwrap();
+        app.update_window(tab.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        app.run_until_parked();
+
+        let theme = Theme::paper();
+        let mut dot_bounds = None;
+        for (mark, tint) in [
+            (TabStatusMark::Done, TabIconColor::Always),
+            (TabStatusMark::Done, TabIconColor::Never),
+            (TabStatusMark::Progress(50), TabIconColor::Always),
+        ] {
+            app.update_window(tab.into(), |root, window, cx| {
+                root.downcast::<PillScene>().unwrap().update(cx, |root, cx| {
+                    root.1 = mark;
+                    root.2 = tint;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                let scene = probe.capture(window);
+                let scale = window.scale_factor();
+                let tile_size = tile_paint::dimensions(TAB_ICON_HEIGHT).map(|v| window.pixel_snap(v)).scale(scale);
+                let tile = |background| {
+                    scene.quads.iter().find(|quad| quad.bounds.size == tile_size && quad.background == background).unwrap()
+                };
+                let rear = tile(color(SHELL_PLATE).into());
+                let branded = tint == TabIconColor::Always && mark == TabStatusMark::Done;
+                let lua = crate::marks::tiles::tile(Program::Lua);
+                let lead = tile(if branded { tile_paint::gradient(lua.top, lua.bottom, 1.0) } else { color(theme.bg).into() });
+                let step = stack_step(window);
+                assert_eq!(rear.bounds.origin - lead.bounds.origin, point(step, -step).scale(scale));
+                let shell = scene.glyphs.iter().position(|glyph| glyph.bounds.center() == rear.bounds.center()).unwrap();
+                let shell_batch = scene
+                    .batches
+                    .iter()
+                    .position(|batch| matches!(batch, PrimitiveBatch::MonochromeSprites { range, .. } if range.contains(&shell)))
+                    .unwrap();
+                // Rounded tiles can split their fill into quads with different clip bounds.
+                // Check the part of the lead that actually overlaps the rear glyph.
+                let lead_index = scene
+                    .quads
+                    .iter()
+                    .position(|quad| {
+                        quad.bounds == lead.bounds
+                            && quad.background.as_solid() == lead.background.as_solid()
+                            && quad.content_mask.bounds.contains(&rear.bounds.center())
+                    })
+                    .unwrap();
+                let lead_batch = scene
+                    .batches
+                    .iter()
+                    .position(|batch| matches!(batch, PrimitiveBatch::Quads(range) if range.contains(&lead_index)))
+                    .unwrap();
+                assert!(lead_batch > shell_batch, "the lead tile covers the rear glyph: {mark:?}, {tint:?}");
+                if mark == TabStatusMark::Done {
+                    if tint == TabIconColor::Always {
+                        let [logo] = scene.artwork.as_slice() else { panic!("expected one Lua logo") };
+                        let offset = logo.bounds.center() - lead.bounds.center();
+                        assert!(offset.x.as_f32().abs() <= 0.5 && offset.y.as_f32().abs() <= 0.5);
+                        assert_eq!(logo.opacity, 1.0);
+                    } else {
+                        assert!(scene.artwork.is_empty());
+                    }
+                    let dot = scene
+                        .quads
+                        .iter()
+                        .find(|quad| quad.background.as_solid() == Some(color(theme.ansi[4])))
+                        .unwrap();
+                    assert!(dot.bounds.intersects(&lead.bounds));
+                    assert!(dot.bounds.center().x > lead.bounds.center().x);
+                    assert!(dot.bounds.center().y < lead.bounds.center().y);
+                    if let Some(on) = dot_bounds.replace(dot.bounds) {
+                        assert_eq!(on, dot.bounds, "artwork and fallback use the same status inset");
+                    }
+                } else {
+                    assert!(scene.artwork.is_empty(), "progress replaces the lead logo");
+                    let pie = scene.glyphs.iter().find(|glyph| glyph.color == color(theme.ok)).unwrap();
+                    assert_eq!(pie.bounds.center(), lead.bounds.center());
+                }
+            })
+            .unwrap();
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -2562,10 +3123,20 @@ mod tests {
             // A second icon waits until the trail fits beside a letter and the close button.
             let stack = floor + WIDEST_TRAIL + TRAIL_GAP;
             assert!(stack - lead - PILL_INNER_GAP - close - PILL_PAD_R >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
+            assert_eq!(visible_icon_count(0.0, armed, 3), 1);
             assert_eq!(visible_icon_count(floor, armed, 3), 1);
             assert_eq!(visible_icon_count(stack, armed, 3), 1);
-            assert_eq!(visible_icon_count(stack + ICON_OFFSET, armed, 3), 2);
+            for (count, grow) in [(2, 2.0), (3, 4.0), (4, 6.0), (5, 8.0)] {
+                assert_eq!(tab_icons_width(count), TAB_ICON + grow);
+                assert_eq!(visible_icon_count(stack + grow - 0.25, armed, 5), count - 1);
+                assert_eq!(visible_icon_count(stack + grow, armed, 5), count);
+                assert_eq!(visible_icon_count(stack + grow, armed, 1), 1);
+                let stack_lead = lead - TAB_ICON + tab_icons_width(count);
+                let title_room = stack + grow - stack_lead - PILL_INNER_GAP - close - PILL_PAD_R;
+                assert!(title_room >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
+            }
             assert_eq!(visible_icon_count(floor, armed, 0), 0);
+            assert_eq!(tab_icons_width(0), 0.0);
         }
     }
 

@@ -344,9 +344,15 @@ fn tab_icon_colour_takes_for_active_panes_and_round_trips() {
         TabIconColor::ALL.iter().map(|c| c.label()).collect::<Vec<_>>(),
         ["Always", "For active panes", "For active tabs", "Never"]
     );
-    for color in TabIconColor::ALL.iter().copied() {
-        let s = Settings { tab_icon_color: color, show_tab_icons: 4, ..Settings::default() };
-        assert_eq!(Settings::parse(&s.to_json().to_string()), s);
+    for &tab_icon_color in TabIconColor::ALL {
+        for &shell_icon_theme in ShellIconTheme::ALL {
+            for show_tab_icons in [0, 4] {
+                let s = Settings { tab_icon_color, shell_icon_theme, show_tab_icons, ..Settings::default() };
+                let restored = Settings::parse(&s.to_json().to_string());
+                assert_eq!(restored, s);
+                assert_eq!(restored.tab_icon_count(), show_tab_icons);
+            }
+        }
     }
     assert_eq!(Settings::parse(r#"{"tab_icon_color":"active_panes"}"#).tab_icon_color, TabIconColor::ActivePanes);
     assert_eq!(Settings::parse(r#"{"tab_icon_color":"purple"}"#).tab_icon_color, TabIconColor::Always);

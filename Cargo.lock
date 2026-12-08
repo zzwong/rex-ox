@@ -6231,6 +6231,7 @@ dependencies = [
  "png 0.18.1",
  "qrcode",
  "raw-window-handle",
+ "resvg 0.46.0",
  "rex-core",
  "roxmltree 0.21.2",
  "rustix",

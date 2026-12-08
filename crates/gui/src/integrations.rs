@@ -734,7 +734,10 @@ mod tests {
 
         for id in INTEGRATION_AGENTS {
             let program = agent_program(id).unwrap_or_else(|| panic!("{id} has no program"));
-            assert!(marks::load(marks::path(program)).is_some(), "{id} is listed on Integrations but has no mark");
+            assert!(
+                marks::path(program).and_then(marks::load).is_some(),
+                "{id} is listed on Integrations but has no mark"
+            );
         }
     }
 

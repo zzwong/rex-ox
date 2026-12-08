@@ -239,6 +239,7 @@ impl Workspace {
         &mut self,
         theme: &Theme,
         now: Instant,
+        step: Pixels,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let groups = self.activity_groups(cx);
@@ -290,6 +291,8 @@ impl Workspace {
                     grouping,
                     true,
                     scale,
+                    step,
+                    true,
                     crate::toolbar::sidebar_card_side(self.settings.toolbar_layout),
                     wall,
                     theme,
