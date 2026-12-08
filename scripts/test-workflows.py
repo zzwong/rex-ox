@@ -414,7 +414,50 @@ class WorkflowTests(unittest.TestCase):
                 finally:
                     (root / "release").touch()
             self.assertEqual(step.returncode, 143, stdout)
-            self.assert_hosted_cancelled(root, names, pids)
+            self.assert_hosted_cancelled(root, (*names, "tar"), pids)
+
+    def test_hosted_finish_joins_foreground_tar_after_step_death(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub, _, start = self.hosted_fixture(root)
+            sha = self.hosted_tar_fixture(stub)
+            spawned_pids = self.hosted_process_tree(root)
+            stub("bin/rustc", 'echo "host: aarch64-unknown-linux-gnu"\n')
+            stub("scripts/test-linux-package-runtime.sh", 'exec "$FIXTURE/process-tree" smoke-image\n')
+            stub("scripts/build-cache.sh", '''
+                echo 'Tar build started'
+                for ((i=0; i<250; i++)); do
+                    if [[ -f $FIXTURE/fail ]]; then
+                        echo 'Tar build failed after step death'
+                        exit 29
+                    fi
+                    sleep .02
+                done
+                exit 91
+            ''')
+            jobs = root / "rex-ox-candidate/work/jobs"
+            try:
+                with start("tar", PACKAGE_SHA=sha) as step:
+                    self.assertEqual(step.stdout.readline().strip(), "Tar build started")
+                    pids = spawned_pids("smoke-image")
+                    step.kill()
+                    step.communicate(timeout=2)
+                    self.assertEqual(step.returncode, -signal.SIGKILL)
+                with start("finish-jobs") as finish:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            finish.communicate(timeout=.2)
+                        self.assertFalse((jobs / "tar.status").exists())
+                    finally:
+                        (root / "fail").touch()
+                    stdout, _ = finish.communicate(timeout=5)
+                self.assertEqual(finish.returncode, 29, stdout)
+                self.assertIn("Tar build failed after step death", stdout)
+                self.assertIn("exit status 29", stdout)
+                self.assertTrue((jobs / "tar.reported").exists())
+                self.assert_hosted_cancelled(root, ("smoke-image",), pids)
+            finally:
+                (root / "release").touch()
 
     def test_hosted_rpm_builder_timeout_reaps_descendants_and_records_124(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -458,38 +501,364 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
         stub("scripts/fetch-linux-smoke-fixture.sh", "exit 0\n")
         return sha
 
-    def test_hosted_tar_failure_drains_all_image_jobs(self):
+    def test_hosted_tar_failure_cancels_unused_images_and_keeps_its_exit_status(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            stub, run, _ = self.hosted_fixture(root)
+            stub, run, start = self.hosted_fixture(root)
             sha = self.hosted_tar_fixture(stub)
+            spawned_pids = self.hosted_process_tree(root)
             stub("scripts/test-linux-package-runtime.sh", '''
                 [[ $* == '--native --prepare x86_64-unknown-linux-gnu' ]]
+                exec "$FIXTURE/process-tree" smoke-image
+            ''')
+            stub("scripts/build-cache.sh", '''
                 for ((i=0; i<250; i++)); do
-                    if [[ -f $FIXTURE/build ]]; then
-                        echo 'Prepared smoke image' >&2
-                        exit 0
+                    if [[ -f $FIXTURE/fail ]]; then
+                        echo 'Tar build failed'
+                        exit 31
                     fi
                     sleep .02
                 done
                 exit 91
             ''')
-            stub("scripts/build-cache.sh", 'touch "$FIXTURE/build"\nexit 31\n')
-            stub("bin/docker", 'echo "Prepared Fedora: $1" >&2\n')
-            stub("bin/podman", '[[ $* == "pull --platform linux/amd64 "* ]]; echo "Prepared guest: $4"\n')
-            result = run("tar", ARCH="x86_64", PACKAGE_SHA=sha)
-            self.assertEqual(result.returncode, 31, result.stdout)
-            for line in ("Prepared smoke image", "Prepared Fedora: pull", "Prepared Fedora: build"):
-                self.assertIn(line, result.stdout)
+            stub("bin/docker", '''
+                echo "Preparing Fedora: $1" >&2
+                if [[ $1 == build ]]; then
+                    [[ $DOCKER_BUILDKIT == 1 && $2 == --force-rm && $3 == --quiet ]]
+                    [[ $* == *' -f packaging/linux/Dockerfile.rpm packaging/linux' ]]
+                    exec "$FIXTURE/process-tree" rpm-image
+                fi
+            ''')
+            stub("bin/podman", '''
+                [[ $* == "pull --platform linux/amd64 "* ]]
+                echo "Preparing guest: $4"
+                suite=${4#docker.io/library/}
+                exec "$FIXTURE/process-tree" "${suite%@*}-image"
+            ''')
+            names = ("smoke-image", "rpm-image", "ubuntu-image", "debian-image")
+            with start("tar", ARCH="x86_64", PACKAGE_SHA=sha) as step:
+                try:
+                    pids = spawned_pids(*names)
+                    (root / "fail").touch()
+                    stdout, _ = step.communicate(timeout=5)
+                finally:
+                    (root / "release").touch()
+            self.assertEqual(step.returncode, 31, stdout)
+            for line in ("Tar build failed", "Preparing Fedora: pull", "Preparing Fedora: build"):
+                self.assertIn(line, stdout)
             # Preparation and qualification must use the same pinned guests.
             qualify = (ROOT / "scripts/qualify-linux-deb.sh").read_text()
             for distro in ("ubuntu", "debian"):
                 pin = re.search(rf"(?m)^{distro}=(\S+)$", qualify)[1]
-                self.assertIn(f"Prepared guest: {pin}", result.stdout)
-            jobs = root / "rex-ox-candidate/work/jobs"
-            for image in ("smoke", "rpm", "ubuntu", "debian"):
-                self.assertTrue((jobs / f"{image}-image.status").read_text().startswith("0 "))
+                self.assertIn(f"Preparing guest: {pin}", stdout)
+            self.assert_hosted_cancelled(root, names, pids)
             self.assertEqual(run("finish-jobs").stdout, "")
+
+    def hosted_rpm_fixture(self, root, image):
+        stub, run, start = self.hosted_fixture(root)
+        work = root / "rex-ox-candidate/work"
+        jobs = work / "jobs"
+        jobs.mkdir()
+        (jobs / "rpm-image.lock").touch()
+        (jobs / "rpm-image.log").touch()
+        (jobs / "rpm-image.status").write_text("0 0\n")
+        (work / "rpm-image").write_text(image)
+        (work / "short-commit").write_text("abc0123\n")
+        (work.parent / "handoff").mkdir()
+        return stub, run, start, jobs
+
+    def test_hosted_rpm_rejects_invalid_or_empty_builder_image_before_docker(self):
+        for image in ("", "fedora:latest\n", "sha256:abcdef012345\n", "a" * 64, "sha256:" + "g" * 64,
+                      "sha256:" + "a" * 64 + "\nextra\n"):
+            with self.subTest(image=image), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stub, run, _, _ = self.hosted_rpm_fixture(root, image)
+                stub("bin/docker", 'touch "$FIXTURE/docker-called"\nexit 91\n')
+                result = run("rpm", ARCH="x86_64")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("Expected a full sha256 ID for the RPM builder image", result.stdout)
+                self.assertFalse((root / "docker-called").exists())
+
+    def hosted_docker_daemon(self, root, stub):
+        # Daemon state outlives every CLI. Give an unrelated container the same
+        # label key but another value, so a broad cleanup would remove it too.
+        daemon = root / "daemon"
+        daemon.mkdir()
+        unrelated = daemon / ("d" * 64)
+        unrelated.write_text(f"io.rex-ox.release-job=rpm.{'d' * 32}\n")
+        stub("bin/docker", '''
+            work=$FIXTURE/rex-ox-candidate/work
+            daemon=$FIXTURE/daemon
+            case $1 in
+                create)
+                    [[ $2 == --pull=never && $3 == --label && $4 =~ ^io\\.rex-ox\\.release-job=(rpm|tar)\\.[0-9a-f]{32}$ ]]
+                    label=$4
+                    if [[ $label == *=tar.* ]]; then
+                        [[ $5 == --interactive && $6 == --platform && $7 == linux/arm64 && $8 == --network=none ]]
+                        [[ $* == *' bash -se -- '* ]]
+                        if read -r line; then exit 89; fi  # Only start reads the smoke script.
+                        case "${@: -4:1}:${@: -3:1}" in
+                            31:) id=$(printf 'e%.0s' {1..64}) ;;
+                            20:20) id=$(printf 'f%.0s' {1..64}) ;;
+                            *) exit 89 ;;
+                        esac
+                    elif [[ $* == *' /src/scripts/package-rpm.sh '* ]]; then
+                        [[ $5 == --platform && $6 == linux/amd64 ]]
+                        [[ $7 == --network=none && $* == *" sha256:$(printf 'a%.0s' {1..64}) "* ]]
+                        id=$(printf 'b%.0s' {1..64})
+                        if [[ $SCENARIO == cancel-create ]]; then
+                            echo 'Creating RPM builder'
+                            touch "$FIXTURE/creating"
+                            for ((i=0; i<250; i++)); do
+                                if [[ -f $FIXTURE/release ]]; then break; fi
+                                sleep .02
+                            done
+                        fi >&2
+                    else
+                        [[ $* == *' /src/scripts/smoke-linux-rpm.sh --installed-smoke '* ]]
+                        id=$(printf 'c%.0s' {1..64})
+                    fi
+                    echo "$label" > "$daemon/$id"
+                    if [[ $SCENARIO == create-fail ]]; then exit 34; fi
+                    echo "$id"
+                    ;;
+                start)
+                    [[ $2 == --attach && -f $daemon/${!#} ]]
+                    if [[ $3 == --interactive ]]; then
+                        [[ $# == 4 ]]
+                        tee "$FIXTURE/stdin-$4" | bash -n
+                        case $4 in
+                            e*) role=r31 ;;
+                            f*) role=r20 ;;
+                            *) exit 89 ;;
+                        esac
+                    elif [[ $3 == b* ]]; then
+                        role=builder
+                        if [[ $SCENARIO == builder-fail ]]; then exit 37; fi
+                        touch "$work/rpms/rex-ox-1.2.3-1.x86_64.rpm"
+                    else
+                        role=smoke
+                        if [[ $SCENARIO == smoke-fail ]]; then exit 38; fi
+                    fi
+                    if [[ $SCENARIO == "cancel-$role" ]]; then
+                        trap '' TERM INT HUP
+                        printf '%s\\n' "$$" > "$FIXTURE/attached"
+                        for ((i=0; i<250; i++)); do
+                            if [[ -f $FIXTURE/release ]]; then exit 90; fi
+                            sleep .02
+                        done
+                        exit 91
+                    fi
+                    ;;
+                container)
+                    case $2 in
+                        ls)
+                            [[ $3 == --all && $4 == --quiet && $5 == --no-trunc && $6 == --filter ]]
+                            [[ ! -e $FIXTURE/fail-ls ]] || exit 77
+                            for container in "$daemon"/*; do
+                                if [[ $7 == "label=$(<"$container")" ]]; then echo "${container##*/}"; fi
+                            done
+                            ;;
+                        rm)
+                            [[ $3 == --force && $4 == --volumes && $# -ge 5 ]]
+                            [[ ! -e $FIXTURE/fail-rm ]] || exit 78
+                            shift 4
+                            for id; do
+                                echo "$id" >> "$FIXTURE/removed"
+                                rm -- "$daemon/$id"
+                            done
+                            ;;
+                        *) exit 91 ;;
+                    esac
+                    ;;
+                build)
+                    [[ $DOCKER_BUILDKIT == 1 && $2 == --force-rm && $3 == --quiet ]]
+                    [[ $* == *' --platform linux/arm64 '* && $* == *' --build-arg mode=native --build-arg guest=arm64 '* ]]
+                    [[ $* == *' -f '*'/packaging/linux/Dockerfile.smoke '*'/packaging/linux' ]]
+                    printf 'sha256:%s\\n' "$(printf 'a%.0s' {1..64})"
+                    ;;
+                *) exit 91 ;;
+            esac
+        ''')
+        return unrelated
+
+    def test_hosted_rpm_removes_only_owned_containers_on_success_or_failure(self):
+        for scenario, status, ids in (("success", 0, "bc"), ("create-fail", 34, "b"),
+                                      ("builder-fail", 37, "b"), ("smoke-fail", 38, "bc")):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stub, run, _, jobs = self.hosted_rpm_fixture(root, "sha256:" + "a" * 64 + "\n")
+                unrelated = self.hosted_docker_daemon(root, stub)
+                result = run("rpm", ARCH="x86_64", SCENARIO=scenario)
+                self.assertEqual(result.returncode, status, result.stdout)
+                self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
+                self.assertEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
+                self.assertTrue((jobs / "rpm.status").read_text().startswith(f"{status} "))
+
+    def test_hosted_rpm_cancellation_joins_and_removes_daemon_owned_containers(self):
+        for phase, kill_step, ids in (("builder", False, "b"), ("smoke", True, "bc"), ("create", True, "b")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stub, _, start, jobs = self.hosted_rpm_fixture(root, "sha256:" + "a" * 64 + "\n")
+                unrelated = self.hosted_docker_daemon(root, stub)
+                env = {"ARCH": "x86_64", "SCENARIO": f"cancel-{phase}"}
+                ready = root / ("creating" if phase == "create" else "attached")
+                with start("rpm", **env) as step:
+                    try:
+                        until = time.monotonic() + 4
+                        while not ready.exists():
+                            self.assertLess(time.monotonic(), until, f"RPM {phase} did not start")
+                            time.sleep(.02)
+                        if kill_step:
+                            step.kill()
+                            step.communicate(timeout=2)
+                            self.assertEqual(step.returncode, -signal.SIGKILL)
+                            with start("cancel-jobs", **env) as cleanup:
+                                if phase == "create":
+                                    with self.assertRaises(subprocess.TimeoutExpired):
+                                        cleanup.communicate(timeout=.25)
+                                    self.assertTrue((jobs / "cancelled").exists())
+                                    self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
+                                    (root / "release").touch()
+                                stdout, _ = cleanup.communicate(timeout=5)
+                            self.assertEqual(cleanup.returncode, 143, stdout)
+                        else:
+                            step.send_signal(signal.SIGTERM)
+                            stdout, _ = step.communicate(timeout=5)
+                            self.assertEqual(step.returncode, 143, stdout)
+                    finally:
+                        (root / "release").touch()
+                self.assert_hosted_cancelled(root, ("rpm",), [])
+                self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
+                self.assertEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
+
+    def test_hosted_arm_tar_removes_both_revisions_and_preserves_runtime_stdin(self):
+        for phase, ids in (("success", "ef"), ("cancel-r31", "e"), ("cancel-r20", "ef")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stub, run, start = self.hosted_fixture(root)
+                sha = self.hosted_tar_fixture(stub)
+                unrelated = self.hosted_docker_daemon(root, stub)
+                (root / "rex-ox-candidate/handoff").mkdir()
+                (root / "rex-ox-candidate/work/fixtures").mkdir()
+                (root / "scripts/test-linux-package-runtime.sh").symlink_to(ROOT / "scripts/test-linux-package-runtime.sh")
+                payload = root / "scripts/release_payload.py"
+                payload.write_text("pass\n")
+                stub("bin/rustc", 'echo "host: aarch64-unknown-linux-gnu"\n')
+                stub("bin/uname", 'echo aarch64\n')
+                stub("bin/dpkg", 'echo arm64\n')
+                stub("bin/readelf", '''
+                    echo '  Class: ELF64'
+                    echo '  Data: little endian'
+                    echo '  Type: EXEC (Executable file)'
+                    echo '  Machine: AArch64'
+                ''')
+                stub("scripts/fetch-linux-smoke-fixture.sh", 'touch "$2"; chmod +x "$2"\n')
+                stub("scripts/build-cache.sh", '''
+                    mkdir -p target/package
+                    touch target/package/rex-ox-1.2.3-linux-aarch64.tar.gz
+                    echo 'requires: glibc 2.39 or newer'
+                ''')
+                env = {"PACKAGE_SHA": sha, "SCENARIO": phase, "DOCKER_BUILDKIT": "0"}
+                if phase == "success":
+                    result = run("tar", **env)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                else:
+                    with start("tar", **env) as step:
+                        try:
+                            until = time.monotonic() + 4
+                            attached = root / "attached"
+                            while not (attached.exists() and attached.stat().st_size):
+                                if step.poll() is not None:
+                                    self.fail(step.communicate()[0])
+                                self.assertLess(time.monotonic(), until, f"Tar {phase} did not attach")
+                                time.sleep(.02)
+                            labels = {(root / "daemon" / (char * 64)).read_text() for char in ids}
+                            self.assertEqual(len(labels), 1)
+                            if phase == "cancel-r31":
+                                step.kill()
+                                step.communicate(timeout=2)
+                                self.assertEqual(step.returncode, -signal.SIGKILL)
+                                result = run("cancel-jobs", **env)
+                                self.assertEqual(result.returncode, 143, result.stdout)
+                            else:
+                                os.kill(int(attached.read_text()), signal.SIGKILL)
+                                stdout, _ = step.communicate(timeout=5)
+                                self.assertEqual(step.returncode, 137, stdout)
+                        finally:
+                            (root / "release").touch()
+                self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
+                self.assertEqual((root / "removed").read_text().splitlines(), [char * 64 for char in ids])
+                for char in ids:
+                    script = (root / f"stdin-{char * 64}").read_text()
+                    self.assertTrue(script.startswith("set -euo pipefail\n"))
+                    self.assertIn('SMOKE_API_REVISION="$5" REX_OX_API_REVISION="$6"', script)
+
+    def test_hosted_cleanup_retries_saved_ownership_after_worker_status_was_reported(self):
+        for failure, action in (("ls", "finish-jobs"), ("rm", "cancel-jobs")):
+            with self.subTest(failure=failure, action=action), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                stub, run, _, jobs = self.hosted_rpm_fixture(root, "sha256:" + "a" * 64 + "\n")
+                unrelated = self.hosted_docker_daemon(root, stub)
+                fail = root / f"fail-{failure}"
+                fail.touch()
+                env = {"ARCH": "x86_64", "SCENARIO": "success"}
+                result = run("rpm", **env)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("could not reconcile rpm containers", result.stdout)
+                self.assertTrue((jobs / "rpm.reported").exists())
+                owner, = jobs.glob("rpm.*.docker")
+                self.assertEqual(owner.read_text(), "closed\n")
+                self.assertEqual(len(list(unrelated.parent.iterdir())), 3)
+                failed = run(action, **env)
+                self.assertEqual(failed.returncode, 1, failed.stdout)
+                self.assertTrue(owner.exists())
+                fail.unlink()
+                (jobs / "rpm.log").unlink()
+                result = run(action, **env)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(owner.exists())
+                self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
+
+    def test_hosted_create_lock_deadline_preserves_ambiguous_ownership_for_later_cleanup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub, run, _, jobs = self.hosted_rpm_fixture(root, "")
+            unrelated = self.hosted_docker_daemon(root, stub)
+            # Hold the lock as if create were stuck after sending the request.
+            stub("rpm-fixture", '''
+                exec 9>>"$HOSTED_DOCKER_OWNER.lock"
+                flock -x 9
+                printf 'creating\\n' > "$HOSTED_DOCKER_OWNER"
+                touch "${HOSTED_DOCKER_OWNER%/*}/cancelled"
+                exec sleep 30
+            ''')
+            code = """
+import runpy
+import sys
+runner = runpy.run_path(sys.argv[1])
+runner['Jobs'].CREATE_LOCK_WAIT = .25
+raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm'))
+"""
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", code, HOSTED.with_name("hosted-jobs.py"),
+                                     jobs, root / "rpm-fixture"], text=True, capture_output=True, timeout=4)
+            self.assertEqual(result.returncode, 143, result.stderr)
+            self.assertIn("timed out waiting for the Docker create lock", result.stderr)
+            owner, = jobs.glob("rpm.*.docker")
+            self.assertEqual(owner.read_text(), "creating\n")
+            self.assertFalse((jobs / "rpm.reported").exists())
+            (jobs / "rpm.log").touch()
+            (jobs / "rpm.lock").touch()
+            env = {"ARCH": "x86_64", "SCENARIO": "success"}
+            first = run("finish-jobs", **env)
+            self.assertIn("Docker create did not confirm its outcome", first.stdout)
+            self.assertTrue(owner.exists())
+            late = unrelated.parent / ("b" * 64)
+            late.write_text(f"io.rex-ox.release-job={owner.stem}\n")
+            result = run("cancel-jobs", **env)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
+            self.assertTrue(owner.exists())
 
     def test_hosted_native_smoke_runs_the_prepared_image_without_building_or_pulling(self):
         with tempfile.TemporaryDirectory() as temp:

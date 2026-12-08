@@ -678,9 +678,12 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
         cache.chmod(0o755)
         self.detach_hosted_checkout()
         self.env |= {"HOSTED_RELEASE_DRY_RUN": "true", "CARGO_TARGET_DIR": str(self.temp / "cargo-target")}
-        self.invoke("build-hosted.sh", "check")
         for build_fail, status in (("true", 23), ("false", 0)):
             with self.subTest(build_fail=build_fail):
+                runner = self.temp / f"runner-{build_fail}"
+                runner.mkdir()
+                self.env["RUNNER_TEMP"] = str(runner)
+                self.invoke("build-hosted.sh", "check")
                 summary = Path(self.env["GITHUB_STEP_SUMMARY"])
                 summary.unlink(missing_ok=True)
                 result = self.run_hosted_command(["bash", SCRIPTS / "build-hosted.sh", "tar"], BUILD_FAIL=build_fail)

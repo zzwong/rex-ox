@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run and collect the native release workers across hosted runner steps."""
 
-from contextlib import suppress
+from contextlib import contextmanager, ExitStack, suppress
 import ctypes
 import fcntl
 import os
@@ -12,12 +12,16 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 
 
 TIMEOUTS = dict.fromkeys(("packages", "rust", "smoke-image", "ubuntu-image", "debian-image"), 10 * 60)
 # A cold Fedora build also installs RPM tooling and its dependencies from mirrors.
 TIMEOUTS["rpm-image"] = 30 * 60
+FOREGROUND = ("tar", "rpm")
+WORKERS = (*FOREGROUND, *TIMEOUTS)
 SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+DOCKER_LABEL = "io.rex-ox.release-job"
 
 
 def child_exited(pid):
@@ -52,10 +56,14 @@ class Interrupted(Exception):
 
 
 class Jobs:
+    # Allow the helper's create timeout to elapse before killing its client.
+    CREATE_LOCK_WAIT = 35
+
     def __init__(self, directory, script):
         self.directory = Path(directory)
         self.script = script
         self.cancelled = self.directory / "cancelled"
+        self.foreground_failed = self.directory / "foreground-failed"
         self.signal_status = 0
         self.owners = []
         for sig in SIGNALS:
@@ -68,27 +76,86 @@ class Jobs:
         if self.signal_status or self.cancelled.exists():
             raise Interrupted
 
+    def stopping(self):
+        return self.signal_status or self.cancelled.exists() or self.foreground_failed.exists()
+
     def path(self, name, suffix):
         return self.directory / f"{name}.{suffix}"
 
-    def launch(self, name, *, lock=None, log=None):
-        command = [sys.executable, "-I", "-B", __file__, str(self.directory), self.script, "supervise", name]
-        fds = () if lock is None else (lock.fileno(),)
-        process = subprocess.Popen(command, pass_fds=fds, start_new_session=True, stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=subprocess.STDOUT if log is not None else None)
-        self.owners.append(process)
-        return process
-
     def start(self, names):
-        for name in names:
-            self.check_interrupt()
-            with self.path(name, "lock").open("ab") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.path(name, "status").unlink(missing_ok=True)
-                self.path(name, "reported").unlink(missing_ok=True)
-                with self.path(name, "log").open("wb") as log:
-                    # The supervisor inherits the lock until it publishes the status.
-                    self.launch(name, lock=lock, log=log)
+        with self.registration_lock():
+            for name in names:
+                self.check_interrupt()
+                with self.path(name, "lock").open("ab") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.path(name, "status").unlink(missing_ok=True)
+                    self.path(name, "reported").unlink(missing_ok=True)
+                    with self.path(name, "log").open("wb") as log:
+                        # Keep the lock until the supervisor has cleaned up and recorded the result.
+                        command = [sys.executable, "-I", "-B", __file__, str(self.directory), self.script,
+                                   "supervise", name]
+                        self.owners.append(subprocess.Popen(command, pass_fds=(lock.fileno(),),
+                                                           start_new_session=True, stdin=subprocess.DEVNULL,
+                                                           stdout=log, stderr=subprocess.STDOUT))
+
+    @contextmanager
+    def exclusive_lock(self, path):
+        with path.open("ab") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def registration_lock(self):
+        return self.exclusive_lock(self.directory / "registration.lock")
+
+    @contextmanager
+    def docker_lock(self, owner):
+        deadline = time.monotonic() + self.CREATE_LOCK_WAIT
+        with owner.with_suffix(".docker.lock").open("ab") as lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("timed out waiting for the Docker create lock") from None
+                    time.sleep(0.05)
+            yield
+
+    def reconcile_docker(self, name):
+        result = 0
+        for owner in self.directory.glob(f"{name}.*.docker"):
+            if not re.fullmatch(rf"{name}\.[0-9a-f]{{32}}\.docker", owner.name):
+                continue
+            try:
+                with self.docker_lock(owner):
+                    if not owner.exists():
+                        continue
+                    state = owner.read_bytes()
+                    if state == b"unused\n":
+                        owner.unlink()
+                        continue
+                    settled = state in (b"created\n", b"closed\n")
+                    if state == b"created\n":
+                        # Prevent a worker from issuing another create after cleanup begins.
+                        owner.write_bytes(b"closed\n")
+                    filter_arg = f"label={DOCKER_LABEL}={owner.stem}"
+                    ids = subprocess.check_output(
+                        ["docker", "container", "ls", "--all", "--quiet", "--no-trunc", "--filter", filter_arg],
+                        text=True, timeout=30,
+                    ).splitlines()
+                    if any(not re.fullmatch(r"[0-9a-f]{64}", cid) for cid in ids):
+                        raise ValueError("Docker returned an invalid container ID")
+                    if ids:
+                        subprocess.run(["docker", "container", "rm", "--force", "--volumes", *ids],
+                                       check=True, timeout=30)
+                    if not settled:
+                        # The daemon may still finish a request whose client did not get a reply.
+                        raise ValueError("Docker create did not confirm its outcome; kept ownership for another cleanup")
+                    owner.unlink()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f"Linux candidate: could not reconcile {name} containers: {error}.", file=sys.stderr, flush=True)
+                result = 1
+        return result
 
     def supervise(self, name):
         # Adopt even children that leave the worker's process group.
@@ -98,54 +165,83 @@ class Jobs:
             raise OSError(error, os.strerror(error))
         start = time.monotonic()
         timeout = TIMEOUTS.get(name)
+        owner = self.path(f"{name}.{uuid.uuid4().hex}", "docker") if name in FOREGROUND else None
         status = 0
-        if self.signal_status or self.cancelled.exists():
+        if self.stopping():
             status = self.signal_status or 143
         else:
-            process = subprocess.Popen(["bash", self.script, f"worker-{name}"], start_new_session=True)
+            env = None
+            if owner is not None:
+                owner.write_bytes(b"unused\n")
+                env = os.environ | {"HOSTED_DOCKER_OWNER": str(owner)}
+            process = subprocess.Popen(["bash", self.script, f"worker-{name}"], start_new_session=True, env=env)
             while not child_exited(process.pid):
-                if self.signal_status or self.cancelled.exists():
+                if self.stopping():
                     status = self.signal_status or 143
                     break
                 if timeout is not None and time.monotonic() - start >= timeout:
                     status = 124
                     break
                 time.sleep(0.05)
-            if status:
-                # Keep the group leader unreaped until we finish signaling its group.
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
-                time.sleep(1)
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-            result = process.wait()
-            reap_orphans()
+            # Let Docker finish any in-flight create before killing its client, even
+            # if the worker shell already exited. Block new creates until reaping ends.
+            lock_failed = False
+            with ExitStack() as locks:
+                if owner is not None:
+                    try:
+                        locks.enter_context(self.docker_lock(owner))
+                    except OSError as error:
+                        print(f"Linux candidate: could not lock {name} Docker creation: {error}.", file=sys.stderr)
+                        lock_failed = True
+                if status:
+                    # Keep the group leader unreaped until we finish signaling its group.
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
+                    time.sleep(1)
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                result = process.wait()
+                reap_orphans()
             if result < 0:
                 result = 128 - result
             status = status or result
-        if name in TIMEOUTS:
-            self.path(name, "status").write_text(f"{status} {int(time.monotonic() - start)}\n")
+            if lock_failed:
+                status = status or 1
+            elif owner is not None:
+                cleanup = self.reconcile_docker(name)
+                status = status or cleanup
+        if status and name in FOREGROUND:
+            # Stop unused workers even if the step that launched this one died.
+            self.foreground_failed.touch()
+        self.path(name, "status").write_text(f"{status} {int(time.monotonic() - start)}\n")
         return status
 
-    def collect(self, names, *, cancelling=False):
+    def collect(self, names, *, cancelling=False, pending=False):
         result = 0
         for name in names:
             try:
-                status = self.collect_one(name, cancelling=cancelling)
+                status = self.collect_one(name, cancelling=cancelling, pending=pending)
             except OSError as error:
                 print(f"Linux candidate: could not collect {name}: {error}.", file=sys.stderr)
                 status = 1
             result = result or status
         return result
 
-    def collect_one(self, name, *, cancelling):
+    @staticmethod
+    def print_log(log):
+        sys.stdout.flush()
+        shutil.copyfileobj(log, sys.stdout.buffer)
+        sys.stdout.buffer.flush()
+
+    def collect_one(self, name, *, cancelling=False, pending=False, live=False):
         start = time.monotonic()
         try:
             lock = self.path(name, "lock").open("rb")
         except FileNotFoundError:
             print(f"Linux candidate: {name} was not started.", file=sys.stderr)
             return 1
-        with lock:
+        with lock, ExitStack() as logs:
+            log = logs.enter_context(self.path(name, "log").open("rb")) if live else None
             while True:
                 if not cancelling:
                     self.check_interrupt()
@@ -153,12 +249,16 @@ class Jobs:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
+                    if log is not None:
+                        self.print_log(log)
                     time.sleep(0.05)
-            sys.stdout.flush()
-            with self.path(name, "log").open("rb") as log:
-                shutil.copyfileobj(log, sys.stdout.buffer)
-            sys.stdout.buffer.flush()
-            self.path(name, "reported").touch()
+            # A reported worker status does not prove the daemon was reachable.
+            cleanup = self.reconcile_docker(name) if pending and name in FOREGROUND else 0
+            if pending and self.path(name, "reported").exists():
+                return cleanup
+            if log is None:
+                log = logs.enter_context(self.path(name, "log").open("rb"))
+            self.print_log(log)
             match = None
             record_path = self.path(name, "status")
             if record_path.is_file():
@@ -166,19 +266,22 @@ class Jobs:
                     match = re.fullmatch(rb"(0|[1-9][0-9]{0,2}) (0|[1-9][0-9]{0,9})\n", record.read(32))
             if match is None or int(match[1]) > 255:
                 print(f"Linux candidate: {name} did not record a valid exit status.", file=sys.stderr)
-                return 1
-            status, elapsed = map(int, match.groups())
-            print(f"Linux candidate: {name} ran for {elapsed}s; waited {int(time.monotonic() - start)}s; "
-                  f"exit status {status}.", flush=True)
-            return status
+                status = 1
+            else:
+                status, elapsed = map(int, match.groups())
+                print(f"Linux candidate: {name} ran for {elapsed}s; waited {int(time.monotonic() - start)}s; "
+                      f"exit status {status}.", flush=True)
+            self.path(name, "reported").touch()
+            return status or cleanup
 
     def finish(self, *, cancelling=False):
-        pending = [name for name in TIMEOUTS
-                   if self.path(name, "lock").exists() and not self.path(name, "reported").exists()]
-        return self.collect(pending, cancelling=cancelling)
+        with self.registration_lock():
+            started = [name for name in WORKERS if self.path(name, "lock").exists()]
+        return self.collect(started, cancelling=cancelling, pending=True)
 
     def cancel(self):
-        self.cancelled.touch()
+        with self.registration_lock():
+            self.cancelled.touch()
         try:
             return self.finish(cancelling=True)
         finally:
@@ -192,31 +295,35 @@ class Jobs:
         try:
             if action == "cancel":
                 return self.cancel()
+            if action == "finish":
+                # Finish may have to retry cleanup after an earlier cancellation.
+                status = self.finish(cancelling=self.cancelled.exists())
+                return self.signal_status or status
             self.check_interrupt()
             if action == "start":
                 self.start(names)
                 status = 0
             elif action == "overlap":
                 foreground_name, *background = names
-                self.start(background)
-                self.check_interrupt()
-                foreground = self.launch(foreground_name)
-                while foreground.poll() is None:
-                    self.check_interrupt()
-                    time.sleep(0.05)
-                status = foreground.returncode
+                self.start([*background, foreground_name])
+                status = self.collect_one(foreground_name, live=True)
                 if status:
-                    self.finish()
-            elif action == "wait":
+                    try:
+                        self.cancel()
+                    except OSError as error:
+                        print(f"Linux candidate: could not cancel remaining workers: {error}.", file=sys.stderr)
+                    return status
+                self.owners[-1].wait()
+            elif action in ("wait", "require"):
                 status = self.collect(names)
-            elif action == "finish":
-                status = self.finish()
             else:
                 raise ValueError(f"Unknown worker action: {action}")
             self.check_interrupt()
             return status
         except Interrupted:
-            self.cancel()
+            # A worker waiting on a dependency must not try to join its own supervisor.
+            if action != "require":
+                self.cancel()
             return self.signal_status or 143
         except (OSError, subprocess.SubprocessError):
             if self.owners:

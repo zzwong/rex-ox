@@ -218,11 +218,12 @@ case ${1:-} in
         fi
         ;;
     worker-smoke-image)
-        scripts/test-linux-package-runtime.sh --native --prepare "$triple" > "$work/smoke-image"
+        CONTAINER_ENGINE=docker DOCKER_BUILDKIT=1 \
+            scripts/test-linux-package-runtime.sh --native --prepare "$triple" > "$work/smoke-image"
         ;;
     worker-rpm-image)
         docker pull --platform linux/amd64 "$fedora"
-        docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$fedora" \
+        DOCKER_BUILDKIT=1 docker build --force-rm --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$fedora" \
             -f packaging/linux/Dockerfile.rpm packaging/linux > "$work/rpm-image"
         ;;
     worker-ubuntu-image) podman pull --platform linux/amd64 "$ubuntu" ;;
@@ -259,9 +260,10 @@ case ${1:-} in
         rm -rf -- "$stage"
         commit=$(git rev-parse --short=7 HEAD)
         printf '%s\n' "$commit" > "$work/short-commit"
-        "${job_runner[@]}" wait smoke-image
+        "${job_runner[@]}" require smoke-image
         smoke=(--native --image "$(<"$work/smoke-image")" --rex "$work/fixtures/rex"
             "$tarball" "$VERSION" "$commit" "$triple")
+        export CONTAINER_ENGINE=docker
         env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh "${smoke[@]}"
         if [[ $ARCH == aarch64 ]]; then
             SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh "${smoke[@]}"
@@ -270,7 +272,7 @@ case ${1:-} in
             ZIG="$zig" scripts/build-cache.sh run --ensure -- \
                 cargo build --release --locked -p rex-tui --example lab_grid
             install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
-            if ! $dry_run; then "${job_runner[@]}" wait ubuntu-image debian-image; fi
+            if ! $dry_run; then "${job_runner[@]}" require ubuntu-image debian-image; fi
         fi
         ;;
     rpm)
@@ -278,15 +280,18 @@ case ${1:-} in
         exec "${job_runner[@]}" overlap rpm
         ;;
     worker-rpm)
-        "${job_runner[@]}" wait rpm-image
-        mkdir -- "$work/rpms"
+        "${job_runner[@]}" require rpm-image
         builder=$(<"$work/rpm-image")
-        docker run --rm --pull=never --platform linux/amd64 --network=none -v "$PWD:/src:ro" \
+        [[ $builder =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Expected a full sha256 ID for the RPM builder image.'
+        # shellcheck source=scripts/release/hosted-docker.sh
+        source "$scripts_dir/release/hosted-docker.sh"
+        mkdir -- "$work/rpms"
+        hosted_docker_run no-stdin --platform linux/amd64 --network=none -v "$PWD:/src:ro" \
             -v "$tarball:/in/$asset:ro" -v "$work/rpms:/rpms" "$builder" \
             /src/scripts/package-rpm.sh "/in/$asset" /rpms
         install -m644 -- "$work/rpms/$rpm" "$handoff/$rpm"
         (cd "$handoff" && sha256sum -- "$rpm" > "$rpm.sha256")
-        docker run --rm --pull=never --platform linux/amd64 -v "$PWD:/src:ro" -v "$work/fixtures:/fixtures:ro" \
+        hosted_docker_run no-stdin --platform linux/amd64 -v "$PWD:/src:ro" -v "$work/fixtures:/fixtures:ro" \
             -v "$handoff:/in:ro" "$fedora" /src/scripts/smoke-linux-rpm.sh --installed-smoke \
             /fixtures/rex /fixtures/lab_grid "/in/$asset" "$VERSION" "$(<"$work/short-commit")" "/in/$rpm"
         ;;

@@ -112,7 +112,9 @@ case $engine in
 esac
 
 runtime_image() {
-    "$engine" build --quiet --platform "$platform" --build-arg "base=$base" \
+    local -a build_opts=()
+    if [[ $engine == docker && ${DOCKER_BUILDKIT:-} == 1 ]]; then build_opts+=(--force-rm); fi
+    "$engine" build "${build_opts[@]}" --quiet --platform "$platform" --build-arg "base=$base" \
         --build-arg "mode=$mode" --build-arg "guest=$guest" \
         -f "$here/../packaging/linux/Dockerfile.smoke" "$here/../packaging/linux"
 }
@@ -172,12 +174,23 @@ if [[ -n $rex ]]; then
 fi
 # Reuse only the runtime package layer. Each revision gets a fresh container,
 # its own verified fixture and its own unprivileged smoke process.
-if [[ -z $image ]]; then
-    image=$(runtime_image)
+if [[ -n ${HOSTED_DOCKER_OWNER:-} ]]; then
+    if [[ $engine != docker || $mode != native || -z $image ]]; then
+        echo 'Hosted smoke requires Docker and a prepared native image.' >&2
+        exit 2
+    fi
+    # shellcheck source=scripts/release/hosted-docker.sh
+    source "$here/release/hosted-docker.sh"
+    run=(hosted_docker_run stdin)
 else
-    engine_opts+=(--pull=never)
+    run=(exec "$engine" run --rm -i)
+    if [[ -z $image ]]; then
+        image=$(runtime_image)
+    else
+        engine_opts+=(--pull=never)
+    fi
 fi
-exec "$engine" run --rm -i --platform "$platform" "${network_opts[@]}" --env TMPDIR=/var/tmp \
+"${run[@]}" --platform "$platform" "${network_opts[@]}" --env TMPDIR=/var/tmp \
     "${engine_opts[@]}" "${mounts[@]}" "$image" bash -se -- "/package/$name" "$version" "$commit" \
     "$target" "$revision" "$cap" "$fixture" "$mode" <<'RUNTIME'
 set -euo pipefail
