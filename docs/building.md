@@ -310,11 +310,11 @@ OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), `dpkg-deb`, the system
 Python `cryptography` package, and the
 [pinned Cosign](releasing.md#verify-a-sigstore-release-offline) on `PATH`.
 The suite checks bootstrap, discovery, generation changes, Debian package
-verification, and refusal cases with synthetic releases. Bubblewrap blocks external networking.
-The suite uses a clean home, disposable certificates, and local downloads
-in a temporary directory. It does not use forge credentials or a Rex server.
-The default `scripts/check.sh` does not run this suite. To run one case,
-pass its unittest name:
+verification, and refusal cases with synthetic releases. Bubblewrap blocks
+external networking. The suite uses a clean home, disposable certificates,
+and local downloads in a temporary directory. It does not use forge
+credentials or a Rex server. The default `scripts/check.sh` does not run
+this suite. To run one case, pass its unittest name:
 
 ```sh
 scripts/check.sh release-proof ReleaseProofTests.test_offline_asset_command

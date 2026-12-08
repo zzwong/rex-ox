@@ -640,7 +640,8 @@ class PrepareManifestsTests(HandoffTest):
         x86, arm = (f"rex-ox-1.2.3-linux-{arch}.manifest-v1.json" for arch in ("x86_64", "aarch64"))
         deb = "rex-ox-1.2.3-linux-amd64.deb-manifest-v1.json"
         names = {"x86": x86, "arm": arm, "deb": deb}
-        self.assertEqual({file.name for file in self.manifests.iterdir()}, set(names.values()))
+        staged_summary = self.manifests / "summary.md"
+        self.assertEqual({file.name for file in self.manifests.iterdir()}, set(names.values()) | {staged_summary.name})
         self.assertEqual({path: path.read_bytes() for directory in (self.x86, self.arm) for path in directory.iterdir()},
                          snapshot)
         self.assertEqual({path: path.read_bytes() for path in archives}, archives)
@@ -649,7 +650,9 @@ class PrepareManifestsTests(HandoffTest):
         self.assertEqual(fields[3], "files<<MANIFEST_FILES")
         self.assertEqual(set(fields[4:-1]), {str(self.manifests / name) for name in names.values()})
         self.assertEqual(fields[-1], "MANIFEST_FILES")
-        summary = self.summary.read_text()
+        self.assertFalse(self.summary.exists())
+        summary = staged_summary.read_text()
+        self.assertIn("Both package handoffs passed verification", summary)
         self.assertIn("Build run 145, attempt 2", summary)
         self.assertIn("Tag CI run 123, attempt 4", summary)
         self.assertIn("refs/tags/v1.2.3", summary)
@@ -672,7 +675,8 @@ class PrepareManifestsTests(HandoffTest):
         self.assertEqual(documents["deb"]["tar_sha256"], x86_tar["sha256"])
         self.prepare(success=False, message="already exists")
         self.assertEqual(self.output.read_text().splitlines(), fields)
-        self.assertEqual(self.summary.read_text(), summary)
+        self.assertEqual(staged_summary.read_text(), summary)
+        self.assertFalse(self.summary.exists())
 
     def test_rejects_overlap_path_aliases_and_an_existing_output(self):
         self.manifests.mkdir()

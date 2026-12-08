@@ -1,4 +1,4 @@
-name: Prepare Linux release manifests
+name: Prepare unsigned Linux release manifests
 description: Verify both package handoffs and upload three unsigned manifests.
 inputs:
   mode:
@@ -175,3 +175,8 @@ runs:
         path: ${{ steps.manifests.outputs.files }}
         retention-days: 5
         if-no-files-found: error
+
+    - name: Publish the verification summary
+      if: success() && steps.upload.outcome == 'success'
+      shell: bash
+      run: cat "$RUNNER_TEMP/candidate-manifests/summary.md" >> "$GITHUB_STEP_SUMMARY"

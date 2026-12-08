@@ -492,8 +492,12 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
                     self.assertIn(f"{prefix.upper()}_{key.upper()}: ${{{{ inputs.{prefix}-{key} }}}}", verify)
                 self.assertLess(steps.index(download), steps.index(verify))
         upload = next(step for step in steps if "uses: actions/upload-artifact@" in step)
+        summary, = (step for step in steps if "GITHUB_STEP_SUMMARY" in step)
         self.assertLess(steps.index(verify), steps.index(recheck))
         self.assertLess(steps.index(recheck), steps.index(upload))
+        self.assertLess(steps.index(upload), steps.index(summary))
+        self.assertIn("if: success() && steps.upload.outcome == 'success'", summary)
+        self.assertIn('cat "$RUNNER_TEMP/candidate-manifests/summary.md" >> "$GITHUB_STEP_SUMMARY"', summary)
 
     def test_uncleared_release_cannot_build_and_neither_mode_can_upload(self):
         _, jobs = self.candidate_jobs()
@@ -616,6 +620,7 @@ esac
         _, jobs = self.candidate_jobs()
         action = VERIFY.read_text()
         before, upload = action.split("- name: Upload the three unsigned manifests", 1)
+        upload = upload.split("\n    - ", 1)[0]
         self.assertIn('"$RUNNER_TEMP/candidate-manifests"', before)
         self.assertNotRegex(upload, r"\bif:|overwrite:")
         self.assertEqual(action.count("uses: actions/upload-artifact@"), 1)

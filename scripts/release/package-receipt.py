@@ -99,8 +99,8 @@ def sha256(path):
 
 def check_size(size, limit, name):
     if size > limit:
-        label = {RECEIPT: "package receipt", DEB_QUALIFICATION: "Debian qualification record"}.get(name, name)
-        raise ValueError(f"The {label} is too large.")
+        label = {RECEIPT: "The package receipt", DEB_QUALIFICATION: "The Debian qualification record"}.get(name, name)
+        raise ValueError(f"{label} is too large.")
     if size == 0:
         raise ValueError("Expected nonempty regular package files.")
 

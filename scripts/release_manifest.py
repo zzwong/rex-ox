@@ -105,11 +105,11 @@ def parse_deb_manifest(data, *, version, commit=None, tar_sha256=None, sha256=No
     if not _matches(VERSION, version):
         raise ValueError("Choose a numeric release version.")
     if len(data) > MAX_BYTES:
-        raise ValueError("The release manifest is too large.")
+        raise ValueError("The Debian manifest is too large.")
     try:
         manifest = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
     except (UnicodeError, json.JSONDecodeError, RecursionError):
-        raise ValueError("The release manifest is not valid UTF-8 JSON.") from None
+        raise ValueError("The Debian manifest is not valid UTF-8 JSON.") from None
     if (not isinstance(manifest, dict)
             or manifest.keys() != {"schema", "purpose", "product", "version", "commit", "arch", "tar_sha256", "asset"}):
         raise ValueError("The Debian manifest has missing or unexpected fields.")

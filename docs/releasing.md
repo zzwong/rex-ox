@@ -112,9 +112,9 @@ a release, or change the shipped installer.
    then rechecks the tag and original CI attempt before upload.
 4. Review the final job's summary. It lists the tag, commit, CI and build
    attempts, both package handoffs, and the SHA-256 of each manifest. The
-   job uploads the two Linux manifests and the separate Debian manifest as
-   one immutable artifact. The manifests are unsigned. They do not offer
-   an install or independently prove reproducibility.
+   job uploads the x86-64 and AArch64 manifests and the separate Debian
+   manifest as one immutable artifact. The manifests are unsigned. They do
+   not publish an installable release or prove reproducible builds.
 
 Public artifact uploads count as distribution. Before clearing them, record
 redistribution and privacy review for the exact candidate, including the
@@ -159,23 +159,23 @@ or guest state in the handoff.
 
 Before signing, reselect both immutable package artifacts and the
 manifest artifact. Verify the tag, source SHA, tag CI, build run and
-attempt, and all three manifest digests. Recompute both amd64 package
-hashes for Debian qualification and reject missing, stale, or conflicting
-rows. The separate `rex-ox-X.Y.Z-linux-amd64.deb-manifest-v1.json` records
-the digest of the x86-64 binary tarball used to build the `.deb`. It also
-records the exact `rex-ox_X.Y.Z-1_amd64.deb` name, package digest, and
-measured glibc floor. The RPM and `.deb` wrap existing client binaries.
-The Debian dependency solver can require more than the measured glibc
-floor.
+attempt, and all three manifest digests. Recompute the x86-64 tarball and
+amd64 `.deb` digests for Debian qualification and reject missing, stale,
+or conflicting rows. The separate
+`rex-ox-X.Y.Z-linux-amd64.deb-manifest-v1.json` records the digest of the
+x86-64 binary tarball used to build the `.deb`. It also records the exact
+`rex-ox_X.Y.Z-1_amd64.deb` name, package digest, and measured glibc floor.
+The RPM and `.deb` wrap the tarball's client binaries. The Debian
+dependency solver can require more than the measured glibc floor.
 
 Once production signing is enabled, sign the Debian manifest with the
 approved tag workflow identity. Verify both the proof and the exact
 `.deb` before creating a draft. Keep the `.deb` out of `SHA256SUMS` and
-the RPM checksum. Its `.deb.sha256` file checks integrity and does not
-authenticate the publisher. A proof for the tarball does not authenticate
-the `.deb` or its control archive. Hold publication until the exact tag
-passes, redistribution is cleared, and recipients can verify the `.deb`
-before running `apt install`.
+the RPM checksum file. Its `.deb.sha256` file checks integrity and does
+not authenticate the publisher. A proof for the tarball does not
+authenticate the `.deb` or its control archive. Hold publication until
+the exact tag passes, redistribution is cleared, and recipients can
+verify the `.deb` before running `apt install`.
 
 ### Hosted package previews and dependency cache
 
@@ -691,8 +691,9 @@ Use `tar` in place of `rpm` to check a tarball's digest before staging it.
 If either package job fails or its artifact expires, there is no complete
 candidate. Rerun all jobs or dispatch again on the same protected tag and
 SHA. Do not combine files from different attempts. If tag CI has a new run
-or attempt, wait for it to pass and dispatch again. If the fix changes the
-commit, use a new tag. For a release candidate, bump the version too.
+or attempt, wait for both jobs to pass and dispatch a new candidate; a
+rerun cannot pick up the new CI attempt. If the fix changes the commit,
+use a new tag. For a release candidate, bump the version too.
 
 ### Build and runtime
 

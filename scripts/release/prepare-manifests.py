@@ -109,6 +109,8 @@ def prepare(x86_download, arm_download, output, env):
                 stream.write(raw)
             parse(path.read_bytes(), **expected)
             written.append((key, path, receipt.sha256(path)))
+        with (output / "summary.md").open("x", encoding="utf-8") as summary:
+            summarize(summary, handoffs, written)
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             for key, _, digest in written:
                 print(f"{key}-manifest-sha={digest}", file=stream)
@@ -116,8 +118,6 @@ def prepare(x86_download, arm_download, output, env):
             for _, path, _ in written:
                 print(path, file=stream)
             print("MANIFEST_FILES", file=stream)
-        with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-            summarize(summary, handoffs, written)
     except BaseException:
         shutil.rmtree(output)
         raise
