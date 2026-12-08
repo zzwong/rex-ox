@@ -39,6 +39,8 @@ const fn titled(
     Row { page, crumb, title, mark, detail }
 }
 
+pub(super) const TAB_ICON_COLOR_HELP: &str = "Show program logos in color. When color is off, use monochrome icons.";
+
 const SERVER: Page = Page::Section(Section::Server);
 const GENERAL: Page = Page::Section(Section::General);
 const INTERFACE: Page = Page::Section(Section::Interface);
@@ -142,7 +144,7 @@ pub const ROWS: &[Row] = &[
         "Stretch each tab across the toolbar's free space",
     ),
     row(Page::Tabs, Some("Tab icons"), "Show tab icons", "How many of a tab's pane icons show"),
-    row(Page::Tabs, Some("Tab icons"), "Use color for tab icons", "Always, for active panes, for active tabs or never"),
+    row(Page::Tabs, Some("Tab icons"), "Use color for tab icons", TAB_ICON_COLOR_HELP),
     row(Page::Tabs, Some("Tab icons"), "Shell icon theme", "Default, use the theme, or use the theme accent"),
     row(Page::Panes, Some("Padding"), "Minimum size", "The space between a pane's edges and its text, across and down"),
     row(
@@ -738,6 +740,15 @@ mod tests {
         assert_eq!(hit.breadcrumb(), "General › Client Info");
         assert_eq!(hit.mark, "Label");
         assert_eq!(hit.detail, "Shared label for all rex-gui windows in connected client lists");
+    }
+
+    #[test]
+    fn searching_for_monochrome_icons_finds_tab_icon_color_help() {
+        let hits = results("monochrome icons", &default_shortcuts(), None);
+        let hit = hits.iter().find(|hit| hit.mark == "Use color for tab icons").expect("the color setting");
+        assert_eq!(hit.page, Page::Tabs);
+        assert_eq!(hit.breadcrumb(), "Tabs › Tab icons");
+        assert_eq!(hit.detail, TAB_ICON_COLOR_HELP);
     }
 
     #[test]

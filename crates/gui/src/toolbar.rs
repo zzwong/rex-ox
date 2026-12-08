@@ -8,7 +8,7 @@ use std::{
 };
 
 use gpui_kit::{prelude::*, *};
-use rex_core::session;
+use rex_core::{program::Program, session};
 use serde_json::Value;
 
 mod pane_drop;
@@ -23,10 +23,11 @@ use crate::{
         tab_drag::{Axis, Grab, Layout},
     },
     commands::{NAVIGATE_BACK, NAVIGATE_FORWARD},
-    icons::{IconName, compact, icon},
+    icons::{self, IconName, compact, icon},
+    marks::{self, Presentation},
     motion::{Feel, SIDEBAR_HIDE, SIDEBAR_SHOW, Spring, Style, TOOLBAR_TAB, ease_out_cubic},
     rename::Target,
-    settings::{ToolbarBehavior, ToolbarLayout},
+    settings::{ShellIconTheme, TabIconColor, ToolbarBehavior, ToolbarLayout},
     tab_status::{TRAIL_GAP, WIDEST_TRAIL},
     theme::{Theme, alpha, color},
     themes::mix,
@@ -73,7 +74,7 @@ const PILL_IDEAL: f32 = 240.0;
 const PILL_MIN: f32 = PILL_EDGES + PILL_PAD_L + TAB_ICON + 2.0 * PILL_INNER_GAP + MIN_TITLE + CLOSE + PILL_PAD_R;
 /// The pill's 1 px border on either side.
 const PILL_EDGES: f32 = 2.0;
-const MIN_TITLE: f32 = 7.0;
+pub(crate) const MIN_TITLE: f32 = 7.0;
 const RENAME_MIN: f32 = 200.0;
 const PILL_PAD_L: f32 = 8.0;
 /// The right padding with the close button out, and without it, when a
@@ -93,12 +94,30 @@ fn badge_trail_space(trail: f32, shown: f32) -> f32 {
     if trail > 0.0 && shown > 0.0 { trail + TRAIL_GAP } else { 0.0 }
 }
 
-/// A stacked icon takes title room only once the widest trail fits beside
-/// the title and the close button as well.
-fn visible_icon_count(width: f32, armed: bool, available: usize) -> usize {
-    let floor = if armed { ARMED_MIN } else { PILL_MIN } + WIDEST_TRAIL + TRAIL_GAP;
-    let extra = ((width - floor).max(0.0) / ICON_OFFSET) as usize;
-    available.min(1 + extra)
+/// Additional tiles wait until the widest trail fits beside the title and close target.
+fn visible_icon_group<'a>(
+    width: f32,
+    armed: bool,
+    icons: &'a [Option<TabMark>],
+    status: &TabStatus,
+) -> TabIconGroup<'a> {
+    let floor = if armed { ARMED_MIN } else { PILL_MIN };
+    // An opening pill may be too small for a tile, even after reclaiming the title's room.
+    let fits_first = width >= PILL_EDGES + PILL_PAD_L + TAB_ICON + PILL_PAD_R;
+    let budget = if fits_first { TAB_ICON + (width - floor - WIDEST_TRAIL - TRAIL_GAP).max(0.0) } else { 0.0 };
+    let group = TabIconGroup::fit(icons, budget);
+    let close = if armed { CLOSE_ARMED } else { CLOSE };
+    let open_column =
+        width - PILL_EDGES - PILL_PAD_L - group.width_with_gap(PILL_INNER_GAP) - PILL_INNER_GAP - close - PILL_PAD_R;
+    let trail = crate::tab_status::trail_width(status, group.status_in_trail());
+    if group.icons.first().is_some_and(|mark| has_artwork(mark.as_ref()))
+        && trail > 0.0
+        && trail + TRAIL_GAP + MIN_TITLE > open_column
+    {
+        TabIconGroup::fit(icons, 0.0)
+    } else {
+        group
+    }
 }
 const BUTTON_W: f32 = 32.0;
 const BUTTON_GAP: f32 = 2.0;
@@ -577,6 +596,7 @@ struct PillInfo {
     active: bool,
     status: TabStatus,
     icons: Vec<Option<TabMark>>,
+    has_focused_pane: bool,
     armed: bool,
     renaming: bool,
     presenter: Option<PresenterToken>,
@@ -1393,6 +1413,9 @@ impl Workspace {
                     active: id == active,
                     status: self.tab_status(w),
                     icons: self.tab_programs(w),
+                    has_focused_pane: w["focused_block_id"].as_str().is_some_and(|id| {
+                        !id.is_empty() && session::window_blocks(w).any(|block| block["block_id"].as_str() == Some(id))
+                    }),
                     armed,
                     renaming,
                     presenter: self.presented_tab(&id),
@@ -1430,20 +1453,14 @@ impl Workspace {
 
     /// The glyph a tab's icon tile holds for `mark`: the one its pane's
     /// header and its row or chip draw, and the one its hover card lists.
-    pub(crate) fn tab_glyph(&self, mark: Option<&TabMark>, active: bool, theme: &Theme) -> AnyElement {
-        // The card lists every pane on its own line, so each takes the colour
-        // a focused pane's icon has.
-        tab_icon_glyph(theme, mark, active, true, self.settings.tab_icon_color, self.settings.shell_icon_theme, false)
+    pub(crate) fn tab_glyph(&self, mark: Option<&TabMark>, focus: IconFocus, theme: &Theme) -> AnyElement {
+        // Card lines keep their list ink for programs without artwork.
+        let list_ink = IconFocus { tab_active: false, pane_focused: true };
+        self.tab_icon_style().resolve(theme, mark, focus, list_ink, false, true).glyph(1.0)
     }
 
-    pub(crate) fn tab_icon_group(
-        &self,
-        icons: &[Option<TabMark>],
-        active: bool,
-        mark: Option<TabStatusMark>,
-        theme: &Theme,
-    ) -> Option<Div> {
-        tab_icon_group(theme, icons, active, mark, self.settings.tab_icon_color, self.settings.shell_icon_theme)
+    pub(crate) fn tab_icon_style(&self) -> TabIconStyle {
+        TabIconStyle { tint: self.settings.tab_icon_color, shell: self.settings.shell_icon_theme }
     }
 
     pub(crate) fn tab_restore_button(
@@ -1522,14 +1539,13 @@ impl Workspace {
             hover
         };
         let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
-        let icon_count = visible_icon_count(w, p.armed, p.icons.len());
-        let lead = PILL_EDGES
-            + PILL_PAD_L
-            + if icon_count == 0 { 0.0 } else { TAB_ICON + (icon_count - 1) as f32 * ICON_OFFSET + PILL_INNER_GAP };
+        let icons = visible_icon_group(w, p.armed, &p.icons, &p.status);
+        let status_in_trail = icons.status_in_trail();
+        let lead = PILL_EDGES + PILL_PAD_L + icons.width_with_gap(PILL_INNER_GAP);
         // The label column, at rest and with the close button out.
         let rest_column = w - lead - PILL_PAD_REST;
         let open_column = w - lead - PILL_INNER_GAP - close_w - PILL_PAD_R;
-        let trail = crate::tab_status::trail_width(&p.status, p.icons.is_empty());
+        let trail = crate::tab_status::trail_width(&p.status, status_in_trail);
         // At rest the trail may take the padding that keeps a cut title clear
         // of the divider; that is what fits the widest trail at the floor.
         let pad_rest = PILL_PAD_REST - (trail - rest_column).clamp(0.0, PILL_PAD_REST - PILL_PAD_R);
@@ -1672,13 +1688,17 @@ impl Workspace {
             .pl(px(PILL_PAD_L))
             .pr(px(pad_r))
             .when(!p.renaming, |d| d.overflow_hidden())
-            .children(
-                self.tab_icon_group(&p.icons[..icon_count], p.active, p.status.mark, theme)
-                    .map(|d| d.when(p.presenter.is_some(), |d| d.opacity(0.55))),
-            )
+            .children(icons.element(
+                theme,
+                IconFocus { tab_active: p.active, pane_focused: p.has_focused_pane },
+                p.status.mark,
+                self.tab_icon_style(),
+                if p.presenter.is_some() { 0.55 } else { 1.0 },
+                grown >= 1.0 && row_fade >= 1.0,
+            ))
             .child({
                 let label =
-                    self.with_fading_status_trail(label, &p.status, p.icons.is_empty(), Some(now), trail_shown, theme);
+                    self.with_fading_status_trail(label, &p.status, status_in_trail, Some(now), trail_shown, theme);
                 if p.presenter.is_some() {
                     div().flex_1().min_w_0().opacity(0.55).child(label).into_any_element()
                 } else {
@@ -1947,72 +1967,114 @@ fn tool_button(id: &'static str, label: &'static str, theme: &Theme, pressed: bo
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
 
-/// A known program keeps its agent glyph; an unknown report is still a terminal.
-/// Whether an icon takes its program's colour: Always every icon, For
-/// active panes only the focused pane's, For active tabs only one in the
-/// shown tab, and Never none.
-pub(crate) fn icon_tinted(color: crate::settings::TabIconColor, tab_active: bool, pane_focused: bool) -> bool {
+/// Whether an icon takes its program's colour, independent of highlights.
+pub(crate) fn icon_tinted(color: TabIconColor, tab_active: bool, pane_focused: bool) -> bool {
     match color {
-        crate::settings::TabIconColor::Always => true,
-        crate::settings::TabIconColor::ActivePanes => pane_focused,
-        crate::settings::TabIconColor::ActiveOnly => tab_active,
-        crate::settings::TabIconColor::Never => false,
+        TabIconColor::Always => true,
+        TabIconColor::ActivePanes => pane_focused,
+        TabIconColor::ActiveOnly => tab_active,
+        TabIconColor::Never => false,
     }
 }
 
-pub(crate) fn tab_icons_width(count: usize) -> f32 {
-    if count == 0 { 0.0 } else { TAB_ICON + (count - 1) as f32 * ICON_OFFSET }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct IconFocus {
+    pub tab_active: bool,
+    pub pane_focused: bool,
 }
 
-/// Paint back to front so the focused pane and its status are never obscured.
-pub(crate) fn tab_icon_group(
-    theme: &Theme,
-    icons: &[Option<TabMark>],
-    active: bool,
-    mark: Option<TabStatusMark>,
-    tint: crate::settings::TabIconColor,
-    shell: crate::settings::ShellIconTheme,
-) -> Option<Div> {
-    (!icons.is_empty()).then(|| {
-        let offset = (icons.len() - 1) as f32 * ICON_OFFSET;
-        icons.iter().enumerate().rev().fold(
-            div().relative().flex_shrink_0().size(px(tab_icons_width(icons.len()))),
-            |d, (i, prog)| {
-                let mark = mark.filter(|_| i == 0);
-                let pie = matches!(mark, Some(TabStatusMark::Progress(_)));
-                let tile = tab_icon_tile(theme, active, !pie && default_shell(prog.as_ref(), shell));
-                // The focused pane's icon comes first, so only it counts
-                // as an active pane when the icons are stacked.
-                let tile = if pie {
-                    tile
-                } else {
-                    tile.child(tab_icon_glyph(theme, prog.as_ref(), active, i == 0, tint, shell, true))
-                };
-                d.child(
-                    tile.absolute().left(px(i as f32 * ICON_OFFSET)).top(px(offset - i as f32 * ICON_OFFSET)).children(
-                        crate::tab_status::icon_mark(mark, theme).map(|glyph| {
-                            if pie {
-                                div().child(glyph)
-                            } else {
-                                div().absolute().top(px(-2.0)).right(px(-2.0)).child(glyph)
-                            }
-                        }),
-                    ),
+fn has_artwork(mark: Option<&TabMark>) -> bool {
+    matches!(mark, Some(TabMark::Known(p)) if marks::has_artwork(*p))
+}
+
+/// A fitting prefix, with the arrangement chosen before truncation so the layout
+/// is independent of focus, tint and raster readiness.
+#[derive(Clone, Copy)]
+pub(crate) struct TabIconGroup<'a> {
+    icons: &'a [Option<TabMark>],
+    row: bool,
+}
+
+impl<'a> TabIconGroup<'a> {
+    pub(crate) fn fit(icons: &'a [Option<TabMark>], budget: f32) -> Self {
+        let row = icons.iter().any(|mark| has_artwork(mark.as_ref()));
+        let step = if row { TAB_ICON + ICON_OFFSET } else { ICON_OFFSET };
+        let count = (0..icons.len()).take_while(|i| TAB_ICON + *i as f32 * step <= budget).count();
+        Self { icons: &icons[..count], row }
+    }
+
+    pub(crate) fn width_with_gap(self, gap: f32) -> f32 {
+        if self.icons.is_empty() { 0.0 } else { TAB_ICON + self.step() * (self.icons.len() - 1) as f32 + gap }
+    }
+
+    pub(crate) fn status_in_trail(self) -> bool {
+        self.icons.first().is_none_or(|mark| has_artwork(mark.as_ref()))
+    }
+
+    fn step(self) -> f32 {
+        if self.row { TAB_ICON + ICON_OFFSET } else { ICON_OFFSET }
+    }
+
+    fn tile_offset(self, i: usize) -> Point<Pixels> {
+        let y = if self.row { 0.0 } else { (self.icons.len() - 1 - i) as f32 * ICON_OFFSET };
+        point(px(i as f32 * self.step()), px(y))
+    }
+
+    pub(crate) fn element(
+        self,
+        theme: &Theme,
+        focus: IconFocus,
+        mark: Option<TabStatusMark>,
+        style: TabIconStyle,
+        opacity: f32,
+        show_artwork: bool,
+    ) -> Option<Div> {
+        if self.icons.is_empty() {
+            return None;
+        }
+        let height = if self.row { TAB_ICON } else { self.width_with_gap(0.0) };
+        let group = div().relative().flex_shrink_0().w(px(self.width_with_gap(0.0))).h(px(height));
+        // The lead and its status sit above the other tiles in a stack.
+        let tile_opacity = if self.row { opacity } else { 1.0 };
+        let group = self.icons.iter().enumerate().rev().fold(group, |d, (i, prog)| {
+            let mark = mark.filter(|_| i == 0 && !self.status_in_trail());
+            let pie = matches!(mark, Some(TabStatusMark::Progress(_)));
+            let legacy = IconFocus { tab_active: focus.tab_active, pane_focused: i == 0 };
+            let focus = IconFocus { pane_focused: focus.pane_focused && i == 0, ..focus };
+            let tile = if pie {
+                tab_icon_tile(theme, focus.tab_active, false)
+            } else {
+                style.resolve(theme, prog.as_ref(), focus, legacy, true, show_artwork).tile(
+                    theme,
+                    focus.tab_active,
+                    tile_opacity,
                 )
-            },
-        )
-    })
+            };
+            let offset = self.tile_offset(i);
+            d.child(tile.absolute().left(offset.x).top(offset.y).children(
+                crate::tab_status::icon_mark(mark, theme).map(|glyph| {
+                    div()
+                        .child(glyph)
+                        .when(!pie, |d| d.absolute().top(px(-2.0)).right(px(-2.0)))
+                        .when(tile_opacity < 1.0, |d| d.opacity(tile_opacity))
+                }),
+            ))
+        });
+        // Keep the original stack's group opacity. Row tiles apply opacity to
+        // their chrome and fallback separately, leaving the artwork untouched.
+        Some(group.when(!self.row && opacity < 1.0, |d| d.opacity(opacity)))
+    }
 }
 
 pub(crate) fn tab_icon(
     theme: &Theme,
     program: Option<&TabMark>,
-    active: bool,
-    icons: crate::settings::TabIconColor,
-    shell: crate::settings::ShellIconTheme,
-) -> impl IntoElement {
-    tab_icon_tile(theme, active, default_shell(program, shell))
-        .child(tab_icon_glyph(theme, program, active, true, icons, shell, true))
+    focus: IconFocus,
+    style: TabIconStyle,
+    show_artwork: bool,
+) -> Div {
+    let list_ink = IconFocus { tab_active: true, pane_focused: true };
+    style.resolve(theme, program, focus, list_ink, true, show_artwork).tile(theme, list_ink.tab_active, 1.0)
 }
 
 // Sampled from the Mac's Default artwork and fixed so the tile reads the same in every theme.
@@ -2021,57 +2083,131 @@ const SHELL_PLATE: u32 = 0x2a2d31;
 const SHELL_GREEN: u32 = 0x6fc478;
 const SHELL_NEUTRAL: u32 = 0xaeb5b1;
 
-fn default_shell(program: Option<&TabMark>, shell: crate::settings::ShellIconTheme) -> bool {
-    program.is_none() && shell == crate::settings::ShellIconTheme::Default
+fn icon_slot() -> Div {
+    div().size(px(TAB_ICON)).flex_shrink_0().flex().items_center().justify_center()
 }
 
-fn tab_icon_tile(theme: &Theme, active: bool, default_shell_plate: bool) -> Div {
-    div()
-        .size(px(TAB_ICON))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
+fn tab_icon_tile(theme: &Theme, active: bool, shell_plate: bool) -> Div {
+    icon_slot()
         .rounded(px(6.0))
-        .bg(color(if default_shell_plate { SHELL_PLATE } else { theme.bg }))
+        .bg(color(if shell_plate { SHELL_PLATE } else { theme.bg }))
         .border_1()
-        .border_color(if default_shell_plate {
-            alpha(0xffffff, if active { 0.12 } else { 0.07 })
-        } else {
-            alpha(theme.text, if active { 0.12 } else { 0.07 })
-        })
+        .border_color(alpha(if shell_plate { 0xffffff } else { theme.text }, if active { 0.12 } else { 0.07 }))
 }
 
-fn tab_icon_glyph(
-    theme: &Theme,
-    program: Option<&TabMark>,
-    active: bool,
-    focused: bool,
-    icons: crate::settings::TabIconColor,
-    shell: crate::settings::ShellIconTheme,
-    tile: bool,
-) -> AnyElement {
-    if tile && default_shell(program, shell) {
-        // The Mac's Default artwork keeps its ink at full strength on inactive tabs.
-        let ink = if icon_tinted(icons, active, focused) { SHELL_GREEN } else { SHELL_NEUTRAL };
-        return compact(IconName::Terminal).text_color(color(ink)).into_any_element();
+#[derive(Clone, Copy)]
+pub(crate) struct TabIconStyle {
+    pub tint: TabIconColor,
+    pub shell: ShellIconTheme,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IconGlyph {
+    Mask(Program),
+    Symbol(IconName),
+}
+
+struct ResolvedIcon {
+    artwork: Option<Program>,
+    fallback: IconGlyph,
+    ink: Hsla,
+    shell_plate: bool,
+}
+
+impl TabIconStyle {
+    fn resolve(
+        self,
+        theme: &Theme,
+        program: Option<&TabMark>,
+        focus: IconFocus,
+        legacy: IconFocus,
+        tile: bool,
+        show_artwork: bool,
+    ) -> ResolvedIcon {
+        let tint_focus = if has_artwork(program) { focus } else { legacy };
+        let tinted = icon_tinted(self.tint, tint_focus.tab_active, tint_focus.pane_focused);
+        let mut artwork = None;
+        let fallback = match program {
+            Some(TabMark::Known(p)) => {
+                let presentation = marks::presentation(*p, tinted);
+                let fallback = match presentation {
+                    Presentation::Artwork => {
+                        artwork = show_artwork.then_some(*p);
+                        marks::fallback(*p)
+                    }
+                    other => other,
+                };
+                match fallback {
+                    Presentation::Mask => IconGlyph::Mask(*p),
+                    _ => IconGlyph::Symbol(IconName::Terminal),
+                }
+            }
+            Some(TabMark::Block(view)) => IconGlyph::Symbol(crate::block_view::icon(*view)),
+            None => IconGlyph::Symbol(IconName::Terminal),
+        };
+        let default_shell = tile
+            && self.shell == ShellIconTheme::Default
+            && !matches!(program, Some(TabMark::Block(_)))
+            && fallback == IconGlyph::Symbol(IconName::Terminal);
+        let ink = if default_shell {
+            // The Default shell keeps its ink at full strength on inactive tabs.
+            color(if tinted { SHELL_GREEN } else { SHELL_NEUTRAL })
+        } else {
+            let ink = if !tinted {
+                theme.muted
+            } else {
+                match fallback {
+                    IconGlyph::Mask(p) => marks::tint(p, theme, theme.bg),
+                    IconGlyph::Symbol(_) if matches!(program, Some(TabMark::Block(_))) => theme.muted,
+                    IconGlyph::Symbol(_) => match self.shell {
+                        ShellIconTheme::Default => theme.ansi[2],
+                        ShellIconTheme::Theme => theme.fg,
+                        ShellIconTheme::Accent => theme.accent,
+                    },
+                }
+            };
+            alpha(ink, if legacy.tab_active { 1.0 } else { 0.8 })
+        };
+        ResolvedIcon { artwork, fallback, ink, shell_plate: default_shell && artwork.is_none() }
     }
-    let shell_ink = match shell {
-        crate::settings::ShellIconTheme::Default => theme.ansi[2],
-        crate::settings::ShellIconTheme::Theme => theme.fg,
-        crate::settings::ShellIconTheme::Accent => theme.accent,
-    };
-    let ink = match program {
-        Some(TabMark::Known(p)) => crate::marks::tint(*p, theme, theme.bg),
-        Some(TabMark::Block(_)) => theme.muted,
-        None => shell_ink,
-    };
-    let ink = if icon_tinted(icons, active, focused) { ink } else { theme.muted };
-    let ink = alpha(ink, if active { 1.0 } else { 0.8 });
-    match program {
-        Some(TabMark::Known(p)) => crate::marks::icon(*p, crate::marks::SIDE).text_color(ink).into_any_element(),
-        Some(TabMark::Block(view)) => compact(crate::block_view::icon(*view)).text_color(ink).into_any_element(),
-        None => compact(IconName::Terminal).text_color(ink).into_any_element(),
+}
+
+impl ResolvedIcon {
+    fn tile(self, theme: &Theme, active: bool, opacity: f32) -> Div {
+        let tile = tab_icon_tile(theme, active, self.shell_plate);
+        if self.artwork.is_none() {
+            return tile.child(self.glyph(1.0)).when(opacity < 1.0, |d| d.opacity(opacity));
+        }
+        icon_slot().relative().child(tile.absolute().inset_0().opacity(opacity)).child(self.glyph(opacity))
+    }
+
+    fn glyph(self, fallback_opacity: f32) -> AnyElement {
+        let Self { artwork, fallback, ink, .. } = self;
+        let Some(program) = artwork else {
+            return match fallback {
+                IconGlyph::Mask(p) => marks::icon(p, marks::SIDE).text_color(ink).into_any_element(),
+                IconGlyph::Symbol(name) => compact(name).text_color(ink).into_any_element(),
+            };
+        };
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                // A clipped row has no use for a raster until it scrolls into view.
+                if bounds.intersect(&window.content_mask().bounds).is_empty() {
+                    return;
+                }
+                if !marks::artwork::paint(program, bounds, window, cx) {
+                    let ink = ink.opacity(fallback_opacity);
+                    match fallback {
+                        IconGlyph::Mask(p) => marks::paint(p, bounds, marks::SIDE, ink, window, cx),
+                        IconGlyph::Symbol(name) => icons::paint(name, bounds, icons::COMPACT, ink, window, cx),
+                    }
+                }
+            },
+        )
+        .size(px(marks::SIDE))
+        .flex_shrink_0()
+        .into_any_element()
     }
 }
 
@@ -2135,7 +2271,6 @@ pub const CONTROLS_W: f32 = 96.0;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::TabIconColor;
 
     #[::core::prelude::v1::test]
     fn toolbar_button_frames_export_their_names() {
@@ -2197,6 +2332,87 @@ mod tests {
         // For active tabs colours every icon of the tab on screen.
         assert!(icon_tinted(TabIconColor::ActiveOnly, true, false));
         assert!(!icon_tinted(TabIconColor::ActiveOnly, false, true));
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_icon_colour_resolves_artwork_before_the_shell_tile() {
+        let theme = Theme::kiln();
+        let lua = TabMark::Known(Program::Lua);
+        let legacy = IconFocus { tab_active: true, pane_focused: true };
+        for &tint in TabIconColor::ALL {
+            for &shell in ShellIconTheme::ALL {
+                let style = TabIconStyle { tint, shell };
+                for (tab_active, pane_focused) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let focus = IconFocus { tab_active, pane_focused };
+                    let allowed = match tint {
+                        TabIconColor::Always => true,
+                        TabIconColor::ActivePanes => pane_focused,
+                        TabIconColor::ActiveOnly => tab_active,
+                        TabIconColor::Never => false,
+                    };
+                    let icon = style.resolve(&theme, Some(&lua), focus, legacy, true, true);
+                    assert_eq!(icon.artwork, allowed.then_some(Program::Lua));
+                    assert_eq!(icon.fallback, IconGlyph::Symbol(IconName::Terminal));
+                    assert_eq!(icon.shell_plate, !allowed && shell == ShellIconTheme::Default);
+                    if !allowed {
+                        let ink = if shell == ShellIconTheme::Default { SHELL_NEUTRAL } else { theme.muted };
+                        assert_eq!(icon.ink, color(ink));
+                    }
+                    let hidden = style.resolve(&theme, Some(&lua), focus, legacy, true, false);
+                    assert!(hidden.artwork.is_none());
+                    assert_eq!(hidden.fallback, icon.fallback);
+                }
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_icon_colour_keeps_fitting_whole_tiles_and_status_clear_of_artwork() {
+        let lua = Some(TabMark::Known(Program::Lua));
+        let icons = [lua.clone(), None, None];
+        let floor = PILL_MIN + WIDEST_TRAIL + TRAIL_GAP;
+        let step = TAB_ICON + ICON_OFFSET;
+        let status = TabStatus { mark: Some(TabStatusMark::Done), ..TabStatus::default() };
+        let fit = |extra| visible_icon_group(floor + extra, false, &icons, &status);
+        let one = fit(step - 1.0);
+        let two = fit(step);
+        let three = fit(2.0 * step);
+        assert_eq!(one.width_with_gap(0.0), TAB_ICON);
+        assert_eq!(two.width_with_gap(PILL_INNER_GAP), TAB_ICON + step + PILL_INNER_GAP);
+        assert_eq!(three.width_with_gap(0.0), TAB_ICON + 2.0 * step);
+        assert_eq!(three.tile_offset(0), point(px(0.0), px(0.0)));
+        assert_eq!(three.tile_offset(2), point(px(2.0 * step), px(0.0)));
+        for group in [one, two, three] {
+            assert!(group.status_in_trail());
+        }
+        let no_room = TabIconGroup::fit(&icons, TAB_ICON - 1.0);
+        assert_eq!(no_room.width_with_gap(PILL_INNER_GAP), 0.0);
+        assert!(no_room.status_in_trail());
+        let artwork_behind = [None, lua];
+        let lead_only = TabIconGroup::fit(&artwork_behind, TAB_ICON);
+        assert!(lead_only.row, "the whole group chooses its arrangement before fitting");
+        assert!(!lead_only.status_in_trail(), "a shell lead can keep its status");
+
+        let art_icons = [Some(TabMark::Known(Program::Lua)), None];
+        let progress = TabStatus { mark: Some(TabStatusMark::Progress(50)), ..TabStatus::default() };
+        let at_floor = visible_icon_group(PILL_MIN, false, &art_icons, &progress);
+        assert!(at_floor.icons.is_empty(), "the relocated indicator keeps its trail beside the close target");
+        let open_column = PILL_MIN
+            - PILL_EDGES
+            - PILL_PAD_L
+            - at_floor.width_with_gap(PILL_INNER_GAP)
+            - PILL_INNER_GAP
+            - CLOSE
+            - PILL_PAD_R;
+        assert!(open_column >= MIN_TITLE + TRAIL_GAP + crate::tab_status::trail_width(&progress, true));
+
+        let legacy_icons = [None, None, None];
+        let legacy = TabIconGroup::fit(&legacy_icons, 25.0);
+        assert!(!legacy.row);
+        assert!(!legacy.status_in_trail());
+        assert_eq!(legacy.width_with_gap(0.0), 24.0);
+        assert_eq!(legacy.tile_offset(0), point(px(0.0), px(4.0)));
+        assert_eq!(legacy.tile_offset(2), point(px(4.0), px(0.0)));
     }
 
     #[::core::prelude::v1::test]
@@ -2562,10 +2778,14 @@ mod tests {
             // A second icon waits until the trail fits beside a letter and the close button.
             let stack = floor + WIDEST_TRAIL + TRAIL_GAP;
             assert!(stack - lead - PILL_INNER_GAP - close - PILL_PAD_R >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
-            assert_eq!(visible_icon_count(floor, armed, 3), 1);
-            assert_eq!(visible_icon_count(stack, armed, 3), 1);
-            assert_eq!(visible_icon_count(stack + ICON_OFFSET, armed, 3), 2);
-            assert_eq!(visible_icon_count(floor, armed, 0), 0);
+            let icons = [None, None, None];
+            assert_eq!(visible_icon_group(floor, armed, &icons, &TabStatus::default()).icons.len(), 1);
+            assert_eq!(visible_icon_group(stack, armed, &icons, &TabStatus::default()).icons.len(), 1);
+            assert_eq!(visible_icon_group(stack + ICON_OFFSET, armed, &icons, &TabStatus::default()).icons.len(), 2);
+            assert_eq!(
+                visible_icon_group(floor, armed, &[], &TabStatus::default()).width_with_gap(PILL_INNER_GAP),
+                0.0
+            );
         }
     }
 

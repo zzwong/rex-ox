@@ -54,11 +54,6 @@ impl PaneFade {
             Fade::SurfaceContent => Self { veil: strength, ..Self::default() },
         }
     }
-
-    /// Whether nothing of the pane steps back.
-    fn is_none(self) -> bool {
-        self.veil <= 0.0 && self.surface <= 0.0 && self.content <= 0.0
-    }
 }
 
 fn sample_window_fade(
@@ -187,6 +182,7 @@ impl Workspace {
         chrome: u32,
         is_focus: bool,
         hovered: bool,
+        show_header_artwork: bool,
         opacity: f32,
         decor: &PaneDecor,
         window_dim: f32,
@@ -409,7 +405,8 @@ impl Workspace {
             }
         }
         *moving |= self.paint_progress(block, r, top_inset, origin.y, decor.progress, now, window);
-        if tiled {
+        let veil = (fade.veil > 0.0).then_some((theme.chrome, fade.veil));
+        let artwork = if tiled {
             let paper = header.faded(theme.chrome, fade.surface);
             let contrast_bg = tint.map(|tint| {
                 let alpha = tint.opacity(opacity);
@@ -418,7 +415,7 @@ impl Workspace {
                 } else {
                     header::HeaderBackdrop::solid(paper)
                 };
-                backdrop.veil = (fade.veil > 0.0).then_some((theme.chrome, fade.veil));
+                backdrop.veil = veil;
                 backdrop
             });
             self.paint_pane_header(
@@ -429,14 +426,21 @@ impl Workspace {
                 is_focus,
                 hovered,
                 self.can_drag_tiled(block),
+                show_header_artwork,
                 now,
                 moving,
                 window,
                 cx,
-            );
+            )
+        } else {
+            None
+        };
+        if let Some((chrome, amount)) = veil {
+            window.paint_quad(fill(r, alpha(chrome, amount)).corner_radii(px(RADIUS)));
         }
-        if !fade.is_none() && fade.veil > 0.0 {
-            window.paint_quad(fill(r, alpha(theme.chrome, fade.veil)).corner_radii(px(RADIUS)));
+        // Keep the artwork on this pane's layer so later panes can still cover it.
+        if let Some(artwork) = artwork {
+            artwork.paint(veil, window, cx);
         }
         if let Some(pointer) = hint_pointer
             && let Some(site) =
@@ -514,7 +518,8 @@ impl Workspace {
             .map(str::to_owned);
         let shift = hits.shift;
         let drawn = &hits.drawn;
-        let tab_fade = self.surface.tab_fade.value();
+        let tab_veil = (1.0 - self.surface.tab_fade.value()).max(0.0);
+        let tab_veiled = tab_veil > 0.003;
         let raised =
             self.surface.tiled_drop_presentation.raised().and_then(|block| drawn.iter().position(|(b, _)| b == block));
         self.note_tiled_drag_stage_painted();
@@ -628,6 +633,7 @@ impl Workspace {
                 interface.chrome,
                 focused.as_deref() == Some(block),
                 hovered_header.as_deref() == Some(block),
+                !tab_veiled,
                 opacity,
                 &decor,
                 window_dim,
@@ -721,6 +727,7 @@ impl Workspace {
                         interface.chrome,
                         is_focus,
                         false,
+                        false,
                         opacity,
                         &decor,
                         window_dim,
@@ -735,7 +742,18 @@ impl Workspace {
             }
             let any_focus = focused.as_ref().is_some_and(|b| f.blocks.contains(b));
             let hovered = hovered_header.as_deref() == Some(f.layer.as_str());
-            self.paint_float_header(&f, f_b, header_fade, any_focus, hovered, now, &mut moving, window, cx);
+            self.paint_float_header(
+                &f,
+                f_b,
+                header_fade,
+                any_focus,
+                hovered,
+                !tab_veiled,
+                now,
+                &mut moving,
+                window,
+                cx,
+            );
 
             let border = if any_focus { decor.float_border_focused } else { decor.float_border };
             let border_c = alpha(border.rgb, border.alpha);
@@ -777,8 +795,7 @@ impl Workspace {
         }
 
         // An incoming tab fades up out of the chrome.
-        let veil = (1.0 - tab_fade).max(0.0);
-        if veil > 0.003 {
+        if tab_veiled {
             // The stage reaches the window's bottom corners, which a client
             // frame rounds; the veil follows them rather than squaring them off.
             let frame = crate::chrome::frame_corner_radii(window.window_decorations());
@@ -792,7 +809,7 @@ impl Workspace {
                 bottom_right: if at_right { frame.bottom_right } else { px(0.0) },
                 bottom_left: if at_left { frame.bottom_left } else { px(0.0) },
             };
-            window.paint_quad(fill(bounds, alpha(interface.chrome, veil.min(1.0) * opacity)).corner_radii(radii));
+            window.paint_quad(fill(bounds, alpha(interface.chrome, tab_veil.min(1.0) * opacity)).corner_radii(radii));
         }
 
         let hot = match &self.surface.drag {
@@ -858,7 +875,7 @@ impl Workspace {
         let mouse = window.mouse_position();
         let theme = &self.interface_theme();
         window.with_content_mask(Some(ContentMask { bounds: self.surface.stage_area }), |window| {
-            let paint = |r, radius, title, opacity, hot, window: &mut Window, cx: &mut App| {
+            let paint = |r, radius, title, opacity, show_artwork, hot, window: &mut Window, cx: &mut App| {
                 if opacity <= 0.0 {
                     return;
                 }
@@ -871,19 +888,19 @@ impl Workspace {
                     alpha(if hot { theme.accent } else { theme.faint }, 0.55 * opacity),
                     BorderStyle::Solid,
                 ));
-                self.paint_shelf_title(r, title, ground, opacity, window, cx);
+                self.paint_shelf_title(r, title, ground, opacity, show_artwork, window, cx);
             };
             for s in shelf.slots() {
-                let (title, opacity) = match &s.target {
+                let (title, opacity, show_artwork) = match &s.target {
                     ShelfTarget::Layer(id) => {
                         let Some(block) = block(id.as_str()) else { continue };
-                        (ShelfTitle::Block(block), shelf.chip_opacity(id))
+                        (ShelfTitle::Block(block), shelf.chip_opacity(id), !shelf.animating(id))
                     }
                     ShelfTarget::Lent(lent) => {
                         let Some(block) = self.lent_title_block(lent) else { continue };
-                        (ShelfTitle::Lent(block), 1.0)
+                        (ShelfTitle::Lent(block), 1.0, false)
                     }
-                    ShelfTarget::Overflow => (ShelfTitle::Overflow(s.hidden), 1.0),
+                    ShelfTarget::Overflow => (ShelfTitle::Overflow(s.hidden), 1.0, false),
                 };
                 if crate::bounds::enabled() && shelf.hit(s.bounds.center()).is_some() {
                     let name = match &s.target {
@@ -898,6 +915,7 @@ impl Workspace {
                     s.bounds.size.height / 2.0,
                     title,
                     opacity,
+                    show_artwork,
                     hovered && s.bounds.contains(&mouse),
                     window,
                     cx,
@@ -905,7 +923,7 @@ impl Workspace {
             }
             for m in shelf.silhouettes() {
                 let Some(block) = block(m.layer.as_str()) else { continue };
-                paint(m.bounds, px(RADIUS), ShelfTitle::Block(block), m.opacity, false, window, cx);
+                paint(m.bounds, px(RADIUS), ShelfTitle::Block(block), m.opacity, false, false, window, cx);
             }
         });
         !shelf.silhouettes().is_empty()

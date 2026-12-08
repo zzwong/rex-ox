@@ -180,7 +180,7 @@ impl Workspace {
         let style = self.motion;
         let flash = self.palette_flash.map(|t| now.duration_since(t).as_secs_f32());
         self.refresh_anything_items(cx);
-        let look = crate::anything::Look::of(self, now);
+        let mut look = crate::anything::Look::of(self, now);
         let availability = self.palette_availability();
         let close_session_asks = self.needs_session_close_confirmation(self.shown_id());
         let reply_notice = self.script_question_reply_notice();
@@ -196,6 +196,8 @@ impl Workspace {
         let enter = if style == crate::motion::Style::Off { 1.0 } else { ease_out_cubic(since / 0.22) };
         let first = p.first;
         let slide = p.slide.step(style, now);
+        let body_opacity = 1.0 - (slide.abs() / SLIDE).min(1.0) * 0.7;
+        look.show_artwork = enter >= 1.0 && body_opacity >= 1.0;
         *animating |= enter < 1.0 || !p.slide.settled() || flash.is_some_and(|f| f < 0.2);
 
         let commands = p.mode == Mode::Commands;
@@ -479,7 +481,7 @@ impl Workspace {
         let body = div()
             .relative()
             .left(px(slide))
-            .opacity(1.0 - (slide.abs() / SLIDE).min(1.0) * 0.7)
+            .opacity(body_opacity)
             .pt(px(FIELD_GAP))
             .pb(px(LIST_PAD))
             .children(p.section().map(|s| section(s, theme)))
@@ -838,7 +840,10 @@ fn row(
         .when(accented, |d| d.bg(color(theme.accent)))
         .when(lit && reason_line.is_some(), |d| d.bg(alpha(theme.accent, 0.15)))
         .when(glyph_column, |d| match place {
-            Some(p) => d.child(crate::anything::lead(p, lit, theme, look)),
+            Some(p) => {
+                let plain_ink = if lit { ink } else { color(theme.muted) };
+                d.child(crate::anything::lead(p, plain_ink, theme, look))
+            }
             None => d.child(glyph(item.glyph, lit, theme)),
         })
         .children(item.theme_swatch.map(|colors| {

@@ -39,7 +39,7 @@ use crate::{
     stage::{FONT_FAMILY, FONT_SIZE, Metrics, set_span},
     term::{Look, Span},
     theme::{Theme, alpha, color},
-    toolbar::tab_icon_group,
+    toolbar::{IconFocus, TabIconGroup, TabIconStyle},
 };
 
 const STARTUP_COMMAND_APPLY: &str = "term-startup-command-apply";
@@ -588,15 +588,14 @@ impl SettingsWindow {
             ],
         ));
 
-        let sample_icons = [
-            None,
-            Some(TabMark::Known(Program::ClaudeCode)),
-            Some(TabMark::Known(Program::Codex)),
-            Some(TabMark::Known(Program::GeminiCli)),
-            Some(TabMark::Known(Program::OpenCode)),
-        ];
-        let icons = &sample_icons[..usize::from(self.data.tab_icon_count()).min(sample_icons.len())];
-        let sample_tab = |title: &str, active: bool| {
+        let lua = Some(TabMark::Known(Program::Lua));
+        let mask = Some(TabMark::Known(Program::ClaudeCode));
+        let codex = Some(TabMark::Known(Program::Codex));
+        let gemini = Some(TabMark::Known(Program::GeminiCli));
+        let style = TabIconStyle { tint: self.data.tab_icon_color, shell: self.data.shell_icon_theme };
+        let sample_tab = |title: &str, active: bool, icons: &[Option<TabMark>]| {
+            let icons = &icons[..usize::from(self.data.tab_icon_count()).min(icons.len())];
+            let icons = TabIconGroup::fit(icons, f32::INFINITY);
             let bg = if active { kit::control_hover(theme) } else { kit::control_bg(theme) };
             div()
                 .min_h(px(if active { 30.0 } else { 26.0 }))
@@ -609,13 +608,13 @@ impl SettingsWindow {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .children(tab_icon_group(
+                .children(icons.element(
                     theme,
-                    icons,
-                    active,
+                    IconFocus { tab_active: active, pane_focused: true },
                     None,
-                    self.data.tab_icon_color,
-                    self.data.shell_icon_theme,
+                    style,
+                    1.0,
+                    true,
                 ))
                 .child(
                     div()
@@ -629,8 +628,9 @@ impl SettingsWindow {
             .p(px(12.0))
             .child(
                 div()
-                    .h(px(54.0))
+                    .min_h(px(54.0))
                     .px(px(14.0))
+                    .py(px(6.0))
                     .rounded(px(9.0))
                     .bg(kit::well_bg(theme))
                     .border_1()
@@ -638,8 +638,13 @@ impl SettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(sample_tab("Feature work", true))
-                    .child(sample_tab("Code review", false)),
+                    .flex_wrap()
+                    .child(sample_tab(
+                        "Feature work",
+                        true,
+                        &[lua.clone(), mask.clone(), None, codex.clone(), gemini.clone()],
+                    ))
+                    .child(sample_tab("Code review", false, &[None, lua, mask, codex, gemini])),
             )
             .into_any_element();
 
@@ -697,7 +702,7 @@ impl SettingsWindow {
             .into_any_element(),
             self.row(
                 "Use color for tab icons",
-                None,
+                Some(super::search::TAB_ICON_COLOR_HELP),
                 kit::dropdown(
                     self.popup_trigger(
                         "tabs-icon-color-btn",

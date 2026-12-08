@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the source licence texts and reviewed fixtures in a Git tar stream."""
+"""Check licences, artwork and fixtures in a Git tar stream."""
 
 import hashlib
 import sys
@@ -12,7 +12,7 @@ TERMINAL_MIT = "ad0cf28f3381ca9bb0bf101d127402d44c17bfa0991e1a00bff7ae6679e9dada
 TEXTS = {
     ".github/rust-matcher.LICENSE": "98f373e8b4aa486373ca3832e3095a9823d39a36bd3bad8051b916a5ddbffe5d",
     "crates/gui/assets/glyphs/SOURCES.md": "a415d7644dd27c9012bdd717b4282893ac9cfd13315382f3a54ee1af221a8505",
-    "crates/gui/assets/marks/SOURCES.md": "274bd670c4b7f8836842d5bc250229c27727c3a86ced9b3dccc4fb3407f7fef3",
+    "crates/gui/assets/marks/SOURCES.md": "3ce0289b403bbc6631c8623accbfd5c57af3fc160c64526dd6facf4e5e5ead80",
     "packaging/linux/notices/taffy-0.15.1-LICENSE.txt": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a",
     "packaging/linux/notices/x11-rgb.txt": "eb3b0a2c9810a0a364cd813377713a223651c17ae8be97c62c2e5d680f71f843",
     "vendor/accesskit_atspi_common/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
@@ -37,7 +37,10 @@ FIXTURES = {
     "crates/gui/tests/fixtures/mac-setting-enums.json": "e3118155f3cfdbe2a2cf1d09a4fb5dd47c5bcf3acc4bd684d353e8022e0dfc87",
     "scripts/fixtures/legacy-rex-ox.svg": "f2fd368807931aa7e9e85b8b4a54a1e5f6bf81d859be1ed7d779f086f3389b4e",
 }
-PINNED = {"LICENSE": ROOT_LICENCE} | TEXTS | FIXTURES
+ARTWORK = {
+    "crates/gui/assets/marks/colour/lua.svg": "ee0458195f4beb771c9da896e32b177f9457bd036bf15fb9ef1954ef521034c4",
+}
+PINNED = {"LICENSE": ROOT_LICENCE} | TEXTS | FIXTURES | ARTWORK
 REQUIRED = PINNED.keys() | {"docs/source-licences.md"}
 
 
@@ -69,4 +72,5 @@ if __name__ == "__main__":
     if failures:
         print(*failures, sep="\n", file=sys.stderr)
         raise SystemExit(1)
-    print(f"Source archive includes the pinned root licence, {len(TEXTS)} third-party notice files and the reviewed fixtures.")
+    print(f"Source archive includes the pinned root licence, {len(TEXTS)} third-party notice files, "
+          "and the reviewed artwork and fixtures.")

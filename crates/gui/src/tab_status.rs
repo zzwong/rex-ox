@@ -25,10 +25,10 @@ pub(crate) const TRAIL_GAP: f32 = 4.0;
 /// The working dots and the mute speaker together.
 pub(crate) const WIDEST_TRAIL: f32 = MARK_W + MARK_GAP + SPEAKER_W;
 
-/// How wide the marks after a title are, 0 when there are none. Only working
-/// rides in the trail while the icons show; they carry the other marks.
-pub(crate) fn trail_width(status: &TabStatus, icons_hidden: bool) -> f32 {
-    let mark = status.mark.is_some_and(|m| m == Mark::Working || icons_hidden);
+/// Working and mute always use the trail. Other status marks use it when
+/// there is no tile or the leading tile needs to keep its artwork clear.
+pub(crate) fn trail_width(status: &TabStatus, status_in_trail: bool) -> f32 {
+    let mark = status.mark.is_some_and(|m| m == Mark::Working || status_in_trail);
     let speaker = if status.muted { SPEAKER_W + if mark { MARK_GAP } else { 0.0 } } else { 0.0 };
     if mark { MARK_W + speaker } else { speaker }
 }
@@ -85,11 +85,11 @@ impl Workspace {
         &mut self,
         label: impl IntoElement,
         status: &TabStatus,
-        icons_hidden: bool,
+        status_in_trail: bool,
         clock: Option<Instant>,
         theme: &Theme,
     ) -> AnyElement {
-        self.with_fading_status_trail(label, status, icons_hidden, clock, 1.0, theme)
+        self.with_fading_status_trail(label, status, status_in_trail, clock, 1.0, theme)
     }
 
     /// The same, with the marks drawn at `shown` opacity. The title takes
@@ -98,7 +98,7 @@ impl Workspace {
         &mut self,
         label: impl IntoElement,
         status: &TabStatus,
-        icons_hidden: bool,
+        status_in_trail: bool,
         clock: Option<Instant>,
         shown: f32,
         theme: &Theme,
@@ -112,7 +112,7 @@ impl Workspace {
                 clock.unwrap_or_else(Instant::now),
                 clock.is_some() && self.motion != Style::Off,
             ))
-        } else if icons_hidden {
+        } else if status_in_trail {
             icon_mark(status.mark, theme)
         } else {
             None
@@ -124,7 +124,7 @@ impl Workspace {
             .relative()
             .flex_1()
             .min_w_0()
-            .child(div().flex().pr(px((trail_width(status, icons_hidden) + TRAIL_GAP) * shown)).child(label))
+            .child(div().flex().pr(px((trail_width(status, status_in_trail) + TRAIL_GAP) * shown)).child(label))
             // Clip the status strip, not the label: the inline editor paints outside its box.
             .child(
                 div()
@@ -181,9 +181,22 @@ pub(crate) fn summary_dot(mark: SummaryMark, theme: &Theme) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::title_decision;
+    use super::{MARK_W, Mark, TabStatus, WIDEST_TRAIL, title_decision, trail_width};
 
-    #[test]
+    #[::core::prelude::v1::test]
+    fn progress_and_dots_reserve_space_in_the_trail_only_when_routed_there() {
+        for mark in [Mark::Progress(50), Mark::Done, Mark::Error] {
+            let status = TabStatus { mark: Some(mark), ..TabStatus::default() };
+            assert_eq!(trail_width(&status, false), 0.0);
+            assert_eq!(trail_width(&status, true), MARK_W);
+        }
+        let working_and_muted = TabStatus { mark: Some(Mark::Working), muted: true, message: None };
+        for status_in_trail in [false, true] {
+            assert_eq!(trail_width(&working_and_muted, status_in_trail), WIDEST_TRAIL);
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn only_a_distinct_blocked_message_replaces_the_title() {
         for message in [None, Some(""), Some("   "), Some("deploy")] {
             assert_eq!(title_decision("deploy", message, true, true, 0.0), None);

@@ -237,6 +237,7 @@ impl Workspace {
     /// then a row per program. The tab in front keeps its row lit.
     pub(super) fn sidebar_activity_rows(
         &mut self,
+        row_width: f32,
         theme: &Theme,
         now: Instant,
         cx: &mut Context<Self>,
@@ -290,6 +291,8 @@ impl Workspace {
                     grouping,
                     true,
                     scale,
+                    row_width,
+                    true,
                     crate::toolbar::sidebar_card_side(self.settings.toolbar_layout),
                     wall,
                     theme,

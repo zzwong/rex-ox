@@ -25,7 +25,7 @@ macro_rules! define_programs {
     ($(
         $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),*],
                             $(runtime_aliases: [$($runtime:literal),+],)?
-                            agent: $agent:literal, hue: $hue:expr, badge: $badge:expr },
+                            agent: $agent:literal, hue: $hue:expr, badge: $badge:expr $(, art: $art:literal)? },
     )+) => {
         // The discriminants index the core and GUI tables. Persist the key, not the index.
         #[repr(u8)]
@@ -321,7 +321,8 @@ pub struct Report<'a> {
 /// before what its names suggest: a node script that reports `app=pi` is
 /// Pi, and when a report and a name both name known programs and disagree,
 /// the report wins. A report naming a program this table doesn't know
-/// leaves the names to decide.
+/// leaves the names to decide. Lua requires executable evidence, even when
+/// a report uses its name.
 ///
 /// A record whose owner isn't in front, or that doesn't say who its owner
 /// is, is left out: it was reported by a program that has exited, or that
@@ -331,8 +332,10 @@ pub fn identify<'a>(front: &[Process], reports: impl IntoIterator<Item = Report<
     let reports: Vec<Report<'a>> = reports.into_iter().collect();
     let mut fallback = None;
     for process in front {
-        if let Some(program) =
-            reports.iter().filter(|r| r.owner.is_some_and(|o| process.is(o))).find_map(|r| Program::named(r.app))
+        if let Some(program) = reports
+            .iter()
+            .filter(|r| r.owner.is_some_and(|o| process.is(o)))
+            .find_map(|r| Program::named(r.app).filter(|p| *p != Program::Lua))
         {
             return Some(program);
         }
@@ -589,7 +592,6 @@ mod tests {
             "nodejs",
             "bun",
             "bunx",
-            "lua",
             "julia",
             "python3.14",
             "sh",
@@ -722,6 +724,69 @@ mod tests {
         let unknown_script = proc(116, "node", "node", Some("/lab/python3.14.py"));
         let o = owner(&unknown_script);
         assert_eq!(identify(&[unknown_script], [Report { app: "python3.14", owner: Some(&o) }]), None);
+    }
+
+    #[test]
+    fn lua_names_require_an_exact_executable_token() {
+        let names = ["lua", "lua5.1", "lua5.2", "lua5.3", "lua5.4"];
+        assert_eq!(Program::Lua.spec().runtime_aliases, &names);
+        assert!(!Program::Lua.is_agent());
+        for name in names {
+            assert_eq!(Program::named(name), Some(Program::Lua));
+            assert_eq!(proc(130, name, "unknown", None).program(), Some(Program::Lua));
+            for path in [format!("/lab/bin/{name}"), format!("{name}.exe"), name.to_ascii_uppercase()] {
+                assert_eq!(proc(130, "unknown", &path, None).program(), Some(Program::Lua), "{path}");
+                let invoked = Process { invoked_path: Some(path), ..proc(130, "unknown", "unknown", None) };
+                assert_eq!(invoked.program(), Some(Program::Lua));
+            }
+            for script in [name.to_owned(), format!("/lab/{name}.js"), format!("/lab/node_modules/@lab/{name}/run.js")]
+            {
+                assert_eq!(proc(131, "node", "node", Some(&script)).program(), None, "{script}");
+            }
+            assert_eq!(proc(131, "node", &format!("npm exec {name}"), None).program(), None);
+            let wrapper = shell();
+            let o = owner(&wrapper);
+            assert_eq!(identify(&[wrapper], [Report { app: name, owner: Some(&o) }]), None);
+        }
+        for name in ["luajit", "lua5.5", "lua5.4.8", "lua-5.4", "luac", "lua.js"] {
+            assert_eq!(Program::named(name), None, "{name}");
+            assert_eq!(proc(132, "unknown", name, None).program(), None, "{name}");
+            assert_eq!(proc(132, name, "unknown", None).program(), None, "{name}");
+            let invoked = Process { invoked_path: Some(name.into()), ..proc(132, "unknown", "unknown", None) };
+            assert_eq!(invoked.program(), None, "{name}");
+        }
+        let title = "other bin/lua";
+        assert_eq!(proc(132, title, title, None).program(), None);
+    }
+
+    #[test]
+    fn lua_yields_to_known_payloads_ancestors_and_live_reports() {
+        use Program::*;
+        let lua = proc(133, "lua5.4", "/lab/bin/lua5.4", Some("/lab/unknown.lua"));
+        let python = proc(134, "python3", "python3", None);
+        let vim = proc(135, "vim", "vim", None);
+        let wrapper = proc(136, "wrapper", "/lab/bin/wrapper", None);
+        for (script, expected) in [("/lab/bin/vim", Vim), ("/lab/node_modules/@openai/codex/run.js", Codex)] {
+            let payload = Process { script: Some(script.into()), ..lua.clone() };
+            assert_eq!(identify(&[payload, shell()], []), Some(expected));
+        }
+        assert_eq!(identify(&[lua.clone(), python.clone(), vim.clone(), shell()], []), Some(Vim));
+        assert_eq!(identify(&[lua.clone(), python, shell()], []), Some(Lua));
+
+        let o = owner(&lua);
+        let ancestor = owner(&wrapper);
+        let wrong_name = Owner { name: "pager".into(), ..o.clone() };
+        let wrong_pid = Owner { pid: 137, ..o.clone() };
+        let report = |app, owner| Report { app, owner };
+        for stale in [Some(&wrong_name), Some(&wrong_pid), None] {
+            assert_eq!(identify(&[lua.clone(), shell()], [report("vim", stale)]), Some(Lua));
+        }
+        assert_eq!(identify(&[lua.clone(), vim], [report("lua", Some(&o))]), Some(Vim));
+        assert_eq!(identify(&[lua.clone(), shell()], [report("vim", Some(&o))]), Some(Vim));
+        assert_eq!(identify(&[lua.clone(), wrapper, shell()], [report("pi", Some(&ancestor))]), Some(Pi));
+        assert_eq!(identify(&[lua, shell()], [report("pager", Some(&o))]), Some(Lua));
+        assert_eq!(identify(&[shell()], [report("vim", Some(&o))]), None);
+        assert_eq!(identify(&[], [report("vim", Some(&o))]), None);
     }
 
     #[test]

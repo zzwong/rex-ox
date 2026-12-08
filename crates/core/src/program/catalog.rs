@@ -1,6 +1,6 @@
 /// Internal to `rex-core` and `rex-gui`. The key names the artwork; only
-/// `names` and `runtime_aliases` list aliases. Core ignores the GUI's hue
-/// and badge expressions.
+/// `names` and `runtime_aliases` list aliases. Core ignores the GUI's hue,
+/// badge and optional colour artwork fields.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! for_each_program {
@@ -241,6 +241,8 @@ macro_rules! for_each_program {
                      agent: false, hue: Some(0x009933), badge: None },
             Emacs => { key: "emacs", name: "GNU Emacs", names: ["emacs", "emacsclient"],
                        agent: false, hue: None, badge: None },
+            Lua => { key: "lua", name: "Lua", names: [], runtime_aliases: ["lua", "lua5.1", "lua5.2", "lua5.3", "lua5.4"],
+                     agent: false, hue: None, badge: None, art: true },
         }
     };
 }

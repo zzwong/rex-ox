@@ -606,6 +606,8 @@ impl Workspace {
         grouping: Grouping,
         keep_open: bool,
         scale: Scale,
+        row_width: f32,
+        show_artwork: bool,
         side: tooltip::Side,
         wall: SystemTime,
         theme: &Theme,
@@ -628,12 +630,22 @@ impl Workspace {
         }
         let tab = line.tab.clone();
         let mark = tab.as_ref().and_then(|t| t.mark);
-        let icons = tab.as_ref().map(|t| t.icons.clone()).filter(|i| !i.is_empty()).unwrap_or_else(|| vec![None]);
-        let title = tab.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
-        let icon = match self.tab_icon_group(&icons, false, mark, theme) {
-            Some(icon) => icon.into_any_element(),
-            None => div().size(px(crate::toolbar::TAB_ICON)).into_any_element(),
+        let icons = match &tab {
+            Some(tab) => tab.icons.as_slice(),
+            None if self.settings.show_tab_icons > 0 => &[None],
+            None => &[],
         };
+        let title = tab.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
+        let title_reserve = crate::toolbar::MIN_TITLE + crate::tab_status::TRAIL_GAP + crate::tab_status::WIDEST_TRAIL;
+        let icon_budget = (row_width - 18.0 - 9.0 - title_reserve).max(0.0);
+        let group = crate::toolbar::TabIconGroup::fit(icons, icon_budget);
+        let focus = crate::toolbar::IconFocus {
+            tab_active: line.session == self.shown_id()
+                && tab.as_ref().is_some_and(|t| self.stage_tab().and_then(|w| w.id()) == Some(t.window.as_str())),
+            pane_focused: tab.as_ref().and_then(|t| t.front_block.as_deref()).is_some_and(|id| !id.is_empty()),
+        };
+        let icon = group.element(theme, focus, mark, self.tab_icon_style(), 1.0, show_artwork);
+        let trail = group.status_in_trail().then(|| crate::tab_status::icon_mark(mark, theme)).flatten();
         let msg = line.message();
         let (session, block) = (line.session.clone(), line.block.clone());
         let menu_session = session.clone();
@@ -659,7 +671,11 @@ impl Workspace {
             .when_some(style.hover, |d, hover| d.hover(move |s| s.bg(hover)))
             // The icon shares the name's line, so the two stay level however
             // far the row grows below them and whatever size it is drawn at.
-            .child(div().flex_shrink_0().pt(top).child(div().h(title_h).flex().items_center().child(icon)))
+            .children(
+                icon.map(|icon| {
+                    div().flex_shrink_0().pt(top).child(div().h(title_h).flex().items_center().child(icon))
+                }),
+            )
             .child(
                 div()
                     .flex_1()
@@ -685,6 +701,7 @@ impl Workspace {
                                     .text_color(ink)
                                     .child(title),
                             )
+                            .children(trail)
                             .when(working, |d| d.child(div().flex_shrink_0().child(working_dots(soft, now, moving))))
                             .when(grouping == Grouping::Session && r.state == State::Blocked, |d| {
                                 d.child(
@@ -895,6 +912,8 @@ impl Workspace {
                     grouping,
                     false,
                     scale,
+                    w - row_left.as_f32() - row_right.as_f32(),
+                    open >= 1.0,
                     tooltip::Side::Right,
                     wall,
                     theme,

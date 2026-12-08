@@ -86,10 +86,16 @@ def file_set_digest(directory, paths):
     return sha256("".join(records).encode()).hexdigest()
 
 
+def embedded_svgs(directory):
+    yield from directory.glob("*.svg")
+    if directory.name == "marks":
+        yield from (directory / "colour").glob("*.svg")
+
+
 def reviewed_file_sets(packages, kit, icons):
     assets = ROOT / "crates/gui/assets"
     sets = {
-        kind: (assets / kind, list((assets / kind).glob("*.svg")) + [assets / kind / "SOURCES.md"])
+        kind: (assets / kind, list(embedded_svgs(assets / kind)) + [assets / kind / "SOURCES.md"])
         for kind in ("marks", "glyphs")
     }
     masks = assets / "settings"
@@ -128,9 +134,10 @@ def asset_notices(selected, defaults):
           f"{len(selected | defaults)} unique):")
     print("\n".join(sorted(selected | defaults)))
     for kind in ("marks", "glyphs"):
-        source = read(ROOT / "crates/gui/assets" / kind / "SOURCES.md")
+        directory = ROOT / "crates/gui/assets" / kind
+        source = read(directory / "SOURCES.md")
         listed = set(re.findall(r"^\| `([^`]+\.svg)` \|", source, re.M))
-        present = {path.name for path in (ROOT / "crates/gui/assets" / kind).glob("*.svg")}
+        present = {path.relative_to(directory).as_posix() for path in embedded_svgs(directory)}
         if listed != present:
             raise ValueError(f"{kind}/SOURCES.md does not cover the embedded SVGs")
         print(f"\n{source}")

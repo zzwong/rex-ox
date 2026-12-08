@@ -12,10 +12,9 @@ use crate::{
     fuzzy::{self, Match},
     icons::{IconName, icon},
     palette::{Action, Glyph, Item},
-    settings::{ShellIconTheme, TabIconColor},
     sidebar::SessionTabsState,
     theme::{Theme, alpha, color},
-    toolbar::TAB_ICON,
+    toolbar::{IconFocus, TAB_ICON, TabIconStyle},
     workspace::{Command, Workspace},
 };
 
@@ -73,13 +72,18 @@ pub struct Place {
     /// The state of the program in its own pane. A session, or a tab of
     /// several panes, has none: its panes have rows of their own.
     pub state: Option<State>,
-    /// The mark at its left edge, as its tab shows it: `Some(None)` for a
-    /// shell. `None` draws the row's plain glyph instead, as when tab icons
-    /// are turned off.
-    pub tile: Option<Option<TabMark>>,
+    /// No tile means the row shows its plain glyph, as when tab icons are off.
+    tile: Option<Tile>,
     /// The badges at its right edge, as its tab or session row shows them.
     pub records: Vec<Record>,
     pub progress: Option<Progress>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Tile {
+    /// No mark means the tile shows a shell.
+    mark: Option<TabMark>,
+    focus: IconFocus,
 }
 
 impl Place {
@@ -246,6 +250,7 @@ struct Tab<'a> {
     session: &'a str,
     session_name: &'a str,
     current: bool,
+    active: bool,
     index: usize,
     id: &'a str,
     name: String,
@@ -368,6 +373,7 @@ fn push_current_host_ordinary(ws: &Workspace, include_current_session: bool, out
     let recent = recent_panes(ws.history.recent());
     let snapshot = ws.snapshot().raw();
     let focused = session::focused_block(snapshot);
+    let active_tab = ws.stage_tab().and_then(|tab| tab.id());
     let here = ws.shown_id();
     let here_name = ws.session_label();
     if include_current_session {
@@ -384,6 +390,7 @@ fn push_current_host_ordinary(ws: &Workspace, include_current_session: bool, out
             session: here,
             session_name: &here_name,
             current: true,
+            active: active_tab == Some(id),
             index: i,
             id,
             name: ws.window_name(w, i),
@@ -410,6 +417,7 @@ fn push_current_host_ordinary(ws: &Workspace, include_current_session: bool, out
                 session: &s.id,
                 session_name: &name,
                 current: false,
+                active: false,
                 index: i,
                 id: &t.id,
                 name: t.name_after_handoff(i, &ws.activity, ws.settings.prefer_generated),
@@ -452,6 +460,23 @@ fn session_place(ws: &Workspace, id: &str, title: String, detail: String) -> Pla
     }
 }
 
+/// The picker has one tile. If it skips the focused shell for a known
+/// program, the resulting mark still belongs to the unfocused pane.
+fn pick_tab_tile<'a>(
+    blocks: &[&'a str],
+    focused: Option<&'a str>,
+    tab_active: bool,
+    mut mark_for: impl FnMut(&str) -> Option<TabMark>,
+) -> Tile {
+    let known = focused
+        .into_iter()
+        .chain(blocks.iter().copied().filter(|b| Some(*b) != focused))
+        .find_map(|block| mark_for(block).map(|mark| (block, mark)));
+    let pane_focused =
+        focused.is_some_and(|focus| blocks.contains(&focus) && known.as_ref().is_none_or(|(block, _)| *block == focus));
+    Tile { mark: known.map(|(_, mark)| mark), focus: IconFocus { tab_active, pane_focused } }
+}
+
 /// A tab's row, and a row for each of its panes when it has several.
 fn push_tab(ws: &Workspace, out: &mut Vec<Place>, tab: Tab, recent: &[(&str, &str)], focused: Option<&str>) {
     let show_icons = ws.settings.show_tab_icons > 0;
@@ -491,13 +516,7 @@ fn push_tab(ws: &Workspace, out: &mut Vec<Place>, tab: Tab, recent: &[(&str, &st
         here: only.is_some() && only == focused,
         recent: only.and_then(visited),
         state: only.and(headline_state(&tab.records)),
-        // This picker has just one tile: prefer a known program to an idle shell.
-        tile: show_icons.then(|| {
-            tab.focused
-                .into_iter()
-                .chain(blocks.iter().copied().filter(|b| Some(*b) != tab.focused))
-                .find_map(|b| ws.pane_tab_mark(b))
-        }),
+        tile: show_icons.then(|| pick_tab_tile(&blocks, tab.focused, tab.active, |b| ws.pane_tab_mark(b))),
         records: tab.records.clone(),
         progress: tab.progress,
     });
@@ -522,7 +541,10 @@ fn push_tab(ws: &Workspace, out: &mut Vec<Place>, tab: Tab, recent: &[(&str, &st
             here: Some(*b) == focused,
             recent: visited(b),
             state: headline_state(&records),
-            tile: show_icons.then(|| ws.pane_tab_mark(b)),
+            tile: show_icons.then(|| Tile {
+                mark: ws.pane_tab_mark(b),
+                focus: IconFocus { tab_active: tab.active, pane_focused: Some(*b) == tab.focused },
+            }),
             progress: ws.blocks_progress(&[b], None),
             records,
         });
@@ -618,37 +640,43 @@ impl Workspace {
 
 /// What a row draws with, from the settings that style tabs.
 pub struct Look {
-    pub tint: TabIconColor,
-    pub shell: ShellIconTheme,
+    icons: TabIconStyle,
     /// Each program in a tab gets its own figure, as on tab rows.
     pub each: bool,
     pub moving: bool,
     pub now: Instant,
+    pub show_artwork: bool,
 }
 
 impl Look {
     pub fn of(ws: &Workspace, now: Instant) -> Self {
         Self {
-            tint: ws.settings.tab_icon_color,
-            shell: ws.settings.shell_icon_theme,
+            icons: ws.tab_icon_style(),
             each: ws.settings.show_each_process_in_tabs,
             moving: ws.motion != crate::motion::Style::Off,
             now,
+            show_artwork: true,
         }
     }
 }
 
 /// The row's left edge: its tab's mark, or the session glyph.
-pub fn lead(p: &Place, lit: bool, theme: &Theme, look: &Look) -> AnyElement {
-    if let Some(mark) = &p.tile {
-        return crate::toolbar::tab_icon(theme, mark.as_ref(), true, look.tint, look.shell).into_any_element();
+pub fn lead(p: &Place, plain_ink: Hsla, theme: &Theme, look: &Look) -> AnyElement {
+    if let Some(tile) = &p.tile {
+        return crate::toolbar::tab_icon(theme, tile.mark.as_ref(), tile.focus, look.icons, look.show_artwork)
+            .into_any_element();
     }
     let name = match p.kind {
         Kind::Session => IconName::Layers2,
         Kind::Tab | Kind::Pane => IconName::AppWindow,
     };
-    let ink = if lit { theme.on_accent() } else { color(theme.muted) };
-    div().w(px(TAB_ICON)).flex_shrink_0().flex().justify_center().child(icon(name).text_color(ink)).into_any_element()
+    div()
+        .w(px(TAB_ICON))
+        .flex_shrink_0()
+        .flex()
+        .justify_center()
+        .child(icon(name).text_color(plain_ink))
+        .into_any_element()
 }
 
 /// The row's right edge: what its tab would say about its programs, the
@@ -740,6 +768,41 @@ mod tests {
 
     fn titles(query: &str, places: &[Place]) -> Vec<String> {
         rank(query, places.iter().map(Some)).into_iter().map(|(i, _)| places[i].title.clone()).collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_highlighted_tab_keeps_its_marks_real_pane_and_tab_focus() {
+        use crate::{marks, settings::TabIconColor, toolbar::icon_tinted};
+        use rex_core::program::Program;
+
+        let blocks = ["shell", "lua"];
+        let mark = |block: &str| (block == "lua").then_some(TabMark::Known(Program::Lua));
+        let preferred = pick_tab_tile(&blocks, Some("shell"), false, mark);
+        assert_eq!(preferred.mark, Some(TabMark::Known(Program::Lua)));
+        assert_eq!(preferred.focus, IconFocus::default());
+        let focused = pick_tab_tile(&blocks, Some("lua"), false, mark);
+        assert_eq!(focused.focus, IconFocus { tab_active: false, pane_focused: true });
+        let active = pick_tab_tile(&blocks, Some("shell"), true, mark);
+        assert_eq!(active.focus, IconFocus { tab_active: true, pane_focused: false });
+        let unknown = pick_tab_tile(&["shell"], Some("lua"), false, mark);
+        assert!(!unknown.focus.pane_focused);
+
+        let mut background = named(tab("lab", "Examples"), &["Lua"]);
+        background.current = true;
+        background.tile = Some(preferred);
+        let places = [tab("lab", "Notes"), background];
+        let (highlighted, _) = rank("Lua", places.iter().map(Some))[0];
+        assert_eq!(highlighted, 1);
+        let tile = places[highlighted].tile.as_ref().unwrap();
+        for (mode, expected) in [
+            (TabIconColor::Always, marks::Presentation::Artwork),
+            (TabIconColor::ActiveOnly, marks::Presentation::Terminal),
+            (TabIconColor::ActivePanes, marks::Presentation::Terminal),
+            (TabIconColor::Never, marks::Presentation::Terminal),
+        ] {
+            let allowed = icon_tinted(mode, tile.focus.tab_active, tile.focus.pane_focused);
+            assert_eq!(marks::presentation(Program::Lua, allowed), expected);
+        }
     }
 
     #[::core::prelude::v1::test]

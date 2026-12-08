@@ -1,10 +1,10 @@
 //! The marks of the programs `rex_core::program` knows, kept in
 //! `assets/marks` with where each came from in `SOURCES.md` there.
 //!
-//! GPUI draws an SVG as a coverage mask in one colour, so every mark is a
-//! single shape, as the Lucide icons beside it are. In colour a mark takes
-//! its brand's hue where the brand has one; the rest, whose brands are black
-//! or white, take the theme's text colour.
+//! Masks use one ink colour, like the Lucide icons beside them. Programs
+//! with approved artwork can instead show an embedded full-colour logo.
+
+pub(crate) mod artwork;
 
 use gpui_kit::{
     App, Bounds, Hsla, Pixels, Window,
@@ -15,23 +15,57 @@ use rex_core::program::Program;
 
 use crate::{contrast, theme::Theme};
 
-struct MarkSpec {
+struct MaskSpec {
     path: &'static str,
     bytes: &'static [u8],
+}
+
+struct ColourSpec {
+    path: &'static str,
+    bytes: &'static [u8],
+}
+
+struct MarkSpec {
+    mask: Option<MaskSpec>,
+    colour: Option<ColourSpec>,
     hue: Option<u32>,
     badge: Option<(u32, u32)>,
+}
+
+macro_rules! mask_spec {
+    (Lua, $key:literal) => {
+        None
+    };
+    ($variant:ident, $key:literal) => {
+        Some(MaskSpec {
+            path: concat!("marks/", $key, ".svg"),
+            bytes: include_bytes!(concat!("../assets/marks/", $key, ".svg")),
+        })
+    };
+}
+
+macro_rules! colour_spec {
+    ($key:literal) => {
+        None
+    };
+    ($key:literal, true) => {
+        Some(ColourSpec {
+            path: concat!("marks/colour/", $key, ".svg"),
+            bytes: include_bytes!(concat!("../assets/marks/colour/", $key, ".svg")),
+        })
+    };
 }
 
 macro_rules! define_marks {
     ($(
         $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),*],
                             $(runtime_aliases: [$($runtime:literal),+],)?
-                            agent: $agent:literal, hue: $hue:expr, badge: $badge:expr },
+                            agent: $agent:literal, hue: $hue:expr, badge: $badge:expr $(, art: $art:tt)? },
     )+) => {
         static MARKS: &[MarkSpec] = &[
             $(MarkSpec {
-                path: concat!("marks/", $key, ".svg"),
-                bytes: include_bytes!(concat!("../assets/marks/", $key, ".svg")),
+                mask: mask_spec!($variant, $key),
+                colour: colour_spec!($key $(, $art)?),
                 hue: $hue,
                 badge: $badge,
             }),+
@@ -45,17 +79,40 @@ fn spec(p: Program) -> &'static MarkSpec {
     &MARKS[p as usize]
 }
 
-pub fn path(p: Program) -> &'static str {
-    spec(p).path
+pub fn path(p: Program) -> Option<&'static str> {
+    spec(p).mask.as_ref().map(|mask| mask.path)
+}
+
+fn mask_specs() -> impl Iterator<Item = &'static MaskSpec> {
+    MARKS.iter().filter_map(|mark| mark.mask.as_ref())
 }
 
 pub fn paths() -> impl Iterator<Item = &'static str> {
-    MARKS.iter().map(|mark| mark.path)
+    mask_specs().map(|mask| mask.path)
 }
 
-/// The SVG behind an exact asset path, for the app's asset source.
+/// Only coverage masks are exposed to GPUI's SVG asset source.
 pub fn load(asset: &str) -> Option<&'static [u8]> {
-    MARKS.iter().find(|mark| mark.path == asset).map(|mark| mark.bytes)
+    mask_specs().find(|mask| mask.path == asset).map(|mask| mask.bytes)
+}
+
+pub(crate) fn has_artwork(p: Program) -> bool {
+    spec(p).colour.is_some()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Presentation {
+    Artwork,
+    Mask,
+    Terminal,
+}
+
+pub(crate) fn presentation(p: Program, allow_colour: bool) -> Presentation {
+    if allow_colour && has_artwork(p) { Presentation::Artwork } else { fallback(p) }
+}
+
+pub(crate) fn fallback(p: Program) -> Presentation {
+    if path(p).is_some() { Presentation::Mask } else { Presentation::Terminal }
 }
 
 /// The ground and ink of an agent's tile in the walkthrough, as the Mac app
@@ -71,6 +128,7 @@ const MARK_RATIO: f32 = 3.0;
 /// The mark's colour on `ground`: its hue, moved toward the theme's text
 /// colour as far as it takes to stand out, or the text colour itself.
 pub fn tint(p: Program, theme: &Theme, ground: u32) -> u32 {
+    debug_assert!(path(p).is_some());
     let Some(h) = spec(p).hue else { return theme.text };
     (0..=10)
         .map(|step| contrast::mix(h, theme.text, step as f32 / 10.0))
@@ -85,15 +143,20 @@ pub fn tint(p: Program, theme: &Theme, ground: u32) -> u32 {
 pub const SIDE: f32 = 12.0;
 
 pub fn icon(p: Program, side: f32) -> Icon {
-    Icon::default().path(path(p)).with_size(px(side))
+    Icon::default().path(path(p).expect("program has a mask")).with_size(px(side))
 }
 
 /// Paints a mark centred in `area`, for the terminal stage, which paints
 /// directly to the scene.
 pub fn paint(p: Program, area: Bounds<Pixels>, side: f32, ink: Hsla, window: &mut Window, cx: &mut App) {
+    let bounds = centered_square(area, side);
+    let path = path(p).expect("program has a mask");
+    let _ = window.paint_svg(bounds, path.into(), None, Default::default(), ink, cx);
+}
+
+fn centered_square(area: Bounds<Pixels>, side: f32) -> Bounds<Pixels> {
     let side = px(side);
-    let bounds = Bounds { origin: area.center() - point(side / 2.0, side / 2.0), size: size(side, side) };
-    let _ = window.paint_svg(bounds, path(p).into(), None, Default::default(), ink, cx);
+    Bounds { origin: area.center() - point(side / 2.0, side / 2.0), size: size(side, side) }
 }
 
 #[cfg(test)]
@@ -102,10 +165,16 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_program_has_a_mark_that_loads() {
-        assert_eq!(Program::ALL.len(), 84);
-        assert!(paths().eq(Program::ALL.into_iter().map(path)));
+        assert_eq!(Program::ALL.len(), 85);
+        assert_eq!(paths().count(), 84);
+        assert!(paths().eq(Program::ALL.into_iter().filter_map(path)));
         for p in Program::ALL {
-            let bytes = load(path(p)).unwrap_or_else(|| panic!("{} has no mark", p.name()));
+            if p == Program::Lua {
+                assert_eq!(path(p), None);
+                continue;
+            }
+            let path = path(p).unwrap();
+            let bytes = load(path).unwrap_or_else(|| panic!("{} has no mark", p.name()));
             let text = std::str::from_utf8(bytes).expect("utf-8");
             let svg = roxmltree::Document::parse(text).unwrap_or_else(|err| panic!("{}: {err}", p.key()));
             let root = svg.root_element();
@@ -118,9 +187,11 @@ mod tests {
                 assert!(shape.attribute("d").is_some_and(|d| !d.is_empty()), "{}", p.key());
                 assert_eq!(shape.attribute("fill"), Some("#000"), "{}", p.key());
             }
-            assert_eq!(path(p), format!("marks/{}.svg", p.key()));
+            assert_eq!(path, format!("marks/{}.svg", p.key()));
         }
-        for absent in ["marks/vi.svg", "marks/deno-dark.svg", "marks/HERDR.svg", "marks/herdr", "herdr"] {
+        for absent in
+            ["marks/lua.svg", "marks/vi.svg", "marks/deno-dark.svg", "marks/HERDR.svg", "marks/herdr", "herdr"]
+        {
             assert!(load(absent).is_none(), "{absent}");
         }
     }
@@ -155,7 +226,6 @@ mod tests {
         for p in Program::ALL.into_iter().skip(12) {
             assert!(!p.is_agent(), "{}", p.key());
             assert_eq!(badge(p), None, "{}", p.key());
-            assert_eq!(path(p), format!("marks/{}.svg", p.key()));
         }
     }
 
@@ -163,7 +233,7 @@ mod tests {
     fn tinted_marks_stand_out_on_every_theme() {
         for theme in [Theme::kiln(), Theme::paper()] {
             for ground in [theme.bg, theme.chrome, theme.raised] {
-                for p in Program::ALL {
+                for p in Program::ALL.into_iter().filter(|p| path(*p).is_some()) {
                     let c = tint(p, &theme, ground);
                     assert!(contrast::ratio(c, ground) >= MARK_RATIO, "{} on {}: {c:06x}", p.name(), theme.name);
                 }

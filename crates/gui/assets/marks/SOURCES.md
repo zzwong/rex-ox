@@ -1,7 +1,8 @@
 # Program marks
 
-The marks rex-gui shows for a program it recognises in a pane, one SVG per
-program, named by `Program::key` in `rex_core::program`.
+rex-gui shows these marks for programs it recognises in a pane. Mask files
+are named by `Program::key` in `rex_core::program`. Full-colour artwork uses
+the same key under `colour/`. Lua has no mask.
 
 Each logo is its owner's trademark. rex-gui shows it only to say which program
 is running in a pane, and implies no endorsement. Every mark can be dropped or
@@ -9,7 +10,7 @@ swapped by changing this directory and `crates/gui/src/marks.rs`.
 
 ## Files
 
-Each file is one `<svg viewBox="0 0 24 24">` holding only black `<path>`
+Each mask is one `<svg viewBox="0 0 24 24">` holding only black `<path>`
 elements (GPUI draws the SVG as a one-colour mask). Conversion removes
 metadata and keeps the path fill rule. The first twelve marks retain their
 source path data except `herdr.svg`. The 60-mark batch and the PHP, Ruby,
@@ -105,6 +106,7 @@ The table records details for each source.
 | `zellij.svg` | Zellij | Drawn for rex-gui after the [Zellij logo](https://github.com/zellij-org/zellij/blob/714eaffd95cfda59f2bf84350a91fe05327d25d3/assets/logo.svg): a continuous hexagon around a `>_` prompt, without the coloured segments | MIT; notice below |
 | `vim.svg` | Vim | Drawn for rex-gui: a geometric lowercase “vi”. No upstream geometry used. Tint uses `#009933`, the green face of the diamond in [Vim's logo SVG][vim-logo]. | Original to this repository, under its terms |
 | `emacs.svg` | GNU Emacs | Drawn for rex-gui: a lowercase “e” between Lisp parentheses. No upstream logo used. | Original to this repository, under its terms |
+| `colour/lua.svg` | Lua | Official 128 × 128 logo PNG, copied unchanged from `lua-5.4.8/doc/logo.gif` in the [Lua 5.4.8 release tarball](https://www.lua.org/ftp/lua-5.4.8.tar.gz) | Lua.org logo terms; notice below |
 
 [herdr]: https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/assets/logo.svg
 [si]: https://github.com/simple-icons/simple-icons/tree/801eaab5b70f4933137069397ebbd2ce5f9ad56e
@@ -130,6 +132,11 @@ calls for different artwork on dark backgrounds.
 The Python mask does not include a TM symbol. The
 [PSF trademark policy](https://www.python.org/psf/trademarks/) addresses the
 symbol separately from the FAQ's shape guidance.
+
+The Lua SVG is a carrier with one embedded image. It keeps the original PNG
+bytes, viewport and white background. rex-gui scales the complete image
+uniformly. It uses the terminal glyph when the logo is unavailable or colour
+is off for the pane.
 
 ## Notices
 
@@ -161,6 +168,34 @@ SOFTWARE.
 
 Primer Octicons (`copilot.svg`): the same MIT terms, with the notice
 `Copyright (c) 2026 GitHub Inc.`
+
+Lua (`colour/lua.svg`): [Lua.org logo terms](https://www.lua.org/images/),
+separate from Lua's MIT software licence.
+
+Copyright © 1998 Lua.org. Graphic design by Alexandre Nakonechnyj.
+
+> Permission is hereby granted, without written agreement and without license
+> or royalty fees, to use, copy, and distribute this logo for any purpose,
+> including commercial applications, subject to the following conditions:
+>
+> - The origin of this logo must not be misrepresented; you must not claim
+>   that you drew the original logo.
+> - The only modification you can make is to adapt the orbiting text to your
+>   product name.
+> - The logo can be used in any scale as long as the relative proportions of
+>   its elements are maintained.
+
+Lua.org recommends crediting the designer in print and linking to
+[Lua.org](https://www.lua.org/) if you show the logo on a web page.
+
+SHA-256:
+
+- `lua-5.4.8.tar.gz`:
+  `4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae`
+- `lua-5.4.8/doc/logo.gif` (PNG payload):
+  `de4ca280a5561940ace4b1a72dc5bc1d96ac154e59c7ae32d98ddcde010baeaa`
+- `colour/lua.svg` (SVG carrier):
+  `ee0458195f4beb771c9da896e32b177f9457bd036bf15fb9ef1954ef521034c4`
 
 herdr (`herdr.svg`): Apache License 2.0. The upstream source at the pinned
 revision has no `NOTICE` file.

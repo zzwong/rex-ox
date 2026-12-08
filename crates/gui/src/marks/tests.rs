@@ -1,0 +1,175 @@
+use std::{cell::Cell, rc::Rc};
+
+use gpui_kit::{
+    AppContext as _, Context, DevicePixels, IntoElement, Render, ScaledPixels, Styled, TestAppContext, TestDispatcher,
+    canvas, px, size,
+};
+
+use super::*;
+
+const UNEQUAL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10.5" height="4.25">
+    <rect x="0" y="-4.25" width="2" height="8.5" fill="red"/>
+    <rect x="8.5" width="2" height="4.25" fill="blue" opacity="0.5"/>
+</svg>"#;
+
+#[::core::prelude::v1::test]
+fn uniform_contain_keeps_edges_channels_and_alpha() {
+    let tree = parse(UNEQUAL, false).unwrap();
+    for b in BUCKETS {
+        let pixels = raster(&tree, b).unwrap();
+        let sample = |x, y| pixels.as_chunks::<4>().0[(y * b + x) as usize];
+        assert_eq!(pixels.len(), (b * b * 4) as usize);
+        assert_eq!(sample(0, b / 2), [0, 0, 255, 255]);
+        let [blue, green, red, alpha] = sample(b - 1, b / 2);
+        assert!(blue >= 254);
+        assert_eq!((green, red, alpha), (0, 0, 128));
+        assert_eq!(sample(b / 2, b / 2), [0; 4]);
+        assert_eq!(sample(0, 0), [0; 4]);
+        assert_eq!(sample(0, b - 1), [0; 4]);
+        let height = (0..b).filter(|&y| sample(0, y)[3] > 0).count() as f32;
+        assert!((height - b as f32 * 4.25 / 10.5).abs() < 2.0);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn rejects_broken_empty_or_external_artwork() {
+    for svg in [
+        "<svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/><image href="file:///unavailable.svg"/></svg>"#,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/><use href="#missing"/></svg>"##,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/><text>Font required</text></svg>"#,
+    ] {
+        assert!(parse(svg.as_bytes(), false).and_then(|tree| raster(&tree, 12)).is_none(), "{svg}");
+    }
+    assert!(raster(&parse(UNEQUAL, false).unwrap(), 0).is_none());
+}
+
+#[::core::prelude::v1::test]
+fn bundled_lua_is_the_only_colour_asset_and_is_not_a_mask() {
+    use gpui_kit::AssetSource as _;
+    use sha2::{Digest as _, Sha256};
+
+    let icons = crate::icons::AppIcons;
+    assert_eq!(Program::ALL.into_iter().filter(|&p| super::super::has_artwork(p)).collect::<Vec<_>>(), [Program::Lua]);
+    let lua = spec(Program::Lua).colour.as_ref().unwrap();
+    assert_eq!(lua.path, "marks/colour/lua.svg");
+    assert_eq!(
+        Sha256::digest(lua.bytes).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "ee0458195f4beb771c9da896e32b177f9457bd036bf15fb9ef1954ef521034c4"
+    );
+    assert!(icons.load(lua.path).unwrap().is_none());
+    assert!(!icons.list("marks").unwrap().iter().any(|path| path.as_ref() == lua.path));
+    assert!(parse(lua.bytes, false).is_none(), "only the reviewed carrier can embed PNG");
+    let tree = parse(lua.bytes, true).unwrap();
+    assert_eq!((tree.size().width(), tree.size().height()), (128., 128.));
+    let pixels = raster(&tree, 12).unwrap();
+    assert_eq!(pixels.as_chunks::<4>().0[0], [255; 4]);
+    assert!(pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+    assert!(pixels.as_chunks::<4>().0.iter().any(|px| px[0] > px[2]));
+}
+
+#[::core::prelude::v1::test]
+fn all_device_buckets_use_ceil_and_cap() {
+    assert_eq!(BUCKETS.map(|b| bucket(b as f32 / SIDE)), BUCKETS);
+    assert_eq!(bucket(1.0 + f32::EPSILON), 15);
+    assert_eq!(bucket(1.26), 18);
+    assert_eq!(bucket(7.0), 96);
+    assert_eq!(bucket(10.0), 96);
+}
+
+#[::core::prelude::v1::test]
+fn same_frame_fallback_can_follow_atlas_failure_without_discarding_the_raster() {
+    let cx = TestAppContext::build(TestDispatcher::new(0), None);
+    let key = (Program::Lua, 12);
+    cx.update(|cx| {
+        assert!(!paint_ready(key, cx, |_| panic!("not ready")));
+        assert!(!paint_ready(key, cx, |_| panic!("duplicate not ready")));
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let before = Artwork::frame(key, cx).unwrap();
+        assert_eq!(before.frame_count(), 1);
+        assert!(!paint_ready(key, cx, |_| anyhow::bail!("synthetic atlas refusal")));
+        assert!(paint_ready(key, cx, |image| {
+            assert!(Arc::ptr_eq(&image, &before));
+            Ok(())
+        }));
+    });
+}
+
+struct Logo(Rc<Cell<bool>>);
+
+impl Render for Logo {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let allowed = self.0.get();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                if super::super::presentation(Program::Lua, allowed) == super::super::Presentation::Artwork {
+                    paint(Program::Lua, bounds, window, cx);
+                }
+            },
+        )
+        .size(px(SIDE))
+    }
+}
+
+#[::core::prelude::v1::test]
+fn scene_uses_shared_stable_frames_at_each_scale() {
+    let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+    let allowed = Rc::new(Cell::new(false));
+    let denied = cx.add_window(|_, _| Logo(Rc::new(Cell::new(false))));
+    cx.update_window(denied.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.painted_polychrome_sprites().is_empty());
+        assert!(!cx.has_global::<Artwork>(), "no worker before an eligible paint");
+    })
+    .unwrap();
+
+    let first = cx.add_window(|_, _| Logo(allowed.clone()));
+    let second = cx.add_window(|_, _| Logo(allowed.clone()));
+    cx.simulate_window_scale_factor_change(first.into(), 1.0);
+    cx.simulate_window_scale_factor_change(second.into(), 1.0);
+    allowed.set(true);
+    let draw = |cx: &mut TestAppContext, handle, expected: Option<(f32, i32)>| {
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let sprites = window.painted_polychrome_sprites();
+            if let Some((scale, b)) = expected {
+                let [sprite] = sprites else { panic!("expected one artwork sprite at {scale}x") };
+                assert_eq!(sprite.tile.bounds.size, size(DevicePixels(b), DevicePixels(b)));
+                assert_eq!(sprite.bounds.size, size(ScaledPixels(SIDE * scale), ScaledPixels(SIDE * scale)));
+                assert_eq!(sprite.opacity, 1.0);
+                assert!(!sprite.grayscale.as_bool());
+            } else {
+                assert!(sprites.is_empty(), "draw fallback before the asynchronous result");
+            }
+        })
+        .unwrap();
+    };
+    draw(&mut cx, first.into(), None);
+    draw(&mut cx, second.into(), None);
+    cx.read(|cx| {
+        let cache = cx.global::<Artwork>();
+        assert_eq!(cache.frames.len(), 1);
+        assert!(matches!(cache.frames[&(Program::Lua, 12)], Frame::Pending));
+    });
+    cx.run_until_parked();
+    draw(&mut cx, first.into(), Some((1., 12)));
+    draw(&mut cx, second.into(), Some((1., 12)));
+    let image_at = |cx: &TestAppContext, b| cx.update(|cx| Artwork::frame((Program::Lua, b), cx).unwrap());
+    let original = image_at(&cx, 12);
+    for (scale, b) in [(1.25, 15), (1.5, 18), (2., 24), (1., 12)] {
+        cx.simulate_window_scale_factor_change(first.into(), scale);
+        if b != 12 {
+            draw(&mut cx, first.into(), None);
+            cx.run_until_parked();
+        }
+        let cached = image_at(&cx, b as u32);
+        draw(&mut cx, first.into(), Some((scale, b)));
+        draw(&mut cx, second.into(), Some((1., 12)));
+        assert_eq!(cached.id, image_at(&cx, b as u32).id);
+    }
+    assert_eq!(original.id, image_at(&cx, 12).id);
+}

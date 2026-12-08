@@ -7,13 +7,16 @@ use super::{
     tab_shortcut_badge, tab_title_width,
 };
 use crate::{
+    activity::TabMark,
     icons::{IconName, compact, icon, sized},
     motion::{Feel, Spring},
     scrollbars,
     settings::ToolbarLayout,
     settings_window::kit,
+    sidebar::SessionTabsState,
+    tab_status::{TRAIL_GAP, WIDEST_TRAIL},
     theme::{Theme, alpha, color},
-    toolbar::TAB_ICON,
+    toolbar::{IconFocus, MIN_TITLE, TAB_ICON, TabIconGroup},
     workspace::{Command, Workspace},
 };
 
@@ -36,6 +39,13 @@ pub(super) const CHEVRON_ICON: f32 = 14.0;
 /// The sidebar's header row, and its rows at the interface's text size.
 const ROW_H: f32 = 30.0;
 pub(super) const TAB_CLOSE_SIDE: f32 = 18.0;
+
+fn row_icon_group(icons: &[Option<TabMark>], row_width: f32, close_width: f32, selected: bool) -> TabIconGroup<'_> {
+    let edges = if selected { 2.0 } else { 0.0 };
+    let room = row_width - edges - 2.0 * ROW_PAD - close_width - 2.0 * ROW_GAP - MIN_TITLE;
+    let budget = if room >= TAB_ICON { (room - WIDEST_TRAIL - TRAIL_GAP).max(TAB_ICON) } else { 0.0 };
+    TabIconGroup::fit(icons, budget)
+}
 
 /// A sidebar row's left and right margins in `layout`.
 pub(super) fn sidebar_row_insets(layout: ToolbarLayout) -> (Pixels, Pixels) {
@@ -374,7 +384,11 @@ impl Workspace {
         let unavailable_sessions: usize = groups.iter().map(|g| g.tree.unavailable_sessions).sum();
         let can_retry = groups.iter().any(|g| g.host.is_current && g.tree.unavailable_sessions > 0);
         // Notes that stand in for a session's tabs start where tab titles do.
-        let title_x = ROW_PAD + if self.settings.show_tab_icons > 0 { TAB_ICON + ROW_GAP } else { 0.0 };
+        let row_width = (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32();
+        let placeholders = [None];
+        let placeholder_icons = if self.settings.show_tab_icons > 0 { &placeholders[..] } else { &[] };
+        let title_x =
+            ROW_PAD + row_icon_group(placeholder_icons, row_width, TAB_CLOSE_SIDE, false).width_with_gap(ROW_GAP);
 
         let view_h = self.sidebar_scroll.bounds().size.height.as_f32();
         let offset_y = LIST_TOP + self.sidebar_scroll.offset().y.as_f32();
@@ -632,7 +646,7 @@ impl Workspace {
                             } else {
                                 color(theme.muted)
                             };
-                            let (close, _) = self.sidebar_close_button(host, &s.id, &wid, thover, theme, cx);
+                            let (close, close_width) = self.sidebar_close_button(host, &s.id, &wid, thover, theme, cx);
                             let (sid, go_wid) = (s.id.clone(), wid.clone());
                             let (menu_sid, menu_wid) = (sid.clone(), go_wid.clone());
                             let other_host = (!host.is_current).then(|| host.clone());
@@ -657,10 +671,32 @@ impl Workspace {
                                 crate::terminal_bench::tab(host.is_local, tab_ordinal, &m.tab.name, status.mark);
                                 tab_ordinal += 1;
                             }
-                            let icons = self.tab_icon_group(&m.tab.icons, false, status.mark, theme);
+                            let icons = row_icon_group(&m.tab.icons, row_width, close_width, is_kbd_selected);
+                            let has_focused_pane = if host.is_current {
+                                match self.sidebar_state.tabs_of(&s.id) {
+                                    Some(SessionTabsState::Loaded { tabs, .. }) => {
+                                        tabs.iter().find(|tab| tab.id == wid).is_some_and(|tab| {
+                                            tab.focused_block_id.as_ref().is_some_and(|id| tab.blocks.contains(id))
+                                        })
+                                    }
+                                    _ => false,
+                                }
+                            } else {
+                                self.observed_tab(&host.canonical, &s.id, &wid).is_some_and(|(tab, _)| {
+                                    tab.focused_block_id.as_ref().is_some_and(|id| tab.blocks.contains(id))
+                                })
+                            };
+                            let icon_group = icons.element(
+                                theme,
+                                IconFocus { tab_active: false, pane_focused: has_focused_pane },
+                                status.mark,
+                                self.tab_icon_style(),
+                                1.0,
+                                clock.is_some(),
+                            );
                             let label = sidebar_tab_label(&m.tab.name, &m.match_positions, base_color, theme);
                             let label = self.status_title(&m.tab.name, label, &status, clock).text_color(base_color);
-                            let label = self.with_status_trail(label, &status, m.tab.icons.is_empty(), clock, theme);
+                            let label = self.with_status_trail(label, &status, icons.status_in_trail(), clock, theme);
                             let card_source = if host.is_current {
                                 crate::tab_card::Source::Session {
                                     session: s.id.clone().into(),
@@ -685,7 +721,7 @@ impl Workspace {
                                             .border_1()
                                             .border_color(alpha(theme.accent, 0.55))
                                     })
-                                    .children(icons)
+                                    .children(icon_group)
                                     .child(label)
                                     .child(close)
                                     .when(host.is_current, |d| {
@@ -794,12 +830,14 @@ impl Workspace {
                         let (control, close_width, presented) =
                             self.sidebar_tab_control(host, &s.id, &wid, hover, theme, cx);
                         let clock = row_visible(y, row_h).then_some(now);
-                        let status = self
-                            .snapshot()
-                            .window(&wid)
-                            .filter(|_| width > 1.0)
-                            .map(|w| self.tab_status(w.raw()))
-                            .unwrap_or_default();
+                        let tab = self.snapshot().window(&wid);
+                        let has_focused_pane = tab.is_some_and(|tab| {
+                            tab.focused_block_id()
+                                .is_some_and(|id| !id.is_empty() && tab.blocks().any(|b| b.id() == Some(id)))
+                        });
+                        let status = tab.filter(|_| width > 1.0).map(|w| self.tab_status(w.raw())).unwrap_or_default();
+                        let icons = row_icon_group(&m.tab.icons, row_width, close_width, is_kbd_selected);
+                        let status_in_trail = icons.status_in_trail();
                         #[cfg(feature = "terminal-bench")]
                         if clock.is_some() {
                             crate::terminal_bench::tab(host.is_local, tab_ordinal, &m.tab.name, status.mark);
@@ -832,11 +870,11 @@ impl Workspace {
                             animating,
                             cx,
                         );
-                        let label = self.with_status_trail(label, &status, m.tab.icons.is_empty(), clock, theme);
+                        let label = self.with_status_trail(label, &status, status_in_trail, clock, theme);
                         let hint = tab_shortcuts.get(&wid).and_then(|key| {
                             let reserved = ROW_PAD + close_width + ROW_GAP;
-                            let trail = crate::tab_status::trail_width(&status, m.tab.icons.is_empty());
-                            let trail_space = if trail > 0.0 { trail + crate::tab_status::TRAIL_GAP } else { 0.0 };
+                            let trail = crate::tab_status::trail_width(&status, status_in_trail);
+                            let trail_space = if trail > 0.0 { trail + TRAIL_GAP } else { 0.0 };
                             let badge_right = if hover > 0.0 { reserved + trail_space } else { ROW_PAD };
                             let title = tab_title_width(
                                 &m.tab.name,
@@ -845,11 +883,9 @@ impl Workspace {
                                 if m.match_positions.is_empty() { FontWeight::NORMAL } else { FontWeight::BOLD },
                                 window,
                             )?;
-                            let lead = ROW_PAD
-                                + crate::toolbar::tab_icons_width(m.tab.icons.len())
-                                + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
-                            let title_column =
-                                (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32() - lead - reserved;
+                            let lead = ROW_PAD + icons.width_with_gap(ROW_GAP);
+                            let edges = if is_kbd_selected { 2.0 } else { 0.0 };
+                            let title_column = row_width - edges - lead - reserved;
                             let slack = title_column - title - ROW_GAP;
                             let free = if hover > 0.0 {
                                 slack - trail_space
@@ -872,10 +908,14 @@ impl Workspace {
                                 .when(is_kbd_selected, |d| {
                                     d.bg(alpha(theme.accent, 0.16)).border_1().border_color(alpha(theme.accent, 0.55))
                                 })
-                                .children(
-                                    self.tab_icon_group(&m.tab.icons, is_active, status.mark, theme)
-                                        .map(|d| d.when(presented, |d| d.opacity(0.55))),
-                                )
+                                .children(icons.element(
+                                    theme,
+                                    IconFocus { tab_active: is_active, pane_focused: has_focused_pane },
+                                    status.mark,
+                                    self.tab_icon_style(),
+                                    if presented { 0.55 } else { 1.0 },
+                                    clock.is_some(),
+                                ))
                                 .child(if presented {
                                     div().flex_1().min_w_0().opacity(0.55).child(label).into_any_element()
                                 } else {
@@ -955,7 +995,7 @@ impl Workspace {
         }
 
         if activity_open {
-            rows = self.sidebar_activity_rows(theme, now, cx);
+            rows = self.sidebar_activity_rows(row_width, theme, now, cx);
         }
 
         if filtering && rows.is_empty() {
