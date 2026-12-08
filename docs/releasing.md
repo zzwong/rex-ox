@@ -86,9 +86,10 @@ For example, version `1.0.0` uses the tag `v1.0.0`. Pick the number as
 **`v1.0.0` is source only.** Pushing a version or rehearsal tag runs CI.
 It does not start a package build. **Linux release candidate** builds and
 qualifies packages when dispatched manually. If signing is enabled, it
-pauses for approval to sign the three manifests. A separate approval can
-create an unpublished draft. The workflow cannot publish the draft and
-does not change the shipped installer.
+pauses for approval to sign the three manifests. If draft creation is also
+enabled, a separate approval can create an unpublished draft. The workflow
+does not publish the draft, edit or delete existing releases, or change
+the shipped installer.
 
 1. Review the exact commit on protected `main`. Require tag rulesets that
    restrict creation, updates, and deletion for rehearsal and release tags.
@@ -158,12 +159,21 @@ rechecks the tag, admitted CI, candidate attempt, environment approval,
 and manifest digests. If a check fails, run a new candidate, review it,
 and approve it again. Do not rerun the signing job alone.
 
-After verifying the three proofs, the signing job uses GitHub build
-provenance to attest the four package digests from the verified manifests.
-It does this in both modes without downloading the packages. For an extra
-check on a local package, run `gh attestation verify <package> --repo zzwong/rex-ox`.
-The Sigstore installer candidate trusts the signed manifests, not the
-GitHub attestations. The shipped checksum installer stays unchanged.
+After verifying the three proofs, the signing job creates GitHub build
+provenance attestations for the four package digests from the verified
+manifests. It does this in both modes without downloading the packages.
+For an extra check on a local package, substitute the package filename
+for `PACKAGE` and the exact release version for `VERSION`:
+
+```sh
+gh attestation verify PACKAGE --repo zzwong/rex-ox \
+    --signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml \
+    --source-ref refs/tags/vVERSION
+```
+
+Rehearsal builds carry attestations for rehearsal refs, which this command
+rejects. The Sigstore installer candidate trusts the signed manifests, not
+the GitHub attestations. The shipped checksum installer stays unchanged.
 
 The rehearsal summary records the bundle media type, log entry count,
 kind, and version, and whether a signed entry timestamp (SET), inclusion
@@ -223,6 +233,11 @@ at `rekor.sigstore.dev`, with no RFC 3161 timestamp authority.
 
 ### Approve a Linux release draft
 
+Draft creation stays blocked until reviewed recipient signature
+verification instructions replace the placeholder in the release notes
+source. That change needs an approved production installer policy. Do not
+fill the placeholder by editing a draft.
+
 Leave `ENABLE_BINARY_DRAFTS` unset to skip draft creation. Before setting
 it to `true`, qualify the complete hosted rehearsal. Check that **Verify
 signed release inventory** lists 14 proposed attachments and the notes,
@@ -245,22 +260,32 @@ The job refuses an inventory carried over from an earlier attempt.
    release draft** only for that run attempt and inventory. Do not create
    a release for the same tag in parallel.
 3. Open the draft link only after the job reports successful read-back.
-   Check that the tag and notes match your review. Verify all 14 attachments
-   again just before using **Publish release**. With authenticated GitHub
-   access, `gh api --paginate 'repos/zzwong/rex-ox/releases/RELEASE_ID/assets'`
-   lists asset IDs, names, sizes and service digests. If a digest is
-   missing, download that asset by ID with
-   `gh api -H 'Accept: application/octet-stream' 'repos/zzwong/rex-ox/releases/assets/ASSET_ID' > FILE`
-   and run `sha256sum FILE`. Substitute the audited ID and filename. Compare
-   each digest, size and name to the inventory. Confirm the exact tag and
-   `draft: true` with `gh api repos/zzwong/rex-ox/releases/RELEASE_ID`.
-   Check that the live tag still resolves to the reviewed commit. Run
-   `git ls-remote https://github.com/zzwong/rex-ox.git refs/tags/TAG 'refs/tags/TAG^{}'`
-   with the exact version tag. Compare the peeled SHA (`^{}`) if present,
-   or the tag SHA otherwise.
-4. Review the populated notes and complete the recipient verification and
-   redistribution checks. Only the maintainer publishes. The first
-   production check stops at successful draft read-back.
+   The job downloads and hashes all 14 attachments by ID during read-back.
+   Review the populated notes and complete the recipient verification and
+   redistribution checks. The first production check stops here.
+4. Before using **Publish release**, check the draft's tag, `draft: true`
+   state, title, notes, live tag, and all 14 attachments against the
+   inventory. With authenticated GitHub access, substitute `RELEASE_ID`,
+   `ASSET_ID`, `FILE`, and `TAG`:
+
+   ```sh
+   gh api --paginate 'repos/zzwong/rex-ox/releases/RELEASE_ID/assets'
+   gh api repos/zzwong/rex-ox/releases/RELEASE_ID
+   git ls-remote https://github.com/zzwong/rex-ox.git \
+       refs/tags/TAG 'refs/tags/TAG^{}'
+   ```
+
+   Compare each asset's name, size, and service digest to the inventory.
+   If a service digest is missing, download that asset by ID and hash it:
+
+   ```sh
+   gh api -H 'Accept: application/octet-stream' \
+       'repos/zzwong/rex-ox/releases/assets/ASSET_ID' > FILE
+   sha256sum FILE
+   ```
+
+   Compare the peeled SHA (`^{}`) if present, or the tag SHA otherwise, to
+   the reviewed commit. Only the maintainer publishes.
 
 The attachment set is two tarballs, one RPM, one `.deb`, their four
 single-package checksum files, three manifests and three Sigstore proof
@@ -274,8 +299,8 @@ interruption can leave an incomplete draft. Check the returned release ID
 with authenticated access. If there is no confirmed ID, list all releases,
 including drafts, and check for that tag. Do not retry a request with an
 unknown outcome. Do not rerun against the draft, change its attachments,
-delete it automatically, or publish it. Hold it for investigation and use
-a new version if needed.
+delete it, or publish it. Hold it for investigation and use a new version
+if needed.
 
 The workflow serializes dispatches for the same tag. It cannot prevent a
 separate writer from creating or changing a release. The job token has

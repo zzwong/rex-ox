@@ -14,7 +14,7 @@ check_environment() {
         release) environment=release-sign pattern='v*' ;;
         rehearse) environment=rehearsal-sign pattern='rehearsal-linux-*' ;;
         draft) environment=release-draft pattern='v*' ;;
-        *) refuse 'Choose rehearsal signing, release signing or release drafting.' ;;
+        *) refuse 'Choose rehearse, release, or draft.' ;;
     esac
     # A named environment alone is not an approval gate. GitHub can create
     # a missing one with no protection rules when the deployment starts.
