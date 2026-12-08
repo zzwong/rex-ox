@@ -781,7 +781,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn the_highlighted_tab_keeps_its_marks_real_pane_and_tab_focus() {
-        use crate::{marks, settings::TabIconColor, toolbar::icon_tinted};
+        use crate::{settings::TabIconColor, toolbar::icon_tinted};
         use rex_core::program::Program;
 
         use crate::shell_roles::ShellRole;
@@ -810,13 +810,13 @@ mod tests {
         assert_eq!(highlighted, 1);
         let tile = places[highlighted].tile.as_ref().unwrap();
         for (mode, expected) in [
-            (TabIconColor::Always, marks::Presentation::Artwork),
-            (TabIconColor::ActiveOnly, marks::Presentation::Terminal),
-            (TabIconColor::ActivePanes, marks::Presentation::Terminal),
-            (TabIconColor::Never, marks::Presentation::Terminal),
+            (TabIconColor::Always, true),
+            (TabIconColor::ActiveOnly, false),
+            (TabIconColor::ActivePanes, false),
+            (TabIconColor::Never, false),
         ] {
             let allowed = icon_tinted(mode, tile.focus.tab_active, tile.focus.pane_focused);
-            assert_eq!(marks::presentation(Program::Lua, allowed), expected);
+            assert_eq!(allowed, expected);
         }
     }
 

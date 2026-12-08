@@ -8,7 +8,7 @@ launch is source only; older entries describe development before that launch.
 ### Added
 
 - Install or upgrade both clients with the one-line installer in the README.
-- Recognised programs with official color logos show them when **Use color for tab icons** allows color. Turning color off shows the monochrome program icon. 126 more terminal programs are recognised, including Hermes Agent, Lua, Node.js and Bun, and show their icons in tabs, the sidebar and panes.
+- Program icons use wide, rounded tiles in tabs, the sidebar, pane headers and **Go to Anything**. **Use color for tab icons** gives each program its own gradient and switches to a neutral tile when color is off. Rex Ox recognises 126 more terminal programs.
 - Tabs and panes use distinct shell icons for common commands such as `man`, `top` and `wget`.
 
 ### Changed

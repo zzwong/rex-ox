@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
     AppContext as _, Context, DevicePixels, IntoElement, Render, ScaledPixels, Styled, TestAppContext, TestDispatcher,
-    canvas, px, size,
+    canvas, point, px, size,
 };
 
 use super::*;
@@ -41,10 +41,60 @@ fn rejects_broken_empty_or_external_artwork() {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/><image href="file:///unavailable.svg"/></svg>"#,
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/><use href="#missing"/></svg>"##,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/><text>Font required</text></svg>"#,
+        r#"<svg width="12" height="12"><rect width="12" height="12"/><script/></svg>"#,
     ] {
         assert!(parse(svg.as_bytes(), false).and_then(|tree| raster(&tree, 12)).is_none(), "{svg}");
     }
     assert!(raster(&parse(UNEQUAL, false).unwrap(), 0).is_none());
+}
+
+#[::core::prelude::v1::test]
+fn btop_uses_root_dimensions_without_a_view_box() {
+    let art = spec(Program::Btop).colour.as_ref().unwrap();
+    let tree = parse(art.bytes, false).unwrap();
+    assert_eq!((tree.size().width(), tree.size().height()), (90., 90.));
+    let b = 72;
+    let pixels = raster(&tree, b).unwrap();
+    let sample = |x, y| pixels.as_chunks::<4>().0[y * b as usize + x];
+    assert_eq!(sample(0, 6), [0; 4]);
+    assert_eq!(sample(20, 6), [0, 0, 255, 255]);
+    assert_eq!(sample(20, 19), [0, 0, 215, 255]);
+    assert_eq!(sample(71, 6), [0; 4]);
+}
+
+#[::core::prelude::v1::test]
+fn tilt_paths_inherit_no_fill_from_the_root() {
+    let art = spec(Program::Tilt).colour.as_ref().unwrap();
+    let tree = parse(art.bytes, false).unwrap();
+    let b = 72;
+    let pixels = raster(&tree, b).unwrap();
+    let sample = |x, y| pixels.as_chunks::<4>().0[y * b as usize + x];
+    for (x, y) in [(0, 0), (0, 71), (71, 0), (71, 71)] {
+        assert_eq!(sample(x, y), [0; 4]);
+    }
+    assert_eq!(sample(36, 36), [49, 186, 32, 255]);
+    assert_eq!(sample(21, 21), [255; 4]);
+}
+
+#[::core::prelude::v1::test]
+fn every_program_tile_has_its_chosen_glyph_asset() {
+    use super::super::{
+        has_artwork, load, path,
+        tiles::{Glyph, Tile, tile},
+    };
+
+    // The exhaustive match requires a row for every variant.
+    assert_eq!(Program::ALL.len(), 210);
+    for p in Program::ALL {
+        let Tile { top, bottom, glyph } = tile(p);
+        assert!(top <= 0xffffff && bottom <= 0xffffff, "{} has a non-RGB tile colour", p.key());
+        match glyph {
+            Glyph::Colour => assert!(has_artwork(p), "{} needs colour artwork", p.key()),
+            Glyph::White | Glyph::Dark => assert!(path(p).and_then(load).is_some(), "{} needs a mask", p.key()),
+        }
+    }
+    assert_eq!(tile(Program::Lua).glyph, Glyph::Colour);
+    assert_eq!(path(Program::Lua), None);
 }
 
 #[::core::prelude::v1::test]
@@ -107,12 +157,12 @@ fn lua_carrier_keeps_its_reviewed_image_and_is_not_a_mask() {
 }
 
 #[::core::prelude::v1::test]
-fn all_device_buckets_use_ceil_and_cap() {
-    assert_eq!(BUCKETS.map(|b| bucket(b as f32 / SIDE)), BUCKETS);
-    assert_eq!(bucket(1.0 + f32::EPSILON), 15);
-    assert_eq!(bucket(1.26), 18);
-    assert_eq!(bucket(7.0), 96);
-    assert_eq!(bucket(10.0), 96);
+fn device_buckets_round_up_to_the_next_bucket_and_cap() {
+    assert_eq!(BUCKETS.map(bucket), BUCKETS);
+    assert_eq!(bucket(13), 15);
+    assert_eq!(bucket(16), 18);
+    assert_eq!(bucket(60), 72);
+    assert_eq!(bucket(120), 96);
 }
 
 #[::core::prelude::v1::test]
@@ -135,7 +185,7 @@ fn same_frame_fallback_can_follow_atlas_failure_without_discarding_the_raster() 
     });
 }
 
-struct Logo(Rc<Cell<bool>>);
+struct Logo(Rc<Cell<bool>>, f32);
 
 impl Render for Logo {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -143,20 +193,22 @@ impl Render for Logo {
         canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                if super::super::presentation(Program::Lua, allowed) == super::super::Presentation::Artwork {
+                if allowed {
                     paint(Program::Lua, bounds, window, cx);
                 }
             },
         )
-        .size(px(SIDE))
+        .size(px(self.1))
     }
 }
 
 #[::core::prelude::v1::test]
 fn scene_uses_shared_stable_frames_at_each_scale() {
+    const SIDE: f32 = 12.0;
+
     let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
     let allowed = Rc::new(Cell::new(false));
-    let denied = cx.add_window(|_, _| Logo(Rc::new(Cell::new(false))));
+    let denied = cx.add_window(|_, _| Logo(Rc::new(Cell::new(false)), SIDE));
     cx.update_window(denied.into(), |_, window, cx| {
         window.draw(cx).clear(cx);
         assert!(window.painted_polychrome_sprites().is_empty());
@@ -164,18 +216,18 @@ fn scene_uses_shared_stable_frames_at_each_scale() {
     })
     .unwrap();
 
-    let first = cx.add_window(|_, _| Logo(allowed.clone()));
-    let second = cx.add_window(|_, _| Logo(allowed.clone()));
+    let first = cx.add_window(|_, _| Logo(allowed.clone(), SIDE));
+    let second = cx.add_window(|_, _| Logo(allowed.clone(), SIDE));
     cx.simulate_window_scale_factor_change(first.into(), 1.0);
     cx.simulate_window_scale_factor_change(second.into(), 1.0);
     allowed.set(true);
     let check_scene = |cx: &mut TestAppContext, handle, expected: Option<(f32, i32)>| {
         cx.update_window(handle, |_, window, _| {
             let sprites = window.painted_polychrome_sprites();
-            if let Some((scale, b)) = expected {
-                let [sprite] = sprites else { panic!("expected one artwork sprite at {scale}x") };
+            if let Some((side, b)) = expected {
+                let [sprite] = sprites else { panic!("expected one artwork sprite at {side} device pixels") };
                 assert_eq!(sprite.tile.bounds.size, size(DevicePixels(b), DevicePixels(b)));
-                assert_eq!(sprite.bounds.size, size(ScaledPixels(SIDE * scale), ScaledPixels(SIDE * scale)));
+                assert_eq!(sprite.bounds.size, size(ScaledPixels(side), ScaledPixels(side)));
                 assert_eq!(sprite.opacity, 1.0);
                 assert!(!sprite.grayscale.as_bool());
             } else {
@@ -198,8 +250,8 @@ fn scene_uses_shared_stable_frames_at_each_scale() {
     cx.run_until_parked();
     // Inspect the scenes after GPUI processes the completion, without asking
     // for a draw. A cache fill alone doesn't invalidate either window.
-    check_scene(&mut cx, first.into(), Some((1., 12)));
-    check_scene(&mut cx, second.into(), Some((1., 12)));
+    check_scene(&mut cx, first.into(), Some((SIDE, 12)));
+    check_scene(&mut cx, second.into(), Some((SIDE, 12)));
     let image_at = |cx: &TestAppContext, b| cx.update(|cx| Artwork::frame((Program::Lua, b), cx).unwrap());
     let original = image_at(&cx, 12);
     for (scale, b) in [(1.25, 15), (1.5, 18), (2., 24), (1., 12)] {
@@ -209,9 +261,24 @@ fn scene_uses_shared_stable_frames_at_each_scale() {
             cx.run_until_parked();
         }
         let cached = image_at(&cx, b as u32);
-        draw(&mut cx, first.into(), Some((scale, b)));
-        draw(&mut cx, second.into(), Some((1., 12)));
+        draw(&mut cx, first.into(), Some((SIDE * scale, b)));
+        draw(&mut cx, second.into(), Some((SIDE, 12)));
         assert_eq!(cached.id, image_at(&cx, b as u32).id);
     }
     assert_eq!(original.id, image_at(&cx, 12).id);
+
+    cx.update_window(first.into(), |_, window, _| {
+        // The same fractional size can snap to either 12 or 13 device pixels.
+        let mut bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(12.125), px(12.)) };
+        assert_eq!(key_for_bounds(Program::Lua, bounds, window), (Program::Lua, 12));
+        bounds.origin.x = px(0.4375);
+        assert_eq!(key_for_bounds(Program::Lua, bounds, window), (Program::Lua, 15));
+    })
+    .unwrap();
+
+    let gallery = cx.add_window(|_, _| Logo(allowed.clone(), 48. * 0.62));
+    cx.simulate_window_scale_factor_change(gallery.into(), 2.0);
+    draw(&mut cx, gallery.into(), None);
+    cx.run_until_parked();
+    draw(&mut cx, gallery.into(), Some((60., 72)));
 }

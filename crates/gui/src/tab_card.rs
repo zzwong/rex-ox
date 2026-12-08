@@ -118,7 +118,7 @@ impl Workspace {
             .into_iter()
             .map(|line| match line {
                 RowLine::Process { text, progress } => tooltip::Line {
-                    icon: self.tab_glyph(self.activity.tab_mark(block).as_ref(), focus, theme),
+                    icon: self.tab_card_icon(self.activity.tab_mark(block).as_ref(), focus, theme),
                     text: text.into(),
                     detail: None,
                     progress,
@@ -210,7 +210,7 @@ impl Workspace {
         theme: &Theme,
     ) -> tooltip::Line {
         tooltip::Line {
-            icon: self.tab_glyph(mark.as_ref(), focus, theme),
+            icon: self.tab_card_icon(mark.as_ref(), focus, theme),
             text: text.into(),
             detail: dir.map(Into::into),
             progress: None,

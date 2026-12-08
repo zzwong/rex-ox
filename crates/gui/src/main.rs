@@ -60,6 +60,7 @@ mod open_download;
 mod palette;
 mod pane_decor;
 mod popover;
+mod program_gallery;
 mod qr;
 mod remote;
 mod rename;
@@ -212,6 +213,12 @@ fn main() -> Result<ExitCode> {
             _ if target.is_none() => target = Some(a),
             _ => bail!("too many arguments\n\n{USAGE}"),
         }
+    }
+
+    if std::env::var_os("REX_GUI_PROGRAM_GALLERY").is_some_and(|value| value == "1") {
+        // SAFETY: No threads have started, so the platform can take WAYLAND_SOCKET.
+        let platform = unsafe { gpui_linux::current_platform_with_startup_token(false, activation_token) };
+        return Ok(program_gallery::run(gpui_kit::Application::with_platform(platform)));
     }
 
     let scope = if new_process || settings_section.is_some() {

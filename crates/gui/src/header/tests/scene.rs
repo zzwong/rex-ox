@@ -69,7 +69,7 @@ impl Render for HeaderScene {
                 .child(
                     div()
                         .absolute()
-                        .left(px(-16.0))
+                        .left(px(-18.0))
                         .top(px(0.0))
                         .w(px(440.0))
                         .h_full()
@@ -81,7 +81,14 @@ impl Render for HeaderScene {
 
 fn header_glyphs(glyphs: &[MonochromeSprite], pane: Bounds<Pixels>, scale: f32) -> Vec<(usize, &MonochromeSprite)> {
     let center = title_icon(bar(pane)).center().scale(scale);
-    glyphs.iter().enumerate().filter(|(_, glyph)| glyph.bounds.center() == center).collect()
+    glyphs
+        .iter()
+        .enumerate()
+        .filter(|(_, glyph)| {
+            let delta = glyph.bounds.center() - center;
+            delta.x.as_f32().abs() <= 1.0 && delta.y.as_f32().abs() <= 1.0
+        })
+        .collect()
 }
 
 #[::core::prelude::v1::test]
@@ -95,7 +102,11 @@ fn lua_header_paints_failed_fallback_and_ready_artwork_above_the_veil() {
     let window = app
         .open_window(size(px(500.0), px(200.0)), |window, cx| {
             gpui_kit::init(cx);
-            fail_raster_for_test(Program::Lua, window, cx);
+            let bounds = window.pixel_snap_bounds(Bounds {
+                origin: Point::default(),
+                size: tile_paint::dimensions(TITLE_TILE_HEIGHT),
+            });
+            fail_raster_for_test(Program::Lua, tile_paint::glyph_bounds(bounds, 0.62, window), window, cx);
             let workspace = cx.new(|cx| {
                 let mut ws = test_workspace_root(rt.handle(), window, cx);
                 seed_workspace(&mut ws);
@@ -114,7 +125,6 @@ fn lua_header_paints_failed_fallback_and_ready_artwork_above_the_veil() {
             let root = root.downcast::<HeaderScene>().unwrap();
             let ws = root.read(cx).0.read(cx);
             let pane = ws.painted_bounds(LUA).expect("painted Lua pane");
-            let shell = ws.painted_bounds(SHELL).expect("painted shell pane");
             let scale = window.scale_factor();
             let fade = f32::from(FADE) / 100.0 * if ws.theme.dark { 1.0 } else { 0.6 };
             let clip = pane.intersect(&stage_clip()).scale(scale);
@@ -122,18 +132,17 @@ fn lua_header_paints_failed_fallback_and_ready_artwork_above_the_veil() {
             let (bounds, mask, sprite) = if ready {
                 let [logo] = scene.artwork.as_slice() else { panic!("expected one Lua artwork sprite") };
                 assert!(glyphs.is_empty(), "ready artwork replaces the fallback");
-                assert_eq!(logo.bounds.center(), title_icon(bar(pane)).center().scale(scale));
-                assert_eq!(logo.bounds.size, size(px(marks::SIDE), px(marks::SIDE)).scale(scale));
+                let tile =
+                    tile_paint::centered(title_icon(bar(pane)), tile_paint::dimensions(TITLE_TILE_HEIGHT), window);
+                let expected = tile_paint::glyph_bounds(tile, 0.62, window).scale(scale);
+                assert_eq!(logo.bounds, expected);
                 assert_eq!(logo.opacity, 1.0);
                 assert!(!logo.grayscale.as_bool());
                 (logo.bounds, logo.content_mask, 0)
             } else {
                 assert!(scene.artwork.is_empty());
                 let [(index, fallback)] = glyphs.as_slice() else { panic!("expected fallback in this frame") };
-                let shell_glyphs = header_glyphs(&scene.glyphs, shell, scale);
-                let [(_, terminal)] = shell_glyphs.as_slice() else { panic!("expected the shell's terminal glyph") };
-                assert_eq!(fallback.tile, terminal.tile);
-                assert_eq!(fallback.color, ink_over_veil(color(ws.theme.muted), ws.theme.chrome, fade));
+                assert_eq!(fallback.color, color(0x171717));
                 (fallback.bounds, fallback.content_mask, *index)
             };
             assert_eq!(mask.bounds, clip);

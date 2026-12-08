@@ -7,11 +7,12 @@
 pub(crate) mod artwork;
 #[cfg(test)]
 pub(crate) mod test_scene;
+pub(crate) mod tile_paint;
+pub(crate) mod tiles;
 
 use gpui_kit::{
-    App, Bounds, Hsla, Pixels, Window,
     component::{Icon, Sizable},
-    point, px, size,
+    px,
 };
 use rex_core::program::Program;
 
@@ -104,21 +105,6 @@ pub(crate) fn has_artwork(p: Program) -> bool {
     spec(p).colour.is_some()
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Presentation {
-    Artwork,
-    Mask,
-    Terminal,
-}
-
-pub(crate) fn presentation(p: Program, allow_colour: bool) -> Presentation {
-    if allow_colour && has_artwork(p) { Presentation::Artwork } else { fallback(p) }
-}
-
-pub(crate) fn fallback(p: Program) -> Presentation {
-    if path(p).is_some() { Presentation::Mask } else { Presentation::Terminal }
-}
-
 /// The ground and ink of an agent's tile in the walkthrough, as the Mac app
 /// draws them: white on the brand's hue, or the brand's own black or white.
 pub fn badge(p: Program) -> Option<(u32, u32)> {
@@ -140,27 +126,8 @@ pub fn tint(p: Program, theme: &Theme, ground: u32) -> u32 {
         .unwrap_or(theme.text)
 }
 
-/// Brand marks fill their square to the edge, where a Lucide outline
-/// leaves a margin, so a mark is drawn smaller than the compact icons it
-/// sits among to look the same size. A multiple of 4 puts the edges of
-/// pixel-grid marks such as Pi's on whole pixels.
-pub const SIDE: f32 = 12.0;
-
 pub fn icon(p: Program, side: f32) -> Icon {
     Icon::default().path(path(p).expect("program has a mask")).with_size(px(side))
-}
-
-/// Paints a mark centred in `area`, for the terminal stage, which paints
-/// directly to the scene.
-pub fn paint(p: Program, area: Bounds<Pixels>, side: f32, ink: Hsla, window: &mut Window, cx: &mut App) {
-    let bounds = centered_square(area, side);
-    let path = path(p).expect("program has a mask");
-    let _ = window.paint_svg(bounds, path.into(), None, Default::default(), ink, cx);
-}
-
-fn centered_square(area: Bounds<Pixels>, side: f32) -> Bounds<Pixels> {
-    let side = px(side);
-    Bounds { origin: area.center() - point(side / 2.0, side / 2.0), size: size(side, side) }
 }
 
 #[cfg(test)]

@@ -440,7 +440,7 @@ impl Workspace {
         }
         // Keep the artwork on this pane's layer so later panes can still cover it.
         if let Some(artwork) = artwork {
-            artwork.paint(veil, window, cx);
+            artwork.paint(window, cx);
         }
         if let Some(pointer) = hint_pointer
             && let Some(site) =
@@ -888,7 +888,7 @@ impl Workspace {
                     alpha(if hot { theme.accent } else { theme.faint }, 0.55 * opacity),
                     BorderStyle::Solid,
                 ));
-                self.paint_shelf_title(r, title, ground, opacity, show_artwork, window, cx);
+                self.paint_shelf_title(r, title, opacity, show_artwork, window, cx);
             };
             for s in shelf.slots() {
                 let (title, opacity, show_artwork) = match &s.target {

@@ -871,7 +871,7 @@ impl Workspace {
                                 window,
                             )?;
                             let lead = ROW_PAD
-                                + tab_icons_width(m.tab.icons.len())
+                                + tab_icons_width(m.tab.icons.len(), icon_step)
                                 + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
                             let title_column =
                                 (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32() - lead - reserved;

@@ -13,16 +13,23 @@ use gpui_kit::{App, Bounds, Global, Pixels, RenderImage, Task, Window, swap_rgba
 use resvg::tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Rect, Transform};
 use rex_core::program::Program;
 
-use super::{SIDE, centered_square, spec};
+use super::spec;
 
 const BUCKETS: [u32; 9] = [12, 15, 18, 24, 30, 36, 48, 72, 96];
 
-fn bucket(scale: f32) -> u32 {
-    let wanted = (SIDE * scale).ceil() as u32;
-    BUCKETS.into_iter().find(|&b| b >= wanted).unwrap_or(BUCKETS[BUCKETS.len() - 1])
+type Key = (Program, u32);
+
+fn bucket(device_side: u32) -> u32 {
+    BUCKETS.into_iter().find(|&b| b >= device_side).unwrap_or(BUCKETS[BUCKETS.len() - 1])
 }
 
-type Key = (Program, u32);
+fn key_for_bounds(p: Program, bounds: Bounds<Pixels>, window: &Window) -> Key {
+    // Match paint_image, which snaps the edges, not the origin and size separately.
+    let width = window.pixel_snap(bounds.right()) - window.pixel_snap(bounds.left());
+    let height = window.pixel_snap(bounds.bottom()) - window.pixel_snap(bounds.top());
+    let side = (f32::from(width.max(height)) * window.scale_factor()).round() as u32;
+    (p, bucket(side))
+}
 
 struct Request {
     key: Key,
@@ -134,19 +141,18 @@ impl Artwork {
 }
 
 #[cfg(test)]
-pub(crate) fn fail_raster_for_test(p: Program, window: &Window, cx: &mut App) {
+pub(crate) fn fail_raster_for_test(p: Program, glyph_bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
     if !cx.has_global::<Artwork>() {
         let cache = Artwork::start(cx);
         cx.set_global(cache);
     }
-    Artwork::finish((p, bucket(window.scale_factor())), None, cx);
+    Artwork::finish(key_for_bounds(p, glyph_bounds, window), None, cx);
 }
 
-/// False means the caller must paint its usual fallback in this frame.
-pub(crate) fn paint(p: Program, area: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> bool {
-    let bounds = centered_square(area, SIDE);
-    paint_ready((p, bucket(window.scale_factor())), cx, |image| {
-        window.paint_image(bounds, bounds, Default::default(), image, 0, false)
+/// Paints artwork into the glyph box. False means the caller must paint its fallback in this frame.
+pub(crate) fn paint(p: Program, glyph_bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+    paint_ready(key_for_bounds(p, glyph_bounds, window), cx, |image| {
+        window.paint_image(glyph_bounds, glyph_bounds, Default::default(), image, 0, false)
     })
 }
 
@@ -178,12 +184,14 @@ fn parse(bytes: &[u8], allow_png: bool) -> Option<usvg::Tree> {
     let xml =
         roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd, ..Default::default() })
             .ok()?;
-    let svg = "http://www.w3.org/2000/svg";
+    const SVG_NS: &str = "http://www.w3.org/2000/svg";
     let internal_ref = |href: &str| {
         href.strip_prefix('#')
             .is_some_and(|id| !id.is_empty() && xml.descendants().any(|target| target.attribute("id") == Some(id)))
     };
-    for node in xml.descendants().filter(|n| n.tag_name().namespace() == Some(svg)) {
+    // usvg also accepts unqualified SVG elements, as found in btop.
+    for node in xml.descendants().filter(|n| n.is_element() && matches!(n.tag_name().namespace(), None | Some(SVG_NS)))
+    {
         let tag = node.tag_name().name();
         if matches!(tag, "text" | "foreignObject" | "script") {
             return None;
@@ -228,6 +236,8 @@ fn parse(bytes: &[u8], allow_png: bool) -> Option<usvg::Tree> {
         },
         ..usvg::Options::default()
     };
+    // Keep the root intact: usvg uses btop's width and height in place of a
+    // viewBox and lets Tilt's paths inherit the root's fill="none".
     let tree = usvg::Tree::from_xmltree(&xml, &options).ok()?;
     (tree.root().has_children() && !unsupported.load(Ordering::Relaxed)).then_some(tree)
 }

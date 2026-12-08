@@ -9,7 +9,7 @@ use rex_core::{program::Program, view::Window as RexWindow};
 
 use crate::{
     icons::{self, IconName},
-    marks::{self, Presentation},
+    marks::tile_paint::{self, ProgramTile},
     motion::{Feel, Spring},
     settings::{HeaderMode, TabIconColor},
     split::{Float, Placement},
@@ -33,7 +33,11 @@ const HOVER_SLACK: f32 = 10.0;
 /// isn't on it.
 const REVEAL: Duration = Duration::from_millis(2600);
 const TITLE_SIZE: f32 = 12.5;
-const TITLE_MIN: f32 = 20.0;
+const TITLE_TILE_HEIGHT: f32 = 16.0;
+const TITLE_ICON_PAD: f32 = 8.0;
+const TITLE_TILE_WIDTH: f32 = (TITLE_TILE_HEIGHT * tile_paint::ASPECT + 0.5) as u32 as f32;
+const TITLE_START: f32 = TITLE_ICON_PAD + TITLE_TILE_WIDTH + 3.0;
+const TITLE_MIN: f32 = TITLE_TILE_WIDTH + 2.0;
 pub(crate) const UI_FONT: &str = ".SystemUIFont";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -390,7 +394,10 @@ fn title_max(title: Bounds<Pixels>, buttons: &[(HeaderBtn, Bounds<Pixels>)]) -> 
 }
 
 fn title_icon(bar: Bounds<Pixels>) -> Bounds<Pixels> {
-    Bounds { origin: bar.origin + point(px(8.0), px(0.0)), size: size(px(18.0), bar.size.height) }
+    Bounds {
+        origin: bar.origin + point(px(TITLE_ICON_PAD), px(0.0)),
+        size: size(px(TITLE_TILE_WIDTH), bar.size.height),
+    }
 }
 
 fn drag_handle_rect(bar: Bounds<Pixels>, max: f32) -> Option<Bounds<Pixels>> {
@@ -400,60 +407,65 @@ fn drag_handle_rect(bar: Bounds<Pixels>, max: f32) -> Option<Bounds<Pixels>> {
     })
 }
 
-enum TitleGlyph {
-    Icon(IconName),
-    Mask(Program, Hsla),
-}
-
-impl TitleGlyph {
-    fn paint(self, slot: Bounds<Pixels>, title_ink: Hsla, veil: Option<(u32, f32)>, window: &mut Window, cx: &mut App) {
-        let washed = |ink| veil.map_or(ink, |(chrome, amount)| ink_over_veil(ink, chrome, amount));
-        match self {
-            Self::Icon(icon) => icons::paint(icon, slot, ICON, washed(title_ink), window, cx),
-            Self::Mask(p, ink) => marks::paint(p, slot, marks::SIDE, washed(ink), window, cx),
-        }
-    }
-}
-
-fn ink_over_veil(ink: Hsla, chrome: u32, amount: f32) -> Hsla {
-    // Match ink under the veil without washing the already veiled paper twice.
-    Hsla { a: ink.a, ..mix(ink, color(chrome), amount) }
-}
-
+#[derive(Clone, Copy)]
 enum TitleIcon {
-    Glyph(TitleGlyph),
-    Artwork(Program, TitleGlyph),
+    Glyph(IconName),
+    Shell { name: IconName, ground: Hsla, edge: Hsla, ink: Hsla },
+    Program(ProgramTile),
     Handle { bounds: Bounds<Pixels>, wash: Hsla, ink: Hsla },
 }
 
 impl TitleIcon {
     fn glyph(name: IconName) -> Self {
-        Self::Glyph(TitleGlyph::Icon(name))
+        Self::Glyph(name)
+    }
+
+    fn shell(name: IconName, theme: &Theme, fade: f32, active: bool) -> Self {
+        Self::Shell {
+            name,
+            ground: alpha(theme.bg, fade),
+            edge: tile_paint::neutral_edge(theme.text, active).opacity(fade),
+            ink: alpha(if active { theme.text } else { theme.muted }, fade),
+        }
+    }
+
+    fn paint(self, slot: Bounds<Pixels>, ink: Hsla, window: &mut Window, cx: &mut App) {
+        let bounds = || tile_paint::centered(slot, tile_paint::dimensions(TITLE_TILE_HEIGHT), window);
+        match self {
+            Self::Glyph(name) => icons::paint(name, slot, ICON, ink, window, cx),
+            Self::Shell { name, ground, edge, ink } => {
+                let bounds = bounds();
+                tile_paint::plate(bounds, ground, edge, window);
+                icons::paint(name, bounds, ICON, ink, window, cx);
+            }
+            Self::Program(tile) => {
+                let bounds = bounds();
+                tile.paint(bounds, window, cx);
+            }
+            Self::Handle { bounds, wash, ink } => {
+                window.paint_quad(fill(bounds, wash).corner_radii(px(BTN / 2.0)));
+                icons::paint(IconName::Move, bounds, ICON, ink, window, cx);
+            }
+        }
     }
 }
 
-/// Paints in its header's slot and clip, but above the pane's local veil.
+/// Paint the brand colours over the inactive pane's local veil.
 pub(crate) struct HeaderArtwork {
-    program: Program,
+    tile: ProgramTile,
     slot: Bounds<Pixels>,
     clip: ContentMask<Pixels>,
-    fallback: TitleGlyph,
-    title_ink: Hsla,
 }
 
 impl HeaderArtwork {
-    pub(crate) fn paint(self, veil: Option<(u32, f32)>, window: &mut Window, cx: &mut App) {
+    pub(crate) fn paint(self, window: &mut Window, cx: &mut App) {
         window.with_content_mask(Some(self.clip), |window| {
-            if !marks::artwork::paint(self.program, self.slot, window, cx) {
-                self.fallback.paint(self.slot, self.title_ink, veil, window, cx);
-            }
+            TitleIcon::Program(self.tile).paint(self.slot, self.tile.ink, window, cx);
         });
     }
 }
 
 struct MarkLook {
-    ground: u32,
-    contrast_bg: Option<HeaderBackdrop>,
     focused: bool,
     fade: f32,
     show_artwork: bool,
@@ -461,32 +473,31 @@ struct MarkLook {
 
 impl MarkLook {
     fn icon(self, p: Program, theme: &Theme, setting: TabIconColor, pane_focused: bool) -> TitleIcon {
-        let allow_colour = crate::toolbar::icon_tinted(setting, true, pane_focused);
-        let glyph = |kind| match kind {
-            Presentation::Mask => {
-                // Mask-only programs follow keyboard focus; artwork follows the tab's focused pane.
-                let mask_colour = if marks::has_artwork(p) {
-                    allow_colour
-                } else {
-                    crate::toolbar::icon_tinted(setting, true, self.focused)
-                };
-                let ink = match setting {
-                    TabIconColor::Never => color(if self.focused { theme.text } else { theme.muted }),
-                    _ if !mask_colour => color(theme.muted),
-                    _ => alpha(marks::tint(p, theme, self.ground), if self.focused { 1.0 } else { 0.8 }),
-                };
-                let mut ink = header_ink(ink, self.contrast_bg, 3.0);
-                ink.a *= self.fade;
-                TitleGlyph::Mask(p, ink)
-            }
-            Presentation::Terminal => TitleGlyph::Icon(IconName::Terminal),
-            Presentation::Artwork => unreachable!("artwork is not a fallback glyph"),
-        };
-        match marks::presentation(p, allow_colour && self.show_artwork && self.fade >= 1.0) {
-            Presentation::Artwork => TitleIcon::Artwork(p, glyph(marks::fallback(p))),
-            kind => TitleIcon::Glyph(glyph(kind)),
-        }
+        let colour = crate::toolbar::icon_tinted(setting, true, pane_focused);
+        let mut tile = ProgramTile::new(p, theme, colour, self.focused, self.show_artwork);
+        tile.opacity = self.fade;
+        TitleIcon::Program(tile)
     }
+}
+
+pub(crate) fn gallery_icon(
+    theme: &Theme,
+    mark: Option<&crate::activity::TabMark>,
+    style: crate::toolbar::TabIconStyle,
+) -> Div {
+    use crate::activity::TabMark;
+    let look = MarkLook { focused: true, fade: 1.0, show_artwork: true };
+    let icon = match mark {
+        Some(TabMark::Known(program)) => look.icon(*program, theme, style.tint, true),
+        Some(TabMark::Shell(role)) => TitleIcon::shell(role.icon(), theme, 1.0, true),
+        Some(TabMark::Block(view)) => TitleIcon::glyph(crate::block_view::icon(*view)),
+        None => TitleIcon::shell(IconName::Terminal, theme, 1.0, true),
+    };
+    let ink = color(theme.text);
+    div()
+        .w(px(TITLE_TILE_WIDTH))
+        .h(px(HEADER))
+        .child(canvas(|_, _, _| (), move |slot, (), window, cx| icon.paint(slot, ink, window, cx)).size_full())
 }
 
 fn title_line(
@@ -496,8 +507,8 @@ fn title_line(
     max: f32,
     window: &mut Window,
 ) -> Option<(Point<Pixels>, ShapedLine)> {
-    let at = bar.origin + point(px(29.0), px(0.0));
-    fitted(title, px(TITLE_SIZE), ink, FontWeight::MEDIUM, max - 19.0, window).map(|line| (at, line))
+    let at = bar.origin + point(px(TITLE_START), px(0.0));
+    fitted(title, px(TITLE_SIZE), ink, FontWeight::MEDIUM, max - TITLE_TILE_WIDTH - 1.0, window).map(|line| (at, line))
 }
 
 /// The icon and title at a bar's left, in no more than `max` width.
@@ -515,16 +526,9 @@ fn paint_title(
     }
     let slot = title_icon(bar);
     let artwork = match icon {
-        TitleIcon::Artwork(program, fallback) => {
-            Some(HeaderArtwork { program, slot, clip: window.content_mask(), fallback, title_ink: ink })
-        }
-        TitleIcon::Glyph(glyph) => {
-            glyph.paint(slot, ink, None, window, cx);
-            None
-        }
-        TitleIcon::Handle { bounds, wash, ink } => {
-            window.paint_quad(fill(bounds, wash).corner_radii(px(BTN / 2.0)));
-            icons::paint(IconName::Move, bounds, ICON, ink, window, cx);
+        TitleIcon::Program(tile) if tile.colour => Some(HeaderArtwork { tile, slot, clip: window.content_mask() }),
+        _ => {
+            icon.paint(slot, ink, window, cx);
             None
         }
     };
@@ -558,10 +562,17 @@ impl Workspace {
         if view != rex_core::block_view::View::Terminal {
             return None;
         }
-        let p = match self.activity.tab_mark(block)? {
-            crate::activity::TabMark::Known(program) => program,
-            crate::activity::TabMark::Shell(role) => return Some(TitleIcon::glyph(role.icon())),
-            crate::activity::TabMark::Block(_) => return None,
+        use crate::activity::TabMark;
+        let p = match self.activity.tab_mark(block) {
+            Some(TabMark::Known(program)) => program,
+            Some(TabMark::Block(_)) => return None,
+            mark => {
+                let name = match mark {
+                    Some(TabMark::Shell(role)) => role.icon(),
+                    _ => IconName::Terminal,
+                };
+                return Some(TitleIcon::shell(name, &self.theme, look.fade, look.focused));
+            }
         };
         let setting = self.settings.tab_icon_color;
         // The tab's focused pane determines colour, not the shelf's representative or window focus.
@@ -575,7 +586,6 @@ impl Workspace {
         &self,
         r: Bounds<Pixels>,
         title: ShelfTitle<'_>,
-        ground: u32,
         opacity: f32,
         show_artwork: bool,
         window: &mut Window,
@@ -584,7 +594,7 @@ impl Workspace {
         let (title, icon) = match title {
             ShelfTitle::Block(block) => {
                 let p = self.block_presentation(block);
-                let look = MarkLook { ground, contrast_bg: None, focused: true, fade: opacity, show_artwork };
+                let look = MarkLook { focused: true, fade: opacity, show_artwork };
                 let icon = self.header_mark(block, p.view, look).unwrap_or(TitleIcon::glyph(p.icon));
                 (p.title, icon)
             }
@@ -595,7 +605,7 @@ impl Workspace {
         if let Some(artwork) =
             paint_title(bar, &title, icon, alpha(self.theme.text, opacity), r.size.width.as_f32() - 18.0, window, cx)
         {
-            artwork.paint(None, window, cx);
+            artwork.paint(window, cx);
         }
     }
 
@@ -1035,7 +1045,7 @@ impl Workspace {
             TitleIcon::Handle { bounds, wash: alpha(theme.text, 0.08 * shown), ink }
         } else {
             let show_artwork = show_artwork && (reserved || self.surface.header_shown[block].settled());
-            let look = MarkLook { ground: bg, contrast_bg, focused: is_focus, fade: shown, show_artwork };
+            let look = MarkLook { focused: is_focus, fade: shown, show_artwork };
             self.header_mark(block, presentation.view, look).unwrap_or(TitleIcon::glyph(presentation.icon))
         };
         window.with_content_mask(Some(ContentMask { bounds: r }), |window| {
@@ -1135,7 +1145,7 @@ impl Workspace {
         let contrast_bg = tint.map(|_| HeaderBackdrop { veil, ..HeaderBackdrop::solid(surface) });
         let ink = header_ink(color(if focused { theme.text } else { theme.muted }), contrast_bg, 4.5);
         let animating = self.surface.float_shelf.animating(&f.layer);
-        let look = MarkLook { ground: bg, contrast_bg, focused, fade: 1.0, show_artwork: show_artwork && !animating };
+        let look = MarkLook { focused, fade: 1.0, show_artwork: show_artwork && !animating };
         let icon = self.header_mark(&block, presentation.view, look).unwrap_or(TitleIcon::glyph(presentation.icon));
         let artwork = window.with_content_mask(Some(ContentMask { bounds: f_b }), |window| {
             let artwork = paint_title(layout.title, &presentation.title, icon, ink, title_max, window, cx);
@@ -1167,7 +1177,7 @@ impl Workspace {
             window.paint_quad(fill(hb, alpha(chrome, amount)).corner_radii(top_only));
         }
         if let Some(artwork) = artwork {
-            artwork.paint(veil, window, cx);
+            artwork.paint(window, cx);
         }
     }
 
@@ -1271,9 +1281,9 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn lua_artwork_uses_tab_focus_and_falls_back_to_the_terminal_glyph() {
+    fn header_tiles_follow_tab_focus_and_keep_the_ground_during_motion() {
         let theme = Theme::kiln();
-        let look = || MarkLook { ground: theme.bg, contrast_bg: None, focused: true, fade: 1.0, show_artwork: true };
+        let look = || MarkLook { focused: true, fade: 1.0, show_artwork: true };
         for (setting, pane_focused, eligible) in [
             (TabIconColor::Always, false, true),
             (TabIconColor::ActiveOnly, false, true),
@@ -1281,41 +1291,35 @@ mod tests {
             (TabIconColor::ActivePanes, false, false),
             (TabIconColor::Never, true, false),
         ] {
-            let icon = look().icon(Program::Lua, &theme, setting, pane_focused);
-            if eligible {
-                assert!(matches!(icon, TitleIcon::Artwork(Program::Lua, TitleGlyph::Icon(IconName::Terminal))));
-            } else {
-                assert!(matches!(icon, TitleIcon::Glyph(TitleGlyph::Icon(IconName::Terminal))));
+            for program in [Program::Lua, Program::ClaudeCode] {
+                let TitleIcon::Program(tile) = look().icon(program, &theme, setting, pane_focused) else {
+                    panic!("expected a program tile")
+                };
+                assert_eq!(tile.colour, eligible);
             }
         }
         for moving in [MarkLook { fade: 0.5, ..look() }, MarkLook { show_artwork: false, ..look() }] {
-            let icon = moving.icon(Program::Lua, &theme, TabIconColor::Always, true);
-            assert!(matches!(icon, TitleIcon::Glyph(TitleGlyph::Icon(IconName::Terminal))));
+            let (fade, show_artwork) = (moving.fade, moving.show_artwork);
+            let TitleIcon::Program(tile) = moving.icon(Program::Lua, &theme, TabIconColor::Always, true) else {
+                panic!("expected a program tile")
+            };
+            assert!(tile.colour);
+            assert_eq!(tile.opacity, fade);
+            assert_eq!(tile.show_artwork, show_artwork);
         }
     }
 
     #[::core::prelude::v1::test]
-    fn mask_only_headers_keep_their_focus_ink_and_fade() {
+    fn neutral_header_tiles_keep_their_focus_ink_and_fade() {
         let theme = Theme::kiln();
-        let look = |focused| MarkLook { ground: theme.bg, contrast_bg: None, focused, fade: 0.5, show_artwork: false };
-        let p = Program::ClaudeCode;
-        for (setting, focused, expected) in [
-            (TabIconColor::Always, false, alpha(marks::tint(p, &theme, theme.bg), 0.4)),
-            (TabIconColor::ActivePanes, true, alpha(marks::tint(p, &theme, theme.bg), 0.5)),
-            (TabIconColor::ActivePanes, false, alpha(theme.muted, 0.5)),
-            (TabIconColor::Never, true, alpha(theme.text, 0.5)),
-        ] {
-            let icon = look(focused).icon(p, &theme, setting, false);
-            assert!(matches!(icon, TitleIcon::Glyph(TitleGlyph::Mask(Program::ClaudeCode, ink)) if ink == expected));
-        }
-    }
-
-    #[::core::prelude::v1::test]
-    fn deferred_fallback_washes_ink_without_changing_its_opacity() {
-        let ink = ink_over_veil(alpha(0xff0000, 0.65), 0x0000ff, 0.25).to_rgb();
-        assert_eq!(ink.a, 0.65);
-        for (actual, expected) in [(ink.r, 0.75), (ink.g, 0.0), (ink.b, 0.25)] {
-            assert!((actual - expected).abs() < 1e-6);
+        for (focused, expected) in [(true, theme.text), (false, theme.muted)] {
+            let look = MarkLook { focused, fade: 0.5, show_artwork: false };
+            let TitleIcon::Program(tile) = look.icon(Program::ClaudeCode, &theme, TabIconColor::Never, focused) else {
+                panic!("expected a program tile")
+            };
+            assert_eq!(tile.ink, color(expected));
+            assert_eq!(tile.opacity, 0.5);
+            assert!(!tile.colour);
         }
     }
 
@@ -1456,7 +1460,7 @@ mod tests {
         let title = title_bar(hb, lead, Some(toggle));
         let buttons = button_rects(hb, TILED);
         let handle = drag_handle_rect(title, title_max(title, &buttons)).unwrap();
-        assert_eq!(handle, b(hb.origin.x.as_f32() + lead + 37.0, 3.0, 24.0, 22.0));
+        assert_eq!(handle, b(hb.origin.x.as_f32() + lead + 38.5, 3.0, 24.0, 22.0));
         assert!(!handle.contains(&toggle.center()));
         assert!(handle.right() <= buttons[0].1.origin.x);
 

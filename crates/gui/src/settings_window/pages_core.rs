@@ -2642,7 +2642,7 @@ mod tests {
     };
     use crate::{
         icons::AppIcons,
-        toolbar::{TAB_ICON, fan_step, tab_icons_width},
+        toolbar::{TAB_ICON, TAB_ICON_HEIGHT, fan_step, tab_icons_width},
     };
 
     struct TabIconPreview(Settings);
@@ -2685,10 +2685,12 @@ mod tests {
                     });
                     assert!(tabs[0].right() < tabs[1].left(), "active tab first");
                     assert_eq!(tabs[0].center().y, tabs[1].center().y, "samples share a row");
-                    let side = px(TAB_ICON).scale(window.scale_factor());
+                    let tile_size = size(px(TAB_ICON), px(TAB_ICON_HEIGHT))
+                        .map(|v| window.pixel_snap(v))
+                        .scale(window.scale_factor());
                     let mut tiles = Vec::new();
                     for quad in quads {
-                        if quad.bounds.size == size(side, side) && !tiles.contains(&quad.bounds) {
+                        if quad.bounds.size == tile_size && !tiles.contains(&quad.bounds) {
                             // Rounded tiles can emit several quads for the same bounds.
                             tiles.push(quad.bounds);
                         }
@@ -2699,7 +2701,7 @@ mod tests {
                         assert_eq!(cards.len(), count);
                         if let [lead, .., rear] = cards.as_slice() {
                             assert!(cards.iter().all(|card| card.top() == lead.top()));
-                            let width = px(tab_icons_width(count)).scale(window.scale_factor());
+                            let width = px(tab_icons_width(count, fan_step(window))).scale(window.scale_factor());
                             assert!((rear.right() - lead.left() - width).as_f32().abs() <= 0.5);
                         }
                     }
