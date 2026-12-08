@@ -68,9 +68,10 @@ runs used X11. These checks verified TLS only up to the loopback relay.
 They did not test a Rex server's own TLS endpoint or encryption beyond the
 relay.
 
-Neither the lab nor the loopback tests covered `secp256r1`- or
-`secp384r1`-only peers (which rely on rustls's default HelloRetryRequest
-handling) or TLS 1.2-only peers (which use rustls's default negotiation).
+Neither the lab nor the tests in `crates/core/tests/tls_websocket.rs`
+covered `secp256r1`- or `secp384r1`-only peers (which rely on default
+`rustls` HelloRetryRequest handling) or TLS 1.2-only peers (which use
+default `rustls` negotiation).
 
 ## What each revision changes
 
