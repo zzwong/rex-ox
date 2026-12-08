@@ -10,8 +10,8 @@ not recorded in the crate. The Apache-2.0 crate text does not grant permission
 for the GitHub mark.
 
 The eight hicolor launcher PNGs are sizes of the same robot dinosaur artwork;
-rex-gui also embeds the 256 px PNG for About and the launcher badge. The artwork
-entered the repository in #652, which does not record its source or a licence.
+rex-gui also embeds the 256 px PNG for About and the launcher badge. No source
+or licence is recorded for the artwork.
 The Rex name and the program marks are not licensed as trademarks by this file.
 The Aider placeholder, six Settings glyphs drawn from scratch, and two Settings
 tile masks are repository artwork. The other 16 Settings glyphs have a Fluent
