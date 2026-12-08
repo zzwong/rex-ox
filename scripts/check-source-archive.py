@@ -12,7 +12,7 @@ TERMINAL_MIT = "ad0cf28f3381ca9bb0bf101d127402d44c17bfa0991e1a00bff7ae6679e9dada
 TEXTS = {
     ".github/rust-matcher.LICENSE": "98f373e8b4aa486373ca3832e3095a9823d39a36bd3bad8051b916a5ddbffe5d",
     "crates/gui/assets/glyphs/SOURCES.md": "a415d7644dd27c9012bdd717b4282893ac9cfd13315382f3a54ee1af221a8505",
-    "crates/gui/assets/marks/SOURCES.md": "dac39d57deb5c9d463907473c13e5466a04a360172f8d868f42c2438bb645b6b",
+    "crates/gui/assets/marks/SOURCES.md": "9209e151b1de29fd3bc1cbedd6b90d92f8ff1b61c8f0f7d91ec9e114b037977e",
     "packaging/linux/notices/taffy-0.15.1-LICENSE.txt": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a",
     "packaging/linux/notices/x11-rgb.txt": "eb3b0a2c9810a0a364cd813377713a223651c17ae8be97c62c2e5d680f71f843",
     "vendor/accesskit_atspi_common/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
