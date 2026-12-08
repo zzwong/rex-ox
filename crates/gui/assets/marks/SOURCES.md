@@ -28,7 +28,7 @@ onto each path.
 | `amp.svg` | Amp | Lobe Icons `amp` ([packages/static-svg/icons/amp.svg][lobe]) | MIT; notice below |
 | `antigravity.svg` | Antigravity | Lobe Icons `antigravity` ([packages/static-svg/icons/antigravity.svg][lobe]) | MIT; notice below |
 | `aider.svg` | Aider | Drawn for rex-gui: a geometric lowercase "a", a ring and a stem. Not Aider's logo, which no source here licenses. | Original to this repository, under its terms |
-| `herdr.svg` | herdr | herdr [`assets/logo.svg`][herdr]. Removed the background and baked the transform and scale into the path data. | Apache-2.0; licence below |
+| `herdr.svg` | herdr | herdr [`assets/logo.svg`][herdr]. Removed the background, baked the transform and scale into the path data, and fitted the shape to the square using its bounds. | Apache-2.0; licence below |
 
 [herdr]: https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/assets/logo.svg
 [si]: https://github.com/simple-icons/simple-icons/tree/801eaab5b70f4933137069397ebbd2ce5f9ad56e
