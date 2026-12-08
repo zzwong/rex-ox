@@ -245,7 +245,6 @@ def _require_blob_proof(data):
             and {"certificate", "tlogEntries"} <= material.keys()
             and material.keys() <= {"certificate", "tlogEntries", "timestampVerificationData"}
             and entry["kindVersion"] == {"kind": "hashedrekord", "version": "0.0.1"}
-            and entry["logIndex"] == proof["logIndex"]
             and bool(proof["checkpoint"]["envelope"])
             and bool(entry["inclusionPromise"]["signedEntryTimestamp"])
         )

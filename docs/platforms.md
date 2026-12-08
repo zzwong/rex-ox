@@ -41,8 +41,10 @@ verifies rejection of an unknown issuer and the wrong hostname.
 ## What a Windows build needs
 
 - Provision the pinned Rust target libraries, a target C compiler and
-  archiver for rustls's `ring` provider, and the complete locked Cargo cache.
-  Keep GNU and MSVC results separate.
+  archiver for `aws-lc-sys`, and the complete locked Cargo cache. The
+  `aws-lc-rs` provider enables `prebuilt-nasm` for prebuilt assembly objects
+  on Windows x86-64 when NASM is not available. Keep GNU and MSVC results
+  separate.
 - For GNU, `ghostty-vt-sys 0.9.0+ghostty-vt.1.0.1` selects
   `ghostty-vt-1.0.1-x86_64-windows-gnu.zip`. Put the archive in
   `GHOSTTY_RELEASE_DIR` so the build script can verify it against its bundled
@@ -76,9 +78,9 @@ WebSocket handshake, TLS validation, message limits and revision
 negotiation. Report an unsupported transport for Unix or SSH before any
 discovery, connection or child process. The control, data and terminal
 mirror path can then be verified independently of local peer trust, SSH,
-file transfer and tunnels. A separate entropy change can reuse the existing
-rustls `ring` secure random provider on Windows while preserving the UUID
-format and propagating entropy failure before a mutation.
+file transfer and tunnels. A separate entropy change can use the existing
+`aws-lc-rs` secure random provider on Windows. Preserve the UUID format
+and report entropy failure before sending a mutation.
 
 ## `rex-gui` and GPUI
 

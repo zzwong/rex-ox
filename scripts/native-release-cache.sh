@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 # The native job can discard a partial restore without touching the runner's Cargo home.
 target=target/native-release
 cargo_home=$target/cargo-home
+export AWS_LC_SYS_USE_SYSTEM=0 AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=0
+export AWS_LC_SYS_STATIC=1 AWS_LC_SYS_STATIC_x86_64_unknown_linux_gnu=1
 
 cache_inputs() {
     printf 'target=x86_64-unknown-linux-gnu\nprofile=release\nvt=%s\n' "$1" || return
@@ -30,6 +32,7 @@ cache_inputs() {
     # Ordinary workspace source edits must not create new dependency entries.
     git ls-files --stage -z -- ':(glob)**/Cargo.toml' Cargo.lock .cargo vendor build \
         .github/workflows/package-linux.yml scripts/{build-cache,native-release-cache,package-linux}.sh \
+        packaging/linux/cargo-release.toml \
         rust-toolchain.toml mise.toml
 }
 
@@ -50,8 +53,14 @@ case ${1:-} in
             printf 'paths<<NATIVE_CACHE_PATHS\n%s/release/\n' "$target"
             printf '%s\n' "$cargo_home/registry/" "$cargo_home/git/" 'NATIVE_CACHE_PATHS'
         } >> "$GITHUB_OUTPUT"
-        printf 'CARGO_TARGET_DIR=%s\nCARGO_BUILD_BUILD_DIR=%s\nCARGO_HOME=%s/%s\n' \
-            "$target" "$target" "$PWD" "$cargo_home" >> "$GITHUB_ENV"
+        {
+            printf 'CARGO_TARGET_DIR=%s\nCARGO_BUILD_BUILD_DIR=%s\nCARGO_HOME=%s/%s\n' \
+                "$target" "$target" "$PWD" "$cargo_home"
+            for name in AWS_LC_SYS_USE_SYSTEM AWS_LC_SYS_STATIC; do
+                target_name=${name}_x86_64_unknown_linux_gnu
+                printf '%s=%s\n%s=%s\n' "$name" "${!name}" "$target_name" "${!target_name}"
+            done
+        } >> "$GITHUB_ENV"
         ;;
     restored)
         if [[ ${2:-} == true ]] && git diff --quiet HEAD -- vendor &&

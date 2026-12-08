@@ -763,6 +763,12 @@ exec "{download}" "$@"
         self.assertIn(f"Verified {archive.name}", result.stdout)
         self.assertEqual(list(self.f.root.glob("rex-ox-cosign-*")), [])
 
+    def test_offline_asset_command_from_sharded_log(self):
+        manifest, bundle, archive = self.release(log_index=4_000_000_000)
+        result = self.offline_verify(*self.policy(), manifest, bundle, archive)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Verified {archive.name}", result.stdout)
+
     def build_deb(self, asset, *, description="Synthetic package"):
         package = self.f.root / "deb"
         control = package / "DEBIAN/control"
@@ -904,7 +910,8 @@ exec "{download}" "$@"
         installer = self.render(*self.policy())
         manifest, bundle, _ = self.release()
         valid = bundle.read_bytes()
-        for changed in ("missing proof", "missing timestamp", "proof path", "checkpoint", "SET", "signature", "duplicate"):
+        for changed in ("missing proof", "missing timestamp", "proof path", "checkpoint", "SET", "log index",
+                        "signature", "duplicate"):
             with self.subTest(changed=changed):
                 data = json.loads(valid)
                 entry = data["verificationMaterial"]["tlogEntries"][0]
@@ -919,6 +926,8 @@ exec "{download}" "$@"
                     checkpoint["envelope"] = checkpoint["envelope"].replace(" - 123", " - 456")
                 elif changed == "SET":
                     entry["inclusionPromise"]["signedEntryTimestamp"] = "YQ=="
+                elif changed == "log index":
+                    entry["logIndex"] = "7"
                 elif changed == "signature":
                     data["messageSignature"]["signature"] = "YQ=="
                 raw = canonical(data)

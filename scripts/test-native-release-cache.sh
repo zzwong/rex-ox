@@ -24,8 +24,9 @@ EOF
 chmod +x "$scratch/bin/dpkg-query"
 export PATH="$scratch/bin:$PATH"
 cd "$scratch/repo"
-mkdir -p scripts app/src vendor/tiny-lib/src
+mkdir -p scripts app/src vendor/tiny-lib/src packaging/linux
 cp "$here/scripts/native-release-cache.sh" scripts/
+cp "$here/packaging/linux/cargo-release.toml" packaging/linux/
 cat > Cargo.toml <<'EOF'
 [workspace]
 members = ["app"]
@@ -60,6 +61,18 @@ edition = "2024"
 EOF
 printf '%s\n' 'pub fn value() -> u8 { 7 }' > vendor/tiny-lib/src/lib.rs
 cargo generate-lockfile --offline
+
+mkdir .cargo
+for setting in AWS_LC_SYS_USE_SYSTEM AWS_LC_SYS_STATIC_x86_64_unknown_linux_gnu; do
+    printf '[env]\n%s = "1"\n' "$setting" > .cargo/config.toml
+    if cargo check --locked --config packaging/linux/cargo-release.toml > "$scratch/config.log" 2>&1; then
+        echo "FAIL release config accepted shorthand for $setting" >&2
+        exit 1
+    fi
+    grep -Fq 'expected string, but found table' "$scratch/config.log"
+done
+rm .cargo/config.toml
+printf '%s\n' 'ok   release config rejects shorthand AWS-LC environment entries'
 
 git init -q -b main
 git config user.name fixture
@@ -103,7 +116,11 @@ for sdk in fail empty; do
     test ! -s "$GITHUB_OUTPUT" && test ! -s "$GITHUB_ENV" || exit 1
 done
 printf '%s\n' 'ok   a failed or empty SDK inventory produces no key or cache paths'
-test "$(key)" = "$seed_key"
+test "$(AWS_LC_SYS_USE_SYSTEM=1 AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=1 key)" = "$seed_key"
+grep -Fxq 'AWS_LC_SYS_USE_SYSTEM=0' "$GITHUB_ENV"
+grep -Fxq 'AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu=0' "$GITHUB_ENV"
+grep -Fxq 'AWS_LC_SYS_STATIC=1' "$GITHUB_ENV"
+grep -Fxq 'AWS_LC_SYS_STATIC_x86_64_unknown_linux_gnu=1' "$GITHUB_ENV"
 CARGO_HOME=$(grep '^CARGO_HOME=' "$GITHUB_ENV" | cut -d= -f2-)
 CARGO_TARGET_DIR=$(grep '^CARGO_TARGET_DIR=' "$GITHUB_ENV" | cut -d= -f2-)
 CARGO_BUILD_BUILD_DIR=$(grep '^CARGO_BUILD_BUILD_DIR=' "$GITHUB_ENV" | cut -d= -f2-)
@@ -168,6 +185,11 @@ mkdir -p .cargo
 printf '[build]\nrustflags = []\n' > .cargo/config.toml
 commit config
 expect_new_key 'Cargo config'
+
+at_seed
+printf '\n# different release config input\n' >> packaging/linux/cargo-release.toml
+commit release-config
+expect_new_key 'release Cargo config'
 
 at_seed
 git mv vendor/tiny-lib/src/lib.rs vendor/tiny-lib/src/renamed.rs

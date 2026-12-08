@@ -21,8 +21,9 @@ not impose its conditions on a distribution that uses a different alternative.
   a source-language processor. ryu also offers Apache-2.0; both texts follow.
 * Zlib: no binary notice condition; do not misrepresent origin, and retain the
   notice and mark alterations in source distributions.
-* 0BSD, CC0-1.0, Unlicense: no binary notice condition; the upstream texts are
-  included where provided. CC0 over an icon collection is not a brand licence.
+* 0BSD, CC0-1.0, MIT-0, Unlicense: no binary notice condition; the upstream
+  texts are included where provided. CC0 over an icon collection is not a
+  brand licence.
 * GPL-2.0-only is an unused alternative to Apache-2.0 for self_cell, not a choice
   made for self_cell in these packages.
 

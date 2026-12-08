@@ -31,7 +31,7 @@ case $target in
     aarch64-unknown-linux-gnu) arch=aarch64; machine=AArch64; loader=/lib/ld-linux-aarch64.so.1 ;;
     *) echo "package-linux: unsupported Rust target $target" >&2; exit 2 ;;
 esac
-export LC_ALL=C
+export LC_ALL=C AWS_LC_SYS_USE_SYSTEM=0 AWS_LC_SYS_STATIC=1
 build_dir=${CARGO_TARGET_DIR:-target}
 # Keep implicit native builds in Cargo's native cache layout.
 if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
@@ -56,7 +56,8 @@ if [ "$arch" = aarch64 ]; then
         }' || { echo "package-linux: wrong architecture in libghostty-vt.a" >&2; exit 1; }
 fi
 started=$(date +%s)
-cargo build --locked --release "$@" -p rex-gui -p rex-tui ${timings:+"$timings"}
+cargo build --config "$here/packaging/linux/cargo-release.toml" --locked --release "$@" \
+    -p rex-gui -p rex-tui ${timings:+"$timings"}
 printf 'release build seconds: %s\n' "$(($(date +%s) - started))"
 [ "$compile_only" -eq 0 ] || exit 0
 
@@ -69,13 +70,8 @@ for bin in rex-gui rex-tui; do
         echo "package-linux: unexpected ELF machine or interpreter for $binary: $actual_machine / $actual_loader" >&2
         exit 1
     fi
-    dynamic=$(readelf -d "$binary")
-    if printf '%s\n' "$dynamic" | grep -Eq '\((RPATH|RUNPATH)\)|\(NEEDED\).*\[[^]]*/'; then
-        echo "package-linux: $binary refers to build-machine library paths" >&2
-        exit 1
-    fi
     printf '%s: %s; interpreter: %s\n' "$bin" "$machine" "$loader"
-    printf '%s\n' "$dynamic" | grep '(NEEDED)'
+    sh scripts/check-linux-needed.sh "$binary"
     install -Dm755 "$binary" "$stage/bin/$bin"
 done
 install -Dm644 packaging/linux/io.github.zzwong.RexOx.desktop "$stage/share/applications/io.github.zzwong.RexOx.desktop"

@@ -13,6 +13,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Changed
 
+- `rex-gui` and `rex-tui` offer hybrid post-quantum key exchange (`X25519MLKEM768`) first over TLS. The server or TLS proxy chooses the group, so a connection uses hybrid key exchange only when that peer selects it. Both clients still connect to peers that support only classical key exchange.
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
 - Download the unsigned Linux installer over HTTPS from the exact release tag in the GitHub repository. It verifies a signed manifest before a fresh tarball install and can verify downloaded tarballs, RPMs, and `.deb` packages offline. Starting at `2027-06-01` 00:00 UTC, it refuses new installs and package verification. Keep the installer from the tag you installed to check status or recover a prepared first install offline.
 

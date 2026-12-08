@@ -4,8 +4,10 @@
 from contextlib import redirect_stdout
 from hashlib import sha256
 import io
+import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
@@ -104,6 +106,18 @@ class NoticeTests(unittest.TestCase):
                             else GENERATOR["release_crates"](target))
                 self.assertNotIn("wayland-protocols-plasma", {p["name"] for p in packages.values()})
 
+    def test_client_runtime_has_no_ring_provider(self):
+        lock = GENERATOR["tomllib"].loads((HERE.parent / "Cargo.lock").read_text())
+        # Cargo rejects an inverse query for a crate absent from the lockfile.
+        if not any(package["name"] == "ring" for package in lock["package"]):
+            return
+        for target in GENERATOR["TARGETS"]:
+            with self.subTest(target=target):
+                tree = GENERATOR["output"]("cargo", "tree", "--locked", "-e", "normal", "-p", "rex-gui", "-p",
+                                           "rex-tui", "--target", target, "-i", "ring")
+                self.assertFalse(tree.strip(), "Keep AWS-LC as the only runtime rustls provider: a second provider "
+                                              f"makes ClientConfig::builder() panic.\n{tree}")
+
     def test_changed_bytes_and_missing_inputs_fail_review(self):
         real_read_bytes = Path.read_bytes
         for name, (parent, paths) in self.groups.items():
@@ -138,6 +152,65 @@ class NoticeTests(unittest.TestCase):
 
 
 class PackageTests(unittest.TestCase):
+    def test_package_build_selects_forced_aws_lc_config(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            config = Path("packaging/linux/cargo-release.toml")
+            (root / config).parent.mkdir(parents=True)
+            shutil.copyfile(HERE / "package-linux.sh", scripts / "package-linux.sh")
+            shutil.copyfile(HERE.parent / config, root / config)
+            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.0"\n')
+            for name, text in (
+                ("cargo", 'printf "%s\\n" "$@"; env | grep "^AWS_LC_SYS_"'),
+                ("readelf", "printf '%s\\n' 'File: fixture' 'Machine: AArch64'"),
+            ):
+                tool = root / name
+                tool.write_text(f"#!/bin/sh\n{text}\n")
+                tool.chmod(0o755)
+            forced = GENERATOR["tomllib"].loads((root / config).read_text())["env"]
+            for target in GENERATOR["TARGETS"]:
+                with self.subTest(target=target):
+                    suffix = target.replace("-", "_")
+                    output = subprocess.check_output(
+                        ["sh", scripts / "package-linux.sh", "--compile-only"],
+                        env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "CARGO_BUILD_TARGET": target,
+                             "GHOSTTY_VT_LIB_DIR": str(root), "AWS_LC_SYS_USE_SYSTEM": "1", "AWS_LC_SYS_STATIC": "0"},
+                        text=True, timeout=5,
+                    ).splitlines()
+                    self.assertEqual(output[output.index("--config") + 1], str(root / config))
+                    for name, value in (("AWS_LC_SYS_USE_SYSTEM", "0"), ("AWS_LC_SYS_STATIC", "1")):
+                        self.assertIn(f"{name}={value}", output)
+                        for key in (name, f"{name}_{suffix}"):
+                            self.assertEqual(forced[key], {"value": value, "force": True})
+
+    def test_needed_rejects_shared_tls_libraries_and_build_paths(self):
+        with TemporaryDirectory() as tmp:
+            readelf = Path(tmp) / "readelf"
+            readelf.write_text('#!/bin/sh\nprintf "%s\\n" "$DYNAMIC"\n')
+            readelf.chmod(0o755)
+            for tags, error in (
+                ("(NEEDED) Shared library: [libc.so.6]", None),
+                ("(NEEDED) Shared library: [libsslhelper.so.1]", None),
+                ("(NEEDED) Shared library: [libcrypto.so.3]", "links to a shared TLS library"),
+                ("(NEEDED) Shared library: [libssl.so]", "links to a shared TLS library"),
+                ("(NEEDED) Shared library: [libcrypto-awslc.so]", "links to a shared TLS library"),
+                ("(NEEDED) Shared library: [libaws_lc_0_47_0_crypto.so]", "links to a shared TLS library"),
+                ("(NEEDED) Shared library: [/fixture/libc.so.6]", "refers to build-machine library paths"),
+                ("(RUNPATH) Library runpath: [/fixture]", "refers to build-machine library paths"),
+            ):
+                with self.subTest(tags=tags):
+                    result = subprocess.run(["sh", HERE / "check-linux-needed.sh", "fixture"],
+                                            env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "DYNAMIC": tags},
+                                            capture_output=True, text=True, timeout=5)
+                    if error:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(error, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.strip(), tags)
+
     def test_rpm_payload_requires_one_copy_at_the_install_path(self):
         path = PACKAGE_CHECK["NOTICES"]
         expected = {path: b"notice"}

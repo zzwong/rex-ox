@@ -168,7 +168,9 @@ for line in 'rex-ox third-party notices' "Target: $target" \
     'uucode: licenses/LICENSE_Bjoern_Hoehrmann' \
     'Copyright (c) 2008-2009 Bjoern Hoehrmann <bjoern@hoehrmann.de>' \
     'uucode: licenses/LICENSE_unicode' 'Copyright © 1991-2025 Unicode, Inc.' \
-    'option-ext 0.2.0: MPL-2.0' 'ring 0.17.14: Apache-2.0 AND ISC'; do
+    'option-ext 0.2.0: MPL-2.0' 'aws-lc-rs 1.19.0 (LICENSE)' \
+    'aws-lc-sys 0.47.0 (aws-lc/LICENSE)' 'aws-lc-sys 0.47.0 (aws-lc/third_party/fiat/LICENSE)' \
+    'aws-lc-sys 0.47.0 (upstream aws-lc-sys-0.47.0-jitterentropy.txt)'; do
     grep -Fxq "$line" "$notices" || { printf 'Missing packaged notice line: %s\n' "$line" >&2; exit 1; }
 done
 # Every relative link in the packaged README must resolve inside the package.
