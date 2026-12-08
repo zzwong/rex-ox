@@ -99,7 +99,7 @@ impl Program {
     /// by the file name the installed script carries.
     pub fn python_script(script: &str) -> Option<Self> {
         let name = basename(script);
-        Self::ALL.into_iter().find(|p| p.spec().python_scripts.iter().any(|s| *s == name))
+        Self::ALL.into_iter().find(|p| p.spec().python_scripts.contains(&name))
     }
 }
 
@@ -139,9 +139,7 @@ impl Process {
         let invoked = self.invoked_path.as_deref();
         let target = script
             .and_then(|path| {
-                self.python_console(path)
-                    .or_else(|| strong_name(script_base(path)))
-                    .or_else(|| package(path))
+                self.python_console(path).or_else(|| strong_name(script_base(path))).or_else(|| package(path))
             })
             .or_else(|| argv0.and_then(npm_exec_target));
         if let Some(program) = target {
@@ -415,6 +413,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use Program::*;
 
     fn proc(pid: u64, name: &str, argv0: &str, script: Option<&str>) -> Process {
         Process {
@@ -432,6 +431,10 @@ mod tests {
 
     fn owner(p: &Process) -> Owner {
         Owner { pid: p.pid, name: p.name.clone() }
+    }
+
+    fn report<'a>(app: &'a str, owner: Option<&'a Owner>) -> Report<'a> {
+        Report { app, owner }
     }
 
     /// Representative launch shapes and the programs they name.
@@ -522,10 +525,11 @@ mod tests {
                 Some(Program::Herdr),
             ),
             ("a shell at its prompt", shell(), None),
-            ("node running something else", proc(40, "node", "node", Some("/srv/app/server.js")), None),
+            ("an unknown wrapper running something else", proc(40, "pager", "pager", Some("/srv/app/server.js")), None),
+            ("node running something else", proc(40, "node", "node", Some("/srv/app/server.js")), Some(Program::Node)),
             ("python -m, which names no script", proc(41, "python3.14", "python3", None), Some(Program::Python)),
             ("sh -c", proc(42, "bash", "sh", None), None),
-            ("npx running a local package", proc(43, "node", "npm exec ./tools/devserver", None), None),
+            ("npx running a local package", proc(43, "pager", "npm exec ./tools/devserver", None), None),
             (
                 "npx naming the agent's package",
                 proc(46, "node", "npm exec @anthropic-ai/claude-code", None),
@@ -582,7 +586,7 @@ mod tests {
 
     #[test]
     fn catalog_indices_keys_and_normalized_aliases_are_unique() {
-        use std::collections::HashSet;
+        use std::collections::{HashMap, HashSet};
 
         assert_eq!(std::mem::size_of::<Program>(), 1);
         let mut keys = HashSet::new();
@@ -606,6 +610,49 @@ mod tests {
                 assert_eq!(Program::named(&format!(" \t{mixed_case}\n")), Some(p), "{alias}");
             }
         }
+
+        // An app ID is unique, and one a program also uses as a name must
+        // belong to that same program. Neither list sees the other's rows.
+        let owners: HashMap<_, _> = Program::ALL
+            .into_iter()
+            .flat_map(|p| p.spec().names.iter().map(move |alias| (alias.to_ascii_lowercase(), p)))
+            .collect();
+        let mut app_ids = HashSet::new();
+        let mut scripts = HashSet::new();
+        for p in Program::ALL {
+            for &id in p.spec().app_ids {
+                assert!(!id.is_empty() && id == id.trim(), "invalid app id: {id:?}");
+                assert!(app_ids.insert(id.to_ascii_lowercase()), "duplicate app id: {id}");
+                assert_eq!(Program::app_id(&format!(" \t{}\n", id.to_ascii_uppercase())), Some(p), "{id}");
+                if let Some(&owner) = owners.get(&id.to_ascii_lowercase()) {
+                    assert_eq!(owner, p, "{id} also names {owner:?}");
+                }
+            }
+            for &script in p.spec().python_scripts {
+                assert!(!script.is_empty() && script == script.trim(), "invalid python script: {script:?}");
+                assert!(scripts.insert(script.to_ascii_lowercase()), "duplicate python script: {script}");
+            }
+        }
+        assert_eq!(Program::ALL.len(), 210);
+        assert_eq!(std::mem::size_of::<Program>(), 1, "the enum must still fit in u8");
+    }
+
+    /// Spellings the review rejected because another tool already uses them
+    /// stay unrecognised, including the skipped `minio-mc` row's `mc`.
+    #[test]
+    fn reviewed_collisions_keep_the_other_tools_name() {
+        for input in [
+            "hermes", "bunx", "goose", "babel", "kilo", "omni", "vibe", "buck", "r", "pass", "cbc", "grok", "bob",
+            "mc", "cursor",
+        ] {
+            assert_eq!(Program::named(input), None, "{input}");
+            assert_eq!(proc(280, input, input, None).program(), None, "{input}");
+        }
+        // A program that legitimately owns another spelling keeps it.
+        for (input, program) in [("batcat", Program::Bat), ("go-task", Program::Task)] {
+            assert_eq!(Program::named(input), Some(program), "{input}");
+            assert_eq!(proc(280, input, input, None).program(), Some(program), "{input}");
+        }
     }
 
     #[test]
@@ -621,6 +668,18 @@ mod tests {
             "Apache Maven",
             "Git LFS",
             "Apache Subversion",
+            "Hermes Agent",
+            "Node.js",
+            "MiniMax Code",
+            "Oh My Pi",
+            "Mistral Vibe",
+            "Mistral",
+            "IBM Bob",
+            "Grok Build",
+            "GitLab Duo",
+            "Android Debug Bridge",
+            "Android",
+            "GitHub CLI",
         ] {
             assert_eq!(Program::named(input), None, "{input}");
         }
@@ -631,11 +690,7 @@ mod tests {
     #[test]
     fn carriers_collisions_and_launchers_name_nothing() {
         for input in [
-            "node",
-            "nodejs",
-            "bun",
             "bunx",
-            "julia",
             "python3.14",
             "sh",
             "bash",
@@ -644,6 +699,16 @@ mod tests {
             "bat",
             "task",
             "sentry",
+            "node.js",
+            "node_modules",
+            "bun.sh",
+            "julia-1.10",
+            "goose",
+            "omp",
+            "vibe",
+            "prime-agent",
+            "bob",
+            "grok",
         ] {
             assert_eq!(Program::named(input), None, "{input}");
         }
@@ -708,7 +773,7 @@ mod tests {
                 let script = format!("/lab/node_modules/{name}/{name}.js");
                 assert_eq!(Program::named(name), Some(program));
                 assert_eq!(runtime.program(), Some(program));
-                assert_eq!(proc(111, "node", "node", Some(&script)).program(), None, "{name}");
+                assert_eq!(proc(111, "pager", "pager", Some(&script)).program(), None, "{name}");
                 assert_eq!(identify(&[runtime, proc(112, "vim", "vim", None)], []), Some(Vim));
             }
         }
@@ -764,7 +829,7 @@ mod tests {
         for title in ["other relative/bin/python3", "other /opt/bin/python3.14"] {
             assert_eq!(proc(115, title, title, None).program(), None);
         }
-        let unknown_script = proc(116, "node", "node", Some("/lab/python3.14.py"));
+        let unknown_script = proc(116, "pager", "pager", Some("/lab/python3.14.py"));
         let o = owner(&unknown_script);
         assert_eq!(identify(&[unknown_script], [Report { app: "python3.14", owner: Some(&o) }]), None);
     }
@@ -784,9 +849,9 @@ mod tests {
             }
             for script in [name.to_owned(), format!("/lab/{name}.js"), format!("/lab/node_modules/@lab/{name}/run.js")]
             {
-                assert_eq!(proc(131, "node", "node", Some(&script)).program(), None, "{script}");
+                assert_eq!(proc(131, "pager", "pager", Some(&script)).program(), None, "{script}");
             }
-            assert_eq!(proc(131, "node", &format!("npm exec {name}"), None).program(), None);
+            assert_eq!(proc(131, "pager", &format!("npm exec {name}"), None).program(), None);
             let wrapper = shell();
             let o = owner(&wrapper);
             assert_eq!(identify(&[wrapper], [Report { app: name, owner: Some(&o) }]), None);
@@ -896,7 +961,7 @@ mod tests {
             "pnpm dlx tools/bin/prettier",
             "uvx --from demo ruff",
         ] {
-            assert_eq!(proc(121, "node", title, None).program(), None, "{title}");
+            assert_eq!(proc(121, "pager", title, None).program(), None, "{title}");
         }
         let child = proc(122, "node", "npm exec ./tools/codex", Some("/lab/node_modules/@other/codex/run.js"));
         assert_eq!(child.program(), Some(Codex), "script paths keep the unscoped fallback");
@@ -1090,6 +1155,406 @@ mod tests {
         assert_eq!(identify(&f, [report]), Some(Program::ClaudeCode));
         assert_eq!(reported(&f, [report]), Some("claude-code"));
         assert_eq!(identify(&f, []), Some(Program::ClaudeCode));
+    }
+
+    /// The 1.2.0 program rows, as the review inventory records them: the
+    /// program, whether its names are runtime aliases, its names, the app IDs
+    /// only a status report may use, and its Python console entry points.
+    type NewRow = (Program, bool, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
+
+    const NEW_ROWS: &[NewRow] = &[
+        (Openclaw, false, &["openclaw"], &[], &[]),
+        (Hermes, false, &[], &["hermes"], &["hermes"]),
+        (Flutter, false, &["flutter"], &[], &[]),
+        (Node, true, &["node", "nodejs"], &[], &[]),
+        (Playwright, false, &["playwright"], &[], &[]),
+        (Bun, true, &["bun"], &[], &[]),
+        (Storybook, false, &["storybook"], &[], &[]),
+        (Vite, false, &["vite"], &[], &[]),
+        (Redis, false, &["redis-cli"], &[], &[]),
+        (Docker, false, &["docker", "dockerd"], &[], &[]),
+        (Cline, false, &["cline"], &[], &[]),
+        (Ansible, false, &["ansible", "ansible-playbook"], &[], &[]),
+        (Daytona, false, &["daytona"], &[], &[]),
+        (Swift, true, &["swift"], &[], &[]),
+        (Webpack, false, &["webpack", "webpack-cli"], &[], &[]),
+        (Nuxt, false, &["nuxt", "nuxi", "@nuxt/cli", "nuxt-cli", "nuxi-ng"], &[], &[]),
+        (Typst, false, &["typst"], &[], &[]),
+        (Goose, false, &[], &["goose"], &[]),
+        (Gatsby, false, &["gatsby", "gatsby-cli"], &[], &[]),
+        (Expo, false, &["expo"], &[], &[]),
+        (Etcdctl, false, &["etcdctl"], &[], &[]),
+        (Clickhouse, false, &["clickhouse", "clickhouse-client"], &[], &[]),
+        (Cypress, false, &["cypress"], &[], &[]),
+        (Brew, false, &["brew"], &[], &[]),
+        (Terraform, false, &["terraform"], &[], &[]),
+        (Julia, true, &["julia"], &[], &[]),
+        (Airflow, false, &["airflow"], &[], &[]),
+        (Gh, false, &["gh"], &[], &[]),
+        (Jest, false, &["jest"], &[], &[]),
+        (Spark, false, &["spark-shell", "spark-submit", "pyspark"], &[], &[]),
+        (Babel, false, &["babeljs-7", "@babel/cli"], &[], &[]),
+        (Duckdb, false, &["duckdb"], &[], &[]),
+        (Esbuild, false, &["esbuild"], &[], &[]),
+        (Vault, false, &["vault"], &[], &[]),
+        (Cua, false, &["cua"], &[], &[]),
+        (K3s, false, &["k3s"], &[], &[]),
+        (Kafka, false, &["kafka-topics.sh", "kafka-console-consumer.sh", "kafka-console-producer.sh"], &[], &[]),
+        (Swc, false, &["swc", "@swc/cli"], &[], &[]),
+        (Podman, false, &["podman"], &[], &[]),
+        (Jj, false, &["jj"], &[], &[]),
+        (K6, false, &["k6"], &[], &[]),
+        (Turborepo, false, &["turbo"], &[], &[]),
+        (Micro, false, &["micro"], &[], &[]),
+        (Consul, false, &["consul"], &[], &[]),
+        (Mastra, false, &["mastra"], &[], &[]),
+        (Crush, false, &["crush"], &["crush"], &[]),
+        (Kilo, false, &["kilocode", "@kilocode/cli"], &[], &[]),
+        (Eslint, false, &["eslint"], &[], &[]),
+        (Vagrant, false, &["vagrant"], &[], &[]),
+        (Biome, false, &["biome", "@biomejs/biome"], &[], &[]),
+        (D2, false, &["d2"], &[], &[]),
+        (Postgres, false, &["psql", "postgres"], &[], &[]),
+        (PrimeAgent, false, &[], &["prime-agent"], &[]),
+        (But, false, &["but"], &[], &[]),
+        (Fx, false, &["fx"], &[], &[]),
+        (Crystal, true, &["crystal"], &[], &[]),
+        (Eleventy, false, &["eleventy", "@11ty/eleventy"], &[], &[]),
+        (Gradle, false, &["gradle", "gradlew"], &[], &[]),
+        (Vitepress, false, &["vitepress"], &[], &[]),
+        (Nix, false, &["nix"], &[], &[]),
+        (Vitest, false, &["vitest"], &[], &[]),
+        (Coder, false, &["coder"], &[], &[]),
+        (Nomad, false, &["nomad"], &[], &[]),
+        (Vercel, false, &["vercel"], &[], &[]),
+        (Skaffold, false, &["skaffold"], &[], &[]),
+        (Packer, false, &["packer"], &[], &[]),
+        (E2b, false, &["e2b", "@e2b/cli"], &[], &[]),
+        (Pytest, false, &["pytest", "py.test"], &[], &[]),
+        (Omnigent, false, &["omnigent"], &[], &[]),
+        (Dart, true, &["dart"], &[], &[]),
+        (Kak, false, &["kak"], &[], &[]),
+        (Polar, false, &["polar", "@polar-sh/cli"], &[], &[]),
+        (Hunk, false, &["hunk"], &[], &[]),
+        (Pdm, false, &["pdm"], &[], &[]),
+        (Mariadb, false, &["mariadb", "mariadb-admin", "mariadb-dump"], &[], &[]),
+        (Kimi, false, &["kimi", "@moonshot-ai/kimi-code"], &["kimi-code"], &[]),
+        (Chef, false, &["chef-client", "chef-solo"], &[], &[]),
+        (Pixi, false, &["pixi"], &[], &[]),
+        (Puppet, false, &["puppet"], &[], &[]),
+        (Sanity, false, &["sanity"], &[], &[]),
+        (MistralVibe, false, &["vibe-acp", "vibe-app-server", "mistral-vibe"], &["vibe"], &[]),
+        (Cloudflare, false, &["wrangler"], &[], &[]),
+        (Waypoint, false, &["waypoint"], &[], &[]),
+        (Azure, false, &["az"], &[], &[]),
+        (Buck2, false, &["buck2"], &[], &[]),
+        (Kiro, false, &["kiro-cli"], &[], &[]),
+        (Moon, false, &["moon"], &[], &[]),
+        (Boundary, false, &["boundary"], &[], &[]),
+        (Nextflow, false, &["nextflow"], &[], &[]),
+        (Dotnet, true, &["dotnet"], &[], &[]),
+        (Ember, false, &["ember", "ember-cli"], &[], &[]),
+        (Pack, false, &["pack"], &[], &[]),
+        (MinimaxCode, false, &["mcode", "@minimax-ai/code"], &["mcode"], &[]),
+        (Stripe, false, &["stripe"], &[], &[]),
+        (Netlify, false, &["netlify"], &[], &[]),
+        (Proto, false, &["proto"], &[], &[]),
+        (R, true, &["Rscript"], &[], &[]),
+        (Buildkite, false, &["buildkite-agent"], &[], &[]),
+        (Vtcode, false, &["vtcode"], &["vtcode"], &[]),
+        (Heroku, false, &["heroku"], &[], &[]),
+        (Shopify, false, &["shopify"], &[], &[]),
+        (Planetscale, false, &["pscale"], &[], &[]),
+        (Junie, false, &["junie"], &[], &[]),
+        (Modal, false, &["modal"], &[], &[]),
+        (ProtonPass, false, &["pass-cli"], &[], &[]),
+        (Poolside, false, &["pool"], &[], &[]),
+        (Mongosh, false, &["mongosh"], &[], &[]),
+        (Snowflake, false, &["snow", "snowsql"], &[], &[]),
+        (Autohand, false, &["autohand"], &["autohand"], &[]),
+        (Depot, false, &["depot"], &[], &[]),
+        (Datadog, false, &["datadog-ci"], &[], &[]),
+        (Render, false, &["render"], &[], &[]),
+        (Droid, false, &["droid"], &[], &[]),
+        (Oxide, false, &["oxide"], &[], &[]),
+        (VitePlus, false, &["vp", "vpr", "vpx", "vite-plus"], &[], &[]),
+        (Omp, false, &["@oh-my-pi/pi-coding-agent"], &["omp"], &[]),
+        (Codebuddy, false, &["codebuddy", "codebuddy-code", "@tencent-ai/codebuddy-code"], &[], &[]),
+        (Gcloud, false, &["gcloud"], &[], &[]),
+        (Adb, false, &["adb"], &[], &[]),
+        (GrokBuild, false, &["@xai-official/grok"], &[], &[]),
+        (Devin, false, &["devin"], &[], &[]),
+        (IbmBob, false, &["@ibm/bob"], &[], &[]),
+        (Tessl, false, &["tessl", "@tessl/cli"], &[], &[]),
+        (Glab, false, &["glab"], &[], &[]),
+        (GitlabDuo, false, &["duo-linux-x64", "duo-linux-arm64"], &["gitlab-duo"], &[]),
+    ];
+
+    #[test]
+    fn new_rows_use_the_reviewed_names_and_report_fields() {
+        for &(program, weak, names, app_ids, scripts) in NEW_ROWS {
+            let key = program.key();
+            assert_eq!(program.spec().names, names, "{key}");
+            assert_eq!(program.spec().runtime_aliases, if weak { names } else { &[] as &[&str] }, "{key}");
+            assert_eq!(program.spec().app_ids, app_ids, "{key}");
+            assert_eq!(program.spec().python_scripts, scripts, "{key}");
+            for &name in names {
+                assert_eq!(Program::named(name), Some(program), "{name}");
+                assert_eq!(Program::named(&format!(" {}\t", name.to_ascii_uppercase())), Some(program), "{name}");
+                if weak {
+                    continue;
+                }
+                // A scoped package needs its documented launcher or install path.
+                if name.starts_with('@') {
+                    assert_eq!(proc(281, "node", &format!("npm exec {name}"), None).program(), Some(program), "{name}");
+                    let script = format!("/u/node_modules/{name}/cli.js");
+                    assert_eq!(proc(282, "node", "node", Some(&script)).program(), Some(program), "{name}");
+                } else {
+                    assert_eq!(proc(281, "pager", name, None).program(), Some(program), "{name}");
+                    let invoked = Process {
+                        invoked_path: Some(format!("/synthetic/bin/{name}")),
+                        ..proc(282, "pager", "pager", None)
+                    };
+                    assert_eq!(invoked.program(), Some(program), "{name}");
+                }
+            }
+            for &id in app_ids {
+                assert_eq!(Program::app_id(id), Some(program), "{id}");
+            }
+            for &script in scripts {
+                assert_eq!(Program::python_script(&format!("/synthetic/bin/{script}")), Some(program), "{script}");
+            }
+        }
+        assert_eq!(NEW_ROWS.len(), 125);
+        assert_eq!(NEW_ROWS.iter().filter(|row| row.1).count(), 8);
+        assert_eq!(Program::ALL.len(), 85 + NEW_ROWS.len());
+    }
+
+    /// Every app ID in the batch recognises its program from a report the
+    /// front process owns, even when the process names nothing.
+    #[test]
+    fn app_ids_identify_only_through_an_owned_report() {
+        use Program::*;
+        let wrapper = proc(200, "wrapper", "wrapper", None);
+        let o = owner(&wrapper);
+        for (app, program) in [
+            ("hermes", Hermes),
+            ("goose", Goose),
+            ("crush", Crush),
+            ("kimi-code", Kimi),
+            ("vibe", MistralVibe),
+            ("prime-agent", PrimeAgent),
+            ("mcode", MinimaxCode),
+            ("vtcode", Vtcode),
+            ("omp", Omp),
+            ("autohand", Autohand),
+            ("gitlab-duo", GitlabDuo),
+        ] {
+            assert_eq!(Program::app_id(app), Some(program), "{app}");
+            assert_eq!(identify(std::slice::from_ref(&wrapper), [report(app, Some(&o))]), Some(program), "{app}");
+            let wrong_name = Owner { name: "pager".into(), ..o.clone() };
+            let wrong_pid = Owner { pid: 201, ..o.clone() };
+            for stale in [Some(&wrong_name), Some(&wrong_pid), None] {
+                assert_eq!(identify(std::slice::from_ref(&wrapper), [report(app, stale)]), None, "{app}");
+            }
+            // A report left by a program that exited counts for nothing.
+            assert_eq!(identify(&[shell()], [report(app, Some(&o))]), None, "{app}");
+        }
+        // The same token without an owned report leaves the process unknown.
+        assert_eq!(identify(std::slice::from_ref(&wrapper), []), None);
+        // A report without an owner, or with the wrong pid or name, names nothing.
+        let wrong_name = Owner { name: "pager".into(), ..o.clone() };
+        let wrong_pid = Owner { pid: 201, ..o.clone() };
+        for stale in [Some(&wrong_name), Some(&wrong_pid), None] {
+            assert_eq!(identify(std::slice::from_ref(&wrapper), [report("goose", stale)]), None);
+        }
+        // An unknown app leaves ordinary process evidence intact.
+        let codex = proc(202, "node", "node", Some("/brew/bin/codex"));
+        let owned = owner(&codex);
+        assert_eq!(
+            identify(std::slice::from_ref(&codex), [Report { app: "not-a-program", owner: Some(&owned) }]),
+            Some(Codex)
+        );
+        // Base app names keep working through the fallback.
+        assert_eq!(
+            identify(std::slice::from_ref(&codex), [Report { app: "claude-code", owner: Some(&owned) }]),
+            Some(ClaudeCode)
+        );
+    }
+
+    /// Tokens that only a status report may use never identify a program
+    /// from a process, script or package name.
+    #[test]
+    fn report_only_tokens_never_name_a_program() {
+        use Program::*;
+        for (token, program) in
+            [("hermes", Hermes), ("goose", Goose), ("prime-agent", PrimeAgent), ("vibe", MistralVibe)]
+        {
+            assert_eq!(Program::named(token), None, "{token}");
+            for p in [
+                proc(210, token, token, None),
+                proc(210, "wrapper", token, None),
+                Process {
+                    invoked_path: Some(format!("/synthetic/bin/{token}")),
+                    ..proc(210, "wrapper", "wrapper", None)
+                },
+                proc(210, "wrapper", "wrapper", Some(&format!("/synthetic/bin/{token}"))),
+                proc(210, "node", &format!("npm exec {token}"), None),
+            ] {
+                assert_ne!(identify(std::slice::from_ref(&p), []), Some(program), "{token}: {p:?}");
+            }
+        }
+    }
+
+    /// Pressly's migration tool and a transcription tool already use these
+    /// names, so only the report of a program that opted in says which it is.
+    #[test]
+    fn goose_and_vibe_native_binaries_need_their_reports() {
+        use Program::*;
+        for (token, program) in [("goose", Goose), ("vibe", MistralVibe)] {
+            let native = proc(220, token, token, None);
+            assert_eq!(native.program(), None, "{token}");
+            assert_eq!(identify(std::slice::from_ref(&native), []), None, "{token}");
+            let o = owner(&native);
+            assert_eq!(
+                identify(std::slice::from_ref(&native), [Report { app: token, owner: Some(&o) }]),
+                Some(program),
+                "{token}"
+            );
+        }
+        // Mistral Vibe keeps its own process and package names.
+        for name in ["vibe-acp", "vibe-app-server", "mistral-vibe"] {
+            assert_eq!(Program::named(name), Some(MistralVibe), "{name}");
+            assert_eq!(proc(221, name, name, None).program(), Some(MistralVibe), "{name}");
+        }
+    }
+
+    #[test]
+    fn oh_my_pi_and_prime_agent_need_an_owned_report_or_their_package() {
+        use Program::*;
+        let native = proc(230, "omp", "omp", None);
+        assert_eq!(Program::named("omp"), None);
+        assert_eq!(native.program(), None);
+        let o = owner(&native);
+        assert_eq!(identify(std::slice::from_ref(&native), [Report { app: "omp", owner: Some(&o) }]), Some(Omp));
+        let stale = Owner { pid: 231, ..o };
+        assert_eq!(identify(std::slice::from_ref(&native), [Report { app: "omp", owner: Some(&stale) }]), None);
+        assert_eq!(proc(232, "node", "npm exec @oh-my-pi/pi-coding-agent", None).program(), Some(Omp));
+        assert_eq!(proc(233, "node", "npm exec @earendil-works/pi-coding-agent", None).program(), Some(Pi));
+        // prime-agent is a report-only row.
+        assert_eq!(Program::named("prime-agent"), None);
+        let p = proc(234, "prime-agent", "prime-agent", None);
+        assert_eq!(p.program(), None);
+        let o = owner(&p);
+        assert_eq!(
+            identify(std::slice::from_ref(&p), [Report { app: "prime-agent", owner: Some(&o) }]),
+            Some(PrimeAgent)
+        );
+    }
+
+    #[test]
+    fn scoped_packages_identify_bob_and_grok_build_without_bare_names() {
+        use Program::*;
+        for bare in ["bob", "grok"] {
+            assert_eq!(Program::named(bare), None, "{bare}");
+            assert_eq!(proc(240, bare, bare, None).program(), None, "{bare}");
+            assert_ne!(proc(240, "node", &format!("npm exec {bare}"), None).program(), Some(IbmBob), "{bare}");
+        }
+        for (package, program) in [("@ibm/bob", IbmBob), ("@xai-official/grok", GrokBuild)] {
+            assert_eq!(Program::named(package), Some(program), "{package}");
+            assert_eq!(proc(241, "node", &format!("npm exec {package}"), None).program(), Some(program), "{package}");
+            let script = format!("/u/node_modules/{package}/cli.js");
+            assert_eq!(proc(242, "node", "node", Some(&script)).program(), Some(program), "{package}");
+        }
+    }
+
+    /// A console entry point identifies Hermes only while Python runs it in
+    /// the same process, under the script name its package installs.
+    #[test]
+    fn hermes_console_script_needs_python_in_the_same_process() {
+        use Program::*;
+        let console = |pid, name, argv0| Process {
+            invoked_path: Some("/synthetic/bin/hermes".into()),
+            ..proc(pid, name, argv0, Some("/synthetic/bin/hermes"))
+        };
+        for p in [
+            console(250, "python3.12", "python3"),
+            console(251, "python3", "python3"),
+            console(252, "python", "python"),
+            Process { invoked_path: None, ..console(253, "python3.12", "python3") },
+            proc(253, "python3.12", "unknown", Some("/synthetic/bin/hermes")),
+        ] {
+            assert_eq!(p.program(), Some(Hermes), "{p:?}");
+        }
+        // The report route works independently.
+        let wrapper = proc(254, "bash", "sh", None);
+        let o = owner(&wrapper);
+        assert_eq!(identify(std::slice::from_ref(&wrapper), [Report { app: "hermes", owner: Some(&o) }]), Some(Hermes));
+        let stale = Owner { pid: 255, ..o.clone() };
+        assert_eq!(identify(std::slice::from_ref(&wrapper), [Report { app: "hermes", owner: Some(&stale) }]), None);
+        assert_eq!(identify(&[shell()], [Report { app: "hermes", owner: Some(&o) }]), None);
+
+        // A native binary that happens to share the name is not Hermes, even
+        // when a Python process is its ancestor.
+        let native = proc(256, "hermes", "/synthetic/bin/hermes", None);
+        let python = proc(257, "python3.12", "python3", None);
+        assert_ne!(identify(&[native.clone(), python.clone()], []), Some(Hermes));
+        assert_eq!(identify(&[native], []), None);
+        // Nor is a shell, a title, a local script or a package of that name.
+        for p in [
+            Process { script: Some("hermes".into()), ..proc(258, "sh", "sh", None) },
+            proc(258, "python3.12", "python /synthetic/bin/hermes", None),
+            Process { script: Some("/lab/hermes.py".into()), ..proc(259, "python3.12", "python3", None) },
+            proc(259, "node", "npm exec hermes", None),
+            Process { script: Some("/lab/hermes".into()), ..proc(259, "pager", "pager", None) },
+        ] {
+            assert_ne!(p.program(), Some(Hermes), "{p:?}");
+        }
+        // An unrelated editor nearer the foreground still wins.
+        let vim = proc(260, "vim", "vim", None);
+        assert_eq!(identify(&[vim, console(261, "python3.12", "python3")], []), Some(Vim));
+    }
+
+    /// A runtime's name is a fallback for the whole chain, not a payload.
+    #[test]
+    fn new_runtimes_are_a_fallback_for_the_whole_chain() {
+        use Program::*;
+        let vim = proc(270, "vim", "vim", None);
+        let python = proc(271, "python3", "python3", None);
+        let deno = proc(272, "deno", "deno", None);
+        let table: &[(&[&str], Program)] = &[
+            (&["node", "nodejs"], Node),
+            (&["bun"], Bun),
+            (&["swift"], Swift),
+            (&["julia"], Julia),
+            (&["crystal"], Crystal),
+            (&["dart"], Dart),
+            (&["dotnet"], Dotnet),
+            (&["Rscript"], R),
+        ];
+        for &(names, program) in table {
+            assert_eq!(program.spec().runtime_aliases, names, "{}", program.key());
+            for &name in names {
+                let alone = proc(273, name, name, None);
+                assert_eq!(alone.program(), Some(program), "{name}");
+                assert_eq!(identify(&[alone.clone(), vim.clone()], []), Some(Vim), "{name}");
+                assert_eq!(identify(&[alone.clone(), python.clone()], []), Some(program), "{name}");
+                assert_eq!(identify(&[alone.clone(), deno.clone()], []), Some(program), "{name}");
+                for script in ["/synthetic/bin/codex", "/lab/node_modules/@openai/codex/run.js"] {
+                    let payload = Process { script: Some(script.into()), ..alone.clone() };
+                    assert_eq!(payload.program(), Some(Codex), "{name}");
+                }
+            }
+        }
+        // Two runtimes: the nearest one decides.
+        assert_eq!(identify(&[proc(274, "bun", "bun", None), python], []), Some(Bun));
+        // A recognized process anywhere in the front chain beats a nearer runtime.
+        assert_eq!(identify(&[proc(275, "bun", "bun", None), vim], []), Some(Vim));
+        // Only an executable token is runtime evidence.
+        for not_runtime in ["node.js", "node_modules", "bun.sh", "julia-1.10", "dotnet --info", "swift build"] {
+            assert_eq!(proc(276, "pager", not_runtime, None).program(), None, "{not_runtime}");
+            assert_eq!(proc(276, not_runtime, "pager", None).program(), None, "{not_runtime}");
+        }
     }
 
     #[test]
