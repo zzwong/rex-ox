@@ -901,7 +901,8 @@ class SigningTests(ScratchTest):
         super().setUp()
         self.release = self.temp / "scripts/release"
         self.release.mkdir(parents=True)
-        for name in ("sign-manifests.sh", "check-proofs.py", "require-tag-ci.sh", "sigstore-trusted-root.json"):
+        for name in ("sign-manifests.sh", "check-proofs.py", "require-tag-ci.sh", "sigstore-trusted-root.json",
+                     "sigstore-signing-config.json"):
             shutil.copyfile(SCRIPTS / name, self.release / name)
         for module in ("release_verify", "release_manifest", "release_payload", "release_discovery_trust"):
             shutil.copyfile(SCRIPTS.parent / f"{module}.py", self.release.parent / f"{module}.py")
@@ -993,11 +994,12 @@ assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in os.environ
 out = Path(sys.argv[1])
 out.write_text(''' + repr('''#!/bin/bash
 set -eu
-[[ $# == 6 && $1 == sign-blob && $2 == --yes && $3 == --bundle && $4 == "$6.sigstore.json" && $5 == -- ]]
+[[ $# == 10 && $1 == sign-blob && $2 == --yes && $3 == --signing-config && $4 == "$HOME/sigstore-signing-config.json" &&
+   $5 == --trusted-root && $6 == "$HOME/sigstore-trusted-root.json" && $7 == --bundle && $8 == "${10}.sigstore.json" && $9 == -- ]]
 [[ $ACTIONS_ID_TOKEN_REQUEST_TOKEN == oidc-fixture && -z ${GH_TOKEN:-} && -z ${SIGSTORE_ID_TOKEN:-} ]]
-[[ $(stat -c %a .) == 700 && $(stat -c %a "$6") == 400 ]]
-sha256sum -- "$6" >> "$HOME/signed"
-printf '%s\\n' '{}' > "$4"
+[[ $(stat -c %a .) == 700 && $(stat -c %a "${10}") == 400 && $(stat -c %a "$4") == 400 && $(stat -c %a "$6") == 400 ]]
+sha256sum -- "${10}" >> "$HOME/signed"
+printf '%s\\n' '{"verificationMaterial":{"tlogEntries":[{"logIndex":"12345","canonicalizedBody":"must-not-be-logged"}]}}' > "$8"
 ''') + ''')
 out.chmod(0o500)
 ''')
@@ -1034,6 +1036,9 @@ out.chmod(0o500)
             self.assertIn(message, result.stderr)
         if not success and operation != "verify":
             self.assertFalse(self.recording.exists())
+        if not success and operation == "sign":
+            self.assertFalse((self.scratch / "documents").exists())
+            (self.scratch / "cosign").unlink(missing_ok=True)
         if not success:
             self.assertFalse((self.scratch / "verified").exists())
         return result
@@ -1045,9 +1050,13 @@ out.chmod(0o500)
         self.zip.parent.rename(path / "download")
         self.scratch = path
         self.recording = path / "signed"
-        self.signing("sign", success=True)
-        self.assertEqual(sorted(self.recording.read_text().splitlines()),
-                         sorted(f"{hashlib.sha256(raw).hexdigest()}  {name}" for name, raw in self.docs.values()))
+        result = self.signing("sign", success=True)
+        self.assertEqual(self.recording.read_text().splitlines(),
+                         [f"{hashlib.sha256(raw).hexdigest()}  {name}" for name, raw in self.docs.values()])
+        self.assertCountEqual(result.stdout.splitlines(),
+                              [f"{name}.sigstore.json: Rekor log index: 12345." for name, _ in self.docs.values()])
+        for filename in ("sigstore-signing-config.json", "sigstore-trusted-root.json"):
+            self.assertEqual((path / filename).read_bytes(), (self.release / filename).read_bytes())
         # The recording signer never created the pinned executable or a valid bundle.
         self.signing("verify", message="needs Cosign 3.1.6")
 
@@ -1091,13 +1100,24 @@ out.chmod(0o500)
                                       ("REVIEWS", "[]", "no approval")):
             with self.subTest(field=field):
                 self.signing("sign", message=message, **{field: value})
-                shutil.rmtree(self.scratch / "documents")
-                (self.scratch / "cosign").unlink()
+
+    def test_signing_configuration_rejects_tsa_rekor_v2_and_changed_hash(self):
+        path = self.release / "sigstore-signing-config.json"
+        reviewed = path.read_bytes()
+        config = json.loads(reviewed)
+        with_tsa = config | {"tsaUrls": [{"url": "https://timestamp.example.invalid", "majorApiVersion": 1}]}
+        with_v2 = config | {"rekorTlogUrls": [{"url": "https://log2025-1.rekor.sigstore.dev", "majorApiVersion": 2}]}
+        for label, raw, error in (("TSA", json.dumps(with_tsa).encode(), "without a timestamp service"),
+                                  ("Rekor v2", json.dumps(with_v2).encode(), "Rekor v1 only"),
+                                  ("different bytes", reviewed + b"\n", "does not match the reviewed SHA-256")):
+            with self.subTest(config=label):
+                path.write_bytes(raw)
+                self.signing("sign", message=error)
 
     def test_wrong_names_extra_file_and_changed_or_swapped_bytes_never_sign(self):
-        original_digest = self.env["MANIFEST_DIGEST"]
+        approved = {key: self.env[key] for key in ("MANIFEST_DIGEST", "ARTIFACT")}
         self.make_archive({"ARM": self.docs["ARM"][1] + b"\n"})
-        self.signing("sign", message="artifact SHA-256", MANIFEST_DIGEST=original_digest)
+        self.signing("sign", message="artifact SHA-256", **approved)
         self.signing("sign", message="differs from the approved SHA-256")
         self.make_archive({"X86": self.docs["ARM"][1]})
         self.signing("sign", message="differs from the approved SHA-256")

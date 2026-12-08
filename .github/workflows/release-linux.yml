@@ -265,6 +265,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SCRATCH: ${{ steps.preflight.outputs.scratch }}
         run: bash scripts/release/sign-manifests.sh verify "$SCRATCH"
+      - name: Keep unverified rehearsal bundles for diagnosis
+        if: ${{ failure() && inputs.mode == 'rehearse' && steps.sign.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unverified-rehearsal-bundles-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.preflight.outputs.scratch }}/documents/*.sigstore.json
+          retention-days: 5
+          if-no-files-found: ignore
       - name: Upload the three verified proofs
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

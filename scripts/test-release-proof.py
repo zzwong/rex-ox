@@ -2,11 +2,12 @@
 """Verify disposable Sigstore releases with no external network or release credentials."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr
 from datetime import date
 from fnmatch import fnmatchcase
 from hashlib import file_digest, sha256
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -969,6 +970,24 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
         self.write_set(TAG)
         self.refused("could not be verified")
         self.publish(mode="release", tag=TAG)
+
+    def test_cosign_failure_diagnostics_are_bounded_and_rehearsal_only(self):
+        tool_error = b"invalid signature\n::error::forged annotation\n##[group]\x1b" + b"x" * 4096 + b"stop"
+        for mode, tag in (("rehearse", self.tag), ("release", TAG)):
+            with self.subTest(mode=mode):
+                self.write_set(tag)
+                stderr = StringIO()
+                with redirect_stderr(stderr), patch("release_verify.subprocess.run", return_value=subprocess.CompletedProcess(
+                        ["cosign"], 1, stdout=b"", stderr=tool_error)):
+                    self.refused("could not be verified", mode=mode, tag=tag)
+                if mode == "release":
+                    self.assertEqual(stderr.getvalue(), "")
+                else:
+                    header, excerpt = stderr.getvalue().rstrip().split(": ", 1)
+                    self.assertIn("Cosign verify-blob stderr for", header)
+                    self.assertIn("invalid signature", excerpt)
+                    self.assertLessEqual(len(excerpt.encode()), 2048)
+                    self.assertFalse(any(marker in excerpt for marker in ("stop", "\n", "\x1b", "::", "##[")))
 
     def test_stale_pin_extra_file_changed_bytes_and_swapped_proofs_fail(self):
         self.write_set()

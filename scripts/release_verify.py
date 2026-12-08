@@ -222,7 +222,7 @@ def _require_blob_proof(data):
 
 
 def _verify_blob_signature(data, proof, trusted_root, cosign, *, issuer, identities, certificate_options=(),
-                           scratch_parent=None):
+                           scratch_parent=None, on_failure=None):
     """Use only the bounded, validated snapshots and the reviewed executable."""
     with tempfile.TemporaryDirectory(prefix="rex-ox-proof-", dir=scratch_parent or SNAPSHOT_BASE) as tmp:
         scratch = Path(tmp)
@@ -245,6 +245,8 @@ def _verify_blob_signature(data, proof, trusted_root, cosign, *, issuer, identit
                 raise ValueError("Cosign could not run. Check the reviewed verifier and try again.") from None
             if result.returncode == 0:
                 return
+            if on_failure is not None:
+                on_failure(result.stderr)
     raise ValueError(BUNDLE_ERROR)
 
 

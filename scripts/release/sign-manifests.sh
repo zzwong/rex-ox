@@ -27,13 +27,13 @@ check_environment() {
             .id as $id | [.protection_rules[] | select(.type == "required_reviewers")] |
             select(length == 1) | .[0].reviewers | select(length == 1) | .[0] |
             select(.type == "User" and (.reviewer.id | positive)) |
-            [$id, .reviewer.id] | @tsv') || refuse "Configure $environment with one required reviewer and no admin bypass."
+            [$id, .reviewer.id] | @tsv') || refuse "Configure $environment with one required reviewer (user), no admin bypass, and custom tag policies."
     IFS=$'\t' read -r id reviewer <<< "$config"
     api "$repo/environments/$environment/deployment-branch-policies" |
         jq -es --arg pattern "$pattern" '
             length == 1 and (.[0] | .total_count == 1 and (.branch_policies | length) == 1 and
                 .branch_policies[0].type == "tag" and .branch_policies[0].name == $pattern)' >/dev/null ||
-        refuse "Restrict $environment to the $pattern tag pattern."
+        refuse "Restrict $environment to only the $pattern tag pattern."
     if [[ ${2:-} == approved ]]; then
         # GitHub enforces approval on this deployment. The history endpoint
         # confirms a review exists, but does not bind it to an attempt.
@@ -64,13 +64,13 @@ admit() {
         refuse 'The tag, workflow and source must match the admitted commit.'
     case ${MODE:-} in
         release) [[ ${ENABLE_RELEASE_SIGNING:-} == true && $TAG == "v$VERSION" && $TAG != v1.0.0 ]] ||
-            refuse 'Release signing requires ENABLE_RELEASE_SIGNING=true and the exact version tag.' ;;
+            refuse 'Release signing requires ENABLE_RELEASE_SIGNING=true and the exact version tag other than v1.0.0.' ;;
         rehearse) [[ ${ENABLE_REHEARSAL_SIGNING:-} == true && $TAG =~ ^rehearsal-linux-[0-9]{1,64}$ ]] ||
             refuse 'Rehearsal signing requires ENABLE_REHEARSAL_SIGNING=true and a rehearsal-linux-<digits> tag.' ;;
         *) refuse 'Choose rehearse or release.' ;;
     esac
     [[ ${CLEARED_SOURCE:-} == "$GITHUB_REF@$SOURCE_SHA" ]] ||
-        refuse 'Review redistribution and privacy for these bytes before signing.'
+        refuse 'Review redistribution and privacy for this tag and commit before setting LINUX_CANDIDATE_PUBLIC_REF.'
     [[ ${GITHUB_RUN_ID:-} =~ $positive && ${GITHUB_RUN_ATTEMPT:-} =~ $positive &&
        ${CI_RUN:-} =~ $positive && ${CI_ATTEMPT:-} =~ $positive && ${MANIFEST_ID:-} =~ $positive &&
        ${SOURCE_ATTEMPT:-} == "$GITHUB_RUN_ATTEMPT" ]] ||
@@ -81,7 +81,7 @@ admit() {
     # Require the signing capability separately from deployment approval.
     # It is not passed to the API checks or offline verifier.
     [[ -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} && ${ACTIONS_ID_TOKEN_REQUEST_URL:-} == https://* ]] ||
-        refuse 'GitHub Actions must authorize the signing job through its protected environment.'
+        refuse 'GitHub Actions must provide OIDC token credentials (id-token: write) to the signing job.'
 }
 
 current_attempt() {
@@ -139,14 +139,16 @@ case $1 in
            -d $scratch && ! -L $scratch && -O $scratch && $(stat -c %a -- "$scratch") == 700 ]] ||
             refuse 'Use the new private directory created by the signing job.'
         if [[ $1 == sign ]]; then
-            /usr/bin/python3 -I -B "$scripts/check-proofs.py" stage "$scratch"
             /usr/bin/python3 -I -B "$scripts/fetch-cosign.py" "$scratch/cosign"
             recheck_source_and_ci
             check_environment "$MODE" approved
             check_manifest_artifact
+            names=$(/usr/bin/python3 -I -B "$scripts/check-proofs.py" stage "$scratch")
+            mapfile -t documents <<< "$names"
+            [[ ${#documents[@]} == 3 ]] || refuse 'Expected exactly three staged manifests.'
             (
                 cd -- "$scratch/documents"
-                for doc in rex-ox-*.json; do
+                for doc in "${documents[@]}"; do
                     # Start with empty Cosign state and use only GitHub's ambient OIDC.
                     # Never print service responses, which may contain credentials.
                     if ! (
@@ -158,10 +160,12 @@ import os, sys
 keep = ("LC_ALL", "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "TMPDIR",
         "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 os.execve(sys.argv[1], sys.argv[1:], {key: os.environ[key] for key in keep})
-' "$scratch/cosign" sign-blob --yes --bundle "$doc.sigstore.json" -- "$doc"
+' "$scratch/cosign" sign-blob --yes --signing-config "$scratch/sigstore-signing-config.json" \
+                            --trusted-root "$scratch/sigstore-trusted-root.json" --bundle "$doc.sigstore.json" -- "$doc"
                     ) </dev/null >/dev/null 2>&1; then
-                        refuse "Cosign did not produce a bundle for $doc. Check the service and use a new approval."
+                        refuse "Cosign did not produce a bundle for $doc. Check OIDC and Sigstore status, then review and approve a new candidate."
                     fi
+                    /usr/bin/python3 -I -B "$scripts/check-proofs.py" log-index "$doc.sigstore.json"
                 done
             )
         else

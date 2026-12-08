@@ -703,7 +703,7 @@ esac
     def test_signing_handoffs_verify_before_uploading_only_proofs(self):
         _, jobs = self.candidate_jobs()
         header, steps = jobs["sign"].split("    steps:\n", 1)
-        checkout, preflight, download, sign, report, verify, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
+        checkout, preflight, download, sign, report, verify, rejected, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
         env, outputs = header.split("    env:\n", 1)[1].split("    outputs:\n", 1)
         approved = "needs.approved-source.outputs."
         candidate = "needs.candidate.outputs."
@@ -719,7 +719,8 @@ esac
             ("ARM_MANIFEST_SHA", candidate + "arm-manifest-sha"), ("DEB_MANIFEST_SHA", candidate + "deb-manifest-sha"),
         ])
         uses = re.findall(r"(?m)^ *(?:- )?uses: ([^@\s]+)", steps)
-        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "actions/upload-artifact"])
+        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "actions/upload-artifact", "actions/upload-artifact"])
+        self.assertNotRegex(rejected, r"(?m)^        id:")  # Diagnostic uploads do not supply proof outputs.
         self.assertTrue(checkout.startswith("uses: actions/checkout@"))
         self.assertEqual(textwrap.dedent(checkout.split("        with:\n", 1)[1]),
                          "ref: ${{ github.sha }}\nfetch-depth: 0\npersist-credentials: false\n")
@@ -751,6 +752,16 @@ esac
                 ("upload", ("artifact-id", "artifact-digest")), ("verify", ("x86-proof-sha", "arm-proof-sha", "deb-proof-sha")),
             ) for key in keys
         ])
+
+    def test_rehearsal_keeps_rejected_bundles_separate_from_proofs(self):
+        _, jobs = self.candidate_jobs()
+        steps = re.split(r"(?m)^      - ", jobs["sign"])[1:]
+        rejected, = (step for step in steps if "name: unverified-rehearsal-bundles-" in step)
+        self.assertIn("if: ${{ failure() && inputs.mode == 'rehearse' && steps.sign.outcome != 'skipped' }}", rejected)
+        self.assertEqual(textwrap.dedent(rejected.split("        with:\n", 1)[1]),
+                         "name: unverified-rehearsal-bundles-${{ github.sha }}-attempt-${{ github.run_attempt }}\n"
+                         "path: ${{ steps.preflight.outputs.scratch }}/documents/*.sigstore.json\n"
+                         "retention-days: 5\nif-no-files-found: ignore\n")
 
     def test_rehearsal_reports_bundle_format_even_if_signing_fails(self):
         _, jobs = self.candidate_jobs()

@@ -25,6 +25,11 @@ REPOSITORY = "zzwong/rex-ox"
 WORKFLOW = ".github/workflows/release-linux.yml"
 ROOT = Path(__file__).with_name("sigstore-trusted-root.json")
 ROOT_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
+# Sigstore TUF signing_config.v0.2.json (target SHA-256
+# 9711a6d5375706957a4859af31c5866a4474f81f0544f9f4b76c9c4f4c8a539c),
+# with tsaUrls and tsaConfig removed to request only Rekor v1 proofs.
+SIGNING_CONFIG = Path(__file__).with_name("sigstore-signing-config.json")
+SIGNING_CONFIG_SHA256 = "12c877c486ae518aa1fd8765bb6908233facfcce72a30a9dbaed25d3d3c813b6"
 # The first UTC date that requires a fresh review of this snapshot.
 ROOT_REVIEW_EXPIRES = date(2027, 6, 1)
 MAX_ENVELOPE_BYTES = 3 * MAX_BYTES + 64 * 1024
@@ -36,7 +41,7 @@ def digest(data):
 
 def trusted_root():
     if datetime.now(timezone.utc).date() >= ROOT_REVIEW_EXPIRES:
-        raise ValueError("The signing trust review has expired. Review and pin current Sigstore roots before signing.")
+        raise ValueError("The signing trust review has expired. Review and pin current Sigstore roots before signing or verifying.")
     root = _read_bounded(ROOT, MAX_TRUSTED_ROOT_BYTES, "trusted root")
     if digest(root) != ROOT_SHA256:
         raise ValueError("The Sigstore trusted root does not match the reviewed SHA-256.")
@@ -47,13 +52,33 @@ def trusted_root():
     return root
 
 
+def signing_config():
+    data = _read_bounded(SIGNING_CONFIG, MAX_BYTES, "signing configuration")
+    message = "Use the reviewed signing configuration with Fulcio v1 and Rekor v1 only, without a timestamp service."
+    config = _json_object(data, message)
+    urls = {"caUrls": "https://fulcio.sigstore.dev", "oidcUrls": "https://oauth2.sigstore.dev/auth",
+            "rekorTlogUrls": "https://rekor.sigstore.dev"}
+    if (config.keys() != urls.keys() | {"mediaType", "rekorTlogConfig"}
+            or config["mediaType"] != "application/vnd.dev.sigstore.signingconfig.v0.2+json"
+            or config["rekorTlogConfig"] != {"selector": "ANY"}):
+        raise ValueError(message)
+    for key, url in urls.items():
+        services = config[key]
+        if (not isinstance(services, list) or len(services) != 1 or not isinstance(services[0], dict)
+                or services[0].get("url") != url or services[0].get("majorApiVersion") != 1):
+            raise ValueError(message)
+    if digest(data) != SIGNING_CONFIG_SHA256:
+        raise ValueError("The Sigstore signing configuration does not match the reviewed SHA-256.")
+    return data
+
+
 def ref_for(mode, tag, version, sha):
     if (not re.fullmatch(VERSION, version) or max(map(len, version.split("."))) > 10
             or not re.fullmatch(COMMIT, sha)):
-        raise ValueError("Use the admitted workspace version and its full lowercase source SHA.")
+        raise ValueError("Use a canonical workspace version and a full lowercase source SHA.")
     if not ((mode == "rehearse" and re.fullmatch(r"rehearsal-linux-[0-9]{1,64}", tag))
             or (mode == "release" and tag == f"v{version}" and tag != "v1.0.0")):
-        raise ValueError("Use a rehearsal tag in rehearse mode or the exact workspace version tag in release mode.")
+        raise ValueError("Use a rehearsal-linux-<digits> tag in rehearse mode, or the exact workspace version tag (other than v1.0.0) in release mode.")
     return f"refs/tags/{tag}"
 
 
@@ -84,7 +109,7 @@ def require_approved_digest(data, expected):
 
 
 def stage(scratch, env):
-    trusted_root()
+    root, config = trusted_root(), signing_config()
     _, _, version, sha = _run_source(env)
     expected = documents(version)
     download = scratch / "download"
@@ -116,10 +141,13 @@ def stage(scratch, env):
 
     staged = scratch / "documents"
     staged.mkdir(mode=0o700)
-    for name, data in contents.items():
-        path = staged / name
-        path.write_bytes(data)
+    snapshots = {staged / name: data for name, data in contents.items()}
+    snapshots.update({scratch / ROOT.name: root, scratch / SIGNING_CONFIG.name: config})
+    for path, data in snapshots.items():
+        with path.open("xb") as stream:
+            stream.write(data)
         path.chmod(0o400)
+    return list(contents)
 
 
 def proof_name(name):
@@ -157,6 +185,23 @@ def proof_description(raw):
     return summary
 
 
+def log_index(proof):
+    indexes = []
+    try:
+        bundle = _json_object(_read_bounded(proof, MAX_BUNDLE_BYTES, "proof"), BUNDLE_ERROR)
+        entries = bundle["verificationMaterial"]["tlogEntries"]
+        if isinstance(entries, list):
+            for entry in entries[:8]:
+                index = entry.get("logIndex") if isinstance(entry, dict) else None
+                if type(index) is int and 0 <= index < 10**20:
+                    indexes.append(str(index))
+                elif isinstance(index, str) and re.fullmatch(r"[0-9]{1,20}", index):
+                    indexes.append(index)
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    print(f"{proof.name}: Rekor log index: {', '.join(indexes) or 'unavailable'}.")
+
+
 def report(scratch, env):
     _, _, version, _ = _run_source(env)
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -167,8 +212,15 @@ def report(scratch, env):
                 raw = _read_bounded(scratch / "documents" / proof_name(name), MAX_BUNDLE_BYTES, "proof")
                 details = proof_description(raw)
             except (OSError, ValueError):
-                details = ["No readable bundle within the size limit."]
+                details = ["Bundle is missing, unreadable, or outside the size limit."]
             print(f"### `{name}`\n\n" + "\n".join(details) + "\n", file=summary)
+
+
+def report_verify_error(name, stderr):
+    # Treat tool output as data, including GitHub Actions command markers.
+    excerpt = re.sub(rb"[^\x20-\x7e]", b" ", stderr[:2048]).replace(b"::", b": ").replace(b"##[", b"# [").strip()
+    if excerpt:
+        print(f"Cosign verify-blob stderr for {name}: {excerpt.decode('ascii')}", file=sys.stderr)
 
 
 def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, search_path=None, scratch_parent=None):
@@ -193,10 +245,12 @@ def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, sea
                 leaf = _blob_leaf(proof)
             except ValueError:
                 raise ValueError(f"The proof for {name} could not be verified. Expected a Sigstore v0.3 blob bundle "
-                                 "with one Rekor v1 signed entry timestamp and a signed checkpoint, without RFC 3161 data.") from None
+                                 "with a leaf certificate, one Rekor v1 hashedrekord 0.0.1 entry, a signed entry timestamp, "
+                                 "and an inclusion proof with a signed checkpoint, without RFC 3161 data.") from None
             _verify_blob_signature(data, proof, root, cosign, issuer=GITHUB_ACTIONS_ISSUER, identities=(identity,),
                                    certificate_options=github_workflow_options(REPOSITORY, ref, sha),
-                                   scratch_parent=scratch_parent)
+                                   scratch_parent=scratch_parent,
+                                   on_failure=(lambda stderr: report_verify_error(name, stderr)) if mode == "rehearse" else None)
             if _verified_source_commit(leaf, REPOSITORY, ref) != sha:
                 raise ValueError(BUNDLE_ERROR)
             parse(data, version, sha, arch)
@@ -231,6 +285,8 @@ def main():
     verify.add_argument("sha", help="independently supplied full source commit")
     verify.add_argument("manifests", type=Path, help="directory with the three manifests only")
     verify.add_argument("proofs", type=Path, help="directory with the three matching bundles only")
+    index = commands.add_parser("log-index", help="print only the Rekor log index from an emitted bundle")
+    index.add_argument("bundle", type=Path, help="bundle created by the signing job")
     for name, help_text in (("stage", "check the unsigned artifact before signing"),
                             ("report", "summarize the rehearsal bundle format"),
                             ("publish", "verify and stage the proofs for upload")):
@@ -241,8 +297,12 @@ def main():
         if args.command == "verify":
             for name, data in verify_set(args.mode, args.tag, args.version, args.sha, args.manifests, args.proofs).values():
                 print(f"{digest(data)}  {name}")
+        elif args.command == "stage":
+            print(*stage(args.scratch, os.environ), sep="\n")
+        elif args.command == "log-index":
+            log_index(args.bundle)
         else:
-            {"stage": stage, "report": report, "publish": publish}[args.command](args.scratch, os.environ)
+            {"report": report, "publish": publish}[args.command](args.scratch, os.environ)
     except BadZipFile:
         sys.exit("Check proofs: The unsigned manifest archive is not a valid ZIP file.")
     except KeyError as error:
