@@ -2,11 +2,13 @@
 """Bind the qualified files to one tag, CI attempt and hosted build attempt."""
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 
@@ -14,11 +16,38 @@ RECEIPT = "package-receipt.json"
 RECEIPT_LIMIT = 4096
 DEB_QUALIFICATION = "qualification.json"
 DEB_QUALIFICATION_LIMIT = 32 * 1024
+PACKAGE_LIMIT = 257 * 1024 * 1024  # Same compressed size limit as the offline verifier.
 VERSION = r"(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})"
 DIGEST = r"[0-9a-f]{64}"
 SHA = r"[0-9a-f]{40}"
 POSITIVE = r"[1-9][0-9]{0,19}"
 GLIBC = r"[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?"
+
+# Match build-hosted.sh, qualify-linux-deb.sh and fetch-linux-smoke-fixture.sh.
+BASELINE_TAG = "v1.0.0"
+BASELINE_COMMIT = "ad9f78ac9eac94176e8522a954ba1880a4fe69b3"
+DEB_GUESTS = {
+    "ubuntu": ("24.04", "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486"),
+    "debian": ("13", "docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9"),
+}
+REX_FIXTURE = {
+    "rex_server_version": "1.0.1",
+    "expected_api_revision": 30,
+    "archive_sha256": "5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac",
+    "elf_sha256": "302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f",
+}
+DEB_EVIDENCE = (
+    "dpkg-config.txt", "remove-paths.txt", "base-packages.txt", "app-packages.txt", "smoke-packages.txt",
+    "new-paths.txt", "new-owners.txt", "new-payload-sha256.txt", "new-verify.txt",
+    "prompt-paths.txt", "prompt-owners.txt", "prompt-payload-sha256.txt", "prompt-verify.txt",
+    "prompts/clients.txt", "prompts/gui-capture.txt", "prompts/tui-capture.txt", "prompts/shots/gui-before.png",
+    "prompts/shots/gui-after.png", "prompts/tui.last-grid.json", "prompts/tui.raw", "prompts/tui.txt", "inputs.sha256",
+)
+DEB_MODE_EVIDENCE = {
+    "fresh": ("tui-before-tools/capture.txt", "tui-before-tools/transcript.raw", "tui-before-tools/server.log",
+              "prompts/gui-maps.txt", "gui-closure.tsv", "gui-mapped-libraries.tsv"),
+    "upgrade": ("old-paths.txt", "old-owners.txt", "old-payload-sha256.txt", "old-verify.txt"),
+}
 
 
 def checked(pattern, value, label):
@@ -53,45 +82,202 @@ def identity(env):
     return source | {"tag": tag, "ref": ref}
 
 
+def stream_sha256(stream, limit):
+    digest = hashlib.sha256()
+    while chunk := stream.read(min(limit + 1, 1024 * 1024)):
+        limit -= len(chunk)
+        if limit < 0:
+            raise ValueError("The package is too large.")
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def sha256(path):
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return stream_sha256(stream, PACKAGE_LIMIT)
 
 
-def package_digests(directory, source, *, reading):
+def check_size(size, limit, name):
+    if size > limit:
+        label = {RECEIPT: "The package receipt", DEB_QUALIFICATION: "The Debian qualification record"}.get(name, name)
+        raise ValueError(f"{label} is too large.")
+    if size == 0:
+        raise ValueError("Expected nonempty regular package files.")
+
+
+@contextmanager
+def open_handoff(directory, limits):
+    directory = directory.absolute()
+    if any(path.is_symlink() for path in (directory, *directory.parents)):
+        raise ValueError("Package directories must not be symlinks.")
+    with ExitStack() as stack:
+        root = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, root)
+        files = {}
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name not in limits or entry.name in files:
+                    raise ValueError("Wrong package file set.")
+                if not entry.is_file(follow_symlinks=False):
+                    raise ValueError("Expected nonempty regular package files.")
+                fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+                stream = stack.enter_context(os.fdopen(fd, "rb"))
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("Expected nonempty regular package files without links.")
+                check_size(info.st_size, limits[entry.name], entry.name)
+                files[entry.name] = stream
+        if files.keys() != limits.keys():
+            raise ValueError("Wrong package file set.")
+        yield files
+
+
+def read_bounded(stream, limit, name):
+    data = stream.read(limit + 1)
+    check_size(len(data), limit, name)
+    return data
+
+
+def handoff_limits(source, *, reading):
     version, arch = source["version"], source["arch"]
     tar = f"rex-ox-{version}-linux-{arch}.tar.gz"
     pairs = {tar: "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"}
     if arch == "x86_64":
         for name in (f"rex-ox-{version}-1.x86_64.rpm", f"rex-ox_{version}-1_amd64.deb"):
             pairs[name] = f"{name}.sha256"
-    names = set(pairs) | set(pairs.values())
+    limits = dict.fromkeys(pairs, PACKAGE_LIMIT)
+    limits.update({sums: 64 + 2 + len(asset) + 1 for asset, sums in pairs.items()})
     if arch == "x86_64":
-        names.add(DEB_QUALIFICATION)
+        limits[DEB_QUALIFICATION] = DEB_QUALIFICATION_LIMIT
     if reading:
-        names.add(RECEIPT)
-    if any(path.is_symlink() for path in (directory, *directory.parents)):
-        raise ValueError("Package directories must not be symlinks.")
-    if {path.name for path in directory.iterdir()} != names:
-        raise ValueError("Wrong package file set.")
-    for name in sorted(names):
-        path = directory / name
-        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
-            raise ValueError("Expected nonempty regular package files.")
-    digests = {}
-    for asset, sums in pairs.items():
-        digest = sha256(directory / asset)
-        line = f"{digest}  {asset}\n".encode("ascii")
-        sidecar = directory / sums
-        if sidecar.stat().st_size != len(line) or sidecar.read_bytes() != line:
-            raise ValueError(f"{sums} does not match its package.")
-        digests.update({asset: digest, sums: hashlib.sha256(line).hexdigest()})
-    if arch == "x86_64":
-        evidence = directory / DEB_QUALIFICATION
-        if evidence.stat().st_size > DEB_QUALIFICATION_LIMIT:
-            raise ValueError("The Debian qualification record is too large.")
-        digests[DEB_QUALIFICATION] = sha256(evidence)
-    return dict(sorted(digests.items()))
+        limits[RECEIPT] = RECEIPT_LIMIT
+    return pairs, limits
+
+
+def package_digests(directory, source, *, receipt_sha):
+    pairs, limits = handoff_limits(source, reading=receipt_sha is not None)
+    with open_handoff(directory, limits) as files:
+        raw = None
+        if receipt_sha is not None:
+            raw = read_bounded(files[RECEIPT], RECEIPT_LIMIT, RECEIPT)
+            if hashlib.sha256(raw).hexdigest() != receipt_sha:
+                raise ValueError("The receipt does not match the build job's digest.")
+        digests = {}
+        for asset, sums in pairs.items():
+            digest = stream_sha256(files[asset], limits[asset])
+            line = f"{digest}  {asset}\n".encode("ascii")
+            if read_bounded(files[sums], limits[sums], sums) != line:
+                raise ValueError(f"{sums} does not match its package.")
+            digests.update({asset: digest, sums: hashlib.sha256(line).hexdigest()})
+        if DEB_QUALIFICATION in files:
+            evidence = read_bounded(files[DEB_QUALIFICATION], DEB_QUALIFICATION_LIMIT, DEB_QUALIFICATION)
+            verify_deb_qualification(evidence, source, digests)
+            digests[DEB_QUALIFICATION] = hashlib.sha256(evidence).hexdigest()
+    return dict(sorted(digests.items())), raw
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON key in the Debian qualification record.")
+    return result
+
+
+def match_fields(value, expected, label, *, extra=()):
+    if (not isinstance(value, dict) or value.keys() != expected.keys() | set(extra)
+            or any(type(value[key]) is not type(wanted) or value[key] != wanted for key, wanted in expected.items())):
+        raise ValueError(f"Invalid {label} in the Debian qualification record.")
+
+
+def deb_assets(version, commit):
+    return {"version": version, "commit": commit, "deb": f"rex-ox_{version}-1_amd64.deb",
+            "tar": f"rex-ox-{version}-linux-x86_64.tar.gz"}
+
+
+def guest_inputs_sha256(candidate, fixture, pool_index, *, baseline=None):
+    # The producer hashes the guest's sha256sum lines in mount argument order.
+    packages = (baseline, candidate) if baseline is not None else (candidate,)
+    inputs = [(package[f"{kind}_sha256"], f"/packages/{package[kind]}") for package in packages for kind in ("deb", "tar")]
+    inputs += [(fixture["elf_sha256"], "/fixtures/rex"), (fixture["lab_grid_sha256"], "/fixtures/lab_grid"),
+               (pool_index, "/pool/Packages")]
+    return hashlib.sha256("".join(f"{digest}  {path}\n" for digest, path in inputs).encode("ascii")).hexdigest()
+
+
+def check_evidence(evidence, names, label):
+    match_fields(evidence, {}, f"{label} evidence file set", extra=names)
+    for digest in evidence.values():
+        checked(DIGEST, digest, f"{label} evidence digest")
+
+
+def guest_context(suite, pool_index):
+    release, image = DEB_GUESTS[suite]
+    return {"suite": suite, "release": release, "image": image, "image_digest": image.split("@")[1],
+            "pool_index_sha256": pool_index, "rex_sha256": REX_FIXTURE["elf_sha256"], "status": "pass"}
+
+
+def verify_deb_qualification(raw, source, digests):
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    except RecursionError as error:
+        raise ValueError("The Debian qualification record is nested too deeply.") from error
+    version, commit = source["version"], source["commit"]
+    # This tag names the candidate version, even if the workflow used a rehearsal ref.
+    match_fields(data, {"schema": 1, "purpose": "debian-package-qualification", "platform": "linux/amd64",
+                        "host_arch": "x86_64", "execution": "native", "tag": f"v{version}", "version": version,
+                        "commit": commit, "github_run_id": int(source["build_run"]),
+                        "github_run_attempt": int(source["build_attempt"])}, "metadata",
+                 extra=("baseline", "candidate", "fixture", "rows", "regression"))
+
+    baseline_version = BASELINE_TAG[1:]
+    if tuple(map(int, version.split("."))) <= tuple(map(int, baseline_version.split("."))) or commit == BASELINE_COMMIT:
+        raise ValueError("The Debian candidate must be newer than and distinct from the pinned baseline.")
+    baseline = data["baseline"]
+    match_fields(baseline, deb_assets(baseline_version, BASELINE_COMMIT) | {
+        "tag": BASELINE_TAG, "provenance": "source-built upgrade fixture",
+    }, "baseline", extra=("deb_sha256", "tar_sha256"))
+    for kind in ("deb", "tar"):
+        checked(DIGEST, baseline[f"{kind}_sha256"], f"baseline {kind} digest")
+
+    candidate = deb_assets(version, commit)
+    package_shas = {f"{kind}_sha256": digests[candidate[kind]] for kind in ("deb", "tar")}
+    candidate.update(package_shas)
+    match_fields(data["candidate"], candidate, "candidate packages")
+    fixture = data["fixture"]
+    match_fields(fixture, REX_FIXTURE, "Rex fixture", extra=("lab_grid_sha256",))
+    grid = checked(DIGEST, fixture["lab_grid_sha256"], "lab_grid digest")
+
+    rows = data["rows"]
+    if not isinstance(rows, list) or len(rows) != 4:
+        raise ValueError("Expected four unique Debian qualification rows.")
+    pending = {(suite, mode) for suite in DEB_GUESTS for mode in DEB_MODE_EVIDENCE}
+    pool_indexes = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Expected a Debian qualification row object.")
+        suite = checked(r"ubuntu|debian", row.get("suite"), "qualification suite")
+        mode = checked(r"fresh|upgrade", row.get("mode"), "qualification mode")
+        name = f"{suite}-{mode}"
+        if (suite, mode) not in pending:
+            raise ValueError(f"Duplicate {name} qualification row.")
+        pending.remove((suite, mode))
+        index = checked(DIGEST, row.get("pool_index_sha256"), f"{name} pool index digest")
+        context = guest_context(suite, pool_indexes.setdefault(suite, index))
+        expected = context | package_shas | {"mode": mode, "lab_grid_sha256": grid}
+        if mode == "upgrade":
+            expected["baseline_commit"] = BASELINE_COMMIT
+        match_fields(row, expected, f"{name} row", extra=("evidence_sha256",))
+        evidence = row["evidence_sha256"]
+        check_evidence(evidence, {f"{name}.log"} | {
+            f"{name}/{path}" for path in DEB_EVIDENCE + DEB_MODE_EVIDENCE[mode]
+        }, name)
+        if evidence[f"{name}/inputs.sha256"] != guest_inputs_sha256(
+                candidate, fixture, index, baseline=baseline if mode == "upgrade" else None):
+            raise ValueError(f"The {name} guest input digest does not match the Debian qualification record.")
+
+    regression = data["regression"]
+    match_fields(regression, guest_context("ubuntu", pool_indexes["ubuntu"]), "Ubuntu regression",
+                 extra=("evidence_sha256",))
+    check_evidence(regression["evidence_sha256"], {"ubuntu-regression.log"}, "Ubuntu regression")
 
 
 def qualification(arch):
@@ -111,23 +297,27 @@ def encode(data):
     return result
 
 
-def record(directory, env):
+def receipt_data(directory, env, *, receipt_sha=None):
     source = identity(env)
-    data = source | {
-        "glibc": checked(GLIBC, env["GLIBC"], "glibc requirement"),
-        "qualification": qualification(source["arch"]),
-        "files": package_digests(directory, source, reading=False),
-    }
+    glibc = checked(GLIBC, env.get("GLIBC"), "glibc requirement")
+    digests, raw = package_digests(directory, source, receipt_sha=receipt_sha)
+    return source | {"glibc": glibc, "qualification": qualification(source["arch"]), "files": digests}, raw
+
+
+def record(directory, env):
+    data, _ = receipt_data(directory, env)
+    raw = encode(data)
     path = directory / RECEIPT
     # upload-artifact accepts a path list. It must not pick up incidental files in the directory.
     directory = directory.absolute()
     if any(ord(char) < 32 or char in "*?[]{}!" for char in str(directory)):
         raise ValueError("The handoff path cannot be used in a literal upload list.")
     with path.open("xb") as stream:
-        stream.write(encode(data))
+        stream.write(raw)
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-        print(f"receipt-sha={sha256(path)}", file=stream)
+        print(f"receipt-sha={hashlib.sha256(raw).hexdigest()}", file=stream)
         print(f'build-attempt={data["build_attempt"]}', file=stream)
+        print(f'glibc={data["glibc"]}', file=stream)
         print("files<<RELEASE_FILES", file=stream)
         for name in sorted(data["files"].keys() | {RECEIPT}):
             print(directory / name, file=stream)
@@ -136,25 +326,12 @@ def record(directory, env):
 
 
 def verify(directory, env):
-    source = identity(env)
-    digests = package_digests(directory, source, reading=True)
-    path = directory / RECEIPT
     expected = checked(DIGEST, env["RECEIPT_SHA"], "receipt digest")
-    if path.stat().st_size > RECEIPT_LIMIT:
-        raise ValueError("The package receipt is too large.")
-    raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != expected:
-        raise ValueError("The receipt does not match the build job's digest.")
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise ValueError("Expected a JSON object in the package receipt.")
-    known = source | {
-        "glibc": checked(GLIBC, data.get("glibc"), "glibc requirement"),
-        "qualification": qualification(source["arch"]),
-        "files": digests,
-    }
-    if encode(known) != raw:
-        raise ValueError("The receipt does not match this source, CI attempt, build attempt and qualified file set.")
+    data, raw = receipt_data(directory, env, receipt_sha=expected)
+    # Comparing the canonical bytes also rejects duplicate keys without parsing the receipt.
+    if encode(data) != raw:
+        raise ValueError("The receipt does not match this source, CI attempt, build attempt, "
+                         "glibc floor and qualified file set.")
     return data
 
 

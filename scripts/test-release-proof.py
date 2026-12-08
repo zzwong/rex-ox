@@ -163,11 +163,15 @@ class ReleaseProofFixture:
         doc = {"schema": 1, "product": "rex-ox", "version": version, "commit": commit, "arch": arch, "assets": assets}
         data = raw or canonical(dict(doc, **(changes or {}))) + b"\n"
         manifest = self.f.release / f"{basename}.manifest-v1.json"
+        bundle = self.sign_manifest(manifest, data, tag=certificate_tag or tag, authority=authority,
+                                    **({"commit": commit} | claims))
+        return manifest, bundle, archive
+
+    def sign_manifest(self, manifest, data, *, tag=TAG, authority=None, **claims):
         manifest.write_bytes(data)
         bundle = manifest.with_suffix(".json.sigstore.json")
-        bundle.write_bytes(canonical((authority or self.old).bundle(
-            data, certificate_tag or tag, **({"commit": commit} | claims))))
-        return manifest, bundle, archive
+        bundle.write_bytes(canonical((authority or self.old).bundle(data, tag, **claims)))
+        return bundle
 
     def run_install(self, installer, *args, tag=TAG):
         self.stage.unlink(missing_ok=True)
@@ -600,10 +604,13 @@ exec "{download}" "$@"
         self.assertFalse(self.version_probe.exists())
         self.f.assert_installed(legacy["PAYLOAD_FIXTURE"]("aarch64"))
 
-    def offline_verify(self, policy, root, manifest, bundle, archive):
-        return subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", TAG[1:], ARCH, "tar",
-                               manifest, bundle, archive, "--sigstore-policy", policy, "--trusted-root", root],
-                              env=self.env, capture_output=True, text=True)
+    def verify_local(self, kind, manifest, proof, asset, *trust_args):
+        return subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", TAG[1:], ARCH, kind,
+                               manifest, proof, asset, *trust_args], cwd=self.f.root, env=self.env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
+
+    def offline_verify(self, policy, root, manifest, bundle, archive, *, kind="tar"):
+        return self.verify_local(kind, manifest, bundle, archive, "--sigstore-policy", policy, "--trusted-root", root)
 
     def test_offline_asset_command(self):
         manifest, bundle, archive = self.release()
@@ -611,6 +618,112 @@ exec "{download}" "$@"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Verified {archive.name}", result.stdout)
         self.assertEqual(list(self.f.root.glob("rex-ox-cosign-*")), [])
+
+    def build_deb(self, asset, *, description="Synthetic package"):
+        package = self.f.root / "deb"
+        control = package / "DEBIAN/control"
+        control.parent.mkdir(parents=True, exist_ok=True)
+        control.write_text(f"Package: rex-ox\nVersion: {TAG[1:]}-1\nArchitecture: amd64\n"
+                           f"Maintainer: Lab <lab@example.invalid>\nDescription: {description}\n")
+        dpkg_deb = shutil.which("dpkg-deb")
+        self.assertIsNotNone(dpkg_deb, "Install dpkg-deb to build the offline Debian proof fixture.")
+        result = subprocess.run([dpkg_deb, "--root-owner-group", "--build", package, asset], cwd=self.f.root,
+                                env=os.environ | {"SOURCE_DATE_EPOCH": "1704110400"},
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def deb_release(self, archive):
+        version = TAG[1:]
+        asset = self.f.release / f"rex-ox_{version}-1_amd64.deb"
+        self.build_deb(asset)
+        data = release_manifest.encode_deb_manifest(
+            version=version, commit=COMMIT, tar_sha256=sha256(archive.read_bytes()).hexdigest(),
+            sha256=sha256(asset.read_bytes()).hexdigest(), min_glibc="2.17")
+        manifest = self.f.release / release_manifest.deb_manifest_name(version)
+        bundle = self.sign_manifest(manifest, data, commit=COMMIT)
+        return manifest, bundle, asset
+
+    def reject_deb(self, trust, manifest, proof, asset, message):
+        result = self.offline_verify(*trust, manifest, proof, asset, kind="deb")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(message, result.stderr)
+        self.f.assert_requests()
+
+    def test_offline_deb_asset_command(self):
+        tar_manifest, tar_bundle, archive = self.release()
+        manifest, bundle, asset = self.deb_release(archive)
+        for path in (tar_manifest, tar_bundle, archive):
+            path.unlink()
+        result = self.offline_verify(*self.policy(), manifest, bundle, asset, kind="deb")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"Verified {asset.name}\n")
+        self.f.assert_requests()
+        self.assertEqual(self.f.tree(), {})
+
+    def test_offline_deb_rejects_tar_proof_and_manifest(self):
+        tar_manifest, tar_bundle, archive = self.release()
+        manifest, bundle, asset = self.deb_release(archive)
+        trust = self.policy()
+        result = self.offline_verify(*trust, tar_manifest, tar_bundle, archive)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bundle.write_bytes(tar_bundle.read_bytes())
+        self.reject_deb(trust, manifest, bundle, asset, "proof could not be verified")
+        # Use the Debian filenames so only the signed document differs.
+        manifest.write_bytes(tar_manifest.read_bytes())
+        self.reject_deb(trust, manifest, bundle, asset, "signed release details do not match")
+
+    def test_offline_deb_rejects_signed_wrong_release_details(self):
+        _, _, archive = self.release()
+        manifest, bundle, asset = self.deb_release(archive)
+        trust = self.policy()
+        valid = manifest.read_bytes()
+        doc = json.loads(valid)
+        wrong_name = asset.with_name(f"other_{TAG[1:]}-1_amd64.deb")
+        shutil.copyfile(asset, wrong_name)
+        for label, old, new, candidate in (
+                ("commit", COMMIT, NEXT_COMMIT, asset),
+                ("tar digest format", doc["tar_sha256"], "not-a-sha256", asset),
+                ("architecture", doc["arch"], "arm64", asset),
+                ("asset name", asset.name, wrong_name.name, wrong_name)):
+            with self.subTest(label=label):
+                field = json.dumps(old).encode()
+                self.assertEqual(valid.count(field), 1)
+                self.sign_manifest(manifest, valid.replace(field, json.dumps(new).encode()), commit=COMMIT)
+                self.reject_deb(trust, manifest, bundle, candidate, "signed release details do not match")
+
+        for claims in ({"commit": NEXT_COMMIT}, {"source_repo": "another-fixture/rex-ox"},
+                       {"source_ref": "refs/heads/main"}):
+            with self.subTest(claims=claims):
+                self.sign_manifest(manifest, valid, **({"commit": COMMIT} | claims))
+                self.reject_deb(trust, manifest, bundle, asset, "proof could not be verified")
+
+    def test_offline_deb_rejects_tampered_control_and_wrong_filename(self):
+        _, _, archive = self.release()
+        manifest, bundle, asset = self.deb_release(archive)
+        trust = self.policy()
+        wrong_name = asset.with_name(f"other_{TAG[1:]}-1_amd64.deb")
+        shutil.copyfile(asset, wrong_name)
+        self.reject_deb(trust, manifest, bundle, wrong_name, "local asset name does not match")
+        self.build_deb(asset, description="Modified synthetic package")
+        self.reject_deb(trust, manifest, bundle, asset, "asset digest does not match")
+
+    def test_offline_deb_rejects_legacy_ssh_signature(self):
+        tar_manifest, _, archive = self.release()
+        manifest, _, asset = self.deb_release(archive)
+        signers = self.f.signers("offline", self.f.old)
+        self.f.sign(tar_manifest)
+        result = self.verify_local("tar", tar_manifest, tar_manifest.with_suffix(".json.sig"), archive,
+                                   "--allowed-signers", signers)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.f.sign(manifest)
+        signature = manifest.with_suffix(".json.sig")
+        self.reject_deb(self.policy(), manifest, signature, asset, "proof could not be verified")
+        result = self.verify_local("deb", manifest, signature, asset, "--allowed-signers", signers)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("use x86_64 deb and supply --sigstore-policy and --trusted-root", result.stderr)
+        self.f.assert_requests()
 
     def test_wrong_certificate_claims_or_signing_time(self):
         installer = self.render(*self.policy())

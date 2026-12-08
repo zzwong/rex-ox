@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Produce and read the v1 manifest for a qualified Linux release target."""
+"""Produce and read manifests for qualified Linux release packages."""
 
 import argparse
+from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,14 @@ def _matches(pattern, value):
 
 def manifest_name(version, arch):
     return f"rex-ox-{version}-linux-{arch}.manifest-v1.json"
+
+
+def deb_manifest_name(version):
+    return f"rex-ox-{version}-linux-amd64.deb-manifest-v1.json"
+
+
+def _deb_asset_name(version):
+    return f"rex-ox_{version}-1_amd64.deb"
 
 
 def _asset_name(kind, version, arch):
@@ -91,6 +100,72 @@ def parse_manifest(data, *, version, arch, commit=None, digests=None, min_glibc=
     return manifest
 
 
+def parse_deb_manifest(data, *, version, commit=None, tar_sha256=None, sha256=None, min_glibc=None):
+    """Check a Debian manifest against the requested release and any other trusted values."""
+    if not _matches(VERSION, version):
+        raise ValueError("Choose a numeric release version.")
+    if len(data) > MAX_BYTES:
+        raise ValueError("The Debian manifest is too large.")
+    try:
+        manifest = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
+    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError("The Debian manifest is not valid UTF-8 JSON.") from None
+    if (not isinstance(manifest, dict)
+            or manifest.keys() != {"schema", "purpose", "product", "version", "commit", "arch", "tar_sha256", "asset"}):
+        raise ValueError("The Debian manifest has missing or unexpected fields.")
+    if type(manifest["schema"]) is not int or manifest["schema"] != 1:
+        raise ValueError("The Debian manifest version is not supported.")
+    if (manifest["purpose"] != "debian-package" or manifest["product"] != "rex-ox"
+            or manifest["version"] != version or manifest["arch"] != "amd64"
+            or not _matches(COMMIT, manifest["commit"]) or (commit is not None and manifest["commit"] != commit)):
+        raise ValueError("The Debian manifest does not match the requested release.")
+    if (not _matches(SHA256, manifest["tar_sha256"])
+            or (tar_sha256 is not None and manifest["tar_sha256"] != tar_sha256)):
+        raise ValueError("The x86-64 binary tarball checksum is invalid or does not match the expected value.")
+    asset = manifest["asset"]
+    if not isinstance(asset, dict) or asset.keys() != {"kind", "name", "sha256", "min_glibc"}:
+        raise ValueError("The Debian package record has missing or unexpected fields.")
+    if asset["kind"] != "deb" or asset["name"] != _deb_asset_name(version) or not _matches(SHA256, asset["sha256"]):
+        raise ValueError("The Debian package kind, name or checksum is invalid.")
+    if sha256 is not None and asset["sha256"] != sha256:
+        raise ValueError("The Debian package checksum does not match the expected value.")
+    if not _matches(GLIBC, asset["min_glibc"]) or (min_glibc is not None and asset["min_glibc"] != min_glibc):
+        raise ValueError("The Debian package has an invalid or mismatched glibc requirement.")
+    if data != _encode_document(manifest):
+        raise ValueError("The Debian manifest does not use the expected JSON format.")
+    return manifest
+
+
+def _encode_document(document):
+    data = (json.dumps(document, sort_keys=True, indent=2) + "\n").encode("utf-8")
+    if len(data) > MAX_BYTES:
+        raise ValueError("The release manifest is too large. Check the package job outputs.")
+    return data
+
+
+def encode_manifest(*, version, arch, commit, digests, min_glibc):
+    """Return canonical v1 bytes for a complete Linux target handoff."""
+    if not isinstance(arch, str) or arch not in KINDS:
+        raise ValueError("Choose a numeric release version and a supported Linux architecture.")
+    if not isinstance(digests, Mapping) or digests.keys() != set(KINDS[arch]):
+        raise ValueError("Supply a checksum for each expected package.")
+    assets = [{"kind": kind, "name": _asset_name(kind, version, arch), "sha256": digests[kind], "min_glibc": min_glibc}
+              for kind in KINDS[arch]]
+    data = _encode_document({"schema": 1, "product": "rex-ox", "version": version, "commit": commit,
+                             "arch": arch, "assets": assets})
+    parse_manifest(data, version=version, arch=arch)
+    return data
+
+
+def encode_deb_manifest(*, version, commit, tar_sha256, sha256, min_glibc):
+    """Return canonical bytes for a Debian package derived from a qualified x86-64 tarball."""
+    asset = {"kind": "deb", "name": _deb_asset_name(version), "sha256": sha256, "min_glibc": min_glibc}
+    data = _encode_document({"schema": 1, "purpose": "debian-package", "product": "rex-ox", "version": version,
+                             "commit": commit, "arch": "amd64", "tar_sha256": tar_sha256, "asset": asset})
+    parse_deb_manifest(data, version=version)
+    return data
+
+
 def _produce(output_dir):
     env = os.environ
     version, commit, target = env["VERSION"], env["PACKAGE_SHA"], env["PACKAGE_TARGET"]
@@ -111,16 +186,9 @@ def _produce(output_dir):
     checked = subprocess.run([sys.executable, "-I", "-B", verifier, "verify-handoff"], capture_output=True)
     if checked.returncode:
         raise ValueError("The package handoff could not be verified. Check the restored files and package job outputs.")
-    assets = []
-    for kind in KINDS[arch]:
-        # verify-handoff matched each complete checksum line against the files.
-        checksum = env["CHECKSUM" if kind == "tar" else "RPM_CHECKSUM"]
-        assets.append({"kind": kind, "name": _asset_name(kind, version, arch),
-                       "sha256": checksum.split("  ", 1)[0], "min_glibc": requirement[1]})
-    document = {"schema": 1, "product": "rex-ox", "version": version, "commit": commit, "arch": arch, "assets": assets}
-    data = (json.dumps(document, sort_keys=True, indent=2) + "\n").encode("utf-8")
-    if len(data) > MAX_BYTES:
-        raise ValueError("The release manifest is too large. Check the package job outputs.")
+    # verify-handoff matched each complete checksum line against the files.
+    digests = {kind: env["CHECKSUM" if kind == "tar" else "RPM_CHECKSUM"].split("  ", 1)[0] for kind in KINDS[arch]}
+    data = encode_manifest(version=version, arch=arch, commit=commit, digests=digests, min_glibc=requirement[1])
     path = output_dir / manifest_name(version, arch)
     # Linking a finished file keeps partial writes private and preserves an existing manifest.
     with tempfile.TemporaryDirectory(dir=output_dir) as staging:

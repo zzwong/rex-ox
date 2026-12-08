@@ -105,10 +105,16 @@ a release, or change the shipped installer.
    The AArch64 job qualifies its tarball. Both jobs must report immutable
    handoffs from the same build attempt. Each artifact includes a receipt
    with the source, CI attempt and exact file digests. Each job reports the
-   artifact ID, envelope digest and a separate receipt digest. The x86-64
-   receipt also binds `qualification.json`. The final job rechecks the tag
-   and original CI attempt, downloads both artifacts by ID and verifies the
-   receipts and every file they list.
+   artifact ID, envelope digest, receipt digest, and measured glibc floor.
+   The x86-64 receipt also binds `qualification.json`. The final job
+   downloads both artifacts by ID and checks the archive digests before
+   extracting them. It verifies both receipts and every file they list,
+   then rechecks the tag and original CI attempt before upload.
+4. Review the final job's summary. It lists the tag, commit, CI and build
+   attempts, both package handoffs, and the SHA-256 of each manifest. The
+   job uploads the x86-64 and AArch64 manifests and the separate Debian
+   manifest as one immutable artifact. The manifests are unsigned. They do
+   not publish an installable release or prove reproducible builds.
 
 Public artifact uploads count as distribution. Before clearing them, record
 redistribution and privacy review for the exact candidate, including the
@@ -136,6 +142,40 @@ tools/lab/lab.py release-smoke smoke --bin target/debug/rex-gui \
 See [Smoke test](lab.md#smoke-test) for the controls it checks and
 [obtaining a fixture](lab.md#obtain-a-server-fixture-optional) for the server
 input. Review the printed results; `smoke` takes the lab down when it ends.
+
+### Debian publication gate
+
+Production signing is disabled. Before publishing a Debian package,
+require fresh install and upgrade checks on Ubuntu 24.04 and Debian 13,
+plus the Ubuntu regression check, to pass in the same release-tag build
+attempt. All four install and upgrade rows must record the SHA-256 of
+that attempt's x86-64 binary tarball and amd64 `.deb`. Stop before signing
+if a pin, baseline, apt pool, runtime check, or cleanup fails.
+
+The qualification record lists each row's image, Rex fixture, `lab_grid`,
+and apt pool index digests. Keep this record with the candidate. Review
+runtime evidence separately. Do not include the baseline, pool, fixtures,
+or guest state in the handoff.
+
+Before signing, reselect both immutable package artifacts and the
+manifest artifact. Verify the tag, source SHA, tag CI, build run and
+attempt, and all three manifest digests. Recompute the x86-64 tarball and
+amd64 `.deb` digests for Debian qualification and reject missing, stale,
+or conflicting rows. The separate
+`rex-ox-X.Y.Z-linux-amd64.deb-manifest-v1.json` records the digest of the
+x86-64 binary tarball used to build the `.deb`. It also records the exact
+`rex-ox_X.Y.Z-1_amd64.deb` name, package digest, and measured glibc floor.
+The RPM and `.deb` wrap the tarball's client binaries. The Debian
+dependency solver can require more than the measured glibc floor.
+
+Once production signing is enabled, sign the Debian manifest with the
+approved tag workflow identity. Verify both the proof and the exact
+`.deb` before creating a draft. Keep the `.deb` out of `SHA256SUMS` and
+the RPM checksum file. Its `.deb.sha256` file checks integrity and does
+not authenticate the publisher. A proof for the tarball does not
+authenticate the `.deb` or its control archive. Hold publication until
+the exact tag passes, redistribution is cleared, and recipients can
+verify the `.deb` before running `apt install`.
 
 ### Hosted package previews and dependency cache
 
@@ -650,8 +690,10 @@ Use `tar` in place of `rpm` to check a tarball's digest before staging it.
 
 If either package job fails or its artifact expires, there is no complete
 candidate. Rerun all jobs or dispatch again on the same protected tag and
-SHA. Do not combine files from different attempts. If the fix changes the
-commit, use a new tag. For a release candidate, bump the version too.
+SHA. Do not combine files from different attempts. If tag CI has a new run
+or attempt, wait for both jobs to pass and dispatch a new candidate; a
+rerun cannot pick up the new CI attempt. If the fix changes the commit,
+use a new tag. For a release candidate, bump the version too.
 
 ### Build and runtime
 

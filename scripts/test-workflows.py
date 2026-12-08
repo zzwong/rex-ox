@@ -20,6 +20,7 @@ PREVIEW = PUBLIC / "release.yml"
 PACKAGE = PUBLIC / "package-linux.yml"
 DISPATCH = PUBLIC / "release-linux.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
+VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 
 
 class WorkflowTests(unittest.TestCase):
@@ -438,7 +439,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("        type: string\n        required: true\n", triggers)
         self.assertIn("\npermissions:\n  contents: read\n", triggers)
         policy = r"pull_request|actions/cache|secrets[.:]|environment:|: write\b|id-token:|continue-on-error"
-        self.assertNotRegex(DISPATCH.read_text() + BUILD.read_text(), policy)
+        self.assertNotRegex(DISPATCH.read_text() + BUILD.read_text() + VERIFY.read_text(), policy)
         self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate"})
         self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", DISPATCH.read_text()),
                          ["ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-24.04"])
@@ -455,31 +456,48 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
             self.assertIn(f"arch: {arch}", build)
             self.assertNotIn("permissions:", build)  # Inherit contents: read only.
             self.assertNotRegex(build, r"github\.token|download-artifact")
-            for key in ("artifact-id", "artifact-digest", "receipt-sha", "build-attempt"):
+            for key in ("artifact-id", "artifact-digest", "receipt-sha", "build-attempt", "glibc"):
                 self.assertIn(f"{key}: ${{{{ steps.package.outputs.{key} }}}}", build)
         candidate = jobs["candidate"]
         self.assertIn("needs: [approved-source, package-x86_64, package-aarch64]", candidate)
-        self.assertIn("permissions:\n      contents: read\n      actions: read\n    steps:", candidate)
-        self.assertIn('scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA" "$CI_RUN" "$CI_ATTEMPT"', candidate)
-        recheck = candidate.split("- name: Recheck the tag after both builds\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("GH_TOKEN: ${{ github.token }}", recheck)
-        self.assertNotRegex(candidate, r"id-token:|: write\b")
+        self.assertIn("permissions:\n      contents: read\n      actions: read\n", candidate)
+        self.assertIn("fetch-depth: 0", candidate)
+        self.assertIn("uses: ./.github/actions/verify-release", candidate)
+        self.assertIn("source-attempt: ${{ needs.approved-source.outputs.build-attempt }}", candidate)
+        self.assertNotRegex(candidate, r"\bif:|id-token:|: write\b")
 
     def test_candidate_downloads_only_the_same_run_producers_by_id(self):
         _, jobs = self.candidate_jobs()
-        steps = jobs["candidate"].split("\n      - ")
+        candidate = jobs["candidate"]
+        steps = VERIFY.read_text().split("\n    - ")
         downloads = [step for step in steps if "uses: actions/download-artifact@" in step]
         self.assertEqual(len(downloads), 2)
-        verify = next(step for step in steps if step.startswith("name: Verify the downloaded receipts"))
-        for arch, receipt in (("x86_64", "X86_RECEIPT"), ("aarch64", "ARM_RECEIPT")):
+        recheck = next(step for step in steps if "recheck the tag" in step.lower())
+        verify = next(step for step in steps if "scripts/release/prepare-manifests.py" in step)
+        self.assertIn('scripts/release/approved-source.sh "$MODE" "$SOURCE_SHA"', recheck)
+        self.assertIn('scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA" "$CI_RUN" "$CI_ATTEMPT"', recheck)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", recheck)
+        for arch, prefix in (("x86_64", "x86"), ("aarch64", "arm")):
             with self.subTest(arch=arch):
                 output = f"needs.package-{arch}.outputs."
-                download = next(step for step in downloads if f"/candidate-handoffs/{arch}\n" in step)
-                self.assertIn(f"artifact-ids: ${{{{ {output}artifact-id }}}}", download)
+                for key, producer in (("id", "artifact-id"), ("digest", "artifact-digest"), ("receipt", "receipt-sha"),
+                                      ("attempt", "build-attempt"), ("glibc", "glibc")):
+                    self.assertIn(f"{prefix}-{key}: ${{{{ {output}{producer} }}}}", candidate)
+                download = next(step for step in downloads if f"/candidate-downloads/{arch}\n" in step)
+                self.assertIn(f"artifact-ids: ${{{{ inputs.{prefix}-id }}}}", download)
+                self.assertIn("skip-decompress: true", download)
                 self.assertIn("digest-mismatch: error", download)
-                self.assertNotRegex(download, r"(?m)^          (name|pattern|repository|run-id|github-token):")
-                self.assertIn(f"{receipt}: ${{{{ {output}receipt-sha }}}}", verify)
+                self.assertNotRegex(download, r"(?m)^ +(?:name|pattern|repository|run-id|github-token):")
+                for key in ("digest", "receipt", "glibc"):
+                    self.assertIn(f"{prefix.upper()}_{key.upper()}: ${{{{ inputs.{prefix}-{key} }}}}", verify)
                 self.assertLess(steps.index(download), steps.index(verify))
+        upload = next(step for step in steps if "uses: actions/upload-artifact@" in step)
+        summary, = (step for step in steps if "GITHUB_STEP_SUMMARY" in step)
+        self.assertLess(steps.index(verify), steps.index(recheck))
+        self.assertLess(steps.index(recheck), steps.index(upload))
+        self.assertLess(steps.index(upload), steps.index(summary))
+        self.assertIn("if: success() && steps.upload.outcome == 'success'", summary)
+        self.assertIn('cat "$RUNNER_TEMP/candidate-manifests/summary.md" >> "$GITHUB_STEP_SUMMARY"', summary)
 
     def test_uncleared_release_cannot_build_and_neither_mode_can_upload(self):
         _, jobs = self.candidate_jobs()
@@ -520,6 +538,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("if-no-files-found: error", action[upload:])
         self.assertIn("value: ${{ steps.upload.outputs.artifact-digest }}", action)
         self.assertIn("value: ${{ steps.receipt.outputs.receipt-sha }}", action)
+        self.assertIn("value: ${{ steps.receipt.outputs.glibc }}", action)
 
     def test_debian_failure_stages_only_cleared_guest_diagnostics(self):
         action = BUILD.read_text()
@@ -554,8 +573,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
                         self.assertFalse(staged.exists())
 
     def test_candidate_refuses_incomplete_deleted_mismatched_and_mixed_handoffs(self):
-        _, jobs = self.candidate_jobs()
-        gate = jobs["candidate"].split("        run: |\n", 1)[1].split("\n\n      - ", 1)[0]
+        gate = VERIFY.read_text().split("      run: |\n", 1)[1].split("\n\n    - ", 1)[0]
         script = textwrap.dedent(gate)
         with tempfile.TemporaryDirectory() as temp:
             sha = "a" * 40
@@ -580,12 +598,13 @@ esac
             base = {
                 "PATH": f"{temp}:{os.environ['PATH']}", "SOURCE_SHA": sha, "GITHUB_RUN_ID": "231",
                 "GITHUB_STEP_SUMMARY": str(Path(temp) / "summary"), "GITHUB_RUN_ATTEMPT": "2",
-                "X86_ID": "100", "ARM_ID": "101", "X86_ATTEMPT": "2", "ARM_ATTEMPT": "2",
+                "X86_ID": "100", "ARM_ID": "101", "SOURCE_ATTEMPT": "2", "X86_ATTEMPT": "2", "ARM_ATTEMPT": "2",
                 "X86_DIGEST": "a" * 64, "ARM_DIGEST": "b" * 64,
                 "X86_RECEIPT": "c" * 64, "ARM_RECEIPT": "d" * 64,
                 "X86_ARTIFACT": json.dumps(x86), "ARM_ARTIFACT": json.dumps(arm), "ARM_FETCH_STATUS": "0",
             }
-            updates = [{}, {"ARM_ID": ""}, {"ARM_RECEIPT": ""}, {"ARM_ATTEMPT": "1"}, {"ARM_ID": "100"},
+            updates = [{}, {"ARM_ID": ""}, {"ARM_RECEIPT": ""}, {"ARM_ATTEMPT": "1"}, {"X86_ATTEMPT": "1"},
+                       {"SOURCE_ATTEMPT": "1"}, {"ARM_ID": "100"}, {"ARM_ID": "100,101"},
                        {"ARM_FETCH_STATUS": "1"}, {"ARM_DIGEST": "f" * 64}]
             updates += [{"ARM_ARTIFACT": json.dumps(arm | change)} for change in (
                 {"expired": True}, {"id": 104}, {"workflow_run": {"id": 1000, "head_sha": sha}},
@@ -597,59 +616,24 @@ esac
                                             env=os.environ | base | update, text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, not update, result.stderr)
 
-    def test_candidate_verifies_downloaded_files_against_each_producers_receipt_sha(self):
+    def test_candidate_uploads_only_the_prepared_manifests_and_binds_their_digests(self):
         _, jobs = self.candidate_jobs()
-        step = jobs["candidate"].split("- name: Verify the downloaded receipts and package files", 1)[1]
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            summary = root / "summary"
-            sha = "a" * 40
-            env = os.environ | {
-                "MODE": "release", "TAG": "v1.2.3", "VERSION": "1.2.3", "PACKAGE_SHA": sha,
-                "GITHUB_SHA": sha, "GITHUB_WORKFLOW_SHA": sha, "GITHUB_REF": "refs/tags/v1.2.3",
-                "CI_RUN": "123", "CI_ATTEMPT": "4", "GITHUB_RUN_ID": "231", "GITHUB_RUN_ATTEMPT": "2",
-                "RUNNER_TEMP": temp, "GITHUB_STEP_SUMMARY": str(summary), "GLIBC": "2.39",
-                "X86_ID": "100", "ARM_ID": "101", "X86_DIGEST": "a" * 64, "ARM_DIGEST": "b" * 64,
-            }
-            for arch, prefix in (("x86_64", "X86"), ("aarch64", "ARM")):
-                directory = root / "candidate-handoffs" / arch
-                directory.mkdir(parents=True)
-                tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
-                pairs = {tar: "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"}
-                if arch == "x86_64":
-                    for name in ("rex-ox-1.2.3-1.x86_64.rpm", "rex-ox_1.2.3-1_amd64.deb"):
-                        pairs[name] = f"{name}.sha256"
-                    evidence = directory / "qualification.json"
-                    evidence.write_text('{"purpose":"debian-package-qualification"}\n')
-                for asset, sums in pairs.items():
-                    data = asset.encode("ascii")
-                    (directory / asset).write_bytes(data)
-                    (directory / sums).write_text(f"{hashlib.sha256(data).hexdigest()}  {asset}\n")
-                output = root / prefix
-                subprocess.run([sys.executable, "-I", "-B", "scripts/release/package-receipt.py", "record", directory],
-                               cwd=ROOT, env=env | {"ARCH": arch, "GITHUB_OUTPUT": str(output)}, check=True)
-                env[f"{prefix}_RECEIPT"] = output.read_text().splitlines()[0].removeprefix("receipt-sha=")
-            for mismatched in (None, "X86_RECEIPT", "ARM_RECEIPT"):
-                with self.subTest(mismatched=mismatched):
-                    summary.write_text("")
-                    expected = env if mismatched is None else env | {mismatched: "f" * 64}
-                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
-                                            env=expected, text=True, capture_output=True)
-                    self.assertEqual(result.returncode == 0, mismatched is None, result.stderr)
-                    self.assertEqual("Verified both package handoffs" in summary.read_text(), mismatched is None)
-                    if mismatched:
-                        self.assertIn("The receipt does not match the build job's digest.", result.stderr)
-            summary.write_text("")
-            evidence.write_text('{"purpose":"different qualification"}\n')
-            result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
-                                    env=env, text=True, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("qualified file set", result.stderr)
-            self.assertNotIn("Verified both package handoffs", summary.read_text())
+        action = VERIFY.read_text()
+        before, upload = action.split("- name: Upload the three unsigned manifests", 1)
+        upload = upload.split("\n    - ", 1)[0]
+        self.assertIn('"$RUNNER_TEMP/candidate-manifests"', before)
+        self.assertNotRegex(upload, r"\bif:|overwrite:")
+        self.assertEqual(action.count("uses: actions/upload-artifact@"), 1)
+        self.assertIn("path: ${{ steps.manifests.outputs.files }}", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertIn("name: linux-manifests-${{ inputs.sha }}-attempt-${{ github.run_attempt }}", upload)
+        for key in ("artifact-id", "artifact-digest", "x86-manifest-sha", "arm-manifest-sha", "deb-manifest-sha"):
+            step = "upload" if key.startswith("artifact-") else "manifests"
+            self.assertIn(f"value: ${{{{ steps.{step}.outputs.{key} }}}}", before)
+            self.assertIn(f"{key}: ${{{{ steps.verify.outputs.{key} }}}}", jobs["candidate"])
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD):
+        for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD, VERIFY):
             with self.subTest(file=path.name):
                 text = path.read_text()
                 for uses in re.findall(r"(?m)^ +(?:- )?uses: (\S+)", text):

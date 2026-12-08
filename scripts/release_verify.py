@@ -20,7 +20,7 @@ import tempfile
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_manifest
+from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_deb_manifest, parse_manifest
 from release_payload import CHUNK_BYTES, MAX_ARCHIVE_BYTES
 
 
@@ -248,8 +248,10 @@ def _verify_blob_signature(data, proof, trusted_root, cosign, *, issuer, identit
     raise ValueError(BUNDLE_ERROR)
 
 
-def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, version, arch):
+def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, version, arch, kind="tar"):
     """Use validated local trust and policy to verify exact bytes before parsing."""
+    if kind == "deb" and arch != "x86_64":
+        raise ValueError("For an amd64 Debian package, pass x86_64 as the architecture.")
     tag = f"v{version}"
     commit = pinned_commit(policy, tag)
     data = _read_bounded(manifest, MAX_BYTES, "manifest")
@@ -264,6 +266,8 @@ def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, 
                              "--certificate-github-workflow-sha", commit),
     )
     try:
+        if kind == "deb":
+            return parse_deb_manifest(data, version=version, commit=commit)
         return parse_manifest(data, version=version, arch=arch, commit=commit)
     except ValueError:
         raise ValueError("The signed release details do not match this package. "
@@ -271,7 +275,8 @@ def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, 
 
 
 def asset_record(manifest, kind):
-    for record in manifest["assets"]:
+    records = (manifest["asset"],) if manifest.get("purpose") == "debian-package" else manifest["assets"]
+    for record in records:
         if record["kind"] == kind:
             return record
     raise ValueError(f"The signed manifest has no {kind} package for {manifest['arch']}.")
@@ -306,7 +311,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="expected numeric X.Y.Z without a leading v")
     parser.add_argument("arch", choices=KINDS)
-    parser.add_argument("kind", choices=("tar", "rpm"))
+    parser.add_argument("kind", choices=("tar", "rpm", "deb"))
     parser.add_argument("manifest", type=Path)
     parser.add_argument("signature", metavar="PROOF", type=Path, help="Sigstore bundle or OpenSSH detached signature")
     parser.add_argument("asset", type=Path)
@@ -322,13 +327,15 @@ def main():
         parser.error("Supply --sigstore-policy and --trusted-root together.")
     if args.snapshot_dir is not None and not args.allowed_signers:
         parser.error("--snapshot-dir requires --allowed-signers.")
+    if args.kind == "deb" and (args.arch != "x86_64" or not args.sigstore_policy):
+        parser.error("To verify an amd64 Debian package, use x86_64 deb and supply --sigstore-policy and --trusted-root.")
     try:
         if args.sigstore_policy:
             policy, root = read_sigstore_trust(args.sigstore_policy, args.trusted_root)
             policy = sigstore_policy(policy, root)
             with pinned_cosign() as cosign:
                 manifest = verify_sigstore_manifest(args.manifest, args.signature, policy, root, cosign,
-                                                    version=args.version, arch=args.arch)
+                                                    version=args.version, arch=args.arch, kind=args.kind)
         else:
             manifest = verify_manifest(args.manifest, args.signature, args.allowed_signers,
                                        version=args.version, arch=args.arch, snapshot_dir=args.snapshot_dir)
