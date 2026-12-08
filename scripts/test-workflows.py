@@ -22,6 +22,7 @@ DISPATCH = PUBLIC / "release-linux.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
+GATES = ROOT / "scripts/release/recipient-gates.py"
 
 
 class WorkflowTests(unittest.TestCase):
@@ -460,17 +461,19 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
     def test_release_dispatch_and_native_jobs_are_fixed_and_read_only(self):
         triggers, jobs = self.candidate_jobs()
         self.assertEqual(re.findall(r"(?m)^  (\w+):$", triggers), ["workflow_dispatch"])
-        self.assertEqual(re.findall(r"(?m)^      (\w+):$", triggers), ["mode", "sha"])
+        self.assertEqual(re.findall(r"(?m)^      (\w+):$", triggers), ["mode", "sha", "bootstrap_expiry"])
         self.assertEqual(re.findall(r"(?m)^          - (\S+)$", triggers), ["rehearse", "release"])
         self.assertIn("        default: rehearse\n", triggers)
-        self.assertIn("        type: string\n        required: true\n", triggers)
+        self.assertRegex(triggers, r"      bootstrap_expiry:\n        description: [^\n]+\n        type: string\n        required: true\n")
         self.assertIn("\npermissions:\n  contents: read\n", triggers)
-        self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate", "sign", "proof-check", "draft"})
+        self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate", "sign", "proof-check",
+                                     "bootstrap", "recipient-x86_64", "recipient-aarch64", "rehearsal-complete", "draft"})
         read_only = "".join(job for name, job in jobs.items() if name not in ("sign", "draft"))
         policy = r"pull_request|actions/cache|secrets[.:]|environment:|:[ \t]*write\b|id-token:|continue-on-error"
         self.assertNotRegex(triggers + read_only + BUILD.read_text() + VERIFY.read_text() + RESTORE.read_text(), policy)
         self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", read_only),
-                         ["ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-24.04", "ubuntu-24.04"])
+                         ["ubuntu-24.04"] * 2 + ["ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 4
+                         + ["ubuntu-24.04-arm", "ubuntu-24.04"])
         admission = jobs["approved-source"]
         self.assertIn("github.ref_protected", admission)
         self.assertLess(admission.index("Require a protected tag"), admission.index("uses: actions/checkout@"))
@@ -790,7 +793,7 @@ esac
         proof, draft = (jobs[name] for name in ("proof-check", "draft"))
         prerequisite = "needs: [approved-source, package-x86_64, package-aarch64, candidate, sign"
         self.assertIn(prerequisite + "]", proof)
-        self.assertIn(prerequisite + ", proof-check]", draft)
+        self.assertIn(prerequisite + ", proof-check, bootstrap, recipient-x86_64, recipient-aarch64]", draft)
         self.assertIn("if: success() && needs.sign.result == 'success'", proof)
         self.assertIn("actions: read", proof)
         self.assertIn("draft-ready: ${{ steps.inventory.outputs.draft-ready }}", proof)
@@ -814,6 +817,8 @@ esac
 
         sources = env(proof)
         self.assertEqual(sources, {key: value for key, value in env(draft).items() if key not in ("PROOF_ATTEMPT", "REVIEW_SHA")})
+        for name in ("bootstrap", "recipient-x86_64", "recipient-aarch64"):
+            self.assertEqual(sources, env(jobs[name]))
         for label, job in (("X86", "package-x86_64"), ("ARM", "package-aarch64"), ("MANIFEST", "candidate"), ("PROOF", "sign")):
             for key, output in (("ID", "artifact-id"), ("DIGEST", "artifact-digest")):
                 self.assertEqual(sources[f"{label}_{key}"], f"needs.{job}.outputs.{output}")
@@ -834,6 +839,139 @@ esac
         self.assertLess(composite.index("assemble-draft.py preflight"), composite.index("uses: actions/download-artifact@"))
         self.assertNotRegex(composite, r"(?m)^ +(?:pattern|repository|run-id|github-token):")
         self.assertNotIn("create-draft.sh", composite)
+
+    def test_bootstrap_and_native_recipients_gate_draft_and_rehearsal(self):
+        _, jobs = self.candidate_jobs()
+        bootstrap = jobs["bootstrap"]
+        self.assertIn("needs.proof-check.outputs.attempt == github.run_attempt", bootstrap)
+        self.assertIn("BOOTSTRAP_EXPIRY: ${{ inputs.bootstrap_expiry }}", bootstrap)
+        self.assertIn("REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}", bootstrap)
+        self.assertLess(bootstrap.index("uses: ./.github/actions/restore-release"),
+                        bootstrap.index("scripts/release/recipient-gates.py bootstrap"))
+        render, upload = bootstrap.split("      - name: Retain only the reviewed bootstrap bytes\n", 1)
+        self.assertNotIn("upload-artifact", render)
+        self.assertIn("if: inputs.mode == 'release'", upload)
+        self.assertEqual(re.findall(r"(?m)^            \$\{\{ steps.restore.outputs.scratch \}\}/bootstrap/(.+)$", upload),
+                         ["sigstore-policy-v1.json", "rex-ox-install.sh"])
+        x86, arm = (jobs[name] for name in ("recipient-x86_64", "recipient-aarch64"))
+        self.assertEqual(x86.split("    permissions:\n", 1)[1], arm.split("    permissions:\n", 1)[1])
+        draft, rehearsal = (jobs[name] for name in ("draft", "rehearsal-complete"))
+        self.assertIn("if: ${{ !cancelled() && inputs.mode == 'rehearse' }}", rehearsal)
+        self.assertEqual(draft.split("      - name: Confirm both recipient results for this inventory\n", 1)[1]
+                         .split("      - uses:", 1)[0].strip(),
+                         rehearsal.split("      - name: Confirm both recipient results for this inventory\n", 1)[1].strip())
+        self.assertLess(draft.index("scripts/release/recipient-gates.py confirm"), draft.index("scripts/release/create-draft.sh"))
+        for arch, label, runner in (("x86_64", "X86", "ubuntu-24.04"), ("aarch64", "ARM", "ubuntu-24.04-arm")):
+            dependency = f"needs.recipient-{arch}"
+            job = jobs[f"recipient-{arch}"]
+            self.assertIn(f"runs-on: {runner}\n", job)
+            self.assertIn("candidate, sign, proof-check, bootstrap]", job)
+            self.assertIn("needs.bootstrap.outputs.attempt == github.run_attempt", job)
+            self.assertIn("artifact-ids: ${{ needs.bootstrap.outputs.artifact-id }}", job)
+            self.assertIn("skip-decompress: true\n          digest-mismatch: error", job)
+            self.assertNotRegex(job, r"upload-artifact|docker run|qemu|continue-on-error")
+            self.assertLess(job.index("recipient-gates.py check-bootstrap-artifact"), job.index("uses: actions/download-artifact@"))
+            self.assertLess(job.index("uses: actions/download-artifact@"), job.index("recipient-gates.py qualify"))
+            self.assertIn(f"{label}_RECIPIENT_RESULT: ${{{{ {dependency}.result }}}}", rehearsal)
+            self.assertIn(f"{label}_RECIPIENT_ATTEMPT: ${{{{ {dependency}.outputs.attempt }}}}", rehearsal)
+            self.assertIn(f"{label}_QUALIFICATION_SHA: ${{{{ {dependency}.outputs.qualification-sha }}}}", rehearsal)
+            self.assertIn(f"{dependency}.result == 'success'", draft)
+            self.assertIn(f"{dependency}.outputs.attempt == github.run_attempt", draft)
+        gate = GATES.read_text()
+        self.assertIn("inventory.check_source(env, scratch)", gate)
+        self.assertIn("inventory.check_ci(env)", gate)
+        self.assertIn("inventory.review_digest(plan, env, environment) != env[\"REVIEW_SHA\"]", gate)
+        self.assertIn('"--unshare-net", "--unshare-pid"', gate)
+        self.assertIn('"--clearenv", "--setenv", "PATH"', gate)
+
+    def test_recipient_result_cannot_be_reused_for_a_different_attempt_or_bootstrap(self):
+        from datetime import datetime
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location("recipient_gates", GATES)
+        gates = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gates)
+
+        class FixedClock:
+            @staticmethod
+            def now(_zone):
+                return datetime(2026, 1, 1)
+
+        with patch.object(gates, "datetime", FixedClock), tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            common = {"VERSION": "1.2.3", "SOURCE_SHA": "a" * 40, "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
+                      "PROOF_ATTEMPT": "2", "REVIEW_SHA": "b" * 64, "BOOTSTRAP_EXPIRY": "2026-12-31",
+                      "BOOTSTRAP_ATTEMPT": "2", "BOOTSTRAP_REVIEW_SHA": "b" * 64, "POLICY_SHA": "c" * 64,
+                      "INSTALLER_SHA": "d" * 64, "GITHUB_STEP_SUMMARY": str(summary)}
+            for mode, tag, identifier, digest in (("release", "v1.2.3", "80", "e" * 64),
+                                                   ("rehearse", "rehearsal-linux-1", "", "")):
+                env = common | {"MODE": mode, "TAG": tag, "BOOTSTRAP_ID": identifier, "BOOTSTRAP_DIGEST": digest}
+                binding = gates.bootstrap_binding(env)
+                for arch, label in gates.RECIPIENTS.items():
+                    env.update({f"{label}_RECIPIENT_RESULT": "success", f"{label}_RECIPIENT_ATTEMPT": "2",
+                                f"{label}_QUALIFICATION_SHA": gates.qualification_digest(binding, arch)})
+                gates.confirm(env)
+                self.assertEqual(summary.exists(), mode == "rehearse")
+                changes = ({"ARM_RECIPIENT_RESULT": "skipped"}, {"X86_RECIPIENT_ATTEMPT": "1"},
+                           {"ARM_QUALIFICATION_SHA": env["X86_QUALIFICATION_SHA"]}, {"ARM_QUALIFICATION_SHA": ""},
+                           {"INSTALLER_SHA": "e" * 64}, {"POLICY_SHA": "e" * 64}, {"PROOF_ATTEMPT": "1"},
+                           {"BOOTSTRAP_ATTEMPT": "1"}, {"BOOTSTRAP_ID": "81"}, {"BOOTSTRAP_DIGEST": "f" * 64},
+                           {"BOOTSTRAP_REVIEW_SHA": "f" * 64}, {"GITHUB_RUN_ID": "22"},
+                           {"BOOTSTRAP_EXPIRY": ""}, {"BOOTSTRAP_EXPIRY": "2026-10-01"})
+                for change in changes:
+                    with self.subTest(mode=mode, change=change), self.assertRaises(ValueError):
+                        gates.confirm(env | change)
+
+    def test_bootstrap_download_requires_the_exact_same_run_archive(self):
+        import stat
+        from unittest.mock import patch
+        from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+        spec = importlib.util.spec_from_file_location("recipient_gates", GATES)
+        gates = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gates)
+        sha = "a" * 40
+        base = {"MODE": "release", "SOURCE_SHA": sha, "GITHUB_RUN_ID": "51", "GITHUB_RUN_ATTEMPT": "2",
+                "BOOTSTRAP_ID": "64", "BOOTSTRAP_ATTEMPT": "2"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for case in ("approved", "extra", "symlink", "compressed", "changed"):
+                with self.subTest(case=case):
+                    scratch = root / case
+                    download = scratch / "downloads/bootstrap"
+                    download.mkdir(parents=True)
+                    archive = download / "bootstrap.zip"
+                    names = list(gates.BOOTSTRAP_FILES) + (["unexpected"] if case == "extra" else [])
+                    with ZipFile(archive, "w") as output:
+                        for name in names:
+                            entry = ZipInfo(name)
+                            entry.create_system = 3
+                            entry.external_attr = ((stat.S_IFLNK if case == "symlink" else stat.S_IFREG) | 0o600) << 16
+                            output.writestr(entry, b"sample", compress_type=ZIP_DEFLATED if case == "compressed" else ZIP_STORED)
+                    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                    env = base | {"BOOTSTRAP_DIGEST": "b" * 64 if case == "changed" else digest}
+                    if case == "approved":
+                        self.assertEqual(gates.restore_bootstrap(scratch, env), (b"sample", b"sample"))
+                    else:
+                        with self.assertRaises(ValueError):
+                            gates.restore_bootstrap(scratch, env)
+
+            env = base | {"BOOTSTRAP_DIGEST": digest}
+            artifact = {"id": 64, "name": f"linux-bootstrap-{sha}-attempt-2", "expired": False,
+                        "digest": f"sha256:{digest}", "workflow_run": {"head_sha": sha, "id": 51}}
+            with patch.object(gates, "api_get", return_value=artifact) as api:
+                gates.check_bootstrap_artifact(env)
+                api.assert_called_once_with(env, "actions/artifacts/64")
+            for change in ({"id": 65}, {"expired": True}, {"name": artifact["name"].replace("-2", "-1")},
+                           {"digest": f"sha256:{'c' * 64}"}, {"workflow_run": artifact["workflow_run"] | {"id": 52}}):
+                with self.subTest(change=change), patch.object(gates, "api_get", return_value=artifact | change):
+                    with self.assertRaises(ValueError):
+                        gates.check_bootstrap_artifact(env)
+            with patch.object(gates, "api_get") as api:
+                for change in ({"BOOTSTRAP_ID": ""}, {"BOOTSTRAP_ID": "64,65"}, {"BOOTSTRAP_ATTEMPT": "1"}, {"MODE": "rehearse"}):
+                    with self.subTest(change=change), self.assertRaises(ValueError):
+                        gates.check_bootstrap_artifact(env | change)
+                api.assert_not_called()
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
         for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD, VERIFY, RESTORE):

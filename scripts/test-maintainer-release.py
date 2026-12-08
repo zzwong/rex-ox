@@ -1158,7 +1158,6 @@ class DraftFixture(HandoffTest, ApprovalFixture):
     def setUp(self):
         super().setUp()
         self.draft = load_draft()
-        self.enterContext(patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", "Synthetic recipient verification instructions."))
         self.api = sys.modules["release_draft_api"]
         self.inputs = sys.modules["release_inputs"]
         self.runner = self.temp / "runner"
@@ -1434,13 +1433,22 @@ class DraftTests(DraftFixture):
         self.assertEqual(release["name"], "Rex Ox v1.2.3")
         notes = release["body"]
         for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
-                     "package regression checks on Ubuntu 24.04", "sha256sum --strict -c", "Synthetic recipient verification instructions.",
+                     "package regression checks on Ubuntu 24.04", "compatibility checksums do not authenticate",
+                     "Obtain a separate record from a release authority you already trust.",
+                     "sha256sum rex-ox-install.sh sigstore-policy-v1.json",
+                     'sh ./rex-ox-install.sh "$tag"', "sh ./rex-ox-install.sh --status", "sh ./rex-ox-install.sh --recover",
+                     'sh ./rex-ox-install.sh --verify-only "$tag" "$directory" tar',
+                     'sh ./rex-ox-install.sh --verify-only "$tag" "$directory" rpm &&\n'
+                     '    sudo dnf install "$directory/rex-ox-${version}-1.x86_64.rpm"',
+                     'sh ./rex-ox-install.sh --verify-only "$tag" "$directory" deb &&\n'
+                     '    sudo apt install "$directory/rex-ox_${version}-1_amd64.deb"',
                      "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `SHA256SUMS` |",
                      "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `SHA256SUMS-aarch64` |",
                      "GitHub CLI 2.102.0 or later", "gh attestation verify PACKAGE --repo zzwong/rex-ox "
                      "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3"):
             self.assertIn(text, notes)
-        for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs", "example.invalid"):
+        for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs",
+                     "example.invalid", "sha256sum --strict -c CHECKSUM"):
             self.assertNotIn(text, notes)
         summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Read-back passed for all 14 attachments", summary)
@@ -1474,17 +1482,16 @@ class DraftTests(DraftFixture):
     def test_refuses_drafting_while_recipient_instructions_are_pending(self):
         self.check()
         before = self.queries.read_bytes()
-        result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=self.env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("recipient signature verification instructions replace the release notes placeholder", result.stderr)
-        self.assertEqual(self.queries.read_bytes(), before)
+        summary = Path(self.env["GITHUB_STEP_SUMMARY"])
+        summary.unlink()
         with patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", None):
             self.refused("recipient signature verification instructions replace the release notes placeholder")
+            self.assertEqual(self.queries.read_bytes(), before)
             self.draft.finish(self.scratch, self.env | {"GITHUB_JOB": "proof-check"}, writing=False)
         self.assertTrue(Path(self.env["GITHUB_OUTPUT"]).read_text().endswith("draft-ready=false\n"))
-        notes = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
+        notes = summary.read_text()
         self.assertIn("Do not publish: recipient signature verification instructions are pending", notes)
-        self.assertNotIn("obtain the approved policy", notes)
+        self.assertNotIn("### Authenticate the installer first", notes)
         self.assertNotIn("/releases?", self.queries.read_text())
         self.assertEqual(self.requests, [])
 

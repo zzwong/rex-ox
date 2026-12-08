@@ -35,7 +35,52 @@ proofs = load("check-proofs")
 receipt = packages.receipt
 
 # Reviewed recipient instructions must land with the production installer policy.
-RECIPIENT_VERIFICATION_NOTES = None
+RECIPIENT_VERIFICATION_NOTES = """### Authenticate the installer first
+
+Obtain a separate record from a release authority you already trust. It must identify the exact tag, full source commit, first invalid UTC date, installer and policy SHA-256 digests, trusted root SHA-256, and native Cosign version and SHA-256 pins. The GitHub release and its assets cannot establish that trust. If the record is unavailable, expired, or does not match, do not start a new install or package verification. Do not install on the strength of the compatibility checksums above. After expiry or rotation, get a replacement record through the independent trust path.
+
+Obtain the installer and policy through the release authority. They are not package attachments. Compare both hashes with the record before running the installer:
+
+```sh
+sha256sum rex-ox-install.sh sigstore-policy-v1.json
+```
+
+For install and package verification, use system Python 3.11 or newer with `cryptography` and the reviewed Linux Cosign 3.1.6. Use `cosign-linux-amd64` on x86-64 or `cosign-linux-arm64` on AArch64. Check its digest against the native pin in the trust record, then put it on `PATH` as `cosign`. The installer embeds the policy and Sigstore root. Do not take replacement trust or a verifier from the package download directory.
+
+### Install a fresh tarball
+
+Set `tag` to the exact `vX.Y.Z` from the trusted record. Install `curl` and, on systems with RPM, Bubblewrap (`bwrap`) for the install ownership check. Run the verified script as a file. It downloads and authenticates the native tarball before installing. Use bin and data roots with no existing Rex Ox install. There is no `latest`, update, or migration mode.
+
+```sh
+sh ./rex-ox-install.sh "$tag"
+sh ./rex-ox-install.sh --status
+```
+
+If the first install stops, check `--status`. Status and prepared-install recovery need neither Cosign nor a network connection. Keep the original verified script and use the same install roots (`REX_OX_BIN` and `XDG_DATA_HOME` if set):
+
+```sh
+sh ./rex-ox-install.sh --recover
+```
+
+### Verify downloaded packages offline
+
+Set `directory` to the absolute path to a directory you control. Put the exact package from the table, its `MANIFEST`, and `MANIFEST.sigstore.json` (append `.sigstore.json` to the manifest filename) there. The verifier selects the native architecture and does not install anything. Check a tarball on x86-64 or AArch64 before unpacking:
+
+```sh
+sh ./rex-ox-install.sh --verify-only "$tag" "$directory" tar
+```
+
+For an RPM on Fedora x86-64, or a `.deb` on amd64 Ubuntu or Debian, set `version=${tag#v}`. Run the matching pair of commands. Install only the same file after verification succeeds:
+
+```sh
+sh ./rex-ox-install.sh --verify-only "$tag" "$directory" rpm &&
+    sudo dnf install "$directory/rex-ox-${version}-1.x86_64.rpm"
+```
+
+```sh
+sh ./rex-ox-install.sh --verify-only "$tag" "$directory" deb &&
+    sudo apt install "$directory/rex-ox_${version}-1_amd64.deb"
+```"""
 RECIPIENT_VERIFICATION_PLACEHOLDER = (
     "**Do not publish: recipient signature verification instructions are pending.** "
     "Replace this placeholder in reviewed source after the production installer policy is approved."
@@ -97,9 +142,9 @@ The glibc versions describe the client binaries. The RPM and Debian package mana
 
 ## Verify before installing
 
-Download `PACKAGE` and `CHECKSUM` from the table into the same directory, then run `sha256sum --strict -c CHECKSUM`. A checksum checks the file bytes, not who built the package.
+Download `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` from the release assets. The compatibility checksums do not authenticate these packages.
 
-| Package | File (`PACKAGE`) | Checksum file (`CHECKSUM`) | `ARCH KIND` | Signed manifest (`MANIFEST`) |
+| Package | File (`PACKAGE`) | Compatibility checksum | `ARCH KIND` | Signed manifest (`MANIFEST`) |
 |---|---|---|---|---|
 | x86-64 tarball | `{x86_tar}` | `SHA256SUMS` | `x86_64 tar` | `{x86}` |
 | AArch64 tarball | `{arm_tar}` | `SHA256SUMS-aarch64` | `aarch64 tar` | `{arm}` |

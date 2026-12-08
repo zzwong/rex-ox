@@ -14,6 +14,10 @@ on:
         description: Full lowercase commit SHA of the reviewed tag
         type: string
         required: true
+      bootstrap_expiry:
+        description: Approved first invalid UTC date for the bootstrap policy (YYYY-MM-DD)
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -356,11 +360,319 @@ jobs:
           SCRATCH: ${{ steps.restore.outputs.scratch }}
         run: /usr/bin/python3 -I -B scripts/release/assemble-draft.py check --scratch "$SCRATCH"
 
+  bootstrap:
+    name: Recheck signed inputs and render bootstrap
+    needs: [approved-source, package-x86_64, package-aarch64, candidate, sign, proof-check]
+    if: success() && needs.proof-check.outputs.attempt == github.run_attempt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      MODE: ${{ inputs.mode }}
+      ENABLE_BINARY_DRAFTS: ${{ vars.ENABLE_BINARY_DRAFTS }}
+      CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
+      TAG: ${{ needs.approved-source.outputs.tag }}
+      VERSION: ${{ needs.approved-source.outputs.version }}
+      SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+      SOURCE_ATTEMPT: ${{ needs.approved-source.outputs.build-attempt }}
+      CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+      CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+      X86_ID: ${{ needs.package-x86_64.outputs.artifact-id }}
+      X86_DIGEST: ${{ needs.package-x86_64.outputs.artifact-digest }}
+      X86_RECEIPT: ${{ needs.package-x86_64.outputs.receipt-sha }}
+      X86_ATTEMPT: ${{ needs.package-x86_64.outputs.build-attempt }}
+      X86_GLIBC: ${{ needs.package-x86_64.outputs.glibc }}
+      ARM_ID: ${{ needs.package-aarch64.outputs.artifact-id }}
+      ARM_DIGEST: ${{ needs.package-aarch64.outputs.artifact-digest }}
+      ARM_RECEIPT: ${{ needs.package-aarch64.outputs.receipt-sha }}
+      ARM_ATTEMPT: ${{ needs.package-aarch64.outputs.build-attempt }}
+      ARM_GLIBC: ${{ needs.package-aarch64.outputs.glibc }}
+      MANIFEST_ID: ${{ needs.candidate.outputs.artifact-id }}
+      MANIFEST_DIGEST: ${{ needs.candidate.outputs.artifact-digest }}
+      X86_MANIFEST_SHA: ${{ needs.candidate.outputs.x86-manifest-sha }}
+      ARM_MANIFEST_SHA: ${{ needs.candidate.outputs.arm-manifest-sha }}
+      DEB_MANIFEST_SHA: ${{ needs.candidate.outputs.deb-manifest-sha }}
+      PROOF_ID: ${{ needs.sign.outputs.artifact-id }}
+      PROOF_DIGEST: ${{ needs.sign.outputs.artifact-digest }}
+      X86_PROOF_SHA: ${{ needs.sign.outputs.x86-proof-sha }}
+      ARM_PROOF_SHA: ${{ needs.sign.outputs.arm-proof-sha }}
+      DEB_PROOF_SHA: ${{ needs.sign.outputs.deb-proof-sha }}
+    outputs:
+      attempt: ${{ steps.render.outputs.attempt }}
+      review-sha: ${{ steps.render.outputs.review-sha }}
+      policy-sha: ${{ steps.render.outputs.policy-sha }}
+      installer-sha: ${{ steps.render.outputs.installer-sha }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approved-source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/restore-release
+        id: restore
+      - name: Recheck the tagged inventory and render twice
+        id: render
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCRATCH: ${{ steps.restore.outputs.scratch }}
+          PROOF_ATTEMPT: ${{ needs.proof-check.outputs.attempt }}
+          REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}
+          BOOTSTRAP_EXPIRY: ${{ inputs.bootstrap_expiry }}
+        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py bootstrap "$SCRATCH"
+      - name: Retain only the reviewed bootstrap bytes
+        if: inputs.mode == 'release'
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-bootstrap-${{ needs.approved-source.outputs.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ steps.restore.outputs.scratch }}/bootstrap/sigstore-policy-v1.json
+            ${{ steps.restore.outputs.scratch }}/bootstrap/rex-ox-install.sh
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
+      - name: Record the immutable bootstrap artifact for review
+        if: inputs.mode == 'release'
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          [[ $ARTIFACT_ID =~ ^[1-9][0-9]{0,19}$ && $ARTIFACT_DIGEST =~ ^[0-9a-f]{64}$ ]]
+          # shellcheck disable=SC2016
+          printf 'Bootstrap artifact ID: `%s`. Archive SHA-256: `%s`.\n' "$ARTIFACT_ID" "$ARTIFACT_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+  recipient-x86_64:
+    name: Qualify the native x86-64 recipient
+    needs: [approved-source, package-x86_64, package-aarch64, candidate, sign, proof-check, bootstrap]
+    if: success() && needs.bootstrap.outputs.attempt == github.run_attempt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      MODE: ${{ inputs.mode }}
+      ENABLE_BINARY_DRAFTS: ${{ vars.ENABLE_BINARY_DRAFTS }}
+      CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
+      TAG: ${{ needs.approved-source.outputs.tag }}
+      VERSION: ${{ needs.approved-source.outputs.version }}
+      SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+      SOURCE_ATTEMPT: ${{ needs.approved-source.outputs.build-attempt }}
+      CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+      CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+      X86_ID: ${{ needs.package-x86_64.outputs.artifact-id }}
+      X86_DIGEST: ${{ needs.package-x86_64.outputs.artifact-digest }}
+      X86_RECEIPT: ${{ needs.package-x86_64.outputs.receipt-sha }}
+      X86_ATTEMPT: ${{ needs.package-x86_64.outputs.build-attempt }}
+      X86_GLIBC: ${{ needs.package-x86_64.outputs.glibc }}
+      ARM_ID: ${{ needs.package-aarch64.outputs.artifact-id }}
+      ARM_DIGEST: ${{ needs.package-aarch64.outputs.artifact-digest }}
+      ARM_RECEIPT: ${{ needs.package-aarch64.outputs.receipt-sha }}
+      ARM_ATTEMPT: ${{ needs.package-aarch64.outputs.build-attempt }}
+      ARM_GLIBC: ${{ needs.package-aarch64.outputs.glibc }}
+      MANIFEST_ID: ${{ needs.candidate.outputs.artifact-id }}
+      MANIFEST_DIGEST: ${{ needs.candidate.outputs.artifact-digest }}
+      X86_MANIFEST_SHA: ${{ needs.candidate.outputs.x86-manifest-sha }}
+      ARM_MANIFEST_SHA: ${{ needs.candidate.outputs.arm-manifest-sha }}
+      DEB_MANIFEST_SHA: ${{ needs.candidate.outputs.deb-manifest-sha }}
+      PROOF_ID: ${{ needs.sign.outputs.artifact-id }}
+      PROOF_DIGEST: ${{ needs.sign.outputs.artifact-digest }}
+      X86_PROOF_SHA: ${{ needs.sign.outputs.x86-proof-sha }}
+      ARM_PROOF_SHA: ${{ needs.sign.outputs.arm-proof-sha }}
+      DEB_PROOF_SHA: ${{ needs.sign.outputs.deb-proof-sha }}
+    outputs:
+      attempt: ${{ steps.qualify.outputs.attempt }}
+      qualification-sha: ${{ steps.qualify.outputs.qualification-sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approved-source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the recipient tools and client runtime libraries
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography curl \
+            libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+            libegl1 libvulkan1 libwayland-client0
+      - uses: ./.github/actions/restore-release
+        id: restore
+      - name: Check the approved bootstrap artifact before download
+        if: inputs.mode == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP_ATTEMPT: ${{ needs.bootstrap.outputs.attempt }}
+          BOOTSTRAP_ID: ${{ needs.bootstrap.outputs.artifact-id }}
+          BOOTSTRAP_DIGEST: ${{ needs.bootstrap.outputs.artifact-digest }}
+        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py check-bootstrap-artifact
+      - name: Download the production bootstrap by artifact ID
+        if: inputs.mode == 'release'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.bootstrap.outputs.artifact-id }}
+          path: ${{ steps.restore.outputs.scratch }}/downloads/bootstrap
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Verify and install the approved local bytes without networking
+        id: qualify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCRATCH: ${{ steps.restore.outputs.scratch }}
+          PROOF_ATTEMPT: ${{ needs.proof-check.outputs.attempt }}
+          REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}
+          BOOTSTRAP_EXPIRY: ${{ inputs.bootstrap_expiry }}
+          BOOTSTRAP_ATTEMPT: ${{ needs.bootstrap.outputs.attempt }}
+          BOOTSTRAP_REVIEW_SHA: ${{ needs.bootstrap.outputs.review-sha }}
+          BOOTSTRAP_ID: ${{ needs.bootstrap.outputs.artifact-id }}
+          BOOTSTRAP_DIGEST: ${{ needs.bootstrap.outputs.artifact-digest }}
+          POLICY_SHA: ${{ needs.bootstrap.outputs.policy-sha }}
+          INSTALLER_SHA: ${{ needs.bootstrap.outputs.installer-sha }}
+        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py qualify "$SCRATCH"
+
+  recipient-aarch64:
+    name: Qualify the native AArch64 recipient
+    needs: [approved-source, package-x86_64, package-aarch64, candidate, sign, proof-check, bootstrap]
+    if: success() && needs.bootstrap.outputs.attempt == github.run_attempt
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      MODE: ${{ inputs.mode }}
+      ENABLE_BINARY_DRAFTS: ${{ vars.ENABLE_BINARY_DRAFTS }}
+      CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
+      TAG: ${{ needs.approved-source.outputs.tag }}
+      VERSION: ${{ needs.approved-source.outputs.version }}
+      SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+      SOURCE_ATTEMPT: ${{ needs.approved-source.outputs.build-attempt }}
+      CI_RUN: ${{ needs.approved-source.outputs.ci-run }}
+      CI_ATTEMPT: ${{ needs.approved-source.outputs.ci-attempt }}
+      X86_ID: ${{ needs.package-x86_64.outputs.artifact-id }}
+      X86_DIGEST: ${{ needs.package-x86_64.outputs.artifact-digest }}
+      X86_RECEIPT: ${{ needs.package-x86_64.outputs.receipt-sha }}
+      X86_ATTEMPT: ${{ needs.package-x86_64.outputs.build-attempt }}
+      X86_GLIBC: ${{ needs.package-x86_64.outputs.glibc }}
+      ARM_ID: ${{ needs.package-aarch64.outputs.artifact-id }}
+      ARM_DIGEST: ${{ needs.package-aarch64.outputs.artifact-digest }}
+      ARM_RECEIPT: ${{ needs.package-aarch64.outputs.receipt-sha }}
+      ARM_ATTEMPT: ${{ needs.package-aarch64.outputs.build-attempt }}
+      ARM_GLIBC: ${{ needs.package-aarch64.outputs.glibc }}
+      MANIFEST_ID: ${{ needs.candidate.outputs.artifact-id }}
+      MANIFEST_DIGEST: ${{ needs.candidate.outputs.artifact-digest }}
+      X86_MANIFEST_SHA: ${{ needs.candidate.outputs.x86-manifest-sha }}
+      ARM_MANIFEST_SHA: ${{ needs.candidate.outputs.arm-manifest-sha }}
+      DEB_MANIFEST_SHA: ${{ needs.candidate.outputs.deb-manifest-sha }}
+      PROOF_ID: ${{ needs.sign.outputs.artifact-id }}
+      PROOF_DIGEST: ${{ needs.sign.outputs.artifact-digest }}
+      X86_PROOF_SHA: ${{ needs.sign.outputs.x86-proof-sha }}
+      ARM_PROOF_SHA: ${{ needs.sign.outputs.arm-proof-sha }}
+      DEB_PROOF_SHA: ${{ needs.sign.outputs.deb-proof-sha }}
+    outputs:
+      attempt: ${{ steps.qualify.outputs.attempt }}
+      qualification-sha: ${{ steps.qualify.outputs.qualification-sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approved-source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the recipient tools and client runtime libraries
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography curl \
+            libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+            libegl1 libvulkan1 libwayland-client0
+      - uses: ./.github/actions/restore-release
+        id: restore
+      - name: Check the approved bootstrap artifact before download
+        if: inputs.mode == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP_ATTEMPT: ${{ needs.bootstrap.outputs.attempt }}
+          BOOTSTRAP_ID: ${{ needs.bootstrap.outputs.artifact-id }}
+          BOOTSTRAP_DIGEST: ${{ needs.bootstrap.outputs.artifact-digest }}
+        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py check-bootstrap-artifact
+      - name: Download the production bootstrap by artifact ID
+        if: inputs.mode == 'release'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.bootstrap.outputs.artifact-id }}
+          path: ${{ steps.restore.outputs.scratch }}/downloads/bootstrap
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Verify and install the approved local bytes without networking
+        id: qualify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCRATCH: ${{ steps.restore.outputs.scratch }}
+          PROOF_ATTEMPT: ${{ needs.proof-check.outputs.attempt }}
+          REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}
+          BOOTSTRAP_EXPIRY: ${{ inputs.bootstrap_expiry }}
+          BOOTSTRAP_ATTEMPT: ${{ needs.bootstrap.outputs.attempt }}
+          BOOTSTRAP_REVIEW_SHA: ${{ needs.bootstrap.outputs.review-sha }}
+          BOOTSTRAP_ID: ${{ needs.bootstrap.outputs.artifact-id }}
+          BOOTSTRAP_DIGEST: ${{ needs.bootstrap.outputs.artifact-digest }}
+          POLICY_SHA: ${{ needs.bootstrap.outputs.policy-sha }}
+          INSTALLER_SHA: ${{ needs.bootstrap.outputs.installer-sha }}
+        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py qualify "$SCRATCH"
+
+  rehearsal-complete:
+    name: Report complete signed installer rehearsal
+    needs: [approved-source, proof-check, bootstrap, recipient-x86_64, recipient-aarch64]
+    if: ${{ !cancelled() && inputs.mode == 'rehearse' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approved-source.outputs.sha }}
+          persist-credentials: false
+      - name: Confirm both recipient results for this inventory
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ needs.approved-source.outputs.tag }}
+          VERSION: ${{ needs.approved-source.outputs.version }}
+          SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+          PROOF_ATTEMPT: ${{ needs.proof-check.outputs.attempt }}
+          REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}
+          BOOTSTRAP_EXPIRY: ${{ inputs.bootstrap_expiry }}
+          BOOTSTRAP_ATTEMPT: ${{ needs.bootstrap.outputs.attempt }}
+          BOOTSTRAP_REVIEW_SHA: ${{ needs.bootstrap.outputs.review-sha }}
+          BOOTSTRAP_ID: ${{ needs.bootstrap.outputs.artifact-id }}
+          BOOTSTRAP_DIGEST: ${{ needs.bootstrap.outputs.artifact-digest }}
+          POLICY_SHA: ${{ needs.bootstrap.outputs.policy-sha }}
+          INSTALLER_SHA: ${{ needs.bootstrap.outputs.installer-sha }}
+          X86_RECIPIENT_RESULT: ${{ needs.recipient-x86_64.result }}
+          X86_RECIPIENT_ATTEMPT: ${{ needs.recipient-x86_64.outputs.attempt }}
+          X86_QUALIFICATION_SHA: ${{ needs.recipient-x86_64.outputs.qualification-sha }}
+          ARM_RECIPIENT_RESULT: ${{ needs.recipient-aarch64.result }}
+          ARM_RECIPIENT_ATTEMPT: ${{ needs.recipient-aarch64.outputs.attempt }}
+          ARM_QUALIFICATION_SHA: ${{ needs.recipient-aarch64.outputs.qualification-sha }}
+        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py confirm
+
   draft:
     name: Approve and create a Linux release draft
-    needs: [approved-source, package-x86_64, package-aarch64, candidate, sign, proof-check]
+    needs: [approved-source, package-x86_64, package-aarch64, candidate, sign, proof-check, bootstrap, recipient-x86_64, recipient-aarch64]
     if: >-
       success() && needs.proof-check.result == 'success' && inputs.mode == 'release' &&
+      needs.recipient-x86_64.result == 'success' && needs.recipient-aarch64.result == 'success' &&
+      needs.recipient-x86_64.outputs.attempt == github.run_attempt &&
+      needs.recipient-aarch64.outputs.attempt == github.run_attempt &&
+      needs.recipient-x86_64.outputs.qualification-sha != '' && needs.recipient-aarch64.outputs.qualification-sha != '' &&
       vars.ENABLE_BINARY_DRAFTS == 'true' && needs.proof-check.outputs.draft-ready == 'true' &&
       github.repository == 'zzwong/rex-ox' && github.event_name == 'workflow_dispatch' &&
       github.ref_type == 'tag' && github.ref_protected && startsWith(github.ref, 'refs/tags/v') &&
@@ -411,6 +723,29 @@ jobs:
           ref: ${{ needs.approved-source.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Confirm both recipient results for this inventory
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ needs.approved-source.outputs.tag }}
+          VERSION: ${{ needs.approved-source.outputs.version }}
+          SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
+          PROOF_ATTEMPT: ${{ needs.proof-check.outputs.attempt }}
+          REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}
+          BOOTSTRAP_EXPIRY: ${{ inputs.bootstrap_expiry }}
+          BOOTSTRAP_ATTEMPT: ${{ needs.bootstrap.outputs.attempt }}
+          BOOTSTRAP_REVIEW_SHA: ${{ needs.bootstrap.outputs.review-sha }}
+          BOOTSTRAP_ID: ${{ needs.bootstrap.outputs.artifact-id }}
+          BOOTSTRAP_DIGEST: ${{ needs.bootstrap.outputs.artifact-digest }}
+          POLICY_SHA: ${{ needs.bootstrap.outputs.policy-sha }}
+          INSTALLER_SHA: ${{ needs.bootstrap.outputs.installer-sha }}
+          X86_RECIPIENT_RESULT: ${{ needs.recipient-x86_64.result }}
+          X86_RECIPIENT_ATTEMPT: ${{ needs.recipient-x86_64.outputs.attempt }}
+          X86_QUALIFICATION_SHA: ${{ needs.recipient-x86_64.outputs.qualification-sha }}
+          ARM_RECIPIENT_RESULT: ${{ needs.recipient-aarch64.result }}
+          ARM_RECIPIENT_ATTEMPT: ${{ needs.recipient-aarch64.outputs.attempt }}
+          ARM_QUALIFICATION_SHA: ${{ needs.recipient-aarch64.outputs.qualification-sha }}
+        run: /usr/bin/python3 -I -B scripts/release/recipient-gates.py confirm
       - uses: ./.github/actions/restore-release
         id: restore
         with:
