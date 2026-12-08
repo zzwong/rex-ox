@@ -13,11 +13,12 @@ mkdir -p "$scratch/tools" "$scratch/legacy" "$scratch/x86-only" "$scratch/dual" 
 export HOME="$scratch/home"
 export TMPDIR="$scratch"
 
-if sh "$here/scripts/install-release.sh" v1.1.0 > "$scratch/refusal" 2>&1; then
-    echo 'FAIL: source installer did not refuse' >&2
+sh "$here/scripts/install-release.sh" --help | grep -F 'Usage: sh install-release.sh'
+if sh "$here/scripts/install-release.sh" v1.0.0 > "$scratch/refusal" 2>&1; then
+    echo 'FAIL: signed installer did not refuse the source-only release' >&2
     exit 1
 fi
-grep -Fq 'independent release authority' "$scratch/refusal"
+grep -Fq 'v1.0.0 is source only' "$scratch/refusal"
 [ ! -e "$HOME/.local" ]
 
 cat > "$scratch/tools/uname" <<'EOF'

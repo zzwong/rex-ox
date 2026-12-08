@@ -1,12 +1,23 @@
 #!/bin/sh
-# Render this template from the exact tag. Verify the rendered bytes before use.
+# Rendered by make-release-installer.py --production; scripts/install-release.sh is the committed output.
 set -eu
 umask 077
+if [ ! -f "$0" ]; then
+    printf '%s\n' 'install-release: Download the installer to a file first, then run it with sh.' >&2
+    exit 1
+fi
 python3 -I -B -c '
 import sys
-with open(sys.argv.pop(1), "rb") as installer:
-    code = installer.read().split(b"\n# REX_OX_INSTALL_CODE\n", 1)[1]
-exec(compile(code.rsplit(b"\nREX_OX_INSTALL_PYTHON\n", 1)[0], "<release installer>", "exec"))
+message = "install-release: Download the installer to a file first, then run it with sh."
+try:
+    with open(sys.argv.pop(1), "rb") as installer:
+        code = installer.read().split(b"\n# REX_OX_INSTALL_CODE\n", 1)[1]
+    code, end = code.rsplit(b"\nREX_OX_INSTALL_PYTHON\n", 1)
+except (IndexError, OSError, ValueError):
+    sys.exit(message)
+if end:
+    sys.exit(message)
+exec(compile(code, "<release installer>", "exec"))
 ' "$0" "$@"
 exit 0
 # shellcheck disable=SC2317 # Python reads the code from the script file.
@@ -53,18 +64,16 @@ import release_verify as verify
 
 RELEASES = "https://github.com/zzwong/rex-ox/releases/download"
 ASSET_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
-POLICY = trusted_files["sigstore-policy-v1.json"]
-POLICY_SHA = trusted_files["approved-policy-sha256"].decode("ascii")
 ROOT = trusted_files["sigstore-root.json"]
 RESCUE = trusted_files["recovery-v1.sh"]
 RECOVERY_PINS = frozenset(trusted_files["recovery-pins-v1"].decode("ascii").splitlines())
 DISCOVERY = json.loads(trusted_files["discovery-identity.json"])
-USAGE = """Usage: sh rex-ox-install.sh vX.Y.Z
-       sh rex-ox-install.sh --verify-only vX.Y.Z DIRECTORY tar|rpm|deb
-       sh rex-ox-install.sh --status
-       sh rex-ox-install.sh --recover
+USAGE = """Usage: sh install-release.sh vX.Y.Z
+       sh install-release.sh --verify-only vX.Y.Z DIRECTORY tar|rpm|deb
+       sh install-release.sh --status
+       sh install-release.sh --recover
 
-Install both clients for the exact approved tag, or verify local packages offline.
+Install both clients for the exact release tag, or verify local packages offline.
 Use the same bin and data roots for status and first-install recovery.
 REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share."""
 
@@ -75,14 +84,16 @@ def download(directory, tag, name, limit, description):
         raise ValueError("Release downloads need curl. Install curl and try again.")
     url = f"{RELEASES}/{tag}/{name}"
     destination = directory / name
-    deadline = time.monotonic() + 180
+    deadline = time.monotonic() + 1800
+    timeout = f"The download of {name} from {tag} stalled or timed out. Try again on a stable connection."
     for _ in range(4):
         remaining_time = deadline - time.monotonic()
         if remaining_time < 1:
-            break
+            raise ValueError(timeout)
         # Do not let curl follow a redirect before the destination is checked.
         command = [curl, "--disable", "--silent", "--globoff", "--proto", "=https", "--noproxy", "*",
-                   "--connect-timeout", "10", "--max-time", str(int(remaining_time)),
+                   "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60",
+                   "--max-time", str(int(remaining_time)),
                    "--write-out", "%{stderr}%{http_code}\n%{redirect_url}", "--", url]
         with tempfile.TemporaryFile(dir=directory) as headers, subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=headers,
@@ -95,7 +106,10 @@ def download(directory, tag, name, limit, description):
                         if remaining < 0:
                             raise ValueError(f"The release {description} exceeds its size limit.")
                         out.write(chunk)
-                if process.wait():
+                result = process.wait()
+                if result == 28:
+                    raise ValueError(timeout)
+                if result:
                     break
                 headers.seek(0)
                 response = headers.read(16 * 1024 + 1)
@@ -124,9 +138,6 @@ def approved_tag(tag):
         raise ValueError("v1.0.0 is source only. It has no signed Linux packages.")
     if not re.fullmatch(verify.PRODUCTION_TAG, tag):
         raise ValueError("Choose an exact release tag (vX.Y.Z).")
-    policy = verify.sigstore_policy(POLICY, ROOT, approved_policy_sha256=POLICY_SHA, production=True)
-    verify.pinned_commit(policy, tag)
-    return policy
 
 
 def host_arch():
@@ -150,7 +161,7 @@ def check_glibc(required):
 
 
 @contextmanager
-def package(tag, policy, directory, kind, *, online):
+def package(tag, directory, kind, *, online):
     arch = host_arch()
     if kind not in manifest.KINDS[arch] and not (arch == "x86_64" and kind == "deb"):
         raise ValueError(f"There is no {kind} package for {arch}.")
@@ -164,18 +175,23 @@ def package(tag, policy, directory, kind, *, online):
     with verify.pinned_cosign() as cosign:
         data = verify._read_bounded(path(metadata, manifest.MAX_BYTES, "manifest"), manifest.MAX_BYTES, "manifest")
         bundle = verify._read_bounded(path(proof, verify.MAX_BUNDLE_BYTES, "proof"), verify.MAX_BUNDLE_BYTES, "proof")
+        commit = verify.production_commit(bundle, tag)
+        policy_bytes = verify.production_policy(tag, commit)
+        policy = verify.sigstore_policy(policy_bytes, ROOT, production=True)
         signed = verify.verify_sigstore_bytes(data, bundle, policy, ROOT, cosign, version=version, arch=arch, kind=kind)
     record = verify.asset_record(signed, kind)
-    check_glibc(record["min_glibc"])
+    if kind == "tar":
+        check_glibc(record["min_glibc"])
     archive = path(record["name"], payload.MAX_ARCHIVE_BYTES, "package")
     with verify.open_regular(archive) as stream:
         verify.verify_asset(stream, archive.name, record)
-        yield stream, signed, record, data, bundle
+        yield stream, signed, record, data, bundle, sha256(policy_bytes).hexdigest()
 
 
 def authorize(admitted, record):
     # Recovery binds the original install without requiring current trust or a verifier.
-    if (admitted["policy_sha256"] != POLICY_SHA or json.loads(POLICY)["tags"].get(admitted["tag"]) != admitted["commit"]
+    policy = verify.production_policy(admitted["tag"], admitted["commit"])
+    if (admitted["policy_sha256"] != sha256(policy).hexdigest()
             or not generations.same_record(record["discovery"], DISCOVERY)):
         raise ValueError(enrollment.BLOCKED)
 
@@ -193,12 +209,12 @@ def require_empty(managed):
         raise ValueError(status.GUIDANCE[error.reason]) from error
 
 
-def install(managed, tag, policy):
+def install(managed, tag):
     with ownership.install_lock(), managed.lock_roots(skip_missing=True) as locked:
         require_empty(managed)
         with tempfile.TemporaryDirectory(prefix="rex-ox-install-", dir=verify.SNAPSHOT_BASE) as tmp:
             directory = Path(tmp)
-            with package(tag, policy, directory, "tar", online=True) as (stream, signed, record, data, bundle):
+            with package(tag, directory, "tar", online=True) as (stream, signed, record, data, bundle, policy_sha):
                 version, arch, commit = signed["version"], signed["arch"], signed["commit"]
                 staging = directory / "staging"
                 staging.mkdir(mode=0o700)
@@ -215,7 +231,7 @@ def install(managed, tag, policy):
                         staged = staging / stage.name
                         shutil.copytree(stage, staged)
                         key = managed.publish_object(staged, version, origin.tarball_sha256, arch, build, exclusive=True)
-                    enrollment.prepare(managed, key, origin, POLICY_SHA, RESCUE, discovery=DISCOVERY,
+                    enrollment.prepare(managed, key, origin, policy_sha, RESCUE, discovery=DISCOVERY,
                                        origin_manifest=data, origin_bundle=bundle)
                     enrollment.offline(managed, "--recover", RECOVERY_PINS, rescue=RESCUE, authorize=authorize)
     print(f"Installed Rex Ox {version}. Open rex-gui, rex-tui, or Rex Ox in your desktop launcher.")
@@ -243,20 +259,24 @@ def main(args):
         return
     if len(args) == 4 and args[0] == "--verify-only" and args[3] in ("tar", "rpm", "deb"):
         _, tag, directory, kind = args
-        with package(tag, approved_tag(tag), Path(directory), kind, online=False) as (_, _, record, _, _):
+        approved_tag(tag)
+        downloads = verify._trusted_snapshot_dir(Path(directory), label="DIRECTORY")
+        with package(tag, downloads, kind, online=False) as (_, _, record, _, _, _):
             print(f"Verified {record['name']}")
         return
     if len(args) != 1 or (args[0].startswith("-") and args[0] not in ("--status", "--recover")):
         raise ValueError(USAGE)
     action = args[0]
-    policy = approved_tag(action) if not action.startswith("-") else None
+    offline_action = action in ("--status", "--recover")
+    if not offline_action:
+        approved_tag(action)
     roots = ownership.install_roots("tarball")
     ownership.require_roots("tarball", *roots)
     managed = generations.Install(*roots)
-    if policy is None:
+    if offline_action:
         offline(managed, action)
     else:
-        install(managed, action, policy)
+        install(managed, action)
 
 
 if __name__ == "__main__":

@@ -147,7 +147,7 @@ def require_discovery_prerequisites(*, search_path=None):
 
 
 def _verified_source_commit(leaf, repository, ref):
-    # Interpret the same leaf Cosign just authenticated.
+    # Read exact Fulcio claims; callers must also authenticate the leaf with Cosign.
     x509 = _x509_reader()
     try:
         cert = x509.load_der_x509_certificate(leaf)

@@ -34,56 +34,59 @@ packages = load("prepare-manifests")
 proofs = load("check-proofs")
 receipt = packages.receipt
 
-# Reviewed recipient instructions must land with the production installer policy.
-RECIPIENT_VERIFICATION_NOTES = """### Authenticate the installer first
+# Keep these instructions in sync with the tagged installer.
+RECIPIENT_VERIFICATION_NOTES = """### Download the installer from tagged source
 
-Obtain a separate record from a release authority you already trust. It must identify the exact tag, full source commit, first invalid UTC date, installer and policy SHA-256 digests, trusted root SHA-256, and native Cosign version and SHA-256 pins. The GitHub release and its assets cannot establish that trust. If the record is unavailable, expired, or does not match, do not start a new install or package verification. Do not install on the strength of the compatibility checksums above. After expiry or rotation, get a replacement record through the independent trust path.
-
-Obtain the installer and policy through the release authority. They are not package attachments. Compare both hashes with the record before running the installer:
+Get the installer over HTTPS from the exact tag in the `zzwong/rex-ox` repository on GitHub. Start in an empty directory only you can change. Save the script as a file; do not pipe it into a shell. Stop if the download fails.
 
 ```sh
-sha256sum rex-ox-install.sh sigstore-policy-v1.json
+tag={tag}
+curl -fLO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
 ```
 
-For install and package verification, use system Python 3.11 or newer with `cryptography` and the reviewed Linux Cosign 3.1.6. Use `cosign-linux-amd64` on x86-64 or `cosign-linux-arm64` on AArch64. Check its digest against the native pin in the trust record, then put it on `PATH` as `cosign`. The installer embeds the policy and Sigstore root. Do not take replacement trust or a verifier from the package download directory.
+The installer checks Sigstore signatures from the GitHub Actions issuer `https://token.actions.githubusercontent.com` for `zzwong/rex-ox`, workflow `.github/workflows/release-linux.yml`, and `refs/tags/{tag}`. It requires the certificate's source commit to match the commit in the signed manifest, then checks the package against that manifest. This rejects altered downloads and manifests from a different workflow. It does not look up the live tag during verification. This trusts the tagged source on GitHub. It does not protect against control of a maintainer's GitHub account.
+
+For install and package verification, use system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6). Put the Linux binary for your architecture (`cosign-linux-amd64` or `cosign-linux-arm64`) on `PATH` as `cosign`. The installer checks the native pin before running a private copy. The trust review expires at the start of `2027-06-01` UTC. At or after expiry, do not use this script for new installs or package verification.
 
 ### Install a fresh tarball
 
-Set `tag` to the exact `vX.Y.Z` from the trusted record. Install `curl` and, on systems with RPM, Bubblewrap (`bwrap`) for the install ownership check. Run the verified script as a file. It downloads and authenticates the native tarball before installing. Use bin and data roots with no existing Rex Ox install. There is no `latest`, update, or migration mode.
+Do not use the checksum installer from a `v1.0.0` checkout or the compatibility checksums to install a package.
+
+Install `curl` and, on systems with RPM, Bubblewrap (`bwrap`) for the install ownership check. The script downloads and verifies the native tarball before installing. Its downloads require direct HTTPS access: the script strips proxy environment variables. Use bin and data roots with no existing Rex Ox install. There is no `latest`, update, or migration mode.
 
 ```sh
-sh ./rex-ox-install.sh "$tag"
-sh ./rex-ox-install.sh --status
+sh install-release.sh "$tag"
 ```
 
-If the first install stops, check `--status`. Status and prepared-install recovery need neither Cosign nor a network connection. Keep the original verified script and use the same install roots (`REX_OX_BIN` and `XDG_DATA_HOME` if set):
+Keep the original script for offline status and recovery. If the first install stops, run `--status` first. If the install stopped after preparation, use `--recover`. Neither needs Cosign or a network connection. Use the same install roots (`REX_OX_BIN` and `XDG_DATA_HOME` if set):
 
 ```sh
-sh ./rex-ox-install.sh --recover
+sh install-release.sh --status
+sh install-release.sh --recover
 ```
 
 ### Verify downloaded packages offline
 
-Set `directory` to the absolute path to a directory you control. Put the exact package from the table, its `MANIFEST`, and `MANIFEST.sigstore.json` (append `.sigstore.json` to the manifest filename) there. The verifier selects the native architecture and does not install anything. Check a tarball on x86-64 or AArch64 before unpacking:
+Download the exact `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` (append `.sigstore.json` to the manifest filename) from the release assets. Set `directory` to the absolute path to a trusted directory only you can change. Use a path without symlinks or `..`. The verifier selects the native architecture and installs nothing. Check a tarball on x86-64 or AArch64 before unpacking:
 
 ```sh
-sh ./rex-ox-install.sh --verify-only "$tag" "$directory" tar
+sh install-release.sh --verify-only "$tag" "$directory" tar
 ```
 
-For an RPM on Fedora x86-64, or a `.deb` on amd64 Ubuntu or Debian, set `version=${tag#v}`. Run the matching pair of commands. Install only the same file after verification succeeds:
+For an RPM on Fedora x86-64, or a `.deb` on amd64 Ubuntu or Debian, set `version=${{tag#v}}`. Run the matching pair of commands. The package manager opens the file again; verification does not prevent replacement between the check and installation. Keep the file unchanged and install only that file after verification succeeds.
 
 ```sh
-sh ./rex-ox-install.sh --verify-only "$tag" "$directory" rpm &&
-    sudo dnf install "$directory/rex-ox-${version}-1.x86_64.rpm"
+sh install-release.sh --verify-only "$tag" "$directory" rpm &&
+    sudo dnf install "$directory/rex-ox-${{version}}-1.x86_64.rpm"
 ```
 
 ```sh
-sh ./rex-ox-install.sh --verify-only "$tag" "$directory" deb &&
-    sudo apt install "$directory/rex-ox_${version}-1_amd64.deb"
+sh install-release.sh --verify-only "$tag" "$directory" deb &&
+    sudo apt install "$directory/rex-ox_${{version}}-1_amd64.deb"
 ```"""
 RECIPIENT_VERIFICATION_PLACEHOLDER = (
     "**Do not publish: recipient signature verification instructions are pending.** "
-    "Replace this placeholder in reviewed source after the production installer policy is approved."
+    "Review the tagged installer's verification instructions before creating a draft."
 )
 
 
@@ -125,6 +128,9 @@ def notes(version, commit, x86_receipt, arm_receipt):
     arm_tar = f"rex-ox-{version}-linux-aarch64.tar.gz"
     rpm = f"rex-ox-{version}-1.x86_64.rpm"
     deb_package = f"rex-ox_{version}-1_amd64.deb"
+    tag = f"v{version}"
+    recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag) if RECIPIENT_VERIFICATION_NOTES
+                       else RECIPIENT_VERIFICATION_PLACEHOLDER)
     return f"""These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
 
 Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` was source only and has no signed binary manifests.
@@ -142,24 +148,24 @@ The glibc versions describe the client binaries. The RPM and Debian package mana
 
 ## Verify before installing
 
-Download `PACKAGE`, `MANIFEST`, and `MANIFEST.sigstore.json` from the release assets. The compatibility checksums do not authenticate these packages.
+| Package | File (`PACKAGE`) | `ARCH KIND` | Signed manifest (`MANIFEST`) |
+|---|---|---|---|
+| x86-64 tarball | `{x86_tar}` | `x86_64 tar` | `{x86}` |
+| AArch64 tarball | `{arm_tar}` | `aarch64 tar` | `{arm}` |
+| Fedora x86-64 RPM | `{rpm}` | `x86_64 rpm` | `{x86}` |
+| amd64 Debian package | `{deb_package}` | `x86_64 deb` | `{deb}` |
 
-| Package | File (`PACKAGE`) | Compatibility checksum | `ARCH KIND` | Signed manifest (`MANIFEST`) |
-|---|---|---|---|---|
-| x86-64 tarball | `{x86_tar}` | `SHA256SUMS` | `x86_64 tar` | `{x86}` |
-| AArch64 tarball | `{arm_tar}` | `SHA256SUMS-aarch64` | `aarch64 tar` | `{arm}` |
-| Fedora x86-64 RPM | `{rpm}` | `{rpm}.sha256` | `x86_64 rpm` | `{x86}` |
-| amd64 Debian package | `{deb_package}` | `{deb_package}.sha256` | `x86_64 deb` | `{deb}` |
+{recipient_notes}
 
-{RECIPIENT_VERIFICATION_NOTES or RECIPIENT_VERIFICATION_PLACEHOLDER}
+### Check GitHub build provenance (optional)
 
-As an extra check with GitHub CLI 2.102.0 or later, run:
+As an extra check with GitHub CLI 2.102.0 or later, replace `PACKAGE` with the downloaded package's filename:
 
 ```sh
-gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/v{version}
+gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/{tag}
 ```
 
-This command rejects attestations from rehearsal refs. GitHub build provenance does not replace the signed manifests or approve installer trust.
+This command rejects attestations from rehearsal refs. GitHub build provenance does not replace the signed manifests or change what you trust when downloading the installer.
 """
 
 

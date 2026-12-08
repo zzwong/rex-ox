@@ -2,7 +2,7 @@
 """Qualify a native installer with approved handoff bytes in an offline QA sandbox."""
 
 import argparse
-from hashlib import file_digest, sha256
+from hashlib import file_digest
 import importlib.util
 import os
 from pathlib import Path
@@ -48,7 +48,7 @@ def rehearsal_verifier(tag, version, commit):
 
     def authenticate(data, bundle, policy, trusted_root, cosign, *, version, arch, kind):
         require(policy["tags"] == {f"v{version}": commit} and root == trusted_root,
-                "The rehearsal authority does not match the rendered bootstrap inputs.")
+                "The rehearsal authority does not match the installer inputs.")
         name = manifest.deb_manifest_name(version) if kind == "deb" else manifest.manifest_name(version, arch)
         expected_data, expected_bundle, parsed = snapshots[name]
         require((data, bundle) == (expected_data, expected_bundle), "The input differs from the authenticated rehearsal bytes.")
@@ -106,6 +106,8 @@ def qualify(args):
     if rehearsal:
         expect(run("/bin/sh", INSTALLER, "--verify-only", args.tag, ASSETS, "tar"), "Choose an exact release tag",
                succeeds=False)
+    # Production can reject the rehearsal ref while reading the certificate,
+    # before passing it to Cosign.
     for kind, name in packages.items():
         expect(run("/bin/sh", INSTALLER, "--verify-only", tag, ASSETS, kind),
                verify.BUNDLE_ERROR if rehearsal else f"Verified {name}", succeeds=not rehearsal)
@@ -118,9 +120,7 @@ def qualify(args):
     authenticate = rehearsal_verifier(args.tag, args.version, args.commit) if rehearsal else None
     raw = INSTALLER.read_bytes()
     installer = load_installer(raw)
-    policy = Path("/bootstrap/sigstore-policy-v1.json").read_bytes()
-    require(policy == installer.POLICY and sha256(policy).hexdigest() == installer.POLICY_SHA,
-            "The script does not embed the reviewed bootstrap policy bytes and digest.")
+
     tar = packages["tar"]
     metadata = manifest.manifest_name(args.version, args.arch)
     requests = [metadata, metadata + ".sigstore.json", tar]
@@ -137,8 +137,9 @@ def qualify(args):
         return destination
 
     with patch.object(installer, "download", download):
-        if authenticate:
-            with patch.object(installer.verify, "verify_sigstore_bytes", authenticate):
+        if rehearsal:
+            with (patch.object(installer.verify, "production_commit", return_value=args.commit),
+                  patch.object(installer.verify, "verify_sigstore_bytes", authenticate)):
                 for kind in kinds:
                     installer.main(["--verify-only", tag, str(ASSETS), kind])
                 installer.main([tag])

@@ -19,6 +19,17 @@ nextest() {
     cargo nextest run "${test_args[@]}" "${packages[@]}" -j 24 "${filter[@]}" "$@"
 }
 
+check_release_installer() (
+    scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-installer-drift.XXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    python3 -I -B scripts/make-release-installer.py --production "$scratch/install-release.sh"
+    if ! cmp -s "$scratch/install-release.sh" scripts/install-release.sh; then
+        printf '%s\n' 'Regenerate the committed installer:' \
+            '  python3 -I -B scripts/make-release-installer.py --production install-release.new && mv install-release.new scripts/install-release.sh' >&2
+        return 1
+    fi
+)
+
 run_step() {
     local scope=${2:-full}
     local -a packages test_args=(--config .github/ci-test.toml --locked)
@@ -50,11 +61,13 @@ run_step() {
             fi
             sh -n scripts/install-release.sh
             sh -n scripts/install-release.in.sh
+            check_release_installer
             sh scripts/test-install-release.sh
             python3 -I -B scripts/test-release-bootstrap.py
             python3 -I -B scripts/test-workflows.py
             python3 -I -B scripts/test-maintainer-release.py
             ;;
+        release-installer-drift) check_release_installer ;;
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
         signed-install) sh scripts/test-signed-install.sh ;;
         release-proof-historical) python3 -I -B scripts/test-release-proof.py --historical ;;

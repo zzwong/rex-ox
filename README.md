@@ -89,7 +89,13 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 
 ## Install a binary release
 
-`v1.0.0` is source only. For a later tag with Linux packages, follow [Binary releases](docs/building.md#binary-releases). Get the exact tag and installer SHA-256 from a separate record you already trust, not from the GitHub release. If you cannot authenticate the installer, build from source instead. Verify an RPM or `.deb` before handing it to a package manager.
+`v1.0.0` is source only. For a later tag with Linux packages, follow [Binary releases](docs/building.md#binary-releases) for prerequisites. Set `tag` to that exact version tag and download the installer as a file:
+
+```sh
+curl -fLO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
+```
+
+This trusts the tagged source on GitHub over HTTPS. The installer checks that `.github/workflows/release-linux.yml` in `zzwong/rex-ox` signed the manifest on that exact tag and that the certificate's source commit matches the manifest. A package that differs from the signed manifest fails verification. This does not protect against control of a maintainer's GitHub account.
 
 ## Build from source
 

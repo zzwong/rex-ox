@@ -114,17 +114,27 @@ receipt and backup details.
 ## Binary releases
 
 `v1.0.0` is source only. For a later tag with Linux packages, follow
-[Installing a binary release](releasing.md#installing-a-binary-release).
-Get the exact tag and installer SHA-256 from a separate record you already
-trust. The GitHub release cannot establish that trust. If you cannot get a
-trusted record, stop and [build from source](#building).
+[Installing a binary release](releasing.md#installing-a-binary-release)
+for prerequisites. Set `tag` to the exact version tag from the release
+notes and download the installer as a file:
 
-The authenticated `rex-ox-install.sh` installs a tarball into empty Rex Ox
-install roots. Use `--status` to inspect the install and `--recover` to
-finish an interrupted first install offline. There is no `latest`, update,
-or migration mode. For an RPM or `.deb`, use `--verify-only` before running
-the package manager. The checkout's `scripts/install-release.sh` refuses
-binary installation.
+```sh
+curl -fLO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
+```
+
+This trusts the tagged source on GitHub over HTTPS. The installer checks
+that `.github/workflows/release-linux.yml` in `zzwong/rex-ox` signed the
+manifest on that exact tag and that the certificate's source commit
+matches the manifest. A package that differs from the signed manifest
+fails verification. This does not protect against control of a
+maintainer's GitHub account.
+
+The script verifies the signed manifest and installs a tarball into empty
+Rex Ox install roots. Keep it for `--status` and offline recovery with
+`--recover`. There is no `latest`, update, or migration mode. For an RPM or
+`.deb`, use `--verify-only` with an absolute path to a directory only you
+can change before running the package manager. The package manager opens
+the file again, so keep it unchanged between verification and installation.
 
 ## Local checks
 
@@ -509,7 +519,7 @@ replaced install directory.
 
 ### Rehearse a signed tarball update
 
-The authenticated release installer does not update or migrate installs.
+The tagged release installer does not update or migrate installs.
 These commands are only for local testing with signed fixtures. Generate a
 separate [test installer](releasing.md#rehearse-signed-release-verification):
 

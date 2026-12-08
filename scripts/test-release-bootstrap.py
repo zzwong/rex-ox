@@ -1,122 +1,154 @@
 #!/usr/bin/env python3
-"""Exercise the exact-source renderer and public installer with disposable inputs."""
+"""Check the committed installer, certificate claim selection and download policy."""
 
+from contextlib import nullcontext
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import runpy
-import shutil
 import subprocess
 import sys
 import tempfile
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import release_discovery_trust as discovery
 from release_install_status import no_package
-from release_verify import PRODUCTION_ROOT_SHA256, sigstore_policy
-
+import release_verify as verify
 
 TAG = "v9.0.1"
-EXPIRY = "2027-06-01"
+COMMIT = "a" * 40
+
+
+class ReviewWindow:
+    @staticmethod
+    def now(tz):
+        return datetime(2027, 5, 31, tzinfo=tz)
 
 
 class BootstrapTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.directory = Path(cls.enterClassContext(tempfile.TemporaryDirectory(
-            prefix="bootstrap-test-", dir=os.environ.get("TMPDIR") or "/var/tmp")))
-        cls.renderer = SimpleNamespace(**runpy.run_path(SCRIPTS / "release/render-bootstrap.py"))
-        source = cls.directory / "source"
-        source.mkdir()
-        cls.source = source
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory(
+            prefix="installer-test-", dir=os.environ.get("TMPDIR") or "/var/tmp")))
+        self.installer = SCRIPTS / "install-release.sh"
 
-        def git(*args):
-            return subprocess.check_output(["git", "-C", source, *args], text=True).strip()
+    def load_installer(self):
+        load = runpy.run_path(SCRIPTS / "release/test-rehearsal-bootstrap.py")["load_installer"]
+        with patch.dict(sys.modules):
+            return load(self.installer.read_bytes())
 
-        git("init", "--quiet", "--template=", "-b", "main")
-        (source / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{TAG[1:]}"\n')
-        for name in cls.renderer.INPUTS:
-            dest = source / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(SCRIPTS.parent / name, dest)
-        git("add", ".")
-        git("-c", "user.name=Release Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-            "commit", "--quiet", "--no-verify", "-m", "Fixture release source")
-        cls.commit = git("rev-parse", "HEAD")
-        git("tag", TAG)
-        git("checkout", "--quiet", "--detach", cls.commit)
-        cls.rendered = cls.directory / "rendered"
-        cls.rendered.mkdir()
-        cls.renderer.render_from_commit(source, TAG, cls.commit, EXPIRY, cls.rendered)
-        cls.installer = cls.rendered / cls.renderer.INSTALLER
+    def test_reproducible_committed_bytes_and_no_output_clobber(self):
+        command = [sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", "--production"]
+        outputs = [self.directory / name for name in ("one.sh", "two.sh")]
+        for output in outputs:
+            subprocess.run([*command, output], check=True)
+            subprocess.run(["sh", "-n", output], check=True)
+            self.assertEqual(output.read_bytes(), self.installer.read_bytes())
+        result = subprocess.run([*command, outputs[0]], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(outputs[0].read_bytes(), outputs[1].read_bytes())
 
-    def test_reproducible_bytes_and_no_output_clobber(self):
-        output = self.directory / "repeat"
-        output.mkdir()
-        # An untracked or modified input cannot alter the approved Git tree.
-        (self.source / "scripts/install-release.in.sh").write_bytes(b"changed worktree")
-        self.renderer.render_from_commit(self.source, TAG, self.commit, EXPIRY, output)
-        for name in (self.renderer.POLICY, self.renderer.INSTALLER):
-            self.assertEqual((output / name).read_bytes(), (self.rendered / name).read_bytes())
-        with self.assertRaisesRegex(ValueError, "empty output"):
-            self.renderer.render_from_commit(self.source, TAG, self.commit, EXPIRY, output)
-        subprocess.run(["sh", "-n", self.installer], check=True)
-
-    def test_live_tag_must_match_local_checkout(self):
-        check = self.renderer.check_source
-        ref = f"refs/tags/{TAG}"
-        real_git = self.renderer.git
-        live = f"{'a' * 40}\t{ref}\n{self.commit}\t{ref}^{{}}\n".encode()
-        for reply, error in ((live, ""), (b"", "live release tag"),
-                             (live.replace(b"refs/tags/", b"refs/heads/"), "Unexpected public ref"),
-                             (live.replace(self.commit.encode(), b"b" * 40), "live release tag")):
-            def ls_remote(root, *args, **kwargs):
-                return reply if root == "/" else real_git(root, *args, **kwargs)
-
-            with self.subTest(error=error), patch.dict(check.__globals__, git=ls_remote):
-                if error:
-                    with self.assertRaisesRegex(ValueError, error):
-                        check(self.source, TAG, self.commit)
-                else:
-                    check(self.source, TAG, self.commit)
-        with self.assertRaisesRegex(ValueError, "detached checkout and local tag"):
-            check(self.source, TAG, "0" * 40)
-        for tag in ("v1.0.0", "v09.0.1", "rehearsal-linux-1", "latest"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "exact numeric binary release tag"):
-                check(self.source, tag, self.commit)
-
-    def test_policy_pins_exact_production_authority(self):
-        policy = (self.rendered / self.renderer.POLICY).read_bytes()
+    def test_canonical_policy_pins_exact_production_authority(self):
         root = (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes()
-        self.assertEqual(sha256(root).hexdigest(), PRODUCTION_ROOT_SHA256)
-        model = sigstore_policy(policy, root, approved_policy_sha256=sha256(policy).hexdigest(), production=True)
-        self.assertEqual(model["tags"], {TAG: self.commit})
-        with self.assertRaisesRegex(ValueError, "have not approved"):
-            sigstore_policy(policy, root)
-        for changes in ({"workflows": [".github/workflows/other.yml"]}, {"repository": "release-fixture/rex-ox"},
-                        {"tags": {"v1.0.0": self.commit}}, {"tags": {TAG: self.commit, "v9.0.2": "b" * 40}},
-                        {"expires": "2000-01-01"}, {"trusted_root_sha256": sha256(b"substitute").hexdigest()}):
-            with self.subTest(changes=changes), self.assertRaises(ValueError):
-                data = json.dumps(model | changes).encode()
-                sigstore_policy(data, root, approved_policy_sha256=sha256(data).hexdigest(), production=True)
+        self.assertEqual(sha256(root).hexdigest(), verify.PRODUCTION_ROOT_SHA256)
+        cutoff = runpy.run_path(SCRIPTS / "release/check-proofs.py")["ROOT_REVIEW_EXPIRES"].isoformat()
+        self.assertEqual(verify.PRODUCTION_EXPIRES, cutoff)
+        self.assertEqual(verify.PRODUCTION_EXPIRES, json.loads((SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes())["expires"])
+        model = {"schema": 1, "profile": "production", "expires": cutoff, "repository": "zzwong/rex-ox",
+                 "workflows": [".github/workflows/release-linux.yml"], "tags": {TAG: COMMIT},
+                 "trusted_root_sha256": verify.PRODUCTION_ROOT_SHA256}
+        policy = verify.production_policy(TAG, COMMIT)
+        self.assertEqual(policy, (json.dumps(model, sort_keys=True, indent=2) + "\n").encode())
+        with patch.object(verify, "datetime", ReviewWindow):
+            self.assertEqual(verify.sigstore_policy(policy, root, production=True), model)
+            for changes in ({"workflows": [".github/workflows/other.yml"]}, {"repository": "release-fixture/rex-ox"},
+                            {"tags": {"v1.0.0": COMMIT}}, {"tags": {TAG: COMMIT, "v9.0.2": "b" * 40}},
+                            {"expires": "2030-01-01"}, {"trusted_root_sha256": sha256(b"substitute").hexdigest()}):
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "trust policy is invalid"):
+                    verify.sigstore_policy((json.dumps(model | changes, sort_keys=True, indent=2) + "\n").encode(),
+                                           root, production=True)
+            with self.assertRaisesRegex(ValueError, "trust policy is invalid"):
+                verify.sigstore_policy(policy + b"\n", root, production=True)
+        with patch.object(verify, "datetime") as clock:
+            clock.now.return_value = datetime.fromisoformat(cutoff).replace(tzinfo=timezone.utc)
+            with self.assertRaisesRegex(ValueError, "expired"):
+                verify.sigstore_policy(policy, root, production=True)
 
-    def test_public_commands_refuse_unapproved_modes_and_tags(self):
+    def test_production_commit_refuses_wrong_repo_or_ref(self):
+        class UnrecognizedExtension:
+            def __init__(self, value):
+                self.value = value
+
+        for repo, ref in ((verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}"),
+                          ("release-fixture/rex-ox", f"refs/tags/{TAG}"),
+                          (verify.PRODUCTION_REPOSITORY, "refs/tags/rehearsal-linux-9")):
+            claims = {8: verify.GITHUB_ACTIONS_ISSUER, 12: f"https://github.com/{repo}", 13: COMMIT, 14: ref}
+            cert = SimpleNamespace(extensions=[
+                SimpleNamespace(oid=SimpleNamespace(dotted_string=f"{discovery.FULCIO_OID}.{oid}"),
+                                value=UnrecognizedExtension(discovery._der_utf8(value))) for oid, value in claims.items()
+            ])
+            x509 = SimpleNamespace(load_der_x509_certificate=lambda _: cert, UnrecognizedExtension=UnrecognizedExtension,
+                                   DuplicateExtension=ValueError, InvalidVersion=ValueError,
+                                   UnsupportedGeneralNameType=ValueError)
+            with self.subTest(repo=repo, ref=ref), patch.object(discovery, "_blob_leaf", return_value=b"leaf"), \
+                    patch.object(discovery, "_x509_reader", return_value=x509):
+                if (repo, ref) == (verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}"):
+                    self.assertEqual(verify.production_commit(b"bundle", TAG), COMMIT)
+                else:
+                    with self.assertRaisesRegex(ValueError, verify.BUNDLE_ERROR):
+                        verify.production_commit(b"bundle", TAG)
+
+    def test_public_commands_refuse_invalid_modes_tags_and_pipes(self):
         env = {"PATH": os.defpath}  # Verification must not need a home or install roots.
         raw = self.installer.read_bytes()
         for invalid in (b"rehearsal-linux-", b"releases/latest", b"--enroll-installed", b"release_apply_update.py"):
             self.assertNotIn(invalid, raw)
         for args in ((), ("latest",), ("v01.0.1",), ("v1.0.0",), ("--update",), ("--rollback",),
-                     ("--verify-only", "v9.0.2", "/absent", "tar"), ("--verify-only", TAG, "/absent", "zip")):
+                     ("--verify-only", "latest", "/absent", "tar"), ("--verify-only", TAG, "/absent", "zip")):
             with self.subTest(args=args):
                 result = subprocess.run(["sh", self.installer, *args], capture_output=True, text=True, env=env)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertRegex(result.stderr, "exact release tag|source only|Usage:")
                 self.assertNotIn("Traceback", result.stderr)
+        expected = b"install-release: Download the installer to a file first, then run it with sh.\n"
+        for shell in ("sh", "/bin/sh"):
+            result = subprocess.run([shell], input=raw, capture_output=True, env=env)
+            self.assertEqual((result.returncode, result.stderr), (1, expected))
+
+    def test_local_verification_checks_directory_before_reading_files(self):
+        shared = self.directory / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        symlink = self.directory / "symlink"
+        symlink.symlink_to(self.directory)
+        for directory, error in (("relative", "absolute directory"), (str(self.directory / ".."), "absolute directory"),
+                                 (shared, "Unsafe signature snapshot directory"), (symlink, "Unsafe signature snapshot directory")):
+            result = subprocess.run(["sh", self.installer, "--verify-only", TAG, directory, "rpm"],
+                                    capture_output=True, text=True, env={"PATH": os.defpath})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(error, result.stderr)
+
+    def test_offline_package_verification_does_not_check_rpm_or_deb_glibc(self):
+        module = self.load_installer()
+        for kind in ("rpm", "deb"):
+            name = f"test.{kind}"
+            asset = {"kind": kind, "name": name, "sha256": sha256(b"package bytes").hexdigest(), "min_glibc": "99.0"}
+            (self.directory / name).write_bytes(b"package bytes")
+            with self.subTest(kind=kind), patch.object(module, "host_arch", return_value="x86_64"), \
+                    patch.object(module.verify, "pinned_cosign", return_value=nullcontext()), \
+                    patch.object(module.verify, "_read_bounded", return_value=b"test bytes"), \
+                    patch.object(module.verify, "production_commit", return_value=COMMIT), \
+                    patch.object(module.verify, "sigstore_policy"), \
+                    patch.object(module.verify, "verify_sigstore_bytes", return_value={"assets": [asset]}), \
+                    patch.object(module, "check_glibc", side_effect=AssertionError("unexpected glibc check")):
+                with module.package(TAG, self.directory, kind, online=False) as (_, _, record, _, _, _):
+                    self.assertEqual(record, asset)
 
     def test_rpm_distinguishes_absent_paths_from_database_errors(self):
         name = Path("/example/bin/rex-gui")
@@ -126,21 +158,17 @@ class BootstrapTests(unittest.TestCase):
         self.assertFalse(no_package("rpm", name, subprocess.CompletedProcess([], 1, b"", absent + b"database error\n")))
         self.assertFalse(no_package("rpm", name, subprocess.CompletedProcess([], 1, b"", b"error: cannot open Packages\n")))
 
-    def test_download_bounds_and_redirect_hosts(self):
-        raw = self.installer.read_bytes()
-        code = raw.split(b"\n# REX_OX_INSTALL_CODE\n", 1)[1].rsplit(b"\nREX_OX_INSTALL_PYTHON\n", 1)[0]
-        module = ModuleType("_bootstrap_transport_test")
-        # Embedded code populates sys.modules, so isolate it from other tests.
-        with patch.dict(sys.modules):
-            exec(compile(code, "<test transport>", "exec"), module.__dict__)
-        with tempfile.TemporaryDirectory(dir=self.directory) as directory:
-            directory = Path(directory)
-            tool = directory / "curl"
-            tool.write_text('''#!/bin/sh
+    def test_download_bounds_redirect_hosts_and_timeout(self):
+        module = self.load_installer()
+        directory = self.directory
+        tool = directory / "curl"
+        tool.write_text('''#!/bin/sh
 set -eu
 [ "$1" = --disable ]
+[ -z "${https_proxy:-}" ]
 while [ "$1" != -- ]; do shift; done
 case $2 in
+    https://github.com/zzwong/rex-ox/releases/download/v9.0.1/timeout) exit 28 ;;
     https://github.com/zzwong/rex-ox/releases/download/v9.0.1/*)
         printf '302\\n%s' "$(/bin/cat redirect)" >&2 ;;
     https://release-assets.githubusercontent.com/*)
@@ -149,28 +177,33 @@ case $2 in
     *) exit 99 ;;
 esac
 ''')
-            tool.chmod(0o700)
-            # curl inherits the current directory, so provide the fake redirect in an isolated test process context.
-            real_popen = subprocess.Popen
+        tool.chmod(0o700)
+        real_popen = subprocess.Popen
 
-            def launch(*args, **kwargs):
-                return real_popen(*args, cwd=directory, **kwargs)
+        def launch(*args, **kwargs):
+            return real_popen(*args, cwd=directory, **kwargs)
 
-            with patch.object(module.shutil, "which", return_value=tool), patch.object(
-                    module.subprocess, "Popen", side_effect=launch) as popen:
-                for index, url in enumerate(("https://evil.example.invalid/file", "http://release-assets.githubusercontent.com/file",
-                                             "https://release-assets.githubusercontent.com@evil.example.invalid/file",
-                                             "https://release-assets.githubusercontent.com:443/file")):
-                    with self.subTest(url=url):
-                        (directory / "redirect").write_text(url)
-                        popen.reset_mock()
-                        with self.assertRaisesRegex(ValueError, "Could not download"):
-                            module.download(directory, TAG, f"wrong-{index}", 10, "manifest")
-                        self.assertEqual(popen.call_count, 1)
-                (directory / "redirect").write_text("https://release-assets.githubusercontent.com/file")
-                self.assertEqual(module.download(directory, TAG, "good", 10, "manifest").read_bytes(), b"signed")
-                with self.assertRaisesRegex(ValueError, "exceeds its size limit"):
-                    module.download(directory, TAG, "large", 3, "manifest")
+        with patch.object(module.shutil, "which", return_value=tool), patch.object(
+                module.subprocess, "Popen", side_effect=launch) as popen, patch.dict(
+                    os.environ, https_proxy="https://proxy.example.invalid"):
+            with self.assertRaisesRegex(ValueError, "stalled or timed out"):
+                module.download(directory, TAG, "timeout", 10, "manifest")
+            command = popen.call_args.args[0]
+            self.assertEqual(command[command.index("--speed-time") + 1], "60")
+            self.assertGreater(int(command[command.index("--max-time") + 1]), 180)
+            for index, url in enumerate(("https://evil.example.invalid/file", "http://release-assets.githubusercontent.com/file",
+                                         "https://release-assets.githubusercontent.com@evil.example.invalid/file",
+                                         "https://release-assets.githubusercontent.com:443/file")):
+                with self.subTest(url=url):
+                    (directory / "redirect").write_text(url)
+                    popen.reset_mock()
+                    with self.assertRaisesRegex(ValueError, "Could not download"):
+                        module.download(directory, TAG, f"wrong-{index}", 10, "manifest")
+                    self.assertEqual(popen.call_count, 1)
+            (directory / "redirect").write_text("https://release-assets.githubusercontent.com/file")
+            self.assertEqual(module.download(directory, TAG, "good", 10, "manifest").read_bytes(), b"signed")
+            with self.assertRaisesRegex(ValueError, "exceeds its size limit"):
+                module.download(directory, TAG, "large", 3, "manifest")
 
 
 if __name__ == "__main__":

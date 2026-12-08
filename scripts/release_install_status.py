@@ -770,13 +770,22 @@ def embedded_main(argv, trusted_files):
     policy = trusted_files.get("sigstore-policy-v1.json")
     binding = json.loads(trusted_files.get("discovery-identity.json", b"null"))
     fixture = policy is not None and binding is not None and binding["profile"] == "test"
-    args = parse_args(argv, embedded=fixture)
+    args = parse_args(argv, embedded=True)
+    if not fixture and any(value is not None for value in (args.apply_fd, args.select_fd, args.restart_fd)):
+        print("This build does not modify or restart installs.", file=sys.stderr)
+        sys.exit(2)
     fd = args.exe_fd
     os.set_inheritable(fd, False)
     inputs = {"rescue_digest": frozenset(trusted_files["recovery-pins-v1"].decode("ascii").splitlines()),
               "launch_path": os.environ.get("REX_OX_STATUS_LAUNCH_PATH")}
     if not fixture:
-        print(json.dumps(inspect(fd, **inputs), sort_keys=True))
+        status = inspect(fd, **inputs)
+        if args.check_fd is None:
+            print(json.dumps(status, sort_keys=True))
+        else:
+            # Keep the read-only reply protocol without opening the request or loading the feed.
+            with socket.socket(fileno=os.dup(sys.stdout.fileno())) as channel:
+                send_check_reply(channel, {"status": status, "result": {"kind": "ineligible"}}, None)
         return
     inputs.update(bootstrap_policy_sha256=hashlib.sha256(policy).hexdigest(),
                   bootstrap_tags=json.loads(policy)["tags"],

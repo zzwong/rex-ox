@@ -1433,22 +1433,30 @@ class DraftTests(DraftFixture):
         self.assertEqual(release["name"], "Rex Ox v1.2.3")
         notes = release["body"]
         for text in (self.approved, "v1.0.0` was source only", "2.38", "2.39", "Fedora 44", "Debian 13",
-                     "package regression checks on Ubuntu 24.04", "compatibility checksums do not authenticate",
-                     "Obtain a separate record from a release authority you already trust.",
-                     "sha256sum rex-ox-install.sh sigstore-policy-v1.json",
-                     'sh ./rex-ox-install.sh "$tag"', "sh ./rex-ox-install.sh --status", "sh ./rex-ox-install.sh --recover",
-                     'sh ./rex-ox-install.sh --verify-only "$tag" "$directory" tar',
-                     'sh ./rex-ox-install.sh --verify-only "$tag" "$directory" rpm &&\n'
+                     "package regression checks on Ubuntu 24.04",
+                     'tag=v1.2.3\ncurl -fLO "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"',
+                     "`zzwong/rex-ox`, workflow `.github/workflows/release-linux.yml`, and `refs/tags/v1.2.3`",
+                     "the certificate's source commit to match the commit in the signed manifest",
+                     "does not protect against control of a maintainer's GitHub account",
+                     "checks the native pin before running a private copy", "`2027-06-01` UTC",
+                     "Do not use the checksum installer from a `v1.0.0` checkout or the compatibility checksums",
+                     "strips proxy environment variables", "Keep the original script for offline status and recovery",
+                     'sh install-release.sh "$tag"', "sh install-release.sh --status", "sh install-release.sh --recover",
+                     "the absolute path to a trusted directory only you can change",
+                     "verification does not prevent replacement between the check and installation",
+                     'sh install-release.sh --verify-only "$tag" "$directory" tar',
+                     'sh install-release.sh --verify-only "$tag" "$directory" rpm &&\n'
                      '    sudo dnf install "$directory/rex-ox-${version}-1.x86_64.rpm"',
-                     'sh ./rex-ox-install.sh --verify-only "$tag" "$directory" deb &&\n'
+                     'sh install-release.sh --verify-only "$tag" "$directory" deb &&\n'
                      '    sudo apt install "$directory/rex-ox_${version}-1_amd64.deb"',
-                     "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `SHA256SUMS` |",
-                     "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `SHA256SUMS-aarch64` |",
+                     "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `x86_64 tar` |",
+                     "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `aarch64 tar` |",
                      "GitHub CLI 2.102.0 or later", "gh attestation verify PACKAGE --repo zzwong/rex-ox "
                      "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3"):
             self.assertIn(text, notes)
         for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs",
-                     "example.invalid", "sha256sum --strict -c CHECKSUM"):
+                     "example.invalid", "SHA256SUMS", ".sha256", "sha256sum", "rex-ox-install.sh",
+                     "sigstore-policy-v1.json", "release authority", "trust record"):
             self.assertNotIn(text, notes)
         summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Read-back passed for all 14 attachments", summary)
@@ -1491,7 +1499,7 @@ class DraftTests(DraftFixture):
         self.assertTrue(Path(self.env["GITHUB_OUTPUT"]).read_text().endswith("draft-ready=false\n"))
         notes = summary.read_text()
         self.assertIn("Do not publish: recipient signature verification instructions are pending", notes)
-        self.assertNotIn("### Authenticate the installer first", notes)
+        self.assertNotIn("### Download the installer from tagged source", notes)
         self.assertNotIn("/releases?", self.queries.read_text())
         self.assertEqual(self.requests, [])
 

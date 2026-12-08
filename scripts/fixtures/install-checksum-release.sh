@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs both clients from an explicitly named public binary release.
+# Test that the installer from a v1.0.0 checkout respects newer install locks and receipts.
 # Needs curl and flock (util-linux). No GitHub account is needed.
 #
 #   install-release.sh vX.Y.Z

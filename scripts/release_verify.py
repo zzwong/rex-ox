@@ -35,6 +35,7 @@ GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
 PRODUCTION_TAG = r"v(?:0|[1-9][0-9]{0,9})(?:\.(?:0|[1-9][0-9]{0,9})){2}"
 PRODUCTION_REPOSITORY = "zzwong/rex-ox"
 PRODUCTION_WORKFLOW = ".github/workflows/release-linux.yml"
+PRODUCTION_EXPIRES = "2027-06-01"
 PRODUCTION_ROOT_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
 COSIGN_VERSION = "3.1.6"
 COSIGN_SHA256 = {
@@ -64,10 +65,10 @@ def _read_bounded(path, limit, label):
     return data
 
 
-def _trusted_snapshot_dir(path):
+def _trusted_snapshot_dir(path, *, label="--snapshot-dir"):
     path = Path(path)
     if path.anchor != "/" or ".." in path.parts:
-        raise ValueError("--snapshot-dir must be an absolute directory without '..'.")
+        raise ValueError(f"{label} must be an absolute directory without '..'.")
     # Check parents first so another user cannot replace a checked component.
     for directory in (*reversed(path.parents), path):
         info = directory.lstat()
@@ -124,7 +125,14 @@ def read_sigstore_trust(policy, root):
             _read_bounded(root, MAX_TRUSTED_ROOT_BYTES, "trusted roots"))
 
 
-def sigstore_policy(policy_bytes, root_bytes, *, approved_policy_sha256=None, production=False):
+def production_policy(tag, commit) -> bytes:
+    policy = {"schema": 1, "profile": "production", "expires": PRODUCTION_EXPIRES,
+              "repository": PRODUCTION_REPOSITORY, "workflows": [PRODUCTION_WORKFLOW], "tags": {tag: commit},
+              "trusted_root_sha256": PRODUCTION_ROOT_SHA256}
+    return (json.dumps(policy, indent=2, sort_keys=True) + "\n").encode("ascii")
+
+
+def sigstore_policy(policy_bytes, root_bytes, *, production=False):
     policy = _json_object(policy_bytes, POLICY_ERROR)
     if (policy.keys() != {"schema", "profile", "expires", "repository", "workflows", "tags", "trusted_root_sha256"}
             or type(policy["schema"]) is not int or policy["schema"] != 1):
@@ -134,11 +142,12 @@ def sigstore_policy(policy_bytes, root_bytes, *, approved_policy_sha256=None, pr
                 or policy["workflows"] != [PRODUCTION_WORKFLOW]
                 or not isinstance(policy["tags"], dict) or len(policy["tags"]) != 1 or "v1.0.0" in policy["tags"]
                 or not re.fullmatch(PRODUCTION_TAG, next(iter(policy["tags"])))
-                or policy["trusted_root_sha256"] != PRODUCTION_ROOT_SHA256
-                or hashlib.sha256(policy_bytes).hexdigest() != approved_policy_sha256):
-            raise ValueError("Release maintainers have not approved this trust policy. Get an approved installer.")
-    elif (production or approved_policy_sha256 is not None or policy["profile"] != "test"
-          or policy["repository"] != "release-fixture/rex-ox"):
+                or policy["trusted_root_sha256"] != PRODUCTION_ROOT_SHA256):
+            raise ValueError(POLICY_ERROR)
+        tag, commit = next(iter(policy["tags"].items()))
+        if policy_bytes != production_policy(tag, commit):
+            raise ValueError(POLICY_ERROR)
+    elif production or policy["profile"] != "test" or policy["repository"] != "release-fixture/rex-ox":
         raise ValueError(POLICY_ERROR)
 
     def matches(pattern, value):
@@ -262,6 +271,13 @@ def github_workflow_options(repository, ref, commit):
             "--certificate-github-workflow-sha", commit)
 
 
+def production_commit(proof, tag):
+    from release_discovery_trust import _blob_leaf, _verified_source_commit
+
+    # The claim selects an expected value; Cosign's workflow SHA check and the post-verification recheck enforce it.
+    return _verified_source_commit(_blob_leaf(proof), PRODUCTION_REPOSITORY, f"refs/tags/{tag}")
+
+
 def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, version, arch, kind="tar"):
     """Use validated local trust and policy to verify exact bytes before parsing."""
     return verify_sigstore_bytes(_read_bounded(manifest, MAX_BYTES, "manifest"),
@@ -347,13 +363,10 @@ def main():
     mode.add_argument("--allowed-signers", type=Path, help="independently trusted OpenSSH signer list")
     mode.add_argument("--sigstore-policy", type=Path, help="independently trusted Sigstore policy")
     parser.add_argument("--trusted-root", type=Path, help="local Sigstore trusted root pinned by the policy")
-    parser.add_argument("--approved-policy-sha256", help="production policy SHA-256 from the independent trust record")
     parser.add_argument("--snapshot-dir", metavar="DIR", type=Path,
                         help="trusted absolute path to a directory with no symlinks for OpenSSH signature snapshots "
                              "(default: /var/tmp)")
     args = parser.parse_args()
-    if args.approved_policy_sha256 is not None and not args.sigstore_policy:
-        parser.error("--approved-policy-sha256 requires --sigstore-policy.")
     if bool(args.sigstore_policy) != bool(args.trusted_root):
         parser.error("Supply --sigstore-policy and --trusted-root together.")
     if args.snapshot_dir is not None and not args.allowed_signers:
@@ -363,7 +376,7 @@ def main():
     try:
         if args.sigstore_policy:
             policy, root = read_sigstore_trust(args.sigstore_policy, args.trusted_root)
-            policy = sigstore_policy(policy, root, approved_policy_sha256=args.approved_policy_sha256)
+            policy = sigstore_policy(policy, root)
             with pinned_cosign() as cosign:
                 manifest = verify_sigstore_manifest(args.manifest, args.signature, policy, root, cosign,
                                                     version=args.version, arch=args.arch, kind=args.kind)

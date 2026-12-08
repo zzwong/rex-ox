@@ -36,7 +36,7 @@ from release_manifest import KINDS, encode_manifest
 from release_ownership import DESKTOP, destinations, receipt_bytes, receipt_paths, record as write_v1_receipts
 import release_payload as payload
 from release_status_bundle import status_sources
-from release_verify import MAX_BUNDLE_BYTES
+from release_verify import MAX_BUNDLE_BYTES, production_policy
 
 
 TAG = f"v{GEN['A']}"
@@ -1931,9 +1931,7 @@ class ProductionEnrollmentTests(unittest.TestCase):
         self.managed = generations.Install(self.root / "bin", self.root / "data")
         self.rescue = recovery_bytes()
         self.pins = reviewed_recovery_digests()
-        self.policy_bytes = receipt_bytes({"profile": "production", "expires": "2000-01-01",
-                                           "tags": {TAG: GEN["COMMIT"]}})
-        self.policy = sha256(self.policy_bytes).hexdigest()
+        self.policy = sha256(production_policy(TAG, GEN["COMMIT"])).hexdigest()
         self.binding = dict(enrollment.PRODUCTION_DISCOVERY_BINDING)
         archive = self.root / "payload.tar.gz"
         GEN["write_asset"](archive, f"rex-ox-{TAG[1:]}-linux-{ARCH}", SIGNED["PAYLOAD_FIXTURE"](ARCH))
@@ -2099,13 +2097,21 @@ class ProductionEnrollmentTests(unittest.TestCase):
         self.assertEqual(status["actions"], [])
         self.assertIn("original trusted installer", status["guidance"])
 
-        # Render an already expired policy to exercise the original installer's
-        # offline path without current trust, verifier tools or writable scratch.
-        inputs = {"sigstore-policy-v1.json": self.policy_bytes, "approved-policy-sha256": self.policy.encode("ascii"),
-                  "sigstore-root.json": b"unused", "recovery-v1.sh": self.rescue,
-                  "discovery-identity.json": receipt_bytes(self.binding)}
+        # Move the clock past the policy expiry without requiring verifier tools or writable scratch.
+        inputs = {"sigstore-root.json": (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes(),
+                  "recovery-v1.sh": self.rescue, "discovery-identity.json": receipt_bytes(self.binding)}
+        template = (SCRIPTS / "install-release.in.sh").read_bytes().replace(b'\nif __name__ == "__main__":', b'''
+class AfterExpiry:
+    @staticmethod
+    def now(tz):
+        from datetime import datetime
+        return datetime(2030, 1, 1, tzinfo=tz)
+
+verify.datetime = AfterExpiry
+
+if __name__ == "__main__":''')
         installer = self.root / "original.sh"
-        installer.write_bytes(render((SCRIPTS / "install-release.in.sh").read_bytes(), inputs | status_sources(inputs)))
+        installer.write_bytes(render(template, inputs | status_sources(inputs)))
         tools = self.root / "offline-tools"
         tools.mkdir()
         (tools / "python3").symlink_to(sys.executable)
@@ -2126,9 +2132,9 @@ class ProductionEnrollmentTests(unittest.TestCase):
         self.assertIn(f"Selected release: {TAG}", result.stdout)
         self.assertIn("Automatic update checks are not enabled.", result.stdout)
 
-    def test_nonfixture_embedded_helper_refuses_nonstatus_modes(self):
-        for files in ({}, {"sigstore-policy-v1.json": b"unused", "discovery-identity.json": receipt_bytes(self.binding)}):
-            for mode in ("--check-fd", "--apply-fd", "--select-fd", "--restart-fd"):
+    def test_nonfixture_embedded_helper_refuses_changes(self):
+        for files in ({}, {"discovery-identity.json": receipt_bytes(self.binding)}):
+            for mode in ("--apply-fd", "--select-fd", "--restart-fd"):
                 with self.subTest(mode=mode, files=list(files)), redirect_stderr(StringIO()):
                     with self.assertRaises(SystemExit) as error:
                         install_status.embedded_main(["--exe-fd", "3", mode, "4"], files)

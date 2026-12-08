@@ -198,24 +198,23 @@ class ReleaseProofFixture:
 
 class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
     def production_script(self):
-        from release_ownership import receipt_bytes
-        from release_verify import PRODUCTION_ROOT_SHA256, PRODUCTION_WORKFLOW
-
-        policy = self.f.root / "production.json"
-        root = SCRIPTS / "release/sigstore-trusted-root.json"
-        raw = receipt_bytes({"schema": 1, "profile": "production", "expires": "2027-06-01",
-                             "repository": "zzwong/rex-ox", "workflows": [PRODUCTION_WORKFLOW],
-                             "tags": {TAG: COMMIT}, "trusted_root_sha256": PRODUCTION_ROOT_SHA256})
-        policy.write_bytes(raw)
         installer = self.f.root / "public.sh"
-        subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", installer,
-                        "--sigstore-policy", policy, "--trusted-root", root,
-                        "--approved-policy-sha256", sha256(raw).hexdigest()], check=True, env=self.env)
+        source = (SCRIPTS / "install-release.sh").read_bytes()
+        installer.write_bytes(source.replace(b'\nif __name__ == "__main__":', b'''
+class FixtureClock:
+    @staticmethod
+    def now(tz):
+        from datetime import datetime
+        return datetime(2026, 12, 1, tzinfo=tz)
+
+verify.datetime = FixtureClock
+
+if __name__ == "__main__":'''))
         subprocess.run(["sh", "-n", installer], check=True)
         return installer
 
     def test_public_installer_refuses_untrusted_proofs_and_verifier_offline(self):
-        from release_verify import BUNDLE_ERROR, PRODUCTION_WORKFLOW
+        from release_verify import BUNDLE_ERROR, PRODUCTION_REPOSITORY, PRODUCTION_WORKFLOW, production_commit
 
         installer = self.production_script()
         directory = self.f.root / "downloads"
@@ -236,10 +235,19 @@ class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
             self.assertEqual(self.f.requests(), [])
 
         rejects(BUNDLE_ERROR)
-        for tag in ("rehearsal-linux-7", TAG):
-            # Even the exact production identity fails when the chain is synthetic.
-            bundle.write_bytes(canonical(self.old.bundle(metadata.read_bytes(), tag, repo="zzwong/rex-ox",
-                                                         workflow=PRODUCTION_WORKFLOW, commit=COMMIT)))
+        for repo, tag in ((FIXTURE_REPOSITORY, TAG), (PRODUCTION_REPOSITORY, "rehearsal-linux-7"),
+                          (PRODUCTION_REPOSITORY, TAG)):
+            claims = modern_claims() | {12: f"ASN1:UTF8String:https://github.com/{repo}",
+                                        13: f"ASN1:UTF8String:{COMMIT}", 14: f"ASN1:UTF8String:refs/tags/{tag}"}
+            raw = canonical(self.old.bundle(metadata.read_bytes(), tag, repo=repo, workflow=PRODUCTION_WORKFLOW,
+                                            commit=COMMIT, fulcio_claims=claims))
+            if repo != PRODUCTION_REPOSITORY or tag != TAG:
+                with self.assertRaisesRegex(ValueError, BUNDLE_ERROR):
+                    production_commit(raw, TAG)
+            else:
+                # The expected commit can be read from the leaf, but only Cosign can accept its proof.
+                self.assertEqual(production_commit(raw, TAG), COMMIT)
+            bundle.write_bytes(raw)
             rejects(BUNDLE_ERROR)
         bundle.write_bytes(b"not a bundle")
         rejects(BUNDLE_ERROR)
@@ -275,7 +283,8 @@ class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
         fake_owner = SimpleNamespace(require_unowned=lambda _: None)
         fixture_env = self.env | {"PATH": f"{self.f.tools}:{os.environ['PATH']}"}
         with patch.dict(os.environ, fixture_env, clear=True), patch.object(installer, "download", fetch), \
-                patch.object(installer, "approved_tag", return_value=fixture), patch.object(installer, "ROOT", root), \
+                patch.object(installer.verify, "production_commit", return_value=COMMIT), \
+                patch.object(installer.verify, "sigstore_policy", return_value=fixture), patch.object(installer, "ROOT", root), \
                 patch.object(installer.status, "PackageQueries", return_value=fake_owner):
             metadata, bundle, archive = self.release(min_glibc="99.0")
             with self.assertRaisesRegex(ValueError, "needs glibc 99.0"):
@@ -998,13 +1007,13 @@ exec "{download}" "$@"
         self.assertEqual(self.f.requests(), [])
         self.assertFalse(self.stage.exists() or self.version_probe.exists())
 
-    def test_renderer_rejects_unapproved_production_or_substituted_trust(self):
+    def test_renderer_rejects_production_with_fixture_root_or_substituted_trust(self):
         policy, root = self.policy(profile="production", repository="zzwong/rex-ox")
         command = [sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", "--sigstore-policy", policy,
                    "--trusted-root", root, self.f.root / "unapproved.sh"]
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("have not approved", result.stderr)
+        self.assertIn("trust policy is invalid", result.stderr)
         self.policy()
         root.write_bytes(trusted_root(self.new))
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)

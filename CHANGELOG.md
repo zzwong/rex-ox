@@ -14,7 +14,7 @@ launch is source only; older entries describe development before that launch.
 ### Changed
 
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
-- The checkout's binary installer now refuses checksum-only installs. An independently authenticated installer supports a fresh exact-tag tarball install, offline status and recovery, and offline verification of tarballs, RPMs, and `.deb` packages before installation.
+- Download the Linux installer from the exact release tag in the GitHub repository. It verifies a signed manifest before a fresh tarball install and can verify downloaded tarballs, RPMs, and `.deb` packages offline. Keep the installer to check status or recover a prepared first install offline.
 
 ### Fixed
 
@@ -79,10 +79,8 @@ launch is source only; older entries describe development before that launch.
 - Review HTTP and HTTPS links from `rex open` in rex-tui and copy them to the outer terminal's clipboard.
 - Swap, move and balance tiled panes in rex-tui with Ctrl+] then `w`, `M` or `B`.
 - Preview followed Ghostty palettes without catalog entries in Settings and the theme picker.
-- Check install ownership with `scripts/install-local.sh --status` and record
-  the files owned by new source installs. The checksum installer leaves
-  receipt-managed destinations alone, requires read permission on both install
-  directories to lock them, and does not offer recoverable updates.
+- Check install ownership with `scripts/install-local.sh --status`. New
+  source installs record the files they own.
 - Record one sidebar host observer's connection status and scheduled retries in Rex Diagnostics.
 - See refused, unconfirmed and discarded terminal input in the local connection receipt.
 - Swipe sideways with two fingers over a pane to show or hide the sidebar in the Left and Right layouts. Choose Swipe, Alt-swipe or Off in Settings > Interface > Window.
