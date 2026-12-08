@@ -1,1 +1,4 @@
 build/archive-revision export-subst
+# Colour program marks are byte-identical upstream files whose whitespace is
+# part of the reviewed digest. Diff them as opaque assets, not as text.
+crates/gui/assets/marks/colour/*.svg -diff

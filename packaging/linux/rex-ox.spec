@@ -3,7 +3,7 @@ Version:        %{version}
 Release:        1
 Summary:        Desktop and terminal clients for the Rex multiplexer
 # Documented terms for the payload; see docs/package-notices.md for blockers.
-License:        0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CC-BY-3.0 AND CC-BY-4.0 AND CC-BY-SA-2.5 AND CC-BY-SA-4.0 AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND MIT AND MIT-Modern-Variant AND MIT-open-group AND MPL-2.0 AND Unicode-3.0 AND Zlib
+License:        0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CC-BY-3.0 AND CC-BY-4.0 AND CC-BY-NC-SA-4.0 AND CC-BY-SA-2.5 AND CC-BY-SA-4.0 AND CC0-1.0 AND CDLA-Permissive-2.0 AND FSL-1.1-MIT AND ISC AND MIT AND MIT-Modern-Variant AND MIT-open-group AND MPL-2.0 AND Unicode-3.0 AND Zlib
 URL:            https://github.com/zzwong/rex-ox
 # The wrapper supplies the locally qualified tarball.
 Source0:        rex-ox-%{version}-linux-x86_64.tar.gz
