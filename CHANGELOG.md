@@ -13,7 +13,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Changed
 
-- A tab or sidebar row with several panes stacks their tiles, each behind the focused pane's and offset so you can see there are more.
+- Tabs and sidebar rows show one tile per pane, each stacked behind the focused pane's.
 
 ## [1.1.0] - 2026-12-08
 
