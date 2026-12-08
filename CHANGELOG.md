@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Build the local x86-64 Nix recipe offline from a release tarball, its signed manifest and Sigstore bundle, and pinned Cosign. The recipe verifies the tarball with the installer from the exact release tag.
 - Maintainers can approve an unpublished Linux release draft when draft creation is enabled, after the workflow verifies all 14 attachments. Rehearsals show the proposed notes and attachments without creating a release. The signing job also creates GitHub build provenance attestations for the four packages. For published binaries, GitHub's immutable release attestation adds an asset check without replacing the signed manifests. Release notes remain editable.
 - Rehearse offline verification of an amd64 `.deb` with its own signed manifest. Production signing remains disabled.
 - Maintainers can approve keyless Sigstore signatures for the three Linux release manifests when signing is enabled. Production signing stays disabled until a hosted rehearsal qualifies the proofs. Approval does not publish a release.

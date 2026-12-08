@@ -3,20 +3,42 @@
   releasePins,
   archive,
   manifest,
-  signature,
-  allowedSigners,
+  bundle ? null,
+  cosignBinary ? null,
+  signature ? null,
+  allowedSigners ? null,
 }:
 let
   pins = import ./pins.nix;
+  require = condition: message: if condition then true else throw "rex-ox: ${message}";
   localPath =
     path:
-    if builtins.substring 0 1 path == "/" then
-      /. + path
-    else
-      throw "rex-ox: use absolute paths for local inputs";
-  release = builtins.fromJSON (builtins.readFile (localPath releasePins));
+    assert require (builtins.substring 0 1 path == "/") "use absolute paths for local inputs";
+    /. + path;
+  localFile =
+    label: input:
+    let
+      path = localPath input;
+    in
+    assert require (builtins.pathExists path) "local ${label} is missing";
+    assert require (builtins.readFileType path == "regular") "local ${label} must be a regular file";
+    path;
+  sigstore = bundle != null && cosignBinary != null && signature == null && allowedSigners == null;
+  openSsh = signature != null && allowedSigners != null && bundle == null && cosignBinary == null;
+  release = builtins.fromJSON (builtins.readFile (localFile "release pins" releasePins));
   inherit (release) version;
   archiveName = "rex-ox-${version}-linux-${pins.arch}.tar.gz";
+  archivePath = localFile "archive" archive;
+  manifestPath = localFile "manifest" manifest;
+  cosignPath = localFile "Cosign binary" cosignBinary;
+  # Cosign 3.1.6 for x86-64, also pinned in scripts/release_verify.py.
+  cosignSha256 = "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6";
+  cosign = builtins.path {
+    path = cosignPath;
+    name = "cosign";
+    recursive = false;
+    sha256 = cosignSha256;
+  };
   nixpkgs = builtins.path {
     path = localPath nixpkgsPath;
     name = "nixpkgs-${pins.nixpkgs.rev}";
@@ -38,33 +60,40 @@ let
     vulkan-loader
     wayland
   ]);
-  # Keep the OpenSSH signer list independent of the release assets. A change
-  # of trust policy needs offline qualification of the pinned archive and
-  # the private build copy before staging.
-  verifier = {
-    manifest = localPath manifest;
-    signature = localPath signature;
-    allowedSigners = localPath allowedSigners;
-    verify = ../../scripts/release_verify.py;
-    schema = ../../scripts/release_manifest.py;
-    payload = ../../scripts/release_payload.py;
+  payload = ../../scripts/release_payload.py;
+  sigstoreTools = lib.fileset.toSource {
+    root = ../../scripts;
+    fileset = lib.fileset.unions [
+      ../../scripts/stage-nix-release.py
+      ../../scripts/install-release.sh
+      ../../scripts/release_manifest.py
+      ../../scripts/release_verify.py
+      payload
+    ];
   };
+  bundlePath = localFile "Sigstore bundle" bundle;
+  signaturePath = localFile "OpenSSH signature" signature;
+  signersPath = localFile "OpenSSH allowed-signers file" allowedSigners;
 in
-assert lib.assertMsg (
-  release.arch == pins.arch
+assert require (sigstore || openSsh)
+  "supply either bundle and cosignBinary or signature and allowedSigners, without mixing them";
+assert require (
+  builtins.isAttrs release && (release.arch or null) == pins.arch
+  && builtins.isString (release.version or null)
   && builtins.match "(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)" version != null
+  && builtins.isString (release.sha256 or null)
   && builtins.match "[a-f0-9]{64}" release.sha256 != null
-) "rex-ox: release pins must specify x86_64, a numeric version and a lowercase SHA-256";
-assert lib.assertMsg (builtins.pathExists (localPath archive)) "rex-ox: local archive is missing";
-assert lib.assertMsg (
-  builtins.baseNameOf archive == archiveName
-  && builtins.hashFile "sha256" (localPath archive) == release.sha256
-) "rex-ox: local archive name or SHA-256 does not match the release pins";
+) "release pins must specify x86_64, a numeric version and a lowercase SHA-256";
+assert require (
+  builtins.hashFile "sha256" archivePath == release.sha256 && builtins.baseNameOf archive == archiveName
+) "local archive name or SHA-256 does not match the release pins";
+assert require (!sigstore || builtins.hashFile "sha256" cosignPath == cosignSha256)
+  "local Cosign binary does not match the pinned SHA-256";
 pkgs.stdenv.mkDerivation {
   pname = "rex-ox";
   inherit version;
   src = builtins.path {
-    path = localPath archive;
+    path = archivePath;
     name = archiveName;
     recursive = false;
     sha256 = release.sha256;
@@ -73,6 +102,10 @@ pkgs.stdenv.mkDerivation {
   nativeBuildInputs = with pkgs; [
     autoPatchelfHook
     makeWrapper
+  ] ++ lib.optionals sigstore [
+    bash
+    (python3.withPackages (ps: [ ps.cryptography ]))
+  ] ++ lib.optionals openSsh [
     openssh
     python3
   ];
@@ -92,18 +125,22 @@ pkgs.stdenv.mkDerivation {
 
   unpackPhase = ''
     runHook preUnpack
+  '' + (if sigstore then ''
+    sourceRoot=$(python3 -I -B "${sigstoreTools}/stage-nix-release.py" "$version" "$NIX_BUILD_TOP" \
+      "$src" "${manifestPath}" "${bundlePath}" "${cosign}")
+  '' else ''
     cp "$src" '${archiveName}'
     mkdir verifier
-    cp "${verifier.verify}" verifier/release_verify.py
-    cp "${verifier.schema}" verifier/release_manifest.py
-    cp "${verifier.payload}" verifier/release_payload.py
-    # The sandbox's private build directory replaces the host's sticky /var/tmp.
+    cp "${../../scripts/release_verify.py}" verifier/release_verify.py
+    cp "${../../scripts/release_manifest.py}" verifier/release_manifest.py
+    cp "${payload}" verifier/release_payload.py
     python3 -I -B verifier/release_verify.py "$version" ${pins.arch} tar \
-      "${verifier.manifest}" "${verifier.signature}" '${archiveName}' \
-      --allowed-signers "${verifier.allowedSigners}" --snapshot-dir "$NIX_BUILD_TOP"
+      "${manifestPath}" "${signaturePath}" '${archiveName}' \
+      --allowed-signers "${signersPath}" --snapshot-dir "$NIX_BUILD_TOP"
     mkdir -m 700 staged
     sourceRoot=$(python3 -I -B verifier/release_payload.py \
       "$version" ${pins.arch} '${archiveName}' staged)
+  '') + ''
     runHook postUnpack
   '';
 
