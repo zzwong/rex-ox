@@ -121,7 +121,7 @@ pub const fn tile(program: Program) -> Tile {
         Storybook => row(0xff4785, 0xe1246d, White),
         Vite => row(0x8075f8, 0x4b84e2, Dark),
         Redis => row(0xff6c62, 0xf24135, White),
-        Docker => row(0x8390ff, 0x5c6cf2, Dark),
+        Docker => row(0x8390ff, 0x5c6cf2, White),
         Cline => row(0x2b2b2b, 0x1c1c1c, White),
         Ansible => row(0xee0000, 0xd30000, White),
         Daytona => row(0x363636, 0x000000, White),
