@@ -170,8 +170,9 @@ pub struct Report<'a> {
 /// `process_changed` list them. `reports` are the terminal's status records,
 /// the root record first.
 ///
-/// The nearest process that can be identified decides, so an editor an
-/// agent opens over itself leaves the pane the agent's. For each process,
+/// The nearest process that can be identified decides, so a known editor
+/// an agent opens over itself takes the pane, while an unknown one leaves
+/// it the agent's. For each process,
 /// what it reported about itself comes before what its names suggest: a
 /// node script that reports `app=pi` is Pi, and when a report and a name
 /// both name known programs and disagree, the report wins. A report naming
@@ -305,6 +306,15 @@ mod tests {
             ("copilot", proc(32, "node", "node", Some("/u/bin/copilot")), Some(Program::Copilot)),
             ("cursor-agent", proc(33, "cursor-agent", "cursor-agent", None), Some(Program::CursorAgent)),
             ("qwen", proc(34, "node", "node", Some("/u/bin/qwen")), Some(Program::QwenCode)),
+            ("cargo, the toolchain front end", proc(48, "cargo", "cargo", None), Some(Program::Rustc)),
+            ("nvim, the editor", proc(49, "nvim", "nvim", None), Some(Program::Nvim)),
+            ("kubectl", proc(54, "kubectl", "kubectl", None), Some(Program::Kubectl)),
+            (
+                "llama-server, one of llama.cpp's tools",
+                proc(55, "llama-server", "llama-server", None),
+                Some(Program::LlamaCpp),
+            ),
+            ("batcat, Debian's bat", proc(56, "batcat", "batcat", None), Some(Program::Bat)),
             ("herdr, the native binary", proc(39, "herdr", "/u/.local/bin/herdr", None), Some(Program::Herdr)),
             (
                 "herdr, the release binary",
@@ -323,6 +333,9 @@ mod tests {
             ),
             ("cursor, the editor's launcher", proc(44, "cursor", "cursor", None), None),
             ("vim", proc(45, "vim", "vim", None), None),
+            ("bat, which is also another program", proc(57, "bat", "bat", None), None),
+            ("task, which Taskwarrior and Task share", proc(58, "task", "task", None), None),
+            ("pager, a program the table doesn't know", proc(59, "pager", "pager", None), None),
         ];
         for (what, p, want) in table {
             assert_eq!(identify(std::slice::from_ref(p), []), *want, "{what}");
@@ -397,9 +410,35 @@ mod tests {
 
     #[test]
     fn names_do_not_infer_display_labels_or_scoped_packages() {
-        for input in ["Claude Code", "GitHub Copilot CLI", "Cursor Agent", "@openai/codex", "cursor", "goose"] {
+        for input in [
+            "Claude Code",
+            "GitHub Copilot CLI",
+            "Cursor Agent",
+            "@openai/codex",
+            "cursor",
+            "goose",
+            "Hugging Face CLI",
+            "Apache Maven",
+            "Git LFS",
+            "Apache Subversion",
+        ] {
             assert_eq!(Program::named(input), None, "{input}");
         }
+    }
+
+    /// A carrier command, a launcher or a name two unrelated tools share
+    /// names no program.
+    #[test]
+    fn carriers_collisions_and_launchers_name_nothing() {
+        for input in
+            ["node", "bun", "deno", "python3", "python3.14", "sh", "bash", "npx", "uvx", "bat", "task", "sentry"]
+        {
+            assert_eq!(Program::named(input), None, "{input}");
+        }
+        assert_eq!(Program::named("go-task"), Some(Program::Task));
+        assert_eq!(Program::named("batcat"), Some(Program::Bat));
+        assert_eq!(Program::named("rustc"), Some(Program::Rustc));
+        assert_eq!(Program::named("cargo"), Some(Program::Rustc));
     }
 
     #[test]
@@ -447,9 +486,11 @@ mod tests {
         );
         // A report this table doesn't know names nothing, so the name decides.
         assert_eq!(
-            identify(std::slice::from_ref(&p), [Report { app: "cargo", owner: Some(&o) }]),
+            identify(std::slice::from_ref(&p), [Report { app: "pager", owner: Some(&o) }]),
             Some(Program::Codex)
         );
+        // A known report over a known name wins too.
+        assert_eq!(identify(std::slice::from_ref(&p), [Report { app: "git", owner: Some(&o) }]), Some(Program::Git));
         // The root record comes first.
         let reports = [Report { app: "pi", owner: Some(&o) }, Report { app: "amp", owner: Some(&o) }];
         assert_eq!(identify(std::slice::from_ref(&p), reports), Some(Program::Pi));
@@ -476,13 +517,18 @@ mod tests {
     #[test]
     fn the_nearest_process_that_is_known_decides() {
         let codex = proc(80, "node", "node", Some("/brew/bin/codex"));
+        // An editor the agent started is now the pane's program, though the
+        // agent's own report still counts for the process that made it.
         let editor = proc(81, "nvim", "nvim", None);
-        assert_eq!(identify(&[editor.clone(), codex.clone(), shell()], []), Some(Program::Codex));
+        assert_eq!(identify(&[editor.clone(), codex.clone(), shell()], []), Some(Program::Nvim));
         let o = owner(&codex);
         assert_eq!(
             identify(&[editor, codex.clone(), shell()], [Report { app: "codex", owner: Some(&o) }]),
-            Some(Program::Codex)
+            Some(Program::Nvim)
         );
+        // An editor this table doesn't know leaves the agent's mark.
+        let pager = proc(83, "pager", "pager", None);
+        assert_eq!(identify(&[pager, codex.clone(), shell()], []), Some(Program::Codex));
         let claude = proc(82, "claude", "claude", None);
         assert_eq!(identify(&[claude, codex, shell()], []), Some(Program::ClaudeCode));
     }
@@ -506,12 +552,17 @@ mod tests {
 
     #[test]
     fn a_report_names_its_program_only_while_it_is_in_front() {
-        let cargo = proc(90, "cargo", "cargo", None);
-        let o = owner(&cargo);
-        let report = || Report { app: "cargo", owner: Some(&o) };
-        assert_eq!(reported(&[cargo.clone(), shell()], [report()]), Some("cargo"));
-        assert_eq!(identify(&[cargo, shell()], [report()]), None);
+        let pager = proc(90, "pager", "pager", None);
+        let o = owner(&pager);
+        let report = || Report { app: "pager", owner: Some(&o) };
+        assert_eq!(reported(&[pager.clone(), shell()], [report()]), Some("pager"));
+        assert_eq!(identify(&[pager, shell()], [report()]), None);
         assert_eq!(reported(&[shell()], [report()]), None);
+        // A known program's report counts for the process that made it.
+        let cargo = proc(91, "cargo", "cargo", None);
+        let o = owner(&cargo);
+        let report = Report { app: "rustc", owner: Some(&o) };
+        assert_eq!(identify(&[cargo, shell()], [report]), Some(Program::Rustc));
     }
 
     #[test]

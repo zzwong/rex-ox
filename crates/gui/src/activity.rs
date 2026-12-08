@@ -2183,19 +2183,32 @@ mod tests {
     #[test]
     fn only_known_programs_replace_the_terminal_icon() {
         let shell = json!({"foreground": {"pid": 10, "name": "zsh", "argv0": "-zsh"}});
-        let cargo = json!({"foreground": {"pid": 30, "name": "cargo", "argv0": "cargo"}});
+        let pager = json!({"foreground": {"pid": 30, "name": "pager", "argv0": "pager"}});
+        let kubectl = json!({"foreground": {"pid": 32, "name": "kubectl", "argv0": "kubectl"}});
+        let wrapper = json!({"foreground": {"pid": 33, "name": "bash", "argv0": "sh"}});
         let pi = json!({"foreground": {"pid": 31, "name": "node", "argv0": "node", "script": "/u/bin/pi"}});
         let report = |app: &str, pid: u64, name: &str| {
             changed("", json!({"state": "working", "app": app, "owner": {"pid": pid, "name": name}}))
         };
         let mut a = Activity::default();
-        a.apply_front("s", "b", &cargo, 1);
-        a.apply("s", "b", "program_status_changed", &report("cargo", 30, "cargo"));
+        a.apply_front("s", "b", &pager, 1);
+        a.apply("s", "b", "program_status_changed", &report("pager", 30, "pager"));
         assert_eq!(a.tab_mark("b"), None, "an unknown app keeps the terminal icon");
         assert_eq!(a.program("b"), None, "the header keeps its terminal glyph");
         a.apply_front("s", "b", &shell, 2);
         assert_eq!(a.tab_mark("b"), None);
-        a.apply_front("s", "b", &pi, 3);
+        // A program added to the table gets its mark from its process name.
+        a.apply_front("s", "b", &kubectl, 3);
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Known(Program::Kubectl)));
+        // An owned report naming a program the table knows wins for a
+        // wrapper whose own name says nothing.
+        a.apply_front("s", "b", &wrapper, 4);
+        a.apply("s", "b", "program_status_changed", &report("git", 33, "bash"));
+        assert_eq!(a.tab_mark("b"), Some(TabMark::Known(Program::Git)));
+        // Back at an idle shell the mark goes, whatever the records keep.
+        a.apply_front("s", "b", &shell, 5);
+        assert_eq!(a.tab_mark("b"), None);
+        a.apply_front("s", "b", &pi, 6);
         a.apply("s", "b", "program_status_changed", &report("pi", 31, "node"));
         assert_eq!(a.tab_mark("b"), Some(TabMark::Known(Program::Pi)));
     }

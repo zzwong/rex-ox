@@ -101,6 +101,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_program_has_a_mark_that_loads() {
+        assert_eq!(Program::ALL.len(), 72);
         assert!(paths().eq(Program::ALL.into_iter().map(path)));
         for p in Program::ALL {
             let bytes = load(path(p)).unwrap_or_else(|| panic!("{} has no mark", p.name()));
@@ -143,6 +144,17 @@ mod tests {
         ] {
             assert_eq!(spec(p).hue, hue, "{p:?}");
             assert_eq!(badge(p), colors, "{p:?}");
+        }
+    }
+
+    /// The programs added after the agents are plain programs: no settings
+    /// preview or onboarding tile treats them as agents.
+    #[::core::prelude::v1::test]
+    fn later_programs_are_not_agents_and_carry_no_badge() {
+        for p in Program::ALL.into_iter().skip(12) {
+            assert!(!p.is_agent(), "{}", p.key());
+            assert_eq!(badge(p), None, "{}", p.key());
+            assert_eq!(path(p), format!("marks/{}.svg", p.key()));
         }
     }
 
