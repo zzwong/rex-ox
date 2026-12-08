@@ -107,12 +107,16 @@ uses CC0-1.0, separately from the program's licence.
 
 ## Program artwork
 
-A checkout or Git source archive includes the 31 unmodified official
-colour SVGs under `crates/gui/assets/marks/colour/` alongside the retained
-monochrome masks and the Lua logo. The
-[program mark credits](../crates/gui/assets/marks/SOURCES.md#official-colour-svgs)
-record the pinned sources, hashes, attributions and applicable notices. The
-MPL-2.0 Helix and Syncthing SVGs in the source archive are their exact
+A checkout or Git source archive includes the 209 monochrome masks in
+`crates/gui/assets/marks/` and the 90 unmodified official colour SVGs in
+`crates/gui/assets/marks/colour/`, alongside the Lua logo carrier. The
+[program mark credits](../crates/gui/assets/marks/SOURCES.md) record each
+pinned source, retrieval date, SHA-256, policy label and the stated
+artwork, licence and trademark terms. The added 125 rows record Apache-2.0,
+MIT, CC0-1.0, CC BY 4.0, CC BY-SA 4.0, CC BY-NC-SA 4.0 and FSL-1.1-MIT
+terms; 36 of them carry a recorded restricted policy. A recorded term is
+not upstream approval, and trademarks stay with their owners. The MPL-2.0
+Helix and Syncthing SVGs in the source archive are their exact
 Corresponding Source.
 
 ## Source-only examples and tests

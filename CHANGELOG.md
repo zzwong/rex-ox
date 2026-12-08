@@ -8,7 +8,7 @@ launch is source only; older entries describe development before that launch.
 ### Added
 
 - Install or upgrade both clients with the one-line installer in the README.
-- Recognised programs with official colour logos show them when **Use color for tab icons** allows colour. Turning colour off shows the monochrome program icon.
+- Recognised programs with official colour logos show them when **Use color for tab icons** allows colour. Turning colour off shows the monochrome program icon. 125 more terminal programs are recognised, including Hermes Agent, Node.js and Bun, and show their icons in tabs, the sidebar and panes.
 
 ## [1.1.0] - 2026-12-08
 
