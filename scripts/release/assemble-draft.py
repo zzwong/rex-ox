@@ -131,6 +131,7 @@ def notes(version, commit, x86_receipt, arm_receipt):
     arm_tar = f"rex-ox-{version}-linux-aarch64.tar.gz"
     rpm = f"rex-ox-{version}-1.x86_64.rpm"
     deb_package = f"rex-ox_{version}-1_amd64.deb"
+    baseline_tag = receipt.load_pins()["tag"]
     tag = f"v{version}"
     recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag, rpm=rpm, deb_package=deb_package)
                        if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
@@ -145,7 +146,7 @@ Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0`
 | x86-64 tarball | {x86_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 |
 | AArch64 tarball | {arm_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 and with a client cap at r20 |
 | Fedora x86-64 RPM | {x86_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
-| amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the source-built `v1.0.0` baseline on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
+| amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` package on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
 
 The glibc versions describe the client binaries. The RPM and Debian package managers also check system dependencies. There is no AArch64 RPM or Debian package. The desktop checks use X11 in containers; they do not qualify Wayland or hardware rendering.
 

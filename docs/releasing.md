@@ -130,9 +130,11 @@ run with another release writer active for the same tag.
 
 Keep production signing and drafts disabled until this rehearsal passes.
 Use a reviewed commit on protected `main` with a workspace version newer
-than `1.0.0` (the Debian upgrade baseline). Use a new protected
-`rehearsal-linux-<digits>` tag, where the suffix has 1 to 64 digits. Set
-`tag` to that tag and `sha` to the reviewed full lowercase commit SHA.
+than the Debian upgrade baseline in `scripts/release/deb-baseline-v1.json`.
+Source admission refuses versions at or below this pin. Use a new
+protected `rehearsal-linux-<digits>` tag, where the suffix has 1 to 64
+digits. Set `tag` to that tag and `sha` to the reviewed full lowercase
+commit SHA.
 
 1. Review the installer and its inputs before tagging. From the reviewed
    checkout, set `output` to a new path in a private directory and run:
@@ -214,7 +216,10 @@ Use this review in both modes:
    client cap at r20. The Debian gate requires fresh install and upgrade
    rows on Ubuntu 24.04 and Debian 13 plus an Ubuntu regression check.
    It binds the exact x86-64 tarball and `.deb` digests to those results.
-   The upgrade baseline comes from `v1.0.0` source, not a release asset.
+   The upgrade baseline is the pinned published release. The candidate's
+   verifier checks both baseline packages offline with pinned Cosign and
+   Sigstore trust. Check that `qualification.json` names the pinned tag
+   and records the pinned package digests.
 2. Review **Verify packages and prepare unsigned manifests**. Check the
    tag, full source and workflow SHAs, tag CI and build attempts, qualifying
    jobs, artifact IDs and the three manifest SHA-256 digests. Each package
@@ -235,11 +240,14 @@ choose a new version. When `LINUX_CANDIDATE_PUBLIC_REF` matches the
 candidate, a failed x86-64 run can leave Debian failure logs in
 `linux-x86_64-debian-failure-attempt-<N>` for five days.
 
+If the baseline download or verification fails, the build stops. The
+workflow does not fall back to a baseline built from source.
+
 ## Publish a signed binary release
 
 Use a new exact version tag on the reviewed commit on protected `main`.
-The first binary release uses `v1.1.0`. Never run this procedure on
-`v1.0.0`. Use the same installer render and compare check as in
+Never run this procedure on `v1.0.0`. Use the same installer render
+and compare check as in
 [Rehearse the release](#rehearse-the-release) before tagging. Merge the
 release change from [Choosing the version](#choosing-the-version) first.
 Set `tag` to the exact `vX.Y.Z` and `sha` to the reviewed full lowercase
@@ -357,6 +365,13 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    gh variable delete ENABLE_BINARY_DRAFTS --repo zzwong/rex-ox
    gh variable delete LINUX_CANDIDATE_PUBLIC_REF --repo zzwong/rex-ox
    ```
+9. Move the Debian upgrade baseline to the published release in a
+   separate pull request. Update `scripts/release/deb-baseline-v1.json`
+   with the release tag, full peeled commit, and the asset name and
+   SHA-256 for each of the amd64 `.deb` and x86-64 tarball. Check the
+   digests in the release's checksum files against the downloads and
+   verify both packages offline. The new pin requires a new rehearsal on
+   a commit with a newer workspace version.
 
 ### If draft creation fails
 
@@ -610,6 +625,11 @@ sync:
 - `docs/releasing.md`: update the expiry date in this guide.
 - `scripts/release/assemble-draft.py`: update the expiry date in the notes
   template.
+
+Check that the renewed verifier still verifies the pinned Debian
+upgrade baseline. If it cannot, first move the pin to a published release
+that the renewed verifier can verify. Baseline verification stops at
+`PRODUCTION_EXPIRES`.
 
 Run a full signed rehearsal on both native targets and qualify the
 renewed installer on a new release tag. Publish before the cutoff.

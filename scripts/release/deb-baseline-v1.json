@@ -1,0 +1,8 @@
+{
+  "tag": "v1.1.0",
+  "commit": "fd278859405d4d86bd8338ea06eb18d7a2e604f7",
+  "deb": "rex-ox_1.1.0-1_amd64.deb",
+  "deb_sha256": "ee77c7a1cb785aaf5fddba51cfc10b4c4f433111aede544b1cebe9036ecdc3cb",
+  "tar": "rex-ox-1.1.0-linux-x86_64.tar.gz",
+  "tar_sha256": "a78faf9e42ae371c7dabae1491ce41ddb2bf8f24bd170165f4d2d6a038b82caf"
+}
