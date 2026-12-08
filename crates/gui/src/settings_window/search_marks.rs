@@ -828,6 +828,7 @@ mod mark_tests {
                 let (general_scroll, old_offset) = app.update(|cx| {
                     settings
                         .update(cx, |sw, w, cx| {
+                            sw.use_test_search_cue_clock();
                             sw.system_motion = Style::Off;
                             let scroll = sw.detail_scroll(ScrollId::Page(Page::Section(Section::General)));
                             let offset = scroll.offset();
