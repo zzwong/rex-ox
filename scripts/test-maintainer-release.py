@@ -518,6 +518,136 @@ class ReceiptTests(HandoffTest):
 
 
 class HostedBuildTests(ScratchTest):
+    def hosted_checkout(self):
+        self.cwd = self.temp / "checkout"
+        self.cwd.mkdir()
+        self.stub("uname", 'printf "aarch64\\n"\n')
+        self.stub("dpkg", 'case "$*" in\n'
+                  '  --print-architecture) echo arm64 ;;\n'
+                  '  "--compare-versions 2.39 le 2.39") exit 0 ;;\n'
+                  '  *) exit 1 ;;\n'
+                  'esac\n')
+        shell_env = self.temp / "bash-env"
+        shell_env.write_text('function . { [[ $1 == /etc/os-release ]]; ID=ubuntu; VERSION_ID=24.04; }\n')
+        for key in ("MODE", "TAG", "HOSTED_RELEASE_DRY_RUN", "SOURCE_ATTEMPT", "CARGO_BUILD_TARGET"):
+            self.env.pop(key, None)
+        self.env |= {"ARCH": "aarch64", "VERSION": "1.2.3", "RUNNER_TEMP": str(self.temp / "runner"),
+                     "BASH_ENV": str(shell_env), "RUNNER_ENVIRONMENT": "github-hosted",
+                     "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_TYPE": "branch",
+                     "GITHUB_REF": "refs/heads/sample-branch", "GITHUB_RUN_ATTEMPT": "2"}
+        Path(self.env["RUNNER_TEMP"]).mkdir()
+        self.git("init", "-q", "-b", "sample-branch")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], env=self.env, cwd=self.cwd, text=True).strip()
+
+    def detach_hosted_checkout(self):
+        self.git("add", ".")
+        self.git("-c", "user.name=Release Fixture", "-c", "user.email=release@example.invalid",
+                 "commit", "-qm", "Fixture checkout", "--allow-empty")
+        sha = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", sha)
+        self.env |= {"GITHUB_SHA": sha, "PACKAGE_SHA": sha}
+
+    def test_branch_dry_run_requires_explicit_opt_in_and_the_clean_detached_dispatch_sha(self):
+        self.hosted_checkout()
+        self.detach_hosted_checkout()
+        root = Path(self.env["RUNNER_TEMP"]) / "rex-ox-candidate"
+        branch = self.env.copy()
+        dry_run = branch | {"HOSTED_RELEASE_DRY_RUN": "true"}
+        cases = ((branch | {"SOURCE_ATTEMPT": "2"}, "explicitly opt in"),
+                 (dry_run | {"HOSTED_RELEASE_DRY_RUN": "false"}, "requires a branch dispatch"),
+                 (dry_run | {"GITHUB_EVENT_NAME": "push"}, "requires a branch dispatch"),
+                 (dry_run | {"GITHUB_REF_TYPE": "tag", "GITHUB_REF": "refs/tags/v1.2.3"}, "requires a branch dispatch"),
+                 (dry_run | {"GITHUB_SHA": "f" * 40}, "requires a branch dispatch"),
+                 (dry_run | {"GITHUB_SHA": "f" * 40, "PACKAGE_SHA": "f" * 40}, "does not match the admitted commit"),
+                 (dry_run | {"MODE": "rehearse"}, "outside release and rehearsal modes"),
+                 (dry_run | {"MODE": "release"}, "outside release and rehearsal modes"),
+                 (dry_run | {"TAG": "v1.2.3"}, "outside release and rehearsal modes"))
+        for env, message in cases:
+            with self.subTest(env={key: value for key, value in env.items() if dry_run.get(key) != value}):
+                self.env = env
+                self.assertIn(message, self.invoke("build-hosted.sh", "check", success=False).stderr)
+                self.assertFalse(root.exists())
+        self.env = dry_run
+        for phase in ("deb-baseline", "deb", "receipt"):
+            self.assertIn("only supports", self.invoke("build-hosted.sh", phase, success=False).stderr)
+        self.git("checkout", "-q", "sample-branch")
+        self.assertIn("clean detached checkout", self.invoke("build-hosted.sh", "check", success=False).stderr)
+        self.git("checkout", "-q", "--detach", self.env["GITHUB_SHA"])
+        extra = self.cwd / "untracked"
+        extra.touch()
+        self.assertIn("clean detached checkout", self.invoke("build-hosted.sh", "check", success=False).stderr)
+        extra.unlink()
+        self.invoke("build-hosted.sh", "check")
+        self.assertTrue((root / "work/fixtures").is_dir())
+
+    def test_tagged_build_still_requires_this_attempt_and_refuses_dry_run_opt_in(self):
+        self.hosted_checkout()
+        self.detach_hosted_checkout()
+        self.env |= {"MODE": "release", "GITHUB_REF_TYPE": "tag", "GITHUB_REF": "refs/tags/v1.2.3",
+                     "SOURCE_ATTEMPT": "2"}
+        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-1")):
+            self.env |= {"MODE": mode, "TAG": tag, "GITHUB_REF": f"refs/tags/{tag}", "HOSTED_RELEASE_DRY_RUN": "true"}
+            self.assertIn("outside release and rehearsal modes", self.invoke("build-hosted.sh", "check", success=False).stderr)
+        del self.env["HOSTED_RELEASE_DRY_RUN"]
+        self.env["SOURCE_ATTEMPT"] = "1"
+        self.assertIn("Admit the source on this build attempt", self.invoke("build-hosted.sh", "check", success=False).stderr)
+        self.env["SOURCE_ATTEMPT"] = "2"
+        self.invoke("build-hosted.sh", "check")
+
+    def test_dry_run_tar_summarizes_measurements_and_stops_sampler_even_on_failure(self):
+        self.hosted_checkout()
+        self.stub("mise", '[[ $* == "which zig" ]]; printf "fixture-zig\\n"\n')
+        self.stub("rustc", 'printf "host: aarch64-unknown-linux-gnu\\n"\n')
+        scripts = self.cwd / "scripts"
+        scripts.mkdir()
+        for name in ("fetch-linux-smoke-fixture.sh", "test-linux-package-runtime.sh"):
+            (scripts / name).write_text("#!/bin/sh\nexit 0\n")
+            (scripts / name).chmod(0o755)
+        (scripts / "release_payload.py").write_text("pass\n")
+        cache = scripts / "build-cache.sh"
+        cache.write_text('''#!/bin/bash
+set -eu
+[[ $ZIG == fixture-zig && $* == "run --ensure -- scripts/package-linux.sh --tar-only --timings" ]]
+for ((i=0; i<50; i++)); do
+    [[ ! -s $TMPDIR/../memory-samples ]] || break
+    sleep 0.02
+done
+[[ -s $TMPDIR/../memory-samples ]]
+if [[ $BUILD_FAIL == true ]]; then exit 23; fi
+mkdir -p "$CARGO_TARGET_DIR/cargo-timings" target/package
+printf 'const UNIT_DATA = [%s,%s];\\n' \\
+    '{"name":"fixture-fast","version":"1.0.0","target":"","start":0,"duration":0.5}' \\
+    '{"name":"fixture-slow","version":"1.0.0","target":" build script","start":1,"duration":4}' \\
+    > "$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html"
+printf 'Synthetic tarball\\n' > target/package/rex-ox-1.2.3-linux-aarch64.tar.gz
+printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
+''')
+        cache.chmod(0o755)
+        self.detach_hosted_checkout()
+        self.env |= {"HOSTED_RELEASE_DRY_RUN": "true", "CARGO_TARGET_DIR": str(self.temp / "cargo-target")}
+        self.invoke("build-hosted.sh", "check")
+        for build_fail, status in (("true", 23), ("false", 0)):
+            with self.subTest(build_fail=build_fail):
+                summary = Path(self.env["GITHUB_STEP_SUMMARY"])
+                summary.unlink(missing_ok=True)
+                result = subprocess.run(["bash", SCRIPTS / "build-hosted.sh", "tar"], cwd=self.cwd,
+                                        env=self.env | {"BUILD_FAIL": build_fail}, capture_output=True,
+                                        text=True, timeout=10)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                text = summary.read_text()
+                self.assertRegex(text, r"Lowest MemAvailable: [1-9][0-9]* KiB")
+                self.assertRegex(text, r"Highest swap use: [0-9]+ KiB")
+                if status:
+                    self.assertNotIn("Cargo release build timings", text)
+                else:
+                    self.assertIn("release build seconds: 42", text)
+                    self.assertIn("Slowest 2 of 2 build units", text)
+                    slow = "| `fixture-slow v1.0.0 build script` | 1.00 | 4.00 |"
+                    fast = "| `fixture-fast v1.0.0` | 0.00 | 0.50 |"
+                    self.assertLess(text.index(slow), text.index(fast))
+
     def test_wrong_arch_stops_before_build_setup(self):
         self.stub("uname", 'printf "x86_64\\n"\n')
         self.env |= {"ARCH": "aarch64", "VERSION": "1.2.3", "RUNNER_TEMP": str(self.temp)}

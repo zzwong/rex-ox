@@ -64,6 +64,38 @@ build_tar() {
     printf '%s\n' "$floor" > "$log.floor"
 }
 
+start_memory_sampler() {
+    # One process owns the five-second loop, so stopping it cannot leave a sleep child behind.
+    python3 -I -B -u - > "$work/memory-samples" <<'PY' &
+import time
+
+while True:
+    with open("/proc/meminfo") as stream:
+        memory = {fields[0]: int(fields[1]) for fields in map(str.split, stream)
+                  if fields and fields[0] in ("MemAvailable:", "SwapTotal:", "SwapFree:")}
+    print(memory["MemAvailable:"], memory["SwapTotal:"] - memory["SwapFree:"])
+    time.sleep(5)
+PY
+    sampler=$!
+    trap stop_memory_sampler EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
+
+stop_memory_sampler() {
+    kill "$sampler" 2>/dev/null || true
+    wait "$sampler" 2>/dev/null || true
+    awk '
+        NR == 1 || $1 < available { available = $1 }
+        NR == 1 || $2 > swap { swap = $2 }
+        END {
+            print "\n### Tar step memory (sampled every 5 seconds)\n"
+            if (!NR) { print "No memory samples recorded."; exit }
+            printf "Lowest MemAvailable: %d KiB\n\nHighest swap use: %d KiB\n", available, swap
+        }
+    ' "$work/memory-samples" >> "$GITHUB_STEP_SUMMARY"
+}
+
 wrap_deb() {
     local source=$1 sha=$2 digest=$3 floor=$4 version=$5 archive=$6 output=$7
     python3 -I -B scripts/wrap-linux-deb-candidate.py --source "$source" \
@@ -132,13 +164,29 @@ build_deb() {
     install -m644 -- "$evidence/qualification.json" "$handoff/qualification.json"
 }
 
+dry_run=false
+if [[ -v HOSTED_RELEASE_DRY_RUN ]]; then
+    [[ $HOSTED_RELEASE_DRY_RUN == true && -z ${MODE:-} && -z ${TAG:-} &&
+        ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REF_TYPE:-} == branch &&
+        ${GITHUB_REF:-} == refs/heads/?* && ${PACKAGE_SHA:-} =~ ^[0-9a-f]{40}$ &&
+        $PACKAGE_SHA == "${GITHUB_SHA:-}" ]] ||
+        fail 'The hosted release build dry run requires a branch dispatch at its exact commit, outside release and rehearsal modes.'
+    case ${1:-} in
+        check|setup|tar|rpm|notices) dry_run=true ;;
+        *) fail 'The hosted release build dry run only supports check, setup, tar, rpm and notices.' ;;
+    esac
+fi
+
 case ${1:-} in
     check)
         check_runner
         [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || fail 'Use a GitHub-hosted runner.'
         check_source
-        [[ ${SOURCE_ATTEMPT:-} == "${GITHUB_RUN_ATTEMPT:?}" ]] ||
-            fail 'Admit the source on this build attempt. Rerun all jobs or dispatch again.'
+        if ! $dry_run; then
+            [[ ${GITHUB_REF_TYPE:-} == tag ]] || fail 'Use an admitted tag or explicitly opt in to a branch dry run.'
+            [[ ${SOURCE_ATTEMPT:-} == "${GITHUB_RUN_ATTEMPT:?}" ]] ||
+                fail 'Admit the source on this build attempt. Rerun all jobs or dispatch again.'
+        fi
         mkdir -- "$root" "$work" "$handoff" "$TMPDIR" "$work/fixtures"
         # shellcheck disable=SC2016  # The Markdown backticks are literal.
         printf '### Native %s builder\n\nUbuntu 24.04 (%s), detached checkout `%s`.\n\n' \
@@ -157,8 +205,17 @@ case ${1:-} in
         ;;
     tar)
         check_source
+        if $dry_run; then start_memory_sampler; fi
         scripts/fetch-linux-smoke-fixture.sh "$guest" "$work/fixtures/rex"
         build_tar "$work/build.log"
+        if $dry_run; then
+            {
+                printf '\n### Release build\n\n'
+                grep -Ex 'release build seconds: [0-9]+' "$work/build.log"
+                python3 -I -B "$scripts_dir/summarize-cargo-timings.py" \
+                    "${CARGO_TARGET_DIR:-target}/cargo-timings/cargo-timing.html"
+            } >> "$GITHUB_STEP_SUMMARY"
+        fi
         install -m644 -- "target/package/$asset" "$tarball"
         (cd "$handoff" && sha256sum -- "$asset" > "$manifest" && sha256sum --strict -c "$manifest")
         stage=$(mktemp -d "$work/tar-inspection.XXXXXX")
