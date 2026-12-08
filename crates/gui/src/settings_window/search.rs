@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use super::model::{ActivityKind, Page, Section};
-use crate::settings::ShortcutEntry;
+use crate::settings::{ShortcutEntry, TabIconColor};
 
 /// A searchable row: a control on a page, or the card a control sits in.
 pub struct Row {
@@ -22,10 +22,19 @@ pub struct Row {
     /// scrolls to and marks the row with this anchor.
     pub mark: &'static str,
     pub detail: &'static str,
+    /// Additional matches that do not change the displayed detail.
+    keywords: &'static [&'static str],
+}
+
+impl Row {
+    const fn with_keywords(mut self, keywords: &'static [&'static str]) -> Self {
+        self.keywords = keywords;
+        self
+    }
 }
 
 const fn row(page: Page, crumb: Option<&'static str>, title: &'static str, detail: &'static str) -> Row {
-    Row { page, crumb, title, mark: title, detail }
+    Row { page, crumb, title, mark: title, detail, keywords: &[] }
 }
 
 /// A row whose label reads poorly out of context, such as "Foreground".
@@ -36,7 +45,7 @@ const fn titled(
     mark: &'static str,
     detail: &'static str,
 ) -> Row {
-    Row { page, crumb, title, mark, detail }
+    Row { page, crumb, title, mark, detail, keywords: &[] }
 }
 
 pub(super) const TAB_ICON_COLOR_HELP: &str = "Show program logos in color. When color is off, use monochrome icons.";
@@ -144,7 +153,12 @@ pub const ROWS: &[Row] = &[
         "Stretch each tab across the toolbar's free space",
     ),
     row(Page::Tabs, Some("Tab icons"), "Show tab icons", "How many of a tab's pane icons show"),
-    row(Page::Tabs, Some("Tab icons"), "Use color for tab icons", TAB_ICON_COLOR_HELP),
+    row(Page::Tabs, Some("Tab icons"), "Use color for tab icons", TAB_ICON_COLOR_HELP).with_keywords(&[
+        TabIconColor::Always.label(),
+        TabIconColor::ActivePanes.label(),
+        TabIconColor::ActiveOnly.label(),
+        TabIconColor::Never.label(),
+    ]),
     row(Page::Tabs, Some("Tab icons"), "Shell icon theme", "Default, use the theme, or use the theme accent"),
     row(Page::Panes, Some("Padding"), "Minimum size", "The space between a pane's edges and its text, across and down"),
     row(
@@ -453,6 +467,7 @@ pub struct Hit {
     pub crumb: Option<&'static str>,
     pub title: String,
     pub detail: String,
+    keywords: &'static [&'static str],
     /// The label of the row on `page` that choosing this result marks.
     pub mark: String,
 }
@@ -477,6 +492,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
         crumb: r.crumb,
         title: r.title.to_owned(),
         detail: r.detail.to_owned(),
+        keywords: r.keywords,
         mark: r.mark.to_owned(),
     }));
     for kind in ActivityKind::ALL {
@@ -488,6 +504,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
             crumb: Some(kind.label()),
             title: format!("{} alerts", kind.label()),
             detail: format!("How a program that {} is shown, and what it plays", kind_description(kind)),
+            keywords: &[],
             mark: "Enable status".to_owned(),
         });
         for &(title, detail) in EVENT_ROWS {
@@ -497,6 +514,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
                 crumb: None,
                 title: title.to_owned(),
                 detail: detail.to_owned(),
+                keywords: &[],
                 mark: title.to_owned(),
             });
         }
@@ -539,6 +557,7 @@ fn shortcut_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
                 crumb: Some(entry.group),
                 title,
                 detail,
+                keywords: &[],
                 mark: shortcut_mark(entry),
             }
         })
@@ -563,6 +582,7 @@ fn copy_mode_hits() -> Vec<Hit> {
             crumb: Some("copy mode"),
             title: row.argument.clone().unwrap_or_else(|| row.title.to_owned()),
             detail: row.keys.join(" "),
+            keywords: &[],
             mark: copy_mode_mark(row.title, row.argument.as_deref()),
         })
         .collect()
@@ -653,7 +673,9 @@ pub fn results(query: &str, entries: &[ShortcutEntry], filter: Option<Section>) 
         if filter.is_some_and(|section| hit.section != section) {
             continue;
         }
-        let rank = score(query, &hit.title, &hit.detail).or_else(|| section_match(query, hit.crumb));
+        let rank = score(query, &hit.title, &hit.detail)
+            .or_else(|| hit.keywords.iter().filter_map(|label| score(query, "", label)).min())
+            .or_else(|| section_match(query, hit.crumb));
         if let Some(rank) = rank {
             ranked.push((rank, index, hit));
         }
@@ -749,6 +771,19 @@ mod tests {
         assert_eq!(hit.page, Page::Tabs);
         assert_eq!(hit.breadcrumb(), "Tabs › Tab icons");
         assert_eq!(hit.detail, TAB_ICON_COLOR_HELP);
+    }
+
+    #[test]
+    fn searching_for_tab_icon_color_options_finds_the_setting() {
+        let entries = default_shortcuts();
+        for query in TabIconColor::ALL.iter().map(|option| option.label()).chain(["active tabs"]) {
+            let hits = results(query, &entries, None);
+            let hit = hits.iter().find(|hit| hit.mark == "Use color for tab icons").unwrap_or_else(|| {
+                panic!("no tab icon color setting for {query:?}");
+            });
+            assert_eq!(hit.page, Page::Tabs);
+            assert_eq!(hit.detail, TAB_ICON_COLOR_HELP);
+        }
     }
 
     #[test]

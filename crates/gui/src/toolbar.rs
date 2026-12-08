@@ -94,30 +94,20 @@ fn badge_trail_space(trail: f32, shown: f32) -> f32 {
     if trail > 0.0 && shown > 0.0 { trail + TRAIL_GAP } else { 0.0 }
 }
 
+fn pill_floor(armed: bool, icons: &[Option<TabMark>]) -> f32 {
+    let base = if armed { ARMED_MIN } else { PILL_MIN };
+    // Reserve the trail anywhere a colour-capable pane could become the lead,
+    // so focus and status can't move the tabs or take away the lead tile.
+    base + if icons.iter().any(|mark| has_artwork(mark.as_ref())) { WIDEST_TRAIL + TRAIL_GAP } else { 0.0 }
+}
+
 /// Additional tiles wait until the widest trail fits beside the title and close target.
-fn visible_icon_group<'a>(
-    width: f32,
-    armed: bool,
-    icons: &'a [Option<TabMark>],
-    status: &TabStatus,
-) -> TabIconGroup<'a> {
+fn visible_icon_group(width: f32, armed: bool, icons: &[Option<TabMark>]) -> TabIconGroup<'_> {
     let floor = if armed { ARMED_MIN } else { PILL_MIN };
-    // An opening pill may be too small for a tile, even after reclaiming the title's room.
-    let fits_first = width >= PILL_EDGES + PILL_PAD_L + TAB_ICON + PILL_PAD_R;
-    let budget = if fits_first { TAB_ICON + (width - floor - WIDEST_TRAIL - TRAIL_GAP).max(0.0) } else { 0.0 };
-    let group = TabIconGroup::fit(icons, budget);
-    let close = if armed { CLOSE_ARMED } else { CLOSE };
-    let open_column =
-        width - PILL_EDGES - PILL_PAD_L - group.width_with_gap(PILL_INNER_GAP) - PILL_INNER_GAP - close - PILL_PAD_R;
-    let trail = crate::tab_status::trail_width(status, group.status_in_trail());
-    if group.icons.first().is_some_and(|mark| has_artwork(mark.as_ref()))
-        && trail > 0.0
-        && trail + TRAIL_GAP + MIN_TITLE > open_column
-    {
-        TabIconGroup::fit(icons, 0.0)
-    } else {
-        group
-    }
+    // The pill clips its contents while it opens. Keep the lead and its status
+    // in the same slots through that animation, even before they fit visibly.
+    let budget = TAB_ICON + (width - floor - WIDEST_TRAIL - TRAIL_GAP).max(0.0);
+    TabIconGroup::fit(icons, budget)
 }
 const BUTTON_W: f32 = 32.0;
 const BUTTON_GAP: f32 = 2.0;
@@ -180,6 +170,13 @@ struct Leaving {
     shown: Spring,
 }
 
+struct KeptTab {
+    id: String,
+    focused: bool,
+    // Keep the fitted span, not its animated position, so a refit can scroll once.
+    fitted: (f32, f32),
+}
+
 pub struct Toolbar {
     pub(crate) focus: FocusHandle,
     /// 0 with the sidebar and its title row, 1 with the toolbar row.
@@ -203,8 +200,7 @@ pub struct Toolbar {
     /// Whose tabs are drawn. Another session's arrive without motion.
     session: String,
     scroll: Spring,
-    /// The tab last brought into view and whether it had keyboard focus.
-    kept_in_view: Option<(String, bool)>,
+    kept_in_view: Option<KeptTab>,
     /// Last horizontal tab viewport, before a live change to the title buttons.
     tab_view: ([f32; 2], f32),
     chip_press: Spring,
@@ -394,7 +390,15 @@ pub fn scroll_to_show(scroll: f32, x: f32, w: f32, view: f32, content: f32) -> f
     } else {
         scroll
     };
+    // Fading edges are optional. When the tab fits, don't trade a fade at
+    // one edge for clipping the tab at the other.
+    let to = if w <= view { to.clamp(x - (view - w), x) } else { to };
     to.clamp(0.0, max)
+}
+
+fn newly_clipped(scroll: f32, old_view: f32, previous: (f32, f32), view: f32, next: (f32, f32)) -> bool {
+    let fits = |(x, w): (f32, f32), view| w > 0.0 && x >= scroll && x + w <= scroll + view;
+    fits(previous, old_view) && !fits(next, view)
 }
 
 /// How far out the toolbar should be now: 1 shown, 0 folded into its strip.
@@ -851,18 +855,8 @@ impl Workspace {
                 *w = w.max(share);
             }
         }
-        let floors: Vec<f32> = pills
-            .iter()
-            .map(|p| {
-                if p.renaming {
-                    RENAME_MIN
-                } else if p.armed {
-                    ARMED_MIN
-                } else {
-                    PILL_MIN
-                }
-            })
-            .collect();
+        let floors: Vec<f32> =
+            pills.iter().map(|p| if p.renaming { RENAME_MIN } else { pill_floor(p.armed, &p.icons) }).collect();
         let armed = pills.iter().position(|p| p.armed);
         let (widths, overflow) = fit_with_armed(&natural, &floors, armed, room, PILL_GAP);
         let xs = offsets(&widths, PILL_GAP);
@@ -877,8 +871,8 @@ impl Workspace {
         let old_scroll = self.toolbar.scroll.target();
         let was_visible = |x, w| old_view_w > 0.0 && x + w > old_scroll && x < old_scroll + old_view_w;
         let keep_on_button_change = old_buttons != button_widths
-            && self.toolbar.kept_in_view.as_ref().is_some_and(|(id, _)| {
-                self.toolbar.drawn.iter().any(|(tab, _, x, w)| tab == id && was_visible(*x, *w))
+            && self.toolbar.kept_in_view.as_ref().is_some_and(|kept| {
+                self.toolbar.drawn.iter().any(|(tab, _, x, w)| tab == &kept.id && was_visible(*x, *w))
             });
 
         // Tabs gone since the last frame fade where they were.
@@ -904,17 +898,24 @@ impl Workspace {
         if let Some(i) = focused_at.or_else(|| pills.iter().position(|p| p.active)) {
             let id = &pills[i].id;
             let focused = focused_at.is_some();
-            if keep_on_button_change
-                || self
-                    .toolbar
-                    .kept_in_view
-                    .as_ref()
-                    .is_none_or(|(last, had_focus)| last != id || (focused && !had_focus))
-            {
-                target = scroll_to_show(target, xs[i], widths[i], view_w, content_w);
-                self.toolbar.kept_in_view = Some((id.clone(), focused));
-            } else if let Some((_, had_focus)) = &mut self.toolbar.kept_in_view {
-                *had_focus = focused;
+            // A newly recognised program can widen a tab without moving focus.
+            // Don't undo a manual scroll that already clipped the kept tab.
+            let fitted = (xs[i], widths[i]);
+            let keep = keep_on_button_change
+                || self.toolbar.kept_in_view.as_ref().is_none_or(|kept| {
+                    kept.id != *id
+                        || (focused && !kept.focused)
+                        || newly_clipped(old_scroll, old_view_w, kept.fitted, view_w, fitted)
+                });
+            if keep {
+                target = scroll_to_show(target, fitted.0, fitted.1, view_w, content_w);
+            }
+            match &mut self.toolbar.kept_in_view {
+                Some(kept) if kept.id == *id => {
+                    kept.focused = focused;
+                    kept.fitted = fitted;
+                }
+                kept => *kept = Some(KeptTab { id: id.clone(), focused, fitted }),
             }
         }
         self.toolbar.scroll.set(target.clamp(0.0, max_scroll));
@@ -1539,7 +1540,7 @@ impl Workspace {
             hover
         };
         let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
-        let icons = visible_icon_group(w, p.armed, &p.icons, &p.status);
+        let icons = visible_icon_group(w, p.armed, &p.icons);
         let status_in_trail = icons.status_in_trail();
         let lead = PILL_EDGES + PILL_PAD_L + icons.width_with_gap(PILL_INNER_GAP);
         // The label column, at rest and with the close button out.
@@ -2029,6 +2030,20 @@ impl<'a> TabIconGroup<'a> {
         opacity: f32,
         show_artwork: bool,
     ) -> Option<Div> {
+        self.element_with_chrome(theme, focus, focus.tab_active, mark, style, opacity, show_artwork)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn element_with_chrome(
+        self,
+        theme: &Theme,
+        focus: IconFocus,
+        chrome_tab_active: bool,
+        mark: Option<TabStatusMark>,
+        style: TabIconStyle,
+        opacity: f32,
+        show_artwork: bool,
+    ) -> Option<Div> {
         if self.icons.is_empty() {
             return None;
         }
@@ -2039,14 +2054,14 @@ impl<'a> TabIconGroup<'a> {
         let group = self.icons.iter().enumerate().rev().fold(group, |d, (i, prog)| {
             let mark = mark.filter(|_| i == 0 && !self.status_in_trail());
             let pie = matches!(mark, Some(TabStatusMark::Progress(_)));
-            let legacy = IconFocus { tab_active: focus.tab_active, pane_focused: i == 0 };
+            let legacy = IconFocus { tab_active: chrome_tab_active, pane_focused: i == 0 };
             let focus = IconFocus { pane_focused: focus.pane_focused && i == 0, ..focus };
             let tile = if pie {
-                tab_icon_tile(theme, focus.tab_active, false)
+                tab_icon_tile(theme, chrome_tab_active, false)
             } else {
                 style.resolve(theme, prog.as_ref(), focus, legacy, true, show_artwork).tile(
                     theme,
-                    focus.tab_active,
+                    chrome_tab_active,
                     tile_opacity,
                 )
             };
@@ -2060,8 +2075,8 @@ impl<'a> TabIconGroup<'a> {
                 }),
             ))
         });
-        // Keep the original stack's group opacity. Row tiles apply opacity to
-        // their chrome and fallback separately, leaving the artwork untouched.
+        // Fade a stack together so covered tiles don't show through each other.
+        // Rows fade their chrome and fallback separately to keep artwork opaque.
         Some(group.when(!self.row && opacity < 1.0, |d| d.opacity(opacity)))
     }
 }
@@ -2082,6 +2097,11 @@ pub(crate) fn tab_icon(
 const SHELL_PLATE: u32 = 0x2a2d31;
 const SHELL_GREEN: u32 = 0x6fc478;
 const SHELL_NEUTRAL: u32 = 0xaeb5b1;
+const TILE_RADIUS: f32 = 6.0;
+
+fn tile_edge_opacity(active: bool) -> f32 {
+    if active { 0.12 } else { 0.07 }
+}
 
 fn icon_slot() -> Div {
     div().size(px(TAB_ICON)).flex_shrink_0().flex().items_center().justify_center()
@@ -2089,10 +2109,10 @@ fn icon_slot() -> Div {
 
 fn tab_icon_tile(theme: &Theme, active: bool, shell_plate: bool) -> Div {
     icon_slot()
-        .rounded(px(6.0))
+        .rounded(px(TILE_RADIUS))
         .bg(color(if shell_plate { SHELL_PLATE } else { theme.bg }))
         .border_1()
-        .border_color(alpha(if shell_plate { 0xffffff } else { theme.text }, if active { 0.12 } else { 0.07 }))
+        .border_color(alpha(if shell_plate { 0xffffff } else { theme.text }, tile_edge_opacity(active)))
 }
 
 #[derive(Clone, Copy)]
@@ -2168,27 +2188,34 @@ impl TabIconStyle {
             };
             alpha(ink, if legacy.tab_active { 1.0 } else { 0.8 })
         };
-        ResolvedIcon { artwork, fallback, ink, shell_plate: default_shell && artwork.is_none() }
+        ResolvedIcon { artwork, fallback, ink, shell_plate: default_shell }
     }
 }
 
 impl ResolvedIcon {
     fn tile(self, theme: &Theme, active: bool, opacity: f32) -> Div {
-        let tile = tab_icon_tile(theme, active, self.shell_plate);
-        if self.artwork.is_none() {
-            return tile.child(self.glyph(1.0)).when(opacity < 1.0, |d| d.opacity(opacity));
-        }
-        icon_slot().relative().child(tile.absolute().inset_0().opacity(opacity)).child(self.glyph(opacity))
+        let Some(program) = self.artwork else {
+            return tab_icon_tile(theme, active, self.shell_plate)
+                .child(self.glyph(1.0))
+                .when(opacity < 1.0, |d| d.opacity(opacity));
+        };
+        let chrome = tab_icon_tile(theme, active, false).absolute().inset_0().opacity(opacity);
+        let fallback_plate = self.shell_plate.then(|| tile_edge_opacity(active));
+        icon_slot().relative().child(chrome).child(self.artwork_canvas(program, opacity, fallback_plate))
     }
 
     fn glyph(self, fallback_opacity: f32) -> AnyElement {
-        let Self { artwork, fallback, ink, .. } = self;
-        let Some(program) = artwork else {
-            return match fallback {
-                IconGlyph::Mask(p) => marks::icon(p, marks::SIDE).text_color(ink).into_any_element(),
-                IconGlyph::Symbol(name) => compact(name).text_color(ink).into_any_element(),
-            };
-        };
+        if let Some(program) = self.artwork {
+            return self.artwork_canvas(program, fallback_opacity, None);
+        }
+        match self.fallback {
+            IconGlyph::Mask(p) => marks::icon(p, marks::SIDE).text_color(self.ink).into_any_element(),
+            IconGlyph::Symbol(name) => compact(name).text_color(self.ink).into_any_element(),
+        }
+    }
+
+    fn artwork_canvas(self, program: Program, fallback_opacity: f32, fallback_plate: Option<f32>) -> AnyElement {
+        let Self { fallback, ink, .. } = self;
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
@@ -2197,6 +2224,18 @@ impl ResolvedIcon {
                     return;
                 }
                 if !marks::artwork::paint(program, bounds, window, cx) {
+                    // Default shell ink needs its own ground, even when the
+                    // artwork could not be drawn into the theme tile this frame.
+                    if let Some(edge) = fallback_plate {
+                        window.paint_quad(quad(
+                            bounds,
+                            px(TILE_RADIUS),
+                            alpha(SHELL_PLATE, fallback_opacity),
+                            px(1.0),
+                            alpha(0xffffff, edge * fallback_opacity),
+                            BorderStyle::Solid,
+                        ));
+                    }
                     let ink = ink.opacity(fallback_opacity);
                     match fallback {
                         IconGlyph::Mask(p) => marks::paint(p, bounds, marks::SIDE, ink, window, cx),
@@ -2205,7 +2244,7 @@ impl ResolvedIcon {
                 }
             },
         )
-        .size(px(marks::SIDE))
+        .size(px(if fallback_plate.is_some() { TAB_ICON } else { marks::SIDE }))
         .flex_shrink_0()
         .into_any_element()
     }
@@ -2353,7 +2392,10 @@ mod tests {
                     let icon = style.resolve(&theme, Some(&lua), focus, legacy, true, true);
                     assert_eq!(icon.artwork, allowed.then_some(Program::Lua));
                     assert_eq!(icon.fallback, IconGlyph::Symbol(IconName::Terminal));
-                    assert_eq!(icon.shell_plate, !allowed && shell == ShellIconTheme::Default);
+                    assert_eq!(icon.shell_plate, shell == ShellIconTheme::Default, "the fallback owns the plate");
+                    if allowed && shell == ShellIconTheme::Default {
+                        assert_eq!(icon.ink, color(SHELL_GREEN));
+                    }
                     if !allowed {
                         let ink = if shell == ShellIconTheme::Default { SHELL_NEUTRAL } else { theme.muted };
                         assert_eq!(icon.ink, color(ink));
@@ -2367,13 +2409,70 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn tab_icon_colour_paints_the_shell_plate_on_failure_and_keeps_ready_artwork_opaque() {
+        use crate::marks::test_scene::SceneProbe;
+
+        struct TabTile(f32);
+
+        impl Render for TabTile {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let icons = [Some(TabMark::Known(Program::Lua))];
+                let width = pill_floor(false, &icons);
+                visible_icon_group(width, false, &icons)
+                    .element(
+                        &Theme::paper(),
+                        IconFocus { tab_active: true, pane_focused: true },
+                        Some(TabStatusMark::Progress(50)),
+                        TabIconStyle { tint: TabIconColor::Always, shell: ShellIconTheme::Default },
+                        self.0,
+                        true,
+                    )
+                    .unwrap()
+            }
+        }
+
+        let probe = SceneProbe::default();
+        let mut app = probe.app();
+        let viewport = size(px(120.0), px(40.0));
+        let failed = app
+            .open_window(viewport, |window, cx| {
+                marks::artwork::fail_raster_for_test(Program::Lua, window, cx);
+                cx.new(|_| TabTile(1.0))
+            })
+            .unwrap();
+        let presented = app.open_window(viewport, |_, cx| cx.new(|_| TabTile(0.55))).unwrap();
+        let capture = |app: &mut HeadlessAppContext, window| {
+            app.update_window(window, |_, window, _| probe.capture(window)).unwrap()
+        };
+        let failure = capture(&mut app, failed.into());
+        let [glyph] = failure.glyphs.as_slice() else { panic!("expected a painted terminal glyph") };
+        assert_eq!(glyph.color, color(SHELL_GREEN));
+        assert!(failure.artwork.is_empty());
+        assert!(failure.quads.iter().any(|plate| {
+            plate.background.as_solid() == Some(color(SHELL_PLATE)) && plate.bounds.contains(&glyph.bounds.center())
+        }));
+
+        app.simulate_window_scale_factor_change(presented.into(), 1.0);
+        let pending = capture(&mut app, presented.into());
+        assert!(pending.artwork.is_empty());
+        assert_eq!(pending.glyphs.len(), 1);
+        assert!(pending.quads.iter().any(|plate| plate.background.as_solid() == Some(alpha(SHELL_PLATE, 0.55))));
+        app.run_until_parked();
+        let ready = capture(&mut app, presented.into());
+        assert!(ready.glyphs.is_empty());
+        let [logo] = ready.artwork.as_slice() else { panic!("expected a painted Lua logo") };
+        assert_eq!(logo.opacity, 1.0);
+        assert_eq!(logo.bounds.size, size(px(marks::SIDE), px(marks::SIDE)).scale(1.0));
+        assert!(!ready.quads.iter().any(|plate| plate.background.as_solid() == Some(alpha(SHELL_PLATE, 0.55))));
+    }
+
+    #[::core::prelude::v1::test]
     fn tab_icon_colour_keeps_fitting_whole_tiles_and_status_clear_of_artwork() {
         let lua = Some(TabMark::Known(Program::Lua));
         let icons = [lua.clone(), None, None];
-        let floor = PILL_MIN + WIDEST_TRAIL + TRAIL_GAP;
+        let floor = pill_floor(false, &icons);
         let step = TAB_ICON + ICON_OFFSET;
-        let status = TabStatus { mark: Some(TabStatusMark::Done), ..TabStatus::default() };
-        let fit = |extra| visible_icon_group(floor + extra, false, &icons, &status);
+        let fit = |extra| visible_icon_group(floor + extra, false, &icons);
         let one = fit(step - 1.0);
         let two = fit(step);
         let three = fit(2.0 * step);
@@ -2392,27 +2491,58 @@ mod tests {
         let lead_only = TabIconGroup::fit(&artwork_behind, TAB_ICON);
         assert!(lead_only.row, "the whole group chooses its arrangement before fitting");
         assert!(!lead_only.status_in_trail(), "a shell lead can keep its status");
+        assert_eq!(pill_floor(false, &artwork_behind), floor, "a change of lead retains the same minimum");
 
-        let art_icons = [Some(TabMark::Known(Program::Lua)), None];
-        let progress = TabStatus { mark: Some(TabStatusMark::Progress(50)), ..TabStatus::default() };
-        let at_floor = visible_icon_group(PILL_MIN, false, &art_icons, &progress);
-        assert!(at_floor.icons.is_empty(), "the relocated indicator keeps its trail beside the close target");
-        let open_column = PILL_MIN
-            - PILL_EDGES
-            - PILL_PAD_L
-            - at_floor.width_with_gap(PILL_INNER_GAP)
-            - PILL_INNER_GAP
-            - CLOSE
-            - PILL_PAD_R;
-        assert!(open_column >= MIN_TITLE + TRAIL_GAP + crate::tab_status::trail_width(&progress, true));
+        for (armed, close) in [(false, CLOSE), (true, CLOSE_ARMED)] {
+            let floor = pill_floor(armed, &icons);
+            let at_floor = visible_icon_group(floor, armed, &icons);
+            assert_eq!(at_floor.icons, &icons[..1]);
+            assert!(at_floor.status_in_trail());
+            let open_column = floor
+                - PILL_EDGES
+                - PILL_PAD_L
+                - at_floor.width_with_gap(PILL_INNER_GAP)
+                - PILL_INNER_GAP
+                - close
+                - PILL_PAD_R;
+            assert!(open_column >= MIN_TITLE + TRAIL_GAP + WIDEST_TRAIL);
+        }
+    }
 
-        let legacy_icons = [None, None, None];
-        let legacy = TabIconGroup::fit(&legacy_icons, 25.0);
-        assert!(!legacy.row);
-        assert!(!legacy.status_in_trail());
-        assert_eq!(legacy.width_with_gap(0.0), 24.0);
-        assert_eq!(legacy.tile_offset(0), point(px(0.0), px(4.0)));
-        assert_eq!(legacy.tile_offset(2), point(px(4.0), px(0.0)));
+    #[::core::prelude::v1::test]
+    fn tab_icon_colour_refit_keeps_the_tracked_tab_visible_without_overriding_manual_scroll() {
+        let plain = pill_floor(false, &[None]);
+        let artwork = pill_floor(false, &[Some(TabMark::Known(Program::Lua))]);
+        let view = plain * 3.0;
+        let previous = (2.0 * plain, plain);
+        let next = (artwork + plain, plain);
+        assert!(newly_clipped(0.0, view, previous, view, next));
+        let scroll = scroll_to_show(0.0, next.0, next.1, view, next.0 + next.1);
+        assert_eq!(scroll + view, next.0 + next.1);
+        // A manual scroll away from the originally visible tab remains in effect.
+        assert!(!newly_clipped(previous.0 + 1.0, view, previous, view, next));
+        assert!(!newly_clipped(0.0, view, previous, view, previous));
+        // Wheel input on the next frame must not repeat the same correction
+        // while the drawing is still animating toward the fitted span.
+        assert!(!newly_clipped(scroll - 5.0, view, next, view, next));
+        assert_eq!(scroll_to_show(64.0, 75.0, 109.0, 110.0, 225.0), 74.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_icon_colour_keeps_mask_stacks_and_status_in_place_at_each_opening_width() {
+        let icons = [Some(TabMark::Known(Program::Vim)), None, None];
+        for (armed, floor) in [(false, PILL_MIN), (true, ARMED_MIN)] {
+            assert_eq!(pill_floor(armed, &icons), floor);
+            for width in 0..=PILL_IDEAL as u32 {
+                let group = visible_icon_group(width as f32, armed, &icons);
+                let extra = ((width as f32 - floor - WIDEST_TRAIL - TRAIL_GAP).max(0.0) / ICON_OFFSET) as usize;
+                let count = (1 + extra).min(icons.len());
+                assert_eq!(group.icons.len(), count, "width {width}");
+                assert!(!group.row);
+                assert!(!group.status_in_trail(), "even a clipped lead owns its status at width {width}");
+                assert_eq!(group.tile_offset(0), point(px(0.0), px((count - 1) as f32 * ICON_OFFSET)));
+            }
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -2779,13 +2909,10 @@ mod tests {
             let stack = floor + WIDEST_TRAIL + TRAIL_GAP;
             assert!(stack - lead - PILL_INNER_GAP - close - PILL_PAD_R >= WIDEST_TRAIL + TRAIL_GAP + MIN_TITLE);
             let icons = [None, None, None];
-            assert_eq!(visible_icon_group(floor, armed, &icons, &TabStatus::default()).icons.len(), 1);
-            assert_eq!(visible_icon_group(stack, armed, &icons, &TabStatus::default()).icons.len(), 1);
-            assert_eq!(visible_icon_group(stack + ICON_OFFSET, armed, &icons, &TabStatus::default()).icons.len(), 2);
-            assert_eq!(
-                visible_icon_group(floor, armed, &[], &TabStatus::default()).width_with_gap(PILL_INNER_GAP),
-                0.0
-            );
+            assert_eq!(visible_icon_group(floor, armed, &icons).icons.len(), 1);
+            assert_eq!(visible_icon_group(stack, armed, &icons).icons.len(), 1);
+            assert_eq!(visible_icon_group(stack + ICON_OFFSET, armed, &icons).icons.len(), 2);
+            assert_eq!(visible_icon_group(floor, armed, &[]).width_with_gap(PILL_INNER_GAP), 0.0);
         }
     }
 

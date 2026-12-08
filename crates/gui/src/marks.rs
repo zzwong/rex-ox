@@ -5,6 +5,8 @@
 //! with approved artwork can instead show an embedded full-colour logo.
 
 pub(crate) mod artwork;
+#[cfg(test)]
+pub(crate) mod test_scene;
 
 use gpui_kit::{
     App, Bounds, Hsla, Pixels, Window,

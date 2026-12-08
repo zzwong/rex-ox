@@ -59,6 +59,7 @@ impl Artwork {
                 while let Some(Request { key: (p, b), bytes }) = queue.next().await {
                     #[cfg(feature = "terminal-bench")]
                     let (start, cold) = (std::time::Instant::now(), !trees.contains_key(&p));
+                    // Only Lua's reviewed carrier may embed a raster image.
                     let tree = trees.entry(p).or_insert_with(|| parse(bytes, p == Program::Lua));
                     #[cfg(feature = "terminal-bench")]
                     let parsed = start.elapsed();
@@ -130,6 +131,15 @@ impl Artwork {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn fail_raster_for_test(p: Program, window: &Window, cx: &mut App) {
+    if !cx.has_global::<Artwork>() {
+        let cache = Artwork::start(cx);
+        cx.set_global(cache);
+    }
+    Artwork::finish((p, bucket(window.scale_factor())), None, cx);
 }
 
 /// False means the caller must paint its usual fallback in this frame.

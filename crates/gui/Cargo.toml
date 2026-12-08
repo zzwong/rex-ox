@@ -37,6 +37,7 @@ qrcode = { version = "0.15.0", default-features = false }
 raw-window-handle = "0.6"
 # Settings reads a font's fvar axes to know whether it has a variable weight.
 skrifa = "0.44"
+# The renderer GPUI uses; a second version would link two.
 resvg = { version = "=0.46.0", default-features = false }
 rex-core.workspace = true
 roxmltree = "0.21"

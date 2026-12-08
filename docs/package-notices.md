@@ -73,17 +73,17 @@ The normal Linux release graphs no longer include
 `wayland-protocols-plasma`. This does not change the terms for older binaries
 that contain the bindings.
 
-The RPM's `License:` tag combines the documented payload terms with `AND`.
+The RPM's `License:` tag joins terms with `AND`.
 It uses MIT or Apache-2.0 where an upstream component offers a choice (for
 example, Apache-2.0 for Highway, `ryu` and `self_cell`). It includes the
 AppStream metadata's CC0-1.0 without changing AppStream's MIT project
 designation. HarfBuzz code ported in HarfRust carries MIT-Modern-Variant;
 the X.Org color data carries MIT-open-group and MIT. System libraries such
 as FreeType do not ship in the RPM. A static FreeType build would need
-another licence review. `LicenseRef-Lua-Logo` refers to the Lua.org logo
-terms in `THIRD-PARTY-NOTICES.txt`. The tag does not assign a licence to
-undocumented artwork. The local Arch recipe needs a licence review when
-you repin it.
+another licence review. The Lua logo terms and the Creative Commons terms
+for program artwork ship in `THIRD-PARTY-NOTICES.txt` and do not appear in
+the tag. The tag does not assign a licence to undocumented artwork. The
+local Arch recipe needs a licence review when you repin it.
 
 For the terms carried directly in a clone or Git archive, including
 source-only files, see [Source licence and credits](source-licences.md).

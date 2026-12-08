@@ -464,7 +464,7 @@ impl MarkLook {
         let allow_colour = crate::toolbar::icon_tinted(setting, true, pane_focused);
         let glyph = |kind| match kind {
             Presentation::Mask => {
-                // Keep the original mask focus treatment for mask-only programs.
+                // Mask-only programs follow keyboard focus; artwork follows the tab's focused pane.
                 let mask_colour = if marks::has_artwork(p) {
                     allow_colour
                 } else {
@@ -1244,6 +1244,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    mod scene;
+
     use gpui_kit::{Bounds, point, px, size};
 
     use super::*;

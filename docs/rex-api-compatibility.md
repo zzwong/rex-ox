@@ -828,7 +828,9 @@ reports to choose a program mark. A report counts only while its owner is
 still in the foreground process chain. Antigravity names include `agy`,
 `antigravity`, `antigravity-cli`, `google-antigravity` and `Google Antigravity`.
 A wrapper reported only as `bash` needs a recognized `app` report to show
-that mark. The mark clears when the program exits.
+that mark. Lua has no app ID of its own, so `rex-gui` recognizes it only
+from a Lua executable in the foreground process chain. The mark clears
+when the program exits.
 
 **Settings > Integrations** lists the coding agents reported by
 `rex skill status`. It uses the same known marks and product names. A pane

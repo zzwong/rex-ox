@@ -132,9 +132,8 @@ fn scene_uses_shared_stable_frames_at_each_scale() {
     cx.simulate_window_scale_factor_change(first.into(), 1.0);
     cx.simulate_window_scale_factor_change(second.into(), 1.0);
     allowed.set(true);
-    let draw = |cx: &mut TestAppContext, handle, expected: Option<(f32, i32)>| {
-        cx.update_window(handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
+    let check_scene = |cx: &mut TestAppContext, handle, expected: Option<(f32, i32)>| {
+        cx.update_window(handle, |_, window, _| {
             let sprites = window.painted_polychrome_sprites();
             if let Some((scale, b)) = expected {
                 let [sprite] = sprites else { panic!("expected one artwork sprite at {scale}x") };
@@ -148,6 +147,10 @@ fn scene_uses_shared_stable_frames_at_each_scale() {
         })
         .unwrap();
     };
+    let draw = |cx: &mut TestAppContext, handle, expected| {
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        check_scene(cx, handle, expected);
+    };
     draw(&mut cx, first.into(), None);
     draw(&mut cx, second.into(), None);
     cx.read(|cx| {
@@ -156,8 +159,10 @@ fn scene_uses_shared_stable_frames_at_each_scale() {
         assert!(matches!(cache.frames[&(Program::Lua, 12)], Frame::Pending));
     });
     cx.run_until_parked();
-    draw(&mut cx, first.into(), Some((1., 12)));
-    draw(&mut cx, second.into(), Some((1., 12)));
+    // Inspect the scenes after GPUI processes the completion, without asking
+    // for a draw. A cache fill alone doesn't invalidate either window.
+    check_scene(&mut cx, first.into(), Some((1., 12)));
+    check_scene(&mut cx, second.into(), Some((1., 12)));
     let image_at = |cx: &TestAppContext, b| cx.update(|cx| Artwork::frame((Program::Lua, b), cx).unwrap());
     let original = image_at(&cx, 12);
     for (scale, b) in [(1.25, 15), (1.5, 18), (2., 24), (1., 12)] {

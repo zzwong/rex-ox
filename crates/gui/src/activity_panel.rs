@@ -31,6 +31,9 @@ use crate::{
 
 const WIDTH: f32 = 320.0;
 const PAD: f32 = 5.0;
+const ROW_PAD_X: f32 = 9.0;
+const ROW_COLUMN_GAP: f32 = 9.0;
+const TITLE_ITEM_GAP: f32 = 6.0;
 /// The size a row's name is drawn at in the popover, which is the interface's.
 /// The sidebar draws the same rows at its own text size, so every length in a
 /// row and a heading is written against this and scaled by [`Scale`].
@@ -81,8 +84,9 @@ pub(crate) struct TabView {
     pub mark: Option<TabStatusMark>,
     /// The tab is the one in front of its session.
     pub front: bool,
-    /// The pane that tab has in front.
+    /// The pane the tab reports in front, used for row selection.
     pub front_block: Option<String>,
+    has_focused_pane: bool,
     /// The tab's place in its session.
     pub index: usize,
 }
@@ -373,21 +377,21 @@ impl Workspace {
             let snapshot = self.snapshot();
             let active = self.main_tab_id();
             for (i, w) in session::windows(snapshot.raw()).enumerate() {
-                if !session::window_blocks(w).any(|b| b["block_id"] == block) {
+                let blocks = || session::window_blocks(w).filter_map(|b| b["block_id"].as_str());
+                if !blocks().any(|b| b == block) {
                     continue;
                 }
                 let id = w["window_id"].as_str().unwrap_or_default();
+                let front_block = w["focused_block_id"].as_str();
+                let focused = front_block.filter(|id| !id.is_empty() && blocks().any(|b| b == *id));
                 return Some(TabView {
                     window: id.to_owned(),
                     name: self.window_name(w, i),
-                    icons: self.tab_icons(
-                        w["focused_block_id"].as_str(),
-                        session::window_blocks(w).filter_map(|b| b["block_id"].as_str()),
-                        icon_limit,
-                    ),
+                    icons: self.tab_icons(focused, blocks(), icon_limit),
                     mark: self.tab_status(w).mark,
                     front: active == Some(id),
-                    front_block: w["focused_block_id"].as_str().map(str::to_owned),
+                    front_block: front_block.map(str::to_owned),
+                    has_focused_pane: focused.is_some(),
                     index: i,
                 });
             }
@@ -400,13 +404,16 @@ impl Workspace {
             if !t.blocks.iter().any(|b| b == block) {
                 continue;
             }
+            let focused =
+                t.focused_block_id.as_deref().filter(|id| !id.is_empty() && t.blocks.iter().any(|b| b == *id));
             return Some(TabView {
                 window: t.id.clone(),
                 name: t.name_after_handoff(i, &self.activity, self.settings.prefer_generated),
-                icons: self.tab_icons(t.focused_block_id.as_deref(), t.blocks.iter().map(String::as_str), icon_limit),
+                icons: self.tab_icons(focused, t.blocks.iter().map(String::as_str), icon_limit),
                 mark: self.cached_tab_status(session, &t.id).mark,
                 front: false,
                 front_block: t.focused_block_id.clone(),
+                has_focused_pane: focused.is_some(),
                 index: i,
             });
         }
@@ -628,23 +635,22 @@ impl Workspace {
         if working && moving {
             self.status_tick();
         }
-        let tab = line.tab.clone();
-        let mark = tab.as_ref().and_then(|t| t.mark);
-        let icons = match &tab {
-            Some(tab) => tab.icons.as_slice(),
-            None if self.settings.show_tab_icons > 0 => &[None],
-            None => &[],
-        };
-        let title = tab.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
-        let title_reserve = crate::toolbar::MIN_TITLE + crate::tab_status::TRAIL_GAP + crate::tab_status::WIDEST_TRAIL;
-        let icon_budget = (row_width - 18.0 - 9.0 - title_reserve).max(0.0);
+        let tab = line.tab.as_ref();
+        let mark = tab.and_then(|t| t.mark);
+        // Activity keeps an icon column even when the tab strip hides its icons.
+        let icons = tab.map(|t| t.icons.as_slice()).filter(|icons| !icons.is_empty()).unwrap_or(&[None]);
+        let title = tab.map(|t| t.name.clone()).unwrap_or_else(|| r.name().to_owned());
+        // Leave room for the title and its status even when an artwork tile cannot carry the mark.
+        let title_reserve = crate::toolbar::MIN_TITLE + TITLE_ITEM_GAP + crate::tab_status::WIDEST_TRAIL;
+        let icon_budget = (row_width - 2.0 * ROW_PAD_X - ROW_COLUMN_GAP - title_reserve).max(0.0);
         let group = crate::toolbar::TabIconGroup::fit(icons, icon_budget);
         let focus = crate::toolbar::IconFocus {
             tab_active: line.session == self.shown_id()
-                && tab.as_ref().is_some_and(|t| self.stage_tab().and_then(|w| w.id()) == Some(t.window.as_str())),
-            pane_focused: tab.as_ref().and_then(|t| t.front_block.as_deref()).is_some_and(|id| !id.is_empty()),
+                && tab.is_some_and(|t| self.stage_tab().and_then(|w| w.id()) == Some(t.window.as_str())),
+            pane_focused: tab.is_some_and(|t| t.has_focused_pane),
         };
-        let icon = group.element(theme, focus, mark, self.tab_icon_style(), 1.0, show_artwork);
+        // Artwork follows tab and pane focus; mask ink follows the Activity row's inactive chrome.
+        let icon = group.element_with_chrome(theme, focus, false, mark, self.tab_icon_style(), 1.0, show_artwork);
         let trail = group.status_in_trail().then(|| crate::tab_status::icon_mark(mark, theme)).flatten();
         let msg = line.message();
         let (session, block) = (line.session.clone(), line.block.clone());
@@ -662,10 +668,10 @@ impl Workspace {
         let row = div()
             .id(row_id.clone())
             .h(scale.row(line, grouping))
-            .px(px(9.0))
+            .px(px(ROW_PAD_X))
             .flex()
             .items_start()
-            .gap(px(9.0))
+            .gap(px(ROW_COLUMN_GAP))
             .rounded(px(8.0))
             .when_some(style.fill, |d, fill| d.bg(fill))
             .when_some(style.hover, |d, hover| d.hover(move |s| s.bg(hover)))
@@ -689,7 +695,7 @@ impl Workspace {
                             .h(title_h)
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(TITLE_ITEM_GAP))
                             .min_w_0()
                             .child(
                                 div()

@@ -44,6 +44,68 @@ use crate::{
 
 const STARTUP_COMMAND_APPLY: &str = "term-startup-command-apply";
 
+fn tab_icon_preview(theme: &Theme, data: &Settings) -> AnyElement {
+    let lua = Some(TabMark::Known(Program::Lua));
+    let mask = Some(TabMark::Known(Program::ClaudeCode));
+    let codex = Some(TabMark::Known(Program::Codex));
+    let gemini = Some(TabMark::Known(Program::GeminiCli));
+    let style = TabIconStyle { tint: data.tab_icon_color, shell: data.shell_icon_theme };
+    let count = usize::from(data.tab_icon_count());
+    let sample_tab = |title: &str, active: bool, icons: &[Option<TabMark>]| {
+        let icons = TabIconGroup::fit(&icons[..count.min(icons.len())], f32::INFINITY);
+        let bg = if active { kit::control_hover(theme) } else { kit::control_bg(theme) };
+        div()
+            .min_h(px(if active { 30.0 } else { 26.0 }))
+            .py(px(1.0))
+            .px(px(10.0))
+            .rounded(px(8.0))
+            .bg(bg)
+            .border_1()
+            .border_color(kit::hairline(theme))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .children(icons.element(
+                theme,
+                IconFocus { tab_active: active, pane_focused: true },
+                None,
+                style,
+                1.0,
+                true,
+            ))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .when(active, |d| d.font_weight(FontWeight::MEDIUM).text_color(color(theme.text)))
+                    .when(!active, |d| d.text_color(color(theme.muted)))
+                    .child(title.to_owned()),
+            )
+    };
+    div()
+        .p(px(12.0))
+        .child(
+            div()
+                .min_h(px(54.0))
+                .px(px(14.0))
+                .py(px(6.0))
+                .rounded(px(9.0))
+                .bg(kit::well_bg(theme))
+                .border_1()
+                .border_color(kit::hairline(theme))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .flex_wrap()
+                .child(sample_tab(
+                    "Feature work",
+                    true,
+                    &[lua.clone(), mask.clone(), None, codex.clone(), gemini.clone()],
+                ))
+                .child(sample_tab("Code review", false, &[None, lua, mask, codex, gemini])),
+        )
+        .into_any_element()
+}
+
 /// The Remove button of the fallback font at `idx`, in the order it is shown.
 fn fallback_remove_id(idx: usize) -> SharedString {
     SharedString::from(format!("adv-fb-del-{idx}"))
@@ -588,66 +650,6 @@ impl SettingsWindow {
             ],
         ));
 
-        let lua = Some(TabMark::Known(Program::Lua));
-        let mask = Some(TabMark::Known(Program::ClaudeCode));
-        let codex = Some(TabMark::Known(Program::Codex));
-        let gemini = Some(TabMark::Known(Program::GeminiCli));
-        let style = TabIconStyle { tint: self.data.tab_icon_color, shell: self.data.shell_icon_theme };
-        let sample_tab = |title: &str, active: bool, icons: &[Option<TabMark>]| {
-            let icons = &icons[..usize::from(self.data.tab_icon_count()).min(icons.len())];
-            let icons = TabIconGroup::fit(icons, f32::INFINITY);
-            let bg = if active { kit::control_hover(theme) } else { kit::control_bg(theme) };
-            div()
-                .min_h(px(if active { 30.0 } else { 26.0 }))
-                .py(px(1.0))
-                .px(px(10.0))
-                .rounded(px(8.0))
-                .bg(bg)
-                .border_1()
-                .border_color(kit::hairline(theme))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .children(icons.element(
-                    theme,
-                    IconFocus { tab_active: active, pane_focused: true },
-                    None,
-                    style,
-                    1.0,
-                    true,
-                ))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .when(active, |d| d.font_weight(FontWeight::MEDIUM).text_color(color(theme.text)))
-                        .when(!active, |d| d.text_color(color(theme.muted)))
-                        .child(title.to_owned()),
-                )
-        };
-        let preview = div()
-            .p(px(12.0))
-            .child(
-                div()
-                    .min_h(px(54.0))
-                    .px(px(14.0))
-                    .py(px(6.0))
-                    .rounded(px(9.0))
-                    .bg(kit::well_bg(theme))
-                    .border_1()
-                    .border_color(kit::hairline(theme))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .flex_wrap()
-                    .child(sample_tab(
-                        "Feature work",
-                        true,
-                        &[lua.clone(), mask.clone(), None, codex.clone(), gemini.clone()],
-                    ))
-                    .child(sample_tab("Code review", false, &[None, lua, mask, codex, gemini])),
-            )
-            .into_any_element();
-
         let icon_color_open = self.menu_is_open("tabs-icon-color");
         let shell_theme_open = self.menu_is_open("tabs-shell-theme");
         let icon_color_menu = icon_color_open.then(|| {
@@ -677,7 +679,7 @@ impl SettingsWindow {
             )
         });
         let icon_rows = vec![
-            preview,
+            tab_icon_preview(theme, &self.data),
             self.row(
                 "Show tab icons",
                 Some("Tabs in the sidebar show up to three."),
@@ -2629,12 +2631,65 @@ impl_enum_label!(
 mod tests {
     use std::{rc::Rc, sync::Arc};
 
-    use gpui_kit::{NoopTextSystem, TextSystem, WindowTextSystem, px};
+    use gpui_kit::{
+        AppContext, Context, IntoElement, NoopTextSystem, Render, TestApp, TextSystem, Window, WindowTextSystem, px,
+        size,
+    };
 
     use super::{
-        CharacterSpacingUnit, FONT_FAMILY, FONT_SIZES, Metrics, Settings, Theme, kit, preview_cell_offset,
-        preview_metrics, preview_spans, set_span, strip_groups, strip_offset_by,
+        CharacterSpacingUnit, FONT_FAMILY, FONT_SIZES, Metrics, Settings, TabIconColor, Theme, kit,
+        preview_cell_offset, preview_metrics, preview_spans, set_span, strip_groups, strip_offset_by, tab_icon_preview,
     };
+    use crate::{icons::AppIcons, toolbar::TAB_ICON};
+
+    struct TabIconPreview(Settings);
+
+    impl Render for TabIconPreview {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            tab_icon_preview(&Theme::kiln(), &self.0)
+        }
+    }
+
+    #[test]
+    fn tab_icon_preview_paints_the_selected_number_of_icons() {
+        let mut app = TestApp::with_text_system_and_assets(Arc::new(NoopTextSystem), Arc::new(AppIcons));
+        let mut preview = app.open_window(|_, _| {
+            TabIconPreview(Settings { show_tab_icons: 0, tab_icon_color: TabIconColor::Always, ..Settings::default() })
+        });
+        let theme = Theme::kiln();
+        for (count, logos) in [(0, 0), (1, 1), (2, 2), (0, 0)] {
+            preview.update(|preview, _, cx| {
+                preview.0.show_tab_icons = count;
+                cx.notify();
+            });
+            // The first paint queues any new Lua artwork before we inspect the settled scene.
+            preview.draw();
+            app.run_until_parked();
+            app.update(|cx| {
+                cx.update_window(preview.handle().into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let quads = window.painted_quads();
+                    for fill in [kit::control_hover(&theme), kit::control_bg(&theme)] {
+                        assert!(
+                            quads.iter().any(|quad| quad.background.as_solid() == Some(fill)),
+                            "sample tab missing at count {count}"
+                        );
+                    }
+                    let side = px(TAB_ICON).scale(window.scale_factor());
+                    let mut tiles = Vec::new();
+                    for quad in quads {
+                        if quad.bounds.size == size(side, side) && !tiles.contains(&quad.bounds) {
+                            // Rounded tiles can emit several quads for the same bounds.
+                            tiles.push(quad.bounds);
+                        }
+                    }
+                    assert_eq!(tiles.len(), 2 * usize::from(count), "tiles at count {count}");
+                    assert_eq!(window.painted_polychrome_sprites().len(), logos, "Lua logos at count {count}");
+                })
+                .unwrap();
+            });
+        }
+    }
 
     const CUSTOM: [&str; 3] = ["Custom A", "Custom B", "Custom C"];
     const BUILT_IN: [&str; 3] = ["Built-in A", "Built-in B", "Built-in C"];
