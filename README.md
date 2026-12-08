@@ -62,7 +62,7 @@ These features describe the `main` branch.
 
 <!-- package: omit -->
 
-![Rex Ox recolors with the Omarchy desktop as its theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
+![Rex Ox and the Omarchy desktop recolor together, including Neovim's syntax colors on Ghostty's Zig source, as the theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
 *Following an Omarchy desktop theme from Tokyo Night to Catppuccin Latte to Gruvbox.*
 
 <!-- /package: omit -->
