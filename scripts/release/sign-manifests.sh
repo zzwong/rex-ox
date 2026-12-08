@@ -13,7 +13,8 @@ check_environment() {
     case $1 in
         release) environment=release-sign pattern='v*' ;;
         rehearse) environment=rehearsal-sign pattern='rehearsal-linux-*' ;;
-        *) refuse 'Choose rehearse or release.' ;;
+        draft) environment=release-draft pattern='v*' ;;
+        *) refuse 'Choose rehearse, release, or draft.' ;;
     esac
     # A named environment alone is not an approval gate. GitHub can create
     # a missing one with no protection rules when the deployment starts.
@@ -41,12 +42,15 @@ check_environment() {
             jq -es --arg name "$environment" --arg id "$id" --arg reviewer "$reviewer" '
                 length == 1 and (.[0] | any(.[]; .state == "approved" and (.user.id | tostring) == $reviewer and
                     any(.environments[]; .name == $name and (.id | tostring) == $id)))' >/dev/null ||
-            refuse 'The run has no approval for this signing environment from its required reviewer.'
+            refuse 'The run has no approval for this environment from its required reviewer.'
+    fi
+    if [[ $1 == draft ]]; then
+        printf '%s:%s\n' "$id" "$reviewer"
     fi
 }
 
-if [[ $# == 2 && $1 == environment ]]; then
-    check_environment "$2"
+if [[ $# == 2 && $1 == environment || $# == 3 && $1 == environment && $2 == draft && $3 == approved ]]; then
+    check_environment "$2" "${3:-}"
     exit
 fi
 [[ $# == 1 && $1 == preflight || $# == 2 && ( $1 == sign || $1 == verify ) ]] ||

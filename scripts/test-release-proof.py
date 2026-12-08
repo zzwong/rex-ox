@@ -960,7 +960,45 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
             signed = self.proof(key).read_bytes()
             self.assertEqual((files / self.proof(key).name).read_bytes(), signed)
             hashes.append(f"{key}-proof-sha={sha256(signed).hexdigest()}")
-        self.assertEqual((self.f.root / "outputs").read_text().splitlines(), hashes)
+        subjects = self.f.root / "package-checksums.txt"
+        self.assertEqual((self.f.root / "outputs").read_text().splitlines(), hashes + [f"subject-checksums={subjects}"])
+        self.assertEqual(subjects.read_text().splitlines(), [
+            f"{'2' * 64}  rex-ox-1.2.3-1.x86_64.rpm",
+            f"{'3' * 64}  rex-ox-1.2.3-linux-aarch64.tar.gz",
+            f"{'1' * 64}  rex-ox-1.2.3-linux-x86_64.tar.gz",
+            f"{'4' * 64}  rex-ox_1.2.3-1_amd64.deb",
+        ])
+
+    def test_draft_assembly_and_read_back_use_real_fixture_proofs(self):
+        maintainer = runpy.run_path(str(SCRIPTS / "test-maintainer-release.py"))
+
+        class RecordingDraft(maintainer["DraftTests"]):
+            fixture_proofs = False
+
+        draft = RecordingDraft()
+        self.addCleanup(draft.doCleanups)
+        draft.setUp()
+        self.enterContext(patch.multiple(draft.draft.proofs, REPOSITORY=FIXTURE_REPOSITORY,
+                                         ROOT=self.root, ROOT_SHA256=sha256(self.root.read_bytes()).hexdigest(),
+                                         ROOT_REVIEW_EXPIRES=date.max))
+
+        def signed(data, env, *, tag=None):
+            tag = tag or env["TAG"]
+            commit = env["SOURCE_SHA"]
+            claims = modern_claims() | {13: f"ASN1:UTF8String:{commit}", 14: f"ASN1:UTF8String:refs/tags/{tag}"}
+            return canonical(self.old.bundle(data, tag, commit=commit, workflow=draft.draft.proofs.WORKFLOW, fulcio_claims=claims))
+
+        draft.stage_handoffs(sign=signed)
+        (draft.scratch / "cosign").symlink_to(self.cosign)
+        draft.check()
+        draft.write()
+        self.assertEqual(len(draft.uploads), 14)
+        self.assertIn("Read-back passed for all 14 attachments", Path(draft.env["GITHUB_STEP_SUMMARY"]).read_text())
+        draft.requests.clear()
+        draft.uploads.clear()
+        draft.stage_handoffs(sign=lambda raw, env: signed(raw, env, tag=self.tag))
+        (draft.scratch / "cosign").symlink_to(self.cosign)
+        draft.refused("could not be verified")
 
     def test_rehearsal_and_production_claims_cannot_substitute_for_each_other(self):
         self.write_set()
