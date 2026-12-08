@@ -5,6 +5,8 @@ export LC_ALL=C
 repo=https://github.com/zzwong/rex-ox
 guide=$repo/blob/main/docs/releasing.md
 app=io.github.zzwong.RexOx
+native_bin=/usr/bin
+ostree_marker=/run/ostree-booted
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "install: $*"; exit 1; }
@@ -111,26 +113,36 @@ verify_download() {
 versions() {
     for client in rex-gui rex-tui; do
         # --version needs no Rex server. Check the selected file, not a copy on PATH.
-        output=$("$1/$client" --version </dev/null) || die "Could not run $client --version. Check the client runtime libraries in $guide#install-a-fresh-tarball."
+        if ! output=$("$1/$client" --version </dev/null); then
+            say "install: Could not run $client --version. Check the client runtime libraries in $guide#install-a-fresh-tarball."
+            return 1
+        fi
         case $output in
             "$client $version"|"$client $version "*) printf '%s\n' "$output" ;;
-            *) die "$client --version did not report $version." ;;
+            *) say "install: $client --version did not report $version."; return 1 ;;
         esac
     done
 }
 
+warn_native_shadowing() {
+    for client in rex-gui rex-tui; do
+        resolved=$(command -v "$client") || continue
+        if ! [ "$resolved" -ef "$native_bin/$client" ]; then
+            say "Warning: $resolved takes precedence over $native_bin/$client on PATH."
+        fi
+    done
+}
+
 install_native() {
-    case $kind in deb) manager=apt ;; rpm) manager=dnf ;; esac
-    need "$manager"
     if [ "$uid" != 0 ]; then
-        need sudo
         say "Using sudo to install $package with $manager."
         sudo "$manager" install -y "$scratch/$package" </dev/null || die "$manager could not install $package."
     else
         say "Installing $package with $manager."
         "$manager" install -y "$scratch/$package" </dev/null || die "$manager could not install $package."
     fi
-    versions /usr/bin
+    versions "$native_bin"
+    warn_native_shadowing
 }
 
 # Keep these file destinations and the strict installer's record names in sync
@@ -244,7 +256,6 @@ check_roots() {
             [ "$(head -n 1 -- "$store/bin-root")" = "$bin" ] ||
             die 'Existing one-line tarball install uses different roots or has missing records. Choose empty install roots.'
         owned=yes
-        kind=tar
         if exists "$store/current"; then
             old=$(readlink -- "$store/current") || die 'The tarball install pointer is not a symlink.'
             case $old in
@@ -254,6 +265,7 @@ check_roots() {
             case $suffix in *[!a-zA-Z0-9]*) die 'The tarball install pointer is invalid.' ;; esac
             [ "${#suffix}" -eq 8 ] || die 'The tarball install pointer is invalid.'
             [ -d "$store/$old" ] && [ ! -L "$store/$old" ] || die 'The current tarball release is missing.'
+            user_dir "$store/$old"
         fi
     fi
     links check_link
@@ -271,15 +283,15 @@ stage_tarball() {
         END { if (NR == 0) exit 1 }
         ' "$scratch/members" || die 'The tarball has unexpected archive entries.'
     tar -xzf "$scratch/$package" --strip-components=1 --no-same-owner --no-same-permissions \
-        -C "$staged" || die 'Could not unpack the tarball.'
+        -C "$prepared" || die 'Could not unpack the tarball.'
 
-    desktop=$staged/share/applications/$app.desktop
-    for file in "$staged/bin/rex-gui" "$staged/bin/rex-tui" "$desktop" \
-        "$staged/share/doc/rex-ox/THIRD-PARTY-NOTICES.txt" "$staged/share/licenses/rex-ox/LICENSE"; do
+    desktop=$prepared/share/applications/$app.desktop
+    for file in "$prepared/bin/rex-gui" "$prepared/bin/rex-tui" "$desktop" \
+        "$prepared/share/doc/rex-ox/THIRD-PARTY-NOTICES.txt" "$prepared/share/licenses/rex-ox/LICENSE"; do
         [ -s "$file" ] && [ -f "$file" ] || die 'The tarball is missing a required file.'
     done
     for size in 16 24 32 48 64 128 256 512; do
-        [ -s "$staged/share/icons/hicolor/${size}x$size/apps/$app.png" ] || die 'The tarball is missing a launcher icon.'
+        [ -s "$prepared/share/icons/hicolor/${size}x$size/apps/$app.png" ] || die 'The tarball is missing a launcher icon.'
     done
     REX_LAUNCHER=$bin/rex-gui awk '
         /^Exec=rex-gui$/ { $0 = "Exec=\"" ENVIRON["REX_LAUNCHER"] "\""; found++ }
@@ -289,53 +301,69 @@ stage_tarball() {
     install -m644 "$scratch/desktop" "$desktop"
 }
 
-matches_staged_tarball() (
-    # The archive digest alone does not tell us whether the installed files changed.
-    awk '/^-/ { print $6 }' "$scratch/members" > "$scratch/files" || return 1
-    while IFS= read -r member; do
-        name=${member#*/}
-        source=$staged/$name
-        installed=$store/$old/$name
-        [ "$(realpath -e -- "$installed" 2>/dev/null)" = "$installed" ] && [ -f "$installed" ] || return 1
-        if [ -x "$source" ] && [ ! -x "$installed" ]; then return 1; fi
-        first=$(sha256sum < "$source") && second=$(sha256sum < "$installed") &&
-            [ "$first" = "$second" ] || return 1
-    done < "$scratch/files"
+record_payload() (
+    cd "$prepared"
+    # Record the verified payload after rewriting the local launcher.
+    awk '/^-/ { sub(/^[^/]*\//, "", $6); print $6 }' "$scratch/members" > "$scratch/files"
+    while IFS= read -r name; do
+        sha256sum -- "$name" || exit 1
+    done < "$scratch/files" > .payload.sha256
+)
+
+require_payload_record() {
+    awk -v file="$2" '$2 == file { count++ } END { exit(count != 1) }' .payload.sha256 || exit 1
+}
+
+installed_tarball_ok() (
+    [ -n "$old" ] || return 1
+    cd "$store/$old" || return 1
+    [ -f .payload.sha256 ] && [ ! -L .payload.sha256 ] || return 1
+    links require_payload_record
+    # Do not follow replaced files before checking the recorded hashes or running clients.
+    while IFS=' ' read -r _ name; do
+        [ -f "$name" ] && [ "$(realpath -e -- "$name")" = "$PWD/$name" ] || return 1
+    done < .payload.sha256
+    sha256sum --check --strict --status .payload.sha256
 )
 
 install_tarball() {
-    lock_tarball_roots
+    if [ -z "$root_locks" ]; then lock_tarball_roots; fi
+    # Stage on the data filesystem so publication is a rename and TMPDIR may be noexec.
+    prepared=$(mktemp -d "$data/.rex-ox-stage.XXXXXXXX")
+    stage_tarball
+    record_payload
+    say "Checking Rex Ox $version before switching the tarball install."
+    versions "$prepared/bin" > /dev/null
     if [ -z "$owned" ]; then
         mkdir -m700 -- "$store"
         printf '%s\n' "$bin" > "$store/bin-root"
-        owned=yes
     fi
     staged=$(mktemp -d "$store/release.XXXXXXXX")
-    stage_tarball
-    digest=$store/$old/digest
-    if [ -n "$old" ] && [ -f "$digest" ] && [ ! -L "$digest" ] &&
-        [ "$(head -n 1 -- "$digest")" = "$expected" ] && matches_staged_tarball; then
-        links make_link
-        say "Rex Ox $version is already installed."
-    else
-        printf '%s\n' "$expected" > "$staged/digest"
-        say "Checking Rex Ox $version before switching the tarball install."
-        versions "$staged/bin" > /dev/null
-        # All public links go through current. Replacing it switches the entire
-        # payload with one rename, even when the bin and data roots differ.
-        links make_link
-        ln -sT -- "${staged##*/}" "$staged/next"
-        mv -Tf -- "$staged/next" "$store/current"
-        staged=
-        if [ -n "$old" ]; then rm -rf -- "${store:?}/${old:?}"; fi
-        say "Installed Rex Ox $version in $bin."
-    fi
+    mv -Tf -- "$prepared" "$staged"
+    prepared=''
+    # All public links go through current, even when the bin and data roots differ.
+    links make_link
+    ln -sT -- "${staged##*/}" "$staged/next"
+    mv -Tf -- "$staged/next" "$store/current"
+    staged=''
+    if [ -n "$old" ]; then rm -rf -- "${store:?}/${old:?}"; fi
+    say "Installed Rex Ox $version in $bin."
     versions "$store/current/bin"
-    case :$PATH: in *:"$bin":*) ;; *) say "Add $bin to PATH to run the clients by name." ;; esac
+}
+
+warn_tarball_path() {
+    for client in rex-gui rex-tui; do
+        resolved=$(command -v "$client") || resolved=''
+        if [ -z "$resolved" ] || ! [ "$resolved" -ef "$bin/$client" ]; then
+            say "Put $bin first on PATH to run the installed clients by name."
+            return
+        fi
+    done
 }
 
 cleanup() {
-    rm -rf -- "$scratch"
+    if [ -n "$scratch" ]; then rm -rf -- "$scratch"; fi
+    if [ -n "$prepared" ]; then rm -rf -- "$prepared"; fi
     # A signal between rename and clearing staged must not remove the active release.
     if [ -n "$staged" ] && [ "$(readlink -- "$store/current" || :)" != "${staged##*/}" ]; then
         rm -rf -- "$staged"
@@ -343,7 +371,7 @@ cleanup() {
 }
 
 main() {
-    tag='' kind='' staged=''
+    tag='' kind='' prepared='' staged='' scratch='' root_locks=''
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help)
@@ -358,19 +386,36 @@ main() {
         esac
         shift
     done
+    for tool in uname getconf awk curl grep id jq sha256sum realpath stat mktemp rm; do need "$tool"; done
+    if command -v cosign >/dev/null; then need cat; fi
     [ "$(uname -s)" = Linux ] || die 'This installer supports Linux only.'
     arch=$(uname -m)
     case $arch in x86_64|aarch64) ;; *) die 'This installer supports x86-64 and AArch64 only.' ;; esac
     libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || die 'Rex Ox needs glibc. Musl is not supported.'
     case $libc in 'glibc '*) glibc=${libc#* } ;; *) die 'Rex Ox needs glibc. Musl is not supported.' ;; esac
-    need curl
-    need jq
+    uid=$(id -u)
+    [ -n "${HOME:-}" ] || die 'Set HOME to your home directory.'
+    bin=${REX_OX_BIN:-$HOME/.local/bin}
+    data=${XDG_DATA_HOME:-$HOME/.local/share}
     if [ -z "$kind" ]; then
+        os=$(awk -F= '$1 == "ID" { gsub(/[\047\042]/, "", $2); print $2; exit }' /etc/os-release 2>/dev/null || :)
         kind=tar
-        if [ "$arch" = x86_64 ]; then
-            os=$(awk -F= '$1 == "ID" { gsub(/[\047\042]/, "", $2); print $2; exit }' /etc/os-release 2>/dev/null || :)
+        if [ "$os" = fedora ] && [ -e "$ostree_marker" ]; then
+            say 'Fedora Atomic detected. Using a per-user tarball.'
+        elif [ "$arch" = x86_64 ]; then
             case $os in ubuntu|debian) kind=deb ;; fedora) kind=rpm ;; esac
         fi
+        # Probe the same normalized data path used for installation.
+        if probe=$(release_path "$data" 2>/dev/null) && exists "$probe/.rex-ox-installer-v1/current"; then kind=tar; fi
+    fi
+    case $kind in
+        deb) manager=apt ;;
+        rpm) manager=dnf ;;
+        tar) for tool in flock tar gzip install mkdir ln mv head readlink; do need "$tool"; done ;;
+    esac
+    if [ "$kind" != tar ]; then
+        need "$manager"
+        if [ "$uid" != 0 ]; then need sudo; fi
     fi
     [ -n "$tag" ] || tag=$(latest_tag) || die 'Could not find the latest published release on GitHub.'
     case $tag in v1.0.0) die 'v1.0.0 is source only and has no Linux packages.' ;; esac
@@ -378,18 +423,40 @@ main() {
     printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}$' ||
         die 'Choose an exact tag (vX.Y.Z).'
     version=${tag#v}
-    uid=$(id -u)
-    [ -n "${HOME:-}" ] || die 'Set HOME to your home directory.'
-    bin=$(release_path "${REX_OX_BIN:-$HOME/.local/bin}") || die 'Choose an absolute bin path without symlinks or shell quoting characters.'
-    data=$(release_path "${XDG_DATA_HOME:-$HOME/.local/share}") || die 'Choose an absolute data path without symlinks or shell quoting characters.'
-    store=$data/.rex-ox-installer-v1
-    case "$bin/" in "$store/"*) die 'Choose a bin path outside the tarball release store.' ;; esac
-    [ "$bin" != "$data" ] || die 'Choose separate bin and data roots.'
-    need flock
-    # Take the same home-directory lock as the strict installer.
-    exec 9< "$HOME"
-    flock -n 9 || die 'Another Rex Ox install is running for this home directory.'
-    check_roots
+    if [ "$kind" = tar ]; then
+        if [ -z "${REX_OX_BIN:-}" ] || [ -z "${XDG_DATA_HOME:-}" ]; then
+            # Fedora Atomic can put the real home under /var/home.
+            physical_home=$(realpath -e -- "$HOME") || die 'HOME must be an existing directory.'
+            bin=${REX_OX_BIN:-$physical_home/.local/bin}
+            data=${XDG_DATA_HOME:-$physical_home/.local/share}
+        fi
+        path_help='Use an absolute path without control characters, backslashes, double quotes, dollar signs, backticks or percent signs.'
+        bin=$(release_path "$bin") || die "Invalid bin path. $path_help"
+        data=$(release_path "$data") || die "Invalid data path. $path_help"
+        store=$data/.rex-ox-installer-v1
+        case "$bin/" in "$store/"*) die 'Choose a bin path outside the tarball release store.' ;; esac
+        [ "$bin" != "$data" ] || die 'Choose separate bin and data roots.'
+        # Take the same home-directory lock as the strict installer.
+        exec 9< "$HOME"
+        flock -n 9 || die 'Another Rex Ox install is running for this home directory.'
+        check_roots
+        if [ -n "$old" ]; then
+            lock_tarball_roots
+            root_locks=yes
+        fi
+        if installed_tarball_ok 2>/dev/null && installed=$(versions "$store/$old/bin" 2>/dev/null); then
+            links make_link
+            say "Rex Ox $version is already up to date."
+            printf '%s\n' "$installed"
+            warn_tarball_path
+            return
+        fi
+    elif installed=$(versions "$native_bin" 2>/dev/null); then
+        say "Rex Ox $version is already up to date."
+        printf '%s\n' "$installed"
+        warn_native_shadowing
+        return
+    fi
 
     temp_base=$(realpath -e -- "${TMPDIR:-/var/tmp}") || die 'TMPDIR must be an existing directory.'
     safe_dir "$temp_base"
@@ -399,7 +466,7 @@ main() {
     trap 'exit 1' HUP INT TERM
     select_package
     verify_download
-    case $kind in tar) install_tarball ;; *) install_native ;; esac
+    case $kind in tar) install_tarball; warn_tarball_path ;; *) install_native ;; esac
 }
 
 write_trusted_root() {

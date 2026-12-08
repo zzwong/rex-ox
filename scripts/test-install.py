@@ -43,6 +43,9 @@ if name == "uname":
 elif name == "getconf":
     assert args == ["GNU_LIBC_VERSION"]
     print(os.environ["LIBC"])
+elif name == "id":
+    assert args == ["-u"]
+    print(os.getuid() or (1000 if os.environ["FORCE_SUDO"] else 0))
 elif name == "awk":
     if args[-1:] == ["/etc/os-release"]:
         args[-1] = os.environ["OS_RELEASE"]
@@ -69,8 +72,21 @@ elif name == "ln":
     os.execv(os.environ["LN"], [name, *args])
 elif name == "mv":
     current = Path(os.environ["CURRENT"])
-    log(args, os.readlink(current) if current.is_symlink() else None)
+    if args[-1] == str(current):
+        log(args, os.readlink(current) if current.is_symlink() else None)
     os.execv(os.environ["MV"], [name, *args])
+elif name == "sudo":
+    assert args[0] in ("apt", "dnf")
+    log(args)
+    os.execv(Path(sys.argv[0]).with_name(args[0]), args)
+elif name in ("apt", "dnf"):
+    log(args)
+    assert args[:2] == ["install", "-y"] and len(args) == 3
+    assert Path(args[2]).read_bytes() == b"Synthetic native package\\n"
+    for client in ("rex-gui", "rex-tui"):
+        path = Path(os.environ["NATIVE_BIN"]) / client
+        path.write_text("#!/bin/sh\\n[ \\"$1\\" = --version ] || exit 99\\necho " + client + " " + os.environ["VERSION"] + "\\n")
+        path.chmod(0o755)
 else:
     log(args)
     sys.exit(f"Unexpected command: {name}")
@@ -89,19 +105,26 @@ class InstallTests(unittest.TestCase):
         self.home.mkdir()
         self.tools.mkdir()
         self.bin, self.data = self.home / "bin", self.home / "data"
+        self.native_bin, self.ostree = self.work / "system-bin", self.work / "ostree-booted"
+        self.native_bin.mkdir()
         self.store = self.data / ".rex-ox-installer-v1"
         self.current = self.store / "current"
         self.routes = {f"{REPO}/releases/latest": (302, f"{REPO}/releases/tag/{TAG}")}
         self.mock = self.work / "command"
         self.mock.write_text(f"#!{sys.executable}\n" + MOCK)
         self.mock.chmod(0o755)
-        for name in "curl uname getconf awk ln mv apt dnf sudo rex-gui rex-tui rex-server".split():
+        for name in "curl uname getconf id awk ln mv apt dnf sudo rex-server".split():
             (self.tools / name).symlink_to(self.mock)
         # Only approved utilities are reachable on PATH, not a real cosign or client.
-        utilities = "cat flock grep gzip head id install jq mkdir mktemp readlink realpath rm sha256sum stat tar"
+        utilities = "cat flock grep gzip head install jq mkdir mktemp readlink realpath rm sha256sum stat tar"
         for name in utilities.split():
             (self.tools / name).symlink_to(self.tool(name))
         self.installer = (SCRIPTS / "install.sh").read_bytes()
+        # Keep absolute production paths out of the fixture without exposing a runtime override.
+        for line, path in ((b"native_bin=/usr/bin", self.native_bin),
+                           (b"ostree_marker=/run/ostree-booted", self.ostree)):
+            self.assertEqual(self.installer.count(line + b"\n"), 1)
+            self.installer = self.installer.replace(line + b"\n", line.split(b"=")[0] + b"='" + os.fsencode(path) + b"'\n")
 
     def tool(self, name):
         path = shutil.which(name)
@@ -156,23 +179,31 @@ class InstallTests(unittest.TestCase):
         return manifest, sums, package
 
     def run_installer(self, *args, tag=TAG, os_id="generic", arch="x86_64", libc="glibc 2.40",
-                      cosign_status=0, late_collision="", umask=0o022, error=None):
+                      cosign_status=0, late_collision="", umask=0o022, force_sudo=False,
+                      default_roots=False, data_override=None, error=None):
         routes, events, os_release = (self.work / name for name in ("routes", "events", "os-release"))
         routes.write_text(json.dumps(self.routes))
         events.write_text("")
         os_release.write_text(f'ID="{os_id}"\n')
-        env = dict(PATH=str(self.tools), HOME=str(self.home), TMPDIR=str(self.work),
+        env = dict(PATH=os.pathsep.join(map(str, (self.bin, self.tools, self.native_bin))),
+                   HOME=str(self.home), TMPDIR=str(self.work),
                    REX_OX_BIN=str(self.bin), XDG_DATA_HOME=str(self.data), CURRENT=str(self.current),
                    ROUTES=str(routes), EVENTS=str(events), OS_RELEASE=str(os_release),
                    ARCH=arch, LIBC=libc, AWK=self.tool("awk"), LN=self.tool("ln"), MV=self.tool("mv"),
-                   COSIGN_STATUS=str(cosign_status), LATE_COLLISION=late_collision)
+                   COSIGN_STATUS=str(cosign_status), LATE_COLLISION=late_collision,
+                   NATIVE_BIN=str(self.native_bin), VERSION=(tag or TAG)[1:], FORCE_SUDO="1" if force_sudo else "")
+        if default_roots:
+            del env["REX_OX_BIN"], env["XDG_DATA_HOME"]
+        if data_override is not None:
+            env["XDG_DATA_HOME"] = str(data_override)
         command = [self.tool("sh"), "-s", "--", *args]
         if tag is not None:
             command += ["--version", tag]
         result = subprocess.run(command, input=self.installer, capture_output=True, env=env,
-                                cwd=self.work, timeout=10, umask=umask)
+                                cwd=self.work, timeout=30, umask=umask)
         self.events = [json.loads(line) for line in events.read_text().splitlines()]
-        self.assertTrue(all(event[0] in ("curl", "cosign", "mv") for event in self.events), self.events)
+        self.assertTrue(all(event[0] in ("curl", "cosign", "mv", "sudo", "apt", "dnf") for event in self.events),
+                        self.events)
         self.requests = [event[1] for event in self.events if event[0] == "curl"]
         self.renames = [event[1:] for event in self.events if event[0] == "mv"]
         if error is None:
@@ -181,6 +212,7 @@ class InstallTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(error, result.stderr.decode())
         self.assertEqual(list(self.work.glob("rex-ox-install.*")), [])
+        self.assertEqual(list(self.data.glob(".rex-ox-stage.*")), [])
         return result
 
     def assert_no_install(self):
@@ -218,6 +250,71 @@ class InstallTests(unittest.TestCase):
                                    error=f"Could not download {names[-1]}")
                 self.assertEqual(self.requests, urls)
                 self.assert_no_install()
+
+    def test_failed_forced_tarball_leaves_fedora_on_rpm_path(self):
+        self.publish(broken=True)
+        self.run_installer("--tarball", os_id="fedora", error="Could not run rex-tui --version")
+        self.assert_no_install()
+        self.publish(kind="rpm")
+        result = self.run_installer(os_id="fedora", force_sudo=True)
+        self.assertIn(b"Using sudo", result.stderr)
+        self.assertEqual([event[0] for event in self.events][-2:], ["sudo", "dnf"])
+        self.assert_no_install()
+
+    def test_fedora_atomic_uses_tarball_with_symlinked_home(self):
+        self.ostree.touch()
+        self.bin, self.data = self.home / ".local/bin", self.home / ".local/share"
+        self.store = self.data / ".rex-ox-installer-v1"
+        self.current = self.store / "current"
+        alias = self.work / "alias"
+        alias.symlink_to(self.home, target_is_directory=True)
+        self.home = alias
+        self.publish()
+        result = self.run_installer(os_id="fedora", default_roots=True)
+        self.assertIn(b"Fedora Atomic detected. Using a per-user tarball.", result.stderr)
+        self.assert_selected(result, TAG)
+        self.assertFalse(any(event[0] in ("sudo", "dnf") for event in self.events))
+
+    def test_native_success_and_no_download_on_same_version(self):
+        self.bin.mkdir()
+        self.data.mkdir()
+        (self.data / ".rex-ox-install-v1.json").write_text("Strict install record\n")
+        self.store.mkdir()
+        (self.store / "bin-root").write_text(str(self.bin) + "\n")
+        shadow = self.bin / "rex-gui"
+        shadow.write_text("#!/bin/sh\nexit 99\n")
+        shadow.chmod(0o755)
+        alias = self.work / "alias"
+        alias.symlink_to(self.home, target_is_directory=True)
+        self.home = alias
+        for os_id, manager, kind in (("ubuntu", "apt", "deb"), ("fedora", "dnf", "rpm")):
+            with self.subTest(os_id=os_id):
+                for client in self.native_bin.iterdir():
+                    client.unlink()
+                names = self.publish(kind=kind)
+                result = self.run_installer(os_id=os_id, force_sudo=True)
+                self.assertEqual(result.stdout.decode(), "rex-gui 9.0.1\nrex-tui 9.0.1\n")
+                self.assertIn(f"Warning: {shadow} takes precedence".encode(), result.stderr)
+                self.assertEqual(self.requests, [asset_url(TAG, name) for name in names])
+                self.assertEqual([event[0] for event in self.events][-2:], ["sudo", manager])
+                self.assertIn(b"already up to date", self.run_installer(os_id=os_id, force_sudo=True).stderr)
+                self.assertEqual(self.events, [])
+        self.assertEqual(shadow.read_text(), "#!/bin/sh\nexit 99\n")
+        self.assertFalse(self.current.exists())
+
+    def test_missing_dependency_is_reported_before_latest_lookup(self):
+        (self.tools / "sha256sum").unlink()
+        self.run_installer(tag=None, error="Install sha256sum and run the installer again.")
+        self.assertEqual(self.events, [])
+
+    def test_normalized_data_root_selects_active_tarball(self):
+        self.publish()
+        override = self.home / "absent/../data"
+        self.run_installer("--tarball", os_id="fedora", data_override=override)
+        result = self.run_installer(os_id="fedora", data_override=override)
+        self.assertIn(b"already up to date", result.stderr)
+        self.assert_selected(result, TAG)
+        self.assertEqual(self.events, [])
 
     def test_musl_and_old_glibc(self):
         manifest, _, _ = self.publish(floor="2.34.1")
@@ -281,10 +378,12 @@ class InstallTests(unittest.TestCase):
         self.assertIn(b"Signature not checked: cosign is not on PATH", result.stderr)
         self.assert_rename(first, None)
 
-        result = self.run_installer()
-        self.assertIn(b"already installed", result.stderr)
+        (self.tools / "cosign").symlink_to(self.mock)
+        result = self.run_installer(os_id="fedora", tag=None)
+        self.assertIn(b"already up to date", result.stderr)
         self.assertEqual(self.assert_selected(result, TAG), first)
-        self.assertEqual(self.renames, [])
+        self.assertEqual(self.events, [["curl", f"{REPO}/releases/latest"]])
+        (self.tools / "cosign").unlink()
 
         self.publish(NEW_TAG)
         second = self.assert_selected(self.run_installer(tag=NEW_TAG), NEW_TAG)
@@ -348,6 +447,18 @@ class InstallTests(unittest.TestCase):
         self.publish()
         first = self.assert_selected(self.run_installer(), TAG)
         (self.bin / "rex-gui").write_text("Damaged client\n")
+        second = self.assert_selected(self.run_installer(), TAG)
+        self.assertNotEqual(second, first)
+        self.assert_rename(second, first)
+
+    def test_rerun_repairs_missing_desktop_file_and_receipt_line(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer(), TAG)
+        release = self.store / first
+        (release / DESKTOP).unlink()
+        receipt = release / ".payload.sha256"
+        receipt.write_text("".join(line for line in receipt.read_text().splitlines(keepends=True)
+                                   if not line.rstrip().endswith(DESKTOP)))
         second = self.assert_selected(self.run_installer(), TAG)
         self.assertNotEqual(second, first)
         self.assert_rename(second, first)

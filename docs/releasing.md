@@ -329,8 +329,9 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
 
    Require `true`. Only the maintainer chooses **Publish release**. The
    Pages workflow deploys the one-line installer from the published tag
-   when that release is the latest. For the first deploy, run
-   **Publish installer to GitHub Pages** from `main`.
+   when that release is the latest. To deploy manually, run **Publish
+   installer to GitHub Pages** from `main`. It uses the latest release's
+   tag, or `main` if that tag has no installer.
 7. Check the published release by tag:
 
    ```sh
@@ -380,17 +381,41 @@ for one tag, but that does not prevent writes outside the workflow.
 The [README installer](../README.md#install) needs `curl` and `jq`. It
 installs the latest release, or the exact tag you pass with
 `sh -s -- --version vX.Y.Z` in place of `sh`. Pass `--tarball` the same way
-to choose a per-user install. Tarball installs need the runtime libraries
-listed below. Run the same command with the same install roots to upgrade.
+to choose a per-user install. Fedora Atomic uses a tarball by default.
+Tarball installs need the runtime libraries listed below. Run the same
+command with the same install roots to upgrade. If both installed clients
+already match the requested version, the installer skips the download.
 Close both clients before upgrading a tarball install. The installer
-switches both clients and desktop files to the new tarball at once. It stops if it finds an exact-tag install at those roots. Keep
-using the original installer for `--status` and recovery.
+switches both clients and desktop files to the new tarball at once.
+It stops a tarball install if it finds an exact-tag install at those
+roots. Keep using the original installer for `--status` and recovery.
+A system package install leaves per-user files in place and warns if they
+take precedence on `PATH`.
 
 The one-line installer has the same trust as a manual download from
-GitHub. It always checks SHA-256 and checks the manifest signature only
-when `cosign` is on `PATH`. With Cosign present, a failed signature check
-stops the install. For pinned tools and stricter offline verification, use
-the exact-tag installer below.
+GitHub. It checks SHA-256 for every package it downloads and checks the
+manifest signature only when `cosign` is on `PATH`. With Cosign present,
+a failed signature check stops the install. For pinned tools and stricter
+offline verification, use the exact-tag installer below.
+
+#### Remove a one-line tarball install
+
+Close both clients. Use the data root you installed into: `XDG_DATA_HOME`
+or `~/.local/share`. In that root, `.rex-ox-installer-v1/bin-root` records
+where the installer put the client links. Check targets with `readlink`.
+Remove these links only if their targets are inside
+`.rex-ox-installer-v1/current/` in that data root:
+
+- `rex-gui` and `rex-tui` in the recorded bin root.
+- `applications/io.github.zzwong.RexOx.desktop` in the data root.
+- `icons/hicolor/*/apps/io.github.zzwong.RexOx.png` in the data root.
+- `doc/rex-ox/THIRD-PARTY-NOTICES.txt` and `licenses/rex-ox/LICENSE` in
+  the data root.
+
+Then delete `.rex-ox-installer-v1` from the data root. Leave any other
+files in the bin and data roots. To switch to a system package, run the
+one-line installer again without `--tarball` after removing these links
+and the release store.
 
 ### Exact-tag installer
 
@@ -411,13 +436,14 @@ curl -q --proto '=https' --tlsv1.2 -fO \
 ```
 
 Stop if the download fails. Do not follow redirects or pipe this exact-tag
-installer into a shell. You trust GitHub and the project account that controls the tagged
-source. The installer script is unsigned. Signatures identify the workflow
-that signed the manifests. They cannot tell you whether the project account
-is compromised. Release notes remain editable even on immutable releases
-and can direct you to different downloads; follow the tagged source above
-if the notes differ. Starting on 2027-06-01 (00:00 UTC), this installer
-stops new installs and package verification; use a newer release or
+installer into a shell. You trust GitHub and the project account that
+controls the tagged source. The installer script is unsigned. Signatures
+identify the workflow that signed the manifests. They cannot tell you
+whether the project account is compromised. Release notes remain editable
+even on immutable releases and can direct you to different downloads.
+Follow the tagged source above if the notes differ. Starting on
+2027-06-01 (00:00 UTC), this installer stops new installs and package
+verification. Use a newer release or
 [build from source](building.md#building).
 
 Use system Python 3.11 or later with `cryptography`. The verifier needs

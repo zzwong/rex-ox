@@ -93,7 +93,7 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 ```
 
-The installer needs `curl` and `jq`. It uses a system package on x86-64 Ubuntu, Debian, and Fedora, and a per-user tarball on other glibc systems and on AArch64. It prints the versions of `rex-gui` and `rex-tui` after installation. Run the same command again to upgrade. See [One-line install](docs/releasing.md#one-line-install) for options and verification. You also need a Rex server.
+The installer needs `curl` and `jq`. It uses a system package on x86-64 Ubuntu, Debian, and Fedora. It uses a per-user tarball on Fedora Atomic, other glibc systems, and AArch64. It prints the versions of `rex-gui` and `rex-tui` after installation. Run the same command again to upgrade. See [One-line install](docs/releasing.md#one-line-install) for options and verification. You also need a Rex server.
 
 ### Arch Linux
 
