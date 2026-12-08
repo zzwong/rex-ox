@@ -425,7 +425,8 @@ class ReceiptTests(HandoffTest):
             (("candidate", "tar"), "../rex-ox-1.2.3-linux-x86_64.tar.gz", "candidate packages"),
             (("candidate", "deb_sha256"), "f" * 64, "candidate packages"),
             (("candidate", "tar_sha256"), "f" * 64, "candidate packages"),
-            (("fixture", "expected_api_revision"), 30.0, "Rex fixture"),
+            (("fixture", "expected_api_revision"), 30, "Rex fixture"),
+            (("fixture", "expected_api_revision"), 31.0, "Rex fixture"),
             (("fixture", "archive_sha256"), "a" * 64, "Rex fixture"),
             (("fixture", "lab_grid_sha256"), [], "lab_grid digest"),
             (("rows",), {}, "four unique"), (("rows", 0), False, "row object"),
@@ -1528,7 +1529,7 @@ class DraftTests(DraftFixture):
 
     def test_notes_require_the_documented_install_matrix(self):
         x86 = dict(arch="x86_64", glibc="2.38", qualification=receipt.qualification("x86_64"))
-        arm = dict(arch="aarch64", glibc="2.39", qualification=["ubuntu-24.04-tar-r30"])
+        arm = dict(arch="aarch64", glibc="2.39", qualification=["ubuntu-24.04-tar-r31"])
         with self.assertRaisesRegex(ValueError, "install checks do not match the verified package receipts"):
             self.draft.notes("1.2.3", self.approved, x86, arm)
 

@@ -50,7 +50,7 @@ set -eu
 [[ $* == '--pins amd64' ]]
 rex=$(sha256sum < "$FIXTURES/rex")
 archive=$(printf 'Fixture archive\n' | sha256sum)
-printf '1.0.1\t30\t%s\t%s\n' "${archive%% *}" "${rex%% *}"
+printf '1.0.1\t31\t%s\t%s\n' "${archive%% *}" "${rex%% *}"
 STUB
 tee "$work/bin/podman" >/dev/null <<'STUB'
 #!/usr/bin/env python3
@@ -157,6 +157,7 @@ assert (r["schema"], r["tag"], r["commit"]) == (1, "v" + os.environ["NEW"], os.e
 assert (r["github_run_id"], r["github_run_attempt"]) == (67890, 2)
 assert (r["baseline"]["tag"], r["baseline"]["commit"]) == ("v" + os.environ["OLD"], os.environ["OLD_SHA"])
 assert r["fixture"]["rex_server_version"] == "1.0.1"
+assert r["fixture"]["expected_api_revision"] == 31
 candidate = r["candidate"]
 for kind in ("deb", "tar"):
     assert candidate[f"{kind}_sha256"] == hashlib.sha256((root / "packages" / candidate[kind]).read_bytes()).hexdigest()

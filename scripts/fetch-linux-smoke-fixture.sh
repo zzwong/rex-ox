@@ -15,7 +15,7 @@ usage() {
 arch=$1
 if [[ $1 == --pins ]]; then arch=$2; fi
 rex_server_version=1.0.1
-api_revision=30
+api_revision=31
 case $arch in
     amd64)
         archive_sha=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac

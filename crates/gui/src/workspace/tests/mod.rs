@@ -851,9 +851,17 @@ pub(crate) async fn connect_test_peer(
 }
 
 pub(crate) async fn accept_test_peer(listener: &tokio::net::TcpListener, resumed: bool) -> TestPeer {
+    accept_test_peer_with_revision(listener, resumed, rex_core::control::API_REVISION).await
+}
+
+pub(crate) async fn accept_test_peer_with_revision(
+    listener: &tokio::net::TcpListener,
+    resumed: bool,
+    max_revision: u64,
+) -> TestPeer {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (stream, _) = listener.accept().await.unwrap();
-        accept_test_stream(stream, resumed).await
+        accept_test_stream_with_revision(stream, resumed, 1_048_576, "fixture", max_revision).await
     })
     .await
     .expect("test control handshake")
@@ -880,6 +888,16 @@ pub(super) async fn accept_test_stream_as<S: tokio::io::AsyncRead + tokio::io::A
     max_message_bytes: usize,
     client: &str,
 ) -> tokio_tungstenite::WebSocketStream<S> {
+    accept_test_stream_with_revision(stream, resumed, max_message_bytes, client, rex_core::control::API_REVISION).await
+}
+
+async fn accept_test_stream_with_revision<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S,
+    resumed: bool,
+    max_message_bytes: usize,
+    client: &str,
+    max_revision: u64,
+) -> tokio_tungstenite::WebSocketStream<S> {
     use futures::{SinkExt, StreamExt};
     use rex_core::control::CONTROL_SUBPROTOCOL;
     use tokio_tungstenite::tungstenite::{
@@ -896,7 +914,7 @@ pub(super) async fn accept_test_stream_as<S: tokio::io::AsyncRead + tokio::io::A
     .unwrap();
     let hello = socket.next().await.unwrap().unwrap().into_text().unwrap();
     let hello: Value = serde_json::from_str(&hello).unwrap();
-    let revision = hello["api_revision"].as_u64().unwrap();
+    let revision = hello["api_revision"].as_u64().unwrap().min(max_revision);
     let welcome = json!({
         "type": "welcome", "protocol": CONTROL_SUBPROTOCOL,
         "api_revision": revision, "api_min_revision": revision, "api_server_revision": revision,

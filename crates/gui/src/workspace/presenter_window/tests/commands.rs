@@ -1094,7 +1094,7 @@ fn pane_window_titles_and_restore_are_scoped_to_each_loan() {
     });
 }
 
-fn public_pane_window_menu(revision: &str, test: &str) {
+fn public_pane_window_menu(revision: &str, expected_enabled: bool, test: &str) {
     use crate::workspace::tests::with_terminal_forward_fixture;
     with_terminal_forward_fixture(module_path!(), test, "/fixture/session.sock", revision, |fixture| {
         let mut view = commands_view(true);
@@ -1124,7 +1124,7 @@ fn public_pane_window_menu(revision: &str, test: &str) {
                 (row.enabled, row.reason, index, entries)
             };
             let (enabled, reason, index, entries) = menu(ws, TARGET);
-            assert_eq!(enabled, revision == "30");
+            assert_eq!(enabled, expected_enabled);
             if !enabled {
                 assert_eq!(reason, Some("Requires addressed keys"));
                 // Even a shortcut that skips disabled menu rows must pass the public guard.
@@ -1151,12 +1151,12 @@ fn public_pane_window_menu(revision: &str, test: &str) {
 
 #[::core::prelude::v1::test]
 fn public_pane_window_menu_opens_an_eligible_float_only() {
-    public_pane_window_menu("30", "public_pane_window_menu_opens_an_eligible_float_only");
+    public_pane_window_menu("31", true, "public_pane_window_menu_opens_an_eligible_float_only");
 }
 
 #[::core::prelude::v1::test]
 fn public_pane_window_menu_and_dispatch_refuse_without_addressed_keys() {
-    public_pane_window_menu("29", "public_pane_window_menu_and_dispatch_refuse_without_addressed_keys");
+    public_pane_window_menu("29", false, "public_pane_window_menu_and_dispatch_refuse_without_addressed_keys");
 }
 
 #[::core::prelude::v1::test]

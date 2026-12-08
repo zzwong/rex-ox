@@ -516,7 +516,7 @@ pub const CONTROL_SUBPROTOCOL: &str = "rex.control.v1";
 /// `rex.ui` call and waits for `client.reply`, so a client that offers r17
 /// or newer has to answer every one of them. See [`crate::prompt`].
 pub const API_MIN_REVISION: u64 = 20;
-pub const API_REVISION: u64 = 30;
+pub const API_REVISION: u64 = 31;
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The message limit every server allows, for a welcome that doesn't say.
@@ -2073,17 +2073,29 @@ pub(crate) mod tests {
 
     #[test]
     fn stable_server_selects_only_the_highest_qualified_revision() {
-        for (cap, selected) in [(None, 30), (Some("28"), 28), (Some("29"), 29), (Some("27"), 27), (Some("20"), 20)] {
+        for (cap, selected) in [
+            (None, 31),
+            (Some("31"), 31),
+            (Some("30"), 30),
+            (Some("29"), 29),
+            (Some("28"), 28),
+            (Some("27"), 27),
+            (Some("20"), 20),
+        ] {
             let offer = offered_revision(cap);
             assert_eq!(offer, selected, "cap {cap:?}");
             let w = welcome(selected, 0, 31, "fixture", false);
             assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected);
         }
-        for cap in ["19", "31", "1000", "invalid"] {
-            assert_eq!(offered_revision(Some(cap)), 30);
+        for cap in ["19", "32", "1000", "invalid"] {
+            assert_eq!(offered_revision(Some(cap)), 31);
         }
-        let wrong = welcome(31, 0, 31, "fixture", false);
+        let wrong = welcome(32, 0, 32, "fixture", false);
         assert!(parse_welcome(&wrong.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
+
+        let older = welcome(27, 0, 27, "fixture", false);
+        let info = parse_welcome(&older.to_string(), offered_revision(None)).unwrap().info;
+        assert_eq!((info.revision, info.server_min_revision, info.server_max_revision), (27, 0, 27));
     }
 
     #[test]
@@ -2126,7 +2138,7 @@ pub(crate) mod tests {
         assert_eq!(unqualified_server_revision(&err), Some(19));
         let message = err.to_string();
         assert!(message.contains("server advertises r19–r19 and selected r19"));
-        assert!(message.contains("supports r20–r30"));
+        assert!(message.contains("supports r20–r31"));
         assert!(message.contains("Use a compatible Rex client or server build"));
     }
 
@@ -2261,8 +2273,8 @@ pub(crate) mod tests {
             let hello: Value = serde_json::from_str(&msg).unwrap();
             assert_eq!(hello["client"]["kind"], "other");
             assert_eq!(hello["api_min_revision"], 20);
-            assert_eq!(hello["api_revision"], 30);
-            ws.send(Message::text(welcome(30, 0, 31, "fixture", false).to_string())).await.unwrap();
+            assert_eq!(hello["api_revision"], 31);
+            ws.send(Message::text(welcome(31, 0, 31, "fixture", false).to_string())).await.unwrap();
         });
         let (_ctl, mut events) = Control::connect_observer(&endpoint, "observer").await.unwrap();
         peer.await.unwrap();
@@ -2488,7 +2500,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn generic_requests_and_sends_keep_private_lookups_off_the_wire() {
-        for revision in [20, 30] {
+        for revision in [20, 30, 31] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let peer = async {
@@ -2585,7 +2597,7 @@ pub(crate) mod tests {
             let lookup = ctl.request_program_resume(connection, "s", "b1").unwrap();
             assert!(matches!(
                 ctl.pending.lock().unwrap().values().next(),
-                Some(PendingReply { answer: PendingAnswer::ProgramResume { revision: 30, .. }, .. })
+                Some(PendingReply { answer: PendingAnswer::ProgramResume { revision: 31, .. }, .. })
             ));
             let details = lookup.await.unwrap();
             assert_eq!(details.records[0].program.as_deref(), Some("resume-demo"));

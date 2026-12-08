@@ -32,7 +32,7 @@ DEB_GUESTS = {
 }
 REX_FIXTURE = {
     "rex_server_version": "1.0.1",
-    "expected_api_revision": 30,
+    "expected_api_revision": 31,
     "archive_sha256": "5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac",
     "elf_sha256": "302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f",
 }
@@ -281,7 +281,7 @@ def verify_deb_qualification(raw, source, digests):
 
 
 def qualification(arch):
-    tests = ["ubuntu-24.04-tar-r30"]
+    tests = ["ubuntu-24.04-tar-r31"]
     if arch == "aarch64":
         tests.append("ubuntu-24.04-tar-r20")
     else:

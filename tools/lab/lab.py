@@ -272,7 +272,7 @@ def display_env(lab: Lab) -> dict:
 
 
 API_MIN_REVISION = 20
-API_MAX_REVISION = 30
+API_MAX_REVISION = 31
 
 
 def api_revision(value: str) -> int:

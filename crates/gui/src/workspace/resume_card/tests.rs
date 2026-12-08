@@ -24,7 +24,7 @@ fn assert_no_environment(text: &str) {
 }
 
 #[test]
-fn r31_details_render_metadata_and_only_deliberately_reveal_arguments_at_r30() {
+fn r31_details_render_metadata_and_only_deliberately_reveal_arguments() {
     use std::time::{Duration, Instant};
 
     use futures::{SinkExt, StreamExt};
@@ -54,7 +54,7 @@ fn r31_details_render_metadata_and_only_deliberately_reveal_arguments_at_r30() {
 
     with_test_clipboard_workspace(
         module_path!(),
-        "r31_details_render_metadata_and_only_deliberately_reveal_arguments_at_r30",
+        "r31_details_render_metadata_and_only_deliberately_reveal_arguments",
         |workspace, app| {
             let fixture = rex_core::program_resume::stable_r31_fixture();
             let reply = &fixture["direct_reply"];
@@ -72,7 +72,7 @@ fn r31_details_render_metadata_and_only_deliberately_reveal_arguments_at_r30() {
                 );
                 (control.unwrap().0, peer)
             });
-            assert_eq!(ctl.connection_info().unwrap().revision, 30);
+            assert_eq!(ctl.connection_info().unwrap().revision, 31);
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, _| {

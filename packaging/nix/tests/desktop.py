@@ -226,8 +226,8 @@ def prompt_check(wid, client, route, session_id, wire, prior_prompt: str):
     assert int(machine.succeed(user("xdotool", "getactivewindow")).strip()) == int(wid, 16)
     audit = machine.succeed(command("cat", wire))
     revisions = re.findall(r"\bcontrol down welcome r(\d+)\b", audit)
-    assert revisions and set(revisions) == {"30"}, f"Expected r30 for {client} over {route}; got {revisions}"
-    print(f"{client} over {route}: Rex Server 1.0.1 negotiated r30; {marker} and {prompt} visible and captured.")
+    assert revisions and set(revisions) == {"31"}, f"Expected r31 for {client} over {route}; got {revisions}"
+    print(f"{client} over {route}: Rex Server 1.0.1 negotiated r31; {marker} and {prompt} visible and captured.")
     return prompt
 
 

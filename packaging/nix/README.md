@@ -193,7 +193,7 @@ The test builds and rebuilds the recipe offline in a fresh NixOS guest.
 It checks the launcher, icons, and each client's version and commit, then
 launches **Rex Ox** from its desktop entry and `rex-tui` in a terminal.
 Both clients must show a command result and a new prompt in `nix-demo` at
-API revision 30, first over a Unix socket and then over SSH with strict
+API revision 31, first over a Unix socket and then over SSH with strict
 host-key checking. The test also checks cancellation and import through
 the GTK file chooser portal.
 

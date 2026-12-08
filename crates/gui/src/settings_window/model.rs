@@ -2416,7 +2416,8 @@ mod tests {
             .compatibility()
         };
         let ready = |negotiated_revision| compatible(31, negotiated_revision);
-        assert_eq!(compatible(31, Some(30)), ServerCompatibility::Full);
+        assert_eq!(compatible(31, Some(31)), ServerCompatibility::Full);
+        assert_eq!(compatible(31, Some(30)), ServerCompatibility::Limited(30));
         assert_eq!(compatible(31, Some(28)), ServerCompatibility::Limited(28));
         assert_eq!(compatible(27, Some(27)).label(), "Compatible with fewer features (API r27)");
         let unavailable = |unqualified_revision| {
