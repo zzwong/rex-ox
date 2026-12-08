@@ -73,7 +73,7 @@ jobs:
       - name: Install native build dependencies
         run: scripts/native-release-cache.sh packages
 
-      - name: Build and smoke-test the native AArch64 tarball at r30 and r20
+      - name: Build and smoke-test the native AArch64 tarball at r31 and r20
         run: |
           umask 022
           scratch=$(mktemp -d /var/tmp/rex-pkg.XXXXXX)
@@ -90,11 +90,11 @@ jobs:
           checksum=$(sha256sum -- "$archive")
           printf '\n### AArch64 tarball\n\nCheckout: %s\n\nBuild revision: %s\n\nTarball SHA-256: %s\n\nglibc floor: %s\n' \
             "$sha" "$commit" "${checksum%% *}" "$glibc" | tee -a "$GITHUB_STEP_SUMMARY"
-          env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh \
+          env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh \
             --native --rex "$scratch/rex" "$archive" "$version" "$commit" "$triple"
           SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
             --native --rex "$scratch/rex" "$archive" "$version" "$commit" "$triple"
-          printf '\nBoth clients passed at r30 and at client-capped r20 on Rex Server 1.0.1.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '\nBoth clients passed at r31 and at client-capped r20 on Rex Server 1.0.1.\n' >> "$GITHUB_STEP_SUMMARY"
 
   fedora-runtime:
     name: Fedora 44 installed RPM rehearsal

@@ -118,8 +118,8 @@ def notes(version, commit, x86_receipt, arm_receipt):
     # A change to package qualification must not silently change what the notes claim.
     install_checks = {
         "x86_64": ["debian-13-deb-fresh", "debian-13-deb-upgrade", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
-                   "ubuntu-24.04-deb-regression", "ubuntu-24.04-deb-upgrade", "ubuntu-24.04-tar-r30"],
-        "aarch64": ["ubuntu-24.04-tar-r20", "ubuntu-24.04-tar-r30"],
+                   "ubuntu-24.04-deb-regression", "ubuntu-24.04-deb-upgrade", "ubuntu-24.04-tar-r31"],
+        "aarch64": ["ubuntu-24.04-tar-r20", "ubuntu-24.04-tar-r31"],
     }
     for source_receipt in (x86_receipt, arm_receipt):
         if sorted(source_receipt["qualification"]) != install_checks[source_receipt["arch"]]:
@@ -142,8 +142,8 @@ Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0`
 
 | Package | Minimum client glibc | Checks passed on this build |
 |---|---|---|
-| x86-64 tarball | {x86_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r30 |
-| AArch64 tarball | {arm_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r30 and with a client cap at r20 |
+| x86-64 tarball | {x86_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 |
+| AArch64 tarball | {arm_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 and with a client cap at r20 |
 | Fedora x86-64 RPM | {x86_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
 | amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the source-built `v1.0.0` baseline on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
 

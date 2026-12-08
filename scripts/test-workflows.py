@@ -121,7 +121,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('>> "$GITHUB_STEP_SUMMARY"', nixos)
         arm = jobs["native-arm"]
         self.assertIn('scripts/test-linux-package-runtime.sh --native --prepare "$triple"', arm)
-        self.assertIn("env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh", arm)
+        self.assertIn("env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh", arm)
         self.assertIn("SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh", arm)
         self.assertEqual(arm.count('--native --rex "$scratch/rex" "$archive" "$version" "$commit" "$triple"'), 2)
         self.assertIn('scripts/fetch-linux-smoke-fixture.sh arm64 "$scratch/rex"', arm)

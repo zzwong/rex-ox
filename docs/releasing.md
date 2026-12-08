@@ -210,7 +210,7 @@ Use this review in both modes:
    Ubuntu 24.04 runners and finished in the same attempt. The x86-64 job
    qualifies its tarball, Fedora 44 RPM and amd64 Debian package. The
    AArch64 job qualifies its tarball. Both tarballs exercise Rex Server
-   1.0.1 at r30; AArch64 also tests with a
+   1.0.1 at r31; AArch64 also tests with a
    client cap at r20. The Debian gate requires fresh install and upgrade
    rows on Ubuntu 24.04 and Debian 13 plus an Ubuntu regression check.
    It binds the exact x86-64 tarball and `.deb` digests to those results.

@@ -166,7 +166,7 @@ case ${1:-} in
         rm -rf -- "$stage"
         commit=$(git rev-parse --short=7 HEAD)
         printf '%s\n' "$commit" > "$work/short-commit"
-        env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh \
+        env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh \
             --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
         if [[ $ARCH == aarch64 ]]; then
             SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
