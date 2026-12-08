@@ -35,7 +35,7 @@ class WorkflowTests(unittest.TestCase):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
         self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH})
         for path, runners in ((CI, [runner] * 2),
-                              (PREVIEW, ["ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3),
+                              (PREVIEW, ["${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3),
                               (PACKAGE, [runner])):
             text = path.read_text()
             with self.subTest(workflow=path.name):
@@ -84,14 +84,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^      (\w+):$", triggers, re.M), ["qualification"])
         self.assertIn("        type: choice\n        default: preview\n", triggers)
         self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M),
-                         ["preview", "native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop"])
+                         ["preview", "native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop", "release-build"])
         self.assertIn("\npermissions:\n  contents: read\n  actions: read\n", triggers)
         sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
         jobs = dict(zip(sections[1::2], sections[2::2], strict=True))
-        self.assertEqual(set(jobs), {"package-x86_64", "native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop"})
+        self.assertEqual(set(jobs), {"package-x86_64", "native-arm", "fedora-runtime", "debian-runtime",
+                                     "nixos-desktop", "release-build"})
         for name, selector in (("package-x86_64", "preview"), ("native-arm", "native-arm"),
                                ("fedora-runtime", "fedora-runtime"), ("debian-runtime", "debian-runtime"),
-                               ("nixos-desktop", "nixos-desktop")):
+                               ("nixos-desktop", "nixos-desktop"), ("release-build", "release-build")):
             self.assertIn("    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'"
                           f" && inputs.qualification == '{selector}'\n", jobs[name])
         preview = jobs.pop("package-x86_64")
@@ -103,6 +104,8 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn("upload-artifact", job)
             self.assertEqual(job.count("cache: false"), 1)
             self.assertNotIn("setup-rust-toolchain@", job)  # It resolves a cache action even with caching off.
+            if name == "release-build":
+                continue  # This job shares the signed build script instead of preparing a preview build.
             self.assertIn("scripts/ci.sh rust", job)
             self.assertIn("rustup component add rust-docs", job)
             self.assertIn("scripts/native-release-cache.sh packages", job)
@@ -137,6 +140,31 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('-v "$scratch:/in:ro"', smoke_run)
         self.assertIn("/src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid", smoke_run)
         self.assertIn('"/in/rpms/$rpm"', smoke_run)
+
+    def test_release_build_dry_run_runs_only_measurement_and_local_checks(self):
+        job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  release-build:\n", 1)[1], maxsplit=1)[0]
+        header, steps = job.split("    steps:\n", 1)
+        self.assertEqual(re.findall(r"(?m)^          - arch: (\w+)\n            runner: (\S+)$", header),
+                         [("x86_64", "ubuntu-24.04"), ("aarch64", "ubuntu-24.04-arm")])
+        self.assertIn("      fail-fast: false\n", header)
+        self.assertIn("      ARCH: ${{ matrix.arch }}\n", header)
+        self.assertIn("      PACKAGE_SHA: ${{ github.sha }}\n", header)
+        self.assertIn("      HOSTED_RELEASE_DRY_RUN: 'true'\n", header)
+        self.assertNotRegex(job, r"environment:|\bneeds:|vars\.|upload-artifact|github\.token|\breceipt\b")
+        checkout, check, mise, setup, tar, rpm, notices = re.split(r"(?m)^      - ", steps)[1:]
+        self.assertRegex(checkout, r"^uses: actions/checkout@[0-9a-f]{40} # v\d")
+        self.assertIn("ref: ${{ github.sha }}\n", checkout)
+        self.assertIn("persist-credentials: false\n", checkout)
+        release_mise = BUILD.read_text().split("    - uses: jdx/mise-action@", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual([line.strip() for line in mise.strip().splitlines()],
+                         [line.strip() for line in ("uses: jdx/mise-action@" + release_mise).splitlines()])
+        self.assertIn('VERSION=$(scripts/package-linux.sh --version)', check)
+        self.assertIn(">> \"$GITHUB_ENV\"", check)
+        self.assertEqual(re.findall(r"scripts/release/build-hosted\.sh (\S+)", steps),
+                         ["check", "setup", "tar", "rpm", "notices"])
+        self.assertIn("if: matrix.arch == 'x86_64'", rpm)
+        self.assertNotRegex(checkout + check + mise + setup + tar + notices, r"(?m)^ {8}if:")
+        self.assertNotIn("HOSTED_RELEASE_DRY_RUN", DISPATCH.read_text() + BUILD.read_text())
 
     def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
         job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1], maxsplit=1)[0]

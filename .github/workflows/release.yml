@@ -13,6 +13,7 @@ on:
           - fedora-runtime
           - debian-runtime
           - nixos-desktop
+          - release-build
 
 permissions:
   contents: read
@@ -22,6 +23,59 @@ jobs:
   package-x86_64:
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'preview'
     uses: ./.github/workflows/package-linux.yml
+
+  release-build:
+    name: Release build dry run (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'release-build'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+      PACKAGE_SHA: ${{ github.sha }}
+      HOSTED_RELEASE_DRY_RUN: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check the runner and clean checkout
+        run: |
+          VERSION=$(scripts/package-linux.sh --version)
+          export VERSION
+          bash scripts/release/build-hosted.sh check
+          printf 'VERSION=%s\n' "$VERSION" >> "$GITHUB_ENV"
+
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.12
+          cache: false
+
+      - name: Install the pinned Rust toolchain, rust-docs and build dependencies
+        run: bash scripts/release/build-hosted.sh setup
+
+      - name: Build and smoke-test the native tarball
+        run: exec bash scripts/release/build-hosted.sh tar
+
+      - name: Wrap and qualify the Fedora RPM
+        if: matrix.arch == 'x86_64'
+        run: bash scripts/release/build-hosted.sh rpm
+
+      - name: Check the packaged legal files
+        run: bash scripts/release/build-hosted.sh notices
 
   native-arm:
     name: Native AArch64 tarball rehearsal

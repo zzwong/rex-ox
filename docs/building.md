@@ -301,11 +301,15 @@ that branch. Under **Package check to run on this branch**, choose
 `preview` for the x86-64 tarball and Fedora RPM install smoke checks,
 `native-arm` for the native AArch64 tarball, `fedora-runtime` for an
 installed RPM runtime check, `debian-runtime` for the Debian install and
-upgrade matrix, or `nixos-desktop` for the local Nix recipe. On a
-non-`main` branch, `preview` can reuse an exact package from that branch
-and retest it. On `main`, `preview` builds fresh packages. The other
+upgrade matrix, `nixos-desktop` for the local Nix recipe, or `release-build`
+to time the hosted release build without signing or uploading packages.
+On a non-`main` branch, `preview` can reuse an exact package from that
+branch and retest it. On `main`, `preview` builds fresh packages. The other
 checks build without restoring an Actions build or package cache. None
 publishes release assets or replaces qualification on a protected tag.
+
+To compare build times, dispatch `release-build` on `main` the same day.
+Check the runner hardware in both job summaries before comparing times.
 
 With Freedesktop Platform and SDK 26.08 installed, run
 `python3 -I -B scripts/package-flatpak.py TARBALL SHA256 OUTPUT_DIR` to
