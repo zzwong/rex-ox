@@ -56,6 +56,14 @@ ships in source archives, not in the Linux packages. The replacement English
 prose is original rex-ox work under the root [MIT licence](../LICENSE). The
 retained GPUI example source uses [Apache-2.0](../vendor/gpui-pre/LICENSE-APACHE).
 
+Current packages ship the root licences for `aws-lc-rs` and `aws-lc-sys`,
+plus the bundled AWS-LC and Fiat Crypto licence files. The Jitter Entropy
+notice retains the BSD-3-Clause text and source attributions from the exact
+`aws-lc-sys` archive. `ring` remains a build dependency through the
+`ghostty-vt-sys` downloader and is absent from both Linux release
+inventories. MIT-0 is an alternative in AWS-LC's upstream terms; the RPM
+uses the Apache-2.0 option. The RPM `License:` tag does not change.
+
 Current packages omit the KDE Blur fallback and its generated bindings.
 The normal Linux release graphs no longer include
 `wayland-protocols-plasma`. This does not change the terms for older binaries

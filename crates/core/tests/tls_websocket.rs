@@ -6,11 +6,13 @@ use rex_core::{
     server::{open_ws, open_ws_limited},
 };
 use rustls::{
-    ServerConfig,
+    NamedGroup, ServerConfig,
+    crypto::{SupportedKxGroup, aws_lc_rs},
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    server::Acceptor,
 };
 use tokio::{net::TcpListener, process::Command, time::timeout};
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tokio_tungstenite::{
     accept_hdr_async,
     tungstenite::handshake::server::{Request, Response},
@@ -19,14 +21,43 @@ use tokio_tungstenite::{
 const CASE: &str = "REX_TEST_TLS_WEBSOCKET_CASE";
 
 #[tokio::test]
+async fn websocket_offers_hybrid_key_exchange_first() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("https://{}", listener.local_addr().unwrap());
+    let client = open_ws(&address, "/api/control", CONTROL_SUBPROTOCOL);
+    let peer = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await.unwrap();
+        // Check the client's offer before the peer picks a group.
+        assert_eq!(
+            start.client_hello().named_groups().and_then(|groups| groups.first()),
+            Some(&NamedGroup::X25519MLKEM768),
+        );
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            () = peer => (),
+            _ = client => panic!("the WebSocket client finished before the peer saw ClientHello"),
+        }
+    })
+    .await
+    .expect("the peer did not receive ClientHello");
+}
+
+#[tokio::test]
 async fn websocket_certificate_roots() {
     if let Ok(case) = std::env::var(CASE) {
         let expected = match case.as_str() {
-            "file" | "dir" | "partial" => None,
+            "file" | "hybrid-file" | "classical-file" | "dir" | "partial" => None,
             "default" | "unreadable" => Some("UnknownIssuer"),
             _ => panic!("unknown test case: {case}"),
         };
-        check_connections(expected).await;
+        let only_group = match case.as_str() {
+            "hybrid-file" => Some(aws_lc_rs::kx_group::X25519MLKEM768),
+            "classical-file" => Some(aws_lc_rs::kx_group::X25519),
+            _ => None,
+        };
+        check_connections(expected, only_group).await;
         return;
     }
 
@@ -35,6 +66,8 @@ async fn websocket_certificate_roots() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls");
     for (case, file, dir) in [
         ("file", Some("ca/root.pem"), None),
+        ("hybrid-file", Some("ca/root.pem"), None),
+        ("classical-file", Some("ca/root.pem"), None),
         ("dir", None, Some("ca")),
         ("partial", Some("missing.pem"), Some("ca")),
         ("unreadable", Some("missing.pem"), Some("missing-dir")),
@@ -65,10 +98,19 @@ async fn websocket_certificate_roots() {
     }
 }
 
-async fn check_connections(expected: Option<&str>) {
+async fn check_connections(expected: Option<&str>, only_group: Option<&'static dyn SupportedKxGroup>) {
     let leaf = CertificateDer::from_pem_slice(include_bytes!("fixtures/tls/loopback.pem")).unwrap();
     let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/tls/loopback-key.pem")).unwrap();
-    let config = ServerConfig::builder().with_no_client_auth().with_single_cert(vec![leaf], key).unwrap();
+    let builder = if let Some(group) = only_group {
+        let provider = rustls::crypto::CryptoProvider { kx_groups: vec![group], ..aws_lc_rs::default_provider() };
+        // Keep TLS 1.3 so the test changes the group without changing the TLS version.
+        ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+    } else {
+        ServerConfig::builder()
+    };
+    let config = builder.with_no_client_auth().with_single_cert(vec![leaf], key).unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
 
     for scheme in ["https", "wss"] {

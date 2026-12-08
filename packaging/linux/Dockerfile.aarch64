@@ -31,6 +31,10 @@ RUN set -eux; \
 ENV PATH=/opt/rex-rust/bin:/opt/rex-zig:$PATH \
     ZIG=/opt/rex-zig/zig \
     CARGO_BUILD_TARGET=aarch64-unknown-linux-gnu \
+    AWS_LC_SYS_USE_SYSTEM=0 \
+    AWS_LC_SYS_USE_SYSTEM_aarch64_unknown_linux_gnu=0 \
+    AWS_LC_SYS_STATIC=1 \
+    AWS_LC_SYS_STATIC_aarch64_unknown_linux_gnu=1 \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/aarch64-linux-gnu-gcc-13 \
     CC_aarch64_unknown_linux_gnu=/usr/bin/aarch64-linux-gnu-gcc-13 \
     CXX_aarch64_unknown_linux_gnu=/usr/bin/aarch64-linux-gnu-g++-13 \
