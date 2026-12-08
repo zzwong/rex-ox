@@ -146,7 +146,7 @@ Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0`
 | x86-64 tarball | {x86_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 |
 | AArch64 tarball | {arm_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 and with a client cap at r20 |
 | Fedora x86-64 RPM | {x86_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
-| amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` package on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
+| amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
 
 The glibc versions describe the client binaries. The RPM and Debian package managers also check system dependencies. There is no AArch64 RPM or Debian package. The desktop checks use X11 in containers; they do not qualify Wayland or hardware rendering.
 

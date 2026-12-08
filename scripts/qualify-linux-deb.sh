@@ -75,7 +75,8 @@ for pair in "$old:$old_deb" "$new:$new_deb"; do
 done
 
 # The guests compare tarball files; AppStream XML is only in the .deb, so check it against Git here.
-python3 -I - "$src" "$old_sha" "$packages/$old_deb" "$new_sha" "$packages/$new_deb" <<'PY'
+python3 -I -B - "$src" "$baseline_tag" "$old_sha" "$packages/$old_deb" "$old_deb_sha" \
+    "$old_tar" "$old_tar_sha" "$new_sha" "$packages/$new_deb" <<'PY'
 from pathlib import Path
 import subprocess
 import sys
@@ -108,7 +109,17 @@ def check_appstream(src, commit, deb):
         raise ValueError("missing AppStream XML member")
 
 
-src, old_sha, old_deb, new_sha, new_deb = sys.argv[1:]
+src, tag, old_sha, old_deb, deb_sha, old_tar, tar_sha, new_sha, new_deb = sys.argv[1:]
+sys.path.insert(0, str(Path(src) / "scripts/release"))
+from deb_baseline import load_pins
+
+try:
+    if load_pins() != dict(tag=tag, commit=old_sha, deb=Path(old_deb).name, deb_sha256=deb_sha,
+                           tar=old_tar, tar_sha256=tar_sha):
+        raise ValueError("The baseline inputs do not match the published release pins.")
+except (OSError, ValueError) as error:
+    sys.exit(f"qualify-linux-deb: {error}")
+
 for commit, deb in ((old_sha, old_deb), (new_sha, new_deb)):
     try:
         check_appstream(src, commit, deb)

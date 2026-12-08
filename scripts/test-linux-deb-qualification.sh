@@ -38,6 +38,23 @@ old_sha=$(git -C "$SOURCE" rev-parse "refs/tags/v$OLD^{commit}")
 new_sha=$(git -C "$SOURCE" rev-parse HEAD)
 git -C "$SOURCE" tag --no-sign v0.9.3 "$new_sha"
 export OLD_SHA=$old_sha NEW_SHA=$new_sha
+mkdir "$SOURCE/scripts/release"
+cp -- "$here/release/deb_baseline.py" "$SOURCE/scripts/release/"
+python3 -I -B - "$work" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+old = os.environ["OLD"]
+pins = dict(tag=f"v{old}", commit=os.environ["OLD_SHA"],
+            deb=f"rex-ox_{old}-1_amd64.deb", tar=f"rex-ox-{old}-linux-x86_64.tar.gz")
+for kind in ("deb", "tar"):
+    pins[f"{kind}_sha256"] = hashlib.sha256((root / "packages" / pins[kind]).read_bytes()).hexdigest()
+(root / "source/scripts/release/deb-baseline-v1.json").write_text(json.dumps(pins))
+PY
 
 for name in rex lab_grid; do
     printf 'Fixture %s\n' "$name" > "$work/fixtures/$name"
@@ -177,11 +194,8 @@ assert r["regression"]["status"] == "pass"
 spec = importlib.util.spec_from_file_location("package_receipt", sys.argv[2])
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
-old, tag = os.environ["OLD"], "v" + os.environ["OLD"]
-deb, tar = f"rex-ox_{old}-1_amd64.deb", f"rex-ox-{old}-linux-x86_64.tar.gz"
-receipt.load_pins = lambda: dict(tag=tag, commit=os.environ["OLD_SHA"], deb=deb, tar=tar,
-                                deb_sha256=hashlib.sha256((root / "packages" / deb).read_bytes()).hexdigest(),
-                                tar_sha256=hashlib.sha256((root / "packages" / tar).read_bytes()).hexdigest())
+pins = root / "source/scripts/release/deb-baseline-v1.json"
+receipt.load_pins = lambda: json.loads(pins.read_bytes())
 receipt.REX_FIXTURE |= {
     "archive_sha256": hashlib.sha256(b"Fixture archive\n").hexdigest(),
     "elf_sha256": hashlib.sha256((root / "fixtures/rex").read_bytes()).hexdigest(),
@@ -198,6 +212,13 @@ rejects image-pin 'Pinned reference is missing from RepoDigests'
 rejects image-platform 'Unexpected platform for ubuntu'
 rejects failed-row 'debian upgrade exited with status 7'
 rejects missing-marker 'missing completion marker'
+
+# Keep the baseline filename but substitute bytes outside the pin.
+old_tar="$work/packages/rex-ox-$OLD-linux-x86_64.tar.gz"
+cp -- "$old_tar" "$work/original-baseline-tarball"
+printf 'Different fixture bytes\n' > "$old_tar"
+rejects baseline-digest 'The baseline inputs do not match the published release pins.'
+mv -- "$work/original-baseline-tarball" "$old_tar"
 
 # Keep the candidate package identity but substitute the baseline XML.
 cp -- "$work/$OLD/usr/share/metainfo/$meta" "$work/$NEW/usr/share/metainfo/$meta"
