@@ -55,7 +55,7 @@ def rust_tokens(text):
             yield token
 
 
-def rust_paths(source, text):
+def rust_paths(root, source, text):
     tokens = list(rust_tokens(text))
     count = len(tokens)
     tokens.extend([""] * 11)
@@ -73,6 +73,17 @@ def rust_paths(source, text):
                 and tokens[start + 9:start + 11] == [")", end]
             ):
                 yield "../assets/glyphs/"
+                continue
+            # Mark keys select filenames under the GUI's own assets.
+            if (
+                source == "crates/gui/src/marks.rs" and token == "include_bytes"
+                and tokens[start:start + 11] == ["concat", "!", "(", '"../assets/marks/"', ",", "$", "key",
+                                                ",", '".svg"', ")", end]
+            ):
+                directory = "../assets/marks/"
+                yield directory
+                for svg in sorted((root / Path(source).parent / directory).glob("*.svg")):
+                    yield directory + svg.name
                 continue
             # The build script renders only from scripts/ inputs, which take the full scope.
             if (source == "crates/gui/src/updates/install.rs"
@@ -129,7 +140,7 @@ def unexpected_inputs(root, source):
         if isinstance(build, str):
             paths.append(build)
     else:
-        paths = rust_paths(source, text)
+        paths = rust_paths(root, source, text)
     for path in paths:
         if path is None:
             yield f"{source}: use a literal path or review this computed input for CI scopes"
@@ -162,6 +173,8 @@ class ScopeInputs(unittest.TestCase):
             ("crates/tui/src/test.rs", 'include!("../../gui/src/test.rs");'),
             ("crates/tui/src/test.rs", '#[cfg_attr(test, path = "../../../tools/lab/fixture.rs")] mod fixture;'),
             ("crates/tui/src/test.rs", 'include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../gui/fixture"));'),
+            ("crates/tui/src/test.rs", 'include_bytes!(concat!("../assets/marks/", $key, ".svg"));'),
+            ("crates/gui/src/marks.rs", 'include_bytes!(concat!("../../core/", $key, ".svg"));'),
             ("crates/tui/Cargo.toml", '[target."cfg(unix)".dev-dependencies.extra]\npath = "../gui"'),
             ("crates/tui/Cargo.toml", '[package]\nbuild = "../../tools/lab/build.rs"'),
             ("Cargo.toml", '[workspace.dependencies]\nextra = { path = "crates/tui" }'),
@@ -174,6 +187,27 @@ class ScopeInputs(unittest.TestCase):
                     file.parent.mkdir(parents=True, exist_ok=True)
                     file.write_text(text)
                     self.assertEqual(1, len(list(unexpected_inputs(root, source))))
+
+    def test_computed_mark_include_checks_svg_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = "crates/gui/src/marks.rs"
+            (root / source).parent.mkdir(parents=True)
+            (root / source).write_text('include_bytes!(concat!("../assets/marks/", $key, ".svg"));')
+            mark = root / "crates/gui/assets/marks/fixture.svg"
+            mark.parent.mkdir(parents=True)
+            mark.touch()
+            self.assertEqual([], list(unexpected_inputs(root, source)))
+
+            mark.unlink()
+            external = root / "tools/lab/fixture.svg"
+            external.parent.mkdir(parents=True)
+            external.touch()
+            mark.symlink_to(external)
+            self.assertEqual(
+                [f"{source}: '../assets/marks/fixture.svg' is outside the allowed CI inputs"],
+                list(unexpected_inputs(root, source)),
+            )
 
     def test_local_inputs_and_comments_are_allowed(self):
         with tempfile.TemporaryDirectory() as directory:

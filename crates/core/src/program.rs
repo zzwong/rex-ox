@@ -10,74 +10,58 @@
 
 use serde_json::Value;
 
+mod catalog;
 pub mod status;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Program {
-    Aider,
-    Amp,
-    Antigravity,
-    ClaudeCode,
-    Codex,
-    Copilot,
-    CursorAgent,
-    GeminiCli,
-    Herdr,
-    OpenCode,
-    Pi,
-    QwenCode,
+struct ProgramSpec {
+    key: &'static str,
+    name: &'static str,
+    names: &'static [&'static str],
+    agent: bool,
 }
 
+macro_rules! define_programs {
+    ($(
+        $variant:ident => { key: $key:literal, name: $name:literal, names: [$($alias:literal),+],
+                            agent: $agent:literal, hue: $hue:expr, badge: $badge:expr },
+    )+) => {
+        // The discriminants index the core and GUI tables. Persist the key, not the index.
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Program {
+            $($variant),+
+        }
+
+        impl Program {
+            pub const ALL: [Program; [$($key),+].len()] = [$(Self::$variant),+];
+        }
+
+        static PROGRAM_SPECS: [ProgramSpec; Program::ALL.len()] = [
+            $(ProgramSpec { key: $key, name: $name, names: &[$($alias),+], agent: $agent }),+
+        ];
+    };
+}
+
+crate::for_each_program!(define_programs);
+
 impl Program {
-    pub const ALL: [Program; 12] = [
-        Self::Aider,
-        Self::Amp,
-        Self::Antigravity,
-        Self::ClaudeCode,
-        Self::Codex,
-        Self::Copilot,
-        Self::CursorAgent,
-        Self::GeminiCli,
-        Self::Herdr,
-        Self::OpenCode,
-        Self::Pi,
-        Self::QwenCode,
-    ];
+    fn spec(self) -> &'static ProgramSpec {
+        &PROGRAM_SPECS[self as usize]
+    }
 
     /// What the program calls itself, for a tooltip or a list.
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Aider => "Aider",
-            Self::Amp => "Amp",
-            Self::Antigravity => "Antigravity",
-            Self::ClaudeCode => "Claude Code",
-            Self::Codex => "Codex",
-            Self::Copilot => "GitHub Copilot CLI",
-            Self::CursorAgent => "Cursor Agent",
-            Self::GeminiCli => "Gemini CLI",
-            Self::Herdr => "herdr",
-            Self::OpenCode => "OpenCode",
-            Self::Pi => "Pi",
-            Self::QwenCode => "Qwen Code",
-        }
+        self.spec().name
     }
 
     /// A stable identifier, such as for the file that holds its mark.
     pub fn key(self) -> &'static str {
-        match self {
-            Self::Aider => "aider",
-            Self::Amp => "amp",
-            Self::Antigravity => "antigravity",
-            Self::ClaudeCode => "claude-code",
-            Self::Codex => "codex",
-            Self::Copilot => "copilot",
-            Self::CursorAgent => "cursor-agent",
-            Self::GeminiCli => "gemini-cli",
-            Self::Herdr => "herdr",
-            Self::OpenCode => "opencode",
-            Self::Pi => "pi",
-            Self::QwenCode => "qwen-code",
-        }
+        self.spec().key
+    }
+
+    /// Whether a reported harness can use this program's name and mark.
+    pub fn is_agent(self) -> bool {
+        self.spec().agent
     }
 
     /// The program a name stands for: an `app` a program reported, the
@@ -85,26 +69,8 @@ impl Program {
     /// that several unrelated tools use, such as `goose` or `cursor` (the
     /// editor's launcher), stand for nothing.
     pub fn named(name: &str) -> Option<Self> {
-        let name = name.trim().to_ascii_lowercase();
-        Some(match name.as_str() {
-            "aider" | "aider-chat" => Self::Aider,
-            "amp" => Self::Amp,
-            "agy" | "antigravity" | "antigravity-cli" | "google-antigravity" | "google antigravity" => {
-                Self::Antigravity
-            }
-            "claude" | "claude-code" => Self::ClaudeCode,
-            "codex" => Self::Codex,
-            "copilot" => Self::Copilot,
-            "cursor-agent" => Self::CursorAgent,
-            "gemini" | "gemini-cli" => Self::GeminiCli,
-            "herdr" | "herdr-linux-x86_64" | "herdr-linux-aarch64" | "herdr-macos-x86_64" | "herdr-macos-aarch64" => {
-                Self::Herdr
-            }
-            "opencode" | "opencode-ai" => Self::OpenCode,
-            "pi" | "pi-coding-agent" => Self::Pi,
-            "qwen" | "qwen-code" => Self::QwenCode,
-            _ => return None,
-        })
+        let name = name.trim();
+        Self::ALL.into_iter().find(|p| p.spec().names.iter().any(|alias| alias.eq_ignore_ascii_case(name)))
     }
 }
 
@@ -364,9 +330,75 @@ mod tests {
     }
 
     #[test]
-    fn every_program_is_named_by_its_key() {
-        for p in Program::ALL {
-            assert_eq!(Program::named(p.key()), Some(p), "{}", p.name());
+    fn original_programs_keep_their_order_names_and_aliases() {
+        use Program::*;
+
+        let original: &[(Program, &str, &str, &[&str])] = &[
+            (Aider, "aider", "Aider", &["aider", "aider-chat"]),
+            (Amp, "amp", "Amp", &["amp"]),
+            (
+                Antigravity,
+                "antigravity",
+                "Antigravity",
+                &["agy", "antigravity", "antigravity-cli", "google-antigravity", "google antigravity"],
+            ),
+            (ClaudeCode, "claude-code", "Claude Code", &["claude", "claude-code"]),
+            (Codex, "codex", "Codex", &["codex"]),
+            (Copilot, "copilot", "GitHub Copilot CLI", &["copilot"]),
+            (CursorAgent, "cursor-agent", "Cursor Agent", &["cursor-agent"]),
+            (GeminiCli, "gemini-cli", "Gemini CLI", &["gemini", "gemini-cli"]),
+            (
+                Herdr,
+                "herdr",
+                "herdr",
+                &["herdr", "herdr-linux-x86_64", "herdr-linux-aarch64", "herdr-macos-x86_64", "herdr-macos-aarch64"],
+            ),
+            (OpenCode, "opencode", "OpenCode", &["opencode", "opencode-ai"]),
+            (Pi, "pi", "Pi", &["pi", "pi-coding-agent"]),
+            (QwenCode, "qwen-code", "Qwen Code", &["qwen", "qwen-code"]),
+        ];
+        for (i, &(p, key, name, aliases)) in original.iter().enumerate() {
+            assert_eq!(Program::ALL[i], p);
+            assert_eq!(p.key(), key);
+            assert_eq!(p.name(), name);
+            assert_eq!(p.spec().names, aliases);
+            assert_eq!(Program::named(key), Some(p), "{key}");
+            assert!(p.is_agent(), "{key}");
+        }
+    }
+
+    #[test]
+    fn catalog_indices_keys_and_normalized_aliases_are_unique() {
+        use std::collections::HashSet;
+
+        assert_eq!(std::mem::size_of::<Program>(), 1);
+        let mut keys = HashSet::new();
+        let mut aliases = HashSet::new();
+        for (i, p) in Program::ALL.into_iter().enumerate() {
+            assert_eq!(p as usize, i);
+            let key = p.key();
+            assert!(
+                !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                "invalid key: {key:?}"
+            );
+            assert!(keys.insert(key), "duplicate key: {key}");
+            for &alias in p.spec().names {
+                assert!(!alias.is_empty() && alias == alias.trim(), "invalid alias: {alias:?}");
+                assert!(aliases.insert(alias.to_ascii_lowercase()), "duplicate alias: {alias}");
+                let mixed_case = alias
+                    .chars()
+                    .enumerate()
+                    .map(|(i, c)| if i % 2 == 0 { c.to_ascii_uppercase() } else { c })
+                    .collect::<String>();
+                assert_eq!(Program::named(&format!(" \t{mixed_case}\n")), Some(p), "{alias}");
+            }
+        }
+    }
+
+    #[test]
+    fn names_do_not_infer_display_labels_or_scoped_packages() {
+        for input in ["Claude Code", "GitHub Copilot CLI", "Cursor Agent", "@openai/codex", "cursor", "goose"] {
+            assert_eq!(Program::named(input), None, "{input}");
         }
     }
 
