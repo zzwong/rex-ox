@@ -172,11 +172,11 @@ pub struct Report<'a> {
 ///
 /// The nearest process that can be identified decides, so a known editor
 /// an agent opens over itself takes the pane, while an unknown one leaves
-/// it the agent's. For each process,
-/// what it reported about itself comes before what its names suggest: a
-/// node script that reports `app=pi` is Pi, and when a report and a name
-/// both name known programs and disagree, the report wins. A report naming
-/// a program this table doesn't know leaves the names to decide.
+/// it the agent's. For each process, what it reported about itself comes
+/// before what its names suggest: a node script that reports `app=pi` is
+/// Pi, and when a report and a name both name known programs and disagree,
+/// the report wins. A report naming a program this table doesn't know
+/// leaves the names to decide.
 ///
 /// A record whose owner isn't in front, or that doesn't say who its owner
 /// is, is left out: it was reported by a program that has exited, or that
