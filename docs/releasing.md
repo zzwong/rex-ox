@@ -246,9 +246,8 @@ workflow does not fall back to a baseline built from source.
 ## Publish a signed binary release
 
 Use a new exact version tag on the reviewed commit on protected `main`.
-Never run this procedure on `v1.0.0`. Use the same installer render
-and compare check as in
-[Rehearse the release](#rehearse-the-release) before tagging. Merge the
+Never run this procedure on `v1.0.0`. Before tagging, repeat the
+installer check in [Rehearse the release](#rehearse-the-release). Merge the
 release change from [Choosing the version](#choosing-the-version) first.
 Set `tag` to the exact `vX.Y.Z` and `sha` to the reviewed full lowercase
 commit SHA. Before pushing the tag, check that the commit is on `main`
@@ -366,12 +365,44 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    gh variable delete LINUX_CANDIDATE_PUBLIC_REF --repo zzwong/rex-ox
    ```
 9. Move the Debian upgrade baseline to the published release in a
-   separate pull request. Update `scripts/release/deb-baseline-v1.json`
-   with the release tag, full peeled commit, and the asset name and
-   SHA-256 for each of the amd64 `.deb` and x86-64 tarball. Check the
-   digests in the release's checksum files against the downloads and
-   verify both packages offline. The new pin requires a new rehearsal on
-   a commit with a newer workspace version.
+   separate pull request. Work on a branch whose workspace version is
+   already newer than the release. Set `tag` to the published `vX.Y.Z`
+   tag as above. Read the full commit and the two asset pins:
+
+   ```sh
+   git fetch origin tag "$tag"
+   git rev-parse "$tag^{commit}"
+   version=${tag#v}
+   scratch=$(mktemp -d /var/tmp/rex-deb-pin.XXXXXX)
+   deb_manifest="rex-ox-$version-linux-amd64.deb-manifest-v1.json"
+   tar_manifest="rex-ox-$version-linux-x86_64.manifest-v1.json"
+   gh release download "$tag" --repo zzwong/rex-ox --dir "$scratch" \
+       --pattern "$deb_manifest" --pattern "$tar_manifest"
+   jq -er '.asset | [.name, .sha256] | @tsv' "$scratch/$deb_manifest"
+   jq -er '.assets[] | select(.kind == "tar") | [.name, .sha256] | @tsv' \
+       "$scratch/$tar_manifest"
+   ```
+
+   Update `scripts/release/deb-baseline-v1.json`. Set `tag` and `commit`
+   from the tag and the peeled SHA. Set `deb` and `deb_sha256` from the
+   Debian manifest's `asset.name` and `asset.sha256`. Set `tar` and
+   `tar_sha256` from `name` and `sha256` on the `kind: tar` entry in the
+   x86-64 manifest's `assets` list. `SHA256SUMS` and `*.deb.sha256`
+   check integrity only. Take the pins from the signed manifests.
+
+   After editing the pin file, fetch and verify both packages with the
+   new workspace version and an empty private directory:
+
+   ```sh
+   next_version=$(scripts/package-linux.sh --version)
+   mkdir -m 700 "$scratch/verified"
+   /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch \
+       "$next_version" "$scratch/verified"
+   ```
+
+   Stop if any command fails. After verification, remove the scratch
+   directory with `rm -rf -- "$scratch"`. The new pin requires a new
+   rehearsal on a commit with a newer workspace version.
 
 ### If draft creation fails
 
