@@ -395,11 +395,12 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then",
                       step)
         self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography", step)
-        self.assertIn('bwrap --unshare-net --ro-bind / / --clearenv', step)
+        self.assertIn('"$1" --unshare-net --ro-bind / / --clearenv', step)
+        self.assertIn('if ! probe "$(command -v bwrap)"; then', step)
         self.assertIn('$(/usr/bin/id -u) == "$1" && $(/usr/bin/id -g) == "$2"', step)
         self.assertIn('[[ $RUNNER_ENVIRONMENT != github-hosted ]]', step)
         self.assertIn('/usr/bin/setpriv --ruid %s --euid 0 --regid %s --clear-groups -- /usr/bin/bwrap', step)
-        self.assertIn('chmod 0500 "$scratch/bwrap"\n            probe', step)
+        self.assertLess(step.index('chmod 0500 "$scratch/bwrap"'), step.index('probe "$scratch/bwrap"'))
         self.assertNotRegex(step, r"sysctl|apparmor_parser|--share-net")
         fetch = '/usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"'
         run = 'PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof'

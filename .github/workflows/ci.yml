@@ -188,10 +188,10 @@ jobs:
           gid=$(id -g)
           probe() {
             # shellcheck disable=SC2016
-            bwrap --unshare-net --ro-bind / / --clearenv -- /usr/bin/bash -ec \
+            "$1" --unshare-net --ro-bind / / --clearenv -- /usr/bin/bash -ec \
               '[[ $(/usr/bin/id -u) == "$1" && $(/usr/bin/id -g) == "$2" ]]' -- "$uid" "$gid"
           }
-          if ! probe; then
+          if ! probe "$(command -v bwrap)"; then
             if [[ $RUNNER_ENVIRONMENT != github-hosted ]]; then
               echo 'Release proof tests need Bubblewrap with network namespaces enabled.' >&2
               exit 1
@@ -204,7 +204,8 @@ jobs:
               printf 'exec /usr/bin/sudo -n /usr/bin/setpriv --ruid %s --euid 0 --regid %s --clear-groups -- /usr/bin/bwrap "$@"\n' "$uid" "$gid"
             } > "$scratch/bwrap"
             chmod 0500 "$scratch/bwrap"
-            probe
+            echo 'Checking privileged Bubblewrap setup with an unprivileged sandbox process.'
+            probe "$scratch/bwrap"
           fi
           /usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"
           PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof
