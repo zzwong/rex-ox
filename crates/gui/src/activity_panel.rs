@@ -645,7 +645,9 @@ impl Workspace {
                 && tab.is_some_and(|t| self.stage_tab().and_then(|w| w.id()) == Some(t.window.as_str())),
             pane_focused: tab.is_some_and(|t| t.has_focused_pane),
         };
-        // Artwork follows tab and pane focus; mask ink follows the Activity row's inactive chrome.
+        // Colour follows tab and pane focus for every program. The Activity
+        // row is never the active chrome, so a neutral tile keeps its softer
+        // edge and ink here.
         let icon = crate::toolbar::tab_icon_group_with_chrome(
             theme,
             icons,
