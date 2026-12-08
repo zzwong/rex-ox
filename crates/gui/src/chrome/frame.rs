@@ -194,7 +194,7 @@ pub(crate) const WINDOW_SHADOW: f32 = 20.0;
 pub(crate) const WINDOW_BORDER: f32 = 1.0;
 /// How far outside and inside the visible CSD edge a press resizes the window.
 const RESIZE_OUTER: f32 = 6.0;
-const RESIZE_INNER: f32 = 4.0;
+pub(super) const RESIZE_INNER: f32 = 4.0;
 
 pub(super) fn top_resize_inner(pane_strip: Option<f32>) -> f32 {
     // The top edge can use the shadow and rim without covering a compact drag strip.

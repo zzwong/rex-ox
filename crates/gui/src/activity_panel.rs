@@ -873,6 +873,9 @@ impl Workspace {
         let height = shown_h + 6.0 + FIELD_H + 2.0 * PAD;
         let (w, h) = popover::revealed(WIDTH, height, open);
         let filter = p.filter.clone();
+        // The highlight and the clickable rows end before the track.
+        let row_left = px(PAD);
+        let row_right = row_left + crate::scrollbars::TRACK_WIDTH;
 
         let wall = SystemTime::now();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -901,7 +904,8 @@ impl Workspace {
                 rows.push(
                     div()
                         .id(SharedString::from(format!("activity-slot-{i}")))
-                        .mx(px(PAD))
+                        .ml(row_left)
+                        .mr(row_right)
                         .mt(row_gap(index))
                         .child(row)
                         .on_mouse_move(cx.listener(move |ws, _, _, cx| {
@@ -947,15 +951,23 @@ impl Workspace {
                         .capture_key_down(cx.listener(Self::activity_key))
                         .child(
                             div()
-                                .id("activity-list")
                                 .relative()
                                 .mt(px(PAD))
                                 .h(px(shown_h))
                                 .flex_shrink_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&scroll)
-                                .when(count > 0, |d| d.child(popover::highlight(theme, hy, hh)))
-                                .children(rows),
+                                .child(
+                                    div()
+                                        .id("activity-list")
+                                        .relative()
+                                        .h_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&scroll)
+                                        .when(count > 0, |d| {
+                                            d.child(popover::highlight(theme, hy, hh).left(row_left).right(row_right))
+                                        })
+                                        .children(rows),
+                                )
+                                .child(crate::scrollbars::vertical(&scroll, theme)),
                         )
                         .child(
                             div().mx(px(PAD)).mt(px(6.0)).flex().items_center().gap(px(6.0)).child(
@@ -1034,7 +1046,10 @@ fn filter_glyph(theme: &Theme) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Keystroke, Modifiers};
+    use gpui_kit::{
+        Bounds, Keystroke, Modifiers, MouseButton, Pixels, ScrollHandle, VisualTestContext, WindowHandle, point, px,
+        size,
+    };
     use serde_json::json;
 
     use super::{
@@ -1044,9 +1059,116 @@ mod tests {
     use crate::{
         actions::ClientActions,
         activity::Activity,
+        scrollbar_style,
         server_keymap::ServerKeymap,
-        settings::{Settings, SidebarTextSize},
+        settings::{Settings, SidebarTextSize, ToolbarLayout},
+        theme::{Theme, color},
+        workspace::{
+            Workspace,
+            tests::{focused_pane_view, show_test_session, show_test_snapshot, with_test_native_input_workspace},
+        },
     };
+
+    fn load_programs(ws: &mut Workspace, count: usize) {
+        let records =
+            (0..count).map(|i| json!({"id": format!("lab-build-{i:02}"), "state": "working"})).collect::<Vec<_>>();
+        ws.activity.load("lab-alpha", "b1", &json!({"records": records}));
+    }
+
+    fn open_popover(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> (ScrollHandle, Theme) {
+        cx.simulate_window_resize(workspace.into(), size(px(800.0), px(400.0)));
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.settings.toolbar_layout = ToolbarLayout::Above;
+                show_test_session(ws, "lab-alpha");
+                show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
+                load_programs(ws, 32);
+                ws.open_activity(window, cx);
+                (ws.activity_panel.as_ref().unwrap().scroll.clone(), ws.interface_theme())
+            })
+            .unwrap()
+    }
+
+    fn popover_thumb(cx: &mut VisualTestContext, theme: &Theme) -> Option<Bounds<Pixels>> {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|q| {
+                    q.bounds.size.width == scrollbar_style::WIDTH.scale(scale)
+                        && q.background.as_solid() == Some(scrollbar_style::thumb_color(theme))
+                })
+                .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+        })
+    }
+
+    #[::core::prelude::v1::test]
+    fn activity_popover_shows_a_scrollbar_only_for_overflow() {
+        let name = "activity_popover_shows_a_scrollbar_only_for_overflow";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            let (scroll, theme) = open_popover(workspace, cx);
+            assert!(popover_thumb(cx, &theme).is_some());
+            assert!(scroll.max_offset().y > px(0.0));
+            workspace
+                .update(cx, |ws, _, cx| {
+                    load_programs(ws, 1);
+                    cx.notify();
+                })
+                .unwrap();
+            assert!(popover_thumb(cx, &theme).is_none());
+            assert_eq!(scroll.max_offset().y, px(0.0));
+            assert!(workspace.update(cx, |ws, _, _| ws.activity_open()).unwrap());
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn activity_popover_highlight_edge_clicks_and_adjacent_track_drags() {
+        let name = "activity_popover_highlight_edge_clicks_and_adjacent_track_drags";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            let (scroll, theme) = open_popover(workspace, cx);
+            let highlight = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|q| {
+                        q.bounds.size.width > px(250.0).scale(scale)
+                            && q.background.as_solid() == Some(color(theme.accent))
+                    })
+                    .expect("selected Activity row paints a highlight")
+                    .bounds
+                    .map(|p| px(p.0 / scale))
+            });
+            let edge = point(highlight.right() - px(1.0), highlight.center().y);
+            cx.simulate_mouse_down(edge, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
+            assert!(
+                !workspace.update(cx, |ws, _, _| ws.activity_open()).unwrap(),
+                "clicking one pixel inside the painted edge activates the row"
+            );
+            assert_eq!(scroll.offset().y, px(0.0), "the click must not jump the list");
+
+            let scroll = workspace
+                .update(cx, |ws, window, cx| {
+                    ws.open_activity(window, cx);
+                    ws.activity_panel.as_ref().unwrap().scroll.clone()
+                })
+                .unwrap();
+            let thumb = popover_thumb(cx, &theme).expect("overflowing Activity needs a thumb");
+            assert!(highlight.right() <= scroll.bounds().right() - crate::scrollbars::TRACK_WIDTH);
+            let from = thumb.center();
+            let to = from + point(px(0.0), px(64.0));
+            cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            assert_eq!(scroll.offset().y, px(0.0), "grabbing the thumb must not jump the list");
+            cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+            assert!(scroll.offset().y < px(0.0));
+            assert!(workspace.update(cx, |ws, _, _| ws.activity_open()).unwrap());
+        });
+    }
 
     #[test]
     fn activity_uses_the_winning_shortcut_and_respects_each_surface() {

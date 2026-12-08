@@ -1,5 +1,6 @@
 use gpui_kit::{
-    App, AppContext, Bounds, Pixels, PlatformInput, ScrollDelta, ScrollEvent, ScrollHandle, point, px, size,
+    App, AppContext, Bounds, Decorations, MouseButton, Pixels, PlatformInput, Quad, ScrollDelta, ScrollEvent,
+    ScrollHandle, point, px, size,
 };
 use rex_core::session::SessionEntry;
 use serde_json::{Value, json};
@@ -7,7 +8,7 @@ use serde_json::{Value, json};
 use super::ToolbarLayout;
 use crate::{
     motion::{Feel, Spring, Style},
-    workspace::tests::{install_test_switch, with_test_workspace_using},
+    workspace::tests::{install_test_switch, with_test_native_input_workspace, with_test_workspace_using},
 };
 
 #[::core::prelude::v1::test]
@@ -201,6 +202,115 @@ fn active_tab_reveals_once_using_the_laid_out_sidebar_rows() {
                     viewport.bottom() - bottom,
                     "keep the selected row visible after preceding rows change (loading: {loading})"
                 );
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            cx.simulate_window_decorations_change(workspace.into(), Decorations::Client { tiling: Default::default() });
+            for layout in [ToolbarLayout::Left, ToolbarLayout::Right] {
+                let (scroll, ink) = workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.motion = Style::Off;
+                        assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 48, 1), cx));
+                        if layout == ToolbarLayout::Left {
+                            ws.settings.toolbar_layout = ToolbarLayout::Above;
+                            ws.toggle_activity(window, cx);
+                        }
+                        ws.settings.toolbar_layout = layout;
+                        ws.sidebar_open = true;
+                        if layout == ToolbarLayout::Left {
+                            ws.start_rename(crate::rename::Target::Tab("fixture-tab-0".into()), window, cx);
+                        }
+                        ws.sessions.load(
+                            vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                            0,
+                            ws.sessions.epoch(),
+                        );
+                        (ws.sidebar_scroll.clone(), crate::scrollbar_style::thumb_color(&ws.interface_theme()))
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert!(scroll.max_offset().y > px(0.0));
+                let sidebar_width = workspace.update(cx, |ws, _, _| ws.sidebar.value()).unwrap();
+                let grab = cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let viewport = scroll.bounds();
+                    let thumb: Quad = window
+                        .painted_quads()
+                        .into_iter()
+                        .find(|q| {
+                            q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
+                                && q.background.as_solid() == Some(ink)
+                        })
+                        .expect("the overflowing sidebar paints a thumb");
+                    let grab = thumb.bounds.center().map(|p| px(p.0 / window.scale_factor()));
+                    let first_row = tab_slot(&scroll, 0);
+                    assert!(grab.x > first_row.right(), "the thumb must not cover row actions");
+                    assert_eq!(
+                        scroll.bounds_for_item(0).unwrap().right(),
+                        first_row.right() - super::sidebar_row_insets(layout).1,
+                        "highlight width"
+                    );
+                    assert!(grab.x < viewport.right());
+                    let frame = super::super::visible_frame(window);
+                    if layout.is_right() {
+                        let resize_left = frame.right() - px(super::super::frame::RESIZE_INNER);
+                        assert!(viewport.right() <= resize_left, "leave the CSD resize edge free");
+                    } else {
+                        let sidebar_right = frame.left() + px(super::super::WINDOW_BORDER + sidebar_width);
+                        let resize_left = sidebar_right - super::sidebar_resize::BAND_WIDTH;
+                        assert!(viewport.right() <= resize_left, "leave the sidebar resize edge free");
+                    }
+                    grab
+                });
+                // A pointer gesture owns scrolling even if an active-row reveal is waiting.
+                workspace
+                    .update(cx, |ws, _, _| {
+                        if layout == ToolbarLayout::Left {
+                            assert!(ws.rename.is_some());
+                            assert!(ws.activity_open() && !ws.activity_sidebar);
+                        }
+                        ws.sidebar_reveal_pending = true;
+                    })
+                    .unwrap();
+                cx.simulate_mouse_down(grab, MouseButton::Left, Default::default());
+                workspace
+                    .update(cx, |ws, _, _| {
+                        assert!(!ws.sidebar_reveal_pending);
+                        assert!(ws.sidebar_resize.is_none(), "a thumb press must not resize the sidebar");
+                        assert!(ws.rename.is_none(), "a thumb press must settle the rename");
+                        assert!(!ws.activity_open(), "a thumb press must close the Activity popover");
+                    })
+                    .unwrap();
+                let to = grab + point(px(0.0), px(80.0));
+                cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+                cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+                assert!(scroll.offset().y < px(0.0), "the painted thumb must drag the list");
+
+                workspace
+                    .update(cx, |ws, _, _| ws.sidebar_state.set_filter_query("no-matching-fixture".into()))
+                    .unwrap();
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    assert_eq!(scroll.max_offset().y, px(0.0));
+                    assert!(
+                        !window.painted_quads().into_iter().any(|q| {
+                            q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
+                                && q.background.as_solid() == Some(ink)
+                        }),
+                        "a fitting list must hide its thumb"
+                    );
+                });
+                workspace.update(cx, |ws, _, _| ws.sidebar_state.clear_filter()).unwrap();
             }
         },
     );
