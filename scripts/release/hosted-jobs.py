@@ -132,9 +132,14 @@ class Jobs:
             if pending and remaining <= 0:
                 raise TimeoutError(f"Docker create {record.stem} did not become visible within "
                                    f"{self.CREATE_RECONCILE_WAIT}s; kept pending ownership")
-            ids = subprocess.check_output(lookup, text=True, timeout=remaining if pending else 30).splitlines()
-            if not pending or ids:
-                break
+            try:
+                ids = subprocess.check_output(lookup, text=True, timeout=remaining if pending else 30).splitlines()
+            except subprocess.SubprocessError:
+                if not pending:
+                    raise
+            else:
+                if not pending or ids:
+                    break
             time.sleep(max(0, min(0.25, deadline - time.monotonic())))
         if any(not re.fullmatch(r"[0-9a-f]{64}", cid) for cid in ids):
             raise ValueError("Docker returned an invalid container ID")

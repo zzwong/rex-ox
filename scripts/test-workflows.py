@@ -659,7 +659,18 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                     case $2 in
                         ls)
                             [[ $3 == --all && $4 == --quiet && $5 == --no-trunc && $6 == --filter ]]
-                            [[ ! -e $FIXTURE/fail-ls ]] || exit 77
+                            if [[ -e $FIXTURE/fail-ls ]]; then
+                                printf '%s\\n' "$7" >> "$FIXTURE/lookups"
+                                exit 77
+                            fi
+                            if [[ -e $FIXTURE/invalid-ls ]]; then
+                                echo 'invalid-id'
+                                exit 0
+                            fi
+                            if [[ -f $FIXTURE/fail-ls-once && $7 == "$(<"$FIXTURE/fail-ls-once")" ]]; then
+                                mv -- "$FIXTURE/fail-ls-once" "$FIXTURE/failed-lookup"
+                                exit 77
+                            fi
                             for container in "$daemon"/*; do
                                 if [[ $7 == "label=$(<"$container")" ]]; then echo "${container##*/}"; fi
                             done
@@ -834,18 +845,21 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                     shift 3
                     exec /usr/bin/timeout --foreground --kill-after=1s .5s "$@"
                 ''')
-                # Leave cleanup to the final workflow step by making the daemon
-                # unavailable for queries until the build step has returned.
-                unavailable = root / "fail-ls"
-                unavailable.touch()
+                # Leave cleanup to the final step. An invalid ID blocks cleanup
+                # without waiting out the polling deadline in the build step.
+                invalid = root / "invalid-ls"
+                invalid.touch()
                 env = {"ARCH": "x86_64", "SCENARIO": "late-create"}
                 result = run("rpm", **env)
                 self.assertEqual(result.returncode, 124, result.stdout)
+                self.assertIn("Docker returned an invalid container ID", result.stdout)
                 self.assertTrue((jobs / "rpm.reported").exists())
                 creates = (root / "creates").read_text()
                 (earlier, first_label), (late, late_label) = [line.split() for line in creates.splitlines()]
+                pending = jobs / f"{late_label.split('=', 1)[1]}.pending"
+                self.assertTrue(pending.exists(), result.stdout)
                 self.assertEqual(sorted(p.name for p in unrelated.parent.iterdir()), sorted((unrelated.name, earlier)))
-                unavailable.unlink()
+                invalid.unlink()
                 lookups = root / "lookups"
 
                 def wait_for_lookup(cleanup):
@@ -865,9 +879,12 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                             finish.communicate(timeout=5)
                     self.assertEqual(finish.returncode, -signal.SIGKILL)
                     lookups.unlink()
+                filter_arg = f"label={late_label}"
+                (root / "fail-ls-once").write_text(f"{filter_arg}\n")
                 with start(action, **env) as cleanup:
                     try:
                         wait_for_lookup(cleanup)
+                        self.assertEqual((root / "failed-lookup").read_text().strip(), filter_arg)
                         # Publish only after a lookup has scanned the daemon and missed the container.
                         (root / "late").write_text(f"{late_label}\n")
                         (root / "late").replace(unrelated.parent / late)
@@ -881,6 +898,7 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).supervise('rpm-image')
                 self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
                 self.assertCountEqual((root / "removed").read_text().splitlines(), [earlier, late])
                 self.assertEqual((root / "creates").read_text(), creates)
+                self.assertFalse(pending.exists())
                 self.assertEqual(list(jobs.glob("rpm.*.docker")), [])
 
     def test_hosted_create_lock_and_reconciliation_deadlines_preserve_ambiguous_ownership(self):
@@ -917,15 +935,21 @@ raise SystemExit(runner['Jobs'](sys.argv[2], sys.argv[3]).run(sys.argv[4], ['rpm
             (jobs / "rpm.reported").touch()
             (jobs / "rpm.lock").touch()
             env = os.environ | {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "FIXTURE": str(root)}
-            result = subprocess.run([*command, "cancel"], text=True, capture_output=True, timeout=4, env=env)
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("did not become visible within 0.75s; kept pending ownership", result.stderr)
-            lookups = (root / "lookups").read_text().splitlines()
-            self.assertGreaterEqual(len(lookups), 2)
-            self.assertEqual(set(lookups), {f"label=io.rex-ox.release-job={pending.stem}"})
-            self.assertTrue(pending.exists())
-            self.assertEqual(owner.read_text(), "closed\n")
-            self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
+            for lookup_fails in (False, True):
+                with self.subTest(lookup_fails=lookup_fails):
+                    lookups = root / "lookups"
+                    lookups.unlink(missing_ok=True)
+                    if lookup_fails:
+                        (root / "fail-ls").touch()
+                    result = subprocess.run([*command, "cancel"], text=True, capture_output=True, timeout=4, env=env)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("did not become visible within 0.75s; kept pending ownership", result.stderr)
+                    filters = lookups.read_text().splitlines()
+                    self.assertGreaterEqual(len(filters), 2)
+                    self.assertEqual(set(filters), {f"label=io.rex-ox.release-job={pending.stem}"})
+                    self.assertTrue(pending.exists())
+                    self.assertEqual(owner.read_text(), "closed\n")
+                    self.assertEqual(sorted(unrelated.parent.iterdir()), [unrelated])
 
     def test_hosted_native_smoke_runs_the_prepared_image_without_building_or_pulling(self):
         with tempfile.TemporaryDirectory() as temp:
