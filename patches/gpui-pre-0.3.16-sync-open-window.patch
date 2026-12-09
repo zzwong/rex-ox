@@ -13,10 +13,10 @@ index 838cc40..53da57e 100644
      }
  
 -    pub(crate) fn open_window_sync<V: 'static + Render>(
-+    /// Opens a window before returning, like `open_window` did before it
-+    /// deferred the open to a task. Callers that scope platform state around
-+    /// the open, such as an activation timestamp, need the window created
-+    /// within that scope.
++    /// Opens a window and returns its handle once the platform window
++    /// exists. `open_window` creates the window in a spawned task instead.
++    /// Use this when platform state scoped around the call, such as an
++    /// activation timestamp, must apply to the new window.
 +    pub fn open_window_sync<V: 'static + Render>(
          &mut self,
          options: crate::WindowOptions,
