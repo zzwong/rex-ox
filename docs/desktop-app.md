@@ -84,6 +84,22 @@ Close Rex Ox before you run the command in a terminal. If you used custom
 install roots, use the same `REX_OX_BIN` and `XDG_DATA_HOME` in that
 terminal. The installer checks the files before updating them.
 
+If you installed the `rex-ox` package from the Rex Ox APT or DNF
+repository, the notice says "Update Rex Ox with your system updater or
+package manager." It offers no command. A new release can reach the
+repository a few days after the notice first appears. Once the release is a
+week old, the notice says so and suggests checking your system updater. On
+the Debian and Fedora systems listed above it also offers **Copy update
+command**, so you can rerun the installer. **About Rex Ox** shows the same
+advice and lists the install method as a package from the Rex Ox
+repository.
+
+Rex Ox treats a package install as a repository install when the
+`rex-ox` package owns `/usr/bin/rex-gui` and an enabled Rex Ox source is
+configured: `/etc/apt/sources.list.d/rex-ox.sources` for a Debian package,
+or `/etc/yum.repos.d/rex-ox.repo` for an RPM. It reads those files and asks
+`dpkg-query` or `rpm` who owns the file. It does not run `apt` or `dnf`.
+
 On all other copies that check automatically, the notice says "Update Rex Ox
 the same way you installed it." That includes exact-tag tarballs, other
 package installs such as Arch packages, and copies whose install type is

@@ -1,6 +1,11 @@
 //! A release notice that never changes the installed copy.
 
-use std::{collections::HashSet, fs, io, path::PathBuf, time::Duration};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::PathBuf,
+    time::{Duration, SystemTime},
+};
 
 use gpui_kit::{prelude::*, *};
 use tokio::{runtime::Handle, task::AbortHandle};
@@ -18,6 +23,10 @@ mod poll;
 
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const UPDATE_COMMAND: &str = "curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update";
+// The repository publishes a release only after a separate approval, so a
+// newer release is normal for a few days. Past this age the system updater
+// has probably stopped working, and rerunning the installer repairs its setup.
+const REPOSITORY_GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 struct Controller(Entity<Notice>);
 impl Global for Controller {}
@@ -49,19 +58,45 @@ impl Drop for CheckTask {
 struct Available {
     release: Release,
     method: NoticeMethod,
+    overdue: bool,
 }
 
 impl Available {
+    fn new(release: Release, method: NoticeMethod, now: SystemTime) -> Self {
+        let overdue = release
+            .published
+            .and_then(|published| now.duration_since(published).ok())
+            .is_some_and(|age| age >= REPOSITORY_GRACE);
+        Self { release, method, overdue }
+    }
+
     fn actions(&self) -> &'static [Action] {
         use self::Action::*;
-        match self.method {
-            NoticeMethod::InstallerCommand => &[WhatsNew, Copy, Later],
-            NoticeMethod::OriginalMethod => &[WhatsNew, Later],
-        }
+        if self.copy_command().is_some() { &[WhatsNew, Copy, Later] } else { &[WhatsNew, Later] }
     }
 
     fn copy_command(&self) -> Option<&'static str> {
-        (self.method == NoticeMethod::InstallerCommand).then_some(UPDATE_COMMAND)
+        match self.method {
+            NoticeMethod::InstallerCommand => Some(UPDATE_COMMAND),
+            NoticeMethod::SystemUpdater { command: true } if self.overdue => Some(UPDATE_COMMAND),
+            _ => None,
+        }
+    }
+
+    fn detail(&self) -> &'static str {
+        match self.method {
+            NoticeMethod::InstallerCommand => "Close Rex Ox, then run the update command in a terminal.",
+            NoticeMethod::OriginalMethod => "Update Rex Ox the same way you installed it.",
+            NoticeMethod::SystemUpdater { .. } if !self.overdue => {
+                "Update Rex Ox with your system updater or package manager. New releases can take a few days to reach it."
+            }
+            NoticeMethod::SystemUpdater { command: true } => {
+                "This release came out over a week ago. If your system updater doesn't offer it, close Rex Ox and run the update command in a terminal."
+            }
+            NoticeMethod::SystemUpdater { command: false } => {
+                "This release came out over a week ago. If your system updater doesn't offer it, check the updater for errors."
+            }
+        }
     }
 }
 
@@ -166,10 +201,7 @@ pub(crate) fn card(window: AnyWindowHandle, cx: &App) -> Option<Card> {
     }
     Some(Card {
         version: offer.release.version.clone(),
-        detail: match offer.method {
-            NoticeMethod::InstallerCommand => "Close Rex Ox, then run the update command in a terminal.",
-            NoticeMethod::OriginalMethod => "Update Rex Ox the same way you installed it.",
-        },
+        detail: offer.detail(),
         actions: offer.actions(),
         focus: notice.focus.clone(),
     })

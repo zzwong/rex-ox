@@ -1,6 +1,11 @@
 //! Read the public release listing without requesting any update assets.
 
-use std::{future::Future, net::ToSocketAddrs, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    net::ToSocketAddrs,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::{Request, StatusCode, body::Bytes, client::conn::http1, header};
@@ -25,6 +30,7 @@ const MAX_BODY: usize = 256 * 1024;
 pub(super) struct Release {
     pub(super) version: String,
     pub(super) url: String,
+    pub(super) published: Option<SystemTime>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,17 +47,21 @@ struct Listing {
     html_url: String,
     draft: bool,
     prerelease: bool,
+    #[serde(default)]
+    published_at: serde_json::Value,
 }
 
 fn parse(body: &[u8], running: &Version) -> Reply {
-    let Listing { tag_name, html_url, draft, prerelease } =
+    let Listing { tag_name, html_url, draft, prerelease, published_at } =
         serde_json::from_slice(body).map_err(|_| Error::Unavailable)?;
     let tag = tag_name.strip_prefix('v').ok_or(Error::Unavailable)?;
     let candidate = Version::parse(tag).map_err(|_| Error::Unavailable)?;
     if draft || prerelease || !candidate.pre.is_empty() || !candidate.build.is_empty() || !valid_url(&html_url) {
         return Err(Error::Unavailable);
     }
-    Ok(candidate.cmp_precedence(running).is_gt().then(|| Release { version: tag.to_owned(), url: html_url }))
+    // A missing or unreadable date only costs the stale-repository hint.
+    let published = published_at.as_str().and_then(crate::activity::parse_rfc3339);
+    Ok(candidate.cmp_precedence(running).is_gt().then(|| Release { version: tag.to_owned(), url: html_url, published }))
 }
 
 fn valid_url(value: &str) -> bool {
@@ -212,6 +222,7 @@ mod tests {
         let release = parse_listing(&value).unwrap();
         assert_eq!(release.version, "1.2.10");
         assert_eq!(release.url, URL);
+        assert_eq!(release.published, None);
 
         for tag in [
             "v1.2.9",
@@ -229,6 +240,18 @@ mod tests {
         ] {
             value["tag_name"] = json!(tag);
             assert!(parse_listing(&value).is_none(), "accepted {tag}");
+        }
+    }
+
+    #[test]
+    fn reads_the_publication_time_when_present() {
+        let mut value = listing();
+        value["published_at"] = json!("2026-12-01T09:30:00Z");
+        let published = parse_listing(&value).unwrap().published.unwrap();
+        assert_eq!(published.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(), 1_796_117_400);
+        for unreadable in [json!(null), json!("yesterday"), json!(12)] {
+            value["published_at"] = unreadable.clone();
+            assert_eq!(parse_listing(&value).unwrap().published, None, "{unreadable}");
         }
     }
 

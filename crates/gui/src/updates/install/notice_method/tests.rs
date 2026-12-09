@@ -131,3 +131,80 @@ fn debian_owner_must_be_the_rex_ox_package() {
     assert!(!dpkg_owner(b"rex-ox: /opt/rex-gui\n"));
     assert!(!dpkg_owner(b"diversion by lab-other: /usr/bin/rex-gui\nrex-ox: /usr/bin/rex-gui\n"));
 }
+
+const APT_DEFAULT: &str = "Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/rex-ox.asc\n";
+const DNF_DEFAULT: &str = "[rex-ox]\nname=Rex Ox\nbaseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rex-ox\nauto_import_local_keys=1\n";
+
+#[test]
+fn apt_source_must_be_an_enabled_rex_ox_stanza() {
+    assert!(apt_source_enabled(APT_DEFAULT.as_bytes()));
+    for accepted in [
+        "# Lab Alpha mirror note\ntypes: deb deb-src\nuris: https://zzwong.github.io/rex-ox/apt/\nsuites: stable\nenabled: yes\n",
+        "Types: deb\nURIs: https://example.invalid/apt\nSuites: stable\n\nTypes: deb\nURIs:\n https://example.invalid/apt\n https://zzwong.github.io/rex-ox/apt\nSuites: stable\n",
+    ] {
+        assert!(apt_source_enabled(accepted.as_bytes()), "{accepted}");
+    }
+    for rejected in [
+        "",
+        "Types: deb-src\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: stable\n",
+        "Types: deb\nURIs: https://example.invalid/rex-ox/apt\nSuites: stable\n",
+        "Types: deb\nURIs: http://zzwong.github.io/rex-ox/apt\nSuites: stable\n",
+        "Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: testing\n",
+        "Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: stable\nEnabled: no\n",
+        "Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\n\nSuites: stable\n",
+        "# Types: deb\n# URIs: https://zzwong.github.io/rex-ox/apt\n# Suites: stable\n",
+    ] {
+        assert!(!apt_source_enabled(rejected.as_bytes()), "{rejected}");
+    }
+    assert!(!apt_source_enabled(b"Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: stable\n\xff\n"));
+}
+
+#[test]
+fn dnf_repo_must_be_an_enabled_rex_ox_section() {
+    assert!(dnf_repo_enabled(DNF_DEFAULT.as_bytes()));
+    for accepted in [
+        "[rex-ox]\nbaseurl = https://zzwong.github.io/rex-ox/rpm/$basearch/\n",
+        "; Lab Alpha\n[lab-alpha]\nbaseurl=https://example.invalid/rpm\nenabled=1\n[rex-ox]\nbaseurl=https://example.invalid/rpm,https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=True\n",
+        "[rex-ox]\nbaseurl=https://example.invalid/rpm\n  https://zzwong.github.io/rex-ox/rpm/$basearch\n",
+    ] {
+        assert!(dnf_repo_enabled(accepted.as_bytes()), "{accepted}");
+    }
+    for rejected in [
+        "",
+        "baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\n",
+        "[rex-ox]\nbaseurl=https://zzwong.github.io/rex-ox/rpm/x86_64\n",
+        "[rex-ox]\nbaseurl=https://example.invalid/rex-ox/rpm/$basearch\n",
+        "[rex-ox]\nbaseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=0\n",
+        "[rex-ox]\nbaseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=1\nenabled=false\n",
+        "[rex-ox]\n#baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\n",
+        "[rex-ox]\nbaseurl=https://example.invalid/rpm\n[lab-alpha]\nenabled=1\n#baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\n",
+    ] {
+        assert!(!dnf_repo_enabled(rejected.as_bytes()), "{rejected}");
+    }
+}
+
+#[test]
+fn enrollment_reads_the_source_for_the_package_manager() {
+    let fixture = tempfile::tempdir().unwrap();
+    let apt = fixture.path().join("rex-ox.sources");
+    let dnf = fixture.path().join("rex-ox.repo");
+    assert!(!enrolled(&Kind::Dpkg, &apt, &dnf), "no source file");
+    fs::write(&apt, APT_DEFAULT).unwrap();
+    fs::write(&dnf, DNF_DEFAULT).unwrap();
+    assert!(enrolled(&Kind::Dpkg, &apt, &dnf));
+    assert!(enrolled(&Kind::Rpm, &apt, &dnf));
+    for kind in [Kind::Pacman, Kind::Unknown, Kind::Unmanaged, Kind::Generation, Kind::Flatpak] {
+        assert!(!enrolled(&kind, &apt, &dnf), "{kind:?}");
+    }
+    fs::remove_file(&dnf).unwrap();
+    assert!(!enrolled(&Kind::Rpm, &apt, &dnf), "an APT source does not enrol an RPM install");
+    fs::create_dir(&dnf).unwrap();
+    assert!(!enrolled(&Kind::Rpm, &apt, &dnf), "a directory is not a repository file");
+    fs::remove_dir(&dnf).unwrap();
+    let managed = fixture.path().join("managed.repo");
+    fs::write(&managed, DNF_DEFAULT).unwrap();
+    symlink(&managed, &dnf).unwrap();
+    assert!(enrolled(&Kind::Rpm, &apt, &dnf), "DNF follows a linked repository file");
+    fs::write(&apt, APT_DEFAULT.replace("stable", "stable\nEnabled: no")).unwrap();
+    assert!(!enrolled(&Kind::Dpkg, &apt, &dnf), "a disabled source is not enrolment");
+}
