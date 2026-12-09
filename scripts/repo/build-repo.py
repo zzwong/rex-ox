@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Build the unsigned APT and DNF repository tree from verified release assets.
 
-  build-repo.py select LISTING > STAGE/plan.json
+  build-repo.py select --latest TAG LISTING > STAGE/plan.json
       Choose the releases to serve from a GitHub release listing (the JSON
-      array from the releases API, or a list of its pages).
+      array from the releases API, or a list of its pages). TAG is the
+      release GitHub marks as latest; nothing newer is served.
   build-repo.py build STAGE OUT [--summary FILE]
       Verify every staged package against its Sigstore manifest with the
       pinned Cosign and the production trust root, then write the unsigned
@@ -140,12 +141,20 @@ def plan_from_eligible(releases, config, latest_publication):
     return plan
 
 
-def select_releases(listing, config, *, now=None):
+def select_releases(listing, config, *, latest=None, now=None):
     """Return the plan for a GitHub release listing.
+
+    latest is the tag of the release GitHub marks as latest. Releases with
+    a higher version are left out: the installer and the update notice
+    follow GitHub's latest release, and a release published as "not
+    latest" must not reach enrolled machines through the repository first.
+    They still count toward Date, which may only move forward.
 
     now (epoch seconds, default the current time) bounds withdrawal times,
     so a mistyped future time cannot hold Date ahead of real publications.
     """
+    ceiling = None if latest is None else version_key(latest)
+    latest_listed = False
     if isinstance(listing, list) and listing and all(isinstance(page, list) for page in listing):
         listing = [item for page in listing for item in page]
     if not isinstance(listing, list):
@@ -171,6 +180,9 @@ def select_releases(listing, config, *, now=None):
             latest_publication = item["published_at"]
         if tag in withdrawals and timestamp_epoch(withdrawals[tag]) < timestamp_epoch(item.get("published_at")):
             raise ValueError(f"config.json withdraws {tag} before it was published. Use the time of the withdrawal.")
+        latest_listed = latest_listed or tag == latest
+        if ceiling is not None and version_key(tag) > ceiling:
+            continue
         if not eligible(tag, config):
             continue
         if tag in published:
@@ -180,6 +192,8 @@ def select_releases(listing, config, *, now=None):
             raise ValueError(f"{tag}: the listing has no asset list.")
         published[tag] = item["published_at"]
         assets[tag] = {asset.get("name") for asset in item["assets"] if isinstance(asset, dict)}
+    if latest is not None and not latest_listed:
+        raise ValueError(f"The listing has no published release {latest}, which GitHub marks as latest.")
     if not published:
         raise ValueError(f"No published release at or above {config['floor']} can be served.")
     plan = plan_from_eligible(published, config, latest_publication)
@@ -502,6 +516,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     select = commands.add_parser("select", help="print the plan for a release listing")
+    select.add_argument("--latest", required=True, metavar="TAG", help="the release GitHub marks as latest")
     select.add_argument("listing", type=Path)
     build = commands.add_parser("build", help="verify the staged packages and write the unsigned repository tree")
     build.add_argument("stage", type=Path)
@@ -511,7 +526,7 @@ def main():
     try:
         config = load_config()
         if args.command == "select":
-            print(json.dumps(select_releases(read_json(args.listing), config), indent=2))
+            print(json.dumps(select_releases(read_json(args.listing), config, latest=args.latest), indent=2))
             return
         plan = read_json(args.stage / "plan.json")
         trusted_root = TRUSTED_ROOT.read_bytes()
