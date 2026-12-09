@@ -14,9 +14,9 @@ reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
 at r30 selects r30. Rex 1.0.2-snapshot.3099 advertises r0–r39 and selects
 r39; 1.0.2-preview.2 advertises r0–r37 and selects r37. Snapshot.2742
-selects r27, and Settings reports it as compatible with fewer features.
-Settings reports r31 and newer as fully compatible, because neither client
-uses anything added after r31.
+selects r27, and **Settings** reports it as compatible with fewer features.
+**Settings** reports r31 and newer as fully compatible, because neither
+client uses anything added after r31.
 
 Unlike a server's general omitted-field default of zero, rex-ox deliberately
 uses the selected revision as the upper bound when WELCOME omits
@@ -161,15 +161,14 @@ resume. Each pin sent the close argument for its revision.
 Error codes and the `help.all`, `session.help` and `block_creator.list`
 catalogs matched at every pin of a build after removing fixture IDs and
 paths. Event types matched. Counts differed only by one `process_changed`
-event between runs, as in the r30/r31 replay. The
-catalogs describe the build, not the pin: on snapshot.3099 they list
-`undoable_for_secs` even at r31. Reply and event shapes differed only as
-the r33 and r36 rows below describe. Terminal streams, data resume and file
-transfers were checked separately with the
-[lifecycle probes](#opt-in-lifecycle-probe).
+event between runs, as in the r30/r31 replay. The catalogs depend on the
+build regardless of the pin: on snapshot.3099 they list `undoable_for_secs`
+even at r31. Reply and event shapes differed only as the r33 and r36 rows
+below describe. The [lifecycle probes](#opt-in-lifecycle-probe) checked
+terminal streams, data resume and file transfers separately.
 
-Some additions in the 1.0.2 builds didn't show up at any pin in this
-replay: `device_policy` in status replies (left out when the machine has no
+Some 1.0.2 additions did not appear at any pin in this replay:
+`device_policy` in status replies (left out when the machine has no
 policy), `tailscale.outbound` (left out while built-in Tailscale is off),
 `program_path` in Program Resume records, and the optional `client_id` that
 `client.keymap`, `client.set_label` and `client.undo_close` accept. The
@@ -345,7 +344,7 @@ ignores `undoable: true` without an error: the close succeeds, the program
 ends at once, and `client.undo_close` returns `not_found`. Stable 1.0.1
 ignores `undoable_for_secs` the same way. The clients refuse a deliberate
 close at any revision outside r20–r39, so an unqualified offer can't make
-it permanent. If a new revision is offered, qualify its close argument
+it permanent. If you offer a new revision, qualify its close argument
 before enabling deliberate closes at that revision.
 
 | Server build | Revisions tested | Argument that keeps the target |
@@ -362,8 +361,8 @@ The isolated servers listed `block.close`, `session.close_window`,
 `session.destroy` and `client.undo_close` in `rex api list`. On the five
 builds up to 1.0.1, `rex api describe` showed boolean `undoable` and
 described a hold of about a minute. On both 1.0.2 builds it shows
-`undoable_for_secs` instead, a hold in seconds capped at 600, matching the
-published reference.
+`undoable_for_secs` instead, a hold in seconds capped at 600. That matches
+the published reference.
 
 The wire probe used a fresh attached client and a running terminal for each
 close. It pinned the revision and checked that the pane, tab or session left
@@ -379,8 +378,8 @@ to 1.0.1:
 
 Each time used a separate close so that an earlier undo could not consume the
 entry. These checks bracket the boolean hold without measuring its exact
-expiry. The probe tested `undoable_for_secs` with `2` and `0` only on those
-builds.
+expiry. On those builds, the probe tested `undoable_for_secs` with `2` and
+`0` only.
 
 On the 1.0.2 builds, a second probe closed a pane, a tab and a session with
 each argument and called `client.undo_close` one second later. It ran on a
@@ -487,9 +486,9 @@ shared session focus: it switched from T to D and focused F rather than A.
 On stable 1.0.1 at r31, the same probe passed all five key-routing cases.
 It also passed them on 1.0.2-snapshot.3099 at each of r32 through r39 and on
 1.0.2-preview.2 at r32, r33 and r37, where the float came back with the
-same pane and layer IDs after **Undo Close**. **Show Pane in Its Own
-Window** accepts r20, r24 and r30 through r39. Other pins still need their
-own addressed-key check.
+same pane and layer IDs after Undo Close. **Show Pane in Its Own Window**
+accepts r20, r24 and r30 through r39. Other pins still need their own
+addressed-key check.
 
 The non-owner's resize was remembered: after the first detach the reader
 could explicitly take F and get its original 72 × 19 without another
@@ -1332,13 +1331,13 @@ Preview.14 (0–12) and snapshot.2531 (0–19) passed the same probe while the
 client offered r9–r10, selecting 10. They weren't run again.
 
 The five lifecycle probes passed at all nine server and revision
-combinations in the matrix below. On the 1.0.2 builds, the control and
-terminal probe passed on snapshot.3099 at r32, r33, r36 and r39 and on
-preview.2 at r37. The file transfer probe passed at r39 and r37, and the
-pairing probe at r33, r39 and r37. Both stall probes and the quiet-stream
-probe passed at r39. At r20, the filesystem probe checks refusal. The
-pairing probe also passed on stable at r27, r29, r30 and r31, on
-snapshot.2742 at r27, and on snapshot.2683 capped at r20.
+combinations up to stable 1.0.1 in the matrix below. On the 1.0.2 builds,
+the control and terminal probe passed on snapshot.3099 at r32, r33, r36 and
+r39 and on preview.2 at r37. The file transfer probe passed at r39 and r37,
+and the pairing probe at r33, r39 and r37. Both stall probes and the
+quiet-stream probe passed at r39. At r20, the filesystem probe checks
+refusal. The pairing probe also passed on stable at r27, r29, r30 and r31,
+on snapshot.2742 at r27, and on snapshot.2683 capped at r20.
 
 Both clients selected r31 on stable 1.0.1, r30 with a client cap, and r27 on
 snapshot.2742. At r31, the GUI card on X11 and headless GNOME Wayland and
@@ -1354,9 +1353,9 @@ The `sidebar-toggle` step fails the same way in a client that offers only
 r20 to r31. The [Undo Close checks](#undo-close-arguments) on X11 also
 covered typing, splits, the palette, **Rename Tab**, and **Move Tab to New
 Window** and back, at r39, r37, r33, r32 and r31. `rex-tui` attached,
-switched sessions and typed in a PTY at the same pins except r37. Neither
-client was run against the 1.0.2 builds over TLS, SSH, port forwards or
-Program Resume.
+switched sessions and typed in a PTY at the same pins except r37. Checks
+against the 1.0.2 builds did not cover TLS, SSH, port forwards or Program
+Resume for either client.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
@@ -1430,9 +1429,9 @@ The same file holds more opt-in probes, run the same way by name:
 - `local_pairing_wire_contract` checks status, bootstrap and the four
   non-opening calls in the pairing table. It needs a fresh lab Unix socket
   and no relay. Expect `off` and inactive-device `not_found` on stable r31,
-  capped r30, and the 1.0.2 builds at r33, r37 and r39, the only 1.0.2 pins
-  it ran at. For the stable refusal controls, cap at r29 or r27. For servers
-  without these methods, use snapshot.2742 at r27 or snapshot.2683
+  capped r30, and the 1.0.2 builds at r33, r37 and r39 (the only 1.0.2 pins
+  it ran at). For the stable refusal controls, cap at r29 or r27. For
+  servers without these methods, use snapshot.2742 at r27 or snapshot.2683
   capped at r20. Never run it on a server with a pairing window or paired
   devices.
 

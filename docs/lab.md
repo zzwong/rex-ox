@@ -130,6 +130,8 @@ $REX_FIXTURES/
   0.1.0-snapshot.2683/rex
   0.1.0-snapshot.2742/rex
   0.1.0-snapshot.2819/rex    # optional, see below
+  1.0.2-preview.2/rex
+  1.0.2-snapshot.3099/rex
 ```
 
 Some checks below also use snapshot.2819 (r30) with the client pinned to r20,
