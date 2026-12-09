@@ -3,7 +3,6 @@
 
 import argparse
 import base64
-import ctypes
 import errno
 import hashlib
 import itertools
@@ -102,6 +101,10 @@ ASIDE = itertools.count()
 
 
 def rename_noreplace(src, dst):
+    # Imported here: ctypes keeps libffi open, which the guest descriptor
+    # canary would count as a leaked descriptor.
+    import ctypes
+
     if ctypes.CDLL(None, use_errno=True).renameat2(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dst),
                                                    RENAME_NOREPLACE):
         err = ctypes.get_errno()
