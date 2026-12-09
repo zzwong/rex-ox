@@ -148,7 +148,7 @@ version = "1.10"
 harfrust = "0.5.2"
 png = "0.18.1"
 skrifa = "0.44.0"
-tiny-skia = { version = "0.11.4", default-features = false, features = ["std"] }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wgpu]
