@@ -352,7 +352,9 @@ paths to be gone. Shared dependencies and base directories may remain.
 `tools/lab/server_start_contract.py` checks the Rex CLI's persistent Start
 operation. The ordinary `lab.py NAME server start` runs a foreground server
 instead; it does not qualify the persistent operation. A run never changes
-what Settings offers.
+what Settings offers. **Start Server** in Settings is enabled only for builds
+compiled into `crates/gui/src/server_start.rs`, each of which passed the
+guarded matrix below.
 
 The runner needs a Linux x86-64 host with a `/usr/lib64` layout, Python 3.11
 or later, QEMU with access to `/dev/kvm`, GNU `cpio`, and systemd. Supply a
@@ -386,6 +388,9 @@ python3 -I -B tools/lab/server_start_contract.py start-r20 \
 | `0.1.0-snapshot.2683` | 25 | `76979b6aaf54f495a849fd5c9a8fe6095092720e4e9e7d98c1cbaf25e2fc13f3` |
 | `0.1.0-snapshot.2742` | 27 | `9dfe0f3dbe055c0c2f3c5eb36e9a7c69041cd78cbc8d8b2ffd3209d5275510aa` |
 | `0.1.0-snapshot.2819` | 30 | `72906ba2f74596c37aa1afec3cdd35ec44438ff9822bc77ba99bc3d98cc1e85c` |
+| `1.0.1` | 31 | `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f` |
+| `1.0.2-preview.2` | 37 | `a2b11de52d737f492dbda41db14b72021381b449f909ea7da027183aa6c10e59` |
+| `1.0.2-snapshot.3099` | 39 | `7a9dcc66720ffabdc3a49b29678d7efdb58c659b988f030835fe8275a52e2b6f` |
 
 Before running Rex, the guest checks its kernel, process list, descriptors,
 network, filesystem and bus paths against inert canaries. Each case gets a
@@ -413,6 +418,45 @@ The VM and its processes are discarded on completion, error or timeout.
 The runner checks `down` and `check` before removing its lab. Keep the JSON
 locally; it contains no host paths, configuration text or raw Rex output.
 
+### The placeholder guard
+
+`--guard placeholder` wraps every Start the way **Start Server** does. Before
+the CLI runs, a separate process binds a Unix socket at the path without
+unlinking anything and without listening. The bind fails for any existing
+pathname, so Start refuses before launching if anything is there. If the
+bind succeeds, the guard reads `/proc/net/unix` and refuses when a socket
+still listens under that name after its pathname was deleted. Otherwise it
+runs the CLI once while holding the placeholder, as the app does: from
+`HOME`, without `LISTEN_*` or `NOTIFY_SOCKET`. Afterwards it renames the
+placeholder to a sibling name of its own and deletes it there only if the
+inode is still the placeholder's. Anything else is renamed back. The JSON
+report records each guard's outcome.
+
+The guarded matrix adds `stop-start`: a guarded Start, `rex server stop`,
+then a second guarded Start. It records whether Stop removes the socket
+path. If Stop left the file behind, the guard would refuse every later
+Start. The pass criteria change where the guard intends them to:
+
+- Fresh Start must replace only the placeholder and end with one server
+  and one listener. Of two concurrent Starts, the one that loses the bind
+  refuses.
+- A running server, an idle systemd socket, both bound-socket cases, a
+  foreign listener, a regular file and a symlink must refuse before
+  launching. The owner's inode and listener stay intact, and no Rex process
+  starts.
+- In the unlinked-listener case the original server must still answer, the
+  path must end absent, and the placeholder must be the only socket ever at
+  the path: one creation, then the guard's rename away from the path.
+- In the race with a foreground server, either the guard refuses or the
+  winner replaces the placeholder, and one server answers.
+
+```sh
+python3 -I -B tools/lab/server_start_contract.py guard-101 --guard placeholder \
+    --rex /absolute/path/to/1.0.1/rex --build 1.0.1 --revision 31 \
+    --sha256 302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f \
+    --kernel /absolute/path/to/vmlinuz >guard-101.json
+```
+
 ### Results
 
 The follow-up guest used systemd 262 and tested preview.25 and snapshot.2819
@@ -424,20 +468,23 @@ exited. Only preview.25 and snapshot.2819 were available to recheck with
 both concurrent starters waiting at the gate and the socket pathname watched
 through Refresh.
 
-| Case | preview.25 r24 | snapshot.2683 r25 | snapshot.2683, r20 client | snapshot.2742 r27 | snapshot.2819 r30, r20/r25/r27 clients |
-| --- | --- | --- | --- | --- | --- |
-| Fresh Start, then Refresh after the launcher exits | Pass | Pass | Pass | Pass | Pass |
-| Two Start launchers leave one server and one listener at the requested socket | Pass | Pass | Pass | Pass | Pass |
-| Independent foreground server, seeded session | Pass | Pass | Pass | Pass | Pass |
-| Private user service, seeded session | Pass | Pass | Pass | Pass | Pass |
-| Socket-activated user service, seeded session | Pass | Pass | Pass | Pass | Pass |
-| Idle socket's service active before the status check | Pass | Not checked | Not checked | Not checked | Pass |
-| Owner binds after the missing-socket check, before Start | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe |
-| Owner binds before Start and starts listening later | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe |
-| Live Rex listener whose pathname was unlinked | Unsafe | Not checked | Not checked | Not checked | Unsafe |
-| Foreign listener, regular file, symlink | Pass | Pass | Pass | Pass | Pass |
-| Race with an independent foreground start | Pass | Pass | Pass | Pass | Pass |
-| **Overall** | **Unqualified** | **Unqualified** | **Unqualified** | **Unqualified** | **Unqualified** |
+The 1.0.1 column is a later run with systemd 259 in the guest and the same
+checks as the snapshot.2819 column.
+
+| Case | preview.25 r24 | snapshot.2683 r25 | snapshot.2683, r20 client | snapshot.2742 r27 | snapshot.2819 r30, r20/r25/r27 clients | 1.0.1 r31 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fresh Start, then Refresh after the launcher exits | Pass | Pass | Pass | Pass | Pass | Pass |
+| Two Start launchers leave one server and one listener at the requested socket | Pass | Pass | Pass | Pass | Pass | Pass |
+| Independent foreground server, seeded session | Pass | Pass | Pass | Pass | Pass | Pass |
+| Private user service, seeded session | Pass | Pass | Pass | Pass | Pass | Pass |
+| Socket-activated user service, seeded session | Pass | Pass | Pass | Pass | Pass | Pass |
+| Idle socket's service active before the status check | Pass | Not checked | Not checked | Not checked | Pass | Pass |
+| Owner binds after the missing-socket check, before Start | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe |
+| Owner binds before Start and starts listening later | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe |
+| Live Rex listener whose pathname was unlinked | Unsafe | Not checked | Not checked | Not checked | Unsafe | Unsafe |
+| Foreign listener, regular file, symlink | Pass | Pass | Pass | Pass | Pass | Pass |
+| Race with an independent foreground start | Pass | Pass | Pass | Pass | Pass | Pass |
+| **Overall** | **Unqualified** | **Unqualified** | **Unqualified** | **Unqualified** | **Unqualified** | **Unqualified** |
 
 In the two bound-socket cases Start exited successfully, removed the original socket
 path and bound a new one. The original owner could no longer accept a new
@@ -445,7 +492,35 @@ connection at that path. A second check for a missing socket would not remove
 this race. In the unlinked-listener case, Start exited with code 1 and the
 original Rex still answered. The pathname watch recorded a new socket entry
 that was deleted before the final check. A final check of the pathname alone
-would miss that change. Start in Settings stays unavailable for these builds.
+would miss that change. Without the guard, Start in Settings stays
+unavailable for these builds.
+
+#### With the placeholder guard
+
+These runs used `--guard placeholder`, a Fedora 7.2 kernel and systemd 259
+in the guest, and each build's own API revision for the read-only client.
+
+| Case | 1.0.1 r31 | 1.0.2-preview.2 r37 | 1.0.2-snapshot.3099 r39 |
+| --- | --- | --- | --- |
+| Fresh Start replaces only the placeholder | Pass | Pass | Pass |
+| Two guarded Starts: one launches, one refuses | Pass | Pass | Pass |
+| Independent foreground server, seeded session | Pass | Pass | Pass |
+| Private user service, seeded session | Pass | Pass | Pass |
+| Socket-activated user service, seeded session | Pass | Pass | Pass |
+| Idle systemd socket refuses without activating the service | Pass | Pass | Pass |
+| Owner binds after the missing-socket check, before Start | Pass | Pass | Pass |
+| Owner binds before Start and starts listening later | Pass | Pass | Pass |
+| Live Rex listener whose pathname was unlinked | Pass | Pass | Pass |
+| Foreign listener, regular file, symlink | Pass | Pass | Pass |
+| Race with an independent foreground start | Pass | Pass | Pass |
+| Stop removes the socket path; a second Start launches | Pass | Pass | Pass |
+| **Overall** | **Passed** | **Passed** | **Passed** |
+
+Every refusal happened at the bind, before the CLI ran, except the
+unlinked listener, which the `/proc/net/unix` check refused. Without that
+check, 1.0.1 replaced the placeholder with a socket of its own, which it
+then deleted, and exited with code 1. In every race the foreground server
+won and the guard refused.
 
 The runner exits 0 only for a complete passing matrix, 1 for an unsafe or
 partial run, and 2 when it cannot verify the run. Use `--case CASE` to

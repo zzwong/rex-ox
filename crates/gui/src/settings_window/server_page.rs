@@ -2,7 +2,10 @@
 //! control socket, gates local server and Tailscale changes behind confirmation
 //! sheets, and edits this client's label.
 
-use std::time::SystemTime;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant, SystemTime},
+};
 
 use gpui_kit::{prelude::*, *};
 use rex_core::{
@@ -20,18 +23,22 @@ use super::{
     listeners::{LISTENER_LIMIT, ListenerRow, display_address, reported_listeners},
     model::{
         Modal, Page, Section, ServerAction, ServerCheckFailure, ServerCompatibility, ServerLiveInfo, ServerLiveLoad,
-        ServerSnapshot, format_server_uptime, next_server_uptime_update, server_confirm_copy, stop_server_target,
+        ServerSnapshot, StartOffer, format_server_uptime, next_server_uptime_update, server_confirm_copy,
+        stop_server_target,
     },
     pages_core::detail_kv,
     server_binary::read_local_installation,
 };
 use crate::{
     glyphs::{self, Glyph, Grid},
+    server_start::{self, Failure, Launcher},
     theme::{Theme, alpha, color},
     workspace::write_explicit_clipboard,
 };
 
 const CHECKING_SERVER_STATUS: &str = "Checking…";
+const STARTING_SERVER: &str = "Starting…";
+const CONFIRM_POLL: Duration = Duration::from_millis(200);
 
 enum ServerOpResult {
     Stopped,
@@ -73,6 +80,70 @@ fn run_on_endpoint<T: Send + 'static>(
         let _ = tx.send(res);
     });
     rx
+}
+
+fn run_detached<T: Send + 'static>(
+    work: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>> + Send + 'static,
+    stopped: T,
+) -> futures::channel::oneshot::Receiver<T> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let res = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(rt) => rt.block_on(work()),
+            Err(_) => stopped,
+        };
+        let _ = tx.send(res);
+    });
+    rx
+}
+
+/// Launches once, then waits for the server that launch created to answer.
+async fn start_and_confirm(
+    launcher: &Launcher,
+    socket: &std::path::Path,
+    endpoint: &str,
+    background: &BackgroundExecutor,
+    launched_tx: futures::channel::oneshot::Sender<()>,
+) -> Result<ServerLiveInfo, Failure> {
+    let launched = server_start::launch(launcher, socket, server_start::LAUNCH_WITHIN).await?;
+    let _ = launched_tx.send(());
+    let deadline = Instant::now() + server_start::CONFIRM_WITHIN;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Ok(Ok(info)) = tokio::time::timeout(left, read_started(endpoint, launcher, launched, background)).await {
+            return Ok(info);
+        }
+        if Instant::now() + CONFIRM_POLL >= deadline {
+            return Err(Failure::Unconfirmed);
+        }
+        tokio::time::sleep(CONFIRM_POLL).await;
+    }
+}
+
+async fn read_started(
+    endpoint: &str,
+    launcher: &Launcher,
+    launched: server_start::Launched,
+    background: &BackgroundExecutor,
+) -> anyhow::Result<ServerLiveInfo> {
+    let (ctl, _events) = Control::connect_as(endpoint, "rex-gui").await?;
+    let result = async {
+        let info = read_live_info(&ctl, background).await?;
+        let pid = u32::try_from(info.status.pid)?;
+        // Running means the process that answers is the one this start created,
+        // not a server another program started at the same moment.
+        anyhow::ensure!(
+            ctl.local_peer_pid(ctl.connection()) == Some(pid) && launched.started(pid, launcher),
+            "Another process answered at the server socket."
+        );
+        Ok(info)
+    }
+    .await;
+    ctl.close();
+    // Allow the close frame to flush before the runtime drops so the server
+    // doesn't hold the short-lived client waiting to reconnect.
+    tokio::time::sleep(Duration::from_millis(140)).await;
+    result
 }
 
 fn checked_status(reply: &serde_json::Value) -> anyhow::Result<session::ServerStatus> {
@@ -199,6 +270,9 @@ impl SettingsWindow {
         self.server_state.op_seq += 1;
         let seq = self.server_state.op_seq;
         let tailscale_events = self.server_state.tailscale_events;
+        // Read before the check, so a start that finishes during it makes the
+        // resulting offer stale.
+        let flights = server_start::Flight::finished();
         self.server_state.busy = Some(CHECKING_SERVER_STATUS);
         self.server_state.load = ServerLiveLoad::Loading;
         self.server_uptime_task = None;
@@ -212,7 +286,7 @@ impl SettingsWindow {
         cx.spawn(async move |this, cx| {
             let res = rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("Status check stopped.")));
             let _ = this.update(cx, |sw, cx| {
-                sw.finish_server_check(&endpoint, seq, tailscale_events, res, cx);
+                sw.finish_server_check(&endpoint, seq, tailscale_events, flights, res, cx);
             });
         })
         .detach();
@@ -223,6 +297,7 @@ impl SettingsWindow {
         endpoint: &str,
         seq: u64,
         tailscale_events: u64,
+        flights: u64,
         result: anyhow::Result<ServerLiveInfo>,
         cx: &mut Context<Self>,
     ) {
@@ -239,6 +314,7 @@ impl SettingsWindow {
             Ok(info) => self.apply_live_server_info(info, cx),
             Err(err) => self.apply_server_load_error(&err),
         }
+        self.offer_server_start(flights, cx);
         cx.notify();
     }
 
@@ -246,6 +322,7 @@ impl SettingsWindow {
         self.server_uptime_task = None;
         self.server = ServerSnapshot::detect(Some(&self.server.local_endpoint));
         self.server_state.load = ServerLiveLoad::from_error(err);
+        self.server_state.start = StartOffer::DEFAULT;
     }
 
     fn apply_live_server_info(&mut self, info: ServerLiveInfo, cx: &Context<Self>) {
@@ -255,6 +332,13 @@ impl SettingsWindow {
         if let Some(v) = &info.version {
             self.report.server = Some(v.clone());
         }
+        if server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).is_some()
+            && let Some(installed) = &info.installed
+            && let Some(image) = installed.image
+        {
+            server_start::remember_running(&installed.path, image);
+        }
+        self.server_state.start = StartOffer::DEFAULT;
         sync_tailscale_snapshot(&mut self.server, info.status.tailscale.as_ref());
         self.server_state.load = ServerLiveLoad::Ready(Box::new(info));
         self.sync_server_uptime_timer(cx);
@@ -303,12 +387,175 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    /// Decides what **Start Server** offers after a status check. Only a
+    /// **No listener** result at This Computer's default socket can lead to an
+    /// enabled button, and only once a qualified launcher is identified.
+    /// `flights` is `Flight::finished()` when the status check began.
+    fn offer_server_start(&mut self, flights: u64, cx: &mut Context<Self>) {
+        let this_computer = server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).is_some();
+        let stopped = matches!(
+            self.server_state.load,
+            ServerLiveLoad::Unavailable { reason: ServerCheckFailure::NoListener, .. }
+        );
+        self.server_state.start = if !this_computer {
+            StartOffer::Unavailable(server_start::Unavailable::NotThisComputer)
+        } else if !stopped {
+            StartOffer::DEFAULT
+        } else {
+            match server_start::precheck(&self.server.local_endpoint, &self.local_server) {
+                Err(why) => StartOffer::Unavailable(why),
+                Ok(socket) => {
+                    self.identify_server_launcher(socket, flights, cx);
+                    StartOffer::Unavailable(server_start::Unavailable::Checking)
+                }
+            }
+        };
+    }
+
+    fn identify_server_launcher(&mut self, socket: PathBuf, flights: u64, cx: &mut Context<Self>) {
+        let seq = self.server_state.op_seq;
+        let endpoint = self.server.local_endpoint.clone();
+        let rx = run_detached(|| Box::pin(server_start::identify()), Err(server_start::Unavailable::UnknownBuild));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or(Err(server_start::Unavailable::UnknownBuild));
+            let _ = this.update(cx, |sw, cx| {
+                if sw.server.local_endpoint != endpoint
+                    || sw.server_state.op_seq != seq
+                    || sw.server_state.start != StartOffer::Unavailable(server_start::Unavailable::Checking)
+                {
+                    return;
+                }
+                sw.server_state.start = match result {
+                    Ok(launcher) => StartOffer::Ready { launcher, socket, flights },
+                    Err(why) => StartOffer::Unavailable(why),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Replaces a **Start Server** offer that a finished start made stale.
+    /// Returns whether the offer can still start.
+    fn start_offer_current(&mut self) -> bool {
+        match self.server_state.start {
+            StartOffer::Ready { flights, .. } if server_start::Flight::current(flights) => true,
+            StartOffer::Ready { .. } if !server_start::Flight::active() => {
+                self.server_state.start = StartOffer::Unavailable(server_start::Unavailable::Stale);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn commit_server_start(&mut self, cx: &mut Context<Self>) {
+        if self.server_state.busy.is_some() {
+            return;
+        }
+        let StartOffer::Ready { launcher, socket, flights } = self.server_state.start.clone() else {
+            self.modal = None;
+            cx.notify();
+            return;
+        };
+
+        if server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).as_ref() != Some(&socket) {
+            self.modal = None;
+            self.server_state.start = StartOffer::Unavailable(server_start::Unavailable::NotThisComputer);
+            cx.notify();
+            return;
+        }
+        let flight = match server_start::Flight::begin(flights) {
+            Ok(flight) => flight,
+            Err(server_start::NotBegun::Busy) => {
+                self.toast("Another Start Server is still running.", cx);
+                return;
+            }
+            Err(server_start::NotBegun::Stale) => {
+                self.server_state.start = StartOffer::Unavailable(server_start::Unavailable::Stale);
+                self.modal = None;
+                cx.notify();
+                return;
+            }
+        };
+        self.modal = None;
+        self.server_modal_error = None;
+        self.server_state.op_seq += 1;
+        let seq = self.server_state.op_seq;
+        self.server_state.busy = Some(STARTING_SERVER);
+        self.server_state.start = StartOffer::Launching;
+        self.server_state.last_error = None;
+        self.server_uptime_task = None;
+        let endpoint = self.server.local_endpoint.clone();
+        let background = cx.background_executor().clone();
+        cx.notify();
+
+        let (launched_tx, launched_rx) = futures::channel::oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            if launched_rx.await.is_ok() {
+                let _ = this.update(cx, |sw, cx| {
+                    if sw.server_state.op_seq == seq && sw.server_state.start == StartOffer::Launching {
+                        sw.server_state.start = StartOffer::Confirming;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        let rx = {
+            let endpoint = endpoint.clone();
+            run_detached(
+                move || {
+                    Box::pin(async move {
+                        let result = start_and_confirm(&launcher, &socket, &endpoint, &background, launched_tx).await;
+                        // The next start may begin once this one has fully finished.
+                        drop(flight);
+                        result
+                    })
+                },
+                Err(Failure::Spawn),
+            )
+        };
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or(Err(Failure::Unconfirmed));
+            let _ = this.update(cx, |sw, cx| sw.finish_server_start(&endpoint, seq, result, cx));
+        })
+        .detach();
+    }
+
+    fn finish_server_start(
+        &mut self,
+        endpoint: &str,
+        seq: u64,
+        result: Result<ServerLiveInfo, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.server.local_endpoint != endpoint || self.server_state.op_seq != seq {
+            return;
+        }
+        self.server_state.busy = None;
+        match result {
+            Ok(info) => {
+                self.apply_live_server_info(info, cx);
+                self.toast("Started the Rex server", cx);
+            }
+            Err(failure) => {
+                self.server_state.start = StartOffer::Failed;
+                self.server_state.last_error = Some(failure.message());
+            }
+        }
+        cx.notify();
+    }
+
     fn open_server_confirm(&mut self, action: ServerAction, window: &mut Window, cx: &mut Context<Self>) {
         if !server::is_local(&self.server.local_endpoint) {
             self.toast("Server settings can only be changed on the local socket.", cx);
             return;
         }
         if self.server_state.busy.is_some() {
+            return;
+        }
+        if action == ServerAction::Start && !self.start_offer_current() {
+            cx.notify();
             return;
         }
         self.enter_modal_focus(window, cx);
@@ -334,6 +581,10 @@ impl SettingsWindow {
     }
 
     pub fn commit_server_action(&mut self, action: ServerAction, cx: &mut Context<Self>) {
+        if action == ServerAction::Start {
+            self.commit_server_start(cx);
+            return;
+        }
         let endpoint = self.server.local_endpoint.clone();
         if !server::is_local(&endpoint) {
             self.modal = None;
@@ -380,6 +631,7 @@ impl SettingsWindow {
         self.server_state.op_seq += 1;
         let seq = self.server_state.op_seq;
         self.server_state.busy = Some(match action {
+            ServerAction::Start => STARTING_SERVER,
             ServerAction::Stop => "Stopping…",
             _ => "Updating Tailscale…",
         });
@@ -391,6 +643,7 @@ impl SettingsWindow {
         let rx = run_on_endpoint(endpoint, move |ctl| {
             Box::pin(async move {
                 match action {
+                    ServerAction::Start => anyhow::bail!("Start Server runs without a connection."),
                     ServerAction::Stop => {
                         session::server_stop(&ctl, false).await?;
                         Ok(ServerOpResult::Stopped)
@@ -452,6 +705,7 @@ impl SettingsWindow {
                         sw.server_uptime_task = None;
                         sw.server = ServerSnapshot::detect(Some(&sw.server.local_endpoint));
                         sw.server_state.load = ServerLiveLoad::Unchecked;
+                        sw.server_state.start = StartOffer::DEFAULT;
                         sw.toast("Stop requested. Refresh to check server status.", cx);
                     }
                     Ok(ServerOpResult::Updated { toast, info }) => {
@@ -532,7 +786,20 @@ impl SettingsWindow {
             )
             .into_any_element();
 
-        let start_unavailable = local && matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. });
+        let start = &self.server_state.start;
+        let start_shown = local
+            && (matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. })
+                || matches!(start, StartOffer::Launching | StartOffer::Confirming | StartOffer::Failed));
+        let start_ready = matches!(start, StartOffer::Ready { flights, .. } if server_start::Flight::current(*flights));
+        let start_note = match start {
+            StartOffer::Unavailable(why) => Some(why.message()),
+            StartOffer::Ready { .. } if !start_ready && !server_start::Flight::active() => {
+                Some(server_start::Unavailable::Stale.message())
+            }
+            StartOffer::Launching => Some("Running rex server start…".to_owned()),
+            StartOffer::Confirming => Some("Waiting for the new server to answer…".to_owned()),
+            StartOffer::Ready { .. } | StartOffer::Failed => None,
+        };
         let stop_btn = if server_running {
             Some(
                 self.secondary_button(
@@ -546,8 +813,19 @@ impl SettingsWindow {
                 )
                 .into_any_element(),
             )
-        } else if start_unavailable {
-            Some(kit::disabled_button("srv-start", "Start Server", theme).into_any_element())
+        } else if start_shown {
+            Some(
+                self.secondary_button(
+                    "srv-start",
+                    "Start Server",
+                    ButtonStyle::Primary,
+                    idle && start_ready,
+                    theme,
+                    cx,
+                    cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::Start, w, cx)),
+                )
+                .into_any_element(),
+            )
         } else {
             None
         };
@@ -626,11 +904,7 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(px(4.0))
                     .child(message.clone())
-                    .when(start_unavailable, |row| {
-                        row.child(
-                            "Start Server · Not on Linux yet. Starting Rex could replace another process’s socket.",
-                        )
-                    })
+                    .children(start_note.filter(|_| start_shown).map(|note| format!("Start Server · {note}")))
                     .into_any_element(),
             );
         }
@@ -1069,6 +1343,15 @@ impl SettingsWindow {
             .child(div().text_size(px(12.5)).text_color(color(theme.text)).child(message));
 
         match action {
+            ServerAction::Start => {
+                if let StartOffer::Ready { launcher, .. } = &self.server_state.start {
+                    body = body.child(div().text_size(px(11.5)).text_color(color(theme.muted)).child(format!(
+                        "Rex {} · {}",
+                        launcher.build,
+                        launcher.path.display()
+                    )));
+                }
+            }
             ServerAction::Stop => {
                 let count = self.server_state.ready_info().map(|info| info.status.session_count);
                 body = body.child(
@@ -1167,7 +1450,8 @@ impl SettingsWindow {
                 if is_danger { 0xe8705f } else { 0xe05d44 },
                 Glyph::Server,
                 title,
-                if action == ServerAction::Stop { "" } else { endpoint },
+                // Stop and Start name the socket in their message.
+                if matches!(action, ServerAction::Stop | ServerAction::Start) { "" } else { endpoint },
                 &self.modal_focus,
                 body.into_any_element(),
                 footer,
@@ -1389,13 +1673,14 @@ mod listener_render_tests {
                                 &endpoint,
                                 sw.server_state.op_seq,
                                 0,
+                                0,
                                 Err(anyhow::anyhow!("old host")),
                                 cx,
                             );
                             assert_eq!(sw.server_state.load, ServerLiveLoad::Unchecked);
                             let endpoint = sw.server.local_endpoint.clone();
                             sw.server_state.load = live("127.0.0.1:2222");
-                            sw.finish_server_check(&endpoint, before, 0, Err(anyhow::anyhow!("older check")), cx);
+                            sw.finish_server_check(&endpoint, before, 0, 0, Err(anyhow::anyhow!("older check")), cx);
                             let _ = sw.render_server_page(&theme, cx);
                             let [listener] = reported_listeners(&sw.server_state.load).unwrap() else {
                                 panic!("expected only the new server's listener");
@@ -1414,6 +1699,239 @@ mod listener_render_tests {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
                 }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use gpui_kit::{TestApp, TestAppWindow, WindowOptions};
+
+    use super::*;
+    use crate::{
+        server_start::Unavailable, settings::Settings, workspace::tests::with_test_clipboard_workspace_configured,
+    };
+
+    const FAKE_REX: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in
+  *"version --json"*) exec cat "$dir/version.json" ;;
+  *"server start"*) echo "$*" >> "$dir/launches.log"; exit 0 ;;
+esac
+exit 64
+"#;
+
+    fn open(app: &mut TestApp, socket: &str) -> TestAppWindow<SettingsWindow> {
+        app.open_window_with_options(WindowOptions::default(), |window, cx| {
+            SettingsWindow::new(
+                Page::Section(Section::Server),
+                false,
+                Settings::default(),
+                Some(socket.to_owned()),
+                socket.to_owned(),
+                Default::default(),
+                crate::diagnostics::local(socket, false, false),
+                None,
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn wait_for(app: &mut TestApp, window: &mut TestAppWindow<SettingsWindow>, done: impl Fn(&SettingsWindow) -> bool) {
+        for _ in 0..200 {
+            app.run_until_parked();
+            if window.read(|sw, _| done(sw)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("timed out: {:?}", window.read(|sw, _| sw.server_state.start.clone()));
+    }
+
+    /// This Computer's socket lives in the test's own folder, and a fake `rex`
+    /// that reports 1.0.1 comes first on `PATH`. The real socket is never used.
+    fn with_fake_rex(child: &mut std::process::Command, home: &std::path::Path) {
+        let run = home.join("run");
+        let fake = home.join("fake");
+        std::fs::create_dir_all(&fake).unwrap();
+        std::fs::create_dir(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(fake.join("rex"), FAKE_REX).unwrap();
+        std::fs::set_permissions(fake.join("rex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(fake.join("version.json"), r#"{"rex_version": "1.0.1", "api_revision": 31}"#).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(fake).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
+        child.env("REX_RUNTIME_DIR", &run).env("PATH", path).env_remove("FLATPAK_ID");
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_start_that_finishes_during_a_status_check_makes_its_offer_stale() {
+        with_test_clipboard_workspace_configured(
+            module_path!(),
+            "a_start_that_finishes_during_a_status_check_makes_its_offer_stale",
+            with_fake_rex,
+            |_, app| {
+                let socket = server::local_socket();
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap();
+                let mut window = open(app, &socket);
+                window.update(|sw, _, cx| {
+                    sw.refresh_server_status(cx);
+                    assert_eq!(sw.server_state.busy, Some(CHECKING_SERVER_STATUS));
+                    // A start in another window finishes while this check runs.
+                    drop(server_start::Flight::begin(server_start::Flight::finished()).unwrap());
+                });
+                wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+                window.update(|sw, window, cx| {
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, None);
+                    assert_eq!(sw.server_state.start, StartOffer::Unavailable(Unavailable::Stale));
+                    sw.refresh_server_status(cx);
+                });
+                wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+                window.update(|sw, window, cx| {
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(
+                        sw.modal,
+                        Some(Modal::ConfirmServer(ServerAction::Start)),
+                        "a check after it is current"
+                    );
+                });
+                assert!(!home.join("fake/launches.log").exists());
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn one_confirmed_start_runs_one_launcher_and_an_unanswered_start_offers_only_refresh() {
+        with_test_clipboard_workspace_configured(
+            module_path!(),
+            "one_confirmed_start_runs_one_launcher_and_an_unanswered_start_offers_only_refresh",
+            with_fake_rex,
+            |_, app| {
+                let socket = server::local_socket();
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap();
+                assert_eq!(socket, home.join("run/server.sock").to_str().unwrap());
+                let log = home.join("fake/launches.log");
+                let mut window = open(app, &socket);
+                let mut other = open(app, &socket);
+                for window in [&mut window, &mut other] {
+                    window.update(|sw, _, cx| sw.refresh_server_status(cx));
+                    wait_for(app, window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+                }
+
+                window.update(|sw, window, cx| {
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, Some(Modal::ConfirmServer(ServerAction::Start)));
+                    sw.commit_server_action(ServerAction::Start, cx);
+                    assert_eq!(sw.server_state.start, StartOffer::Launching);
+                    // A second confirmation, a repeated button action and a Refresh during the flight do nothing.
+                    sw.commit_server_action(ServerAction::Start, cx);
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, None);
+                    sw.refresh_server_status(cx);
+                    assert_eq!(sw.server_state.busy, Some(STARTING_SERVER));
+                });
+                // Another window can't start while this one is in flight.
+                other.update(|sw, window, cx| {
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, None);
+                });
+                wait_for(app, &mut window, |sw| sw.server_state.start == StartOffer::Confirming);
+                wait_for(app, &mut window, |sw| sw.server_state.start == StartOffer::Failed);
+                window.read(|sw, _| {
+                    assert_eq!(sw.server_state.busy, None, "Refresh is available");
+                    assert_eq!(sw.server_state.last_error, Some(Failure::Unconfirmed.message()));
+                });
+                assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+                assert!(std::fs::symlink_metadata(&socket).is_err(), "the placeholder was removed");
+
+                // The other window's offer predates the finished start, so it needs Refresh too.
+                other.update(|sw, window, cx| {
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, None);
+                    assert_eq!(sw.server_state.start, StartOffer::Unavailable(Unavailable::Stale));
+                    sw.commit_server_action(ServerAction::Start, cx);
+                    let theme = sw.theme.clone();
+                    let _ = sw.render_server_page(&theme, cx);
+                });
+                app.run_until_parked();
+                assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+
+                // Start stays unavailable until Refresh finds no listener again.
+                window.update(|sw, window, cx| {
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    sw.commit_server_action(ServerAction::Start, cx);
+                    assert_eq!(sw.modal, None);
+                    sw.refresh_server_status(cx);
+                });
+                wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+                assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "Refresh never starts");
+
+                // Something appearing at the path after the check refuses at the click.
+                std::fs::write(&socket, "sentinel").unwrap();
+                window.update(|sw, _, cx| sw.commit_server_action(ServerAction::Start, cx));
+                wait_for(app, &mut window, |sw| sw.server_state.start == StartOffer::Failed);
+                window.read(|sw, _| assert_eq!(sw.server_state.last_error, Some(Failure::Occupied.message())));
+                assert_eq!(std::fs::read(&socket).unwrap(), b"sentinel");
+                assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+                window.update(|sw, _, cx| sw.refresh_server_status(cx));
+                wait_for(app, &mut window, |sw| {
+                    sw.server_state.start == StartOffer::Unavailable(Unavailable::Occupied)
+                });
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn non_default_or_answering_endpoints_never_offer_start() {
+        with_test_clipboard_workspace_configured(
+            module_path!(),
+            "non_default_or_answering_endpoints_never_offer_start",
+            |child, home| {
+                let run = home.join("run");
+                std::fs::create_dir(&run).unwrap();
+                std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+                child.env("REX_RUNTIME_DIR", &run);
+            },
+            |_, app| {
+                let socket = server::local_socket();
+                let mut window = open(app, &socket);
+                let failure = |reason| ServerLiveLoad::Unavailable { reason, message: String::new() };
+                window.update(|sw, _, cx| {
+                    for reason in [
+                        ServerCheckFailure::AccessDenied,
+                        ServerCheckFailure::TimedOut,
+                        ServerCheckFailure::Incompatible(Some(19)),
+                        ServerCheckFailure::Unverified,
+                    ] {
+                        sw.server_state.load = failure(reason);
+                        sw.offer_server_start(server_start::Flight::finished(), cx);
+                        assert_eq!(sw.server_state.start, StartOffer::DEFAULT, "{reason:?}");
+                    }
+                    for endpoint in ["unix:///var/tmp/lab-alpha/custom.sock", "https://build-01.example.invalid"] {
+                        sw.server.local_endpoint = endpoint.into();
+                        sw.server_state.load = failure(ServerCheckFailure::NoListener);
+                        sw.offer_server_start(server_start::Flight::finished(), cx);
+                        assert_eq!(
+                            sw.server_state.start,
+                            StartOffer::Unavailable(Unavailable::NotThisComputer),
+                            "{endpoint}"
+                        );
+                    }
+                    sw.server.local_endpoint = socket.clone();
+                    sw.local_server = "/var/tmp/lab-alpha/custom.sock".into();
+                    sw.offer_server_start(server_start::Flight::finished(), cx);
+                    assert_eq!(sw.server_state.start, StartOffer::Unavailable(Unavailable::NotThisComputer));
+                    let theme = sw.theme.clone();
+                    let _ = sw.render_server_page(&theme, cx);
+                });
+                app.run_until_parked();
             },
         );
     }

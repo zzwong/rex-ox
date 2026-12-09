@@ -23,6 +23,7 @@ pub use crate::settings::{
     LinkHandling, NotificationPosition, PaneStyle, SoundChoice, TerminalCursorStyle,
 };
 use crate::{
+    server_start,
     theme::Theme,
     themes::{self, MAX_THEME_FILE_BYTES, read_theme_file},
 };
@@ -167,6 +168,7 @@ impl Page {
 /// Actions against the connected local server that require explicit confirmation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerAction {
+    Start,
     Stop,
     TailscaleEnable,
     TailscaleDisable,
@@ -893,6 +895,30 @@ impl ServerCompatibility {
     }
 }
 
+/// What **Start Server** offers after the last status check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartOffer {
+    Unavailable(server_start::Unavailable),
+    Ready {
+        launcher: server_start::Launcher,
+        socket: PathBuf,
+        /// `server_start::Flight::finished()` when the status check that led
+        /// to this offer began.
+        flights: u64,
+    },
+    /// `rex server start` is running.
+    Launching,
+    /// The launcher exited; waiting for the server it started to answer.
+    Confirming,
+    /// A start that did not end with its own server answering. Only **Refresh**
+    /// is offered until a status check finds no listener again.
+    Failed,
+}
+
+impl StartOffer {
+    pub const DEFAULT: Self = Self::Unavailable(server_start::Unavailable::NotStopped);
+}
+
 #[derive(Clone, Debug)]
 pub struct ServerPageState {
     pub load: ServerLiveLoad,
@@ -900,11 +926,19 @@ pub struct ServerPageState {
     pub op_seq: u64,
     pub tailscale_events: u64,
     pub last_error: Option<String>,
+    pub start: StartOffer,
 }
 
 impl ServerPageState {
     pub fn new() -> Self {
-        Self { load: ServerLiveLoad::Unchecked, busy: None, op_seq: 0, tailscale_events: 0, last_error: None }
+        Self {
+            load: ServerLiveLoad::Unchecked,
+            busy: None,
+            op_seq: 0,
+            tailscale_events: 0,
+            last_error: None,
+            start: StartOffer::DEFAULT,
+        }
     }
 
     pub fn ready_info(&self) -> Option<&ServerLiveInfo> {
@@ -952,6 +986,15 @@ pub fn stop_server_target(endpoint: &str, session_count: Option<u64>) -> String 
 /// Title, primary button label, danger/primary style, and explanation of the mutation.
 pub fn server_confirm_copy(action: ServerAction, endpoint: &str) -> (&'static str, &'static str, bool, String) {
     match action {
+        ServerAction::Start => (
+            "Start the Rex Server?",
+            "Start",
+            false,
+            format!(
+                "Start a Rex server at {}. Nothing already at that path will be replaced.",
+                endpoint.strip_prefix("unix://").unwrap_or(endpoint)
+            ),
+        ),
         ServerAction::Stop => (
             "Stop the Rex Server?",
             "Stop",
@@ -2389,7 +2432,8 @@ mod tests {
         use super::super::server_binary::InstalledVersion;
 
         let path = Path::new("/opt/rex/bin/rex");
-        let local = |version| server_info_with_installation(Some(InstalledBinary { path: path.into(), version }));
+        let local =
+            |version| server_info_with_installation(Some(InstalledBinary { path: path.into(), version, image: None }));
         let same = local(InstalledVersion::Version("0.1.0-preview.25".into()));
         assert!(same.installed_row().is_none());
         let upgraded = local(InstalledVersion::Version("0.1.0-snapshot.2683".into()));

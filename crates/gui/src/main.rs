@@ -70,6 +70,7 @@ mod scrollbars;
 mod selection_paint;
 mod server_keymap;
 mod server_restart;
+mod server_start;
 mod setting_actions;
 mod settings;
 mod settings_window;

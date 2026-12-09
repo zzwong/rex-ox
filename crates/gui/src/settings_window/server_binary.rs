@@ -20,7 +20,11 @@ use rustix::{
 };
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-use crate::{diagnostics_window::binary::parse_cli_version, server_restart::unix_peer};
+use crate::{
+    diagnostics_window::binary::parse_cli_version,
+    server_restart::unix_peer,
+    server_start::{FileId, running_image},
+};
 
 const PROBE_WITHIN: Duration = Duration::from_secs(1);
 const VERSION_OUTPUT_LIMIT: u64 = 4096;
@@ -29,6 +33,8 @@ const VERSION_OUTPUT_LIMIT: u64 = 4096;
 pub(super) struct InstalledBinary {
     pub path: PathBuf,
     pub version: InstalledVersion,
+    /// Set when the file at `path` is still the image the server runs.
+    pub image: Option<FileId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,14 +75,15 @@ pub(super) async fn read_local_installation(
         let socket = ctl.local_socket(connection)?;
         Some(timeout(PROBE_WITHIN, unix_peer::peer_inode(socket)).await.ok().flatten()?)
     };
-    let (path, file) = background
+    let (path, file, image) = background
         .spawn(async move {
             if accepted_inode.is_some_and(|inode| !unix_peer::process_owns_socket(pid, inode)) {
                 return None;
             }
             let path = read_proc_exe(Path::new("/proc"), pid)?;
             let file = open_installation(&path);
-            Some((path, file))
+            let image = running_image(pid, &path);
+            Some((path, file, image))
         })
         .await?;
     if ctl.local_peer_pid(connection) != Some(peer) {
@@ -94,7 +101,7 @@ pub(super) async fn read_local_installation(
         InstalledFile::Removed => InstalledVersion::Removed,
         InstalledFile::Untrusted => InstalledVersion::Unknown,
     };
-    (ctl.local_peer_pid(connection) == Some(peer)).then_some(InstalledBinary { path, version })
+    (ctl.local_peer_pid(connection) == Some(peer)).then_some(InstalledBinary { path, version, image })
 }
 
 fn read_proc_exe(proc_root: &Path, pid: u32) -> Option<PathBuf> {

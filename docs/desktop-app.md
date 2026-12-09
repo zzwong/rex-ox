@@ -1011,8 +1011,56 @@ the selected endpoint. **Running** means Rex answered with its status.
 **No listener** means the Unix socket was missing or refused the connection
 when checked. A process can still own that path. Access denial, a timeout,
 an incompatible server, and an unverified reply each have their own status.
-**Refresh** checks again. On Linux, **Start Server** is disabled because
-the tested Rex launchers can replace a socket another process owns.
+**Refresh** checks again.
+
+**Start Server** starts a stopped server for This Computer. It is enabled
+only when the endpoint is This Computer's default socket
+(`$REX_RUNTIME_DIR/server.sock` when that variable is an absolute path,
+otherwise `/run/user/$UID/rex/server.sock`) and the last check reported
+**No listener**. The socket's folder must be a real folder you own that
+others can't write to. The app must not be sandboxed. The launcher is the
+`rex` executable of the server this app last saw **Running** there, if that
+file is unchanged, otherwise `rex` on `PATH`. It must be a regular file
+owned by you or root that others can't write to, and must report a build
+qualified for Start: Rex 1.0.1, 1.0.2-preview.2 or 1.0.2-snapshot.3099. If
+any of these fails, the button stays disabled and the reason appears under
+the status.
+
+Select **Start Server**, check the socket path and the launcher's build and
+path, then select **Start**. The app first binds a socket of its own at the
+path without listening on it. If anything is already there, or a server
+whose socket file was deleted is still listening under that name, Start
+refuses and nothing runs. Otherwise the app runs
+`rex -S unix://PATH --autostart=false server start` once and waits up to
+15 seconds. **Running** appears only when the server answers within 5 more
+seconds and its process started after the click from the same executable.
+Otherwise **Settings** shows why and offers only **Refresh**. In every
+**Settings** window, **Start Server** returns only when a **Refresh**
+reports **No listener** again. A server that crashed can leave its socket
+file behind; remove the file yourself before starting again. Start never
+retries, installs a service, asks for privileges, or starts a server on its
+own.
+
+Start Server has known limits. Other Rex launchers, such as another client's
+autostart, `rex server start` in a terminal or a server run in the
+foreground, replace any socket at the path that refuses connections. If one
+of them has bound the path but isn't listening yet when you select
+**Start**, the launcher that Start runs can replace it. The check for a
+server still listening after its socket file was deleted reads
+`/proc/net/unix`, which lists only sockets in the app's own network
+namespace. If the app quits while the launcher runs, its placeholder socket
+stays at the path, and Start refuses until you remove that file.
+
+To remove its placeholder, the app renames it to a hidden name beside the
+socket and deletes it there only if it is still the placeholder. Two
+outcomes need you, and **Settings** reports each as the start's failure.
+If the app can't rename the placeholder, the message says it may still be
+at the socket path. If **Refresh** then shows **No listener** and **Start
+Server** says something owns the socket, delete that file and select
+**Refresh**. If another process's socket replaced the placeholder during
+cleanup and can't be put back, the message names the hidden path it now
+has. Rename that file to the socket path if nothing is there, then select
+**Refresh**.
 
 **Details** also shows the current server's reported configured
 listeners and bound addresses. A wildcard bind is not an invitation address.

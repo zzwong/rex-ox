@@ -5,6 +5,10 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+### Added
+
+- **Start Server** in **Settings > Server** starts a stopped Rex server for This Computer after you confirm. It is offered only at the default socket after **Refresh** reports **No listener**, and only with a Rex build qualified for it (1.0.1, 1.0.2-preview.2 or 1.0.2-snapshot.3099). It never replaces anything already at the socket path.
+
 ### Changed
 
 - `rex-gui` uses GPUI 0.3.16. Building from source needs Rust 1.100.1, which `rustup` installs from `rust-toolchain.toml`.
