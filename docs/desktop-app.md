@@ -1011,8 +1011,34 @@ the selected endpoint. **Running** means Rex answered with its status.
 **No listener** means the Unix socket was missing or refused the connection
 when checked. A process can still own that path. Access denial, a timeout,
 an incompatible server, and an unverified reply each have their own status.
-**Refresh** checks again. On Linux, **Start Server** is disabled because
-the tested Rex launchers can replace a socket another process owns.
+**Refresh** checks again.
+
+**Start Server** starts a stopped server for This Computer. It is enabled
+only when the endpoint is This Computer's default socket
+(`$REX_RUNTIME_DIR/server.sock` when that variable is an absolute path,
+otherwise `/run/user/$UID/rex/server.sock`) and the last check reported
+**No listener**. The socket's folder must be a real folder you own that
+others can't write to. The app must not be sandboxed. The launcher is the
+`rex` executable of the server this app last saw **Running** there, if that
+file is unchanged, otherwise `rex` on `PATH`. It must be a regular file
+owned by you or root that others can't write to, and must report a build
+qualified for Start: Rex 1.0.1, 1.0.2-preview.2 or 1.0.2-snapshot.3099. If
+any of these fails, the button stays disabled and the reason appears under
+the status.
+
+Select **Start Server**, check the socket path and the launcher's build and
+path, then select **Start**. The app first binds a socket of its own at the
+path without listening on it. If anything is already there, or a server
+whose socket file was deleted is still listening under that name, Start
+refuses and nothing runs. Otherwise the app runs
+`rex -S unix://PATH --autostart=false server start` once and waits up to
+15 seconds. **Running** appears only when the server answers within 5 more
+seconds and its process started after the click from the same executable.
+Otherwise **Settings** shows why and offers only **Refresh**. **Start
+Server** returns when a **Refresh** reports **No listener** again. A server
+that crashed can leave its socket file behind; remove the file yourself
+before starting again. Start never retries, installs a service, asks for
+privileges, or starts a server on its own.
 
 **Details** also shows the current server's reported configured
 listeners and bound addresses. A wildcard bind is not an invitation address.
