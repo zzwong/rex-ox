@@ -444,16 +444,14 @@ for one tag, but that does not prevent writes outside the workflow.
 The [README installer](../README.md#install) needs `curl` and `jq`. It
 installs the latest release, or the exact tag you pass with
 `sh -s -- --version vX.Y.Z` in place of `sh`. On Ubuntu, Debian and
-Fedora, the installer selects the native package. It falls back to a
-per-user tarball on AArch64 releases without that package. Pass `--tarball`
-the same way to choose a per-user install. Fedora Atomic uses a tarball
-by default. Tarball installs need the runtime libraries listed below. Run the same
-command with the same install roots to upgrade. If both installed clients
-already match the requested version, the installer skips the download.
-Close both clients before upgrading a tarball install. The installer
-switches both clients and desktop files to the new tarball at once.
-It stops a tarball install if it finds an exact-tag install at those
-roots. Keep using the original installer for `--status` and recovery.
+Fedora, the installer selects the native package. For older AArch64
+releases without that package, a plain install falls back to a per-user
+tarball. Pass `--tarball` to choose a per-user install. Fedora Atomic
+uses a tarball by default. Tarball installs need the runtime libraries
+listed below. If both installed clients already match the requested
+version, the installer skips the package download. It stops a tarball
+install if it finds an exact-tag install at those roots. Keep using the
+original installer for `--status` and recovery.
 A system package install leaves per-user files in place and warns if they
 take precedence on `PATH`.
 
@@ -462,6 +460,41 @@ GitHub. It checks SHA-256 for every package it downloads and checks the
 manifest signature only when `cosign` is on `PATH`. With Cosign present,
 a failed signature check stops the install. For pinned tools and stricter
 offline verification, use the exact-tag installer below.
+
+#### Update or roll back a one-line install
+
+Close both clients. Download the installer and run it with `--update`:
+
+```sh
+curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
+    sh install.sh --update
+```
+
+`--update` needs an existing install. It selects the latest release by
+default. Add `--version vX.Y.Z` to choose a specific newer release. For an
+`apt` or `dnf` install, it downloads and verifies the newer package, then
+asks the package manager to upgrade the installed package. If the release
+has no native package for your system, `--update` stops. Use the package
+manager to roll back a system package.
+
+For tarballs, use the original `REX_OX_BIN` and `XDG_DATA_HOME` if set.
+The installer checks both new clients before switching them and the
+desktop files together. It keeps the previously selected release. If a
+download, verification or staging step fails, the old release stays
+selected.
+
+Keep the downloaded script. To switch back without a network connection,
+close both clients and run this command with the same roots:
+
+```sh
+sh install.sh --rollback
+```
+
+Rollback checks the saved release before switching back. It deletes the
+newer release, so updating again needs a network connection. It does not
+restore settings or session state. A plain rerun still installs or
+replaces the requested release. It does not save a rollback copy when it
+replaces the selected release.
 
 #### Remove a one-line tarball install
 

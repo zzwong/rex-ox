@@ -93,7 +93,18 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 ```
 
-The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if `cosign` is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation. Run the same command again to upgrade. See [One-line install](docs/releasing.md#one-line-install) for options and verification. You also need a Rex server.
+The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if `cosign` is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation. You also need a Rex server.
+
+### Update or roll back
+
+Close both clients, then download the installer and update your existing install:
+
+```sh
+curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
+    sh install.sh --update
+```
+
+For tarball installs, `--update` keeps the previous release. Keep `install.sh` and run `sh install.sh --rollback` to switch back offline. Use the same install roots for both commands. For system packages, use `apt` or `dnf` to roll back. See [One-line install](docs/releasing.md#one-line-install) for options and verification.
 
 ### Arch Linux
 
@@ -104,7 +115,7 @@ sudo pacman -S --needed curl jq fontconfig libx11 libxcb libxkbcommon libxkbcomm
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 ```
 
-Make sure `~/.local/bin` is on your `PATH`. Run the installer again to upgrade.
+Make sure `~/.local/bin` is on your `PATH`. Follow [Update or roll back](#update-or-roll-back) to upgrade.
 
 ### Manual install
 

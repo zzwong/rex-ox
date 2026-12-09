@@ -73,6 +73,9 @@ select_package() {
 }
 
 use_tarball() {
+    if [ "$mode" = update ]; then
+        die "$tag does not provide $package. Choose a release with a native package to update this install."
+    fi
     say "$tag does not provide $package. Using a per-user tarball."
     kind=tar
     select_package
@@ -96,10 +99,15 @@ verify_manifest() {
         select(length == 1) | .[0]
         | select(.schema == 1 and .product == "rex-ox" and .version == $version and .arch == $arch)
         | (if $kind == "deb" then [.asset] else .assets end)
+        | if $arch == "aarch64" then
+            select(type == "array")
+            | if map(.kind) == ["tar", "rpm"] then .
+              else select(($version | split(".") | map(tonumber)) <= [1, 1, 0]
+                          and map(.kind) == ["tar"] and .[0].name == $tarball)
+              end
+          else . end
         # Only the legacy tar-only layout can justify skipping the RPM.
-        | if $kind == "rpm" and $arch == "aarch64" and type == "array" and length == 1
-             and .[0].kind == "tar" and .[0].name == $tarball
-          then .[0]
+        | if $kind == "rpm" and $arch == "aarch64" and length == 1 then .[0]
           else map(select(.kind == $kind and .name == $name)) | select(length == 1) | .[0]
           end
         | select((.sha256 | test("\\A[0-9a-f]{64}\\z")) and (.min_glibc | glibc))
@@ -130,18 +138,50 @@ verify_download() {
     [ "${actual%% *}" = "$expected" ] || die "SHA-256 check failed for $package. Nothing was installed."
 }
 
-versions() {
+valid_version() {
+    case $1 in *[!0-9.]*) return 1 ;; esac
+    printf '%s\n' "$1" | grep -Exq '(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}'
+}
+
+versions() (
+    expected=${2:-}
     for client in rex-gui rex-tui; do
         # --version needs no Rex server. Check the selected file, not a copy on PATH.
         if ! output=$("$1/$client" --version </dev/null); then
             say "install: Could not run $client --version. Check the client runtime libraries in $guide#install-a-fresh-tarball."
             return 1
         fi
+        number=${output#"$client "}
+        number=${number%% *}
+        if [ -z "$expected" ]; then expected=$number; fi
         case $output in
-            "$client $version"|"$client $version "*) printf '%s\n' "$output" ;;
-            *) say "install: $client --version did not report $version."; return 1 ;;
+            *[!\ -~]*) ;;
+            "$client $expected"|"$client $expected "*)
+                if valid_version "$expected"; then printf '%s\n' "$output"; continue; fi ;;
         esac
+        say "install: $client --version did not report a matching Rex Ox version."
+        return 1
     done
+)
+
+reported_version() {
+    first_line=${1%%'
+'*}
+    first_line=${first_line#rex-gui }
+    printf '%s\n' "${first_line%% *}"
+}
+
+require_newer() {
+    if ! awk -v installed="$1" -v requested="$version" 'BEGIN {
+        split(installed, a, "."); split(requested, b, ".")
+        for (i = 1; i <= 3; i++) {
+            if (b[i]+0 > a[i]+0) exit 0
+            if (b[i]+0 < a[i]+0) exit 1
+        }
+        exit 1
+    }'; then
+        die "Rex Ox $version is not newer than the installed version ($1)."
+    fi
 }
 
 warn_native_shadowing() {
@@ -153,16 +193,41 @@ warn_native_shadowing() {
     done
 }
 
+native_release() {
+    case $kind in
+        deb)
+            # shellcheck disable=SC2016 # dpkg-query expands the format fields.
+            entry=$(dpkg-query -W -f='${db:Status-Status}\n${Version}' -- rex-ox) || return 1
+            state=${entry%%'
+'*}
+            case $state in
+                installed) printf '%s\n' "${entry#*'
+'}" ;;
+                unpacked|half-installed|half-configured|triggers-awaited|triggers-pending) return 2 ;;
+                *) return 1 ;;
+            esac ;;
+        rpm) rpm -q --qf '%{VERSION}\n' -- rex-ox ;;
+    esac
+}
+
 install_native() {
+    set -- "$manager" install -y "$scratch/$package"
+    if [ "$mode" = update ]; then
+        case $kind in
+            deb) set -- "$manager" install --only-upgrade -y "$scratch/$package" ;;
+            rpm) set -- "$manager" upgrade -y "$scratch/$package" ;;
+        esac
+    fi
     if [ "$uid" != 0 ]; then
         say "Using sudo to install $package with $manager."
-        sudo "$manager" install -y "$scratch/$package" </dev/null || die "$manager could not install $package."
+        set -- sudo "$@"
     else
         say "Installing $package with $manager."
-        "$manager" install -y "$scratch/$package" </dev/null || die "$manager could not install $package."
     fi
-    versions "$native_bin"
+    "$@" </dev/null || die "$manager could not install $package."
+    versions "$native_bin" "$version"
     warn_native_shadowing
+    if [ "$mode" = update ]; then say "Use $manager to roll back a system package."; fi
 }
 
 # Keep these file destinations and the strict installer's record names in sync
@@ -195,9 +260,9 @@ safe_dir() (
     exists "$1" || return 0
     [ -d "$1" ] && [ ! -L "$1" ] || die "Expected a directory without symlinks at $1."
     access=$(stat -c '%u %a' -- "$1") || die "Could not check directory permissions at $1."
-    owner=${access% *} mode=0${access#* }
+    owner=${access% *} permissions=0${access#* }
     [ "$owner" = "$uid" ] || [ "$owner" = 0 ] || die "Directory belongs to another user: $1"
-    if [ "$((mode & 022))" -ne 0 ] && [ "$((mode & 01000))" -eq 0 ]; then
+    if [ "$((permissions & 022))" -ne 0 ] && [ "$((permissions & 01000))" -eq 0 ]; then
         die "Directory is writable by other users: $1"
     fi
 )
@@ -205,8 +270,8 @@ safe_dir() (
 user_dir() {
     safe_dir "$1"
     access=$(stat -c '%u %a' -- "$1") || die "Could not check directory permissions at $1."
-    mode=0${access#* }
-    [ "${access% *}" = "$uid" ] && [ "$((mode & 022))" -eq 0 ] ||
+    permissions=0${access#* }
+    [ "${access% *}" = "$uid" ] && [ "$((permissions & 022))" -eq 0 ] ||
         die "Choose a user-owned directory that other users cannot write: $1"
 }
 
@@ -262,6 +327,19 @@ lock_tarball_roots() {
     check_roots
 }
 
+release_name() {
+    case $1 in release.*) suffix=${1#release.} ;; *) return 1 ;; esac
+    case $suffix in *[!a-zA-Z0-9]*) return 1 ;; esac
+    [ "${#suffix}" -eq 8 ]
+}
+
+previous_release() (
+    [ -n "$old" ] || return 1
+    previous=$(readlink -- "$store/$old/.previous") && release_name "$previous" &&
+        [ "$previous" != "$old" ] || return 1
+    printf '%s\n' "$previous"
+)
+
 check_roots() {
     safe_dir "$bin"
     safe_dir "$data"
@@ -278,12 +356,7 @@ check_roots() {
         owned=yes
         if exists "$store/current"; then
             old=$(readlink -- "$store/current") || die 'The tarball install pointer is not a symlink.'
-            case $old in
-                release.*) suffix=${old#release.} ;;
-                *) die 'The tarball install pointer is invalid.' ;;
-            esac
-            case $suffix in *[!a-zA-Z0-9]*) die 'The tarball install pointer is invalid.' ;; esac
-            [ "${#suffix}" -eq 8 ] || die 'The tarball install pointer is invalid.'
+            release_name "$old" || die 'The tarball install pointer is invalid.'
             [ -d "$store/$old" ] && [ ! -L "$store/$old" ] || die 'The current tarball release is missing.'
             user_dir "$store/$old"
         fi
@@ -298,6 +371,7 @@ stage_tarball() {
     awk -v root="$stem" '
         ($1 != "drwxr-xr-x" && $1 != "-rwxr-xr-x" && $1 != "-rw-r--r--") ||
         index($6, root "/") != 1 || NF != 6 || seen[$6]++ ||
+        $6 == root "/.payload.sha256" || $6 ~ /^[^/]+\/\.previous(\/|$)/ ||
         $6 !~ /^[A-Za-z0-9._\/-]+$/ || $6 ~ /(^|\/)\.\.?($|\/)/ ||
         (total += $3) > 268435456 { exit 1 }
         END { if (NR == 0) exit 1 }
@@ -335,8 +409,8 @@ require_payload_record() {
 }
 
 installed_tarball_ok() (
-    [ -n "$old" ] || return 1
-    cd "$store/$old" || return 1
+    [ -n "$1" ] || return 1
+    cd "$store/$1" || return 1
     [ -f .payload.sha256 ] && [ ! -L .payload.sha256 ] || return 1
     links require_payload_record
     # Do not follow replaced files before checking the recorded hashes or running clients.
@@ -346,6 +420,24 @@ installed_tarball_ok() (
     sha256sum --check --strict --status .payload.sha256
 )
 
+switch_tarball() {
+    # The selector and the release's rollback record become active together.
+    links make_link
+    switch_dir=$(mktemp -d "$store/.switch.XXXXXXXX")
+    ln -sT -- "$1" "$switch_dir/next"
+    mv -Tf -- "$switch_dir/next" "$store/current"
+}
+
+prune_releases() {
+    # The root locks exclude other installers. Keep only the selector and its rollback target.
+    for candidate in "$store"/release.*; do
+        unused=${candidate##*/}
+        if ! release_name "$unused" || [ "$unused" = "$1" ] || [ "$unused" = "${2:-}" ]; then continue; fi
+        [ -d "$candidate" ] && [ ! -L "$candidate" ] || continue
+        rm -rf -- "$candidate" || say "Could not remove the unused tarball at $candidate."
+    done
+}
+
 install_tarball() {
     if [ -z "$root_locks" ]; then lock_tarball_roots; fi
     # Stage on the data filesystem so publication is a rename and TMPDIR may be noexec.
@@ -353,22 +445,40 @@ install_tarball() {
     stage_tarball
     record_payload
     say "Checking Rex Ox $version before switching the tarball install."
-    versions "$prepared/bin" > /dev/null
+    output=$(versions "$prepared/bin" "$version")
     if [ -z "$owned" ]; then
         mkdir -m700 -- "$store"
         printf '%s\n' "$bin" > "$store/bin-root"
     fi
+    previous=''
+    if [ "$mode" = update ]; then
+        previous=$old
+        ln -sT -- "$previous" "$prepared/.previous"
+    fi
     staged=$(mktemp -d "$store/release.XXXXXXXX")
     mv -Tf -- "$prepared" "$staged"
     prepared=''
-    # All public links go through current, even when the bin and data roots differ.
-    links make_link
-    ln -sT -- "${staged##*/}" "$staged/next"
-    mv -Tf -- "$staged/next" "$store/current"
+    selected=${staged##*/}
+    switch_tarball "$selected"
     staged=''
-    if [ -n "$old" ]; then rm -rf -- "${store:?}/${old:?}"; fi
+    prune_releases "$selected" "$previous"
     say "Installed Rex Ox $version in $bin."
-    versions "$store/current/bin"
+    printf '%s\n' "$output"
+}
+
+rollback_tarball() {
+    [ -n "$old" ] || die 'No one-line tarball install at these roots. Use your package manager to roll back a system package.'
+    previous=$(previous_release) && [ -d "$store/$previous" ] && [ ! -L "$store/$previous" ] ||
+        die 'No previous tarball is available. Only --update saves the previous release.'
+    user_dir "$store/$previous"
+    installed_tarball_ok "$previous" || die 'The previous tarball has missing or changed files. Nothing was switched.'
+    output=$(versions "$store/$previous/bin") || die 'Could not run the previous tarball. Nothing was switched.'
+    # Rollback consumes the saved release even if unused directories cannot be removed.
+    rm -f -- "$store/$previous/.previous" || die 'Could not clear the saved rollback record. Nothing was switched.'
+    switch_tarball "$previous"
+    prune_releases "$previous"
+    say "Rolled back to Rex Ox $(reported_version "$output")."
+    printf '%s\n' "$output"
 }
 
 warn_tarball_path() {
@@ -384,6 +494,7 @@ warn_tarball_path() {
 cleanup() {
     if [ -n "$scratch" ]; then rm -rf -- "$scratch"; fi
     if [ -n "$prepared" ]; then rm -rf -- "$prepared"; fi
+    if [ -n "$switch_dir" ]; then rm -rf -- "$switch_dir"; fi
     # A signal between rename and clearing staged must not remove the active release.
     if [ -n "$staged" ] && [ "$(readlink -- "$store/current" || :)" != "${staged##*/}" ]; then
         rm -rf -- "$staged"
@@ -395,22 +506,63 @@ start_downloads() {
     safe_dir "$temp_base"
     [ -d "$temp_base" ] || die 'TMPDIR must be a directory.'
     scratch=$(mktemp -d -- "$temp_base/rex-ox-install.XXXXXXXX") || die 'Could not create a private download directory.'
-    trap cleanup EXIT
-    trap 'exit 1' HUP INT TERM
 }
 
-need_package_tools() {
-    case $kind in
-        deb) manager=apt ;;
-        rpm) manager=dnf ;;
-        tar) for tool in flock tar gzip install mkdir ln mv head readlink; do need "$tool"; done; return ;;
-    esac
+need_native_tools() {
     need "$manager"
     if [ "$uid" != 0 ]; then need sudo; fi
 }
 
+prepare_tarball_roots() {
+    for tool in flock mkdir ln mv head readlink; do need "$tool"; done
+    if [ "$mode" != rollback ]; then for tool in tar gzip install; do need "$tool"; done; fi
+    [ -d "$HOME" ] || die 'HOME must be an existing directory.'
+    path_help='Use an absolute path without control characters, backslashes, double quotes, dollar signs, backticks or percent signs.'
+    bin=$(release_path "$bin") || die "Invalid bin path. $path_help"
+    data=$(release_path "$data") || die "Invalid data path. $path_help"
+    store=$data/.rex-ox-installer-v1
+    case "$bin/" in "$store/"*) die 'Choose a bin path outside the tarball release store.' ;; esac
+    [ "$bin" != "$data" ] || die 'Choose separate bin and data roots.'
+    # Take the same home-directory lock as the strict installer.
+    exec 9< "$HOME"
+    flock -n 9 || die 'Another Rex Ox install is running for this home directory.'
+    check_roots
+    if [ -n "$owned" ]; then
+        lock_tarball_roots
+        root_locks=yes
+        prune_switches
+    fi
+}
+
+prune_switches() {
+    for switch in "$store"/.switch.????????; do
+        release_name "release.${switch##*.}" || continue
+        [ -d "$switch" ] && [ ! -L "$switch" ] || continue
+        rm -rf -- "$switch" || say "Could not remove the unused switch directory at $switch."
+    done
+}
+
+read_native_version() {
+    installed_version=''
+    case $kind in deb) manager=apt; query=dpkg-query ;; rpm) manager=dnf; query=rpm ;; esac
+    if [ "$mode" = update ]; then need "$query"; fi
+    if info=$(native_release 2>/dev/null); then
+        installed_version=${info%%-*}
+        if [ "$mode" = update ] && ! valid_version "$installed_version"; then
+            die "Could not read the installed Rex Ox version from $manager."
+        fi
+    else
+        query_status=$?
+        if [ "$mode" = update ]; then
+            if [ "$query_status" = 2 ]; then
+                die 'The Rex Ox package is not fully configured. Finish configuring it with apt or dpkg before updating.'
+            fi
+            die "No installed Rex Ox package found for $manager. Run without --update to install it."
+        fi
+    fi
+}
+
 select_arm_package() {
-    start_downloads
     if [ "$kind" = deb ]; then
         if ! download "$manifest" 16384 allow-missing; then
             use_tarball
@@ -423,32 +575,44 @@ select_arm_package() {
 }
 
 main() {
-    tag='' kind='' prepared='' staged='' scratch='' root_locks='' record=''
+    tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' root_locks='' record=''
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help)
-                printf '%s\n' 'Usage: sh install.sh [--version vX.Y.Z] [--tarball]' \
+                printf '%s\n' 'Usage: sh install.sh [--update] [--version vX.Y.Z] [--tarball]' \
+                    '       sh install.sh --rollback' \
                     'Install both Rex Ox clients from the latest GitHub release, or choose an exact tag.' \
                     'Use --tarball to install per user even on a system with a native package.' \
+                    'Use --update to upgrade an existing install. For tarballs, it keeps the previous release.' \
+                    'Use --rollback offline with the same install roots. Roll back system packages with apt or dnf.' \
                     'REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share.'
                 return ;;
+            --update|--rollback)
+                [ "$mode" = install ] || die 'Choose either --update or --rollback.'
+                mode=${1#--} ;;
             --version) [ "$#" -ge 2 ] && [ -n "$2" ] || die 'Pass an exact tag after --version.'; tag=$2; shift ;;
             --tarball) kind=tar ;;
             *) die "Unknown option: $1. Run with --help." ;;
         esac
         shift
     done
-    for tool in uname getconf awk curl grep id jq sha256sum realpath stat mktemp rm; do need "$tool"; done
-    if command -v cosign >/dev/null; then need cat; fi
+    if [ "$mode" = rollback ]; then
+        [ -z "$tag" ] || die '--rollback uses the saved release, not --version.'
+        kind=tar
+    fi
+    for tool in uname awk grep id sha256sum realpath stat mktemp rm; do need "$tool"; done
     [ "$(uname -s)" = Linux ] || die 'This installer supports Linux only.'
     arch=$(uname -m)
     case $arch in x86_64|aarch64) ;; *) die 'This installer supports x86-64 and AArch64 only.' ;; esac
-    libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || die 'Rex Ox needs glibc. Musl is not supported.'
-    case $libc in 'glibc '*) glibc=${libc#* } ;; *) die 'Rex Ox needs glibc. Musl is not supported.' ;; esac
     uid=$(id -u)
     [ -n "${HOME:-}" ] || die 'Set HOME to your home directory.'
-    bin=${REX_OX_BIN:-$HOME/.local/bin}
-    data=${XDG_DATA_HOME:-$HOME/.local/share}
+    physical_home=''
+    if [ -z "${REX_OX_BIN:-}" ] || [ -z "${XDG_DATA_HOME:-}" ]; then
+        # Fedora Atomic can put the real home under /var/home.
+        physical_home=$(realpath -e -- "$HOME" 2>/dev/null) || physical_home=''
+    fi
+    bin=${REX_OX_BIN:-${physical_home:-$HOME}/.local/bin}
+    data=${XDG_DATA_HOME:-${physical_home:-$HOME}/.local/share}
     if [ -z "$kind" ]; then
         os=$(awk -F= '$1 == "ID" { gsub(/[\047\042]/, "", $2); print $2; exit }' /etc/os-release 2>/dev/null || :)
         kind=tar
@@ -460,56 +624,59 @@ main() {
         # Probe the same normalized data path used for installation.
         if probe=$(release_path "$data" 2>/dev/null) && exists "$probe/.rex-ox-installer-v1/current"; then kind=tar; fi
     fi
-    if [ "$arch" != aarch64 ] || [ "$kind" = tar ]; then need_package_tools; fi
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    if [ "$mode" = rollback ]; then
+        prepare_tarball_roots
+        rollback_tarball
+        warn_tarball_path
+        return
+    fi
+
+    for tool in getconf curl jq; do need "$tool"; done
+    if command -v cosign >/dev/null; then need cat; fi
+    libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || die 'Rex Ox needs glibc. Musl is not supported.'
+    case $libc in 'glibc '*) glibc=${libc#* } ;; *) die 'Rex Ox needs glibc. Musl is not supported.' ;; esac
+    installed_version=''
+    if [ "$kind" = tar ]; then
+        prepare_tarball_roots
+        if installed_tarball_ok "$old" 2>/dev/null && installed=$(versions "$store/$old/bin" 2>/dev/null); then
+            installed_version=$(reported_version "$installed")
+        elif [ "$mode" = update ]; then
+            die 'No intact one-line tarball install at these roots. Use the same roots or run without --update.'
+        fi
+    else
+        read_native_version
+        if [ "$arch" != aarch64 ] || [ "$mode" = update ]; then need_native_tools; fi
+    fi
+
     [ -n "$tag" ] || tag=$(latest_tag) || die 'Could not find the latest published release on GitHub.'
     case $tag in v1.0.0) die 'v1.0.0 is source only and has no Linux packages.' ;; esac
-    case $tag in *[!v0-9.]*) die 'Choose an exact tag (vX.Y.Z).' ;; esac
-    printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}$' ||
-        die 'Choose an exact tag (vX.Y.Z).'
     version=${tag#v}
-    select_package
-    if [ "$kind" != tar ] && installed=$(versions "$native_bin" 2>/dev/null); then
+    if [ "$tag" = "$version" ] || ! valid_version "$version"; then die 'Choose an exact tag (vX.Y.Z).'; fi
+    if [ "$kind" = tar ] && [ "$installed_version" = "$version" ]; then
+        links make_link
+        prune_releases "$old" "$(previous_release || :)"
+        say "Rex Ox $version is already up to date."
+        printf '%s\n' "$installed"
+        warn_tarball_path
+        return
+    elif [ "$kind" != tar ] && [ "$installed_version" = "$version" ] &&
+            installed=$(versions "$native_bin" "$version" 2>/dev/null); then
         say "Rex Ox $version is already up to date."
         printf '%s\n' "$installed"
         warn_native_shadowing
         return
     fi
+    if [ "$mode" = update ]; then require_newer "$installed_version"; fi
+
+    start_downloads
+    select_package
     if [ "$arch" = aarch64 ] && [ "$kind" != tar ]; then
         # Older ARM releases need neither a native package manager nor sudo.
         select_arm_package
-        need_package_tools
+        if [ "$kind" = tar ]; then prepare_tarball_roots; else need_native_tools; fi
     fi
-    if [ "$kind" = tar ]; then
-        if [ -z "${REX_OX_BIN:-}" ] || [ -z "${XDG_DATA_HOME:-}" ]; then
-            # Fedora Atomic can put the real home under /var/home.
-            physical_home=$(realpath -e -- "$HOME") || die 'HOME must be an existing directory.'
-            bin=${REX_OX_BIN:-$physical_home/.local/bin}
-            data=${XDG_DATA_HOME:-$physical_home/.local/share}
-        fi
-        path_help='Use an absolute path without control characters, backslashes, double quotes, dollar signs, backticks or percent signs.'
-        bin=$(release_path "$bin") || die "Invalid bin path. $path_help"
-        data=$(release_path "$data") || die "Invalid data path. $path_help"
-        store=$data/.rex-ox-installer-v1
-        case "$bin/" in "$store/"*) die 'Choose a bin path outside the tarball release store.' ;; esac
-        [ "$bin" != "$data" ] || die 'Choose separate bin and data roots.'
-        # Take the same home-directory lock as the strict installer.
-        exec 9< "$HOME"
-        flock -n 9 || die 'Another Rex Ox install is running for this home directory.'
-        check_roots
-        if [ -n "$old" ]; then
-            lock_tarball_roots
-            root_locks=yes
-        fi
-        if installed_tarball_ok 2>/dev/null && installed=$(versions "$store/$old/bin" 2>/dev/null); then
-            links make_link
-            say "Rex Ox $version is already up to date."
-            printf '%s\n' "$installed"
-            warn_tarball_path
-            return
-        fi
-    fi
-
-    if [ -z "$scratch" ]; then start_downloads; fi
     if [ -z "$record" ]; then
         download "$manifest" 16384
         verify_manifest
