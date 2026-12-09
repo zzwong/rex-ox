@@ -1904,7 +1904,7 @@ esac
         self.install()
         result = self.f.run_installer("--update", TAG)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("installer you last installed or updated with", result.stderr)
+        self.assertIn("original trusted enrollment installer", result.stderr)
         self.assertEqual(self.f.requests(), [])
         self.assert_complete()
         self.roots("legacy")
