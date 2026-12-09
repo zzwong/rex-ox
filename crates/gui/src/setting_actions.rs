@@ -1462,6 +1462,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
     ("shortcuts", "Settings > Shortcuts binds them one by one"),
     ("remote_hosts", "a list; the host actions add, remove, connect and disconnect hosts"),
     ("local_allow_script_questions", "a script must not grant permission to ask questions"),
+    ("check_for_updates_automatically", "only the user can opt into release requests in App Version"),
     ("client_label", "the Mac app declares no action for its client label"),
     (
         "remote_control",

@@ -66,6 +66,27 @@ screen mode. On X11, a maximized or full screen window reopens at its last
 known normal size. Your desktop still places the window and can adjust its
 size to fit. **Settings** and **About Rex Ox** do not change the saved size.
 
+## Update notices
+
+On eligible copies, Rex Ox checks for newer releases shortly after you open
+it and about once a day while it runs. The update notice uses your
+**Notification position**. Choose **Update** to install or **Later** to
+hide the notice for that version. If the check expired, **Update** checks
+again before installing. After the install, choose **Restart now** to use
+the new version.
+
+To stop automatic checks, go to **Settings > General > App Version** and
+turn off **Check for updates automatically**. The switch is on by default.
+It does not change whether this copy is eligible or turn off manual checks.
+
+Only approved test builds on enrolled tarball installs can check for
+updates. Public builds do not check for updates. A check requests release
+metadata over HTTPS from `api.github.com` and `github.com`. Metadata
+requests can redirect to `release-assets.githubusercontent.com` or
+`objects.githubusercontent.com`. Checks do not download or install the
+package. Use **About Rex Ox** for
+[update guidance](building.md#check-the-copy-you-opened).
+
 ## Startup recovery
 
 When startup cannot connect or open the session you named, a recovery

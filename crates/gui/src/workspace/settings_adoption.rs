@@ -437,6 +437,7 @@ impl Workspace {
         }
         self.implicit_end.update(next.last_tab_closing);
         self.settings = next;
+        crate::updates::notice::set_enabled(self.settings.check_for_updates_automatically, cx);
         self.refresh_question_permission(cx);
         use_ssh_agent(&self.settings);
         self.motion = crate::motion::chosen(

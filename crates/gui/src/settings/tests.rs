@@ -809,6 +809,20 @@ fn reopen_last_session_defaults_on_and_round_trips() {
 }
 
 #[test]
+fn automatic_update_checks_default_on_and_require_a_boolean() {
+    assert!(Settings::default().check_for_updates_automatically);
+    assert!(Settings::parse("{}").check_for_updates_automatically);
+    assert!(Settings::default().to_json().get("check_for_updates_automatically").is_none());
+    for value in [json!("false"), json!(0), Value::Null] {
+        assert!(
+            Settings::parse_json(&json!({"check_for_updates_automatically": value})).check_for_updates_automatically
+        );
+    }
+    assert!(!Settings::parse(r#"{"check_for_updates_automatically": false}"#).check_for_updates_automatically);
+    assert!(Settings::parse(r#"{"check_for_updates_automatically": true}"#).check_for_updates_automatically);
+}
+
+#[test]
 fn settings_ignores_invalid_startup_command_without_dropping_other_settings() {
     assert!(Settings::parse("{}").startup_command.is_empty());
     for value in [json!(" \t"), json!("echo 'invalid"), json!("echo\0"), json!(["echo"]), Value::Null] {

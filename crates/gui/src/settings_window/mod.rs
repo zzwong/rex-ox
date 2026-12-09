@@ -1045,6 +1045,7 @@ impl SettingsWindow {
             self.ssh_agent_custom = !self.data.ssh_agent_socket.trim().is_empty();
             self.check_ssh_agent(cx);
         }
+        crate::updates::notice::set_enabled(self.data.check_for_updates_automatically, cx);
         if let Some(cb) = &self.on_change {
             cb(self.data.clone(), cx);
         }

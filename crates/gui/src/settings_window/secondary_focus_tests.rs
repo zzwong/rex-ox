@@ -119,6 +119,7 @@ fn general_tab_cycle_reaches_changelog_updates_and_label_save() {
                         for expected in [
                             sw.control_focus("general-changelog", cx),
                             sw.control_focus("general-updates", cx),
+                            sw.control_focus("general-automatic-updates", cx),
                             label,
                             sw.control_focus("general-client-label-save", cx),
                             sw.control_focus("general-remote-control", cx),

@@ -426,9 +426,11 @@ and receipts are still in place.
 ### Check the copy you opened
 
 Open **About Rex Ox** and look under **How to update**. The app checks the
-copy you opened, even if your shell finds a different copy first. This does
-not check for a newer version or change the install. If the app cannot
-identify the copy, use the original installer or package manager.
+copy you opened, even if your shell finds a different copy first. Opening
+this window does not start a release check or change the install. If the
+app cannot identify the copy, use the original installer or package manager.
+See [Update notices](desktop-app.md#update-notices) for automatic checks on
+eligible copies.
 
 From a trusted checkout, set `pid` to the process ID of a native `rex-gui`
 process in your namespace. Run this as the same user:

@@ -2,6 +2,8 @@
 
 use std::{fs::File, io, os::unix::fs::FileExt, sync::Arc, time::Instant};
 
+use futures::channel::oneshot;
+use gpui_kit::BackgroundExecutor;
 use rustix::fs::{MemfdFlags, memfd_create};
 use serde::Deserialize;
 use serde_json::json;
@@ -115,7 +117,36 @@ fn deliver_fenced(
     helper.finish(None);
 }
 
-pub(crate) fn apply(offer: Offer, cancel: CancelInstall, deliver: impl FnOnce(Result)) {
+pub(crate) const INSTALLING: &str = "Installing update…";
+pub(crate) const START_FAILED: &str = "Couldn't start the install. Check again and try again.";
+pub(crate) const CANCELING: &str = "Waiting for the install to stop or finish…";
+
+pub(crate) type Delivery = Box<dyn FnOnce(Result) + Send>;
+
+pub(crate) fn run(
+    executor: &BackgroundExecutor,
+    work: impl FnOnce(Delivery) + Send + 'static,
+) -> oneshot::Receiver<Result> {
+    let (send, receive) = oneshot::channel();
+    // Closing the surface does not kill a writer that may already have switched versions.
+    super::run_helper(executor, move || {
+        work(Box::new(move |result| {
+            let _ = send.send(result);
+        }));
+    });
+    receive
+}
+
+pub(crate) fn begin(
+    executor: &BackgroundExecutor,
+    offer: Offer,
+) -> io::Result<(CancelInstall, oneshot::Receiver<Result>)> {
+    let cancel = CancelInstall::new()?;
+    let request = cancel.clone();
+    Ok((cancel, run(executor, move |deliver| apply(offer, request, deliver))))
+}
+
+fn apply(offer: Offer, cancel: CancelInstall, deliver: impl FnOnce(Result)) {
     let Some(expected) = offer.install.check_identity() else {
         return deliver(outcome(Some(Reply::Changed), None, ""));
     };

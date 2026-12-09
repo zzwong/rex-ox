@@ -48,6 +48,8 @@ const fn titled(
     Row { page, crumb, title, mark, detail, keywords: &[] }
 }
 
+pub(super) const AUTOMATIC_UPDATES_HELP: &str = "Eligible copies check api.github.com for releases. Verification files come from github.com, \
+     release-assets.githubusercontent.com or objects.githubusercontent.com.";
 pub(super) const LAST_TAB_CLOSING_HELP: &str = "Choose what happens when you close the last tab or its program exits.";
 pub(super) const TAB_ICON_COLOR_HELP: &str = "Show program logos in color. When color is off, use monochrome icons.";
 
@@ -93,6 +95,8 @@ pub const ROWS: &[Row] = &[
     row(SERVER, Some("Tailscale"), "Device Name", "The MagicDNS hostname, with Rename"),
     row(GENERAL, Some("App Version"), "Version", "The version of rex-gui running now"),
     row(GENERAL, Some("App Version"), "Updates", "About Rex Ox, how to update or check for a newer Linux release"),
+    row(GENERAL, Some("App Version"), "Check for updates automatically", AUTOMATIC_UPDATES_HELP)
+        .with_keywords(&["automatic updates"]),
     row(GENERAL, Some("Client Info"), "Label", "Shared label for all rex-gui windows in connected client lists"),
     row(GENERAL, Some("Client Info"), "Remote Control", "Let Rex and other clients perform actions in this app"),
     row(GENERAL, Some("Launch"), "Reopen the last session on launch", "Start on the host and session last on screen"),
@@ -757,6 +761,18 @@ mod tests {
         let found = titles("typography");
         assert!(found.iter().any(|t| t == "Font size"), "{found:?}");
         assert!(found.iter().all(|t| !t.contains("Notification")), "{found:?}");
+    }
+
+    #[test]
+    fn searching_for_automatic_updates_marks_the_app_version_switch() {
+        let entries = default_shortcuts();
+        for query in ["check for updates", "automatic updates"] {
+            let hits = results(query, &entries, Some(Section::General));
+            let hit = hits.first().expect("the automatic update checks switch");
+            assert_eq!(hit.page, GENERAL);
+            assert_eq!(hit.breadcrumb(), "General › App Version");
+            assert_eq!(hit.mark, "Check for updates automatically");
+        }
     }
 
     #[test]
