@@ -562,6 +562,32 @@ def toolbar_steps(smoke: Smoke) -> list:
     ]
 
 
+def check_window_buttons(rows: dict) -> set:
+    """Check the window's Minimize, Maximize and Close against the row each sits in.
+
+    The Left layout puts the sidebar's top row on the left. A button over the
+    sidebar shares that row with **Toggle Sidebar**. A button over the stage
+    shares the pane header row with **Close Pane**, which is the case for the
+    desktop's default layout (Close on the right). Returns the buttons shown.
+    """
+    buttons = {button for button in ("min", "max", "close") if button in rows}
+    toggle = rows["toggle-sidebar"]
+    sidebar = rows.get("sidebar-new-session")
+    headers = [rect for name, rect in rows.items() if name.startswith("pane-close:")]
+    for button in sorted(buttons):
+        centre = rows[button].center
+        over_sidebar = sidebar is not None and centre[0] < sidebar.x + sidebar.w
+        if over_sidebar:
+            row, name = toggle, "Toggle Sidebar"
+        elif headers:
+            row, name = min(headers, key=lambda rect: rect.y), "Close Pane"
+        else:
+            raise Failed(f"{button} is over the stage but no pane header reports Close Pane")
+        if abs(centre[1] - row.center[1]) > 1:
+            raise Failed(f"{button} centre y={centre[1]}, {name} centre y={row.center[1]}")
+    return buttons
+
+
 def app_steps(smoke: Smoke) -> list:
     """The sidebar's controls, a pane's header, the palette, keys and windows."""
 
@@ -579,13 +605,7 @@ def app_steps(smoke: Smoke) -> list:
 
     def sidebar_toggle():
         def aligned_buttons():
-            rows = smoke.bounds.read()
-            toggle = rows["toggle-sidebar"]
-            buttons = {button for button in ("min", "max", "close") if button in rows}
-            for button in buttons:
-                if abs(rows[button].center[1] - toggle.center[1]) > 1:
-                    raise Failed(f"{button} centre y={rows[button].center[1]}, Toggle Sidebar centre y={toggle.center[1]}")
-            return buttons
+            return check_window_buttons(smoke.bounds.read())
 
         buttons = aligned_buttons()
         smoke.click("toggle-sidebar")
