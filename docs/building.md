@@ -130,9 +130,9 @@ Install `dpkg` and `dpkg-deb` to run the optional Debian qualification
 script test. Install `uv` to run `scripts/check.sh python-types`, which
 type-checks the installer's Python modules with a pinned `ty`; without `uv`
 the check is skipped, and CI always runs it. These checks do not need a Rex
-server, a desktop session, or CI credentials. The script defaults `TMPDIR` to `/var/tmp`. If you set it
-yourself, use a short, writable directory outside `/tmp` with no symlinks in
-its path.
+server, a desktop session, or CI credentials. The script defaults `TMPDIR`
+to `/var/tmp`. If you set it yourself, use a short, writable directory
+outside `/tmp` with no symlinks in its path.
 
 ```sh
 scripts/check.sh
