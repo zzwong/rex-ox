@@ -903,9 +903,7 @@ impl Workspace {
         let height = shown_h + 6.0 + FIELD_H + 2.0 * PAD;
         let (w, h) = popover::revealed(WIDTH, height, open);
         let filter = p.filter.clone();
-        // The highlight and the clickable rows end before the track.
-        let row_left = px(PAD);
-        let row_right = row_left + crate::scrollbars::TRACK_WIDTH;
+        let row_inset = px(PAD);
 
         let wall = SystemTime::now();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -936,8 +934,7 @@ impl Workspace {
                 rows.push(
                     div()
                         .id(SharedString::from(format!("activity-slot-{i}")))
-                        .ml(row_left)
-                        .mr(row_right)
+                        .mx(row_inset)
                         .mt(row_gap(index))
                         .child(row)
                         .on_mouse_move(cx.listener(move |ws, _, _, cx| {
@@ -995,7 +992,7 @@ impl Workspace {
                                         .overflow_y_scroll()
                                         .track_scroll(&scroll)
                                         .when(count > 0, |d| {
-                                            d.child(popover::highlight(theme, hy, hh).left(row_left).right(row_right))
+                                            d.child(popover::highlight(theme, hy, hh).left(row_inset).right(row_inset))
                                         })
                                         .children(rows),
                                 )
@@ -1121,6 +1118,12 @@ mod tests {
             .unwrap()
     }
 
+    /// Moves the pointer onto the list's right edge, which reveals its bar.
+    fn reveal(scroll: &ScrollHandle, cx: &mut VisualTestContext) {
+        let bounds = scroll.bounds();
+        cx.simulate_mouse_move(point(bounds.right() - px(2.0), bounds.center().y), None, Default::default());
+    }
+
     fn popover_thumb(cx: &mut VisualTestContext, theme: &Theme) -> Option<Bounds<Pixels>> {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -1141,6 +1144,8 @@ mod tests {
         let name = "activity_popover_shows_a_scrollbar_only_for_overflow";
         with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
             let (scroll, theme) = open_popover(workspace, cx);
+            assert!(popover_thumb(cx, &theme).is_none(), "the bar hides at rest");
+            reveal(&scroll, cx);
             assert!(popover_thumb(cx, &theme).is_some());
             assert!(scroll.max_offset().y > px(0.0));
             workspace
@@ -1189,8 +1194,9 @@ mod tests {
                     ws.activity_panel.as_ref().unwrap().scroll.clone()
                 })
                 .unwrap();
+            reveal(&scroll, cx);
             let thumb = popover_thumb(cx, &theme).expect("overflowing Activity needs a thumb");
-            assert!(highlight.right() <= scroll.bounds().right() - crate::scrollbars::TRACK_WIDTH);
+            assert_eq!(highlight.right(), scroll.bounds().right() - px(super::PAD), "the highlight runs under the bar");
             let from = thumb.center();
             let to = from + point(px(0.0), px(64.0));
             cx.simulate_mouse_down(from, MouseButton::Left, Default::default());

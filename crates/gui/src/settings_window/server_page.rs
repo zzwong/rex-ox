@@ -146,6 +146,7 @@ fn render_listener_group(load: &ServerLiveLoad, theme: &Theme, cx: &Context<Sett
         .mt(px(4.0))
         .max_h(px(140.0))
         .overflow_y_scroll()
+        // The values sit at the right edge, where a shown bar would cover them.
         .pr(super::scrollbars::TRACK_WIDTH)
         .flex()
         .flex_col()

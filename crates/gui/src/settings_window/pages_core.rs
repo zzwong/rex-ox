@@ -2187,7 +2187,6 @@ impl SettingsWindow {
                 }),
             )
             .h(px(height))
-            .pr(super::scrollbars::TRACK_WIDTH)
             .track_scroll(&self.font_picker_scroll);
             div()
                 .relative()

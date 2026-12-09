@@ -1,18 +1,56 @@
+use std::{cell::Cell, rc::Rc, time::Duration};
+
 use gpui_kit::{
     App, AvailableSpace, Bounds, ContentMask, Div, Element, ElementId, HitboxBehavior, Hsla, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful, StatefulInteractiveElement, Styled,
     Window,
-    base::{Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode},
+    base::{
+        self, ReduceMotionPreference, Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode, ScrollbarMotion,
+        set_reduce_motion_preference,
+    },
     canvas, div, point, px, size, transparent_black,
 };
 
 use crate::{
-    scrollbar_style,
+    motion, scrollbar_style,
     theme::{Theme, alpha},
 };
 
 pub(super) const TRACK_WIDTH_PX: f32 = 8.0;
 pub(super) const TRACK_WIDTH: Pixels = px(TRACK_WIDTH_PX);
+
+fn timing() -> ScrollbarMotion {
+    // Unit tests can draw long after their input on a busy machine; a long
+    // hold keeps a bar they just scrolled shown when they look for it.
+    let idle = if cfg!(test) { Duration::from_secs(60) } else { scrollbar_style::IDLE };
+    ScrollbarMotion::default().with_idle(idle).with_enter(Duration::ZERO).with_exit(scrollbar_style::FADE_OUT)
+}
+
+/// Gives every scroll bar the app's hold and fade. Base reads them from its
+/// theme, which the component layer rebuilds from its own defaults whenever
+/// its theme changes, so they are put back after each rebuild. The first
+/// rebuild can still be queued when this runs, so the first write waits
+/// behind it.
+pub(crate) fn install(cx: &mut App) {
+    cx.observe_global::<base::Theme>(apply_timing).detach();
+    cx.defer(apply_timing);
+}
+
+fn apply_timing(cx: &mut App) {
+    if cx.try_global::<base::Theme>().is_some_and(|theme| theme.scrollbar.motion() == timing()) {
+        return;
+    }
+    let scrollbar = &mut base::Theme::global_mut(cx).scrollbar;
+    *scrollbar = scrollbar.clone().with_motion(timing());
+}
+
+/// Base fades scroll bars unless the app reduces motion, so it follows the
+/// app's own switch: with motion off a bar disappears without fading.
+pub(crate) fn follow_motion(style: motion::Style, cx: &mut App) {
+    let preference =
+        if style == motion::Style::Off { ReduceMotionPreference::Reduce } else { ReduceMotionPreference::System };
+    set_reduce_motion_preference(preference, cx);
+}
 
 #[track_caller]
 pub(super) fn vertical<H: ScrollbarHandle + Clone>(handle: &H, theme: &Theme) -> Overlay<H> {
@@ -124,10 +162,23 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
             |_, overlay, window, cx| {
                 let Some((mut bar, press)) = overlay else { return };
                 if let Some((hitbox, on_press)) = press {
-                    // `Scrollbar` consumes the press in the bubble phase.
+                    // A shown bar takes the press and stops it in the bubble
+                    // phase; a hidden one lets it through to the content
+                    // under the track. This listener bubbles after the bar's,
+                    // so reaching it means the bar did not take the press.
+                    let on_press: Rc<TrackPress> = Rc::new(on_press);
+                    let pending = Rc::new(Cell::new(false));
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if phase.capture() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
-                            on_press(event, window, cx);
+                        if phase.bubble() {
+                            pending.set(false);
+                        } else if event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                            pending.set(true);
+                            let (pending, on_press, event) = (pending.clone(), on_press.clone(), event.clone());
+                            window.defer(cx, move |window, cx| {
+                                if pending.replace(false) {
+                                    on_press(&event, window, cx);
+                                }
+                            });
                         }
                     });
                 }
@@ -149,9 +200,11 @@ impl ThumbColors {
     }
 
     fn apply(self, bar: Scrollbar) -> Scrollbar {
-        // Match the palette's quiet thumb. Keep its geometry fixed so it follows
-        // input directly without adding animation, even on hover.
-        bar.mode(ScrollbarMode::Always).styles(|styles| {
+        // Match the palette's quiet thumb. Hover mode hides the bar at rest,
+        // shows it while the content moves, and reveals it when the pointer
+        // reaches the track so it can be grabbed. Its geometry stays fixed,
+        // even on hover; only its opacity moves.
+        bar.mode(ScrollbarMode::Hover).styles(|styles| {
             styles
                 .track(|s| s.width(TRACK_WIDTH).bg(transparent_black()))
                 .thumb(|s| {
