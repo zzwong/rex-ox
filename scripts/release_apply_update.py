@@ -289,6 +289,9 @@ def select(fd, request, *, retain=None, **inputs):
                 raise Stop("changed")
             with redirect_stdout(io.StringIO()):
                 require_bound(install, expected)
+                # --status runs the engine's checks without writing, so a refusal
+                # there left the install as it was.
+                enrollment.offline(install, "--status", inputs["rescue_digest"])
                 started = True
                 enrollment.offline(install, action, inputs["rescue_digest"])
             after = inspect(fd, writer=locked, **inputs)

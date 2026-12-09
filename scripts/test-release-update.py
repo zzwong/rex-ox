@@ -90,14 +90,19 @@ def _fixture_verify(data, proof, policy, root, cosign, *, version, arch, kind="t
 
 
 verify.verify_sigstore_bytes = _fixture_verify
-if os.environ.get("REX_TEST_AFTER_EXPIRY"):
-    class _AfterExpiry:
-        @staticmethod
-        def now(tz):
-            from datetime import datetime
-            return datetime(2030, 1, 1, tzinfo=tz)
 
-    verify.datetime = _AfterExpiry
+
+class _Clock:
+    # Inside the committed policies' lifetime unless the test asks for after it.
+    @staticmethod
+    def now(tz):
+        from datetime import datetime
+        return datetime(*((2030, 1, 1) if os.environ.get("REX_TEST_AFTER_EXPIRY") else (2026, 12, 1)), tzinfo=tz)
+
+
+verify.datetime = _Clock
+if "release_discovery_trust" in sys.modules:
+    sys.modules["release_discovery_trust"].datetime = _Clock
 _kill = os.environ.get("REX_TEST_KILL_AFTER")
 
 
@@ -654,10 +659,16 @@ _verify.SNAPSHOT_BASE = _fixture["snapshots"]
 _verify.COSIGN_SHA256 = {_platform.machine(): _fixture["cosign_sha256"]}
 _status.FLATPAK_INFO = _status.Path(_fixture["root"]) / "no-flatpak-info"
 _status.ownership.PACKAGE_QUERIES = ()
-if _fixture["cryptography"]:
-    _trust._x509_reader = lambda: None
-else:
-    sys.modules["cryptography"] = None
+
+
+class _Clock:
+    @staticmethod
+    def now(tz):
+        from datetime import datetime
+        return datetime(*_fixture["today"], tzinfo=tz)
+
+
+_verify.datetime = _trust.datetime = _Clock
 _Popen = _subprocess.Popen
 
 
@@ -695,6 +706,15 @@ def _source_commit(leaf, repository, ref):
 _trust._blob_leaf = lambda proof: proof
 _trust._verify_blob_signature = _signature
 _trust._verified_source_commit = _source_commit
+if _fixture["refuse_check"]:
+    _offline = _enrollment.offline
+
+    def _refuse_check(install, action, *args, **kwargs):
+        if action == "--status":
+            raise ValueError(_enrollment.BLOCKED)
+        return _offline(install, action, *args, **kwargs)
+
+    _enrollment.offline = _refuse_check
 if _fixture["kill_after"]:
     _owner, _name = {"admit": (_enrollment, "admit"), "journal": (_generations.Install, "journal"),
                      "switch": (_generations.Install, "switch")}[_fixture["kill_after"]]
@@ -717,10 +737,10 @@ class InAppUpdateTests(ProductionStore):
         self.server = self.enterContext(recorder())
         self.children = self.root / "helper-children"
 
-    def program(self, *, cryptography=True, kill_after=None):
+    def program(self, *, today=(2026, 12, 1), kill_after=None, refuse_check=False):
         fixture = {"snapshots": str(self.snapshots), "cosign_sha256": self.env["REX_TEST_COSIGN_SHA256"],
-                   "root": str(self.root), "cryptography": cryptography, "children": str(self.children),
-                   "key": self.key.hex(), "kill_after": kill_after}
+                   "root": str(self.root), "today": today, "children": str(self.children),
+                   "key": self.key.hex(), "kill_after": kill_after, "refuse_check": refuse_check}
         program = self.server.embed_transport(status_program(production_inputs()))
         marker = b'sys.modules["release_install_status"].embedded_main'
         hooks = HELPER_HOOKS.replace("@FIXTURE@", repr(json.dumps(fixture)))
@@ -919,22 +939,63 @@ class InAppUpdateTests(ProductionStore):
         self.publish(NEXT)
         self.serve()
         before = self.tree()
-        for label, options, reason in (("cosign", {}, "Cosign 3.1.6"), ("cryptography", {"cryptography": False}, "cryptography")):
-            with self.subTest(label):
-                if label == "cosign":
-                    self.cosign.rename(self.root / "cosign")
-                try:
-                    image = self.image()
-                    status = self.call(image, program=self.program(**options))
-                    reply = self.call(image, program=self.program(**options), expected=status["identity"])
-                finally:
-                    if label == "cosign":
-                        (self.root / "cosign").rename(self.cosign)
-                self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_unavailable", False))
-                self.assertIn(reason, status["guidance"])
-                self.assertEqual(reply["result"]["kind"], "ineligible")
-                self.assertEqual(self.fetched(), [])
+        self.cosign.rename(self.root / "cosign")
+        try:
+            image = self.image()
+            status = self.call(image)
+            reply = self.call(image, expected=status["identity"])
+        finally:
+            (self.root / "cosign").rename(self.cosign)
+        self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_unavailable", False))
+        self.assertIn("Cosign 3.1.6", status["guidance"])
+        self.assertEqual(reply["result"]["kind"], "ineligible")
+        self.assertEqual(self.fetched(), [])
         self.assertEqual(self.tree(), before)
+
+    def test_expired_policy_stops_updates_but_not_offline_selection(self):
+        self.install()
+        self.publish(NEXT)
+        image = self.image()
+        status = self.call(image)
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        expired = self.program(today=(2027, 6, 1))
+        self.fetched()
+        before = self.tree()
+        status = self.call(image, program=expired)
+        self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_unavailable", False))
+        self.assertIn("policy has expired", status["guidance"])
+        self.assertEqual(self.call(image, program=expired, apply=request), {"kind": "changed"})
+        self.assertEqual(self.fetched(), [])
+        self.assertEqual(self.tree(), before)
+
+        self.assertEqual(self.install_in_app(NEXT, image)["kind"], "installed")
+        self.fetched()
+        status = self.call(image, program=expired)
+        self.assert_status(status, "stale_running_generation", running=BASE, selected=NEXT, pending="unconfirmed",
+                           actions=("--confirm", "--rollback"))
+        reply = self.call(image, program=expired, select={"identity": status["identity"], "action": "--rollback"})
+        self.assertEqual(reply["kind"], "selected", reply)
+        self.assert_status(reply["status"], "discovery_unavailable", running=BASE, selected=BASE, pending="none")
+        self.assert_clients(BASE)
+        self.assertEqual(self.fetched(), [])
+        self.assert_no_store_script()
+
+    def test_a_refused_selection_that_changed_nothing_is_not_unknown(self):
+        self.install()
+        self.publish(NEXT)
+        self.assertEqual(self.install_in_app(NEXT)["kind"], "installed")
+        image = self.image((self.bin / "rex-gui").resolve())
+        status = self.call(image)
+        before = self.tree()
+        for action in ("--confirm", "--rollback"):
+            with self.subTest(action):
+                reply = self.call(image, program=self.program(refuse_check=True),
+                                  select={"identity": status["identity"], "action": action})
+                self.assertEqual(reply, {"kind": "failed"})
+                self.assertEqual(self.tree(), before)
+        self.assertEqual(self.call(image), status)
 
     def test_wrong_signer_or_altered_package_switches_nothing(self):
         self.install()
