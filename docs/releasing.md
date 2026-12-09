@@ -532,8 +532,9 @@ libraries: Fontconfig, X11 and XCB, xkbcommon, Wayland, EGL and the Vulkan
 loader. The installer runs both clients with `--version` before selecting
 an install. It needs direct HTTPS access and does not use proxy variables.
 On systems with an RPM database, the ownership check needs working
-Bubblewrap (`bwrap`). Use bin and data roots with no existing Rex Ox
-install, and run as your user:
+Bubblewrap (`bwrap`). If you already installed Rex Ox as a system
+package, use the package manager to upgrade it. Otherwise, use bin and
+data roots with no existing Rex Ox install, and run as your user:
 
 ```sh
 sh install-release.sh "$tag"

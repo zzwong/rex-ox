@@ -217,7 +217,11 @@ def require_empty(managed):
     if existing is not None or any(os.path.lexists(path) for path in receipts):
         raise ValueError("These roots already contain Rex Ox files. Choose empty install roots.")
     try:
-        status.PackageQueries().require_unowned((managed.bin, managed.data, managed.store, *managed.paths.values(), *receipts))
+        queries = status.PackageQueries()
+        native_clients = tuple(Path("/usr/bin") / name for name in ownership.CLIENTS)
+        if any(queries.owner(path) for path in native_clients):
+            raise ValueError("Rex Ox is installed as a system package. Upgrade it with your package manager.")
+        queries.require_unowned((managed.bin, managed.data, managed.store, *managed.paths.values(), *receipts))
     except status.Refusal as error:
         raise ValueError(status.GUIDANCE[error.reason]) from error
 

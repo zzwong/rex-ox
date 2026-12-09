@@ -450,6 +450,21 @@ class RunningInstallTests(unittest.TestCase):
                 stub.unlink()
                 self.database(manager).unlink()
 
+    def test_empty_or_unrelated_dpkg_database_does_not_mask_rpm_ownership(self):
+        import release_install_status as status
+
+        self.write(self.exe, b"package executable", 0o755)
+        self.stub("dpkg", self.root / "unrelated")
+        self.stub("rpm", self.exe)
+        with patch.object(status, "PACKAGE_TOOL_PATH", str(self.tools)), \
+                patch.object(status, "PACKAGE_DATABASES", self.databases):
+            for contents in (b"", b"Package: unrelated\nStatus: install ok installed\n"):
+                with self.subTest(contents=contents):
+                    self.write(self.database("dpkg"), contents)
+                    queries = status.PackageQueries()
+                    self.assertEqual(queries.owner(self.exe), "rpm")
+                    self.assertIsNone(queries.owner(self.root / "unowned"))
+
     def test_rpm_status_does_not_query_without_read_only_mounts(self):
         self.write(self.exe, b"package executable", 0o755)
         self.stub("rpm", self.exe)

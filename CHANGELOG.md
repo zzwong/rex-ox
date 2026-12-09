@@ -13,6 +13,10 @@ launch is source only; older entries describe development before that launch.
 - Tabs and panes use distinct shell icons for common commands such as `man`, `top` and `wget`.
 - In **Settings > Interface > Closing tabs**, choose **Keep session** under **Closing last tab** to leave the session open when you close its last tab or its program exits. **Close session** remains the default.
 
+### Fixed
+
+- The exact-tag installer can install a fresh tarball on Fedora when `dpkg` is present and its database is empty.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added

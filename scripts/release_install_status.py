@@ -204,9 +204,10 @@ def database_options(manager, command, roots, pacman_conf):
         option, name = "--dbpath", "local/ALPM_DB_VERSION"
     if not root.is_absolute():
         raise Refusal("package_database_unavailable")
-    # Some ownership tools can initialize a database. Require existing data in the active location first.
+    # Some ownership tools can initialize a database. Require the active database to exist.
+    # An empty dpkg status file is valid and dpkg-query can read it without writing.
     info = (root / name).stat()
-    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+    if not stat.S_ISREG(info.st_mode) or (manager != "dpkg" and not info.st_size):
         raise Refusal("package_database_unavailable")
     return option, root
 
