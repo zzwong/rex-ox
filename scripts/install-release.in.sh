@@ -173,6 +173,10 @@ def approved_tag(tag):
         raise ValueError("v1.0.0 is source only. It has no signed Linux packages.")
     if not re.fullmatch(verify.PRODUCTION_TAG, tag):
         raise ValueError("Choose an exact release tag (vX.Y.Z).")
+    check_expiry()
+
+
+def check_expiry():
     verify.check_expiry(date.fromisoformat(verify.PRODUCTION_EXPIRES))
 
 
@@ -324,7 +328,24 @@ def stage_release(managed, record, release, data, bundle):
     floor = {"version": version, "digest": digest}
     admitted = enrollment.read_floor(managed, floor, arch, record, missing=True)
     if admitted is not None:
-        enrollment.validate_origin(managed, admitted)
+        # The floor record for this archive exists, so this version cannot be
+        # admitted again at these roots.
+        refused = (f"The copy of Rex Ox {version} that an earlier update prepared here is missing or changed. "
+                   "Nothing changed. Wait for a newer release, or install into new roots.")
+        try:
+            enrollment.validate_origin(managed, admitted)
+            try:
+                stored = enrollment.read_origin_snapshots(managed, admitted)[0]
+            except FileNotFoundError:
+                # The admission names these exact bytes, so the verified
+                # copies can restore snapshots that are gone.
+                enrollment.validate_origin_bytes(admitted, data, bundle)
+                enrollment.publish_origin_snapshots(managed, admitted["object"], data, bundle)
+                stored = enrollment.read_origin_snapshots(managed, admitted)[0]
+        except (OSError, ValueError) as error:
+            raise ValueError(refused) from error
+        if stored != data:
+            raise ValueError(refused)
         return admitted["object"], floor
     # Download and unpack inside the store, so sealing renames the payload
     # into place on the same filesystem.
@@ -430,7 +451,10 @@ def main(args):
     action = args[0]
     offline_action = action in enrollment.ACTIONS
     if action == "--update":
-        if requested is not None:
+        if requested is None:
+            # An expired installer must not reach the release listing either.
+            check_expiry()
+        else:
             approved_tag(requested)
     elif not offline_action:
         approved_tag(action)

@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,8 +23,10 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 GEN = runpy.run_path(str(SCRIPTS / "test-release-generations.py"))
 SIGNED = GEN["signed"]
+from recovery_release import reviewed_recovery_digests
 import release_discovery_trust as discovery
 import release_enrollment as enrollment
+import release_install_status as install_status
 from release_manifest import KINDS, encode_manifest
 from release_ownership import CLIENTS
 import release_verify as verify
@@ -88,6 +91,14 @@ def _fixture_verify(data, proof, policy, root, cosign, *, version, arch, kind="t
 
 
 verify.verify_sigstore_bytes = _fixture_verify
+if os.environ.get("REX_TEST_AFTER_EXPIRY"):
+    class _AfterExpiry:
+        @staticmethod
+        def now(tz):
+            from datetime import datetime
+            return datetime(2030, 1, 1, tzinfo=tz)
+
+    verify.datetime = _AfterExpiry
 _kill = os.environ.get("REX_TEST_KILL_AFTER")
 
 
@@ -265,6 +276,32 @@ fi
     def status(self, installer="current"):
         return self.run_installer("--status", installer=installer).stdout
 
+    def app_status(self, image=None):
+        """Report what About shows for the copy at image, by default the selected rex-gui."""
+        image = image or (self.bin / "rex-gui").resolve()
+        with patch.dict(os.environ, HOME=str(self.home)), \
+                patch.object(install_status, "FLATPAK_INFO", self.root / "no-flatpak-info"), \
+                patch.object(install_status.ownership, "PACKAGE_QUERIES", ()), \
+                patch.object(socket, "socket", side_effect=AssertionError("network I/O")), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")), \
+                image.open("rb") as stream:
+            return install_status.inspect(stream.fileno(), rescue_digest=reviewed_recovery_digests())
+
+    def assert_production(self, status, selected, *, running=None, pending="none", floor=None):
+        self.assertEqual((status["kind"], status["reason"], status["recovery"], status["pending"]),
+                         ("generation", "production_enrollment", "verified", pending), status["guidance"])
+        self.assertEqual((status["running_version"], status["selected_version"]), (running or selected, selected))
+        self.assertEqual(status["identity"]["effective_floor"]["version"], floor or selected)
+        self.assertEqual(status["actions"], [])
+        self.assertEqual(status["capabilities"], {"recover": False, "update": False})
+        self.assertNotIn("original", status["guidance"])
+
+    def admitted_object(self, version):
+        (key,) = (path.name.removeprefix("admitted-").removesuffix(".json")
+                  for path in self.store.glob("admitted-*.json")
+                  if json.loads(path.read_bytes())["tag"] == f"v{version}")
+        return key
+
     def floor_after_rollback(self, version):
         result = self.run_installer("--update", f"v{version}", ok=False)
         self.assertIn("rolled back or cancelled", result.stderr)
@@ -281,6 +318,9 @@ fi
             f"verify {NEXT}", f"v{NEXT}/{name}.tar.gz",
         ])
         self.assert_clients(NEXT)
+        app = self.app_status()
+        self.assert_production(app, NEXT, pending="unconfirmed")
+        self.assertIn("install-release.sh --confirm", app["guidance"])
         status = self.status()
         self.assertIn(f"Selected release: v{NEXT}", status)
         self.assertIn(f"Updates must be newer than: v{NEXT}", status)
@@ -296,8 +336,13 @@ fi
         previous = Path(self.run_installer("--previous-bin", **offline).stdout.strip())
         self.assertTrue(previous.is_relative_to(self.store))
         self.assert_clients(BASE, previous)
+        # The first release keeps running until the user reopens it.
+        app = self.app_status(previous / "rex-gui")
+        self.assert_production(app, NEXT, running=BASE, pending="unconfirmed")
+        self.assertIn("reopen rex-gui", app["guidance"])
         self.assertIn(f"Switched back to Rex Ox {BASE}", self.run_installer("--rollback", **offline).stdout)
         self.assert_clients(BASE)
+        self.assert_production(self.app_status(), BASE, floor=NEXT)
         self.assertIn(f"Updates must be newer than: v{NEXT}", self.status())
         self.floor_after_rollback(NEXT)
         result = self.run_installer("--update", ok=False)
@@ -308,6 +353,10 @@ fi
         self.run_installer("--update", f"v{LATER}")
         self.assert_clients(LATER)
         self.assertIn(f"Confirmed Rex Ox {LATER}", self.run_installer("--confirm", PATH=str(self.offline_tools)).stdout)
+        self.assert_production(self.app_status(), LATER)
+        self.assert_production(self.app_status(previous / "rex-gui"), LATER, running=BASE)
+        skipped = self.store / f"object-{self.admitted_object(NEXT)}/bin/rex-gui"
+        self.assert_production(self.app_status(skipped), LATER, running=NEXT)
         self.assertNotIn("--confirm", self.status())
         self.assertIn("already installed. Nothing changed.", self.run_installer("--update").stdout)
         self.assertEqual(self.requested(), ["releases/latest"])
@@ -317,6 +366,17 @@ fi
             self.assertEqual(self.requested(), [])
         self.assertIn(f"Switched back to Rex Ox {BASE}", self.run_installer("--rollback").stdout)
         self.assert_clients(BASE)
+        self.assert_production(self.app_status(), BASE, floor=LATER)
+
+    def assert_legacy_refuses(self, tag):
+        # The installer and the recovery script it left in the store predate
+        # update admissions. Both refuse without writing, even after a rollback.
+        before = self.tree()
+        for command in (["/bin/sh", self.installers[tag], "--status"], [self.store / enrollment.RESCUE, "--status"]):
+            result = SIGNED["run_install_command"](command, cwd=self.root, env=self.env, timeout=60)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("enrollment evidence does not match", result.stderr)
+        self.assertEqual(self.tree(), before)
 
     def test_legacy_enrollments_update_and_roll_back(self):
         for tag, (_, recovery) in LEGACY.items():
@@ -335,17 +395,13 @@ fi
                     self.publish(NEXT, listed=False)
                 self.run_installer("--update", f"v{NEXT}")
                 self.assert_clients(NEXT)
+                self.assert_production(self.app_status(), NEXT, pending="unconfirmed")
                 self.assertIn(f"Selected release: v{NEXT}", self.status())
-                # The store keeps the recovery script its installer wrote. It
-                # predates update admissions, so it refuses without writing.
-                before = self.tree()
-                result = SIGNED["run_install_command"]([rescue, "--status"], cwd=self.root, env=self.env, timeout=60)
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("enrollment evidence does not match", result.stderr)
-                self.assertEqual(self.tree(), before)
-
+                self.assert_legacy_refuses(tag)
                 self.assertIn(f"Switched back to Rex Ox {base}", self.run_installer("--rollback").stdout)
                 self.assert_clients(base)
+                self.assert_production(self.app_status(), base, floor=NEXT)
+                self.assert_legacy_refuses(tag)
                 self.floor_after_rollback(NEXT)
                 if not (self.releases / f"v{LATER}").exists():
                     self.publish(LATER, listed=False)
@@ -443,6 +499,10 @@ fi
                 self.assertIn("An update was interrupted." if step == "journal"
                               else "The new release is already selected.", status)
                 self.assertIn("Run --recover to finish the update.", status)
+                app = self.app_status()
+                self.assertEqual((app["reason"], app["pending"], app["recovery"], app["actions"]),
+                                 ("interrupted_install", "interrupted", "verified", []))
+                self.assertIn("install-release.sh --status", app["guidance"])
                 result = self.run_installer("--update", ok=False)
                 self.assertIn("An update was interrupted", result.stderr)
                 self.assertEqual(self.requested(), [])
@@ -477,6 +537,55 @@ fi
         self.assertNotIn(f"v{NEXT}/rex-ox-{NEXT}-linux-{ARCH}.tar.gz", self.requested())
         self.assertEqual(self.tree(), before)
         self.assert_clients(BASE)
+
+    def test_rerun_restores_missing_snapshots_of_a_prepared_release(self):
+        self.install()
+        self.publish(NEXT)
+        self.run_installer("--update", ok=False, REX_TEST_KILL_AFTER="admit")
+        origin = self.store / enrollment.origin_directory(self.admitted_object(NEXT))
+        saved = {path.name: path.read_bytes() for path in origin.iterdir()}
+        origin.chmod(0o700)
+        shutil.rmtree(origin)
+        self.run_installer("--update")
+        self.assertNotIn(f"v{NEXT}/rex-ox-{NEXT}-linux-{ARCH}.tar.gz", self.requested())
+        self.assertEqual({path.name: path.read_bytes() for path in origin.iterdir()}, saved)
+        self.assert_clients(NEXT)
+        self.assert_production(self.app_status(), NEXT, pending="unconfirmed")
+
+    def test_rerun_refuses_a_changed_prepared_release(self):
+        self.publish(NEXT)
+        for label in ("client", "snapshot"):
+            with self.subTest(label):
+                self.roots(f"changed-{label}")
+                self.install()
+                self.run_installer("--update", ok=False, REX_TEST_KILL_AFTER="admit")
+                key = self.admitted_object(NEXT)
+                if label == "client":
+                    target = self.store / f"object-{key}/bin/rex-tui"
+                else:
+                    target = self.store / enrollment.origin_directory(key) / enrollment.ORIGIN_MANIFEST
+                target.parent.chmod(0o700)
+                target.chmod(0o600)
+                target.write_bytes(target.read_bytes() + b"\n")
+                before = self.tree()
+                result = self.run_installer("--update", ok=False)
+                self.assertIn(f"The copy of Rex Ox {NEXT} that an earlier update prepared here is missing or changed",
+                              result.stderr)
+                self.assertIn("Wait for a newer release, or install into new roots.", result.stderr)
+                self.assertNotIn(f"v{NEXT}/rex-ox-{NEXT}-linux-{ARCH}.tar.gz", self.requested())
+                self.assertEqual(self.tree(), before)
+                self.assert_clients(BASE)
+
+    def test_expired_installer_sends_no_request(self):
+        self.install()
+        self.publish(NEXT)
+        before = self.tree()
+        for args in (("--update",), ("--update", f"v{NEXT}")):
+            with self.subTest(args=args):
+                result = self.run_installer(*args, ok=False, REX_TEST_AFTER_EXPIRY="1")
+                self.assertIn("installer from a newer release", result.stderr)
+                self.assertEqual(self.requested(), [])
+                self.assertEqual(self.tree(), before)
 
     def test_fixtures_match_the_release_tags(self):
         for tag in LEGACY:
