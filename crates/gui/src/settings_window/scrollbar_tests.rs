@@ -284,51 +284,50 @@ fn a_hidden_bar_lets_a_press_through_and_the_pointer_at_its_edge_reveals_it() {
 
 #[test]
 fn a_bar_fades_after_its_hold_and_then_hides() {
+    use std::time::Duration;
+
     let mut app = TestApp::new();
     app.update(gpui_kit::init);
-    let set_motion = |app: &mut TestApp, exit: std::time::Duration| {
-        app.update(|cx| {
-            let scrollbar = &mut gpui_kit::base::Theme::global_mut(cx).scrollbar;
-            *scrollbar = scrollbar.clone().with_motion(
-                gpui_kit::base::ScrollbarMotion::default()
-                    .with_idle(std::time::Duration::from_millis(50))
-                    .with_exit(exit),
-            );
-        })
-    };
-    set_motion(&mut app, std::time::Duration::from_secs(2));
+    // The component layer's first theme sync is queued during init, so the
+    // test's timing goes in afterwards.
+    app.update(|cx| {
+        // Base reads the wall clock, not the test executor's, so this test
+        // waits; a short hold and fade keep the waits short.
+        let scrollbar = &mut gpui_kit::base::Theme::global_mut(cx).scrollbar;
+        *scrollbar = scrollbar.clone().with_motion(
+            gpui_kit::base::ScrollbarMotion::default()
+                .with_idle(Duration::from_millis(50))
+                .with_exit(Duration::from_millis(300)),
+        );
+    });
     let mut window = app.open_window(|window, _| {
         window.activate_window();
         RegionFixture { content_height: px(400.0), track_pressed: false, content_pressed: false }
     });
     let ink = scrollbar_style::thumb_color(&Theme::for_appearance(true));
+    let thumb_alpha = |quads: &[Quad]| {
+        quads
+            .iter()
+            .filter(|q| q.bounds.size.width == scrollbar_style::WIDTH.scale(2.0))
+            .filter_map(|q| q.background.as_solid())
+            .filter(|c| c.h == ink.h && c.s == ink.s && c.l == ink.l && c.a > 0.0)
+            .map(|c| c.a)
+            .fold(None, |most: Option<f32>, a| Some(most.map_or(a, |m| m.max(a))))
+    };
     sample(&mut app, &window);
     window.simulate_scroll(point(px(50.0), px(20.0)), point(px(0.0), px(-10.0)));
-    assert_eq!(thumbs(&sample(&mut app, &window), ink).len(), 1, "a scrolled bar shows at full strength");
+    assert_eq!(thumb_alpha(&sample(&mut app, &window)), Some(ink.a), "a scrolled bar shows at full strength");
 
-    // Base reads the wall clock, not the test executor's, so this one waits:
-    // past the hold, a frame starts the fade, and a later frame samples it.
-    std::thread::sleep(std::time::Duration::from_millis(80));
+    // Past the hold, the next frame starts the fade.
+    std::thread::sleep(Duration::from_millis(80));
     sample(&mut app, &window);
-    std::thread::sleep(std::time::Duration::from_millis(80));
-    let quads = sample(&mut app, &window);
-    assert!(thumbs(&quads, ink).is_empty(), "past the hold the thumb is no longer at full strength");
-    let fading = quads
-        .iter()
-        .filter(|q| q.bounds.size.width == scrollbar_style::WIDTH.scale(2.0))
-        .filter_map(|q| q.background.as_solid())
-        .find(|c| c.h == ink.h && c.s == ink.s && c.l == ink.l)
-        .expect("the thumb is still painted while it fades");
-    assert!(fading.a > 0.0 && fading.a < ink.a, "the thumb fades: alpha {} of {}", fading.a, ink.a);
+    // Two thirds through the eased fade the thumb is about 70% as strong.
+    std::thread::sleep(Duration::from_millis(200));
+    let fading = thumb_alpha(&sample(&mut app, &window)).expect("the thumb is still painted while it fades");
+    assert!(fading > 0.0 && fading < ink.a * 0.9, "the thumb fades: alpha {fading} of {}", ink.a);
 
-    set_motion(&mut app, std::time::Duration::ZERO);
-    window.update(|_, _, cx| cx.notify());
-    let gone = sample(&mut app, &window);
-    assert!(
-        !gone.iter().any(|q| q.bounds.size.width == scrollbar_style::WIDTH.scale(2.0)
-            && q.background.as_solid().is_some_and(|c| c.a > 0.0)),
-        "once the fade ends the thumb is gone"
-    );
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(thumb_alpha(&sample(&mut app, &window)), None, "the fade ends with the thumb gone");
 }
 
 #[cfg(debug_assertions)]
@@ -363,8 +362,13 @@ fn clicking_a_font_picker_row_at_its_right_edge_selects_it() {
             window.update(|window, cx| window.draw(cx).clear(cx));
             assert!(scroll.max_offset().y > px(scrollbar_style::OVERFLOW_TOLERANCE));
             let row = window.debug_bounds("font-pick-Lab Mono 00").expect("first font row");
-            assert_eq!(row.right(), scroll.bounds().right(), "rows run under the hidden bar");
-            window.simulate_click(point(row.right() - px(1.0), row.center().y), Default::default());
+            assert_eq!(row.right(), scroll.bounds().right() - super::scrollbars::TRACK_WIDTH);
+            // A pointer on the track would reveal the bar, which then takes the
+            // press, so move and draw first as a real click does.
+            let edge = point(row.right() - px(1.0), row.center().y);
+            window.simulate_mouse_move(edge, None, Default::default());
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.simulate_click(edge, Default::default());
             cx.update(|_, cx| {
                 assert_eq!(settings.entity(cx).unwrap().read(cx).data.font_family.as_deref(), Some("Lab Mono 00"));
             });

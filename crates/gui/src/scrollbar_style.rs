@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use gpui_kit::{Context, Hsla, Pixels, px};
+use gpui_kit::{Context, Hsla, Pixels, Task, px};
 
 use crate::theme::{Theme, alpha};
 
@@ -20,10 +20,12 @@ pub(crate) fn thumb_color(theme: &Theme) -> Hsla {
 /// When a thumb painted outside the shared overlay shows: from the moment its
 /// list moves, through `IDLE`, then fading over `FADE_OUT`. These thumbs are
 /// indicators that cannot be grabbed, so the pointer never reveals them.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Reveal {
     moved: Option<Instant>,
-    woken_for: Option<Instant>,
+    /// When the pending wake fires; a later one is not needed before then.
+    wake_at: Option<Instant>,
+    wake: Option<Task<()>>,
 }
 
 impl Reveal {
@@ -51,20 +53,28 @@ impl Reveal {
             && self.opacity(now, motion_off) > 0.0
     }
 
-    /// How long until the hold ends, the first moment the thumb changes with
-    /// no input. Each hold answers once, so a view that redraws often still
-    /// schedules a single wake.
+    /// How long to wait before the view must draw again with no input: until
+    /// the hold ends. Scrolling moves the end every frame, so a wake that is
+    /// still pending is left alone; when it fires early it asks again.
     pub(crate) fn take_wake(&mut self, now: Instant) -> Option<Duration> {
         let end = self.moved? + IDLE;
-        if end <= now || self.woken_for == Some(end) {
+        if end <= now {
+            self.wake_at = None;
             return None;
         }
-        self.woken_for = Some(end);
-        Some(end - now)
+        if self.wake_at.is_some_and(|at| at > now) {
+            return None;
+        }
+        // A frame's slack, so the view draws after the hold rather than
+        // just before it.
+        let delay = end - now + Duration::from_millis(16);
+        self.wake_at = Some(now + delay);
+        Some(delay)
     }
 
     /// The opacity to paint at `now`. Sets `animating` while the fade needs
-    /// frames, and wakes the view when the hold ends.
+    /// frames, and wakes the view when the hold ends. The app's motion
+    /// switch and the desktop's reduced motion both skip the fade.
     pub(crate) fn step<V: 'static>(
         &mut self,
         now: Instant,
@@ -72,13 +82,13 @@ impl Reveal {
         animating: &mut bool,
         cx: &mut Context<V>,
     ) -> f32 {
+        let motion_off = motion_off || cx.reduce_motion();
         *animating |= self.fading(now, motion_off);
         if let Some(delay) = self.take_wake(now) {
-            cx.spawn(async move |view, cx| {
+            self.wake = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(delay).await;
                 let _ = view.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
+            }));
         }
         self.opacity(now, motion_off)
     }
@@ -134,17 +144,25 @@ mod tests {
     }
 
     #[test]
-    fn each_hold_asks_for_one_wake_at_its_end() {
+    fn a_hold_keeps_one_pending_wake_and_asks_again_once_it_has_fired() {
+        let frame = Duration::from_millis(16);
         let start = Instant::now();
         let mut reveal = Reveal::default();
         assert_eq!(reveal.take_wake(start), None);
         reveal.moved(start);
-        assert_eq!(reveal.take_wake(start + Duration::from_millis(100)), Some(IDLE - Duration::from_millis(100)));
-        assert_eq!(reveal.take_wake(start + Duration::from_millis(200)), None);
-        assert_eq!(reveal.take_wake(start + IDLE), None);
+        assert_eq!(reveal.take_wake(start), Some(IDLE + frame));
 
-        let again = start + Duration::from_millis(300);
-        reveal.moved(again);
-        assert_eq!(reveal.take_wake(again), Some(IDLE));
+        // Scrolling on: the pending wake still covers the frames before it fires.
+        for ms in [16, 32, 500] {
+            let now = start + Duration::from_millis(ms);
+            reveal.moved(now);
+            assert_eq!(reveal.take_wake(now), None, "{ms} ms");
+        }
+
+        // It fires before the moved hold ends, so it asks for the rest.
+        let fired = start + IDLE + frame;
+        let end = start + Duration::from_millis(500) + IDLE;
+        assert_eq!(reveal.take_wake(fired), Some(end - fired + frame));
+        assert_eq!(reveal.take_wake(end), None, "past the hold the fade asks for frames instead");
     }
 }

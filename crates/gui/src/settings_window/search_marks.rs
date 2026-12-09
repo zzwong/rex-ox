@@ -213,7 +213,7 @@ impl SettingsWindow {
         self.landing.notice.as_ref().map(|(text, inline)| (text.as_str(), *inline))
     }
 
-    fn search_motion(&self) -> Style {
+    pub(super) fn search_motion(&self) -> Style {
         motion::chosen(self.system_motion, std::env::var("REX_GUI_MOTION").ok().as_deref(), self.data.animation_style)
     }
 

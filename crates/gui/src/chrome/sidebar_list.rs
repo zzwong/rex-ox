@@ -872,7 +872,8 @@ impl Workspace {
                             let lead = ROW_PAD
                                 + tab_icons_width(m.tab.icons.len())
                                 + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
-                            let title_column = (list_width - left - right).as_f32() - lead - reserved;
+                            let title_column =
+                                (list_width - scrollbars::TRACK_WIDTH - left - right).as_f32() - lead - reserved;
                             let slack = title_column - title - ROW_GAP;
                             let free = if hover > 0.0 {
                                 slack - trail_space
@@ -1082,7 +1083,7 @@ impl Workspace {
                     .absolute()
                     .top(px((drawn_px(LIST_TOP, scale) + y) / scale))
                     .left(left)
-                    .right(right)
+                    .right(right + scrollbars::TRACK_WIDTH)
                     .h(px(row_h))
                     .rounded_full()
                     .bg(color(theme.raised)),
@@ -1205,15 +1206,23 @@ impl Workspace {
                                     .on_key_down(cx.listener(Self::sidebar_activity_key))
                                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                             })
+                            // Reserve the lane even when the list fits, so controls do
+                            // not move when overflow starts or sit under the track.
+                            .pr(scrollbars::TRACK_WIDTH)
                             .pt(px(LIST_TOP))
                             .pb(px(SIDE_INSET))
                             .text_size(px(text_size))
                             .children(highlight)
                             .children(rows)
-                            .children(
-                                lifted_tab
-                                    .map(|row| div().absolute().top_0().left_0().w(list_width).h(px(0.0)).child(row)),
-                            ),
+                            .children(lifted_tab.map(|row| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w(list_width - scrollbars::TRACK_WIDTH)
+                                    .h(px(0.0))
+                                    .child(row)
+                            })),
                     )
                     .child(scrollbars::vertical(&self.sidebar_scroll, theme).inset_top(scroll_top).on_press(
                         cx.listener(|ws, _, window, cx| {

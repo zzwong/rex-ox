@@ -903,7 +903,9 @@ impl Workspace {
         let height = shown_h + 6.0 + FIELD_H + 2.0 * PAD;
         let (w, h) = popover::revealed(WIDTH, height, open);
         let filter = p.filter.clone();
-        let row_inset = px(PAD);
+        // The highlight and the clickable rows end before the track.
+        let row_left = px(PAD);
+        let row_right = row_left + crate::scrollbars::TRACK_WIDTH;
 
         let wall = SystemTime::now();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -934,7 +936,8 @@ impl Workspace {
                 rows.push(
                     div()
                         .id(SharedString::from(format!("activity-slot-{i}")))
-                        .mx(row_inset)
+                        .ml(row_left)
+                        .mr(row_right)
                         .mt(row_gap(index))
                         .child(row)
                         .on_mouse_move(cx.listener(move |ws, _, _, cx| {
@@ -992,7 +995,7 @@ impl Workspace {
                                         .overflow_y_scroll()
                                         .track_scroll(&scroll)
                                         .when(count > 0, |d| {
-                                            d.child(popover::highlight(theme, hy, hh).left(row_inset).right(row_inset))
+                                            d.child(popover::highlight(theme, hy, hh).left(row_left).right(row_right))
                                         })
                                         .children(rows),
                                 )
@@ -1180,6 +1183,9 @@ mod tests {
                     .map(|p| px(p.0 / scale))
             });
             let edge = point(highlight.right() - px(1.0), highlight.center().y);
+            // A pointer on the track would reveal the bar, which then takes the press.
+            cx.simulate_mouse_move(edge, None, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.simulate_mouse_down(edge, MouseButton::Left, Default::default());
             cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
             assert!(
@@ -1196,7 +1202,7 @@ mod tests {
                 .unwrap();
             reveal(&scroll, cx);
             let thumb = popover_thumb(cx, &theme).expect("overflowing Activity needs a thumb");
-            assert_eq!(highlight.right(), scroll.bounds().right() - px(super::PAD), "the highlight runs under the bar");
+            assert!(highlight.right() <= scroll.bounds().right() - crate::scrollbars::TRACK_WIDTH);
             let from = thumb.center();
             let to = from + point(px(0.0), px(64.0));
             cx.simulate_mouse_down(from, MouseButton::Left, Default::default());

@@ -208,10 +208,10 @@ fn active_tab_reveals_once_using_the_laid_out_sidebar_rows() {
 }
 
 #[::core::prelude::v1::test]
-fn sidebar_thumb_drags_clear_of_row_actions_and_resize_edges_in_both_layouts() {
+fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
     with_test_native_input_workspace(
         module_path!(),
-        "sidebar_thumb_drags_clear_of_row_actions_and_resize_edges_in_both_layouts",
+        "sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts",
         |workspace, cx| {
             cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
             cx.simulate_window_decorations_change(workspace.into(), Decorations::Client { tiling: Default::default() });
@@ -266,12 +266,7 @@ fn sidebar_thumb_drags_clear_of_row_actions_and_resize_edges_in_both_layouts() {
                         .expect("the pointer at the edge reveals the sidebar's thumb");
                     let grab = thumb.bounds.center().map(|p| px(p.0 / window.scale_factor()));
                     let first_row = tab_slot(&scroll, 0);
-                    assert_eq!(first_row.right(), viewport.right(), "rows run under the bar");
-                    let row_actions_end = first_row.right() - super::sidebar_row_insets(layout).1 - px(super::ROW_PAD);
-                    assert!(
-                        viewport.right() - crate::scrollbars::TRACK_WIDTH >= row_actions_end,
-                        "the track must not cover row actions"
-                    );
+                    assert!(grab.x > first_row.right(), "the thumb must not cover row actions");
                     assert_eq!(
                         scroll.bounds_for_item(0).unwrap().right(),
                         first_row.right() - super::sidebar_row_insets(layout).1,

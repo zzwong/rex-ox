@@ -152,7 +152,6 @@ impl Workspace {
                 .min_w_0()
                 .h_full()
                 .px(px(CARD_PADDING))
-                // The bar runs below the tiles, not over their names.
                 .pb(scrollbars::TRACK_WIDTH)
                 .overflow_x_scroll()
                 .track_scroll(&scroll)

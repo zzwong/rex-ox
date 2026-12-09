@@ -756,6 +756,7 @@ impl DiagnosticsWindow {
             .max_h(px(260.0))
             .overflow_y_scroll()
             .track_scroll(&self.target_scroll)
+            .pr(scrollbars::TRACK_WIDTH)
             .flex()
             .flex_col()
             .gap(px(2.0));

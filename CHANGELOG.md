@@ -8,7 +8,7 @@ launch is source only; older entries describe development before that launch.
 ### Changed
 
 - `rex-gui` uses GPUI 0.3.16. Building from source needs Rust 1.100.1, which `rustup` installs from `rust-toolchain.toml`.
-- Scroll bars in `rex-gui` stay hidden until you scroll, then fade out about a second after scrolling stops. Move the pointer to a list's edge to show its scroll bar and drag it. Rows in the sidebar, the **Activity** popover and other lists now run under the scroll bar instead of stopping short of it. With **Animation style** set to **Off**, scroll bars disappear without fading.
+- Scroll bars in `rex-gui` stay hidden until you scroll, then fade out about a second after scrolling stops. Move the pointer to a list's edge to show its scroll bar and drag it. With **Animation style** set to **Off**, scroll bars disappear without fading.
 
 ### Fixed
 

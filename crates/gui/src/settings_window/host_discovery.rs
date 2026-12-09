@@ -249,6 +249,7 @@ impl SettingsWindow {
                 }),
             )
             .track_scroll(&self.host_discovery.scroll)
+            .pr(super::scrollbars::TRACK_WIDTH)
             .w_full()
             .h(px(height));
             body = body.child(
@@ -339,7 +340,6 @@ pub(super) fn render_verified_host(
             .id("host-reported-listeners")
             .max_h(px(80.0))
             .overflow_y_scroll()
-            // Long lines wrap at the right edge, where a shown bar would cover them.
             .pr(super::scrollbars::TRACK_WIDTH)
             .text_size(px(11.5))
             .text_color(ink)

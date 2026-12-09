@@ -47,9 +47,15 @@ fn apply_timing(cx: &mut App) {
 /// Base fades scroll bars unless the app reduces motion, so it follows the
 /// app's own switch: with motion off a bar disappears without fading.
 pub(crate) fn follow_motion(style: motion::Style, cx: &mut App) {
-    let preference =
-        if style == motion::Style::Off { ReduceMotionPreference::Reduce } else { ReduceMotionPreference::System };
-    set_reduce_motion_preference(preference, cx);
+    if style == motion::Style::Off {
+        set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
+    } else {
+        // Returning to the system keeps the forced value until the system
+        // reports one, which on Linux needs the portal's reduced-motion key.
+        // Allow first, so a desktop without it does not stay reduced.
+        set_reduce_motion_preference(ReduceMotionPreference::Allow, cx);
+        set_reduce_motion_preference(ReduceMotionPreference::System, cx);
+    }
 }
 
 #[track_caller]
@@ -245,5 +251,27 @@ impl RenderOnce for ScrollRegion {
         // GPUI measures all direct children of the viewport for overflow,
         // including absolute children. Keep the overlay outside that measurement.
         div().relative().child(self.viewport.track_scroll(handle)).child(bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestApp;
+
+    use super::follow_motion;
+    use crate::motion::Style;
+
+    #[test]
+    fn turning_motion_back_on_without_a_system_reading_allows_motion() {
+        let mut app = TestApp::new();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            follow_motion(Style::Off, cx);
+            assert!(cx.reduce_motion());
+            follow_motion(Style::Natural, cx);
+            assert!(!cx.reduce_motion(), "a stale forced value must not keep motion reduced");
+            follow_motion(Style::Off, cx);
+            assert!(cx.reduce_motion());
+        });
     }
 }
