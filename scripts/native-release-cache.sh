@@ -82,8 +82,7 @@ case ${1:-} in
         fi
         # This includes the clients' build scripts that stamp the Git revision.
         CARGO_TARGET_DIR=$target CARGO_BUILD_BUILD_DIR=$target cargo clean --locked --release --workspace
-        find "$target/release" -mindepth 1 -maxdepth 1 ! -name .fingerprint ! -name build ! -name deps \
-            -exec rm -rf -- {} +
+        find "$target/release" -mindepth 1 -maxdepth 1 ! -name build -exec rm -rf -- {} +
         ;;
     *) echo 'usage: native-release-cache.sh packages | configure VT_KEY | restored CACHE_HIT | prune' >&2; exit 2 ;;
 esac
