@@ -101,11 +101,9 @@ does not use the host's `/var/tmp`, patch Cosign, or fall back to OpenSSH.
 
 If a release lists the signed x86-64 inputs, start a disposable native
 x86-64 NixOS guest with those inputs and no prior Rex Ox outputs.
-Disconnect networking. Signed-input NixOS qualification and signed-release
-desktop qualification are pending a published release.
-Use Bash, Python 3.11 or newer with `cryptography`, GNU coreutils,
-diffutils, and binutils. Run from the exact release tag with the published
-inputs described above:
+Disconnect networking. Use Bash, Python 3.11 or newer with `cryptography`,
+GNU coreutils, diffutils, and binutils. Run from the exact release tag with
+the published inputs described above:
 
 ```sh
 scripts/test-nix-package.sh --sigstore "$nixpkgs_tree" "$release_pins" \
@@ -162,32 +160,48 @@ scripts/test-nix-package.sh "$nixpkgs_tree" "$release_pins" \
     "$archive" "$manifest" "$signature" "$trusted_signers"
 ```
 
-## Rehearse on a NixOS desktop
+## Qualify on a NixOS desktop
 
 In GitHub Actions, dispatch **Linux package preview** on a branch and set
-**Package check to run on this branch** to `nixos-desktop`. The Ubuntu 24.04
-x86-64 job builds a fresh unsigned tarball. It does not restore a build
-cache or publish an asset.
+**Package check to run on this branch** to `nixos-desktop`. Set `release_tag`
+to a published tag such as `v1.1.0`, or leave it empty to build an unsigned
+x86-64 tarball from the branch. The job does not restore a build cache or
+publish an asset.
 
-To run the same test locally, use a disposable Ubuntu 24.04 x86-64 machine
+```sh
+gh workflow run release.yml --ref "$branch" \
+    -f qualification=nixos-desktop -f release_tag=v1.1.0
+```
+
+The signed mode fetches the exact tag's source and published tarball,
+manifest and bundle over HTTPS from `zzwong/rex-ox`. It follows the
+[exact-tag installer's trust model](../../docs/releasing.md#exact-tag-installer):
+you trust the project account and GitHub to supply the tagged source.
+The tagged installer verifies the downloads with pinned Cosign before the
+script starts Nix. The script checks the signed commit against the source
+checkout and uses the tagged recipe, verifier and Nixpkgs pin in the guest.
+
+To run either mode locally, use a disposable Ubuntu 24.04 x86-64 machine
 with no `/nix`, passwordless `sudo`, working KVM, 18 GiB free in
-`/var/tmp` and 6 GiB of available memory. Build the x86-64 tarball with
-`scripts/package-linux.sh --tar-only` from the same clean checkout. Set
-`archive` to the tarball's absolute path, create the dedicated builder,
-and run the rehearsal:
+`/var/tmp` and 6 GiB of available memory. For signed mode, install
+`python3-cryptography`. Create the dedicated builder and check the release:
 
 ```sh
 sudo groupadd --system rex-nix-build
 sudo useradd --system --gid rex-nix-build --shell /usr/sbin/nologin rex-nix-builder
 sudo gpasswd -a rex-nix-builder rex-nix-build
-scripts/qualify-nixos.sh --disposable-host --archive "$archive"
+scripts/qualify-nixos.sh --disposable-host --release-tag v1.1.0
 ```
 
-The script rejects a payload that needs glibc newer than 2.39. It tests
-KVM access as the builder through a private device node. It provisions
-pinned Nix in an isolated store, fetches the pinned Nixpkgs tree and Rex
-Server 1.0.1 fixture, and signs the preview manifest with a disposable
-key. That key cannot authorize a release.
+For unsigned mode, run `scripts/package-linux.sh --tar-only` from the
+same clean checkout. Pass `--archive` with the tarball's absolute path
+instead of `--release-tag`. The script rejects a payload that needs
+glibc newer than 2.39 and signs the preview manifest with a disposable
+key that cannot authorize a release.
+
+Both modes test KVM access as the builder through a private device node.
+They provision pinned Nix in an isolated store and fetch the pinned
+Nixpkgs tree and Rex Server 1.0.1 fixture before booting the guest.
 
 The test builds and rebuilds the recipe offline in a fresh NixOS guest.
 It checks the launcher, icons, and each client's version and commit, then
@@ -197,10 +211,30 @@ API revision 31, first over a Unix socket and then over SSH with strict
 host-key checking. The test also checks cancellation and import through
 the GTK file chooser portal.
 
-This rehearsal targets one Xfce X11 desktop with software rendering. It
-does not qualify a signed release, Wayland, hardware rendering or other
-portal interfaces. Read the command output or job log for the result and
-guest versions.
+### Published release qualification
+
+The [signed `v1.1.0` preview run](https://github.com/zzwong/rex-ox/actions/runs/48199314770)
+passed in a fresh `x86_64` KVM guest running NixOS `26.05test (Yarara)`
+and Nix `2.34.9`. The host used Nix `2.35.6`. The guest used the pinned
+[Nixpkgs tree](pins.nix) and Cosign `3.1.6`. Its only network interface
+was loopback, and Nix had no substituters or remote builders.
+
+- `scripts/test-nix-package.sh --sigstore` built and rebuilt the recipe
+  with the published tarball, manifest and bundle. Both builds produced
+  NAR hash `sha256:10xvy2ks6zcjs6qwbzd0v2s0rpmh8s2xfikqsi4a3gymgmww5y3q`.
+  The check verified the runtime closure, store ELF paths, client
+  versions and unchanged `share/` files. It rejected invalid inputs.
+- **Rex Ox** launched from its desktop entry and `rex-tui` launched in
+  Xfce Terminal. Both `1.1.0` clients ran a command and reached a new
+  prompt in `nix-demo` over a Unix socket and again over SSH. The isolated
+  Rex Server `1.0.1` negotiated API revision 31 on all four connections.
+- The GTK FileChooser portal used the real Xfce session bus and the GTK
+  backend `1.15.3`. Cancelling left settings unchanged, and selecting a
+  synthetic theme file imported and selected the theme.
+
+The run covered Xfce X11 with Mesa lavapipe `26.1.8` software rendering.
+It did not cover Wayland, hardware rendering, other portal interfaces,
+ARM Nix packages or graphics on non-NixOS systems.
 
 ## Runtime requirements
 
