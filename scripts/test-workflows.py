@@ -65,11 +65,11 @@ def tool_path(*fixtures, inherit=False):
     return os.pathsep.join([*map(str, fixtures), str(SANDBOX / "guard"), system])
 
 
-def run(args, env=None, *, inherit=False, output=False, **kwargs):
+def run(args, env=None, *, inherit=False, **kwargs):
     """Run a test subprocess that cannot reach the real gh or the user's dotfiles."""
-    # Bash sources ~/.bashrc when stdin is a socket and SHLVL is unset, as under
-    # some agent harnesses, and a user's .bashrc can put the real gh ahead of
-    # a fixture stub. No stdin and a private HOME keep startup files out.
+    # Bash sources ~/.bashrc when stdin is a socket and SHLVL is unset, and a
+    # user's .bashrc can put the real gh ahead of a fixture stub. No stdin and
+    # a private HOME keep startup files out.
     inherited = {key: value for key, value in os.environ.items()
                  if key not in {"BASH_ENV", "ENV", "GITHUB_TOKEN"} and not key.startswith("GH_")} if inherit else {}
     env = inherited | {
@@ -79,12 +79,14 @@ def run(args, env=None, *, inherit=False, output=False, **kwargs):
         "XDG_STATE_HOME": str(SANDBOX / "state"), "XDG_RUNTIME_DIR": str(SANDBOX / "runtime"),
         "GH_CONFIG_DIR": str(SANDBOX / "gh"),
     } | (env or {})
-    if str(SANDBOX / "guard") not in env["PATH"].split(os.pathsep):
-        raise AssertionError(f"Build the PATH for {args[0]} with tool_path().")
+    # Only fixture stubs, which live in temporary directories, may come before the guard.
+    scratch = Path(tempfile.gettempdir()).resolve()
+    for tool in NETWORK_TOOLS:
+        found = shutil.which(tool, path=env["PATH"])
+        if found is None or not Path(found).resolve().is_relative_to(scratch):
+            raise AssertionError(f"{tool} resolves to {found} for {args[0]}. Build the PATH with tool_path().")
     kwargs.setdefault("stdin", subprocess.DEVNULL)
     try:
-        if output:
-            return subprocess.check_output(args, env=env, **kwargs)
         return subprocess.run(args, env=env, **kwargs)
     finally:
         calls = SANDBOX / "network-calls"
@@ -101,8 +103,10 @@ class SandboxTests(unittest.TestCase):
                 with (self.subTest(inherit=inherit, tool=tool),
                       self.assertRaisesRegex(AssertionError, rf"real network client:\n{tool} api fixture\n")):
                     run(["bash", "-c", f"{tool} api fixture"], inherit=inherit, capture_output=True)
-        with self.assertRaisesRegex(AssertionError, "tool_path"):
-            run(["true"], {"PATH": os.defpath})
+        if any(shutil.which(tool, path=os.defpath) for tool in NETWORK_TOOLS):
+            for path in (os.defpath, os.pathsep.join([os.defpath, str(SANDBOX / "guard")])):
+                with self.subTest(path=path), self.assertRaisesRegex(AssertionError, "tool_path"):
+                    run(["true"], {"PATH": path})
 
     def test_steps_get_no_stdin_and_a_private_home(self):
         script = '[ "$(readlink /proc/$$/fd/0)" = /dev/null ] && printf "%s\\n" "$HOME" "$XDG_STATE_HOME" "$GH_CONFIG_DIR"'
@@ -385,7 +389,7 @@ exit "$TREE_STATUS"
         for tag in ("v1.2.3", "rehearsal-linux-321"):
             result = run(['bash', str(ROOT / 'scripts/ci.sh'), 'scope'],
                          {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': f'refs/tags/{tag}'},
-                         inherit=True, output=True, text=True)
+                         inherit=True, capture_output=True, text=True, check=True).stdout
             self.assertEqual(result, 'code=true\ndeps=true\nscope=full\nreplay=true\n')
         text = PACKAGE.read_text()
         job, steps = text.split("    steps:\n", 1)
