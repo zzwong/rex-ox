@@ -360,9 +360,12 @@ async fn a_new_drag_position_does_not_overtake_theme_focus_keyboard_resize_or_cl
     let id = request(&mut peer, "session.attach", json!({"session_id":SESSION})).await;
     let view = json!({"session_id":SESSION, "revision":4, "windows":[{"window_id":"w"},{"window_id":"other"}]});
     reply(&mut peer, id, json!({"view":view})).await;
-    let id =
-        request(&mut peer, "session.close_window", json!({"session_id":SESSION, "window_id":"w", "undoable":true}))
-            .await;
+    let id = request(
+        &mut peer,
+        "session.close_window",
+        json!({"session_id":SESSION, "window_id":"w", "undoable_for_secs":60}),
+    )
+    .await;
     reply(&mut peer, id, json!({"revision":5})).await;
     for (expected, revision) in [(&first, 2), (&float, 3), (&final_update, 4)] {
         assert_eq!(result(&mut results, expected).await.unwrap(), revision);

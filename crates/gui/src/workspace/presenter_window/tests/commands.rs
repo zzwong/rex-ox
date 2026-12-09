@@ -582,7 +582,7 @@ fn close_once(name: &str, pane: bool, main_first: bool) {
             answer_request(&mut peer, &attach, json!({"view":commands_view(false)})).await;
             let close = next_routing_request(&mut peer).await;
             assert_eq!(close["method"], if pane { "block.close" } else { "session.close_window" }, "{close}");
-            assert_eq!(close["payload"]["undoable"], true);
+            assert_eq!(close["payload"]["undoable_for_secs"], 60);
             assert_eq!(
                 close["payload"][if pane { "block_id" } else { "window_id" }],
                 if pane { TARGET } else { "presented" }
@@ -1219,7 +1219,7 @@ fn pane_window_close_addresses_an_undoable_pane_not_its_tab() {
         rt.block_on(async {
             let call = next_routing_request(&mut peer).await;
             assert_eq!(call["method"], "block.close");
-            assert_eq!(call["payload"], json!({"session_id":"fixture", "block_id":TARGET, "undoable":true}));
+            assert_eq!(call["payload"], json!({"session_id":"fixture", "block_id":TARGET, "undoable_for_secs":60}));
             answer_request(&mut peer, &call, json!({})).await;
             no_input(&mut peer).await;
         });
