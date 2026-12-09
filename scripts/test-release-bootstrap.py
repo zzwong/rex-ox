@@ -147,9 +147,10 @@ class BootstrapTests(unittest.TestCase):
     def test_public_commands_refuse_invalid_modes_tags_and_pipes(self):
         env = {"PATH": os.defpath}  # Verification must not need a home or install roots.
         raw = self.installer.read_bytes()
-        for invalid in (b"rehearsal-linux-", b"releases/latest", b"--enroll-installed", b"release_apply_update.py"):
+        for invalid in (b"rehearsal-linux-", b"--enroll-installed", b"release_apply_update.py"):
             self.assertNotIn(invalid, raw)
-        for args in ((), ("latest",), ("v01.0.1",), ("v1.0.0",), ("--update",), ("--rollback",),
+        for args in ((), ("latest",), ("v01.0.1",), ("v1.0.0",), ("--update", "latest"), ("--update", "v1.0.0"),
+                     ("--update", TAG, TAG), ("--rollback", TAG), ("--migrate",),
                      ("--verify-only", "latest", "/absent", "tar"), ("--verify-only", TAG, "/absent", "zip")):
             with self.subTest(args=args):
                 result = subprocess.run(["sh", self.installer, *args], capture_output=True, text=True, env=env)

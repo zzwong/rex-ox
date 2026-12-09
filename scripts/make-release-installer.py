@@ -11,13 +11,14 @@ import sys
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from recovery_release import MARKER, recovery_bytes, render, reviewed_recovery_digests
+from recovery_release import MARKER, module_sources, recovery_bytes, render, reviewed_recovery_digests
 from release_enrollment import MAX_RESCUE, PRODUCTION_DISCOVERY_BINDING
 from release_discovery_trust import DiscoveryTrust, discovery_policy_identity
 from release_ownership import receipt_bytes
 from release_status_bundle import status_program, status_sources
-from release_verify import (MAX_TRUSTED_ROOT_BYTES, PRODUCTION_EXPIRES, PRODUCTION_ROOT_SHA256, _read_bounded,
-                            read_sigstore_trust, sigstore_policy)
+from release_verify import (GITHUB_ACTIONS_ISSUER, MAX_TRUSTED_ROOT_BYTES, PRODUCTION_EXPIRES, PRODUCTION_REPOSITORY,
+                            PRODUCTION_ROOT_SHA256, PRODUCTION_WORKFLOW, _read_bounded, read_sigstore_trust,
+                            sigstore_policy)
 
 
 # Render the helper without fixture inputs from this same checkout to review
@@ -54,11 +55,18 @@ def production_installer():
         raise ValueError("The Sigstore root does not match its pin.")
     discovery = (SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes()
     binding = PRODUCTION_DISCOVERY_BINDING
-    if sha256(discovery).hexdigest() != binding["policy_sha256"] or PRODUCTION_EXPIRES != json.loads(discovery)["expires"]:
+    policy = json.loads(discovery)
+    if sha256(discovery).hexdigest() != binding["policy_sha256"] or PRODUCTION_EXPIRES != policy["expires"]:
         raise ValueError("The discovery policy does not match its pin or the installer's expiry date.")
+    # Updates are verified with the exact-tag identity and admitted under the
+    # discovery binding, so both must describe the same signer.
+    if (policy["repository"], policy["workflow"], policy["issuer"], policy["ref_rule"], policy["trusted_root_sha256"]) != (
+            PRODUCTION_REPOSITORY, PRODUCTION_WORKFLOW, GITHUB_ACTIONS_ISSUER, "refs/tags/v*", PRODUCTION_ROOT_SHA256):
+        raise ValueError("The discovery policy does not name the exact-tag signing identity.")
     inputs = {"sigstore-root.json": root, "recovery-v1.sh": recovery_bytes(),
               "discovery-identity.json": receipt_bytes(binding)}
-    return render((SCRIPTS / "install-release.in.sh").read_bytes(), inputs | status_sources(inputs))
+    return render((SCRIPTS / "install-release.in.sh").read_bytes(),
+                  inputs | status_sources(inputs) | module_sources(("release_update_feed",)))
 
 
 def main():

@@ -2148,7 +2148,7 @@ if __name__ == "__main__":''')
         result = subprocess.run([self.managed.store / enrollment.RESCUE, "--status"], check=True, capture_output=True,
                                 text=True, env=env, timeout=5)
         self.assertIn(f"Selected release: {TAG}", result.stdout)
-        self.assertIn("Automatic update checks are not enabled.", result.stdout)
+        self.assertIn("To install a newer release, run install-release.sh --update.", result.stdout)
 
     def test_nonfixture_embedded_helper_refuses_changes(self):
         for files in ({}, {"discovery-identity.json": receipt_bytes(self.binding)}):
