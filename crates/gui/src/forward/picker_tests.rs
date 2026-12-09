@@ -38,7 +38,7 @@ impl Fixture {
             (ws.rt.clone(), ws.local_server.clone())
         };
         let workspace = app
-            .open_window(Default::default(), |window, cx| {
+            .open_window_sync(Default::default(), |window, cx| {
                 cx.new(|cx| {
                     let mut ws = test_workspace_root_at(&handle, &endpoint, window, cx);
                     ws.local_server = local;

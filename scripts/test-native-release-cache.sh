@@ -145,7 +145,7 @@ build
 check_version 7
 scripts/native-release-cache.sh prune
 test -z "$(find "$release" -name '*tiny-app*' -o -name '*tiny_app*')"
-find "$release/deps" -name 'libtiny_lib-*.rlib' | grep -q .
+find "$release/build" -name 'libtiny_lib-*.rlib' | grep -q .
 tar -C "$CARGO_TARGET_DIR" -cf "$scratch/dependencies.tar" release
 printf '%s\n' 'ok   cold build and prune keep the dependency, not the app or build script'
 

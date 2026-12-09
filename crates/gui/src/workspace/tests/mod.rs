@@ -1638,8 +1638,10 @@ pub(crate) fn open_test_workspace(rt: &Handle, cx: &mut App) -> WindowHandle<Wor
 
 pub(crate) fn open_test_workspace_at(rt: &Handle, endpoint: &str, cx: &mut App) -> WindowHandle<Workspace> {
     gpui_kit::init(cx);
-    cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| test_workspace_root_at(rt, endpoint, window, cx)))
-        .unwrap()
+    cx.open_window_sync(WindowOptions::default(), |window, cx| {
+        cx.new(|cx| test_workspace_root_at(rt, endpoint, window, cx))
+    })
+    .unwrap()
 }
 
 pub(crate) fn test_workspace_root(rt: &Handle, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {

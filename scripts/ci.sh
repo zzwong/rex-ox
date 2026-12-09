@@ -67,13 +67,25 @@ cmd_scope() {
 # crates without the patches and only warns.
 cmd_vendored() {
     crates='gpui-pre-linux gpui-pre-wgpu accesskit_atspi_common'
+    # An unbuilt optional dependency can lock another version from the
+    # registry. Only the vendored version must not come from there.
     awk -v crates="$crates" '
         BEGIN { split(crates, names); for (i in names) patched[names[i]] = 1 }
-        /^\[\[package\]\]/ { name = ""; next }
+        function done() {
+            if (name in patched) { if (registry) locked[name, version] = 1; else vendored[name] = version }
+        }
+        /^\[\[package\]\]/ { done(); name = ""; version = ""; registry = 0; next }
         /^name = / { name = $3; gsub(/"/, "", name); next }
-        /^source = / && name in patched { bad[name] = 1 }
+        /^version = / { version = $3; gsub(/"/, "", version); next }
+        /^source = / { registry = 1 }
         END {
-            for (n in bad) { printf "ci.sh: %s comes from a registry, not vendor/; its patches are not applied\n", n > "/dev/stderr"; failed = 1 }
+            done()
+            for (n in patched) {
+                if (!(n in vendored) || (n, vendored[n]) in locked) {
+                    printf "ci.sh: %s comes from a registry, not vendor/; its patches are not applied\n", n > "/dev/stderr"
+                    failed = 1
+                }
+            }
             exit failed
         }' "$here/Cargo.lock"
     for name in $crates; do
@@ -268,15 +280,16 @@ cmd_vendor_mtimes() {
             git ls-files -z -- "$dir" | xargs -0 touch -h -d @946684800 --
             echo "$dir matches the cached build"
         else
-            # Dropping the fingerprints forces the rebuild rather than
-            # trusting the new mtimes to be later than the cached build's,
-            # which depends on the clocks of the guests involved.
+            # Dropping the package's build directory, fingerprints included,
+            # forces the rebuild rather than trusting the new mtimes to be
+            # later than the cached build's, which depends on the clocks of
+            # the guests involved.
             package=$(sed -n '/^\[package\]/,/^\[/s/^name = "\(.*\)"/\1/p' "$dir/Cargo.toml")
             [ -n "$package" ] || {
                 echo "ci.sh: $dir/Cargo.toml names no package" >&2
                 exit 1
             }
-            rm -rf target/debug/.fingerprint/"$package"-*
+            rm -rf target/debug/build/"$package"
             echo "$dir differs from the cached build; $package rebuilds"
         fi
     done
@@ -286,6 +299,7 @@ cmd_vendor_mtimes() {
 # artifacts, which every run rebuilds from its checkout, top-level outputs,
 # and the registry sources cargo unpacks again from registry/cache. It keeps
 # the -sys crates' sources, whose build scripts can watch files there.
+# Cargo keeps each package's outputs and fingerprints in build/PACKAGE/.
 cmd_prune_target() {
     cd "$here"
     names=$(cargo metadata --no-deps --format-version 1 | python3 -I -c '
@@ -300,13 +314,10 @@ print("\n".join(sorted(names)))
 ')
     profile=target/debug
     if [ -d "$profile" ]; then
-        find "$profile" -mindepth 1 -maxdepth 1 ! -name build ! -name deps ! -name .fingerprint \
-            -exec rm -rf {} +
+        find "$profile" -mindepth 1 -maxdepth 1 ! -name build -exec rm -rf {} +
         for name in $names; do
             dashed=$(printf '%s' "$name" | tr _ -)
-            rm -rf "$profile/deps/$name"-* "$profile/deps/lib$name"-* \
-                "$profile/.fingerprint/$name"-* "$profile/.fingerprint/$dashed"-* \
-                "$profile/build/$name"-* "$profile/build/$dashed"-*
+            rm -rf "$profile/build/$name" "$profile/build/$dashed"
         done
     fi
     registry=${CARGO_HOME:-$HOME/.cargo}/registry

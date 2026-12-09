@@ -4,7 +4,7 @@
 
 use std::{borrow::Cow, ops::Range};
 
-use gpui_kit::{FontFeatures, FontStyle, FontWeight, LineLayout, Pixels};
+use gpui_kit::{FontFeatures, FontStyle, FontWeight, LineLayout, Pixels, ShapedGlyph, ShapedGlyphs};
 
 use crate::{
     settings::{self, RenderBoldItalic},
@@ -151,20 +151,31 @@ pub fn sub_span(span: &Span, cells: Range<u16>) -> Cow<'_, Span> {
 /// sit a fraction of a pixel off the grid.
 pub fn place_on_grid(layout: &mut LineLayout, starts: &[u32], cell_w: Pixels, cells: u16) {
     layout.width = cell_w * f32::from(cells);
+    // GPUI lends glyphs mutably only as a whole buffer. Only positions move
+    // here, so each run keeps its glyphs' source order.
+    let mut runs: Vec<Vec<ShapedGlyph>> =
+        layout.runs.iter_mut().map(|r| std::mem::take(&mut r.glyphs).into_vec()).collect();
+    place_glyphs(&mut runs, starts, cell_w);
+    for (run, glyphs) in layout.runs.iter_mut().zip(runs) {
+        run.glyphs = ShapedGlyphs::from_vec(glyphs);
+    }
+}
+
+fn place_glyphs(runs: &mut [Vec<ShapedGlyph>], starts: &[u32], cell_w: Pixels) {
     // In ordinary terminal text the shaper returns one glyph per cell in
     // cell order. No search or scratch space is needed to place that run.
-    if layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.index)).eq(starts.iter().map(|&i| i as usize)) {
-        for (cell, g) in layout.runs.iter_mut().flat_map(|r| &mut r.glyphs).enumerate() {
+    if runs.iter().flatten().map(|g| g.index).eq(starts.iter().map(|&i| i as usize)) {
+        for (cell, g) in runs.iter_mut().flatten().enumerate() {
             g.position.x = cell_w * cell as f32;
         }
         return;
     }
     let cell_of = |index: usize| starts.partition_point(|&s| s as usize <= index).saturating_sub(1);
     let mut first: Vec<Option<Pixels>> = vec![None; starts.len().max(1)];
-    for g in layout.runs.iter().flat_map(|r| &r.glyphs) {
+    for g in runs.iter().flatten() {
         first[cell_of(g.index)].get_or_insert(g.position.x);
     }
-    for g in layout.runs.iter_mut().flat_map(|r| &mut r.glyphs) {
+    for g in runs.iter_mut().flatten() {
         let c = cell_of(g.index);
         let lead = first[c].unwrap_or(g.position.x);
         g.position.x = cell_w * c as f32 + (g.position.x - lead);

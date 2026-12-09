@@ -834,7 +834,7 @@ fn open_window(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<Win
         window_background: WindowBackgroundAppearance::Transparent,
         ..gpui_kit::component::TitleBar::window_options()
     };
-    let handle = cx.open_window(options, |window, cx| {
+    let handle = cx.open_window_sync(options, |window, cx| {
         window.set_window_title(ABOUT_REX_OX);
         cx.new(|cx| AboutWindow::new(report, theme, window, cx))
     })?;

@@ -1317,7 +1317,7 @@ fn open_or_raise(target: Option<Target>, page: Option<Page>, theme: Theme, cx: &
         window_background: WindowBackgroundAppearance::Transparent,
         ..gpui_kit::component::TitleBar::window_options()
     };
-    let handle = cx.open_window(options, |window, cx| {
+    let handle = cx.open_window_sync(options, |window, cx| {
         watch_window_buttons(window);
         window.set_window_title(crate::REX_OX_DIAGNOSTICS);
         cx.new(|cx| DiagnosticsWindow::new(target, page.unwrap_or(Page::Server), theme, window, cx))

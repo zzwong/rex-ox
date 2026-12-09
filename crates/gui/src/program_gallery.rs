@@ -61,7 +61,7 @@ pub(crate) fn run(application: Application) -> ExitCode {
             window_background: WindowBackgroundAppearance::Transparent,
             ..TitleBar::window_options()
         };
-        match cx.open_window(options, |window, cx| {
+        match cx.open_window_sync(options, |window, cx| {
             window.set_window_title(TITLE);
             cx.new(|cx| Gallery::new(settings, window, cx))
         }) {

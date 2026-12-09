@@ -247,7 +247,8 @@ fn workspace_advertisement_lives_with_the_window_not_its_root() {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
             app.update(|cx| {
                 install(Some(s.clone()), None, cx);
-                let auxiliary = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui_kit::EmptyView)).unwrap();
+                let auxiliary =
+                    cx.open_window_sync(Default::default(), |_, cx| cx.new(|_| gpui_kit::EmptyView)).unwrap();
                 publish(w, rt.handle(), cx).unwrap();
                 let candidates = s.candidates().unwrap();
                 assert_eq!(candidates.len(), 1);
@@ -288,7 +289,8 @@ fn presenter_focus_ranks_its_workspace_and_sources_follow_window_close() {
                 publish(workspace, rt.handle(), cx).unwrap();
                 publish(other, rt.handle(), cx).unwrap();
                 let open_source = |owner: WindowHandle<Workspace>, cx: &mut App| {
-                    let source = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui_kit::EmptyView)).unwrap();
+                    let source =
+                        cx.open_window_sync(Default::default(), |_, cx| cx.new(|_| gpui_kit::EmptyView)).unwrap();
                     source.update(cx, |_, window, cx| watch_presenter(window, owner.into(), cx)).unwrap();
                     source
                 };

@@ -5,6 +5,10 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+### Changed
+
+- `rex-gui` uses GPUI 0.3.16. Building from source needs Rust 1.100.1, which `rustup` installs from `rust-toolchain.toml`.
+
 ### Fixed
 
 - Hovering a tab's close button, in the toolbar or the sidebar, now turns it red like a pane's **Close** button. The **Close?** confirmation is unchanged.

@@ -1040,7 +1040,7 @@ mod tests {
                 let settings = app.update(|cx| {
                     let socket = Settings::settings_path().unwrap().with_file_name("local.sock");
                     let local = format!("unix://{}", socket.display());
-                    cx.open_window(
+                    cx.open_window_sync(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                                 None,

@@ -16,16 +16,17 @@ serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["full"] }
 
 [patch.crates-io]
-# Scope native finger provenance inside a single GPUI window dispatch.
+# Finger-scroll dispatch, file drop release and synchronous window opening
+# (see patches/).
 gpui-pre = { path = "vendor/gpui-pre" }
-# Vulkan-first adapter selection, Linux variable font weight, and a smaller
-# initial instance buffer.
+# Vulkan-first adapter selection, Linux variable font weight, a smaller
+# initial instance buffer and the renderer patches (see patches/).
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 # Stops the input cursor blink in an inactive window.
-gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "87468a82a8df7794561b8f82e13e8b24c8711bfe" }
+gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "eb5a3837a37a3048e930acffaad9cd718a45c391" }
 # Wayland startup activation, physical keys and X11 frame demand (see patches/).
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
-# Backports AT-SPI disabled state handling (see patches/).
+# Reports the AT-SPI expanded state only when it is set (see patches/).
 accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
 
 [profile.dev.package]

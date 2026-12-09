@@ -42,7 +42,7 @@ fn refused_addresses_offer_repair_without_echoing_the_address() {
 }
 
 fn startup_fixture_at(cx: &mut App, rt: &tokio::runtime::Handle, endpoint: &str) -> WindowHandle<Workspace> {
-    cx.open_window(WindowOptions::default(), |window, cx| {
+    cx.open_window_sync(WindowOptions::default(), |window, cx| {
         cx.new(|cx| {
             let mut ws = test_workspace_root_at(rt, endpoint, window, cx);
             ws.local_server = "activity-test".into();

@@ -878,7 +878,7 @@ pub fn open_workspace(
     let first_run = Workspace::walkthrough_on_open(&opening);
     window_state::install(cx);
     let (options, launch) = window_options(cx);
-    let handle = cx.open_window(options, |window, cx| {
+    let handle = cx.open_window_sync(options, |window, cx| {
         crate::chrome::watch_window_buttons(window);
         if transferred
             && raw_window_handle::HasWindowHandle::window_handle(window)

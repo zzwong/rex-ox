@@ -394,12 +394,8 @@ impl SidebarState {
                     return false;
                 }
                 let pending = self.refresh_needed.remove(session_id);
-                if pending.is_some_and(|target| target == u64::MAX || target > revision)
+                pending.is_some_and(|target| target == u64::MAX || target > revision)
                     && self.refresh_in_flight.insert(session_id.to_owned())
-                {
-                    return true;
-                }
-                false
             }
             Err(err) => {
                 if !from_refresh && self.refresh_in_flight.contains(session_id) {

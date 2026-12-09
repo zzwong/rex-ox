@@ -592,7 +592,7 @@ pub(super) mod tests {
             |handle, cx| {
                 let peer = Peer::new();
                 let workspace = open_fixture(handle, &peer, cx);
-                let other = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| EmptyView)).unwrap();
+                let other = cx.open_window_sync(WindowOptions::default(), |_, cx| cx.new(|_| EmptyView)).unwrap();
                 other.update(cx, |_, window, _| window.activate_window()).unwrap();
                 assert_eq!(cx.active_window(), Some(other.into()));
                 cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
@@ -779,7 +779,7 @@ pub(super) mod tests {
                 app.update(|cx| open_fixture(handle, &peer, cx).update(cx, |ws, cx| ws.insert_file(cx)));
                 // The test platform leaves the chooser unanswered.
                 app.update(|cx| {
-                    let chooser = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| EmptyView)).unwrap();
+                    let chooser = cx.open_window_sync(WindowOptions::default(), |_, cx| cx.new(|_| EmptyView)).unwrap();
                     chooser.update(cx, |_, window, _| window.activate_window()).unwrap();
                     cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
                     deliver(handle, "shown", "focused", "blocked while inactive", cx);
