@@ -2,12 +2,12 @@
 //! and pitch, on the column of the outer pane header button, and on the
 //! header's centre line where they share its row.
 
-use gpui_kit::{Decorations, VisualTestContext, WindowButtonLayout, WindowHandle, *};
+use gpui_kit::{Decorations, VisualTestContext, WindowHandle, *};
 use serde_json::json;
 
 use super::{BTN, BTN_INSET, BTN_PITCH, Close, HeaderBtn, bar, title_icon};
 use crate::{
-    chrome::{GROUP_GAP, TEST_BUTTON_LAYOUT},
+    chrome::{GROUP_GAP, TestButtonLayout},
     motion::Style,
     settings::{HeaderMode, PaneStyle, ToolbarBehavior, ToolbarLayout},
     workspace::{
@@ -28,6 +28,7 @@ struct Scene {
     pane_buttons: Vec<(HeaderBtn, Bounds<Pixels>)>,
     title: Bounds<Pixels>,
     toggle: Option<Bounds<Pixels>>,
+    _layout: TestButtonLayout,
 }
 
 impl Scene {
@@ -71,7 +72,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 fn arrange(cx: &mut VisualTestContext, workspace: WindowHandle<Workspace>, setup: &Setup, revision: u64) -> Scene {
-    TEST_BUTTON_LAYOUT.set(Some(WindowButtonLayout::parse(setup.buttons).unwrap()));
+    let layout = TestButtonLayout::set(setup.buttons);
     workspace
         .update(cx, |ws, _, cx| {
             ws.motion = Style::Off;
@@ -104,14 +105,15 @@ fn arrange(cx: &mut VisualTestContext, workspace: WindowHandle<Workspace>, setup
                     a.partial_cmp(&b).unwrap()
                 })
                 .expect("the stage paints a pane");
-            let layout = ws.tiled_header_layout(block, bar(*pane), Some(ws.header_allow(block)));
+            let header = ws.tiled_header_layout(block, bar(*pane), Some(ws.header_allow(block)));
             Scene {
                 buttons,
                 close,
                 pane: *pane,
-                pane_buttons: layout.buttons,
-                title: layout.title,
-                toggle: layout.toggle,
+                pane_buttons: header.buttons,
+                title: header.title,
+                toggle: header.toggle,
+                _layout: layout,
             }
         })
         .unwrap()
@@ -261,7 +263,8 @@ fn window_close_hovers_with_the_pane_close_wash() {
             buttons: "appmenu:close",
             panes: 1,
         };
-        let close = arrange(cx, workspace, &setup, 1).close;
+        let scene = arrange(cx, workspace, &setup, 1);
+        let close = scene.close;
         let wash = workspace.read_with(cx, |ws, _| ws.interface_theme().danger).unwrap();
         let wash = crate::theme::alpha(wash, super::CLOSE_HOVER_WASH);
         cx.simulate_mouse_move(close.center(), None, Modifiers::default());
@@ -276,5 +279,170 @@ fn window_close_hovers_with_the_pane_close_wash() {
         let washed = washed.expect("a hovered window Close paints the pane Close's danger wash");
         let scale = cx.update(|window, _| window.scale_factor());
         assert_eq!(washed.bounds, close.scale(scale), "the wash covers the button");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn leading_toolbar_buttons_share_the_column_of_the_left_pane_edge() {
+    with_client_window("leading_toolbar_buttons_share_the_column_of_the_left_pane_edge", |workspace, cx| {
+        let mut revision = 0;
+        for toolbar in [ToolbarLayout::Above, ToolbarLayout::Below] {
+            for style in STYLES {
+                revision += 1;
+                let setup = Setup {
+                    toolbar,
+                    style,
+                    headers: HeaderMode::Always,
+                    sidebar: false,
+                    buttons: "close,minimize,maximize:appmenu",
+                    panes: 2,
+                };
+                let scene = arrange(cx, workspace, &setup, revision);
+                let what = format!("{toolbar:?} {style:?}");
+                assert_on_grid(&scene, &what);
+                assert_eq!(scene.buttons[0].left(), scene.pane.left() + px(BTN_INSET), "{what}");
+            }
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn trailing_buttons_keep_clear_of_the_toggle_with_the_right_sidebar_hidden() {
+    with_client_window("trailing_buttons_keep_clear_of_the_toggle_with_the_right_sidebar_hidden", |workspace, cx| {
+        let mut revision = 0;
+        for style in STYLES {
+            for buttons in ["appmenu:close", "appmenu:minimize,maximize,close"] {
+                revision += 1;
+                let setup = Setup {
+                    toolbar: ToolbarLayout::Right,
+                    style,
+                    headers: HeaderMode::Always,
+                    sidebar: false,
+                    buttons,
+                    panes: 2,
+                };
+                let scene = arrange(cx, workspace, &setup, revision);
+                let what = format!("{style:?} {buttons}");
+                assert_on_grid(&scene, &what);
+                assert_eq!(scene.close.right(), scene.pane.right() - px(BTN_INSET), "{what}");
+                assert_eq!(scene.close.center().y, scene.pane_close().center().y, "{what}");
+                let first = scene.buttons[0];
+                for (_, b) in scene.pane_buttons.iter().chain(scene.toggle.as_ref().map(|t| (Close, *t)).iter()) {
+                    assert!(b.right() <= first.left() - px(GROUP_GAP), "{what}: {b:?} overlaps {first:?}");
+                }
+            }
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_narrow_toolbar_keeps_its_buttons_on_the_column() {
+    with_client_window("a_narrow_toolbar_keeps_its_buttons_on_the_column", |workspace, cx| {
+        cx.simulate_window_resize(workspace.into(), size(px(520.0), px(400.0)));
+        for (revision, style) in (1..).zip(STYLES) {
+            let setup = Setup {
+                toolbar: ToolbarLayout::Above,
+                style,
+                headers: HeaderMode::Always,
+                sidebar: false,
+                buttons: "appmenu:minimize,maximize,close",
+                panes: 2,
+            };
+            let scene = arrange(cx, workspace, &setup, revision);
+            let what = format!("{style:?}");
+            assert_on_grid(&scene, &what);
+            assert_eq!(scene.close.center().x, scene.pane_close().center().x, "{what}");
+            let actions = cx.debug_bounds("toolbar-new-tab").expect("the toolbar keeps New Tab");
+            assert!(actions.right() <= scene.buttons[0].left() - px(GROUP_GAP), "{what}: {actions:?}");
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_window_buttons_share_the_column_of_its_pane_close() {
+    with_client_window("tab_window_buttons_share_the_column_of_its_pane_close", |workspace, cx| {
+        for (revision, style) in (1..).zip(STYLES) {
+            let setup = Setup {
+                toolbar: ToolbarLayout::Above,
+                style,
+                headers: HeaderMode::Always,
+                sidebar: false,
+                buttons: "appmenu:close",
+                panes: 2,
+            };
+            let _scene = arrange(cx, workspace, &setup, revision);
+            let (presenter, owner, key) = workspace
+                .update(cx, |ws, _, cx| {
+                    let presenter = ws.open_test_presenter("w", cx);
+                    let token = ws.presented_tab("w").expect("the tab is presented");
+                    (presenter, cx.entity(), crate::workspace::SurfaceKey::Presenter(token))
+                })
+                .unwrap();
+            cx.simulate_window_decorations_change(presenter, Decorations::Client { tiling: Default::default() });
+            let redraw = |cx: &mut VisualTestContext| {
+                for _ in 0..3 {
+                    cx.update_window(presenter, |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                }
+            };
+            redraw(cx);
+            let (pane, close) = cx
+                .update_window(presenter, |_, window, cx| {
+                    owner.update(cx, |ws, _| {
+                        ws.with_surface_in(key, window, |ws, _| {
+                            let painted = &ws.surface.painted;
+                            let top = painted.iter().map(|(_, r)| r.top()).fold(px(f32::MAX), Pixels::min);
+                            let (block, pane) = painted
+                                .iter()
+                                .filter(|(_, r)| r.top() == top)
+                                .max_by(|(_, a), (_, b)| a.right().partial_cmp(&b.right()).unwrap())
+                                .expect("the tab window paints a pane");
+                            let header = ws.tiled_header_layout(block, bar(*pane), Some(ws.header_allow(block)));
+                            let close = header.buttons.iter().find(|(b, _)| *b == Close).unwrap().1;
+                            (*pane, close)
+                        })
+                    })
+                })
+                .unwrap()
+                .expect("the tab window has its surface");
+            // Hover down the pane Close's column through the title strip: the
+            // window Close washes there, at the pane button's size.
+            let danger = workspace.read_with(cx, |ws, _| ws.interface_theme().danger).unwrap();
+            let wash = crate::theme::alpha(danger, super::CLOSE_HOVER_WASH);
+            let x = close.center().x;
+            let mut found = None;
+            for y in (0..pane.top().as_f32() as i32).step_by(2) {
+                let at = point(x, px(y as f32));
+                cx.update_window(presenter, |_, window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent { position: at, ..Default::default() }),
+                        cx,
+                    );
+                })
+                .unwrap();
+                redraw(cx);
+                found = cx
+                    .update_window(presenter, |_, window, _| {
+                        let scale = window.scale_factor();
+                        let at = at.map(|p| ScaledPixels(p.as_f32() * scale));
+                        window
+                            .painted_quads()
+                            .into_iter()
+                            .find(|q| q.background.as_solid() == Some(wash) && q.bounds.contains(&at))
+                            .map(|q| q.bounds.map(|p| px(p.0 / scale)))
+                    })
+                    .unwrap();
+                if found.is_some() {
+                    break;
+                }
+            }
+            let button = found.unwrap_or_else(|| panic!("{style:?}: no window Close above the pane Close"));
+            assert_eq!(button.size, size(px(BTN), px(BTN)), "{style:?}");
+            assert_eq!(button.center().x, close.center().x, "{style:?}: same column as the pane Close");
+            cx.update_window(presenter, |_, window, _| window.remove_window()).unwrap();
+        }
     });
 }

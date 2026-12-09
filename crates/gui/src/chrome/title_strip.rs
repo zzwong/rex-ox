@@ -20,14 +20,21 @@ use crate::{
 /// the Above layout's toolbar as it grows out of it.
 pub const TITLE_H: f32 = 36.0;
 
-#[allow(clippy::too_many_arguments)]
+/// How a tab or pane window's title strip lays out its controls.
+#[derive(Clone, Copy)]
+pub(crate) struct PresenterStrip {
+    /// A pane window shows Restore as an icon, a tab window as a label.
+    pub compact_restore: bool,
+    /// The owner's `stage_edges`, which the window controls keep to.
+    pub edges: [f32; 2],
+}
+
 pub(crate) fn presenter_title_strip(
     title: SharedString,
     theme: &Theme,
     window: &Window,
     cx: &App,
-    compact_restore: bool,
-    edges: [f32; 2],
+    PresenterStrip { compact_restore, edges }: PresenterStrip,
     on_resize: WindowSizeIntent,
     restore: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -57,7 +64,7 @@ pub(crate) fn presenter_title_strip(
 /// The strip's padding at each end: the stage's button column where window
 /// controls sit, so they line up with the pane header buttons below.
 fn row_pads(groups: [super::ButtonGroup; 2], edges: [f32; 2]) -> [f32; 2] {
-    [0, 1].map(|side| if groups[side].count() > 0 { edges[side] } else { 8.0 })
+    [0, 1].map(|side| if groups[side].count() > 0 { edges[side] } else { crate::toolbar::PAD_X })
 }
 
 fn tight_pane_controls(width: Pixels, pane: bool, groups: [super::ButtonGroup; 2], pads: [f32; 2]) -> Option<Pixels> {
@@ -216,6 +223,7 @@ impl Workspace {
             let width = viewport.width.as_f32();
             return bar.child(self.above_bar(theme, now, animating, fade, width, window, cx));
         }
+        let [pad_left, pad_right] = self.bar_pads();
         let tab = self.stage_tab_entry().map(|(i, tab)| self.window_name(tab.raw(), i)).unwrap_or_default();
         let link = self.link_indicator(theme, now, animating);
         let link_max =
@@ -307,7 +315,8 @@ impl Workspace {
                 .flex()
                 .flex_row()
                 .items_center()
-                .px(px(crate::toolbar::PAD_X))
+                .pl(px(pad_left))
+                .pr(px(pad_right))
                 .opacity(((0.5 - layout_t) * 2.0).clamp(0.0, 1.0))
                 .children(left.render(true, theme, window))
                 .children(lead)

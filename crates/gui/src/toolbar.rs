@@ -68,7 +68,7 @@ const TITLE_FADE: f32 = 14.0;
 /// app, so they all give way alike when they don't.
 const PILL_IDEAL: f32 = 240.0;
 /// The border, a primary icon, a letter of the title and the hover close
-/// target, so twelve tabs fit a 1306 px window beside drawn window controls.
+/// target, so twelve tabs fit a 1292 px window beside three window buttons.
 /// A status trail takes the title's room on a tab this narrow instead of
 /// widening it: no width depends on the report.
 const PILL_MIN: f32 = PILL_EDGES + PILL_PAD_L + TAB_ICON + 2.0 * PILL_INNER_GAP + MIN_TITLE + CLOSE + PILL_PAD_R;
@@ -1321,7 +1321,7 @@ impl Workspace {
     /// The toolbar row's padding at each end. Window controls at an end keep
     /// their outer button on the column of the outer pane header buttons.
     pub(crate) fn bar_pads(&self) -> [f32; 2] {
-        let edges = chrome::stage_edges(self.settings.toolbar_layout, self.settings.pane_style);
+        let edges = chrome::stage_edges(self.settings.pane_style);
         let groups = self.toolbar.window_buttons;
         [0, 1].map(|side| if groups[side].count() > 0 { edges[side] } else { PAD_X })
     }
@@ -1956,6 +1956,7 @@ fn button_frame(id: &'static str, label: &'static str) -> Stateful<Div> {
 
 fn tool_button(id: &'static str, label: &'static str, theme: &Theme, pressed: bool) -> Stateful<Div> {
     button_frame(id, label)
+        .debug_selector(move || id.into())
         .text_color(color(if pressed { theme.text } else { theme.muted }))
         .when(pressed, |d| d.bg(color(theme.raised)))
         .cursor_pointer()
@@ -3071,11 +3072,17 @@ mod tests {
         assert!(w.iter().sum::<f32>() <= 480.0);
     }
 
+    /// The toolbar's fixed controls beside three window buttons, including
+    /// the extra end padding that puts them on the Comfortable pane column.
+    fn fixed_with_controls() -> f32 {
+        ACTIONS_W + CONTROLS_W + crate::chrome::stage_edges(crate::settings::PaneStyle::Comfortable)[1] - PAD_X
+    }
+
     #[::core::prelude::v1::test]
     fn tabs_that_dont_fit_all_shrink_alike_before_the_strip_scrolls() {
-        // Twelve tabs in a 1306 px window with drawn window controls, beside
+        // Twelve tabs in a 1292 px window with three window buttons, beside
         // a chip for a short session on This Computer.
-        let (_, avail) = toolbar_widths(1288.0, ACTIONS_W + CONTROLS_W, chip_natural_width(20.0, 72.0));
+        let (_, avail) = toolbar_widths(1292.0, fixed_with_controls(), chip_natural_width(20.0, 72.0));
         let room = avail - 2.0 * TRACK_INSET;
         let (w, overflow) = fit_pills(&[PILL_IDEAL; 12], &[PILL_MIN; 12], room, PILL_GAP);
         assert!(!overflow, "{room}");
@@ -3094,7 +3101,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn arming_a_tab_at_the_floor_borrows_room_instead_of_scrolling() {
-        let (_, avail) = toolbar_widths(1288.0, ACTIONS_W + CONTROLS_W, chip_natural_width(20.0, 72.0));
+        let (_, avail) = toolbar_widths(1292.0, fixed_with_controls(), chip_natural_width(20.0, 72.0));
         let room = avail - 2.0 * TRACK_INSET;
         let natural = [PILL_IDEAL; 12];
         let (rest, overflow) = fit_pills(&natural, &[PILL_MIN; 12], room, PILL_GAP);

@@ -24,7 +24,7 @@ pub(crate) use frame::{
     ButtonGroup, WINDOW_BORDER, WINDOW_SHADOW, stage_edges, watch_window_buttons, window_buttons, window_menu,
 };
 #[cfg(test)]
-pub(crate) use frame::{GROUP_GAP, TEST_BUTTON_LAYOUT};
+pub(crate) use frame::{GROUP_GAP, TestButtonLayout};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
 pub(crate) use frame::{frame_content_radii, frame_resize_clearance, visible_frame};
 pub use hover::hover_tracker;
@@ -32,7 +32,7 @@ pub use hover::hover_tracker;
 pub(crate) use hover::tip_text;
 pub(crate) use hover::{command_tip, hint_tip, plain_tip};
 pub use title_strip::TITLE_H;
-pub(crate) use title_strip::presenter_title_strip;
+pub(crate) use title_strip::{PresenterStrip, presenter_title_strip};
 
 use std::time::{Duration, Instant};
 
@@ -227,7 +227,7 @@ impl Render for Workspace {
             (stage::pane_area_insets(layout, self.settings.pane_style).top, crate::header::HEADER, 1.0)
         };
         self.toolbar.header_buttons = [None; 2];
-        let edges = frame::stage_edges(layout, self.settings.pane_style);
+        let edges = frame::stage_edges(self.settings.pane_style);
         let content = frame::content_frame(window);
         let mut overlays = Vec::new();
         for (side, group) in overlay_groups.into_iter().enumerate().filter(|_| shown > 0.001) {

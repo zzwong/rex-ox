@@ -983,7 +983,7 @@ impl Workspace {
             title,
             theme: self.theme.clone(),
             compact_restore: matches!(scope, Scope::Layer { .. }),
-            edges: chrome::stage_edges(self.settings.toolbar_layout, self.settings.pane_style),
+            edges: chrome::stage_edges(self.settings.pane_style),
         };
         let had_presenter = self.has_presenter_windows();
         let already_pinned = self.presenters.keeps_main_tab();
@@ -1894,7 +1894,7 @@ impl Render for PresenterWindow {
             && let Some(owner) = self.owner.upgrade()
         {
             let (overlays, edges) = owner.update(cx, |ws, cx| {
-                let edges = chrome::stage_edges(ws.settings.toolbar_layout, ws.settings.pane_style);
+                let edges = chrome::stage_edges(ws.settings.pane_style);
                 let overlays = ws.with_surface_in(key, window, |ws, window| ws.presenter_overlays(window, cx));
                 (overlays.unwrap_or_default(), edges)
             });
@@ -1907,8 +1907,7 @@ impl Render for PresenterWindow {
             theme,
             window,
             cx,
-            self.compact_restore,
-            self.edges,
+            chrome::PresenterStrip { compact_restore: self.compact_restore, edges: self.edges },
             Self::window_size_intent,
             cx.listener(|this, _, window, cx| this.restore(window, cx)),
         );

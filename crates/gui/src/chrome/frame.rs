@@ -55,8 +55,9 @@ pub(crate) const GROUP_GAP: f32 = 8.0;
 /// How far in from the window's left and right edges a group of window
 /// buttons over the stage, or in a row across it, keeps its outer button:
 /// on the column of the outer button of the pane header beside it.
-pub(crate) fn stage_edges(layout: ToolbarLayout, style: PaneStyle) -> [f32; 2] {
-    let insets = crate::stage::pane_area_insets(layout, style);
+pub(crate) fn stage_edges(style: PaneStyle) -> [f32; 2] {
+    // Only the top inset depends on the toolbar layout.
+    let insets = crate::stage::pane_area_insets(ToolbarLayout::default(), style);
     [insets.left + BTN_INSET, insets.right + BTN_INSET]
 }
 
@@ -158,8 +159,26 @@ fn desktop_button_layout(cx: &App) -> Option<WindowButtonLayout> {
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static TEST_BUTTON_LAYOUT: std::cell::Cell<Option<WindowButtonLayout>> =
-        const { std::cell::Cell::new(None) };
+    static TEST_BUTTON_LAYOUT: std::cell::Cell<Option<WindowButtonLayout>> = const { std::cell::Cell::new(None) };
+}
+
+/// A desktop button layout for tests, in force until it is dropped.
+#[cfg(test)]
+pub(crate) struct TestButtonLayout;
+
+#[cfg(test)]
+impl TestButtonLayout {
+    pub(crate) fn set(layout: &str) -> Self {
+        TEST_BUTTON_LAYOUT.set(Some(WindowButtonLayout::parse(layout).expect("a GNOME button layout")));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestButtonLayout {
+    fn drop(&mut self) {
+        TEST_BUTTON_LAYOUT.set(None);
+    }
 }
 
 pub(crate) fn window_menu(window: &Window, ev: &MouseDownEvent) {
