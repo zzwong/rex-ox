@@ -53,15 +53,20 @@ def extension(oid, value, *, flag=b""):
     return der(0x30, der(0x06, FULCIO_PREFIX + bytes((oid,))) + flag + der(0x04, value))
 
 
-def certificate(values=None, *, extensions=None, wrapper=0xa3, version=None, after=b"", tbs_after=b""):
+def certificate(values=None, *, extensions=None, wrapper=0xa3, version=None, unique_ids=b"", explicit_after=b"",
+                tbs_after=b"", after=b""):
     """Re-encode the v1.2.0 leaf with other extensions. Neither reader checks its signature."""
     if extensions is None:
         extensions = [extension(oid, value) for oid, value in values.items() if value is not None]
     tbs, algorithm, signature = der_children(LEAF)
     old_version, *fields, _ = der_children(tbs)
-    tbs = der(0x30, (version or old_version) + b"".join(fields) + der(wrapper, der(0x30, b"".join(extensions)))
-              + tbs_after)
+    explicit = der(wrapper, der(0x30, b"".join(extensions)) + explicit_after)
+    tbs = der(0x30, (version or old_version) + b"".join(fields) + unique_ids + explicit + tbs_after)
     return der(0x30, tbs + algorithm + signature + after)
+
+
+# issuerUniqueID [1] and subjectUniqueID [2], each an implicitly tagged BIT STRING.
+UNIQUE_IDS = der(0x81, b"\x00\x01") + der(0x82, b"\x00\x02")
 
 
 def cryptography_claims(leaf):
@@ -482,6 +487,8 @@ class CertificateClaimTests(unittest.TestCase):
         values = claims(repo="release-fixture/rex-ox") | {11: None, 15: None, 17: None}
         self.assertEqual(discovery._verified_source_commit(certificate(values), "release-fixture/rex-ox",
                                                            f"refs/tags/{TAG}"), COMMIT)
+        self.assertEqual(discovery._verified_source_commit(certificate(claims(), unique_ids=UNIQUE_IDS),
+                                                           verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}"), COMMIT)
         critical = [extension(oid, value, flag=der(0x01, b"\xff")) for oid, value in claims().items()]
         self.assertEqual(discovery._verified_source_commit(certificate(extensions=critical),
                                                            verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}"), COMMIT)
@@ -494,9 +501,13 @@ class CertificateClaimTests(unittest.TestCase):
             "empty": b"",
             "truncated": LEAF[:-1],
             "truncated header": LEAF[:3],
+            "tag byte without a length": LEAF[:1],
+            "extension list ending in a tag byte": certificate(extensions=[extension(13, utf8(COMMIT)), b"\x30"]),
             "trailing garbage": LEAF + b"\x00",
             "element after the signature": certificate(claims(), after=der(0x05, b"")),
             "element after the extensions": certificate(claims(), tbs_after=der(0x05, b"")),
+            "element after the extension list": certificate(claims(), explicit_after=der(0x05, b"")),
+            "unique IDs out of order": certificate(claims(), unique_ids=UNIQUE_IDS[4:] + UNIQUE_IDS[:4]),
             "element after an extension value": certificate(extensions=[der(0x30, source[2:] + der(0x05, b""))]),
             "indefinite length": b"\x30\x80" + LEAF[4:] + b"\x00\x00",
             "indefinite length at the end": b"\x30\x80",
@@ -534,10 +545,21 @@ class CertificateClaimTests(unittest.TestCase):
                     with self.assertRaises((ValueError, x509.DuplicateExtension)):
                         cryptography_claims(leaf)
 
+    def test_damaged_leaf_raises_only_value_error(self):
+        # _verified_source_commit maps only ValueError and KeyError to a refusal.
+        damaged = [LEAF[:size] for size in range(len(LEAF))]
+        damaged += [LEAF[:i] + bytes((value,)) + LEAF[i + 1:] for i in range(len(LEAF)) for value in (0x00, 0x80, 0xff)]
+        for leaf in damaged:
+            try:
+                discovery._extension_values(leaf)
+            except ValueError:
+                pass
+
     @unittest.skipIf(x509 is None, "needs the Python cryptography package")
     def test_matches_the_cryptography_reader(self):
         leaves = {"published v1.2.0 leaf": (LEAF, "refs/tags/v1.2.0")}
         leaves |= {label: (certificate(values), f"refs/tags/{TAG}") for label, values in claim_cases().items()}
+        leaves["unique IDs"] = (certificate(claims(), unique_ids=UNIQUE_IDS), f"refs/tags/{TAG}")
         for label, (leaf, ref) in leaves.items():
             with self.subTest(label):
                 old = cryptography_claims(leaf)
