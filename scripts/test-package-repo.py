@@ -50,6 +50,8 @@ PUBLISHED = {
     "v1.11.0": "2027-03-02T12:00:00Z",
 }
 NEWEST_DATE = "Tue, 02 Mar 2027 12:00:00 UTC"
+# The fixture releases are dated in 2027; selection runs as if after them.
+NOW = 1811808000  # 2027-06-01T00:00:00Z
 NEWEST_EPOCH = 1803988800
 ARCHIVE_KEY = ROOT / "packaging" / "repo" / "rex-ox-archive-key.asc"
 CI_TOOLS = "the CI dependencies job installs it with scripts/ci.sh packages scripts"
@@ -74,6 +76,10 @@ def release_entry(tag, *, draft=False, prerelease=False, drop=()):
     assets = [{"name": name} for name in sorted(names - set(drop))]
     return {"tag_name": tag, "published_at": PUBLISHED.get(tag, "2027-04-01T00:00:00Z"), "draft": draft,
             "prerelease": prerelease, "assets": assets}
+
+
+def select(releases, config):
+    return build.select_releases(releases, config, now=NOW)
 
 
 def listing(*tags):
@@ -239,7 +245,7 @@ class SelectionTests(unittest.TestCase):
     def test_keeps_the_newest_three_at_or_above_the_floor_in_version_order(self):
         extra = [release_entry("v1.12.0", draft=True), release_entry("v1.12.0", prerelease=True),
                  {**release_entry("v1.12.0"), "tag_name": "nightly"}]
-        plan = build.select_releases(FULL_LISTING + extra, CONFIG)
+        plan = select(FULL_LISTING + extra, CONFIG)
         self.assertEqual(plan["current"], [{"tag": tag, "published_at": PUBLISHED[tag]}
                                            for tag in ("v1.11.0", "v1.10.0", "v1.9.0")])
         self.assertEqual(tags(plan["previous"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
@@ -256,45 +262,64 @@ class SelectionTests(unittest.TestCase):
 
     def test_previous_generation_follows_publication_order(self):
         patch_release = {**release_entry("v1.9.1"), "published_at": "2027-03-09T08:00:00Z"}
-        plan = build.select_releases(FULL_LISTING + [patch_release], CONFIG)
+        plan = select(FULL_LISTING + [patch_release], CONFIG)
         self.assertEqual(tags(plan["current"]), ["v1.11.0", "v1.10.0", "v1.9.1"])
         # The patch release was published last, so the live tree before it held v1.9.0.
         self.assertEqual(tags(plan["previous"]), ["v1.11.0", "v1.10.0", "v1.9.0"])
         self.assertEqual(build.rfc2822(build.newest_epoch(plan, CONFIG)), "Tue, 09 Mar 2027 08:00:00 UTC")
         build.check_plan(plan, CONFIG)
         # A redeploy with nothing new still keeps the generation before the latest release.
-        plan = build.select_releases(FULL_LISTING, CONFIG)
+        plan = select(FULL_LISTING, CONFIG)
         self.assertEqual(build.newest_epoch(plan, CONFIG), NEWEST_EPOCH)
 
     def test_accepts_a_paginated_listing(self):
         pages = [FULL_LISTING[:2], FULL_LISTING[2:]]
-        self.assertEqual(build.select_releases(pages, CONFIG), build.select_releases(FULL_LISTING, CONFIG))
+        self.assertEqual(select(pages, CONFIG), select(FULL_LISTING, CONFIG))
 
     def test_withdrawn_release_leaves_both_generations(self):
         config = {**CONFIG, "withdrawn": [{"tag": "v1.10.0", "withdrawn_at": "2027-03-05T00:00:00Z"}]}
-        plan = build.select_releases(FULL_LISTING, config)
+        plan = select(FULL_LISTING, config)
         self.assertEqual(tags(plan["current"]), ["v1.11.0", "v1.9.0", "v1.2.0"])
         self.assertEqual(tags(plan["previous"]), ["v1.9.0", "v1.2.0"])
         build.check_plan(plan, config)
         # A plan made before the withdrawal is refused once config.json withdraws the release.
         with self.assertRaisesRegex(ValueError, "v1.10.0 is below the floor or withdrawn"):
-            build.check_plan(build.select_releases(FULL_LISTING, CONFIG), config)
+            build.check_plan(select(FULL_LISTING, CONFIG), config)
 
     def test_withdrawing_the_newest_release_never_moves_date_back(self):
-        before = build.newest_epoch(build.select_releases(FULL_LISTING, CONFIG), CONFIG)
+        before = build.newest_epoch(select(FULL_LISTING, CONFIG), CONFIG)
         for withdrawn_at in (PUBLISHED["v1.11.0"], "2027-03-10T00:00:00Z"):
             config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": withdrawn_at}]}
-            plan = build.select_releases(FULL_LISTING, config)
+            plan = select(FULL_LISTING, config)
             self.assertEqual(tags(plan["current"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
             with self.subTest(withdrawn_at):
                 self.assertEqual(build.newest_epoch(plan, config), build.timestamp_epoch(withdrawn_at))
                 self.assertGreaterEqual(build.newest_epoch(plan, config), before)
         config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-01T00:00:00Z"}]}
         with self.assertRaisesRegex(ValueError, "withdraws v1.11.0 before it was published"):
-            build.select_releases(FULL_LISTING, config)
+            select(FULL_LISTING, config)
+
+    def test_raising_the_floor_or_lowering_keep_never_moves_date_back(self):
+        releases = [{**release_entry(tag), "published_at": published} for tag, published in (
+            ("v1.2.0", "2027-01-01T00:00:00Z"), ("v1.3.0", "2027-02-01T00:00:00Z"),
+            ("v1.4.0", "2027-03-01T00:00:00Z"), ("v1.2.1", "2027-03-05T00:00:00Z"))]
+        releases.append({**release_entry("v1.5.0", prerelease=True), "published_at": "2027-04-01T00:00:00Z"})
+        dates = {}
+        for name, config in (("base", CONFIG), ("floor", {**CONFIG, "floor": "v1.3.0"}), ("keep", {**CONFIG, "keep": 1})):
+            plan = select(releases, config)
+            build.check_plan(plan, config)
+            dates[name] = build.rfc2822(build.newest_epoch(plan, config))
+        self.assertEqual(dates, dict.fromkeys(("base", "floor", "keep"), "Fri, 05 Mar 2027 00:00:00 UTC"))
+
+    def test_rejects_a_withdrawal_in_the_future(self):
+        config = {**CONFIG, "withdrawn": [{"tag": "v1.10.0", "withdrawn_at": "2027-06-01T00:00:01Z"}]}
+        with self.assertRaisesRegex(ValueError, "withdraws v1.10.0 at 2027-06-01T00:00:01Z, which is in the future"):
+            select(FULL_LISTING, config)
+        self.assertEqual(tags(select(FULL_LISTING, {**config, "withdrawn": [
+            {"tag": "v1.10.0", "withdrawn_at": "2027-06-01T00:00:00Z"}]})["current"]), ["v1.11.0", "v1.9.0", "v1.2.0"])
 
     def test_first_publication_has_no_previous_generation(self):
-        plan = build.select_releases(listing("v1.1.0", "v1.2.0"), CONFIG)
+        plan = select(listing("v1.1.0", "v1.2.0"), CONFIG)
         self.assertEqual(tags(plan["current"]), ["v1.2.0"])
         self.assertEqual(plan["previous"], [])
         build.check_plan(plan, CONFIG)
@@ -303,10 +328,10 @@ class SelectionTests(unittest.TestCase):
         broken = [entry for entry in FULL_LISTING if entry["tag_name"] != "v1.10.0"]
         broken.append(release_entry("v1.10.0", drop=["rex-ox-1.10.0-1.aarch64.rpm"]))
         with self.assertRaisesRegex(ValueError, r"v1\.10\.0 is missing rex-ox-1\.10\.0-1\.aarch64\.rpm"):
-            build.select_releases(broken, CONFIG)
+            select(broken, CONFIG)
         # Withdrawing it is the way past.
         config = {**CONFIG, "withdrawn": [{"tag": "v1.10.0", "withdrawn_at": "2027-03-05T00:00:00Z"}]}
-        self.assertNotIn("v1.10.0", build.select_releases(broken, config)["downloads"])
+        self.assertNotIn("v1.10.0", select(broken, config)["downloads"])
 
     def test_rejects_unclear_listings(self):
         cases = {
@@ -318,10 +343,10 @@ class SelectionTests(unittest.TestCase):
         }
         for message, releases in cases.items():
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
-                build.select_releases(releases, CONFIG)
+                select(releases, CONFIG)
 
     def test_rejects_edited_plans(self):
-        plan = build.select_releases(FULL_LISTING, CONFIG)
+        plan = select(FULL_LISTING, CONFIG)
         edits = {
             "does not match": [
                 lambda p: p["current"].reverse(),
@@ -331,6 +356,8 @@ class SelectionTests(unittest.TestCase):
                 lambda p: p["previous"][0].update(published_at="2027-02-02T09:30:01Z"),
                 lambda p: p["eligible"].pop(),
             ],
+            "published after the latest publication": [lambda p: p.update(latest_publication="2027-03-02T11:59:59Z")],
+            "not a UTC time": [lambda p: p.update(latest_publication="2027-03-02")],
             "lists v1.10.0 twice": [lambda p: p["eligible"].append({"tag": "v1.10.0", "published_at": PUBLISHED["v1.9.0"]})],
             "schema 1": [lambda p: p.update(schema=True)],
         }
@@ -381,6 +408,22 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(edit), self.assertRaises(ValueError):
                 build.load_config(path)
 
+    def test_withdrawal_entries_are_never_removed(self):
+        # Date relies on every withdrawal time, so history may only add entries.
+        git = shutil.which("git")
+        if git is None or subprocess.run([git, "-C", str(ROOT), "rev-parse", "--git-dir"],
+                                         capture_output=True).returncode:
+            self.skipTest("needs a git checkout of the repository")
+        current = {(entry["tag"], entry["withdrawn_at"]) for entry in build.load_config()["withdrawn"]}
+        commits = subprocess.run([git, "-C", str(ROOT), "log", "--format=%H", "--", "scripts/repo/config.json"],
+                                 capture_output=True, text=True, check=True).stdout.split()
+        for commit in commits:
+            old = json.loads(subprocess.run([git, "-C", str(ROOT), "show", f"{commit}:scripts/repo/config.json"],
+                                            capture_output=True, text=True, check=True).stdout)
+            for entry in old["withdrawn"]:
+                with self.subTest(commit=commit, entry=entry):
+                    self.assertIn((entry["tag"], entry["withdrawn_at"]), current)
+
     def test_signer_and_generator_name_the_same_index_files(self):
         self.assertEqual(sorted(build.SIGNED_INDEXES), sorted(sign.SIGNED))
 
@@ -388,7 +431,7 @@ class ConfigTests(unittest.TestCase):
 class VerifyStageTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.plan = build.select_releases(FULL_LISTING, CONFIG)
+        self.plan = select(FULL_LISTING, CONFIG)
         self.staged = self.stage(self.plan, real=())
 
     def verify(self):
@@ -431,7 +474,7 @@ class AptTests(Fixture):
     def setUp(self):
         super().setUp()
         require(self, "dpkg-deb")
-        self.plan = build.select_releases(FULL_LISTING, CONFIG)
+        self.plan = select(FULL_LISTING, CONFIG)
         self.staged = self.stage(self.plan, real=("deb",))
         self.out = self.root / "out"
         build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, self.out)
@@ -504,7 +547,7 @@ class AptTests(Fixture):
 
     def test_withdrawing_the_newest_release_moves_date_forward(self):
         config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-10T00:00:00Z"}]}
-        plan = build.select_releases(FULL_LISTING, config)
+        plan = select(FULL_LISTING, config)
         out = self.root / "withdrawn"
         build.build_apt(self.verified(self.stage(plan, real=("deb",), name="stage-withdrawn"), plan), plan, config, out)
         self.assertIn("\nDate: Wed, 10 Mar 2027 00:00:00 UTC\n", (out / "apt/dists/stable/Release").read_text())
@@ -533,7 +576,7 @@ class TreeTests(Fixture):
         if (re.match(r"Version: [1-9]", build.createrepo_version())
                 and importlib.util.find_spec("compression") is None):
             require(self, "zstd")
-        self.plan = build.select_releases(FULL_LISTING, CONFIG)
+        self.plan = select(FULL_LISTING, CONFIG)
         self.staged = self.stage(self.plan)
         self.out = self.root / "out"
         self.summary = build.build_tree(self.staged, self.plan, CONFIG, self.out, **self.trust)
@@ -584,7 +627,7 @@ class TreeTests(Fixture):
 
     def test_withdrawing_the_newest_release_never_moves_date_or_revision_back(self):
         config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-10T00:00:00Z"}]}
-        plan = build.select_releases(FULL_LISTING, config)
+        plan = select(FULL_LISTING, config)
         out = self.root / "withdrawn"
         build.build_tree(self.stage(plan, name="stage-withdrawn"), plan, config, out, **self.trust)
 
@@ -616,6 +659,7 @@ class TreeTests(Fixture):
         self.assertEqual(released["apt/pool/main/r/rex-ox/rex-ox_1.11.0-1_arm64.deb"], "v1.11.0")
         self.assertEqual(len(released), 6)
         self.assertTrue(self.summary["createrepo_c"])
+        self.assertEqual(self.summary["date"], NEWEST_DATE)
 
     def test_command_line_matches_the_library(self):
         listing_file = self.root / "listing.json"
@@ -634,6 +678,7 @@ class TreeTests(Fixture):
         self.assertEqual(self.tree(out), self.tree(self.out))
         self.assertEqual(json.loads(summary.read_text()), self.summary)
         self.assertIn(f"{self.summary['signed']['apt/dists/stable/Release']}  apt/dists/stable/Release", result.stdout)
+        self.assertIn(f"Release Date and DNF revision: {NEWEST_DATE}.", result.stdout)
         again = subprocess.run([*stubbed, str(self.staged), str(out)], capture_output=True, text=True, env=env)
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("already exists", again.stderr)
@@ -763,6 +808,12 @@ class SigningTests(Fixture):
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
                 self.sign(secret=secret)
         self.assertFalse((self.tree_dir / "apt/dists/stable/InRelease").exists())
+
+    def test_refuses_a_secret_key_listing_without_a_fingerprint(self):
+        listing = subprocess.CompletedProcess([], 0, stdout=b"sec:u:255:22:0000000000000000:1:::u:::scESC:::#:::ed25519:::0:\n")
+        with patch.object(sign, "gpg", return_value=listing):
+            with self.assertRaisesRegex(ValueError, "no single primary key with a fingerprint"):
+                sign.check_secret_key(self.root, self.keys["archive"][1])
 
     def test_refuses_a_certificate_with_secret_material(self):
         self.sign()

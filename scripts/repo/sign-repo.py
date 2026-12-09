@@ -22,17 +22,20 @@ Needs only Python and GnuPG (gpg, gpgv, gpg-agent).
 import argparse
 from contextlib import contextmanager
 import hashlib
-import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-CONFIG = HERE / "config.json"
+# Isolated Python omits the script directory from its import path.
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from repo_config import CONFIG, FINGERPRINT, load_config  # noqa: E402
+
 ARCHIVE_KEY = HERE.parent.parent / "packaging" / "repo" / "rex-ox-archive-key.asc"
 # Index file: (clearsigned copy or None, detached signature). build-repo.py's
 # SIGNED_INDEXES must name the same index files.
@@ -41,7 +44,6 @@ SIGNED = {
     "rpm/x86_64/repodata/repomd.xml": (None, "rpm/x86_64/repodata/repomd.xml.asc"),
     "rpm/aarch64/repodata/repomd.xml": (None, "rpm/aarch64/repodata/repomd.xml.asc"),
 }
-FINGERPRINT = re.compile(r"[0-9A-F]{40}")
 MAX_KEY_BYTES = 64 * 1024
 MAX_INDEX_BYTES = 1024 * 1024
 # Status keywords gpgv prints for a signature it did not accept.
@@ -83,7 +85,8 @@ def gpg(home, *args, data=None):
 
 
 def colon_records(text):
-    return [line.split(":") for line in text.splitlines()]
+    """Split gpg --with-colons output, padded so every documented field can be read."""
+    return [(line.split(":") + [""] * 21)[:max(21, line.count(":") + 1)] for line in text.splitlines()]
 
 
 def certificate_fingerprint(certificate, home):
@@ -92,7 +95,9 @@ def certificate_fingerprint(certificate, home):
     kinds = [record[0] for record in records]
     if not kinds or kinds[0] != "pub" or kinds.count("pub") != 1 or "sec" in kinds or "ssb" in kinds:
         raise ValueError(f"{certificate} must hold exactly one public key and no secret key.")
-    return next(record[9] for record in records if record[0] == "fpr")
+    if len(records) < 2 or records[1][0] != "fpr" or not FINGERPRINT.fullmatch(records[1][9]):
+        raise ValueError(f"GnuPG listed no fingerprint for the primary key in {certificate}.")
+    return records[1][9]
 
 
 def pinned_key(certificate=None, fingerprint=None, *, test_key=False):
@@ -105,7 +110,7 @@ def pinned_key(certificate=None, fingerprint=None, *, test_key=False):
         if certificate is None or fingerprint is None:
             raise ValueError("--test-key needs --certificate and --fingerprint.")
         return Path(certificate), fingerprint
-    pinned = json.loads(CONFIG.read_text(encoding="utf-8"))["archive_key_fingerprint"]
+    pinned = load_config(CONFIG)["archive_key_fingerprint"]
     if pinned is None or not ARCHIVE_KEY.is_file():
         raise ValueError("No archive key is pinned yet: commit the certificate and its fingerprint in config.json.")
     if certificate is not None and Path(certificate).resolve() != ARCHIVE_KEY.resolve():
@@ -181,7 +186,9 @@ def check_secret_key(home, fingerprint):
     """Require a subkey-only export: the primary is a stub, a signing subkey is present."""
     records = colon_records(gpg(home, "--list-secret-keys", "--with-fingerprint").stdout.decode())
     primaries = [index for index, record in enumerate(records) if record[0] == "sec"]
-    if len(primaries) != 1 or records[primaries[0] + 1][0] != "fpr" or records[primaries[0] + 1][9] != fingerprint:
+    if len(primaries) != 1 or primaries[0] + 1 >= len(records) or records[primaries[0] + 1][0] != "fpr":
+        raise ValueError("GnuPG listed no single primary key with a fingerprint in the secret key.")
+    if records[primaries[0] + 1][9] != fingerprint:
         raise ValueError("The secret key does not belong to the pinned archive key.")
     # Field 15 is "#" when only a stub of the secret key is present.
     if records[primaries[0]][14] != "#":

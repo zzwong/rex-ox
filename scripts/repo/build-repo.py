@@ -29,6 +29,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from typing import NamedTuple
 import xml.etree.ElementTree as ElementTree
 import zlib
@@ -36,20 +37,19 @@ import zlib
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 # Isolated Python omits the script directory from its import path.
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+for directory in (HERE, SCRIPTS):
+    if str(directory) not in sys.path:
+        sys.path.insert(0, str(directory))
 
 import release_verify  # noqa: E402
+from repo_config import CONFIG, TAG, read_json, timestamp_epoch, version_key, withdrawn_times  # noqa: E402,F401
+from repo_config import load_config  # noqa: E402
 from release_manifest import _asset_name, _deb_asset_name, deb_manifest_name, manifest_name  # noqa: E402
 
-CONFIG = HERE / "config.json"
 TRUSTED_ROOT = SCRIPTS / "release" / "sigstore-trusted-root.json"
 PRODUCT = "rex-ox"
 # (RPM and manifest architecture, Debian architecture)
 TARGETS = (("x86_64", "amd64"), ("aarch64", "arm64"))
-TAG = re.compile(r"v(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})")
-TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-FINGERPRINT = re.compile(r"[0-9A-F]{40}")
 PROOF_SUFFIX = ".sigstore.json"
 RPM_BASEURL = f"https://github.com/{release_verify.PRODUCTION_REPOSITORY}/releases/download/"
 # apt refuses to update from a source whose Origin, Label, Suite or Codename
@@ -72,62 +72,6 @@ class Package(NamedTuple):
     path: Path
     sha256: str
     size: int
-
-
-def _unique_object(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("The JSON document repeats a key.")
-    return result
-
-
-def read_json(path):
-    try:
-        return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
-    except (UnicodeError, json.JSONDecodeError) as error:
-        raise ValueError(f"{path} is not valid JSON: {error}") from None
-
-
-def version_key(tag):
-    match = TAG.fullmatch(tag) if isinstance(tag, str) else None
-    if match is None:
-        raise ValueError(f"{tag!r} is not a release tag of the form vX.Y.Z.")
-    return tuple(int(part) for part in match.groups())
-
-
-def timestamp_epoch(value):
-    if not isinstance(value, str) or not TIMESTAMP.fullmatch(value):
-        raise ValueError(f"{value!r} is not a UTC time like 2026-01-02T03:04:05Z.")
-    return int(datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
-
-
-def load_config(path=CONFIG):
-    config = read_json(path)
-    if not isinstance(config, dict) or config.keys() != {"schema", "floor", "keep", "withdrawn",
-                                                          "archive_key_fingerprint"}:
-        raise ValueError(f"{path} must have exactly schema, floor, keep, withdrawn and archive_key_fingerprint.")
-    if type(config["schema"]) is not int or config["schema"] != 1:
-        raise ValueError(f"{path} has an unknown schema.")
-    version_key(config["floor"])
-    if type(config["keep"]) is not int or not 1 <= config["keep"] <= 10:
-        raise ValueError(f"{path}: keep must be a whole number from 1 to 10.")
-    withdrawn = config["withdrawn"]
-    if not isinstance(withdrawn, list) or not all(
-            isinstance(entry, dict) and entry.keys() == {"tag", "withdrawn_at"} for entry in withdrawn):
-        raise ValueError(f"{path}: withdrawn must list objects with exactly a tag and withdrawn_at.")
-    for entry in withdrawn:
-        version_key(entry["tag"])
-        timestamp_epoch(entry["withdrawn_at"])
-    if len({entry["tag"] for entry in withdrawn}) != len(withdrawn):
-        raise ValueError(f"{path}: withdrawn names a tag twice.")
-    fingerprint = config["archive_key_fingerprint"]
-    if fingerprint is not None and not (isinstance(fingerprint, str) and FINGERPRINT.fullmatch(fingerprint)):
-        raise ValueError(f"{path}: archive_key_fingerprint must be null or 40 uppercase hexadecimal digits.")
-    return config
-
-
-def withdrawn_times(config):
-    return {entry["tag"]: entry["withdrawn_at"] for entry in config["withdrawn"]}
 
 
 def rfc2822(epoch):
@@ -167,8 +111,11 @@ def plan_downloads(plan):
     return downloads
 
 
-def plan_from_eligible(releases, config):
+def plan_from_eligible(releases, config, latest_publication):
     """Return the plan for {tag: published_at} of every eligible release.
+
+    latest_publication is the latest publication time of any published
+    release in the listing, eligible or not.
 
     "current" is the newest `keep` releases by version, newest first.
     "previous" is the set the repository served before the latest
@@ -184,20 +131,31 @@ def plan_from_eligible(releases, config):
     def entries(tags):
         return [{"tag": tag, "published_at": releases[tag]} for tag in tags]
 
-    plan = {"schema": 1, "eligible": entries(ordered), "current": entries(ordered[:keep]),
+    if timestamp_epoch(latest_publication) < timestamp_epoch(releases[latest]):
+        raise ValueError(f"{latest} was published after the latest publication time in the plan.")
+    plan = {"schema": 1, "latest_publication": latest_publication,
+            "eligible": entries(ordered), "current": entries(ordered[:keep]),
             "previous": entries([tag for tag in ordered if tag != latest][:keep])}
     plan["downloads"] = plan_downloads(plan)
     return plan
 
 
-def select_releases(listing, config):
-    """Return the plan for a GitHub release listing."""
+def select_releases(listing, config, *, now=None):
+    """Return the plan for a GitHub release listing.
+
+    now (epoch seconds, default the current time) bounds withdrawal times,
+    so a mistyped future time cannot hold Date ahead of real publications.
+    """
     if isinstance(listing, list) and listing and all(isinstance(page, list) for page in listing):
         listing = [item for page in listing for item in page]
     if not isinstance(listing, list):
         raise ValueError("The release listing must be a JSON array of releases.")
     withdrawals = withdrawn_times(config)
-    published, assets = {}, {}
+    now = time.time() if now is None else now
+    for tag, withdrawn_at in withdrawals.items():
+        if timestamp_epoch(withdrawn_at) > now:
+            raise ValueError(f"config.json withdraws {tag} at {withdrawn_at}, which is in the future.")
+    published, assets, latest_publication = {}, {}, None
     for item in listing:
         if not isinstance(item, dict) or not isinstance(item.get("tag_name"), str):
             raise ValueError("Each release in the listing needs a tag_name.")
@@ -206,6 +164,11 @@ def select_releases(listing, config):
             raise ValueError(f"{tag}: the listing must say whether the release is a draft or prerelease.")
         if item["draft"] or item["prerelease"] or not TAG.fullmatch(tag):
             continue
+        # Every publication counts toward Date, even one below the floor or
+        # past keep, so changing either never moves Date back.
+        moment = timestamp_epoch(item.get("published_at"))
+        if latest_publication is None or moment > timestamp_epoch(latest_publication):
+            latest_publication = item["published_at"]
         if tag in withdrawals and timestamp_epoch(withdrawals[tag]) < timestamp_epoch(item.get("published_at")):
             raise ValueError(f"config.json withdraws {tag} before it was published. Use the time of the withdrawal.")
         if not eligible(tag, config):
@@ -217,7 +180,9 @@ def select_releases(listing, config):
             raise ValueError(f"{tag}: the listing has no asset list.")
         published[tag] = item["published_at"]
         assets[tag] = {asset.get("name") for asset in item["assets"] if isinstance(asset, dict)}
-    plan = plan_from_eligible(published, config)
+    if not published:
+        raise ValueError(f"No published release at or above {config['floor']} can be served.")
+    plan = plan_from_eligible(published, config, latest_publication)
     for tag, names in plan["downloads"].items():
         missing = sorted(set(names) - assets[tag])
         if missing:
@@ -227,9 +192,12 @@ def select_releases(listing, config):
 
 def check_plan(plan, config):
     """Reject a plan that config.json and select_releases would not have produced."""
-    if (not isinstance(plan, dict) or plan.keys() != {"schema", "eligible", "current", "previous", "downloads"}
+    if (not isinstance(plan, dict)
+            or plan.keys() != {"schema", "latest_publication", "eligible", "current", "previous", "downloads"}
             or type(plan["schema"]) is not int or plan["schema"] != 1):
-        raise ValueError("plan.json must have exactly schema 1, eligible, current, previous and downloads.")
+        raise ValueError("plan.json must have exactly schema 1, latest_publication, eligible, current, previous "
+                         "and downloads.")
+    timestamp_epoch(plan["latest_publication"])
     releases = {}
     if not isinstance(plan["eligible"], list):
         raise ValueError("plan.json: eligible must list releases.")
@@ -241,18 +209,19 @@ def check_plan(plan, config):
         timestamp_epoch(entry["published_at"])
         if releases.setdefault(entry["tag"], entry["published_at"]) != entry["published_at"]:
             raise ValueError(f"plan.json lists {entry['tag']} twice.")
-    if plan != plan_from_eligible(releases, config):
+    if plan != plan_from_eligible(releases, config, plan["latest_publication"]):
         raise ValueError("plan.json does not match the selection for its eligible releases and config.json.")
 
 
 def newest_epoch(plan, config):
     """The tree's Date and DNF revision.
 
-    The latest publication among the current releases or withdrawal in
-    config.json. Withdrawing the newest release must not move Date back:
-    apt keeps its old index without an error when Date goes backwards.
+    The latest publication of any release in the listing or withdrawal in
+    config.json. Raising the floor, lowering keep or withdrawing the newest
+    release must not move Date back: apt keeps its old index without an
+    error when Date goes backwards.
     """
-    times = [entry["published_at"] for entry in plan["current"]] + list(withdrawn_times(config).values())
+    times = [plan["latest_publication"], *withdrawn_times(config).values()]
     return max(timestamp_epoch(value) for value in times)
 
 
@@ -484,7 +453,7 @@ def build_tree(stage, plan, config, out, *, trusted_root, cosign, dpkg_deb="dpkg
         build_rpm(packages, plan, config, partial, private, createrepo_c=createrepo_c)
         partial.chmod(0o755)
         partial.rename(out)
-    return summarize(out, plan, tool)
+    return summarize(out, plan, config, tool)
 
 
 def tree_files(root):
@@ -500,7 +469,7 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def summarize(out, plan, tool):
+def summarize(out, plan, config, tool):
     pool = {}
     for entry in plan["current"]:
         for _, deb_arch in TARGETS:
@@ -508,7 +477,8 @@ def summarize(out, plan, tool):
     files = [{"path": path, "size": (Path(out) / path).stat().st_size, "sha256": sha256_file(Path(out) / path),
               **({"release": pool[path]} if path in pool else {})} for path in tree_files(out)]
     by_path = {item["path"]: item["sha256"] for item in files}
-    return {"current": [entry["tag"] for entry in plan["current"]],
+    return {"date": rfc2822(newest_epoch(plan, config)),
+            "current": [entry["tag"] for entry in plan["current"]],
             "previous": [entry["tag"] for entry in plan["previous"]],
             "createrepo_c": tool,
             "signed": {path: by_path[path] for path in SIGNED_INDEXES},
@@ -518,6 +488,7 @@ def summarize(out, plan, tool):
 def print_summary(summary):
     print(f"Repository tree for {', '.join(summary['current'])}"
           f" (previous generation: {', '.join(summary['previous']) or 'none'}).")
+    print(f"Release Date and DNF revision: {summary['date']}.")
     print(f"DNF metadata from createrepo_c {summary['createrepo_c']}.")
     print("\nFiles to sign:\n")
     for path, digest in summary["signed"].items():
