@@ -19,6 +19,31 @@ A_COMMIT, B_COMMIT = "a" * 40, "b" * 40
 ARCH = "x86_64"
 
 
+PRODUCTION_VECTORS = Path(__file__).resolve().parent / "fixtures" / "production-v1.2.0"
+PRODUCTION_TAG = "v1.2.0"
+
+
+def production_trust():
+    from release_discovery_trust import production_discovery_trust
+    from release_status_bundle import production_inputs
+
+    inputs = production_inputs()
+    return production_discovery_trust(inputs["discovery-policy.json"], inputs["discovery-root.json"])
+
+
+def production_vector(arch):
+    name = f"rex-ox-{PRODUCTION_TAG[1:]}-linux-{arch}.manifest-v1.json"
+    return (PRODUCTION_VECTORS / name).read_bytes(), (PRODUCTION_VECTORS / f"{name}.sigstore.json").read_bytes()
+
+
+class PolicyClock:
+    """A date inside the committed policy's lifetime, so the public vectors do not expire."""
+
+    @staticmethod
+    def now(tz):
+        return datetime(2026, 12, 1, tzinfo=tz)
+
+
 def modern_claims():
     return {10: "ASN1:UTF8String:" + "c" * 40, 12: f"ASN1:UTF8String:https://github.com/{REPOSITORY}",
             13: "ASN1:UTF8String:" + B_COMMIT, 14: f"ASN1:UTF8String:refs/tags/{B}",
@@ -273,8 +298,6 @@ class DiscoveryCases:
             self.discover(data, proof, trust=self.discovery_trust(expires=datetime.now(timezone.utc).date().isoformat()))
 
     def test_discovery_production_trust_cannot_be_replaced_at_runtime(self):
-        from release_discovery_trust import PRODUCTION_DISCOVERY_TRUST
-
         data, proof = self.make_discovery_release()
         trust = self.discovery_trust()
         policy, root = self.f.root / "release-policy.json", self.f.root / "trusted-root.json"
@@ -282,11 +305,45 @@ class DiscoveryCases:
         root.write_bytes(trust.trusted_root)
         with patch.dict(os.environ, {"REX_OX_DISCOVERY_POLICY": str(policy), "REX_OX_DISCOVERY_ROOT": str(root),
                                      "COSIGN_TRUSTED_ROOT": str(root), "SIGSTORE_ROOT_FILE": str(root)}):
-            for replacement in (PRODUCTION_DISCOVERY_TRUST, replace(trust, profile="production")):
-                with self.assertRaisesRegex(ValueError, "have not approved update checks"):
+            for replacement in (replace(trust, profile="production"),
+                                replace(production_trust(), trusted_root=trust.trusted_root)):
+                with self.assertRaisesRegex(ValueError, "have not approved update checks|policy is invalid"):
                     self.discover(data, proof, trust=replacement)
+            # Fixture-signed proofs, including rehearsal-style ones, never pass the production trust.
+            with self.assertRaisesRegex(ValueError, "proof could not be verified"):
+                self.discover(data, proof, trust=production_trust())
             self.assertEqual(self.discover(data, proof, trust=trust).policy.profile, "test")
             untrusted = self.make_discovery_release(authority=self.new)
             root.write_bytes(trusted_root(self.new))
             with self.assertRaisesRegex(ValueError, "proof could not be verified"):
                 self.discover(*untrusted, trust=trust)
+
+    def test_public_release_proofs_pass_only_the_production_trust(self):
+        import release_discovery_trust as discovery
+        from release_enrollment import PRODUCTION_DISCOVERY_BINDING
+
+        baseline = json.loads((Path(__file__).resolve().parent / "release/deb-baseline-v2.json").read_bytes())
+        vectors = {arch: production_vector(arch) for arch in ("x86_64", "aarch64")}
+        with patch.object(discovery, "datetime", PolicyClock):
+            for (arch, (manifest, proof)), package in zip(vectors.items(), ("amd64", "arm64"), strict=True):
+                with self.subTest(arch=arch):
+                    release = discovery.verify_discovered_release(PRODUCTION_TAG, arch, manifest, proof,
+                                                                  trust=production_trust())
+                    self.assertEqual((release.commit, release.asset_name, release.tarball_sha256),
+                                     (baseline["commit"], baseline[package]["tar"], baseline[package]["tar_sha256"]))
+                    self.assertEqual(vars(release.policy), PRODUCTION_DISCOVERY_BINDING)
+                    self.assertEqual(release.manifest_sha256, sha256(manifest).hexdigest())
+            (x86, x86_proof), (arm, arm_proof) = vectors.values()
+            for tag, arch, manifest, proof in (("v1.2.1", "x86_64", x86, x86_proof),
+                                               (PRODUCTION_TAG, "x86_64", x86, arm_proof),
+                                               (PRODUCTION_TAG, "x86_64", arm, arm_proof),
+                                               (PRODUCTION_TAG, "x86_64", x86 + b" ", x86_proof)):
+                with self.subTest(tag=tag, arch=arch), self.assertRaisesRegex(ValueError, "could not be verified|do not match"):
+                    discovery.verify_discovered_release(tag, arch, manifest, proof, trust=production_trust())
+            with self.assertRaisesRegex(ValueError, "exact numeric release tag"):
+                discovery.verify_discovered_release("rehearsal-linux-1", "x86_64", x86, x86_proof,
+                                                    trust=production_trust())
+            # The fixture profile never accepts a public proof.
+            with self.assertRaisesRegex(ValueError, "could not be verified"):
+                discovery.verify_discovered_release(PRODUCTION_TAG, "x86_64", x86, x86_proof,
+                                                    trust=self.discovery_trust())
