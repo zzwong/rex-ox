@@ -23,7 +23,7 @@ import stat
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ElementTree
-from zipfile import ZipFile, ZipInfo, ZIP_STORED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -555,6 +555,32 @@ class ArtifactTests(unittest.TestCase):
                 with self.subTest(member=member), self.assertRaisesRegex(ValueError, message):
                     artifact.unpack(download, digest, self.root / "out")
         self.assertFalse((self.root / "escape").exists())
+        self.assertFalse((self.root / "out").exists())
+
+    def test_refuses_to_write_through_a_linked_folder(self):
+        download, digest = self.download({"apt/dists/stable/InRelease": b"signed\n"})
+        out, elsewhere = self.root / "site", self.root / "elsewhere"
+        (out / "apt").mkdir(parents=True)
+        elsewhere.mkdir()
+        (out / "apt/dists").symlink_to(elsewhere)
+        with self.assertRaisesRegex(ValueError, "is a symbolic link"):
+            artifact.unpack(download, digest, out)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_refuses_more_bytes_than_pages_serves(self):
+        limit = artifact.MAX_ARCHIVE_BYTES
+        self.addCleanup(setattr, artifact, "MAX_ARCHIVE_BYTES", limit)
+        artifact.MAX_ARCHIVE_BYTES = 1 << 20
+        members = {}
+        for name in ("apt/pool/large-1", "apt/pool/large-2"):
+            info = ZipInfo(name)
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            info.compress_type = ZIP_DEFLATED
+            members[info] = bytes(600 << 10)
+        download, digest = self.download(members)
+        self.assertLess((download / "artifact.zip").stat().st_size, artifact.MAX_ARCHIVE_BYTES)
+        with self.assertRaisesRegex(ValueError, "too many bytes"):
+            artifact.unpack(download, digest, self.root / "out")
         self.assertFalse((self.root / "out").exists())
 
     def test_command_line(self):

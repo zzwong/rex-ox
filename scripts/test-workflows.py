@@ -531,6 +531,20 @@ done
             self.assertIn(f"- Archive key fingerprint: `{'F' * 40}`\n", text)
             self.assertIn("Repository tree for v1.2.0", text)
 
+    def test_pages_stage_uploads_the_site_and_only_the_index_files_to_sign(self):
+        _, stage, *_ = self.pages_jobs()
+        steps = self.steps(stage)
+        build = steps.index(self.step(stage, "id: repo\n"))
+        upload = ("        if: steps.source.outputs.publish == 'true'\n"
+                  "        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n"
+                  "        with:\n          name: {name}-${{{{ github.run_attempt }}}}\n"
+                  "          path: ${{{{ runner.temp }}}}/{path}/\n          compression-level: 0\n"
+                  "          retention-days: 7\n          if-no-files-found: error\n")
+        self.assertEqual([step.rstrip("\n") + "\n" for step in steps[build + 1:]], [
+            "name: Upload the unsigned site\n        id: site\n" + upload.format(name="unsigned-pages", path="pages"),
+            "name: Upload the index files to sign\n        id: indexes\n"
+            + upload.format(name="repo-indexes", path="indexes")])
+
     def test_pages_signing_secret_and_environment_stay_in_the_signing_job(self):
         header, stage, sign, assemble, deploy = self.pages_jobs()
         text = PAGES.read_text()
@@ -621,6 +635,13 @@ done
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("differs from the digest", result.stderr)
             self.assertFalse((runner_temp / "indexes").exists())
+            # The signer gets the three index files and nothing else from the staged site.
+            shutil.rmtree(runner_temp / "indexes-download")
+            digest = self.zip_download(runner_temp / "indexes-download", members | {"install.sh": b"#!/bin/sh\n"})
+            result, _ = self.run_pages_step(script, env | {"INDEXES_DIGEST": digest}, cwd=ROOT, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("must hold exactly", result.stderr)
+            self.assertFalse((runner_temp / "indexes").exists())
 
     def test_pages_verifies_signatures_before_uploading_them(self):
         _, _, sign, assemble, _ = self.pages_jobs()
@@ -661,7 +682,7 @@ done
             site_files = {"install.sh": b"#!/bin/sh\n", **{name: b"index\n" for name in self.INDEXES}}
             for name, signatures, status in (
                 ("signatures", {name: b"signature\n" for name in self.SIGNATURES}, 0),
-                ("extra file", {**{name: b"signature\n" for name in self.SIGNATURES}, "install.sh": b"x"}, 1),
+                ("extra file", {**{name: b"signature\n" for name in self.SIGNATURES}, "extra.html": b"x"}, 1),
                 ("missing signature", {name: b"signature\n" for name in self.SIGNATURES[1:]}, 1),
             ):
                 with self.subTest(name):

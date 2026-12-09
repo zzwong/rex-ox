@@ -519,6 +519,11 @@ Until `packaging/repo/rex-ox-archive-key.asc` and its fingerprint in
 `config.json` are committed, every run stops in `stage` and the live site
 stays as it is.
 
+Once the repositories are live, tag every release on a commit that
+carries this workflow. A release runs `pages.yml` as it is at the tag's
+commit. Older versions of the workflow deploy only the installer, with no
+approval, and that deployment removes `apt/` and `rpm/` from the site.
+
 ### Set up the repo-sign environment
 
 Create the environment before the key ceremony, because the subkey secret
@@ -553,6 +558,11 @@ GH_TOKEN=$(gh auth token) bash scripts/repo/check-environment.sh
 
 It must report that `repo-sign` requires approval from one reviewer. If
 it refuses, fix the rule it names under **Settings > Environments**.
+GitHub's published schema for the `PUT` request does not list
+`can_admins_bypass`. If the check asks for no administrator bypass, open
+`repo-sign` there, turn off **Allow administrators to bypass configured
+protection rules** and run the check again.
+
 Leave **Prevent self-review** off so you can dispatch and approve. Do not
 add `REPO_SIGNING_SUBKEY` anywhere else. Repository and organization
 secrets would reach jobs that skip the approval.
@@ -597,14 +607,20 @@ step 1 and keep it offline until step 6.
    `sub ed25519` line ending in `[S]`, and neither may show `expires`.
    Write down the 40-character fingerprint under `pub`. It is `$fpr`.
 
-3. Export the public certificate and the signing subkey, then check both:
+3. Export the public certificate and the signing subkey that is not
+   revoked, then check both:
 
    ```sh
+   sub=$(gpg --with-colons --list-keys "$fpr" |
+       awk -F: '$1 == "sub" { valid = $2 != "r" && $12 ~ /s/ }
+           $1 == "fpr" && valid { print $10; valid = 0 }')
    gpg --armor --export "$fpr" > "$ceremony/rex-ox-archive-key.asc"
-   gpg --armor --export-secret-subkeys "$fpr" \
+   gpg --armor --export-secret-subkeys "$sub!" \
        > "$ceremony/subkey-secret.asc"
    gpg --list-packets "$ceremony/rex-ox-archive-key.asc" |
        grep -c 'version 4, algo 22,'
+   gpg --list-packets "$ceremony/subkey-secret.asc" |
+       grep -c '^:secret sub key packet:'
    check="$ceremony/check"
    for index in apt/dists/stable/Release \
        rpm/x86_64/repodata/repomd.xml rpm/aarch64/repodata/repomd.xml; do
@@ -619,8 +635,10 @@ step 1 and keep it offline until step 6.
        --expect "$ceremony/check.sha256" "$check"
    ```
 
-   The `grep` count is the number of keys, `2` for a new key, and every
-   key must be a version 4 Ed25519 key. The last command must print
+   The first `grep` count is the number of keys in the certificate: `2`
+   for a new key and one more for each subkey rotation. Every key must be
+   a version 4 Ed25519 key. The second count must be `1`: the export
+   holds only the current signing subkey. The last command must print
    `Signed and verified` with the three index paths. It runs the checks
    the signing job runs: the export holds no primary secret key, needs no
    passphrase and signs as the certificate's key.
@@ -636,8 +654,9 @@ step 1 and keep it offline until step 6.
 
    `--passwd` asks for the new passphrase once for each key. Type the same
    passphrase each time and save it in the password manager entry. The
-   export asks for it again. If the export refuses the passphrase, remove
-   `$ceremony` and start again at step 1.
+   export asks for it again. If the export refuses the passphrase, `gpg`
+   prints `error receiving key from agent: Bad passphrase - skipped` and
+   `nothing exported`. Remove `$ceremony` and start again at step 1.
 
    For each of the two drives, mount it and set `backup` to a path on it
    that does not exist yet, then run:
@@ -710,9 +729,14 @@ Every run pauses at **Approve and sign the repository indexes**. Open the
 run's summary for the pending attempt and check the
 **Pages deployment for review** section of the `stage` job:
 
-- **Installer** names the latest release's tag, or the `main` commit if
-  that tag has no `scripts/install.sh`. Set `ref` to that tag or commit.
-  The SHA-256 must match `git show "$ref:scripts/install.sh" | sha256sum`.
+- The run is a **Publish installer to GitHub Pages** run that you started,
+  by publishing the release you expect or by dispatching on `main`. The
+  run's ref is that release's tag or `main`. Reject any other run.
+- **Installer** names where `scripts/install.sh` came from. A release run
+  shows the commit the release tag points to. A dispatch shows
+  `refs/tags/` and the latest release's tag, or the `main` commit if that
+  tag has no `scripts/install.sh`. Set `ref` to the value shown. The
+  SHA-256 must match `git show "$ref:scripts/install.sh" | sha256sum`.
 - **Latest release** is the release you expect. **Repository tree for**
   lists the releases you expect to serve, and no withdrawn release.
 - **Archive key fingerprint** matches `fingerprint.txt` on the backup
@@ -744,7 +768,9 @@ To approve, open **Review deployments**, select `repo-sign` and choose
 **Approve and deploy**. If anything differs, reject the deployment.
 Nothing is deployed and the live site stays as it is. Approve within seven
 days: the staged artifacts expire after that, and the run must be started
-again.
+again. Reject a run you will not approve instead of leaving it waiting.
+A waiting run holds the `github-pages` concurrency group for up to 30
+days, and later runs queue behind it.
 
 ### Archive key custody and revocation
 
@@ -825,7 +851,9 @@ unset GNUPGHOME
 ```
 
 Advisory text, with the date, the reason and the key's current fingerprint
-filled in:
+filled in. Its update steps assume that `install.sh --update` and the
+README's manual setup install the archive key. Check that both do before
+you publish it, and change the steps if they do not.
 
 > **Rex Ox package repository key replaced.** On DATE we replaced the key
 > that signs the Rex Ox APT and DNF repositories because REASON. Until you
