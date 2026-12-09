@@ -3445,3 +3445,4 @@ command locally with a dedicated server binary, lavapipe and the chosen
 display's dependencies. The GUI steps judge state, not screenshots.
 [Releasing](releasing.md) describes the separate maintainer package tests.
 `rex-tui` under a PTY needs only the server binary.
+
