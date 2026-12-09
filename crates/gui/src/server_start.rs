@@ -157,9 +157,30 @@ pub(crate) enum Failure {
     Exit(Option<i32>),
     TimedOut,
     Unconfirmed,
+    /// The placeholder could not be removed safely and may still be at
+    /// `socket`.
+    Left {
+        socket: PathBuf,
+    },
+    /// A socket that replaced the placeholder during cleanup could not be
+    /// moved back from `aside` to `socket`.
+    Displaced {
+        socket: PathBuf,
+        aside: PathBuf,
+    },
 }
 
 impl Failure {
+    /// A cleanup that needs the user's attention. It takes precedence over
+    /// the launcher's own outcome.
+    fn unsettled(cleanup: guard::Cleanup, socket: &Path) -> Option<Self> {
+        match cleanup {
+            guard::Cleanup::Left => Some(Self::Left { socket: socket.to_owned() }),
+            guard::Cleanup::Displaced(aside) => Some(Self::Displaced { socket: socket.to_owned(), aside }),
+            guard::Cleanup::Unlinked | guard::Cleanup::Replaced | guard::Cleanup::Absent => None,
+        }
+    }
+
     pub(crate) fn message(&self) -> String {
         match self {
             Self::Occupied => OCCUPIED.into(),
@@ -178,6 +199,17 @@ impl Failure {
             Self::Unconfirmed => {
                 "Could not confirm that the server Start Server launched is answering. Refresh to check.".into()
             }
+            Self::Left { socket } => format!(
+                "Start Server couldn't safely remove its placeholder socket, so it may still be at {}. If Refresh \
+                 shows No listener and Start Server says something owns the socket, delete that file, then Refresh.",
+                socket.display()
+            ),
+            Self::Displaced { socket, aside } => format!(
+                "A server socket that appeared while Start Server cleaned up was moved to {} and couldn't be moved \
+                 back. Rename it to {} if nothing is there now, then Refresh.",
+                aside.display(),
+                socket.display()
+            ),
         }
     }
 }
@@ -355,12 +387,18 @@ impl Launched {
 pub(crate) async fn launch(launcher: &Launcher, socket: &Path, within: Duration) -> Result<Launched, Failure> {
     let placeholder = guard::claim(socket).map_err(|refusal| match refusal {
         guard::Refusal::Occupied => Failure::Occupied,
-        guard::Refusal::UnlinkedListener => Failure::UnlinkedListener,
+        guard::Refusal::UnlinkedListener(cleanup) => {
+            Failure::unsettled(cleanup, socket).unwrap_or(Failure::UnlinkedListener)
+        }
         guard::Refusal::Failed => Failure::Guard,
     })?;
     let outcome = run_launcher(launcher, socket, within).await;
-    guard::report(socket, &placeholder.release());
-    outcome
+    let cleanup = placeholder.release();
+    guard::report(socket, &cleanup);
+    match Failure::unsettled(cleanup, socket) {
+        Some(failure) => Err(failure),
+        None => outcome,
+    }
 }
 
 async fn run_launcher(launcher: &Launcher, socket: &Path, within: Duration) -> Result<Launched, Failure> {

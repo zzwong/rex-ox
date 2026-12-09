@@ -312,3 +312,17 @@ fn one_flight_at_a_time_and_each_finished_flight_ends_earlier_offers() {
     assert_eq!(Flight::finished(), offered + 1, "a refused begin finishes nothing");
     assert!(Flight::begin(Flight::finished()).is_ok());
 }
+
+#[test]
+fn an_unsettled_cleanup_is_the_failure_and_names_its_paths() {
+    let socket = Path::new("/run/user/4242/rex/server.sock");
+    let aside = PathBuf::from("/run/user/4242/rex/.server.sock.rex-gui-7-0");
+    let displaced = Failure::unsettled(guard::Cleanup::Displaced(aside.clone()), socket).unwrap();
+    let message = displaced.message();
+    assert!(message.contains(aside.to_str().unwrap()) && message.contains(socket.to_str().unwrap()), "{message}");
+    let left = Failure::unsettled(guard::Cleanup::Left, socket).unwrap();
+    assert!(left.message().contains(socket.to_str().unwrap()));
+    for settled in [guard::Cleanup::Unlinked, guard::Cleanup::Replaced, guard::Cleanup::Absent] {
+        assert_eq!(Failure::unsettled(settled, socket), None);
+    }
+}

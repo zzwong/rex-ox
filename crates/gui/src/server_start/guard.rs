@@ -10,6 +10,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fs,
+    io::Write,
     os::{
         fd::OwnedFd,
         unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -30,8 +31,9 @@ pub(crate) enum Refusal {
     /// file or a symlink.
     Occupied,
     /// A server whose pathname was unlinked still listens under that name.
-    /// The launcher would start a second server beside it.
-    UnlinkedListener,
+    /// The launcher would start a second server beside it. Carries how the
+    /// placeholder was cleaned up.
+    UnlinkedListener(Cleanup),
     /// The placeholder could not be created or bound for another reason.
     Failed,
 }
@@ -79,8 +81,9 @@ pub(crate) fn claim(path: &Path) -> Result<Placeholder, Refusal> {
     let placeholder =
         Placeholder { _socket: socket, path: path.to_owned(), dev: meta.dev(), ino: meta.ino(), released: false };
     if listening_under(path) {
-        placeholder.release();
-        return Err(Refusal::UnlinkedListener);
+        let cleanup = placeholder.release();
+        report(path, &cleanup);
+        return Err(Refusal::UnlinkedListener(cleanup));
     }
     Ok(placeholder)
 }
@@ -148,19 +151,22 @@ impl Drop for Placeholder {
     }
 }
 
-/// Logs a cleanup that left something for the user to resolve.
+/// Logs a cleanup that left something for the user to resolve. It can run
+/// while unwinding, so a failed write to stderr is ignored, not a panic.
 pub(crate) fn report(path: &Path, cleanup: &Cleanup) {
-    match cleanup {
+    let mut stderr = std::io::stderr();
+    let _ = match cleanup {
         Cleanup::Left => {
-            eprintln!("rex-gui: could not safely remove the Start Server placeholder at {}", path.display());
+            writeln!(stderr, "rex-gui: could not safely remove the Start Server placeholder at {}", path.display())
         }
-        Cleanup::Displaced(aside) => eprintln!(
+        Cleanup::Displaced(aside) => writeln!(
+            stderr,
             "rex-gui: a socket that replaced the Start Server placeholder at {} could not be put back from {}",
             path.display(),
             aside.display()
         ),
-        Cleanup::Unlinked | Cleanup::Replaced | Cleanup::Absent => {}
-    }
+        Cleanup::Unlinked | Cleanup::Replaced | Cleanup::Absent => Ok(()),
+    };
 }
 
 fn listening_under(path: &Path) -> bool {
@@ -273,7 +279,7 @@ mod tests {
         let path = dir.path().join("server.sock");
         let _server = UnixListener::bind(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        assert_eq!(claim(&path).err(), Some(Refusal::UnlinkedListener));
+        assert_eq!(claim(&path).err(), Some(Refusal::UnlinkedListener(Cleanup::Unlinked)));
         assert!(fs::symlink_metadata(&path).is_err());
     }
 
@@ -328,7 +334,7 @@ mod tests {
         let _server = UnixListener::bind(dir.path().join("link/server.sock")).unwrap();
         let path = dir.path().join("real/server.sock");
         fs::remove_file(&path).unwrap();
-        assert_eq!(claim(&path).err(), Some(Refusal::UnlinkedListener));
+        assert_eq!(claim(&path).err(), Some(Refusal::UnlinkedListener(Cleanup::Unlinked)));
         assert!(fs::symlink_metadata(&path).is_err());
     }
 
