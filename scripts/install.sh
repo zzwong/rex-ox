@@ -29,11 +29,16 @@ latest_tag() {
 }
 
 download() {
-    asset_url=$repo/releases/download/$tag/$1
+    origin=$repo/releases/download/$tag/$1
+    asset_url=$origin
     for _ in 1 2 3 4; do
         reply=$(request "$2" "$scratch/$1" "$asset_url") || break
         case $reply in
             '200 ') [ -s "$scratch/$1" ] && return 0; break ;;
+            '404 ')
+                # A missing release asset differs from a failed CDN download.
+                if [ "${3:-}" = allow-missing ] && [ "$asset_url" = "$origin" ]; then return 1; fi
+                break ;;
             301\ *|302\ *|303\ *|307\ *|308\ *) asset_url=${reply#* } ;;
             *) break ;;
         esac
@@ -50,15 +55,15 @@ select_package() {
     stem=rex-ox-$version-linux-$arch
     case $kind in
         deb)
-            package=rex-ox_${version}-1_amd64.deb
-            manifest=rex-ox-$version-linux-amd64.deb-manifest-v1.json
-            sums=$package.sha256
-            manifest_arch=amd64 ;;
+            case $arch in x86_64) manifest_arch=amd64 ;; aarch64) manifest_arch=arm64 ;; esac
+            package=rex-ox_${version}-1_$manifest_arch.deb
+            manifest=rex-ox-$version-linux-$manifest_arch.deb-manifest-v1.json
+            sums=$package.sha256 ;;
         rpm|tar)
             manifest=$stem.manifest-v1.json
             manifest_arch=$arch
             case $kind in
-                rpm) package=rex-ox-$version-1.x86_64.rpm; sums=$package.sha256 ;;
+                rpm) package=rex-ox-$version-1.$arch.rpm; sums=$package.sha256 ;;
                 tar)
                     package=$stem.tar.gz
                     sums=SHA256SUMS
@@ -67,8 +72,13 @@ select_package() {
     esac
 }
 
-verify_download() {
-    download "$manifest" 16384
+use_tarball() {
+    say "$tag does not provide $package. Using a per-user tarball."
+    kind=tar
+    select_package
+}
+
+verify_manifest() {
     if command -v cosign >/dev/null; then
         download "$manifest.sigstore.json" 1048576
         write_trusted_root > "$scratch/trusted-root.json"
@@ -81,15 +91,25 @@ verify_download() {
         say "Signature not checked: cosign is not on PATH. See $guide#verify-a-sigstore-release-offline."
     fi
     record=$(jq -ers --arg version "$version" --arg arch "$manifest_arch" \
-        --arg kind "$kind" --arg name "$package" '
+        --arg kind "$kind" --arg name "$package" --arg tarball "$stem.tar.gz" '
         def glibc: test("\\A(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){1,2}\\z");
         select(length == 1) | .[0]
         | select(.schema == 1 and .product == "rex-ox" and .version == $version and .arch == $arch)
         | (if $kind == "deb" then [.asset] else .assets end)
-        | map(select(.kind == $kind and .name == $name)) | select(length == 1) | .[0]
+        # Only the legacy tar-only layout can justify skipping the RPM.
+        | if $kind == "rpm" and $arch == "aarch64" and type == "array" and length == 1
+             and .[0].kind == "tar" and .[0].name == $tarball
+          then .[0]
+          else map(select(.kind == $kind and .name == $name)) | select(length == 1) | .[0]
+          end
         | select((.sha256 | test("\\A[0-9a-f]{64}\\z")) and (.min_glibc | glibc))
-        | [.sha256, .min_glibc] | join(" ")' "$scratch/$manifest") ||
+        | [.kind, .sha256, .min_glibc] | join(" ")' "$scratch/$manifest") ||
         die "The release manifest does not match $package."
+    if [ "$kind" = rpm ] && [ "${record%% *}" = tar ]; then use_tarball; fi
+    record=${record#* }
+}
+
+verify_download() {
     expected=${record% *}
     floor=${record#* }
     if ! awk -v current="$glibc" -v floor="$floor" 'BEGIN {
@@ -370,8 +390,40 @@ cleanup() {
     fi
 }
 
+start_downloads() {
+    temp_base=$(realpath -e -- "${TMPDIR:-/var/tmp}") || die 'TMPDIR must be an existing directory.'
+    safe_dir "$temp_base"
+    [ -d "$temp_base" ] || die 'TMPDIR must be a directory.'
+    scratch=$(mktemp -d -- "$temp_base/rex-ox-install.XXXXXXXX") || die 'Could not create a private download directory.'
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+}
+
+need_package_tools() {
+    case $kind in
+        deb) manager=apt ;;
+        rpm) manager=dnf ;;
+        tar) for tool in flock tar gzip install mkdir ln mv head readlink; do need "$tool"; done; return ;;
+    esac
+    need "$manager"
+    if [ "$uid" != 0 ]; then need sudo; fi
+}
+
+select_arm_package() {
+    start_downloads
+    if [ "$kind" = deb ]; then
+        if ! download "$manifest" 16384 allow-missing; then
+            use_tarball
+            return
+        fi
+    else
+        download "$manifest" 16384
+    fi
+    verify_manifest
+}
+
 main() {
-    tag='' kind='' prepared='' staged='' scratch='' root_locks=''
+    tag='' kind='' prepared='' staged='' scratch='' root_locks='' record=''
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help)
@@ -402,27 +454,31 @@ main() {
         kind=tar
         if [ "$os" = fedora ] && [ -e "$ostree_marker" ]; then
             say 'Fedora Atomic detected. Using a per-user tarball.'
-        elif [ "$arch" = x86_64 ]; then
+        else
             case $os in ubuntu|debian) kind=deb ;; fedora) kind=rpm ;; esac
         fi
         # Probe the same normalized data path used for installation.
         if probe=$(release_path "$data" 2>/dev/null) && exists "$probe/.rex-ox-installer-v1/current"; then kind=tar; fi
     fi
-    case $kind in
-        deb) manager=apt ;;
-        rpm) manager=dnf ;;
-        tar) for tool in flock tar gzip install mkdir ln mv head readlink; do need "$tool"; done ;;
-    esac
-    if [ "$kind" != tar ]; then
-        need "$manager"
-        if [ "$uid" != 0 ]; then need sudo; fi
-    fi
+    if [ "$arch" != aarch64 ] || [ "$kind" = tar ]; then need_package_tools; fi
     [ -n "$tag" ] || tag=$(latest_tag) || die 'Could not find the latest published release on GitHub.'
     case $tag in v1.0.0) die 'v1.0.0 is source only and has no Linux packages.' ;; esac
     case $tag in *[!v0-9.]*) die 'Choose an exact tag (vX.Y.Z).' ;; esac
     printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}$' ||
         die 'Choose an exact tag (vX.Y.Z).'
     version=${tag#v}
+    select_package
+    if [ "$kind" != tar ] && installed=$(versions "$native_bin" 2>/dev/null); then
+        say "Rex Ox $version is already up to date."
+        printf '%s\n' "$installed"
+        warn_native_shadowing
+        return
+    fi
+    if [ "$arch" = aarch64 ] && [ "$kind" != tar ]; then
+        # Older ARM releases need neither a native package manager nor sudo.
+        select_arm_package
+        need_package_tools
+    fi
     if [ "$kind" = tar ]; then
         if [ -z "${REX_OX_BIN:-}" ] || [ -z "${XDG_DATA_HOME:-}" ]; then
             # Fedora Atomic can put the real home under /var/home.
@@ -451,20 +507,13 @@ main() {
             warn_tarball_path
             return
         fi
-    elif installed=$(versions "$native_bin" 2>/dev/null); then
-        say "Rex Ox $version is already up to date."
-        printf '%s\n' "$installed"
-        warn_native_shadowing
-        return
     fi
 
-    temp_base=$(realpath -e -- "${TMPDIR:-/var/tmp}") || die 'TMPDIR must be an existing directory.'
-    safe_dir "$temp_base"
-    [ -d "$temp_base" ] || die 'TMPDIR must be a directory.'
-    scratch=$(mktemp -d -- "$temp_base/rex-ox-install.XXXXXXXX") || die 'Could not create a private download directory.'
-    trap cleanup EXIT
-    trap 'exit 1' HUP INT TERM
-    select_package
+    if [ -z "$scratch" ]; then start_downloads; fi
+    if [ -z "$record" ]; then
+        download "$manifest" 16384
+        verify_manifest
+    fi
     verify_download
     case $kind in tar) install_tarball; warn_tarball_path ;; *) install_native ;; esac
 }

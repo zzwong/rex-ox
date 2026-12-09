@@ -135,11 +135,14 @@ class InstallTests(unittest.TestCase):
         version = tag[1:]
         stem = f"rex-ox-{version}-linux-{arch}"
         manifest = f"{stem}.manifest-v1.json"
+        manifest_arch = arch
         if kind == "deb":
-            package = f"rex-ox_{version}-1_amd64.deb"
-            manifest = f"rex-ox-{version}-linux-amd64.deb-manifest-v1.json"
+            manifest_arch = {"x86_64": "amd64", "aarch64": "arm64"}[arch]
+            package = f"rex-ox_{version}-1_{manifest_arch}.deb"
+            manifest = f"rex-ox-{version}-linux-{manifest_arch}.deb-manifest-v1.json"
         elif kind == "rpm":
-            package = f"rex-ox-{version}-1.x86_64.rpm"
+            self.publish(tag, arch=arch, floor=floor)
+            package = f"rex-ox-{version}-1.{arch}.rpm"
         else:
             package = f"{stem}.tar.gz"
         sums = {"x86_64": "SHA256SUMS", "aarch64": "SHA256SUMS-aarch64"}[arch]
@@ -168,10 +171,15 @@ class InstallTests(unittest.TestCase):
         digest = sha256(payload.read_bytes()).hexdigest()
         (assets / sums).write_text(f"{digest} *{package}\n")
         record = dict(kind=kind, name=package, sha256=digest, min_glibc=floor)
-        manifest_arch = "amd64" if kind == "deb" else arch
-        entries = {"asset": record} if kind == "deb" else {"assets": [record]}
-        (assets / manifest).write_text(json.dumps(dict(schema=1, product="rex-ox", version=version,
-                                                      arch=manifest_arch, **entries)))
+        manifest_path = assets / manifest
+        if kind == "deb":
+            entries = {"asset": record}
+        elif kind == "rpm":
+            entries = {"assets": [*json.loads(manifest_path.read_text())["assets"], record]}
+        else:
+            entries = {"assets": [record]}
+        manifest_path.write_text(json.dumps(dict(schema=1, product="rex-ox", version=version,
+                                                 arch=manifest_arch, **entries)))
         bundle = manifest + ".sigstore.json"
         (assets / bundle).write_text('{"fixture":"bundle"}\n')
         for name in (manifest, sums, package, bundle):
@@ -238,8 +246,10 @@ class InstallTests(unittest.TestCase):
         for os_id, arch, forced, kind in (
             ("ubuntu", "x86_64", False, "deb"), ("debian", "x86_64", False, "deb"),
             ("fedora", "x86_64", False, "rpm"), ("generic", "x86_64", False, "tar"),
-            ("generic", "aarch64", False, "tar"), ("fedora", "aarch64", False, "tar"),
-            ("ubuntu", "x86_64", True, "tar"),
+            ("generic", "aarch64", False, "tar"), ("fedora", "aarch64", False, "rpm"),
+            ("ubuntu", "aarch64", False, "deb"), ("debian", "aarch64", False, "deb"),
+            ("ubuntu", "x86_64", True, "tar"), ("ubuntu", "aarch64", True, "tar"),
+            ("fedora", "aarch64", True, "tar"),
         ):
             with self.subTest(os_id=os_id, arch=arch, forced=forced):
                 names = self.publish(arch=arch, kind=kind)
@@ -250,6 +260,55 @@ class InstallTests(unittest.TestCase):
                                    error=f"Could not download {names[-1]}")
                 self.assertEqual(self.requests, urls)
                 self.assert_no_install()
+
+    def test_arm_deb_falls_back_when_the_release_has_no_deb_manifest(self):
+        (self.tools / "apt").unlink()
+        (self.tools / "sudo").unlink()
+        names = self.publish(arch="aarch64")
+        deb_manifest = "rex-ox-9.0.1-linux-arm64.deb-manifest-v1.json"
+        result = self.run_installer(os_id="ubuntu", arch="aarch64", force_sudo=True)
+        self.assertIn(b"does not provide rex-ox_9.0.1-1_arm64.deb", result.stderr)
+        self.assert_selected(result, TAG)
+        self.assertEqual(self.requests, [asset_url(TAG, name) for name in (deb_manifest, *names)])
+
+    def test_arm_rpm_falls_back_to_the_tarball_in_the_verified_manifest(self):
+        (self.tools / "dnf").unlink()
+        (self.tools / "sudo").unlink()
+        (self.tools / "cosign").symlink_to(self.mock)
+        manifest, sums, package = self.publish(arch="aarch64")
+        result = self.run_installer(os_id="fedora", arch="aarch64", force_sudo=True)
+        self.assertIn(b"does not provide rex-ox-9.0.1-1.aarch64.rpm", result.stderr)
+        self.assert_selected(result, TAG)
+        self.assertEqual(self.requests, [asset_url(TAG, name) for name in
+                                         (manifest, manifest + ".sigstore.json", sums, package)])
+        self.assertEqual([event[0] for event in self.events], ["curl", "curl", "cosign", "curl", "curl", "mv"])
+
+        # Keep the existing per-user install even when the upgrade adds an RPM.
+        manifest, _, _ = self.publish(NEW_TAG, arch="aarch64", kind="rpm")
+        self.assert_selected(self.run_installer(tag=NEW_TAG, os_id="fedora", arch="aarch64"), NEW_TAG)
+        self.assertEqual(self.requests, [asset_url(NEW_TAG, name) for name in
+                                         (manifest, manifest + ".sigstore.json", sums,
+                                          "rex-ox-9.0.2-linux-aarch64.tar.gz")])
+
+    def test_arm_native_discovery_errors_do_not_fall_back(self):
+        deb_manifest = "rex-ox-9.0.1-linux-arm64.deb-manifest-v1.json"
+        deb_url = asset_url(TAG, deb_manifest)
+        cdn_url = "https://release-assets.githubusercontent.com/fixture"
+        manifest, _, package = self.publish(arch="aarch64", kind="rpm")
+        for status, value, urls in ((503, "", [deb_url]), (302, cdn_url, [deb_url, cdn_url])):
+            with self.subTest(status=status):
+                self.routes[deb_url] = (status, value)
+                self.run_installer(os_id="debian", arch="aarch64", error=f"Could not download {deb_manifest}")
+                self.assertEqual(self.requests, urls)
+                self.assert_no_install()
+
+        path = self.work / TAG / manifest
+        document = json.loads(path.read_text())
+        document["assets"][1]["name"] = "wrong-name.rpm"
+        path.write_text(json.dumps(document))
+        self.run_installer(os_id="fedora", arch="aarch64", error=f"manifest does not match {package}")
+        self.assertEqual(self.requests, [asset_url(TAG, manifest)])
+        self.assert_no_install()
 
     def test_failed_forced_tarball_leaves_fedora_on_rpm_path(self):
         self.publish(broken=True)
@@ -269,8 +328,8 @@ class InstallTests(unittest.TestCase):
         alias = self.work / "alias"
         alias.symlink_to(self.home, target_is_directory=True)
         self.home = alias
-        self.publish()
-        result = self.run_installer(os_id="fedora", default_roots=True)
+        self.publish(arch="aarch64", kind="rpm")
+        result = self.run_installer(os_id="fedora", arch="aarch64", default_roots=True)
         self.assertIn(b"Fedora Atomic detected. Using a per-user tarball.", result.stderr)
         self.assert_selected(result, TAG)
         self.assertFalse(any(event[0] in ("sudo", "dnf") for event in self.events))
@@ -326,29 +385,45 @@ class InstallTests(unittest.TestCase):
         self.assert_no_install()
 
     def test_checksum_mismatch_rejects_before_install(self):
-        names = self.publish()
-        (self.work / TAG / names[-1]).write_bytes(b"Tampered payload\n")
-        self.run_installer(error="SHA-256 check failed")
-        self.assertEqual(self.requests, [asset_url(TAG, name) for name in names])
-        self.assert_no_install()
+        for os_id, arch, kind in (("generic", "x86_64", "tar"), ("debian", "aarch64", "deb"),
+                                  ("fedora", "aarch64", "rpm")):
+            with self.subTest(kind=kind):
+                names = self.publish(arch=arch, kind=kind)
+                (self.work / TAG / names[-1]).write_bytes(b"Tampered payload\n")
+                self.run_installer(os_id=os_id, arch=arch, error="SHA-256 check failed")
+                self.assertEqual(self.events, [["curl", asset_url(TAG, name)] for name in names])
+                self.assert_no_install()
 
     def test_package_and_sums_must_match_manifest(self):
-        manifest, sums, _ = self.publish()
-        path = self.work / TAG / manifest
-        record = json.loads(path.read_text())
-        record["assets"][0]["sha256"] = "0" * 64
-        path.write_text(json.dumps(record))
-        self.run_installer(error="checksum does not match the manifest")
-        self.assertEqual(self.requests, [asset_url(TAG, name) for name in (manifest, sums)])
-        self.assert_no_install()
+        for os_id, arch, kind in (("generic", "x86_64", "tar"), ("debian", "aarch64", "deb"),
+                                  ("fedora", "aarch64", "rpm")):
+            with self.subTest(kind=kind):
+                manifest, sums, _ = self.publish(arch=arch, kind=kind)
+                path = self.work / TAG / manifest
+                document = json.loads(path.read_text())
+                record = document["asset"] if kind == "deb" else document["assets"][-1]
+                record["sha256"] = "0" * 64
+                path.write_text(json.dumps(document))
+                self.run_installer(os_id=os_id, arch=arch, error="checksum does not match the manifest")
+                self.assertEqual(self.events, [["curl", asset_url(TAG, name)] for name in (manifest, sums)])
+                self.assert_no_install()
 
     def test_cosign_policy_and_failure(self):
-        manifest, sums, package = self.publish()
+        self.check_cosign_policy("generic", "x86_64", "tar")
+
+    def test_arm_deb_cosign_policy_and_failure(self):
+        self.check_cosign_policy("debian", "aarch64", "deb", "apt")
+
+    def test_arm_rpm_cosign_policy_and_failure(self):
+        self.check_cosign_policy("fedora", "aarch64", "rpm", "dnf")
+
+    def check_cosign_policy(self, os_id, arch, kind, manager=None):
+        manifest, sums, package = self.publish(arch=arch, kind=kind)
         bundle = manifest + ".sigstore.json"
         (self.tools / "cosign").symlink_to(self.mock)
         for status in (1, 0):
             with self.subTest(cosign_status=status):
-                result = self.run_installer(cosign_status=status,
+                result = self.run_installer(os_id=os_id, arch=arch, cosign_status=status, force_sudo=True,
                                             error="manifest signature did not verify" if status else None)
                 manifest_request, bundle_request, verification, *rest = self.events
                 self.assertEqual(manifest_request, ["curl", asset_url(TAG, manifest)])
@@ -369,7 +444,16 @@ class InstallTests(unittest.TestCase):
                     self.assert_no_install()
                 else:
                     self.assertEqual(rest[:2], [["curl", asset_url(TAG, name)] for name in (sums, package)])
-                    self.assert_selected(result, TAG)
+                    if manager is None:
+                        self.assert_selected(result, TAG)
+                    else:
+                        install = ["install", "-y", str(scratch / package)]
+                        self.assertEqual(rest[2:], [["sudo", [manager, *install]], [manager, install]])
+                        self.assertEqual(result.stdout.decode(), "rex-gui 9.0.1\nrex-tui 9.0.1\n")
+                        self.assert_no_install()
+                        current = self.run_installer(os_id=os_id, arch=arch)
+                        self.assertIn(b"already up to date", current.stderr)
+                        self.assertEqual(self.events, [])
 
     def test_fresh_same_release_and_atomic_switch(self):
         self.publish()
