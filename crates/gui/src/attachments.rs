@@ -618,7 +618,8 @@ mod tests {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         for id in ["a", "b"] {
             leases.deadlines.insert(id.into(), deadline);
-            leases.empty_after_exit.insert(id.into(), EmptyCleanup::new(3, tx.clone()));
+            let permit = crate::closing::ImplicitEnd::new(crate::settings::LastTabClosing::CloseSession);
+            leases.empty_after_exit.insert(id.into(), EmptyCleanup::new(3, tx.clone(), permit));
         }
         assert!(leases.reconnect(2, 1));
         assert!(leases.take_due_cleanup("a", now).is_none());

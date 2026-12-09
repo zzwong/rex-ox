@@ -152,7 +152,7 @@ transports.
 | r19 | `focus_history.reverse` becomes available. |
 | r20 | `block.close`, `session.close_window` and `session.destroy` accept the qualified boolean field `undoable`, and `client.undo_close {}` restores the caller's most recent undoable close (see the [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md); the published reference documents `undoable_for_secs` instead, which is not qualified on the tested builds). Both clients send `undoable: true` for deliberate closes. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
 | r21 | A window view can carry `tiled_zoomed_block_id` even when a float has focus. Both clients draw the zoomed tile behind the floats. A separately zoomed float still fills the pane layout. |
-| r22 | `session.transfer_window` moves a tab and its running blocks to another session. Observers receive the existing close/create events. A transferred last tab must not destroy the emptied source session: `rex-gui` waits for its own close to succeed or for a `child_exited` event from the shell it typed into. `rex-gui`'s **Move Tab to New Window** creates an empty destination session, transfers the tab there, then attaches a new workspace window by session ID. `rex-tui` does not initiate transfers. |
+| r22 | `session.transfer_window` moves a tab and its running blocks to another session. Observers receive the existing close/create events. Transferring the last tab leaves the source session open. In **Close session** mode, `rex-gui` requires evidence of its own close or a `child_exited` event from the pane it typed into before cleaning up an empty session. `rex-gui`'s **Move Tab to New Window** creates an empty destination session, transfers the tab there, then attaches a new workspace window by session ID. `rex-tui` does not initiate transfers. |
 | r23 | The filesystem block's `com.superlogical.fs.download_begin` and `com.superlogical.fs.upload_begin` transfer tar streams. These are separate from the terminal's file methods. |
 | r24 | `program_resume_changed` replaces the live, command-free records for one terminal block. Inspecting the focused pane with **Show Program Resume** in `rex-gui` or Ctrl+] then r in `rex-tui` issues a deliberate `com.superlogical.terminal.program_resume_records` read. The GUI hides arguments until revealed, and `rex-tui` discards them. Neither reconnect nor server restart triggers a lookup or launches a program from either client. |
 | r25 | `rex-gui` advertises `client.url.open` and handles `rex open` requests. The CLI uses the existing `client_perform_requested` event even at r24; rex-ox does not offer or act on the action below r25. `rex-gui` forwards remote loopback URLs and downloads files through the terminal before handing them to the desktop. `rex-tui` lets the user review and copy ordinary supported HTTP(S) URLs or save server files to the client machine. It can review and forward `localhost`, literal IPv4 loopback and `[::1]` URLs; the listener runs on the machine running `rex-tui`, which may differ from the machine displaying it. See [review links and files from Rex](terminal-client.md#review-links-and-files-from-rex). |
@@ -502,15 +502,22 @@ attachment from the cut remain outside this case.
 
 ### Last-tab close interleavings
 
-Before Close Tab replaces a last-tab close with `session.destroy`, `rex-gui`
-reads `session.list_blocks` (including detached blocks), then rechecks
-`session.view`. It closes only the requested tab if another block remains,
-the view revision changed, or a check fails. The reads and destroy are
-separate operations. Another client can add a tab after the view read, or a
-detached block after the inventory read without advancing the view revision.
-Closing that race requires a server operation that checks the expected tab
-and all other live blocks, including detached blocks, atomically with
-removal. A view-revision condition alone misses the detached-block case.
+With **Closing last tab** set to **Keep session**, `rex-gui` closes the
+requested tab or pane undoably without ending the session. It does not
+infer a session close when the last program exits either.
+
+With **Close session** (default), `rex-gui` reads `session.list_blocks`
+(including detached blocks) and rechecks `session.view` before replacing an
+addressed close with `session.destroy`. It closes only the requested tab
+or pane if it sees other work, the view revision changes, or a check fails.
+
+No Rex API revision from r20 to r31 can check the target and all live
+blocks atomically with session removal. A narrow race remains in **Close
+session**, including when cleaning up an empty session after a program
+exits. Another client can add a tab after the view read, or a detached
+block after the inventory read without advancing the view revision. **Keep
+session** avoids this race. It does not protect panes added inside the tab
+you chose to close.
 
 The [last-tab probe](lab.md#reproduce-the-last-tab-close-interleavings) uses
 two directly attached control peers on a private server. A's attach view

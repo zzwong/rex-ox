@@ -255,6 +255,36 @@ fn saving_an_unrelated_setting_does_not_rewrite_integer_controls() {
 }
 
 #[test]
+fn last_tab_closing_defaults_to_close_and_saves_only_the_edit() {
+    use crate::settings::LastTabClosing::{CloseSession, KeepSession};
+
+    assert_eq!(Settings::default().last_tab_closing, CloseSession);
+    for raw in [
+        "{}",
+        r#"{"last_tab_closing":"close_session"}"#,
+        r#"{"last_tab_closing":"unknown"}"#,
+        r#"{"last_tab_closing":false}"#,
+    ] {
+        assert_eq!(Settings::parse(raw).last_tab_closing, CloseSession);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"future_flag":true}"#).unwrap();
+    let base = Settings::load_from_path(&path);
+    let keep = Settings { last_tab_closing: KeepSession, ..base.clone() };
+    keep.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(raw_settings(&path)["last_tab_closing"], "keep_session");
+    assert_eq!(Settings::load_from_path(&path).last_tab_closing, KeepSession);
+
+    let font = Settings { font_size: Some(24.0), ..base.clone() };
+    assert_eq!(font.save_changes_to_path(&base, &path).unwrap().last_tab_closing, KeepSession);
+    let restored = base.save_changes_to_path(&keep, &path).unwrap();
+    assert_eq!(restored.last_tab_closing, CloseSession);
+    assert_eq!(restored.font_size, Some(24.0));
+    assert_eq!(raw_settings(&path), json!({"future_flag": true, "font_size": 24.0}));
+}
+
+#[test]
 fn new_quick_switcher_round_trips_separately_from_the_retired_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");

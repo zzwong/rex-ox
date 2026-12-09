@@ -4,7 +4,9 @@ from resume_audit import obj
 from ownership_audit import identity_tag
 
 
-SELECTORS = frozenset(("close-tab/inventory", "close-tab/final-view"))
+HOLD_METHOD = {"close-tab/attach": "session.attach", "close-tab/inventory": "session.list_blocks",
+               "close-tab/final-view": "session.view"}
+SELECTORS = frozenset(HOLD_METHOD)
 PREFLIGHT = ("session.attach", "session.list", "session.list_blocks", "session.view")
 CLOSE = ("session.destroy", "session.close_window")
 
@@ -44,7 +46,8 @@ def summary(method, payload):
 
 class ClosePreflight:
     def __init__(self, selector, session, note):
-        self.hold = "session.list_blocks" if selector == "close-tab/inventory" else "session.view"
+        self.hold = HOLD_METHOD[selector]
+        self.reads = PREFLIGHT[:1] if selector == "close-tab/attach" else PREFLIGHT
         self.session = session
         self.note = note
         self.step = 0
@@ -54,15 +57,21 @@ class ClosePreflight:
     def request(self, method, request_id, payload):
         if not isinstance(payload, dict):
             return False
-        if self.step < len(PREFLIGHT):
-            if method != PREFLIGHT[self.step]:
+        if self.step < len(self.reads):
+            if method != self.reads[self.step]:
                 return False
             if method == "session.list":
                 if payload:
                     return False
             elif set(payload) != {"session_id"} or identity_tag(payload["session_id"]) != self.session:
                 return False
-        elif self.step != len(PREFLIGHT) or method not in CLOSE or identity_tag(payload.get("session_id")) != self.session:
+        elif self.step != len(self.reads) or identity_tag(payload.get("session_id")) != self.session:
+            return False
+        elif method not in CLOSE:
+            # With the attach gate, the legacy policy could see the new work in its
+            # inventory read and fall back to an addressed close. Don't count that as Keep session.
+            if self.hold == "session.attach" and method == "session.list_blocks":
+                self.note("unexpected request " + method)
             return False
         if self.pending:
             self.note("ambiguous " + method)

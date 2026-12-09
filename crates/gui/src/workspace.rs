@@ -485,6 +485,7 @@ pub struct Workspace {
     pub ending: HashSet<String>,
     /// What this window did lately that can empty the shown session.
     pub ends: crate::closing::Ends,
+    pub(crate) implicit_end: crate::closing::ImplicitEnd,
     /// Bytes `write` was given, for tests of what reaches a program.
     #[cfg(test)]
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
@@ -1227,6 +1228,7 @@ impl Workspace {
             pending_create_notices: Vec::new(),
             ending: HashSet::new(),
             ends: Default::default(),
+            implicit_end: crate::closing::ImplicitEnd::new(settings.last_tab_closing),
             #[cfg(test)]
             test_writes: Default::default(),
             terminals,
@@ -2640,6 +2642,7 @@ impl Workspace {
         self.reconcile_ordinary_pane_focus(rev);
         crate::attention::reassign_pending_tabs(&mut self.outcomes, arriving);
         let cleanup = self.ends.cleanup_revision(
+            &self.implicit_end,
             self.displayed.shown_id(),
             arriving.raw(),
             self.displayed.snapshot().raw(),

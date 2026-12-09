@@ -428,14 +428,18 @@ class DropReplyTests(unittest.IsolatedAsyncioTestCase):
         await pass_through("session.view")
         await pass_through("session.list_blocks")
         await pass_through("session.attach", {"session_id": "private-unrelated"})
+        await pass_through("session.attach", {**session, "extra": True})
         view = {**session, "revision": 3, "secret": "sentinel", "windows": [{
             "window_id": "private-tab", "layers": [{"blocks": [{"block_id": "private-block"}]}],
         }]}
-        for method, args, result in (
-                ("session.attach", session, {"view": view}),
+        target_only = selector == "close-tab/attach"
+        reads = [("session.attach", session, {"view": view})]
+        if not target_only:
+            reads.extend((
                 ("session.list", {}, {"sessions": [session, {"session_id": "private-standby"}]}),
                 ("session.list_blocks", session, {"blocks": [{"block_id": "private-block", "window_id": "private-tab"}]}),
-                ("session.view", session, view)):
+                ("session.view", session, view)))
+        for method, args, result in reads:
             await self.forward(client_w, server_r, request(method, args))
             reply = frame(type="response", id=ID, payload=result)
             if method != held_method:
@@ -454,21 +458,31 @@ class DropReplyTests(unittest.IsolatedAsyncioTestCase):
             await self.gate({**config, "release": True})
             self.assertEqual(await asyncio.wait_for(client_r.readexactly(len(reply)), 2), reply)
             await self.phase(1, "released")
-        await self.forward(client_w, server_r, request("session.destroy", {**session, "undoable": True}))
+        method = "session.close_window" if target_only else "session.destroy"
+        close = {**session, "undoable": True}
+        if target_only:
+            close["window_id"] = "private-tab"
+        await self.forward(client_w, server_r, request(method, close))
+        await self.forward(server_w, client_r, frame(type="response", id="private-unrelated", payload={}))
         await self.forward(server_w, client_r, frame(type="response", id=ID, payload={}))
+        await pass_through("session.attach")
+        self.assertEqual(self.log_lines.count("conn 1 reply-gate captured"), 1)
         notes = [line.split("close-preflight ", 1)[1] for line in self.log_lines if "close-preflight " in line]
-        self.assertEqual([line.split()[:2] for line in notes], [
-            ["reply", "session.attach"], ["reply", "session.list"], ["reply", "session.list_blocks"],
-            ["reply", "session.view"], ["request", "session.destroy"], ["reply", "session.destroy"]])
+        self.assertEqual([line.split()[:2] for line in notes],
+                         [["reply", read] for read, _, _ in reads] + [["request", method], ["reply", method]])
         tab, block = map(identity_tag, ("private-tab", "private-block"))
         self.assertTrue(notes[0].endswith(f"revision=3 tabs={tab}:{block}"))
-        self.assertTrue(notes[2].endswith(f"blocks={block}:{tab}"))
-        self.assertTrue(notes[3].endswith(f"revision=3 tabs={tab}:{block}"))
-        self.assertIn("undoable=True tab=-", notes[-2])
-        self.assertEqual(notes[-1], "reply session.destroy accepted")
+        if not target_only:
+            self.assertTrue(notes[2].endswith(f"blocks={block}:{tab}"))
+            self.assertTrue(notes[3].endswith(f"revision=3 tabs={tab}:{block}"))
+        self.assertEqual(notes[-2], f"request {method} undoable=True tab={tab if target_only else '-'}")
+        self.assertEqual(notes[-1], f"reply {method} accepted")
         public = "\n".join(self.log_lines)
         self.assertNotIn("private-", public)
         self.assertNotIn("sentinel", public)
+
+    async def test_close_attach_gate_holds_only_the_target_snapshot_and_tracks_the_close(self):
+        await self.close_preflight("session.attach", "close-tab/attach")
 
     async def test_close_inventory_gate_follows_the_preflight_and_the_later_view(self):
         await self.close_preflight("session.list_blocks", "close-tab/inventory")

@@ -473,6 +473,12 @@ impl Settings {
             self.shell_icon_theme != def.shell_icon_theme,
             json!(self.shell_icon_theme.key()),
         );
+        set_or_remove(
+            map,
+            "last_tab_closing",
+            self.last_tab_closing != def.last_tab_closing,
+            json!(self.last_tab_closing.key()),
+        );
         set_or_remove(map, "sidebar_swipe", self.sidebar_swipe != def.sidebar_swipe, json!(self.sidebar_swipe.key()));
         set_or_remove(
             map,

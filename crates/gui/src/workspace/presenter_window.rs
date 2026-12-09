@@ -571,6 +571,7 @@ impl Workspace {
             "session.close_window",
             serde_json::json!({"session_id": session, "window_id": tab}),
             connection,
+            self.implicit_end.clone(),
         )
         .for_presenter(ticket);
         if self.queue_close(close) {
@@ -585,6 +586,7 @@ impl Workspace {
             "block.close",
             serde_json::json!({"session_id": target.session, "block_id": target.block}),
             target.connection,
+            self.implicit_end.clone(),
         )
         .for_pane_window(target);
         self.queue_close(close);
@@ -595,6 +597,7 @@ impl Workspace {
             "block.close",
             serde_json::json!({"session_id": self.shown_id(), "block_id": block}),
             connection,
+            self.implicit_end.clone(),
         ));
     }
 

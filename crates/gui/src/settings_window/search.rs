@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use super::model::{ActivityKind, Page, Section};
-use crate::settings::{ShortcutEntry, TabIconColor};
+use crate::settings::{LastTabClosing, ShortcutEntry, TabIconColor};
 
 /// A searchable row: a control on a page, or the card a control sits in.
 pub struct Row {
@@ -48,6 +48,7 @@ const fn titled(
     Row { page, crumb, title, mark, detail, keywords: &[] }
 }
 
+pub(super) const LAST_TAB_CLOSING_HELP: &str = "Choose what happens when you close the last tab or its program exits.";
 pub(super) const TAB_ICON_COLOR_HELP: &str = "Show program logos in color. When color is off, use monochrome icons.";
 
 const SERVER: Page = Page::Section(Section::Server);
@@ -111,7 +112,10 @@ pub const ROWS: &[Row] = &[
         "Tabs above or below the panes, or a sidebar on the left side or the right side",
     ),
     row(INTERFACE, Some("Toolbar"), "Toolbar behavior", "Always show, show on hover or hidden"),
-    row(INTERFACE, Some("Toolbar"), "Customize tabs", "Tabs fill space, tab icon count, icon color, shell icon theme"),
+    row(INTERFACE, Some("Toolbar"), "Customize tabs", "Tabs fill space, tab icon count, icon color, shell icon theme")
+        .with_keywords(&["closing tabs"]),
+    row(INTERFACE, Some("Closing tabs"), "Closing last tab", LAST_TAB_CLOSING_HELP)
+        .with_keywords(&[LastTabClosing::CloseSession.label(), LastTabClosing::KeepSession.label()]),
     row(INTERFACE, Some("Panes"), "Pane style", "Comfortable or compact spacing"),
     row(INTERFACE, Some("Panes"), "Pane header behavior", "Always show, show on hover or hidden"),
     row(
@@ -1016,6 +1020,24 @@ mod tests {
         assert_eq!(hit.breadcrumb(), "Panes › Floating Windows");
         assert_eq!(hit.title, "Minimized floating windows");
         assert_eq!(hit.mark, "Minimized floating windows");
+    }
+
+    #[test]
+    fn searching_for_last_tab_closing_marks_the_interface_row() {
+        let entries = default_shortcuts();
+        for query in ["closing last tab", "keep session"] {
+            let hits = results(query, &entries, Some(Section::Interface));
+            let hit = hits.first().expect("the last-tab setting");
+            assert_eq!(hit.page, INTERFACE);
+            assert_eq!(hit.breadcrumb(), "Interface › Closing tabs");
+            assert_eq!(hit.mark, "Closing last tab");
+        }
+    }
+
+    #[test]
+    fn searching_for_closing_includes_customize_tabs() {
+        let hits = results("closing", &default_shortcuts(), Some(Section::Interface));
+        assert!(hits.iter().any(|hit| hit.page == INTERFACE && hit.mark == "Customize tabs"));
     }
 
     #[test]

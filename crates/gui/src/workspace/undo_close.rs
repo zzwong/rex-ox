@@ -80,7 +80,7 @@ impl Workspace {
         if handled {
             return;
         }
-        self.queue_close(crate::closing::UndoableClose::new(method, payload, connection));
+        self.queue_close(crate::closing::UndoableClose::new(method, payload, connection, self.implicit_end.clone()));
     }
 
     pub(crate) fn close_ordered(&mut self, method: &'static str, payload: Value) {

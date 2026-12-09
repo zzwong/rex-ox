@@ -35,6 +35,7 @@ pub use apply::{AgentStep, agent_step};
 pub use picker::{DEVELOPER_ONLY_FIELDS, row_asks, row_shown};
 pub use schema::parse_font_fallbacks;
 
+pub const LAST_TAB_CLOSING_ACTION: &str = "client.setting.interface.tab_closing.last_tab";
 pub const STARTUP_COMMAND_ACTION: &str = "client.setting.terminal.shell.command";
 /// Font style, which also takes a face the terminal font installs.
 pub const FONT_STYLE_ACTION: &str = "client.setting.terminal.typography.style";
@@ -609,6 +610,10 @@ pub static DECLS: &[Decl] = &[
             "Settings",
             "tab width stretch expand full equal width horizontal tabs bar setting preference",
         ),
+    choice!(LAST_TAB_CLOSING_ACTION, "Closing Last Tab", last_tab_closing).with_search_metadata(
+        "Settings",
+        "closing last tab when the last tab closes final tab empty session keep session open close destroy end session exit setting preference",
+    ),
     change(choice!("client.setting.interface.tabs.color", "Use Color for Tab Icons", tab_icon_color), "Tab Icon Color")
         .with_search_metadata(
             "Settings",
