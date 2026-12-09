@@ -54,7 +54,7 @@ impl Global for RestartContext {}
 struct Request<I> {
     expected: I,
     image: FileId,
-    rollback: Option<String>,
+    rollback: Option<(String, bool)>,
 }
 
 #[derive(Deserialize)]
@@ -117,7 +117,7 @@ pub(crate) fn start(status: &Status, Prepared(image): Prepared, cx: &mut App) ->
     if restart.0.borrow().is_some() {
         return Err(FAILED);
     }
-    let rollback = status.commands().find(|line| line.ends_with(" --rollback"));
+    let rollback = rollback_command(status);
     let request = serde_json::to_vec(&Request { expected, image, rollback }).map_err(|_| FAILED)?;
     if request.len() > 16 * 1024 {
         return Err(FAILED);
@@ -320,8 +320,23 @@ pub(crate) fn ready(window: &mut Window) {
     });
 }
 
-fn recovery_window(message: &'static str, command: Option<String>) {
-    eprintln!("{message} {}", command.as_deref().unwrap_or("Open Rex Ox from your launcher."));
+/// The rollback command for the recovery window, and whether it names
+/// `install-release.sh` rather than the store's own recovery script.
+fn rollback_command(status: &Status) -> Option<(String, bool)> {
+    let command = status.commands().find(|line| line.ends_with(" --rollback"))?;
+    Some((command, status.commands_need_installer()))
+}
+
+/// Where to run a rollback command that names `install-release.sh`.
+const INSTALLER_FOLDER: &str = "Run it in the folder that holds install-release.sh for the version you updated to. \
+     If you don't have that file, download it for that version first.";
+
+fn recovery_window(message: &'static str, command: Option<(String, bool)>) {
+    match &command {
+        Some((command, true)) => eprintln!("{message} {command}\n{INSTALLER_FOLDER}"),
+        Some((command, false)) => eprintln!("{message} {command}"),
+        None => eprintln!("{message} Open Rex Ox from your launcher."),
+    }
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
     Application::with_platform(platform).run(move |cx| {
@@ -346,7 +361,7 @@ fn recovery_window(message: &'static str, command: Option<String>) {
 
 struct RecoveryWindow {
     message: &'static str,
-    command: Option<String>,
+    command: Option<(String, bool)>,
 }
 
 impl Render for RecoveryWindow {
@@ -362,7 +377,8 @@ impl Render for RecoveryWindow {
             .text_color(crate::theme::color(theme.text))
             .child(self.message)
             .child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
-            .children(self.command.as_ref().map(|command| {
+            .children(self.command.as_ref().filter(|(_, installer)| *installer).map(|_| INSTALLER_FOLDER))
+            .children(self.command.as_ref().map(|(command, _)| {
                 let command = command.clone();
                 crate::settings_window::kit::dialog_button(
                     "copy-recovery",

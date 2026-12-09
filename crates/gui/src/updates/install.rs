@@ -31,6 +31,12 @@ const MAX_LAUNCH_PATH: usize = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 const RESTORE: &str = ".rex-ox-releases-v1/recovery-v1.sh";
 const INSTALLER: &str = "install-release.sh";
+// The recovery scripts the v1.1.0 and v1.2.0 installers wrote refuse a store
+// that a newer release updated.
+const LEGACY_RECOVERY: [&str; 2] = [
+    "e5f22ec8ede7c10090c5fa1fd091afad24ea4d546d08316fecff9aa2b6867fb3",
+    "035193dda059b6c16328a215bda5b0c3a6147c4597577ffdf825a57da91f2183",
+];
 
 pub(crate) fn inspect() -> Option<Status> {
     let (sandbox, image, file_id, python) = launch_target().ok()?;
@@ -792,8 +798,13 @@ impl Status {
         {
             return false;
         }
-        // A helper without the production trust names installer commands and offers no actions.
-        let manual = production && matches!(self.reason, R::ProductionEnrollment | R::InterruptedInstall);
+        // A helper changes only installs enrolled under its own trust profile.
+        // For others it offers no actions and its guidance names the installer.
+        let manual = if production {
+            matches!(self.reason, R::ProductionEnrollment | R::InterruptedInstall)
+        } else {
+            matches!(self.reason, R::InterruptedInstall | R::UnconfirmedGeneration | R::StaleRunningGeneration)
+        };
         let interrupted = verified && self.pending == P::Interrupted;
         if !match self.actions.as_slice() {
             [] => manual || !(interrupted || verified && self.pending == P::Unconfirmed),
@@ -950,12 +961,22 @@ impl Status {
         self.path_shadowed == Some(true)
     }
 
+    /// Whether `commands()` name `install-release.sh`, which runs only from
+    /// the folder holding the copy for the release the user updated to.
+    pub(crate) fn commands_need_installer(&self) -> bool {
+        self.identity.as_ref().is_some_and(|id| {
+            id.is_production()
+                && id
+                    .enrollment
+                    .as_ref()
+                    .is_some_and(|record| LEGACY_RECOVERY.contains(&record.recovery.sha256.as_str()))
+        })
+    }
+
     pub(crate) fn commands(&self) -> impl Iterator<Item = String> + '_ {
         let quote = |path: &str| shlex::try_quote(path).ok().map(|path| path.into_owned());
         let prefix = self.identity.as_ref().and_then(|id| {
-            if id.is_production() {
-                // An older installer's recovery script refuses a store that a
-                // newer release updated, so name the installer the user updates with.
+            if self.commands_need_installer() {
                 Some(format!("REX_OX_BIN={} XDG_DATA_HOME={} sh {INSTALLER}", quote(&id.bin)?, quote(&id.data)?))
             } else {
                 Path::new(&id.bin).join(RESTORE).to_str().and_then(quote)
@@ -1165,6 +1186,9 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
 
     #[test]
     fn production_install_offers_the_fixture_actions_and_names_the_installer() {
+        let store = |flag: &str| {
+            vec!["/var/tmp/Lab Alpha's bin/.rex-ox-releases-v1/recovery-v1.sh".to_owned(), flag.to_owned()]
+        };
         let installer = |flag: &str| {
             vec![
                 "REX_OX_BIN=/var/tmp/Lab Alpha's bin".to_owned(),
@@ -1186,8 +1210,24 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         value["actions"] = json!(["--confirm", "--rollback"]);
         let status = decode(value.to_string().as_bytes()).unwrap();
         assert!(status.can_keep() && status.can_roll_back() && !status.can_check());
+        // The store's own recovery script handles updated stores, so it runs from any folder.
         let commands: Vec<_> = status.commands().map(|line| shlex::split(&line).unwrap()).collect();
-        assert_eq!(commands, [installer("--confirm"), installer("--rollback")]);
+        assert_eq!(commands, [store("--confirm"), store("--rollback")]);
+        assert!(!status.commands_need_installer());
+        for legacy in LEGACY_RECOVERY {
+            value["identity"]["enrollment"]["recovery"]["sha256"] = json!(legacy);
+            let status = decode(value.to_string().as_bytes()).unwrap();
+            let commands: Vec<_> = status.commands().map(|line| shlex::split(&line).unwrap()).collect();
+            assert_eq!(commands, [installer("--confirm"), installer("--rollback")]);
+            assert!(status.commands_need_installer());
+        }
+        // Fixture installs never had those recovery scripts.
+        value["identity"]["enrollment"]["discovery"]["profile"] = json!("test");
+        value["reason"] = json!("unconfirmed_generation");
+        let status = decode(value.to_string().as_bytes()).unwrap();
+        assert!(!status.commands_need_installer());
+        assert_eq!(shlex::split(&status.commands().next().unwrap()).unwrap(), store("--confirm"));
+        value["identity"]["enrollment"]["discovery"]["profile"] = json!("production");
         // The app, not only the installer, confirms an unconfirmed update.
         value["actions"] = json!([]);
         assert!(decode(value.to_string().as_bytes()).is_none());
@@ -1211,6 +1251,24 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         value["actions"] = json!(["--confirm"]);
         value["capabilities"]["recover"] = json!(false);
         assert!(decode(value.to_string().as_bytes()).is_none());
+    }
+
+    #[test]
+    fn another_profiles_helper_offers_a_fixture_install_no_actions() {
+        let mut value = report();
+        value["capabilities"]["update"] = json!(false);
+        value["identity"]["object"] = json!("b".repeat(32));
+        value["identity"]["selected_object"] = json!("b".repeat(32));
+        value["identity"]["selected_admission_sha256"] = json!("b".repeat(64));
+        value["running_version"] = json!("1.2.4");
+        value["selected_version"] = json!("1.2.4");
+        for (reason, pending) in [("unconfirmed_generation", "unconfirmed"), ("interrupted_install", "interrupted")] {
+            value["reason"] = json!(reason);
+            value["pending"] = json!(pending);
+            let status = decode(value.to_string().as_bytes()).unwrap();
+            assert!(!status.can_keep() && !status.can_roll_back() && !status.can_check(), "{reason}");
+            assert_eq!(status.commands().count(), 0);
+        }
     }
 
     #[test]

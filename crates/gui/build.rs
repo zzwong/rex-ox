@@ -23,6 +23,8 @@ fn build_install_status() {
         "release_discovery_trust.py",
         "release_update_feed.py",
         "release_apply_update.py",
+        "release/sigstore-discovery-v1.json",
+        "release/sigstore-trusted-root.json",
     ] {
         println!("cargo:rerun-if-changed=../../scripts/{source}");
     }
