@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -24,7 +25,6 @@ PREVIEW = PUBLIC / "release.yml"
 PACKAGE = PUBLIC / "package-linux.yml"
 DISPATCH = PUBLIC / "release-linux.yml"
 PAGES = PUBLIC / "pages.yml"
-REPLAY = PUBLIC / "vendor-replay.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
@@ -37,11 +37,10 @@ class WorkflowTests(unittest.TestCase):
     # not these workflows, decides which repositories may use their own runners.
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
-        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH, PAGES, REPLAY})
+        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH, PAGES})
         for path, runners in ((CI, [runner] * 2),
                               (PREVIEW, ["ubuntu-24.04", "${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3),
-                              (PACKAGE, [runner]),
-                              (REPLAY, [runner])):
+                              (PACKAGE, [runner])):
             text = path.read_text()
             with self.subTest(workflow=path.name):
                 self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
@@ -50,7 +49,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|id-token:|:[ \t]*write\b")
 
     def test_public_workflows_do_not_name_the_runner_pool(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES, REPLAY):
+        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES):
             with self.subTest(workflow=path.name):
                 text = path.read_text()
                 self.assertNotRegex(text, r"(?m)^ +runs-on:[ \t]*\[")
@@ -307,7 +306,7 @@ exit "$TREE_STATUS"
             result = subprocess.check_output(['bash', str(ROOT / 'scripts/ci.sh'), 'scope'], text=True,
                                              env=os.environ | {'GITHUB_EVENT_NAME': 'push',
                                                                'GITHUB_REF': f'refs/tags/{tag}'})
-            self.assertEqual(result, 'code=true\ndeps=true\nscope=full\n')
+            self.assertEqual(result, 'code=true\ndeps=true\nscope=full\nreplay=true\n')
         text = PACKAGE.read_text()
         job, steps = text.split("    steps:\n", 1)
         self.assertIn("  workflow_call:\n", job)
@@ -661,6 +660,10 @@ fi
         for name in ("fmt", "clippy", "test"):
             self.assertIn("CHECK_SCOPE: ${{ steps.scope.outputs.scope }}", steps[name])
             self.assertIn(f'run: scripts/check.sh {name} "$CHECK_SCOPE"', steps[name])
+        # The required job carries the replay, so a vendor change cannot merge without it.
+        self.assertEqual(steps["Check the vendor replay"],
+                         "        if: steps.scope.outputs.replay == 'true'\n"
+                         "        run: sh scripts/verify-vendor-replay.sh --fetch\n")
 
     def run_local_checks(self, fail="", args=()):
         with tempfile.TemporaryDirectory() as directory:
@@ -682,16 +685,23 @@ case "$1" in scripts/test-linux-runtime-inputs.sh|scripts/test-linux-deb-qualifi
 exec /bin/bash "$@"
 ''')
             bash.chmod(0o755)
+            # The vendored guard reads the resolved graph; list only the vendored copies.
+            tree = root / "tree.txt"
+            tree.write_text("".join(
+                f"{package['name']} v{package['version']} ({manifest.parent.resolve()})\n"
+                for manifest in sorted((ROOT / "vendor").glob("*/Cargo.toml"))
+                for package in [tomllib.loads(manifest.read_text())["package"]]))
             cargo = mock_bin / "cargo"
             cargo.write_text('''#!/bin/sh
 if [ "$2" = --version ]; then exit 0; fi
+if [ "$1" = tree ]; then exec cat "$TREE"; fi
 printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO_LOG"
 if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
 ''')
             cargo.chmod(0o755)
             log = root / "cargo.log"
             env = os.environ | {
-                "PATH": f"{mock_bin}:{os.environ['PATH']}", "CARGO_LOG": str(log), "FAIL_CARGO": fail,
+                "PATH": f"{mock_bin}:{os.environ['PATH']}", "CARGO_LOG": str(log), "FAIL_CARGO": fail, "TREE": str(tree),
                 "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build", "REAL_PYTHON": sys.executable,
             }
             result = subprocess.run([str(ROOT / "scripts/check.sh"), *args], cwd=root, env=env, text=True,

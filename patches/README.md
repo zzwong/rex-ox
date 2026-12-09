@@ -11,11 +11,12 @@ scripts/verify-vendor-replay.sh /path/to/gpui-pre-linux-0.3.16.crate /path/to/gp
 
 The archives can come from Cargo's `registry/cache/` directory if it already
 has them. Or run `scripts/verify-vendor-replay.sh --fetch` to download the
-pinned archives from `static.crates.io` over HTTPS. The **vendor replay** CI
-workflow runs that command for changes to `vendor/`, `patches/` or the replay
-scripts. The verifier checks each archive's SHA-256 sum against the value in
-the script before unpacking it. It omits selected example files, the borrowed
-text-wrapping sample and the old sRGB implementation, and applies
+pinned archives from `static.crates.io` over HTTPS. The required `checks` CI
+job runs that command on every push and for pull requests that change
+`vendor/`, `patches/`, the replay scripts or the CI workflow. The verifier
+checks each archive's SHA-256 sum against the value in the script before
+unpacking it. It omits selected example files, the borrowed text-wrapping
+sample and the old sRGB implementation, and applies
 [`series`](series) in order with `patch -p3 --fuzz=0`.
 It works in a temporary directory. If the text-wrapping example does not
 match, the verifier stops with one line and prints no file contents. Check

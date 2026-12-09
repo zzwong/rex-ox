@@ -45,7 +45,7 @@ if [ "$fetch" = 1 ]; then
     for crate in "$linux:$linux_version" "$renderer:$renderer_version" \
         "$atspi:$atspi_version" "$core:$core_version"; do
         name=${crate%%:*} version=${crate#*:}
-        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
+        curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
             -o "$scratch/download/$name-$version.crate" \
             "https://static.crates.io/crates/$name/$name-$version.crate" ||
             fail "cannot download $name $version from crates.io"

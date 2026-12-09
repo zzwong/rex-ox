@@ -61,6 +61,12 @@ jobs:
             tui) echo 'Changes are limited to rex-tui and documentation. This run checks rex-tui and rex-core without building rex-gui.' ;;
           esac >> "$GITHUB_STEP_SUMMARY"
 
+      # Rebuild vendor/ from the published crates and patches/series, and
+      # fail on any difference. The verifier pins each archive's SHA-256.
+      - name: Check the vendor replay
+        if: steps.scope.outputs.replay == 'true'
+        run: sh scripts/verify-vendor-replay.sh --fetch
+
       - name: Start lab unit tests
         if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
         run: scripts/ci.sh start lab-tests scripts/check.sh lab-tests
