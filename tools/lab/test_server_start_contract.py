@@ -422,6 +422,53 @@ class PlaceholderGuardTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertFalse(os.path.lexists(self.path))
 
+    def test_launcher_runs_in_home_without_activation_variables(self):
+        seen = self.root / 'seen.json'
+        report = ('import json, os, sys; json.dump({"cwd": os.getcwd(), '
+                  '"names": sorted(k for k in os.environ if k.startswith(("LISTEN_", "NOTIFY_")))}, '
+                  'open(sys.argv[1], "w"))')
+        env = {'HOME': str(self.root), 'LISTEN_FDS': '1', 'LISTEN_PID': '1', 'LISTEN_FDNAMES': 'rex',
+               'NOTIFY_SOCKET': '/run/example.invalid/notify'}
+        result = contract.placeholder_start(self.path, [sys.executable, '-I', '-B', '-c', report, str(seen)], env,
+                                            timeout=5)
+        self.assertEqual(result['launcher_exit'], 0, result)
+        self.assertEqual(json.loads(seen.read_text()), {'cwd': str(self.root), 'names': []})
+
+    def test_timed_out_launcher_leaves_the_socket_its_child_made_intact(self):
+        child_pid = self.root / 'child.pid'
+        launcher = ('import os, socket, sys, time\n'
+                    'if os.fork() == 0:\n'
+                    '    os.setsid(); os.unlink(sys.argv[1]); s = socket.socket(socket.AF_UNIX)\n'
+                    '    s.bind(sys.argv[1]); s.listen()\n'
+                    '    open(sys.argv[2], "w").write(str(os.getpid())); time.sleep(30)\n'
+                    'time.sleep(30)')
+        result = contract.placeholder_start(
+            self.path, [sys.executable, '-I', '-B', '-c', launcher, str(self.path), str(child_pid)],
+            dict(os.environ), timeout=1)
+        pid = int(child_pid.read_text())
+        try:
+            self.assertEqual((result['launcher_exit'], result['cleanup']), (None, 'replaced'))
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.connect(str(self.path))
+        finally:
+            os.kill(pid, 9)
+
+    def test_cleanup_puts_back_a_socket_that_replaced_the_placeholder_mid_check(self):
+        with socket.socket(socket.AF_UNIX) as placeholder, socket.socket(socket.AF_UNIX) as server:
+            placeholder.bind(str(self.path))
+            info = self.path.lstat()
+
+            def replace():
+                self.path.unlink()
+                server.bind(str(self.path))
+                server.listen()
+
+            self.assertEqual(contract.release_placeholder(self.path, (info.st_dev, info.st_ino), replace),
+                             'replaced')
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.connect(str(self.path))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['server.sock'])
+
     def test_guarded_report_from_a_separate_process(self):
         report = self.root / 'report.json'
         run = subprocess.run([sys.executable, '-I', '-B', '-c', contract.GUARD_ENTRY, str(LAB_TOOLS), str(report),

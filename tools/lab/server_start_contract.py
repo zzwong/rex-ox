@@ -3,8 +3,10 @@
 
 import argparse
 import base64
+import ctypes
 import errno
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -91,6 +93,55 @@ def command(lab, *args):
     return [str(REX), '-S', f'unix://{lab.sock}', '--autostart=false', *args]
 
 
+# Activation and readiness variables belong to the caller's own launch. The
+# app removes them before it runs the launcher, so the guard does too.
+ACTIVATION = ('LISTEN_FDS', 'LISTEN_PID', 'LISTEN_FDNAMES', 'NOTIFY_SOCKET')
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+ASIDE = itertools.count()
+
+
+def rename_noreplace(src, dst):
+    if ctypes.CDLL(None, use_errno=True).renameat2(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dst),
+                                                   RENAME_NOREPLACE):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(src))
+
+
+def release_placeholder(path, mine, race=lambda: None):
+    """Remove the placeholder only if it is still at the path.
+
+    A launcher that timed out or failed can leave a child that replaces the
+    placeholder with a live server socket at any moment, so checking the
+    inode and then unlinking the path could delete that socket. The
+    placeholder is renamed to a sibling name nothing else uses and checked
+    there. Someone else's file is renamed back without replacing anything
+    that appeared meanwhile. `race` runs between the check and the rename."""
+    try:
+        now = path.lstat()
+    except FileNotFoundError:
+        return 'absent'
+    if (now.st_dev, now.st_ino) != mine:
+        return 'replaced'
+    race()
+    aside = path.with_name(f'.{path.name}.contract-{os.getpid()}-{next(ASIDE)}')
+    try:
+        rename_noreplace(path, aside)
+    except FileNotFoundError:
+        return 'absent'
+    except OSError:
+        return 'left'
+    moved = aside.lstat()
+    if (moved.st_dev, moved.st_ino) == mine:
+        aside.unlink()
+        return 'unlinked'
+    try:
+        rename_noreplace(aside, path)
+    except OSError:
+        return 'displaced'
+    return 'replaced'
+
+
 def placeholder_start(path, argv, env, timeout=15):
     """Claim the socket path with a bound, non-listening socket before Start.
 
@@ -113,22 +164,16 @@ def placeholder_start(path, argv, env, timeout=15):
         if listen_count(path):
             result.update(refused=True, error='unlinked listener')
         else:
+            env = {key: value for key, value in env.items() if key not in ACTIVATION}
+            home = env.get('HOME', '')
+            cwd = home if os.path.isabs(home) and os.path.isdir(home) else '/'
             try:
-                result['launcher_exit'] = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                result['launcher_exit'] = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                                          close_fds=True, timeout=timeout).returncode
             except subprocess.TimeoutExpired:
                 result['launcher_exit'] = None
-        try:
-            now = path.lstat()
-        except FileNotFoundError:
-            result['cleanup'] = 'absent'
-        else:
-            if (now.st_dev, now.st_ino) == mine:
-                path.unlink()
-                result['cleanup'] = 'unlinked'
-            else:
-                result['cleanup'] = 'replaced'
+        result['cleanup'] = release_placeholder(path, mine)
         return result
 
 
