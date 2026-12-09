@@ -162,8 +162,14 @@ run_local() {
         # of after the programs it shares a CI step with.
         local -a release_steps=(release-script-test release-generations)
         if (($(nproc) >= 8)); then
-            release_steps=(release-script-test:core release-script-test:install
-                release-generations:generations release-generations:enrollment)
+            release_steps=(release-script-test:core release-script-test:install)
+            # Both suites fill the one REX_TEST_DATA_MOUNT tmpfs until it is
+            # full, so they must not run at the same time.
+            if [[ -n ${REX_TEST_DATA_MOUNT:-} ]]; then
+                release_steps+=(release-generations)
+            else
+                release_steps+=(release-generations:generations release-generations:enrollment)
+            fi
         fi
         for step in lab-tests build-cache-test ci-script-test "${release_steps[@]}" native-cache-test \
             signed-install package-repo-test linux-notices; do

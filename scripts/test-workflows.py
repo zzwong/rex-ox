@@ -705,13 +705,17 @@ fi
             "atlas", "test",
         ])
         split = [part for step in foreground + background for part in self.SPLIT.get(step, [step])]
-        for cpus, steps in ((4, foreground + background), (8, split), (32, split)):
-            with self.subTest(cpus=cpus):
-                result, _ = self.run_local_checks(cpus=cpus)
+        # Both suites fill the one data mount, so a set mount keeps them in one job.
+        mount = [part for step in foreground + background
+                 for part in (self.SPLIT[step] if step == "release-script-test" else [step])]
+        for cpus, data_mount, steps in ((8, "", split), (32, "", split), (32, "/fixture-mount", mount)):
+            with self.subTest(cpus=cpus, data_mount=data_mount):
+                result, _ = self.run_local_checks(cpus=cpus, data_mount=data_mount)
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), steps)
         result, cargo = self.run_local_checks()
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), foreground + background)
         self.assertIn("clippy:fixture-target/clippy:fixture-target/clippy", cargo)
         self.assertIn("nextest:fixture-target:fixture-build", cargo)
         self.assertIn("scripts/check.sh", (ROOT / "AGENTS.md").read_text())
@@ -789,7 +793,7 @@ fi
                          "        if: steps.scope.outputs.replay == 'true'\n"
                          "        run: sh scripts/verify-vendor-replay.sh --fetch\n")
 
-    def run_local_checks(self, fail="", args=(), cpus=4, fail_python=""):
+    def run_local_checks(self, fail="", args=(), cpus=4, fail_python="", data_mount=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             mock_bin = root / "bin"
@@ -830,7 +834,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
             log = root / "cargo.log"
             env = {
                 "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log), "FAIL_CARGO": fail,
-                "FAIL_PYTHON": fail_python, "TREE": str(tree),
+                "FAIL_PYTHON": fail_python, "REX_TEST_DATA_MOUNT": data_mount, "TREE": str(tree),
                 "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build", "REAL_PYTHON": sys.executable,
             }
             result = run([str(ROOT / "scripts/check.sh"), *args], env, inherit=True, cwd=root, text=True,
