@@ -158,7 +158,7 @@ esac
         if legacy:
             (self.release / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
         assets = [{"kind": "tar", "name": archive.name, "sha256": digest, "min_glibc": "2.17"}]
-        if arch == ARCH:
+        if not legacy:
             rpm = self.release / f"rex-ox-{VERSION}-1.{arch}.rpm"
             rpm.write_bytes(b"fixture RPM")
             assets.append({"kind": "rpm", "name": rpm.name, "sha256": hashlib.sha256(rpm.read_bytes()).hexdigest(),

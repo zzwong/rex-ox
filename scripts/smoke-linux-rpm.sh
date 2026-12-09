@@ -23,7 +23,8 @@ commit=$3
 rpm=$4
 arch=$(uname -m)
 case $arch in
-    x86_64|aarch64) ;;
+    x86_64) ldconfig_abi=libc6,x86-64 ;;
+    aarch64) ldconfig_abi=libc6,AArch64 ;;
     *) fail 'Use a native x86-64 or AArch64 guest.' ;;
 esac
 name="rex-ox-$version-linux-$arch"
@@ -135,8 +136,11 @@ done
 ldconfig -p > "$root/ldconfig"
 for lib in libEGL.so.1 libvulkan.so.1 libwayland-client.so.0 libwayland-egl.so.1 \
            libX11-xcb.so.1 libXcursor.so.1 libXi.so.6 libfontconfig.so.1; do
-    awk -v lib="$lib" '$1 == lib && $NF ~ /^\/(usr\/)?lib64\// { found=1 } END { exit !found }' "$root/ldconfig" || {
-        printf 'Missing runtime library %s\n' "$lib" >&2
+    awk -v lib="$lib" -v abi="$ldconfig_abi" '
+        $1 == lib && ($2 == "(" abi ")" || $2 == "(" abi ",") && $NF ~ /^\/(usr\/)?lib64\// { found=1 }
+        END { exit !found }
+    ' "$root/ldconfig" || {
+        printf 'Missing runtime library %s for %s\n' "$lib" "$arch" >&2
         exit 1
     }
 done

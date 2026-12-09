@@ -143,7 +143,7 @@ class ReleaseProofFixture:
 
     def release(self, *, tag=TAG, arch=ARCH, authority=None, changes=None, name=None, raw=None,
                 certificate_tag=None, change_payload=None, commit=None, archive_source=None, min_glibc="2.17",
-                rpm_sha256=None, **claims):
+                rpm_sha256=None, tar_only=False, **claims):
         version = tag[1:]
         basename = f"rex-ox-{version}-linux-{arch}"
         archive = self.f.release / f"{basename}.tar.gz"
@@ -161,7 +161,7 @@ class ReleaseProofFixture:
             digest = file_digest(stream, "sha256").hexdigest()
         assets = [{"kind": "tar", "name": name or archive.name, "sha256": digest,
                    "min_glibc": min_glibc}]
-        if arch == ARCH or rpm_sha256 is not None:
+        if not tar_only:
             assets.append({"kind": "rpm", "name": f"rex-ox-{version}-1.{arch}.rpm", "sha256": rpm_sha256 or "c" * 64,
                            "min_glibc": min_glibc})
         commit = commit or PROFILE["tags"][tag]
@@ -334,7 +334,7 @@ if __name__ == "__main__":'''.encode("ascii")))
             self.assertLessEqual(destination.stat().st_size, limit)
             return destination
 
-        fake_owner = SimpleNamespace(require_unowned=lambda _: None)
+        fake_owner = SimpleNamespace(owner=lambda _: None, require_unowned=lambda _: None)
         with self.fixture_verification(installer), patch.object(installer, "download", fetch), \
                 patch.object(installer.status, "PackageQueries", return_value=fake_owner):
             metadata, bundle, archive = self.release(min_glibc="99.0")
@@ -803,12 +803,13 @@ exec "{download}" "$@"
         self.assertEqual((self.f.bin / "rex-tui").read_bytes(), self.clients[TAG])
 
     def test_legacy_aarch64_tar_only_manifest_and_payload_selection(self):
-        installer = self.render(*self.policy())
+        tag = "v1.1.0"
+        installer = self.render(*self.policy(tags={tag: COMMIT}))
         self.env["REX_TEST_ARCH"] = "aarch64"
-        manifest, bundle, archive = self.release(arch="aarch64")
-        result = self.run_install(installer, TAG)
+        manifest, bundle, archive = self.release(tag=tag, arch="aarch64", commit=COMMIT, tar_only=True)
+        result = self.run_install(installer, tag, tag=tag)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.f.assert_requests(manifest.name, bundle.name, archive.name)
+        self.assertEqual(self.f.requests(), [f"{tag} {path.name}" for path in (manifest, bundle, archive)])
         self.assertTrue(self.stage.exists())
         self.assertFalse(self.version_probe.exists())
         self.f.assert_installed(legacy["PAYLOAD_FIXTURE"]("aarch64"))

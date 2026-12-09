@@ -27,6 +27,15 @@ def _matches(pattern, value):
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
+def _version_key(version):
+    # Compare canonical numeric components without converting unbounded input to integers.
+    return tuple((len(part), part) for part in version.split("."))
+
+
+def _allows_tar_only(version, arch):
+    return arch == "aarch64" and _version_key(version) <= _version_key("1.1.0")
+
+
 def manifest_name(version, arch):
     return f"rex-ox-{version}-linux-{arch}.manifest-v1.json"
 
@@ -80,8 +89,7 @@ def parse_manifest(data, *, version, arch, commit=None, digests=None, min_glibc=
 
     assets = manifest["assets"]
     kinds = KINDS[arch]
-    # Older signed AArch64 releases list only the tarball. New handoffs require both packages.
-    if arch == "aarch64" and not require_complete and isinstance(assets, list) and len(assets) == 1:
+    if not require_complete and _allows_tar_only(version, arch) and isinstance(assets, list) and len(assets) == 1:
         kinds = ("tar",)
     if not isinstance(assets, list) or len(assets) != len(kinds):
         raise ValueError("The release manifest does not list the expected packages.")
@@ -148,13 +156,13 @@ def _encode_document(document):
 
 
 def encode_manifest(*, version, arch, commit, digests, min_glibc):
-    """Return canonical v1 bytes for a complete Linux target handoff."""
-    if not isinstance(arch, str) or arch not in KINDS:
+    """Return canonical v1 bytes for a Linux target handoff."""
+    if not _matches(VERSION, version) or not isinstance(arch, str) or arch not in KINDS:
         raise ValueError("Choose a numeric release version and a supported Linux architecture.")
     kinds = KINDS[arch]
     if not isinstance(digests, Mapping):
         raise ValueError("Supply a checksum for each expected package.")
-    if arch == "aarch64" and digests.keys() == {"tar"}:
+    if _allows_tar_only(version, arch) and digests.keys() == {"tar"}:
         kinds = ("tar",)
     if digests.keys() != set(kinds):
         raise ValueError("Supply a checksum for each expected package.")

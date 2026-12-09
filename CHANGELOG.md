@@ -17,7 +17,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
-- The exact-tag installer can install a fresh tarball on Fedora when `dpkg` is present and its database is empty.
+- The exact-tag installer can install a fresh tarball on Fedora beside an empty dpkg database. It refuses to install if a system package owns `rex-gui` or `rex-tui`.
 
 ## [1.1.0] - 2026-12-08
 
