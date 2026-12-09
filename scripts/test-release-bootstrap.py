@@ -9,10 +9,10 @@ import json
 import os
 from pathlib import Path
 import runpy
+import ssl
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -23,8 +23,52 @@ import release_discovery_trust as discovery
 from release_install_status import no_package
 import release_verify as verify
 
+sys.path.insert(0, str(SCRIPTS / "fixtures"))
+from release_proof_fixture import der, der_children
+
+try:
+    from cryptography import x509
+except ImportError:
+    x509 = None
+
 TAG = "v9.0.1"
 COMMIT = "a" * 40
+# The x86_64 manifest proof leaf from the published v1.2.0 release.
+LEAF = ssl.PEM_cert_to_DER_cert((SCRIPTS / "fixtures/release-v1.2.0-x86_64-leaf.pem").read_text())
+LEAF_COMMIT = "767389215d757dc9a7ad7b90f809ca8655383c02"
+FULCIO_PREFIX = bytes.fromhex("2b0601040183bf3001")  # 1.3.6.1.4.1.57264.1
+
+
+def utf8(text):
+    return der(0x0c, text.encode())
+
+
+def claims(*, repo=verify.PRODUCTION_REPOSITORY, ref=f"refs/tags/{TAG}", commit=COMMIT):
+    return {8: utf8(verify.GITHUB_ACTIONS_ISSUER), 11: utf8(verify.PRODUCTION_RUNNER_ENVIRONMENT),
+            12: utf8(f"https://github.com/{repo}"), 13: utf8(commit), 14: utf8(ref),
+            15: utf8(verify.PRODUCTION_REPOSITORY_ID), 17: utf8(verify.PRODUCTION_OWNER_ID)}
+
+
+def extension(oid, value, *, flag=b""):
+    return der(0x30, der(0x06, FULCIO_PREFIX + bytes((oid,))) + flag + der(0x04, value))
+
+
+def certificate(values=None, *, extensions=None, wrapper=0xa3, version=None, after=b"", tbs_after=b""):
+    """Re-encode the v1.2.0 leaf with other extensions. Neither reader checks its signature."""
+    if extensions is None:
+        extensions = [extension(oid, value) for oid, value in values.items() if value is not None]
+    tbs, algorithm, signature = der_children(LEAF)
+    old_version, *fields, _ = der_children(tbs)
+    tbs = der(0x30, (version or old_version) + b"".join(fields) + der(wrapper, der(0x30, b"".join(extensions)))
+              + tbs_after)
+    return der(0x30, tbs + algorithm + signature + after)
+
+
+def cryptography_claims(leaf):
+    """The claims the certificate reader gave when it used the cryptography package."""
+    cert = x509.load_der_x509_certificate(leaf)
+    return {ext.oid.dotted_string: ext.value.value for ext in cert.extensions
+            if isinstance(ext.value, x509.UnrecognizedExtension)}
 
 
 class ReviewWindow:
@@ -112,24 +156,11 @@ class BootstrapTests(unittest.TestCase):
                                             version=TAG[1:], arch="x86_64")
 
     def test_production_commit_refuses_wrong_repo_or_ref(self):
-        class UnrecognizedExtension:
-            def __init__(self, value):
-                self.value = value
-
         for repo, ref in ((verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}"),
                           ("release-fixture/rex-ox", f"refs/tags/{TAG}"),
                           (verify.PRODUCTION_REPOSITORY, "refs/tags/rehearsal-linux-9")):
-            claims = {8: verify.GITHUB_ACTIONS_ISSUER, 11: "github-hosted", 12: f"https://github.com/{repo}",
-                      13: COMMIT, 14: ref, 15: "1486766547", 17: "6979793"}
-            cert = SimpleNamespace(extensions=[
-                SimpleNamespace(oid=SimpleNamespace(dotted_string=f"{discovery.FULCIO_OID}.{oid}"),
-                                value=UnrecognizedExtension(discovery._der_utf8(value))) for oid, value in claims.items()
-            ])
-            x509 = SimpleNamespace(load_der_x509_certificate=lambda _: cert, UnrecognizedExtension=UnrecognizedExtension,
-                                   DuplicateExtension=ValueError, InvalidVersion=ValueError,
-                                   UnsupportedGeneralNameType=ValueError)
-            with self.subTest(repo=repo, ref=ref), patch.object(discovery, "_blob_leaf", return_value=b"leaf"), \
-                    patch.object(discovery, "_x509_reader", return_value=x509):
+            leaf = certificate(claims(repo=repo, ref=ref))
+            with self.subTest(repo=repo, ref=ref), patch.object(discovery, "_blob_leaf", return_value=leaf):
                 if (repo, ref) == (verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}"):
                     self.assertEqual(verify.production_commit(b"bundle", TAG), COMMIT)
                 else:
@@ -402,6 +433,126 @@ esac
             self.assertEqual(module.download(directory, TAG, "good", 10, "manifest").read_bytes(), b"signed")
             with self.assertRaisesRegex(ValueError, "exceeds its size limit"):
                 module.download(directory, TAG, "large", 3, "manifest")
+
+
+def claim_cases():
+    legacy = {1: verify.GITHUB_ACTIONS_ISSUER.encode(), 3: COMMIT.encode(),
+              5: verify.PRODUCTION_REPOSITORY.encode(), 6: f"refs/tags/{TAG}".encode()}
+    cases = {"modern claims": claims(), "modern and legacy claims": claims() | legacy,
+             "other repository": claims(repo="release-fixture/rex-ox"), "other ref": claims(ref="refs/tags/v9.0.2"),
+             "other commit": claims(commit="b" * 40), "uppercase commit": claims(commit="A" * 40),
+             "short commit": claims(commit="a" * 39), "IA5String commit": claims() | {13: der(0x16, COMMIT.encode())},
+             "trailing commit byte": claims() | {13: utf8(COMMIT) + b"\x00"}}
+    for oid in (8, 11, 12, 13, 14, 15, 17):
+        cases[f"missing .{oid}"] = claims() | {oid: None}
+        cases[f"wrong .{oid}"] = claims() | {oid: utf8("wrong")}
+    for oid, value in legacy.items():
+        cases[f"wrong legacy .{oid}"] = claims() | {oid: value + b"x"}
+        cases[f"DER legacy .{oid}"] = claims() | {oid: der(0x0c, value)}
+    return cases
+
+
+class CertificateClaimTests(unittest.TestCase):
+    def test_reads_the_published_release_leaf(self):
+        values = discovery._extension_values(LEAF)
+        fulcio = {oid: value for oid, value in values.items() if oid.startswith(discovery.FULCIO_OID + ".")}
+        self.assertEqual(len(fulcio), 23)
+        self.assertEqual(values[f"{discovery.FULCIO_OID}.3"], LEAF_COMMIT.encode())
+        self.assertEqual(values[f"{discovery.FULCIO_OID}.13"], utf8(LEAF_COMMIT))
+        self.assertEqual(values[f"{discovery.FULCIO_OID}.14"], utf8("refs/tags/v1.2.0"))
+        self.assertEqual(discovery._verified_source_commit(LEAF, verify.PRODUCTION_REPOSITORY, "refs/tags/v1.2.0"),
+                         LEAF_COMMIT)
+        for repo, ref in (("release-fixture/rex-ox", "refs/tags/v1.2.0"),
+                          (verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}")):
+            with self.subTest(repo=repo, ref=ref), self.assertRaisesRegex(ValueError, verify.BUNDLE_ERROR):
+                discovery._verified_source_commit(LEAF, repo, ref)
+
+    def test_claim_checks(self):
+        accepted = {"modern claims": COMMIT, "modern and legacy claims": COMMIT, "other commit": "b" * 40}
+        for label, values in claim_cases().items():
+            leaf = certificate(values)
+            with self.subTest(label):
+                if label in accepted:
+                    self.assertEqual(discovery._verified_source_commit(leaf, verify.PRODUCTION_REPOSITORY,
+                                                                       f"refs/tags/{TAG}"), accepted[label])
+                else:
+                    with self.assertRaisesRegex(ValueError, verify.BUNDLE_ERROR):
+                        discovery._verified_source_commit(leaf, verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}")
+        # Other repositories do not have to carry the production IDs or runner environment.
+        values = claims(repo="release-fixture/rex-ox") | {11: None, 15: None, 17: None}
+        self.assertEqual(discovery._verified_source_commit(certificate(values), "release-fixture/rex-ox",
+                                                           f"refs/tags/{TAG}"), COMMIT)
+        critical = [extension(oid, value, flag=der(0x01, b"\xff")) for oid, value in claims().items()]
+        self.assertEqual(discovery._verified_source_commit(certificate(extensions=critical),
+                                                           verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}"), COMMIT)
+
+    def test_refuses_malformed_der(self):
+        source = extension(13, utf8(COMMIT))
+        key_usage = der(0x30, der(0x06, bytes.fromhex("551d0f")) + der(0x01, b"\xff") + der(0x04, b"\x03\x02\x07\x80"))
+        long_form = bytes((0x30, 0x83)) + (len(LEAF) - 4).to_bytes(3, "big") + LEAF[4:]
+        cases = {
+            "empty": b"",
+            "truncated": LEAF[:-1],
+            "truncated header": LEAF[:3],
+            "trailing garbage": LEAF + b"\x00",
+            "element after the signature": certificate(claims(), after=der(0x05, b"")),
+            "element after the extensions": certificate(claims(), tbs_after=der(0x05, b"")),
+            "element after an extension value": certificate(extensions=[der(0x30, source[2:] + der(0x05, b""))]),
+            "indefinite length": b"\x30\x80" + LEAF[4:] + b"\x00\x00",
+            "indefinite length at the end": b"\x30\x80",
+            "zero-padded long form": long_form,
+            "long form for a short length": certificate(extensions=[der(0x30, der(0x06, FULCIO_PREFIX + b"\x0d")
+                                                                     + b"\x04\x81" + bytes((42,)) + utf8(COMMIT))]),
+            "length past the end": LEAF[:2] + (len(LEAF) - 3).to_bytes(2, "big") + LEAF[4:],
+            "extension past the end": certificate(extensions=[source[:1] + bytes((source[1] + 1,)) + source[2:]]),
+            "oversized length": b"\x30\x84\xff\xff\xff\xff" + LEAF[4:],
+            "duplicate claim": certificate(extensions=[source, extension(14, utf8(f"refs/tags/{TAG}")), source]),
+            "duplicate key usage": certificate(extensions=[key_usage, source, key_usage]),
+            "set instead of sequence": b"\x31" + LEAF[1:],
+            "extensions under the wrong tag": certificate(claims(), wrapper=0xa2),
+            "value not an OCTET STRING": certificate(extensions=[der(0x30, der(0x06, FULCIO_PREFIX + b"\x0d")
+                                                                      + utf8(COMMIT))]),
+            "identifier not an OID": certificate(extensions=[der(0x30, der(0x04, FULCIO_PREFIX + b"\x0d")
+                                                                  + der(0x04, utf8(COMMIT)))]),
+            "padded OID": certificate(extensions=[der(0x30, der(0x06, FULCIO_PREFIX + b"\x80\x0d")
+                                                       + der(0x04, utf8(COMMIT)))]),
+            "unterminated OID": certificate(extensions=[der(0x30, der(0x06, FULCIO_PREFIX + b"\x8d")
+                                                             + der(0x04, utf8(COMMIT)))]),
+            "explicit false critical flag": certificate(extensions=[extension(13, utf8(COMMIT),
+                                                                              flag=der(0x01, b"\x00"))]),
+            "non-DER true critical flag": certificate(extensions=[extension(13, utf8(COMMIT),
+                                                                            flag=der(0x01, b"\x01"))]),
+            "version 1 certificate": certificate(claims(), version=der(0xa0, der(0x02, b"\x00"))),
+        }
+        for label, leaf in cases.items():
+            with self.subTest(label):
+                with self.assertRaises(ValueError):
+                    discovery._extension_values(leaf)
+                with self.assertRaisesRegex(ValueError, verify.BUNDLE_ERROR):
+                    discovery._verified_source_commit(leaf, verify.PRODUCTION_REPOSITORY, f"refs/tags/{TAG}")
+                if x509 is not None:
+                    with self.assertRaises((ValueError, x509.DuplicateExtension)):
+                        cryptography_claims(leaf)
+
+    @unittest.skipIf(x509 is None, "needs the Python cryptography package")
+    def test_matches_the_cryptography_reader(self):
+        leaves = {"published v1.2.0 leaf": (LEAF, "refs/tags/v1.2.0")}
+        leaves |= {label: (certificate(values), f"refs/tags/{TAG}") for label, values in claim_cases().items()}
+        for label, (leaf, ref) in leaves.items():
+            with self.subTest(label):
+                old = cryptography_claims(leaf)
+                new = discovery._extension_values(leaf)
+                self.assertEqual({oid: new[oid] for oid in old}, old)
+                self.assertEqual({oid for oid in new if oid.startswith(discovery.FULCIO_OID + ".")},
+                                 {oid for oid in old if oid.startswith(discovery.FULCIO_OID + ".")})
+                outcomes = []
+                for reader in (cryptography_claims, discovery._extension_values):
+                    with patch.object(discovery, "_extension_values", reader):
+                        try:
+                            outcomes.append(discovery._verified_source_commit(leaf, verify.PRODUCTION_REPOSITORY, ref))
+                        except ValueError as error:
+                            outcomes.append(str(error))
+                self.assertEqual(outcomes[0], outcomes[1])
 
 
 if __name__ == "__main__":

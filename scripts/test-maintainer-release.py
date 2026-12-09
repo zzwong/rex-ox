@@ -1530,10 +1530,6 @@ class SigningTests(ScratchTest):
             shutil.copyfile(SCRIPTS / name, self.release / name)
         for module in ("release_verify", "release_manifest", "release_payload", "release_discovery_trust"):
             shutil.copyfile(SCRIPTS.parent / f"{module}.py", self.release.parent / f"{module}.py")
-        # Actual certificate reads and trust expiry are exercised in the
-        # network-isolated proof suite with the system cryptography package.
-        with (self.release.parent / "release_discovery_trust.py").open("a") as fixture:
-            fixture.write("\n_x509_reader = lambda: None\n")
         checker = self.release / "check-proofs.py"
         entrypoint = 'if __name__ == "__main__":'
         checker.write_text(checker.read_text().replace(entrypoint, f"ROOT_REVIEW_EXPIRES = date.max\n\n{entrypoint}"))
