@@ -163,10 +163,11 @@ scripts/test-nix-package.sh "$nixpkgs_tree" "$release_pins" \
 ## Qualify on a NixOS desktop
 
 In GitHub Actions, dispatch **Linux package preview** on a branch and set
-**Package check to run on this branch** to `nixos-desktop`. Set `release_tag`
-to a published tag such as `v1.1.0`, or leave it empty to build an unsigned
-x86-64 tarball from the branch. The job does not restore a build cache or
-publish an asset.
+**Package check to run on this branch** to `nixos-desktop`. In
+**Published release tag for nixos-desktop (empty builds this branch)**,
+enter a tag such as `v1.1.0`, or leave it empty to build an unsigned x86-64
+tarball from the branch. Leave this field empty for any other package
+check. The job does not restore a build cache or publish an asset.
 
 ```sh
 gh workflow run release.yml --ref "$branch" \

@@ -11,7 +11,6 @@ launch is source only; older entries describe development before that launch.
 - The one-line installer uses native packages on AArch64 Ubuntu, Debian, and Fedora. Fedora Atomic and older AArch64 releases without a native package still use a per-user tarball.
 - Program icons use wide, rounded tiles in tabs, the sidebar, pane headers and **Go to Anything**. **Use color for tab icons** gives each program its own gradient and switches to a neutral tile when color is off. Rex Ox recognizes 126 more terminal programs.
 - Tabs and panes use distinct shell icons for common commands such as `man`, `top` and `wget`.
-- The [local Nix recipe guide](packaging/nix/README.md#published-release-qualification) records an offline build and desktop checks on x86-64 NixOS using the signed `v1.1.0` release.
 
 ## [1.1.0] - 2026-12-08
 

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 SCRIPTS = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("nixos_release", SCRIPTS / "prepare-nixos-release.py")
@@ -103,20 +103,25 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_source_git_ignores_global_config_and_environment_rewrites(self):
-        config = self.work / "gitconfig"
         url = f"{release.REPOSITORY}.git"
-        config.write_text(f'[url "https://example.invalid/fake/"]\n    insteadOf = {url}\n')
-        ambient = {"GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_COUNT": "0"}
-        command = ["git", "ls-remote", "--get-url", url]
-        with patch.dict(os.environ, ambient):
-            self.assertEqual(subprocess.check_output(command, cwd=self.work, text=True).strip(),
-                             "https://example.invalid/fake/")
-            self.assertEqual(subprocess.check_output(command, cwd=self.work, env=release.source_git_env(),
-                                                     text=True).strip(), url)
-        with patch.dict(os.environ, ambient | {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0":
-                                               "url.https://example.invalid/env/.insteadOf", "GIT_CONFIG_VALUE_0": url}):
-            self.assertEqual(subprocess.check_output(command, cwd=self.work, env=release.source_git_env(),
-                                                     text=True).strip(), url)
+        ambient = {"PATH": os.defpath, "GIT_CONFIG_GLOBAL": str(self.work / "gitconfig"), "GIT_CONFIG_COUNT": "1",
+                   "GIT_CONFIG_KEY_0": "url.https://example.invalid/.insteadOf", "GIT_CONFIG_VALUE_0": url,
+                   "GIT_DIR": str(self.work / "other-repo")}
+        isolated = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
+        git = ["git", "-C", self.source, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+               "-c", "http.sslVerify=true", "-c", "http.followRedirects=false"]
+        with (patch.dict(os.environ, ambient, clear=True),
+              patch.object(release.subprocess, "run") as run,
+              patch.object(release.subprocess, "check_output", return_value=f"{COMMIT}\n") as rev_parse):
+            self.assertEqual(release.checkout_tag(self.source, TAG), COMMIT)
+        self.assertEqual(run.call_args_list, [
+            call([*git, "init", "--quiet", "--template="], env=isolated, check=True),
+            call([*git, "fetch", "--quiet", "--no-tags", "--depth=1", url, f"refs/tags/{TAG}"],
+                 env=isolated, check=True),
+            call([*git, "checkout", "--quiet", "--detach", "FETCH_HEAD"], env=isolated, check=True),
+        ])
+        rev_parse.assert_called_once_with([*git, "rev-parse", "HEAD^{commit}"], env=isolated, text=True)
 
     def test_cli_rejects_conflicting_package_modes_before_preflight(self):
         script = SCRIPTS / "qualify-nixos.sh"

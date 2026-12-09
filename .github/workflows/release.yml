@@ -24,13 +24,25 @@ permissions:
   actions: read
 
 jobs:
+  reject-release-tag:
+    name: Reject a release tag for other package checks
+    if: inputs.qualification != 'nixos-desktop' && inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Explain which check accepts a release tag
+        shell: bash
+        run: |
+          echo '::error::A published release tag is only supported with nixos-desktop. Clear the tag or select nixos-desktop.'
+          exit 1
+
   package-x86_64:
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'preview'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'preview' && inputs.release_tag == ''
     uses: ./.github/workflows/package-linux.yml
 
   release-build:
     name: Release build dry run (${{ matrix.arch }})
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'release-build'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'release-build' && inputs.release_tag == ''
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -106,7 +118,7 @@ jobs:
 
   native-arm:
     name: Native AArch64 tarball rehearsal
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'native-arm'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'native-arm' && inputs.release_tag == ''
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     permissions:
@@ -179,7 +191,7 @@ jobs:
 
   fedora-runtime:
     name: Fedora 44 installed RPM rehearsal
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'fedora-runtime'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'fedora-runtime' && inputs.release_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -262,7 +274,7 @@ jobs:
 
   debian-runtime:
     name: Debian package candidate rehearsal (amd64)
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'debian-runtime'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'debian-runtime' && inputs.release_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -378,7 +390,7 @@ jobs:
           retention-days: 5
 
   nixos-desktop:
-    name: NixOS desktop rehearsal
+    name: NixOS desktop qualification
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'nixos-desktop'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
