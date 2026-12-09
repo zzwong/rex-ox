@@ -61,3 +61,5 @@ mod tests {
         }
     }
 }
+
+// Throwaway scope check.
