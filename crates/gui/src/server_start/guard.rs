@@ -8,15 +8,18 @@
 //! path. The launcher then replaces only the app's own placeholder.
 
 use std::{
+    ffi::{OsStr, OsString},
     fs,
     os::{
         fd::OwnedFd,
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use rustix::{
+    fs::{CWD, RenameFlags, renameat_with},
     io::Errno,
     net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType},
 };
@@ -40,16 +43,27 @@ pub(crate) enum Cleanup {
     /// The launcher replaced the placeholder; nothing at the path was touched.
     Replaced,
     Absent,
+    /// The placeholder could not be moved aside, so it stays at the path.
+    Left,
+    /// Something replaced the placeholder while it was being moved aside, and
+    /// it could not be put back. It is now at this sibling path.
+    Displaced(PathBuf),
 }
 
 /// A bound, non-listening socket at the server path. It must not listen: a
 /// listening placeholder would answer the launcher's liveness probe, and
 /// Start would report a server that is not there.
+///
+/// Dropping it removes the placeholder like `release`, so a panic or an
+/// abandoned launch doesn't leave the app's own socket file at the path. An
+/// exiting process runs no destructors; its placeholder stays as a stale
+/// socket file.
 pub(crate) struct Placeholder {
     _socket: OwnedFd,
     path: PathBuf,
     dev: u64,
     ino: u64,
+    released: bool,
 }
 
 pub(crate) fn claim(path: &Path) -> Result<Placeholder, Refusal> {
@@ -62,7 +76,8 @@ pub(crate) fn claim(path: &Path) -> Result<Placeholder, Refusal> {
         Err(_) => return Err(Refusal::Failed),
     }
     let Ok(meta) = fs::symlink_metadata(path) else { return Err(Refusal::Failed) };
-    let placeholder = Placeholder { _socket: socket, path: path.to_owned(), dev: meta.dev(), ino: meta.ino() };
+    let placeholder =
+        Placeholder { _socket: socket, path: path.to_owned(), dev: meta.dev(), ino: meta.ino(), released: false };
     if listening_under(path) {
         placeholder.release();
         return Err(Refusal::UnlinkedListener);
@@ -70,28 +85,95 @@ pub(crate) fn claim(path: &Path) -> Result<Placeholder, Refusal> {
     Ok(placeholder)
 }
 
+static ASIDE: AtomicU64 = AtomicU64::new(0);
+
 impl Placeholder {
-    pub(crate) fn release(self) -> Cleanup {
-        let Ok(meta) = fs::symlink_metadata(&self.path) else { return Cleanup::Absent };
-        // Remove only the placeholder's own inode. Anything else at the path
-        // belongs to the launcher or another process.
-        if (meta.dev(), meta.ino()) == (self.dev, self.ino) && fs::remove_file(&self.path).is_ok() {
-            Cleanup::Unlinked
-        } else {
-            Cleanup::Replaced
+    pub(crate) fn release(mut self) -> Cleanup {
+        self.released = true;
+        self.cleanup(|| {})
+    }
+
+    fn is_mine(&self, meta: &fs::Metadata) -> bool {
+        (meta.dev(), meta.ino()) == (self.dev, self.ino)
+    }
+
+    /// Removes the placeholder only if it is still at the path.
+    ///
+    /// A launcher that timed out or failed can leave a child running, and
+    /// that child may replace the placeholder with a live server socket at
+    /// any moment. Checking the inode and then unlinking the path could
+    /// delete that server's socket in between. Instead, the placeholder is
+    /// renamed to a sibling name only this app uses, and the inode is checked
+    /// there, where nothing else can replace it. If the renamed file turns
+    /// out to be someone else's, it is renamed back without replacing
+    /// anything that appeared at the path meanwhile. `race` runs between the
+    /// first check and the rename, so tests can replace the path there.
+    fn cleanup(&self, race: impl FnOnce()) -> Cleanup {
+        match fs::symlink_metadata(&self.path) {
+            Err(_) => return Cleanup::Absent,
+            Ok(meta) if !self.is_mine(&meta) => return Cleanup::Replaced,
+            Ok(_) => {}
         }
+        race();
+        let aside = self.aside_path();
+        match renameat_with(CWD, &self.path, CWD, &aside, RenameFlags::NOREPLACE) {
+            Ok(()) => {}
+            Err(Errno::NOENT) => return Cleanup::Absent,
+            // Without an atomic rename there is no safe way to remove it.
+            Err(_) => return Cleanup::Left,
+        }
+        if fs::symlink_metadata(&aside).is_ok_and(|meta| self.is_mine(&meta)) {
+            let _ = fs::remove_file(&aside);
+            return Cleanup::Unlinked;
+        }
+        match renameat_with(CWD, &aside, CWD, &self.path, RenameFlags::NOREPLACE) {
+            Ok(()) => Cleanup::Replaced,
+            Err(_) => Cleanup::Displaced(aside),
+        }
+    }
+
+    fn aside_path(&self) -> PathBuf {
+        let mut name = OsString::from(".");
+        name.push(self.path.file_name().unwrap_or(OsStr::new("socket")));
+        name.push(format!(".rex-gui-{}-{}", std::process::id(), ASIDE.fetch_add(1, Ordering::Relaxed)));
+        self.path.with_file_name(name)
+    }
+}
+
+impl Drop for Placeholder {
+    fn drop(&mut self) {
+        if !self.released {
+            report(&self.path, &self.cleanup(|| {}));
+        }
+    }
+}
+
+/// Logs a cleanup that left something for the user to resolve.
+pub(crate) fn report(path: &Path, cleanup: &Cleanup) {
+    match cleanup {
+        Cleanup::Left => {
+            eprintln!("rex-gui: could not safely remove the Start Server placeholder at {}", path.display());
+        }
+        Cleanup::Displaced(aside) => eprintln!(
+            "rex-gui: a socket that replaced the Start Server placeholder at {} could not be put back from {}",
+            path.display(),
+            aside.display()
+        ),
+        Cleanup::Unlinked | Cleanup::Replaced | Cleanup::Absent => {}
     }
 }
 
 fn listening_under(path: &Path) -> bool {
     // An unreadable table can't prove the absence of a listener.
-    fs::read("/proc/net/unix").map_or(true, |table| listener_in_table(&table, path.as_os_str().as_bytes()))
+    fs::read("/proc/net/unix")
+        .map_or(true, |table| listeners(&table).any(|name| same_entry(Path::new(OsStr::from_bytes(name)), path)))
 }
 
-/// `/proc/net/unix` keeps the bound name of a listening socket after its
-/// pathname is unlinked. Flag 0x10000 marks a listening socket.
-fn listener_in_table(table: &[u8], path: &[u8]) -> bool {
-    table.split(|&b| b == b'\n').skip(1).any(|line| {
+/// The bound names of listening sockets in `/proc/net/unix`. The table keeps
+/// a listener's name after its pathname is unlinked. Flag 0x10000 marks a
+/// listening socket.
+fn listeners(table: &[u8]) -> impl Iterator<Item = &[u8]> {
+    table.split(|&b| b == b'\n').skip(1).filter_map(|line| {
         let mut rest = line;
         let mut fields = Vec::with_capacity(7);
         for _ in 0..7 {
@@ -102,8 +184,25 @@ fn listener_in_table(table: &[u8], path: &[u8]) -> bool {
             rest = &rest[end..];
         }
         let name = rest.strip_prefix(b" ").unwrap_or(rest);
-        fields[3] == b"00010000" && name == path
+        (fields[3] == b"00010000" && !name.is_empty()).then_some(name)
     })
+}
+
+/// Whether a socket bound as `name` names the same directory entry as `path`.
+/// The table keeps the spelling the server bound with, which differs when the
+/// server reached the socket folder through a symlink or a bind mount, so the
+/// folders are compared by inode.
+fn same_entry(name: &Path, path: &Path) -> bool {
+    if name == path {
+        return true;
+    }
+    let same_dir = |a: &Path, b: &Path| match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    };
+    name.is_absolute()
+        && name.file_name() == path.file_name()
+        && matches!((name.parent(), path.parent()), (Some(a), Some(b)) if same_dir(a, b))
 }
 
 #[cfg(test)]
@@ -196,14 +295,54 @@ mod tests {
     }
 
     #[test]
-    fn table_matches_only_a_listening_socket_with_the_exact_name() {
+    fn a_placeholder_replaced_during_cleanup_is_put_back_intact() {
+        let dir = crate::test_socket::socket_dir(&["server.sock"]);
+        let path = dir.path().join("server.sock");
+        let placeholder = claim(&path).unwrap();
+        let mut server = None;
+        let cleanup = placeholder.cleanup(|| {
+            fs::remove_file(&path).unwrap();
+            server = Some(UnixListener::bind(&path).unwrap());
+        });
+        assert_eq!(cleanup, Cleanup::Replaced);
+        assert!(server.is_some());
+        assert!(UnixStream::connect(&path).is_ok(), "the replacement still accepts at its path");
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, ["server.sock"]);
+    }
+
+    #[test]
+    fn dropping_a_placeholder_removes_it() {
+        let dir = crate::test_socket::socket_dir(&["server.sock"]);
+        let path = dir.path().join("server.sock");
+        drop(claim(&path).unwrap());
+        assert!(fs::symlink_metadata(&path).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_listener_bound_through_a_symlinked_folder_refuses() {
+        let dir = crate::test_socket::socket_dir(&["real/server.sock", "link/server.sock"]);
+        fs::create_dir(dir.path().join("real")).unwrap();
+        symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+        let _server = UnixListener::bind(dir.path().join("link/server.sock")).unwrap();
+        let path = dir.path().join("real/server.sock");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(claim(&path).err(), Some(Refusal::UnlinkedListener));
+        assert!(fs::symlink_metadata(&path).is_err());
+    }
+
+    #[test]
+    fn table_lists_only_named_listening_sockets() {
         let table = b"Num       RefCount Protocol Flags    Type St Inode Path\n\
             0000000000000000: 00000002 00000000 00010000 0001 01 41 /run/a b/server.sock\n\
             0000000000000000: 00000002 00000000 00000000 0001 01 42 /run/x/server.sock\n\
             0000000000000000: 00000002 00000000 00010000 0001 01 43 /run/x/server.sock.old\n\
             0000000000000000: 00000002 00000000 00010000 0001 01 44\n";
-        assert!(listener_in_table(table, b"/run/a b/server.sock"));
-        assert!(!listener_in_table(table, b"/run/x/server.sock"));
-        assert!(!listener_in_table(table, b"/run/a"));
+        let names: Vec<_> = listeners(table).collect();
+        assert_eq!(names, [&b"/run/a b/server.sock"[..], b"/run/x/server.sock.old"]);
+        assert!(same_entry(Path::new("/run/x/server.sock"), Path::new("/run/x/server.sock")));
+        assert!(!same_entry(Path::new("/run/x/server.sock.old"), Path::new("/run/x/server.sock")));
+        assert!(!same_entry(Path::new("server.sock"), Path::new("/run/x/server.sock")));
     }
 }

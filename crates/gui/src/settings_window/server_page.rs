@@ -103,8 +103,10 @@ async fn start_and_confirm(
     socket: &std::path::Path,
     endpoint: &str,
     background: &BackgroundExecutor,
+    launched_tx: futures::channel::oneshot::Sender<()>,
 ) -> Result<ServerLiveInfo, Failure> {
     let launched = server_start::launch(launcher, socket, server_start::LAUNCH_WITHIN).await?;
+    let _ = launched_tx.send(());
     let deadline = Instant::now() + server_start::CONFIRM_WITHIN;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -138,6 +140,8 @@ async fn read_started(
     }
     .await;
     ctl.close();
+    // Allow the close frame to flush before the runtime drops so the server
+    // doesn't hold the short-lived client waiting to reconnect.
     tokio::time::sleep(Duration::from_millis(140)).await;
     result
 }
@@ -405,6 +409,9 @@ impl SettingsWindow {
 
     fn identify_server_launcher(&mut self, socket: PathBuf, cx: &mut Context<Self>) {
         let seq = self.server_state.op_seq;
+        // Read before the launcher check, so a start that finishes during it
+        // makes this offer stale.
+        let flights = server_start::Flight::finished();
         let endpoint = self.server.local_endpoint.clone();
         let rx = run_detached(|| Box::pin(server_start::identify()), Err(server_start::Unavailable::UnknownBuild));
         cx.spawn(async move |this, cx| {
@@ -417,7 +424,7 @@ impl SettingsWindow {
                     return;
                 }
                 sw.server_state.start = match result {
-                    Ok(launcher) => StartOffer::Ready { launcher, socket },
+                    Ok(launcher) => StartOffer::Ready { launcher, socket, flights },
                     Err(why) => StartOffer::Unavailable(why),
                 };
                 cx.notify();
@@ -426,43 +433,78 @@ impl SettingsWindow {
         .detach();
     }
 
+    /// Replaces a **Start Server** offer that a finished start made stale.
+    /// Returns whether the offer can still start.
+    fn start_offer_current(&mut self) -> bool {
+        match self.server_state.start {
+            StartOffer::Ready { flights, .. } if server_start::Flight::current(flights) => true,
+            StartOffer::Ready { .. } if !server_start::Flight::active() => {
+                self.server_state.start = StartOffer::Unavailable(server_start::Unavailable::Stale);
+                false
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn commit_server_start(&mut self, cx: &mut Context<Self>) {
-        let StartOffer::Ready { launcher, socket } = self.server_state.start.clone() else {
+        if self.server_state.busy.is_some() {
+            return;
+        }
+        let StartOffer::Ready { launcher, socket, flights } = self.server_state.start.clone() else {
             self.modal = None;
             cx.notify();
             return;
         };
-        if self.server_state.busy.is_some() {
-            return;
-        }
+
         if server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).as_ref() != Some(&socket) {
             self.modal = None;
             self.server_state.start = StartOffer::Unavailable(server_start::Unavailable::NotThisComputer);
             cx.notify();
             return;
         }
-        let Some(flight) = server_start::Flight::begin() else {
-            self.toast("Another Start Server is still running.", cx);
-            return;
+        let flight = match server_start::Flight::begin(flights) {
+            Ok(flight) => flight,
+            Err(server_start::NotBegun::Busy) => {
+                self.toast("Another Start Server is still running.", cx);
+                return;
+            }
+            Err(server_start::NotBegun::Stale) => {
+                self.server_state.start = StartOffer::Unavailable(server_start::Unavailable::Stale);
+                self.modal = None;
+                cx.notify();
+                return;
+            }
         };
         self.modal = None;
         self.server_modal_error = None;
         self.server_state.op_seq += 1;
         let seq = self.server_state.op_seq;
         self.server_state.busy = Some(STARTING_SERVER);
-        self.server_state.start = StartOffer::Starting;
+        self.server_state.start = StartOffer::Launching;
         self.server_state.last_error = None;
         self.server_uptime_task = None;
         let endpoint = self.server.local_endpoint.clone();
         let background = cx.background_executor().clone();
         cx.notify();
 
+        let (launched_tx, launched_rx) = futures::channel::oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            if launched_rx.await.is_ok() {
+                let _ = this.update(cx, |sw, cx| {
+                    if sw.server_state.op_seq == seq && sw.server_state.start == StartOffer::Launching {
+                        sw.server_state.start = StartOffer::Confirming;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
         let rx = {
             let endpoint = endpoint.clone();
             run_detached(
                 move || {
                     Box::pin(async move {
-                        let result = start_and_confirm(&launcher, &socket, &endpoint, &background).await;
+                        let result = start_and_confirm(&launcher, &socket, &endpoint, &background, launched_tx).await;
                         // The next start may begin once this one has fully finished.
                         drop(flight);
                         result
@@ -510,7 +552,8 @@ impl SettingsWindow {
         if self.server_state.busy.is_some() {
             return;
         }
-        if action == ServerAction::Start && !matches!(self.server_state.start, StartOffer::Ready { .. }) {
+        if action == ServerAction::Start && !self.start_offer_current() {
+            cx.notify();
             return;
         }
         self.enter_modal_focus(window, cx);
@@ -742,12 +785,17 @@ impl SettingsWindow {
             .into_any_element();
 
         let start = &self.server_state.start;
-        let start_shown = matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. })
-            || matches!(start, StartOffer::Starting | StartOffer::Failed);
-        let start_ready = matches!(start, StartOffer::Ready { .. }) && !server_start::Flight::active();
+        let start_shown = local
+            && (matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. })
+                || matches!(start, StartOffer::Launching | StartOffer::Confirming | StartOffer::Failed));
+        let start_ready = matches!(start, StartOffer::Ready { flights, .. } if server_start::Flight::current(*flights));
         let start_note = match start {
             StartOffer::Unavailable(why) => Some(why.message()),
-            StartOffer::Starting => Some("Waiting for the new server to answer…".to_owned()),
+            StartOffer::Ready { .. } if !start_ready && !server_start::Flight::active() => {
+                Some(server_start::Unavailable::Stale.message())
+            }
+            StartOffer::Launching => Some("Running rex server start…".to_owned()),
+            StartOffer::Confirming => Some("Waiting for the new server to answer…".to_owned()),
             StartOffer::Ready { .. } | StartOffer::Failed => None,
         };
         let stop_btn = if server_running {
@@ -1400,7 +1448,8 @@ impl SettingsWindow {
                 if is_danger { 0xe8705f } else { 0xe05d44 },
                 Glyph::Server,
                 title,
-                if action == ServerAction::Stop { "" } else { endpoint },
+                // Stop and Start name the socket in their message.
+                if matches!(action, ServerAction::Stop | ServerAction::Start) { "" } else { endpoint },
                 &self.modal_focus,
                 body.into_any_element(),
                 footer,
@@ -1727,14 +1776,17 @@ exit 64
                 assert_eq!(socket, home.join("run/server.sock").to_str().unwrap());
                 let log = home.join("fake/launches.log");
                 let mut window = open(app, &socket);
-                window.update(|sw, _, cx| sw.refresh_server_status(cx));
-                wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+                let mut other = open(app, &socket);
+                for window in [&mut window, &mut other] {
+                    window.update(|sw, _, cx| sw.refresh_server_status(cx));
+                    wait_for(app, window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+                }
 
                 window.update(|sw, window, cx| {
                     sw.open_server_confirm(ServerAction::Start, window, cx);
                     assert_eq!(sw.modal, Some(Modal::ConfirmServer(ServerAction::Start)));
                     sw.commit_server_action(ServerAction::Start, cx);
-                    assert_eq!(sw.server_state.start, StartOffer::Starting);
+                    assert_eq!(sw.server_state.start, StartOffer::Launching);
                     // A second confirmation, a repeated button action and a Refresh during the flight do nothing.
                     sw.commit_server_action(ServerAction::Start, cx);
                     sw.open_server_confirm(ServerAction::Start, window, cx);
@@ -1742,6 +1794,12 @@ exit 64
                     sw.refresh_server_status(cx);
                     assert_eq!(sw.server_state.busy, Some(STARTING_SERVER));
                 });
+                // Another window can't start while this one is in flight.
+                other.update(|sw, window, cx| {
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, None);
+                });
+                wait_for(app, &mut window, |sw| sw.server_state.start == StartOffer::Confirming);
                 wait_for(app, &mut window, |sw| sw.server_state.start == StartOffer::Failed);
                 window.read(|sw, _| {
                     assert_eq!(sw.server_state.busy, None, "Refresh is available");
@@ -1749,6 +1807,18 @@ exit 64
                 });
                 assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
                 assert!(std::fs::symlink_metadata(&socket).is_err(), "the placeholder was removed");
+
+                // The other window's offer predates the finished start, so it needs Refresh too.
+                other.update(|sw, window, cx| {
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, None);
+                    assert_eq!(sw.server_state.start, StartOffer::Unavailable(Unavailable::Stale));
+                    sw.commit_server_action(ServerAction::Start, cx);
+                    let theme = sw.theme.clone();
+                    let _ = sw.render_server_page(&theme, cx);
+                });
+                app.run_until_parked();
+                assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
 
                 // Start stays unavailable until Refresh finds no listener again.
                 window.update(|sw, window, cx| {

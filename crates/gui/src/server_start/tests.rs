@@ -1,16 +1,19 @@
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 
 use super::*;
 
 /// A stand-in for the Rex CLI. `version --json` prints `version.json` from the
 /// script's folder; `server start` appends its arguments to `launches.log`,
-/// then hangs if `hang` exists or exits with the code in `exit`.
+/// then hangs if `hang` exists or exits with the code in `exit`. With `fork`,
+/// it first starts a child that outlives it and writes the child's PID to
+/// `child.pid`.
 const FAKE_REX: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$*" in
   *"version --json"*) exec cat "$dir/version.json" ;;
   *"server start"*)
     echo "$*" >> "$dir/launches.log"
+    if [ -f "$dir/fork" ]; then sleep 30 & echo $! > "$dir/child.pid"; fi
     [ -f "$dir/hang" ] && exec sleep 30
     exit "$(cat "$dir/exit" 2>/dev/null || echo 0)" ;;
 esac
@@ -92,12 +95,21 @@ fn launcher_files_must_be_unwritable_by_others() {
     let euid = euid();
     let rex = dir.path().join("rex");
     fs::write(&rex, FAKE_REX).unwrap();
-    for (mode, trusted) in [(0o755, true), (0o775, false), (0o757, false), (0o4755, false), (0o644, false)] {
+    let untrusted = |why| Err(Unavailable::UntrustedLauncher(why));
+    for (mode, expected) in [
+        (0o755, Ok(())),
+        (0o775, untrusted(Untrusted::Writable)),
+        (0o757, untrusted(Untrusted::Writable)),
+        (0o4755, untrusted(Untrusted::SetId)),
+        (0o2755, untrusted(Untrusted::SetId)),
+        (0o644, untrusted(Untrusted::NotExecutable)),
+    ] {
         fs::set_permissions(&rex, fs::Permissions::from_mode(mode)).unwrap();
-        assert_eq!(trusted_file(&rex, euid).is_ok(), trusted, "{mode:o}");
+        assert_eq!(trusted_file(&rex, euid).map(drop), expected, "{mode:o}");
     }
     fs::set_permissions(&rex, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(trusted_file(&rex, euid + 1), Err(Unavailable::UntrustedLauncher), "another user's file");
+    assert_eq!(trusted_file(&rex, euid + 1).map(drop), untrusted(Untrusted::ForeignOwner));
+    assert_eq!(trusted_file(dir.path(), euid).map(drop), untrusted(Untrusted::NotAFile));
 }
 
 #[test]
@@ -114,12 +126,28 @@ fn path_lookup_checks_the_file_a_symlink_leads_to() {
     let search = std::env::join_paths([Path::new("relative"), &bin]).unwrap();
 
     fs::set_permissions(&target, fs::Permissions::from_mode(0o777)).unwrap();
-    assert_eq!(locate(None, Some(&search), euid), Err(Unavailable::UntrustedLauncher));
+    assert_eq!(locate(None, Some(&search), euid), Err(Unavailable::UntrustedLauncher(Untrusted::Writable)));
     fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
     let (path, _) = locate(None, Some(&search), euid).unwrap();
     assert_eq!(path, fs::canonicalize(&target).unwrap());
     assert_eq!(locate(None, Some(OsStr::new("relative")), euid), Err(Unavailable::NoLauncher));
     assert_eq!(locate(None, None, euid), Err(Unavailable::NoLauncher));
+}
+
+#[test]
+fn path_lookup_skips_a_rex_this_user_cannot_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let euid = euid();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    for (bin, mode) in [(&first, 0o644), (&second, 0o755)] {
+        fs::create_dir_all(bin).unwrap();
+        fs::write(bin.join("rex"), FAKE_REX).unwrap();
+        fs::set_permissions(bin.join("rex"), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let search = std::env::join_paths([&first, &second]).unwrap();
+    assert_eq!(locate(None, Some(&search), euid).unwrap().0, fs::canonicalize(second.join("rex")).unwrap());
+    assert_eq!(locate(None, Some(first.as_os_str()), euid), Err(Unavailable::NoLauncher));
 }
 
 #[test]
@@ -203,6 +231,38 @@ async fn a_failed_or_hung_launcher_is_reported_once_and_releases_the_socket() {
 }
 
 #[tokio::test]
+async fn a_timed_out_launcher_leaves_a_socket_its_child_made_intact() {
+    let fake = Fake::qualified();
+    let launcher = fake.launcher().await;
+    fs::write(fake.dir.path().join("hang"), "").unwrap();
+    fs::write(fake.dir.path().join("fork"), "").unwrap();
+    let socket = fake.socket();
+    // Stands in for the launcher's child binding the server socket in place
+    // of the placeholder while the launcher hangs.
+    let replace = std::thread::spawn({
+        let socket = socket.clone();
+        move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !fs::symlink_metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket()) {
+                assert!(std::time::Instant::now() < deadline, "the placeholder never appeared");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            fs::remove_file(&socket).unwrap();
+            std::os::unix::net::UnixListener::bind(&socket).unwrap()
+        }
+    });
+    assert_eq!(launch(&launcher, &socket, Duration::from_millis(1500)).await, Err(Failure::TimedOut));
+    let _server = replace.join().unwrap();
+    let child = fs::read_to_string(fake.dir.path().join("child.pid")).unwrap();
+    let child = child.trim();
+    let survived = Path::new("/proc").join(child).exists();
+    let _ = std::process::Command::new("kill").arg(child).status();
+    assert!(survived, "the launcher's child outlives the timeout");
+    assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok(), "the child's socket is intact");
+    assert_eq!(fake.launches().len(), 1);
+}
+
+#[tokio::test]
 async fn a_launcher_changed_after_identification_does_not_run() {
     let fake = Fake::qualified();
     let launcher = fake.launcher().await;
@@ -235,11 +295,19 @@ fn running_image_matches_only_the_unchanged_file() {
 }
 
 #[test]
-fn one_flight_at_a_time() {
-    let first = Flight::begin().unwrap();
+fn one_flight_at_a_time_and_each_finished_flight_ends_earlier_offers() {
+    let offered = Flight::finished();
+    let other_window = Flight::finished();
+    assert!(Flight::current(offered));
+    let first = Flight::begin(offered).unwrap();
     assert!(Flight::active());
-    assert!(Flight::begin().is_none());
+    assert!(!Flight::current(other_window));
+    assert_eq!(Flight::begin(other_window).unwrap_err(), NotBegun::Busy);
     drop(first);
     assert!(!Flight::active());
-    assert!(Flight::begin().is_some());
+    assert!(!Flight::current(other_window), "an offer made before the flight finished");
+    assert_eq!(Flight::begin(other_window).unwrap_err(), NotBegun::Stale);
+    assert!(!Flight::active(), "a stale offer doesn't hold the flight");
+    assert_eq!(Flight::finished(), offered + 1, "a refused begin finishes nothing");
+    assert!(Flight::begin(Flight::finished()).is_ok());
 }

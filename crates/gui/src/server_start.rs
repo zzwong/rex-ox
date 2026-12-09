@@ -17,7 +17,7 @@ use std::{
     process::Stdio,
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -99,10 +99,23 @@ pub(crate) enum Unavailable {
     Directory,
     Sandboxed,
     NoLauncher,
-    UntrustedLauncher,
+    UntrustedLauncher(Untrusted),
     UnknownBuild,
     Unqualified(String),
     Checking,
+    /// A start in this app finished after this offer was made, possibly in
+    /// another Settings window.
+    Stale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Untrusted {
+    NotAFile,
+    NotExecutable,
+    SetId,
+    ForeignOwner,
+    Writable,
+    Changed,
 }
 
 impl Unavailable {
@@ -114,10 +127,19 @@ impl Unavailable {
             Self::Directory => "The socket folder must be a folder you own that others can't write to.".into(),
             Self::Sandboxed => "Can't run Rex from a sandboxed app.".into(),
             Self::NoLauncher => "No rex executable was found.".into(),
-            Self::UntrustedLauncher => "The rex executable can be changed by other users.".into(),
+            Self::UntrustedLauncher(why) => match why {
+                Untrusted::NotAFile => "The rex executable isn't a regular file.",
+                Untrusted::NotExecutable => "The rex file isn't executable.",
+                Untrusted::SetId => "The rex executable is setuid or setgid.",
+                Untrusted::ForeignOwner => "The rex executable belongs to another user.",
+                Untrusted::Writable => "Other users can change the rex executable.",
+                Untrusted::Changed => "The rex executable changed while it was being checked.",
+            }
+            .into(),
             Self::UnknownBuild => "Could not read the rex executable's version.".into(),
             Self::Unqualified(build) => format!("Rex {build} isn't qualified for Start Server."),
             Self::Checking => "Checking the rex executable…".into(),
+            Self::Stale => "Another Start Server attempt finished. Refresh to check the server.".into(),
         }
     }
 }
@@ -205,11 +227,20 @@ pub(crate) fn precheck(endpoint: &str, this_computer: &str) -> Result<PathBuf, U
 
 fn trusted_file(path: &Path, euid: u32) -> Result<FileId, Unavailable> {
     let meta = fs::symlink_metadata(path).map_err(|_| Unavailable::NoLauncher)?;
-    let owner = meta.uid() == 0 || meta.uid() == euid;
-    if !meta.is_file() || !owner || meta.mode() & 0o6022 != 0 || meta.mode() & 0o100 == 0 {
-        return Err(Unavailable::UntrustedLauncher);
-    }
-    Ok(FileId::of(&meta))
+    let why = if !meta.is_file() {
+        Untrusted::NotAFile
+    } else if meta.mode() & 0o100 == 0 {
+        Untrusted::NotExecutable
+    } else if meta.mode() & 0o6000 != 0 {
+        Untrusted::SetId
+    } else if meta.uid() != 0 && meta.uid() != euid {
+        Untrusted::ForeignOwner
+    } else if meta.mode() & 0o022 != 0 {
+        Untrusted::Writable
+    } else {
+        return Ok(FileId::of(&meta));
+    };
+    Err(Unavailable::UntrustedLauncher(why))
 }
 
 fn locate(seen: Option<&Seen>, search: Option<&OsStr>, euid: u32) -> Result<(PathBuf, FileId), Unavailable> {
@@ -223,7 +254,17 @@ fn locate(seen: Option<&Seen>, search: Option<&OsStr>, euid: u32) -> Result<(Pat
         .flat_map(std::env::split_paths)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("rex"))
-        .find(|path| fs::metadata(path).is_ok_and(|meta| meta.is_file()))
+        // Like a shell, skip a `rex` this user can't run.
+        .find(|path| {
+            fs::metadata(path).is_ok_and(|meta| meta.is_file())
+                && rustix::fs::accessat(
+                    rustix::fs::CWD,
+                    path,
+                    rustix::fs::Access::EXEC_OK,
+                    rustix::fs::AtFlags::EACCESS,
+                )
+                .is_ok()
+        })
         .ok_or(Unavailable::NoLauncher)?;
     // Check the file a symlink on PATH leads to, not the link.
     let path = fs::canonicalize(found).map_err(|_| Unavailable::NoLauncher)?;
@@ -280,7 +321,7 @@ async fn identify_from(seen: Option<Seen>, search: Option<OsString>) -> Result<L
     let launcher = Launcher { path, id, build };
     // The file that answered must still be the one that was checked.
     if !launcher.is_current() {
-        return Err(Unavailable::UntrustedLauncher);
+        return Err(Unavailable::UntrustedLauncher(Untrusted::Changed));
     }
     Ok(launcher)
 }
@@ -318,7 +359,7 @@ pub(crate) async fn launch(launcher: &Launcher, socket: &Path, within: Duration)
         guard::Refusal::Failed => Failure::Guard,
     })?;
     let outcome = run_launcher(launcher, socket, within).await;
-    placeholder.release();
+    guard::report(socket, &placeholder.release());
     outcome
 }
 
@@ -354,23 +395,53 @@ async fn run_launcher(launcher: &Launcher, socket: &Path, within: Duration) -> R
 }
 
 static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static FINISHED: AtomicU64 = AtomicU64::new(0);
 
 /// At most one start runs in the app at a time, across Settings windows.
+///
+/// Each finished start bumps a count that every **Start Server** offer
+/// records. A failed or timed-out start may have left a server starting, so
+/// an offer made before it finished, in any window, needs a fresh status
+/// check before it can start again.
 #[derive(Debug)]
 pub(crate) struct Flight(());
 
 impl Flight {
-    pub(crate) fn begin() -> Option<Self> {
-        IN_FLIGHT.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Self(()))
+    /// Begins a start for an offer made when `finished` returned `offered`.
+    pub(crate) fn begin(offered: u64) -> Result<Self, NotBegun> {
+        IN_FLIGHT.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).map_err(|_| NotBegun::Busy)?;
+        // The count only changes while a flight is held, so it can't change
+        // after this check.
+        if FINISHED.load(Ordering::Acquire) != offered {
+            IN_FLIGHT.store(false, Ordering::Release);
+            return Err(NotBegun::Stale);
+        }
+        Ok(Self(()))
     }
 
     pub(crate) fn active() -> bool {
         IN_FLIGHT.load(Ordering::Acquire)
     }
+
+    pub(crate) fn finished() -> u64 {
+        FINISHED.load(Ordering::Acquire)
+    }
+
+    /// Whether an offer made when `finished` returned `seen` is still current.
+    pub(crate) fn current(seen: u64) -> bool {
+        !Self::active() && Self::finished() == seen
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NotBegun {
+    Busy,
+    Stale,
 }
 
 impl Drop for Flight {
     fn drop(&mut self) {
+        FINISHED.fetch_add(1, Ordering::AcqRel);
         IN_FLIGHT.store(false, Ordering::Release);
     }
 }

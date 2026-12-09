@@ -902,8 +902,14 @@ pub enum StartOffer {
     Ready {
         launcher: server_start::Launcher,
         socket: PathBuf,
+        /// `server_start::Flight::finished()` when the status check that led
+        /// to this offer began.
+        flights: u64,
     },
-    Starting,
+    /// `rex server start` is running.
+    Launching,
+    /// The launcher exited; waiting for the server it started to answer.
+    Confirming,
     /// A start that did not end with its own server answering. Only **Refresh**
     /// is offered until a status check finds no listener again.
     Failed,
