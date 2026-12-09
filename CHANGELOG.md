@@ -12,6 +12,7 @@ launch is source only; older entries describe development before that launch.
 ### Fixed
 
 - Hovering a tab's close button, in the toolbar or the sidebar, now turns it red like a pane's **Close** button. The **Close?** confirmation is unchanged.
+- Program icons look the same size in their tiles. Marks with open shapes or wide wordmarks, such as Antigravity, Go and Nuxt, no longer look smaller than their neighbours, and solid square marks no longer look larger.
 
 ## [1.2.0] - 2026-12-09
 
