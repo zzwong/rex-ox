@@ -250,6 +250,7 @@ impl Workspace {
             crate::bounds::watching(
                 div()
                     .id("update-notice")
+                    .track_focus(&card.focus)
                     .occlude()
                     .max_w(px(max_w.min(360.)))
                     .flex()

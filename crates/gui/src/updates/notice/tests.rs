@@ -169,11 +169,20 @@ fn scheduling_persists_last_check_and_later_is_per_release() {
         advance(app, DAY);
         assert_eq!(feed.requests(), 3);
         assert_eq!(offered(app).as_deref(), Some("99.0.2"));
+        app.update(|cx| {
+            let focus = card(window.into(), cx).unwrap().focus;
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                focus.focus(window, cx);
+            })
+            .unwrap();
+        });
         *feed.tag.lock().unwrap() = concat!("v", env!("CARGO_PKG_VERSION"));
         age_check();
         advance(app, DAY);
         assert_eq!(feed.requests(), 4);
         assert_eq!(offered(app), None, "a current release retracts an older notice");
+        app.update(|cx| window.update(cx, |ws, window, _| assert!(ws.surface.focus.is_focused(window))).unwrap());
     });
 }
 

@@ -29,6 +29,7 @@ struct Notice {
     check: Option<CheckTask>,
     offer: Option<Available>,
     owner: Option<AnyWindowHandle>,
+    focus: FocusHandle,
     dismissed_here: HashSet<String>,
     #[cfg(test)]
     fixture: Option<poll::Fixture>,
@@ -93,6 +94,7 @@ pub(crate) struct Card {
     pub(crate) version: String,
     pub(crate) detail: &'static str,
     pub(crate) actions: &'static [Action],
+    pub(crate) focus: FocusHandle,
 }
 
 fn controller(cx: &App) -> Option<Entity<Notice>> {
@@ -100,13 +102,14 @@ fn controller(cx: &App) -> Option<Entity<Notice>> {
 }
 
 pub(crate) fn install(enabled: bool, runtime: &Handle, cx: &mut App) {
-    let notice = cx.new(|_| Notice {
+    let notice = cx.new(|cx| Notice {
         runtime: runtime.clone(),
         enabled: false,
         timer: None,
         check: None,
         offer: None,
         owner: None,
+        focus: cx.focus_handle(),
         dismissed_here: HashSet::new(),
         #[cfg(test)]
         fixture: None,
@@ -138,10 +141,11 @@ pub(crate) fn set_enabled(enabled: bool, cx: &mut App) {
         } else {
             notice.timer = None;
             notice.check = None;
-            notice.owner = None;
             if notice.offer.take().is_some() {
+                notice.restore_focus(cx);
                 cx.refresh_windows();
             }
+            notice.owner = None;
         }
     });
 }
@@ -167,6 +171,7 @@ pub(crate) fn card(window: AnyWindowHandle, cx: &App) -> Option<Card> {
             NoticeMethod::OriginalMethod => "Update it the same way you installed it.",
         },
         actions: offer.actions(),
+        focus: notice.focus.clone(),
     })
 }
 
@@ -205,6 +210,22 @@ pub(crate) fn dispatch(window: AnyWindowHandle, action: Action, version: &str, c
 }
 
 impl Notice {
+    fn restore_focus(&self, cx: &mut Context<Self>) {
+        let Some(owner) =
+            notice_window(self.owner, cx).and_then(|owner| owner.downcast::<crate::workspace::Workspace>())
+        else {
+            return;
+        };
+        let focus = self.focus.clone();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |workspace, window, cx| {
+                if focus.contains_focused(window, cx) {
+                    workspace.surface.focus.focus(window, cx);
+                }
+            });
+        });
+    }
+
     fn schedule(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let timer = cx.background_executor().timer(delay);
         self.timer = Some(cx.spawn(async move |this, cx| {
@@ -241,6 +262,9 @@ impl Notice {
                                 let version = &offer.release.version;
                                 !notice.dismissed_here.contains(version) && !dismissed(version)
                             });
+                            if was_visible && notice.offer.is_none() {
+                                notice.restore_focus(cx);
+                            }
                             notice.owner = if notice.offer.is_some() {
                                 notice_window(notice.owner.or_else(|| cx.active_window()), cx)
                             } else {

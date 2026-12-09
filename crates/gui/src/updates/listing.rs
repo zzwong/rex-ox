@@ -1,6 +1,6 @@
 //! Read the public release listing without requesting any update assets.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, net::ToSocketAddrs, sync::Arc, time::Duration};
 
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::{Request, StatusCode, body::Bytes, client::conn::http1, header};
@@ -61,7 +61,7 @@ fn valid_url(value: &str) -> bool {
         && Url::parse(value).is_ok_and(|url| url.as_str() == value)
 }
 
-pub(super) async fn latest(running: &str, allowed: impl Fn() -> bool) -> Reply {
+pub(super) async fn latest(running: &str, allowed: fn() -> bool) -> Reply {
     require_enabled(&allowed)?;
     #[cfg(all(debug_assertions, feature = "terminal-bench"))]
     if let Some(value) = option_env!("REX_OX_TEST_RELEASE_URL") {
@@ -69,7 +69,7 @@ pub(super) async fn latest(running: &str, allowed: impl Fn() -> bool) -> Reply {
         let path = uri.path_and_query().map_or("/", |path| path.as_str());
         return check(running, loopback(addr, path, &allowed), DEADLINE).await;
     }
-    check(running, https(&allowed), DEADLINE).await
+    check(running, https(allowed), DEADLINE).await
 }
 
 fn require_enabled(allowed: &impl Fn() -> bool) -> Result<(), Error> {
@@ -111,21 +111,27 @@ async fn check(running: &str, body: impl Future<Output = Result<Bytes, Error>>, 
     .map_err(|_| Error::Unavailable)?
 }
 
-async fn https(allowed: &impl Fn() -> bool) -> Result<Bytes, Error> {
-    // A stalled certificate file must not keep the Tokio runtime from shutting down.
+async fn https(allowed: fn() -> bool) -> Result<Bytes, Error> {
+    // A stalled certificate file or resolver must not keep Tokio from shutting down.
     let (send, recv) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("rex-release-roots".into())
+        .name("rex-release-endpoint".into())
         .spawn(move || {
-            let _ = send.send(tls_config());
+            let result = (|| {
+                let config = tls_config().ok_or(Error::Unavailable)?;
+                require_enabled(&allowed)?;
+                let addrs = (API_HOST, 443).to_socket_addrs().map_err(|_| Error::Unavailable)?.collect::<Vec<_>>();
+                Ok((config, addrs))
+            })();
+            let _ = send.send(result);
         })
         .map_err(|_| Error::Unavailable)?;
-    let config = recv.await.map_err(|_| Error::Unavailable)?.ok_or(Error::Unavailable)?;
-    require_enabled(allowed)?;
-    let stream = TcpStream::connect((API_HOST, 443)).await.map_err(|_| Error::Unavailable)?;
+    let (config, addrs) = recv.await.map_err(|_| Error::Unavailable)??;
+    require_enabled(&allowed)?;
+    let stream = TcpStream::connect(addrs.as_slice()).await.map_err(|_| Error::Unavailable)?;
     let name = ServerName::try_from(API_HOST).map_err(|_| Error::Unavailable)?;
     let stream = TlsConnector::from(Arc::new(config)).connect(name, stream).await.map_err(|_| Error::Unavailable)?;
-    request(stream, API_HOST, API_PATH, allowed).await
+    request(stream, API_HOST, API_PATH, &allowed).await
 }
 
 fn tls_config() -> Option<ClientConfig> {
