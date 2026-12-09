@@ -81,14 +81,19 @@ def extract(archive, directory, only):
         if total > MAX_ARCHIVE_BYTES:
             raise ValueError("The artifact holds too many bytes.")
         root = Path(directory)
-        root.mkdir(mode=0o755, parents=True, exist_ok=True)
+        if not root.is_dir():
+            root.mkdir(parents=True)
+            root.chmod(0o755)
         for member in members:
             target = root.joinpath(*member_path(member.filename).parts)
             for parent in reversed(target.relative_to(root).parents[:-1]):
                 folder = root / parent
                 if folder.is_symlink():
                     raise ValueError(f"{folder} is a symbolic link.")
-                folder.mkdir(mode=0o755, exist_ok=True)
+                if not folder.is_dir():
+                    # Pages serves only what every user can read, whatever the umask.
+                    folder.mkdir()
+                    folder.chmod(0o755)
             with archive.open(member) as source, open(target, "xb") as output:
                 while chunk := source.read(1 << 20):
                     output.write(chunk)

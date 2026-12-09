@@ -105,6 +105,8 @@ class Packages:
         if key not in self.built:
             tree = self.root / "deb-tree" / "-".join(filter(None, (version, deb_arch, control_version)))
             (tree / "DEBIAN").mkdir(parents=True)
+            # dpkg-deb refuses a control directory that a strict umask left private.
+            (tree / "DEBIAN").chmod(0o755)
             (tree / "usr/share/rex-ox-fixture").mkdir(parents=True)
             (tree / "usr/share/rex-ox-fixture/version").write_text(version + "\n")
             (tree / "DEBIAN/control").write_text(
@@ -499,7 +501,12 @@ class ArtifactTests(unittest.TestCase):
         members = {name: f"synthetic {name}\n".encode() for name in self.INDEXES}
         download, digest = self.download(members)
         out = self.root / "out"
-        self.assertEqual(artifact.unpack(download, digest, out, self.INDEXES), self.INDEXES)
+        umask = os.umask(0o077)
+        try:
+            self.assertEqual(artifact.unpack(download, digest, out, self.INDEXES), self.INDEXES)
+        finally:
+            os.umask(umask)
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o755)
         for name, data in members.items():
             self.assertEqual((out / name).read_bytes(), data)
             self.assertEqual(stat.S_IMODE((out / name).stat().st_mode), 0o644)
