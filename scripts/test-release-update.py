@@ -538,6 +538,49 @@ fi
         self.assertEqual(self.tree(), before)
         self.assert_clients(BASE)
 
+    def assert_unverified(self, status):
+        self.assertEqual((status["reason"], status["recovery"], status["identity"], status["actions"]),
+                         ("invalid_enrollment", "unverified", None, []))
+        self.assertEqual(status["capabilities"], {"recover": False, "update": False})
+
+    def test_status_refuses_a_changed_update_snapshot(self):
+        self.publish(NEXT, listed=False)
+        self.publish(LATER, listed=False)
+        for label in ("selected", "undo"):
+            with self.subTest(label):
+                self.roots(f"snapshot-{label}")
+                self.install()
+                self.run_installer("--update", f"v{NEXT}")
+                if label == "undo":
+                    # An unconfirmed update whose earlier release is itself an update.
+                    self.run_installer("--confirm")
+                    self.run_installer("--update", f"v{LATER}")
+                self.assertEqual(self.app_status()["reason"], "production_enrollment")
+                origin = self.store / enrollment.origin_directory(self.admitted_object(NEXT))
+                member = origin / enrollment.ORIGIN_MANIFEST
+                data = bytearray(member.read_bytes())
+                data[-2] ^= 1
+                origin.chmod(0o700)
+                member.chmod(0o600)
+                member.write_bytes(data)
+                member.chmod(0o400)
+                origin.chmod(0o500)
+                self.assert_unverified(self.app_status())
+
+    def test_status_refuses_a_running_copy_that_was_never_admitted(self):
+        self.install()
+        self.publish(NEXT)
+        self.run_installer("--update", ok=False, REX_TEST_KILL_AFTER="seal")
+        self.run_installer("--update")
+        admitted = {path.name.removeprefix("admitted-").removesuffix(".json")
+                    for path in self.store.glob("admitted-*.json")}
+        (orphan,) = {path.name.removeprefix("object-") for path in self.store.glob("object-*")} - admitted
+        image = self.store / f"object-{orphan}/bin/rex-gui"
+        # The orphan holds the same release as the admitted copy.
+        self.assertEqual(image.read_bytes(), (self.bin / "rex-gui").resolve().read_bytes())
+        self.assert_production(self.app_status(), NEXT, pending="unconfirmed")
+        self.assert_unverified(self.app_status(image))
+
     def test_rerun_restores_missing_snapshots_of_a_prepared_release(self):
         self.install()
         self.publish(NEXT)

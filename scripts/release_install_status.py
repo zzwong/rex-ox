@@ -503,8 +503,8 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                         raise ValueError(enrollment.BLOCKED)
                     evidence = referenced.evidence | {enrollment.ENROLLMENT}
                     if initial["profile"] == "production":
-                        updates = production_admissions(install, record, initial, key, running, (admitted, floor),
-                                                        arch, evidence)
+                        updates = production_admissions(install, record, initial, key, running,
+                                                        referenced.admissions, arch, evidence)
             except Refusal:
                 raise
             except (OSError, ValueError, RecursionError) as error:
@@ -588,10 +588,12 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
 
 
 def production_admissions(install, record, initial, key, running, admissions, arch, evidence):
-    """Check the update admissions a production status names and return their object keys.
+    """Check every update admission a production status names and return their object keys.
 
-    Updates come from the installer, so each admitted release beyond the
-    first must keep the signed manifest and proof it was admitted with.
+    The views name the selected release, its floor, an undo or confirm
+    target, a cancelled update and a pending one. Updates come from the
+    installer, so each admitted release beyond the first must keep the
+    signed manifest and proof it was admitted with.
     """
     if key not in {initial["object"], *(admitted["object"] for admitted in admissions)}:
         # A copy still running after later updates was admitted when it was installed.

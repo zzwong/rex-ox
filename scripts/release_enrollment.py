@@ -27,8 +27,8 @@ PRODUCTION_DISCOVERY_BINDING = {
 MAX_ORIGIN_BUNDLE = 128 * 1024
 ORIGIN_MANIFEST = "origin-manifest-v1.json"
 ORIGIN_BUNDLE = "origin-manifest-v1.sigstore.json"
-BLOCKED = ("The enrollment evidence does not match. Leave the files in place. Run the trusted installer you last installed or updated with "
-           "on the original roots, or choose empty roots.")
+BLOCKED = ("The enrollment evidence does not match. Leave the files in place and use the trusted installer "
+           "from your last install or update, with the original roots, or choose empty roots.")
 MISSING = ("There is no validated enrollment preparation at these paths. Nothing was adopted. "
            "Leave these files in place and choose empty install roots.")
 MIGRATION_REFUSED = ("Could not authenticate this existing v1 tarball install. Leave the files in place and "
@@ -349,6 +349,7 @@ class ReferencedViews(NamedTuple):
     effective_floor: dict
     pending: dict | None
     evidence: set
+    admissions: tuple
 
 
 def validate_referenced_views(install, record, current, plan):
@@ -441,7 +442,7 @@ def validate_referenced_views(install, record, current, plan):
         # can select an older object after cancellation, while retaining its floor.
         if base_view["confirm"] is not None or saved_previous not in (base_view["object"], base_floor["object"]):
             raise ValueError(BLOCKED)
-    return ReferencedViews(view, selected, effective, pending, evidence)
+    return ReferencedViews(view, selected, effective, pending, evidence, tuple(admissions.values()))
 
 
 def validate_initial(install, digest, *, authorize=None, verify_payload=True):

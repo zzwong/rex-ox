@@ -485,8 +485,9 @@ script against its build inputs. The public build offers guidance only. If
 its first install stops after preparation, use the original installer with
 `--recover` and the same roots. There is no previous release to roll back to.
 After `install-release.sh --update`, the guidance names the installer
-command to confirm, roll back or finish the update. Run it with the
-installer you updated with.
+command to confirm or roll back. After an interrupted update, it says to
+run `install-release.sh --status` and follow its advice. Use the installer
+you updated with.
 
 In a fixture build, `capabilities.recover` is true only when there is also
 an interrupted operation the verified script can finish with `--recover`.
