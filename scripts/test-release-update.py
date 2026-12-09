@@ -66,10 +66,6 @@ verify.COSIGN_SHA256 = {_platform.machine(): os.environ["REX_TEST_COSIGN_SHA256"
 status.PACKAGE_TOOL_PATH = os.environ["PATH"]
 status.PACKAGE_DATABASES = {}
 status.database_options = lambda *_: ()
-if os.environ.get("REX_TEST_CRYPTOGRAPHY") == "missing":
-    sys.modules["cryptography"] = None
-else:
-    sys.modules["release_discovery_trust"]._x509_reader = lambda: None
 
 
 def _fixture_verify(data, proof, policy, root, cosign, *, version, arch, kind="tar", scratch_parent=None):
@@ -414,19 +410,14 @@ fi
         self.install()
         self.publish(NEXT)
         before = self.tree()
-        pinned = self.cosign.read_bytes()
-        for label, cosign, env, expected in (
-            ("missing Cosign", None, {}, "needs Cosign 3.1.6"),
-            ("unpinned Cosign", b"#!/bin/sh\nexit 0\n", {}, "needs Cosign 3.1.6"),
-            ("missing cryptography", pinned, {"REX_TEST_CRYPTOGRAPHY": "missing"}, "cryptography package"),
-        ):
+        for label, cosign in (("missing Cosign", None), ("unpinned Cosign", b"#!/bin/sh\nexit 0\n")):
             with self.subTest(label):
                 self.cosign.unlink(missing_ok=True)
                 if cosign is not None:
                     self.cosign.write_bytes(cosign)
                     self.cosign.chmod(0o755)
-                result = self.run_installer("--update", ok=False, **env)
-                self.assertIn(expected, result.stderr)
+                result = self.run_installer("--update", ok=False)
+                self.assertIn("needs Cosign 3.1.6", result.stderr)
                 self.assertEqual(self.requested(), [])
                 self.assertEqual(self.tree(), before)
 
@@ -435,9 +426,6 @@ fi
         with self.assertRaises(verify.MissingPrerequisite) as error:
             verify._check_cosign(search_path=str(empty))
         self.assertEqual(error.exception.reason, "cosign_unavailable")
-        with patch.dict(sys.modules, {"cryptography": None}), self.assertRaises(verify.MissingPrerequisite) as error:
-            discovery._x509_reader()
-        self.assertEqual(error.exception.reason, "cryptography_unavailable")
 
     def test_wrong_signature_or_altered_package_changes_nothing(self):
         self.install()

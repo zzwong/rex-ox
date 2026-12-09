@@ -1080,7 +1080,7 @@ fi
     def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
         job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1], maxsplit=1)[0]
         self.assertNotRegex(job, r"download-artifact|release-assets|id-token:|: write\b|git worktree|BASELINE_TAG:")
-        self.assertIn("python3-cryptography", job)
+        self.assertNotIn("python3-cryptography", job)
         steps = re.split(r"(?m)^      - ", job)[1:]
         rehearsal = next(step for step in steps if "id: rehearsal" in step)
         commands = re.findall(r"scripts/([\w-]+\.(?:sh|py))", rehearsal)
@@ -1437,9 +1437,9 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertNotRegex(step, r"runner\.environment|secrets\.|GH_TOKEN|GITHUB_TOKEN")
         self.assertIn('scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")', step)
         self.assertIn('trap \'rm -rf -- "$scratch"\' EXIT', step)
-        self.assertIn("if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then",
-                      step)
-        self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography", step)
+        self.assertIn("if ! command -v bwrap >/dev/null; then", step)
+        self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap\n", step)
+        self.assertNotIn("cryptography", step)
         self.assertIn('"$1" --unshare-net --ro-bind / / --clearenv', step)
         self.assertIn('if ! probe "$(command -v bwrap)"; then', step)
         self.assertIn('$(/usr/bin/id -u) == "$1" && $(/usr/bin/id -g) == "$2"', step)

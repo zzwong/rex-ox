@@ -14,7 +14,7 @@ import sys
 from zipfile import BadZipFile, ZipFile, ZIP_STORED
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from release_discovery_trust import _blob_leaf, _verified_source_commit, _x509_reader
+from release_discovery_trust import _blob_leaf, _verified_source_commit
 from release_manifest import COMMIT, DEB_ARCH, MAX_BYTES, SHA256, VERSION, deb_manifest_name, manifest_name, parse_deb_manifest, parse_manifest
 from release_verify import (
     BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES, _json_object, _read_bounded,
@@ -44,10 +44,6 @@ def trusted_root():
     root = _read_bounded(ROOT, MAX_TRUSTED_ROOT_BYTES, "trusted root")
     if digest(root) != ROOT_SHA256:
         raise ValueError("The Sigstore trusted root does not match the reviewed SHA-256.")
-    try:
-        _x509_reader()
-    except ValueError:
-        raise ValueError("Proof checks need the system Python cryptography package.") from None
     return root
 
 

@@ -9,8 +9,8 @@ import re
 from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_manifest
 from release_verify import (BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES,
                             PRODUCTION_OWNER_ID, PRODUCTION_REPOSITORY, PRODUCTION_REPOSITORY_ID,
-                            PRODUCTION_RUNNER_ENVIRONMENT, MissingPrerequisite, _check_cosign, _json_object,
-                            _require_blob_proof, _verify_blob_signature, asset_record, pinned_cosign)
+                            PRODUCTION_RUNNER_ENVIRONMENT, _check_cosign, _json_object, _require_blob_proof,
+                            _verify_blob_signature, asset_record, pinned_cosign)
 
 
 DISCOVERY_POLICY_ID = "sigstore-discovery-v1"
@@ -133,29 +133,89 @@ def _der_utf8(text):
     return bytes((0x0c, 0x80 | width)) + size.to_bytes(width, "big") + data
 
 
-def _x509_reader():
-    try:
-        # The system package is optional at runtime and is not a dependency here.
-        from cryptography import x509  # ty: ignore[import-not-found]
-    except ImportError:
-        raise MissingPrerequisite("cryptography_unavailable", "Release verification needs the system Python "
-                                  "cryptography package. Install it and try again.") from None
-    return x509
+def _der(data, offset, tag):
+    """Return the contents of the DER element with this tag at offset, and the offset after it."""
+    if data[offset:offset + 1] != bytes((tag,)) or offset + 2 > len(data):
+        raise ValueError
+    size, start = data[offset + 1], offset + 2
+    if size & 0x80:
+        width = size & 0x7f
+        # Indefinite, zero-padded and needlessly long forms are not DER.
+        if width == 0 or start + width > len(data) or data[start] == 0:
+            raise ValueError
+        size = int.from_bytes(data[start:start + width], "big")
+        start += width
+        if size < 0x80:
+            raise ValueError
+    if start + size > len(data):
+        raise ValueError
+    return data[start:start + size], start + size
+
+
+def _oid_text(data):
+    arcs, arc = [], 0
+    for byte in data:
+        if arc == 0 and byte == 0x80:
+            raise ValueError
+        arc = arc << 7 | byte & 0x7f
+        if not byte & 0x80:
+            arcs.append(arc)
+            arc = 0
+    if not arcs or data[-1] & 0x80:
+        raise ValueError
+    first = min(arcs[0] // 40, 2)
+    return ".".join(map(str, (first, arcs[0] - 40 * first, *arcs[1:])))
+
+
+def _extension_values(leaf):
+    """Return each X.509 v3 extension's raw extnValue bytes by dotted OID.
+
+    This checks DER framing down to the extensions only. It does not check
+    the signature, names or key; Cosign authenticates the certificate.
+    """
+    cert, end = _der(leaf, 0, 0x30)
+    tbs, offset = _der(cert, 0, 0x30)
+    _, offset = _der(cert, offset, 0x30)  # signatureAlgorithm
+    _, offset = _der(cert, offset, 0x03)  # signatureValue
+    version, position = _der(tbs, 0, 0xa0)
+    if end != len(leaf) or offset != len(cert) or version != b"\x02\x01\x02":
+        raise ValueError
+    # Serial number, signature, issuer, validity, subject and public key.
+    for tag in (0x02, 0x30, 0x30, 0x30, 0x30, 0x30):
+        _, position = _der(tbs, position, tag)
+    for tag in (0x81, 0x82):  # Optional issuer and subject unique IDs.
+        if tbs[position:position + 1] == bytes((tag,)):
+            _, position = _der(tbs, position, tag)
+    explicit, position = _der(tbs, position, 0xa3)
+    extensions, end = _der(explicit, 0, 0x30)
+    if position != len(tbs) or end != len(explicit):
+        raise ValueError
+    values, position = {}, 0
+    while position < len(extensions):
+        extension, position = _der(extensions, position, 0x30)
+        oid, offset = _der(extension, 0, 0x06)
+        if extension[offset:offset + 1] == b"\x01":
+            # DER omits a false critical flag and spells true as 0xff.
+            critical, offset = _der(extension, offset, 0x01)
+            if critical != b"\xff":
+                raise ValueError
+        value, offset = _der(extension, offset, 0x04)
+        oid = _oid_text(oid)
+        if offset != len(extension) or oid in values:
+            raise ValueError
+        values[oid] = value
+    return values
 
 
 def require_discovery_prerequisites(*, search_path=None):
     """Check local dependencies without running Cosign or writing a snapshot."""
     _check_cosign(search_path=search_path)
-    _x509_reader()
 
 
 def _verified_source_commit(leaf, repository, ref):
     # Read exact Fulcio claims; callers must also authenticate the leaf with Cosign.
-    x509 = _x509_reader()
     try:
-        cert = x509.load_der_x509_certificate(leaf)
-        claims = {ext.oid.dotted_string: ext.value.value for ext in cert.extensions
-                  if isinstance(ext.value, x509.UnrecognizedExtension)}
+        claims = _extension_values(leaf)
         for modern, legacy, expected, raw in (
             (8, 1, GITHUB_ACTIONS_ISSUER, GITHUB_ACTIONS_ISSUER),
             (12, 5, f"https://github.com/{repository}", repository),
@@ -178,7 +238,7 @@ def _verified_source_commit(leaf, repository, ref):
         commit = source[2:]
         if claims.get(f"{FULCIO_OID}.3", commit) != commit:
             raise ValueError
-    except (ValueError, KeyError, x509.DuplicateExtension, x509.InvalidVersion, x509.UnsupportedGeneralNameType):
+    except (ValueError, KeyError):
         raise ValueError(BUNDLE_ERROR) from None
     return commit.decode("ascii")
 

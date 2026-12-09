@@ -107,11 +107,10 @@ and both ELF files, uses the producing commit's Debian control and AppStream
 metadata, and runs `dpkg-shlibdeps` against the native builder's Ubuntu
 24.04 metadata. It does not build, run or strip the clients.
 
-Install Podman and `python3-cryptography`. Set `deb_arch` to `amd64` or
-`arm64` to match the builder. From the candidate checkout, fetch and
-verify the baseline into `OUTPUT_DIR`. The command also fetches the
-baseline tag for the AppStream check. Put the matching candidate tarball
-and `.deb` in the same directory.
+Install Podman. Set `deb_arch` to `amd64` or `arm64` to match the builder.
+From the candidate checkout, fetch and verify the baseline into
+`OUTPUT_DIR`. The command also fetches the baseline tag for the AppStream
+check. Put the matching candidate tarball and `.deb` in the same directory.
 
 ```sh
 /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch \

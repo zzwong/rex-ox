@@ -7,11 +7,12 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
-- The exact-tag installer can update a tarball install in place: `sh install-release.sh --update` installs the latest release, or the tag you name, beside the current one. `--confirm` keeps the new release and `--rollback` switches back, both offline. It also updates installs made with the `v1.1.0` and `v1.2.0` installers. Updating needs Cosign v3.1.6 and Python `cryptography`, and the installer refuses any release that is not newer than one already selected at those roots.
+- The exact-tag installer can update a tarball install in place: `sh install-release.sh --update` installs the latest release, or the tag you name, beside the current one. `--confirm` keeps the new release and `--rollback` switches back, both offline. It also updates installs made with the `v1.1.0` and `v1.2.0` installers. Updating needs Cosign v3.1.6, and the installer refuses any release that is not newer than one already selected at those roots.
 - **Start Server** in **Settings > Server** starts a stopped Rex server for This Computer after you confirm. It is offered only at the default socket after **Refresh** reports **No listener**, and only with a Rex build qualified for it (1.0.1, 1.0.2-preview.2 or 1.0.2-snapshot.3099). It never replaces anything already at the socket path.
 
 ### Changed
 
+- Release verification no longer needs the Python `cryptography` package. The exact-tag installer and the `rex-gui` update check (**Check for updates** in **About Rex Ox**) read the release certificate with the Python standard library.
 - `rex-gui` and `rex-tui` offer Rex API revisions r20 to r39, up from r20 to r31. They use r39 with Rex 1.0.2-snapshot.3099 and r37 with 1.0.2-preview.2, and still use r31 with stable 1.0.1. **Undo Close** keeps working on these servers: from r33 the clients ask Rex to hold a closed pane, tab or session for 60 seconds in the form those revisions expect.
 - `rex-gui` uses GPUI 0.3.16. Building from source needs Rust 1.100.1, which `rustup` installs from `rust-toolchain.toml`.
 - Scroll bars in `rex-gui` stay hidden until you scroll, then fade out about a second after scrolling stops. Move the pointer to a list's edge to show its scroll bar and drag it. With **Animation style** set to **Off**, scroll bars disappear without fading.

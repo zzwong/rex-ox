@@ -48,7 +48,7 @@ You trust GitHub and the project account that controls the tagged source. The in
 
 The installer verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/{tag}` in `zzwong/rex-ox` on a GitHub-hosted runner against its embedded Sigstore root. It takes the source commit from the verified certificate, checks that the signed manifest carries that commit, and checks the package against the manifest. It does not look up the live tag.
 
-Install system Python 3.11 or newer with `cryptography` and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6) (`cosign-linux-amd64` or `cosign-linux-arm64` on `PATH` as `cosign`). The installer checks Cosign's SHA-256 pin before running a private copy. Verification needs writable scratch space under `/var/tmp` that allows executables to run.
+Install system Python 3.11 or newer and [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6) (`cosign-linux-amd64` or `cosign-linux-arm64` on `PATH` as `cosign`). The installer checks Cosign's SHA-256 pin before running a private copy. Verification needs writable scratch space under `/var/tmp` that allows executables to run.
 
 ### Install a fresh tarball
 

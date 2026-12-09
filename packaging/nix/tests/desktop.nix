@@ -161,6 +161,7 @@ pkgs.testers.runNixOSTest {
         hicolor-icon-theme
         imagemagick
         jq
+        # Verifiers tagged before v1.3.0 read certificate claims with cryptography.
         (if sigstore then python3.withPackages (ps: [ ps.cryptography ]) else python3)
         tesseract
         vulkan-tools

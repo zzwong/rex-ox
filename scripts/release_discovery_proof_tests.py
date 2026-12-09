@@ -187,12 +187,12 @@ class DiscoveryCases:
                     self.discover(*self.make_discovery_release(claims=claims))
 
         from base64 import b64decode
-        from cryptography import x509
+        from release_discovery_trust import _extension_values
 
         data, proof = self.make_discovery_release(duplicate=True)
-        leaf = json.loads(proof)["verificationMaterial"]["certificate"]["rawBytes"]
-        with self.assertRaises(x509.DuplicateExtension):
-            _ = x509.load_der_x509_certificate(b64decode(leaf)).extensions
+        leaf = b64decode(json.loads(proof)["verificationMaterial"]["certificate"]["rawBytes"])
+        with self.assertRaises(ValueError):
+            _extension_values(leaf)
         with self.assertRaisesRegex(ValueError, "proof could not be verified"):
             self.discover(data, proof)
 
