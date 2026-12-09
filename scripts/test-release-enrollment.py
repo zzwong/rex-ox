@@ -27,7 +27,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent
 GEN = runpy.run_path(str(SCRIPTS / "test-release-generations.py"))
 SIGNED = GEN["signed"]
-from recovery_release import recovery_bytes, render, reviewed_recovery_digests
+from recovery_release import module_sources, recovery_bytes, render, reviewed_recovery_digests
 from release_discovery_trust import DiscoveryTrust, DiscoveredRelease, discovery_policy_identity
 import release_enrollment as enrollment
 import release_generations as generations
@@ -2129,7 +2129,7 @@ verify.datetime = AfterExpiry
 
 if __name__ == "__main__":''')
         installer = self.root / "original.sh"
-        installer.write_bytes(render(template, inputs | status_sources(inputs)))
+        installer.write_bytes(render(template, inputs | status_sources(inputs) | module_sources(("release_update_feed",))))
         tools = self.root / "offline-tools"
         tools.mkdir()
         (tools / "python3").symlink_to(sys.executable)
