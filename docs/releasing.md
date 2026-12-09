@@ -770,12 +770,15 @@ If the subkey leaks, or you lose the secret:
    ```
 
 2. On the offline machine, repeat step 1 of
-   [Create the archive key](#create-the-archive-key). Then import the
-   backup, remove the passphrase and list the keys:
+   [Create the archive key](#create-the-archive-key). Set `backup` to the
+   backup directory on one drive. Import the backup and its revocation
+   certificate, remove the passphrase and list the keys:
 
    ```sh
    gpg --pinentry-mode loopback --import "$backup/archive-key-secret.asc"
    fpr=$(cat -- "$backup/fingerprint.txt")
+   mkdir -- "$GNUPGHOME/openpgp-revocs.d"
+   cp -- "$backup/$fpr.rev" "$GNUPGHOME/openpgp-revocs.d/"
    gpg --pinentry-mode loopback --passwd "$fpr"
    gpg --list-keys --with-subkey-fingerprints "$fpr"
    ```
