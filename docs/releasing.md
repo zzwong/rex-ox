@@ -618,9 +618,9 @@ step 1 and keep it offline until step 6.
        --expect "$ceremony/check.sha256" "$check"
    ```
 
-   The `grep` count must be `2`: both keys are version 4 Ed25519 keys. The
-   last command must print `Signed and verified` with the three index
-   paths. It runs the checks the signing job runs: the export holds no
+   The `grep` count is the number of keys, `2` for a new key, and every
+   key must be a version 4 Ed25519 key. The last command must print
+   `Signed and verified` with the three index paths. It runs the checks the signing job runs: the export holds no
    primary secret key, needs no passphrase and signs as the certificate's
    key.
 
@@ -780,10 +780,10 @@ If the subkey leaks, or you lose the secret:
    gpg --list-keys --with-subkey-fingerprints "$fpr"
    ```
 
-   At the `--passwd` prompts, enter the current passphrase, then an empty
-   new passphrase, and confirm that you want no passphrase. Set `old` to
-   the fingerprint under the `sub` line of the subkey to revoke, then
-   revoke it and add a new subkey:
+   The import asks for the passphrase. `--passwd` asks for it again, then
+   for a new passphrase once for each key: press Enter at each of those
+   prompts to leave the keys without one. Set `old` to the fingerprint
+   under the `sub` line, then revoke that subkey and add a new one:
 
    ```sh
    gpg --edit-key "$fpr" "key $old" revkey save
@@ -792,9 +792,10 @@ If the subkey leaks, or you lose the secret:
    ```
 
    Answer `y` to revoke, choose reason `1` (key has been compromised) or
-   `3` (key is no longer used), and confirm. Then continue from step 3 of
-   [Create the archive key](#create-the-archive-key) to the end. The new
-   backups replace the old ones.
+   `3` (key is no longer used), press Enter at the description prompt and
+   answer `y` again. Then continue from step 3 of
+   [Create the archive key](#create-the-archive-key) to the end, with new
+   `backup` paths. The new backups replace the old ones.
 3. The primary fingerprint stays the same. In the pull request that
    commits the new certificate, `config.json` does not change. Dispatch
    the workflow on `main` and approve it.
@@ -814,6 +815,9 @@ fpr=$(cat -- "$backup/fingerprint.txt")
 gpg --import "$backup/rex-ox-archive-key.asc"
 sed 's/^:-----BEGIN/-----BEGIN/' "$backup/$fpr.rev" | gpg --import
 gpg --armor --export "$fpr" > revoked-archive-key.asc
+gpgconf --kill gpg-agent
+rm -rf -- "$GNUPGHOME"
+unset GNUPGHOME
 ```
 
 Advisory text, with the date, reason and new fingerprint filled in:
