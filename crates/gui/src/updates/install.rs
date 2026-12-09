@@ -2,7 +2,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, File},
-    io::{self, Read, Seek, Write},
+    io::{self, PipeWriter, Read, Seek, Write},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
@@ -21,6 +21,8 @@ use rustix::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::progress::{self, Progress};
+
 mod notice_method;
 
 const PYTHON: &str = "/usr/bin/python3";
@@ -29,6 +31,13 @@ const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/install-status.p
 const MAX_RESPONSE: usize = 16 * 1024;
 const MAX_LAUNCH_PATH: usize = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
+/// An install fails here only after this long without a progress record. It
+/// covers the longest quiet step: the metadata check and Cosign before the
+/// download, or staging and sealing after it.
+const INSTALL_QUIET: Duration = Duration::from_secs(300);
+/// The longest an install may run while progress keeps arriving: the helper's
+/// `ARCHIVE_SECONDS` plus a quiet window on each side of the download.
+const INSTALL_LIMIT: Duration = Duration::from_secs(2 * 60 * 60 + 2 * 300);
 const RESTORE: &str = ".rex-ox-releases-v1/recovery-v1.sh";
 const INSTALLER: &str = "install-release.sh";
 // The recovery scripts the v1.1.0 and v1.2.0 installers wrote refuse a store
@@ -55,8 +64,14 @@ pub(super) fn query(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let identity = sealed_file("rex-update-identity", &serde_json::to_vec(expected)?)?;
-    let check = RequestFds { mode: "--check-fd", request: identity, lock: Some(lock.try_clone()?), cancel: None };
-    fenced_reply(python, HELPER, image, check, file_id, Duration::from_secs(65), Some(cancelled))
+    let check = RequestFds {
+        mode: "--check-fd",
+        request: identity,
+        lock: Some(lock.try_clone()?),
+        cancel: None,
+        progress: None,
+    };
+    fenced_reply(python, HELPER, image, check, file_id, Duration::from_secs(65), Some(cancelled), None)
 }
 
 pub(super) struct FencedReply {
@@ -78,6 +93,24 @@ impl FencedHelper {
     }
 }
 
+/// Lets a helper that reports progress run past its first deadline.
+struct Watch<'a> {
+    reader: progress::Reader,
+    report: &'a mut dyn FnMut(Progress),
+    quiet: Duration,
+    limit: Instant,
+}
+
+impl Watch<'_> {
+    fn poll(&mut self, deadline: &mut Instant) {
+        if let Some(progress) = self.reader.drain() {
+            (self.report)(progress);
+            *deadline = (*deadline).max(Instant::now() + self.quiet).min(self.limit);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn fenced_reply(
     python: &str,
     program: &[u8],
@@ -86,13 +119,14 @@ fn fenced_reply(
     file_id: FileId,
     timeout: Duration,
     cancelled: Option<&AtomicBool>,
+    mut watch: Option<Watch>,
 ) -> io::Result<(FencedHelper, FencedReply)> {
     let (mut publication, channel) = UnixStream::pair()?;
     publication.set_nonblocking(true)?;
     let stdout = Stdio::from(OwnedFd::from(channel));
     let mut child = spawn_helper(python, program, image, stdout, Some(request), cancelled)?;
-    let deadline = Instant::now() + timeout;
-    match read_payload(&mut publication, deadline, cancelled) {
+    let mut deadline = Instant::now() + timeout;
+    match read_payload(&mut publication, &mut deadline, cancelled, watch.as_mut()) {
         Ok(bytes) => Ok((FencedHelper { child, deadline }, FencedReply { bytes, file_id, publication })),
         Err(error) => {
             stop_helper(&mut child, true);
@@ -171,6 +205,7 @@ struct RequestFds {
     request: File,
     lock: Option<File>,
     cancel: Option<File>,
+    progress: Option<PipeWriter>,
 }
 
 fn request_target(expected: &Identity) -> io::Result<(File, FileId, &'static str)> {
@@ -186,6 +221,7 @@ pub(super) fn mutate(
     request: impl Serialize,
     expected: &Identity,
     cancel: Option<File>,
+    report: Option<&mut dyn FnMut(Progress)>,
 ) -> io::Result<(FencedHelper, FencedReply)> {
     let (image, file_id, python) = request_target(expected)?;
     let bytes = serde_json::to_vec(&request)?;
@@ -193,14 +229,22 @@ pub(super) fn mutate(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let request = sealed_file("rex-update-request", &bytes)?;
-    let timeout = if mode == "--apply-fd" { Duration::from_secs(300) } else { Duration::from_secs(45) };
-    fenced_reply(python, HELPER, image, RequestFds { mode, request, lock: None, cancel }, file_id, timeout, None)
+    let (timeout, watch, progress) = match report {
+        Some(report) => {
+            let (reader, writer) = progress::Reader::new()?;
+            let limit = Instant::now() + INSTALL_LIMIT;
+            (INSTALL_QUIET, Some(Watch { reader, report, quiet: INSTALL_QUIET, limit }), Some(writer))
+        }
+        None => (Duration::from_secs(45), None, None),
+    };
+    let fds = RequestFds { mode, request, lock: None, cancel, progress };
+    fenced_reply(python, HELPER, image, fds, file_id, timeout, None, watch)
 }
 
 pub(super) fn restart_target<T: serde::de::DeserializeOwned>(expected: &Identity) -> io::Result<T> {
     let (image, _, python) = request_target(expected)?;
     let request = sealed_file("rex-restart-request", &serde_json::to_vec(expected)?)?;
-    let fds = RequestFds { mode: "--restart-fd", request, lock: None, cancel: None };
+    let fds = RequestFds { mode: "--restart-fd", request, lock: None, cancel: None, progress: None };
     let reply = run_helper(python, HELPER, image, TIMEOUT, Some(fds), None)?;
     serde_json::from_slice(&reply).map_err(io::Error::other)
 }
@@ -218,7 +262,7 @@ fn run_helper(
     let result: io::Result<_> = (|| {
         let mut pipe = child.stdout.take().expect("piped stdout");
         fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
-        let bytes = read_payload(&mut pipe, deadline, cancelled)?;
+        let bytes = read_payload(&mut pipe, &mut { deadline }, cancelled, None)?;
         let status = wait_until(&mut child, deadline, cancelled)?;
         Ok(status.success().then_some(bytes))
     })();
@@ -267,6 +311,9 @@ fn spawn_helper(
         if let Some(cancel) = &call.cancel {
             command.args(["--cancel-fd", &cancel.as_raw_fd().to_string()]);
         }
+        if let Some(progress) = &call.progress {
+            command.args(["--progress-fd", &progress.as_raw_fd().to_string()]);
+        }
         if matches!(call.mode, "--apply-fd" | "--select-fd") {
             let home = env::var_os("HOME").ok_or(io::ErrorKind::InvalidInput)?;
             command.env("HOME", home);
@@ -284,6 +331,9 @@ fn spawn_helper(
                 fcntl_setfd(&call.request, FdFlags::empty())?;
                 if let Some(cancel) = &call.cancel {
                     fcntl_setfd(cancel, FdFlags::empty())?;
+                }
+                if let Some(progress) = &call.progress {
+                    fcntl_setfd(progress, FdFlags::empty())?;
                 }
                 // The helper must keep the flock even if the GUI process dies.
                 if let Some(lock) = &call.lock {
@@ -315,10 +365,18 @@ fn stop_helper(child: &mut Child, unwind: bool) {
     let _ = child.wait();
 }
 
-fn read_payload(pipe: &mut impl Read, deadline: Instant, cancelled: Option<&AtomicBool>) -> io::Result<Vec<u8>> {
+fn read_payload(
+    pipe: &mut impl Read,
+    deadline: &mut Instant,
+    cancelled: Option<&AtomicBool>,
+    mut watch: Option<&mut Watch>,
+) -> io::Result<Vec<u8>> {
     let mut response = Vec::new();
     let mut buffer = [0; 4096];
-    until(deadline, cancelled, || {
+    until(deadline, cancelled, |deadline| {
+        if let Some(watch) = watch.as_mut() {
+            watch.poll(deadline);
+        }
         loop {
             match pipe.read(&mut buffer)? {
                 0 => return Ok(Some(std::mem::take(&mut response))),
@@ -329,20 +387,20 @@ fn read_payload(pipe: &mut impl Read, deadline: Instant, cancelled: Option<&Atom
     })
 }
 
-fn wait_until(child: &mut Child, deadline: Instant, cancelled: Option<&AtomicBool>) -> io::Result<ExitStatus> {
-    until(deadline, cancelled, || child.try_wait())
+fn wait_until(child: &mut Child, mut deadline: Instant, cancelled: Option<&AtomicBool>) -> io::Result<ExitStatus> {
+    until(&mut deadline, cancelled, |_| child.try_wait())
 }
 
 fn until<T>(
-    deadline: Instant,
+    deadline: &mut Instant,
     cancelled: Option<&AtomicBool>,
-    mut step: impl FnMut() -> io::Result<Option<T>>,
+    mut step: impl FnMut(&mut Instant) -> io::Result<Option<T>>,
 ) -> io::Result<T> {
-    while Instant::now() < deadline {
+    while Instant::now() < *deadline {
         if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        match step() {
+        match step(deadline) {
             Ok(Some(value)) => return Ok(value),
             Ok(None) => (),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -1057,10 +1115,12 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
                 request: sealed_file("rex-test-reply", &serde_json::to_vec(report).unwrap()).unwrap(),
                 lock: Some(tempfile::tempfile().unwrap()),
                 cancel: None,
+                progress: None,
             },
             FileId { device: 1, inode: 4 },
             Duration::from_secs(65),
             Some(cancelled),
+            None,
         )
         .unwrap()
     }
@@ -1332,6 +1392,7 @@ with os.fdopen(int(sys.argv[4]), 'rb') as stream:
             request: sealed_file("rex-test-identity", &identity).unwrap(),
             lock: Some(tempfile::tempfile().unwrap()),
             cancel: None,
+            progress: None,
         };
         let cancelled = AtomicBool::new(false);
         let reply = run_helper(PYTHON, code, image, TIMEOUT, Some(check), Some(&cancelled)).unwrap();
@@ -1366,6 +1427,7 @@ finally:
             request: sealed_file("rex-test-identity", marker.as_os_str().as_encoded_bytes()).unwrap(),
             lock: Some(lock),
             cancel: None,
+            progress: None,
         };
         let cancelled = AtomicBool::new(false);
         std::thread::scope(|scope| {
@@ -1482,6 +1544,84 @@ finally:
                 .unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
         }
+    }
+
+    /// Runs `code` as an install helper with a progress pipe, a `timeout`
+    /// first deadline, and the same quiet window after each record.
+    fn watched_install(code: &str, timeout: Duration, limit: Duration) -> (io::Result<Vec<u8>>, Vec<Progress>) {
+        let (reader, writer) = progress::Reader::new().unwrap();
+        let mut seen = Vec::new();
+        let mut report = |progress| seen.push(progress);
+        let watch = Watch { reader, report: &mut report, quiet: timeout, limit: Instant::now() + limit };
+        let request = RequestFds {
+            mode: "--apply-fd",
+            request: sealed_file("rex-test-request", b"{}").unwrap(),
+            lock: None,
+            cancel: None,
+            progress: Some(writer),
+        };
+        let image = File::open("/proc/self/exe").unwrap();
+        let result = fenced_reply(
+            PYTHON,
+            code.as_bytes(),
+            image,
+            request,
+            FileId { device: 1, inode: 4 },
+            timeout,
+            None,
+            Some(watch),
+        )
+        .map(|(helper, reply)| {
+            helper.finish(None);
+            reply.bytes
+        });
+        (result, seen)
+    }
+
+    const PACED_HELPER: &str = r#"
+import os, struct, sys, time
+assert sys.argv[5:6] == ['--progress-fd']
+fd = int(sys.argv[6])
+records = RECORDS
+for done in range(1, 13):
+    os.write(fd, records(done))
+    time.sleep(0.1)
+sys.stdout.write('{"reply": {"kind": "failed"}, "publish_by_ns": null}')
+"#;
+
+    fn paced_helper(records: &str) -> String {
+        PACED_HELPER.replace("RECORDS", records)
+    }
+
+    #[test]
+    fn install_progress_keeps_the_helper_alive_past_its_first_deadline() {
+        let code = paced_helper("lambda done: struct.pack('<4sIQQ', b'RXP1', 1, done * 1000, 12000)");
+        let (reply, seen) = watched_install(&code, Duration::from_millis(400), Duration::from_secs(30));
+        assert_eq!(reply.unwrap(), br#"{"reply": {"kind": "failed"}, "publish_by_ns": null}"#);
+        assert!(seen.len() > 3, "{seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[0].done < pair[1].done), "{seen:?}");
+        assert!(seen.iter().all(|p| p.phase == progress::Phase::Downloading && p.total == Some(12000)));
+    }
+
+    #[test]
+    fn hostile_or_stalled_progress_does_not_extend_the_deadline() {
+        for records in [
+            "lambda done: b'garbage!' * 3",
+            "lambda done: struct.pack('<4sIQQ', b'RXP1', 1, 1000, 12000)",
+            "lambda done: struct.pack('<4sIQQ', b'RXP1', 1, 13000 - done, 12000)",
+            "lambda done: struct.pack('<4sIQQ', b'RXP1', 7, done, 12000)",
+        ] {
+            let started = Instant::now();
+            let (reply, seen) =
+                watched_install(&paced_helper(records), Duration::from_millis(400), Duration::from_secs(30));
+            assert_eq!(reply.unwrap_err().kind(), io::ErrorKind::TimedOut, "{records}");
+            assert!(started.elapsed() < Duration::from_secs(1), "{records}");
+            assert!(seen.len() <= 1, "{records}: {seen:?}");
+        }
+        // Moving progress still stops at the overall limit.
+        let moving = paced_helper("lambda done: struct.pack('<4sIQQ', b'RXP1', 1, done * 1000, 12000)");
+        let (reply, _) = watched_install(&moving, Duration::from_millis(400), Duration::from_millis(700));
+        assert_eq!(reply.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

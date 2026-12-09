@@ -150,6 +150,20 @@ const UNAVAILABLE: &str = "Couldn't check for updates. Reopen About Rex Ox and t
 const FAILED: &str = "Couldn't verify this release. Nothing was installed.";
 const TIMED_OUT: &str = "The check took too long. Try again.";
 
+/// Hold the next check until the feed's retry time, as a limited check would.
+pub(super) fn defer_checks(retry_at: u64) {
+    if let Ok(mut retry_until) = RETRY_UNTIL.try_lock() {
+        *retry_until = Instant::now().checked_add(retry_delay(retry_at));
+    }
+}
+
+fn retry_delay(retry_at: u64) -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    // The feed can withhold releases, but a bad clock or malformed rate
+    // limit must not overflow a monotonic deadline.
+    Duration::from_secs(retry_at.saturating_sub(now).max(1))
+}
+
 fn wait_message(delay: Duration) -> Outcome {
     let seconds = delay.as_secs().max(1);
     let (amount, unit) = if seconds < 60 {
@@ -290,10 +304,7 @@ fn checked_reply(expected: Arc<Status>, reply: install::FencedReply, retry_until
         ResultKind::Offline => Outcome::text("Couldn't reach GitHub. Check your connection and try again."),
         ResultKind::TimedOut => Outcome::text(TIMED_OUT),
         ResultKind::RateLimited { retry_at } => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-            // The feed can withhold releases, but a bad clock or malformed rate
-            // limit must not overflow a monotonic deadline.
-            let delay = Duration::from_secs(retry_at.saturating_sub(now).max(1));
+            let delay = retry_delay(retry_at);
             *retry_until = Instant::now().checked_add(delay);
             wait_message(delay)
         }

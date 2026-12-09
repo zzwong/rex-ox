@@ -290,7 +290,7 @@ fn package_output(command: &mut Command) -> Option<Vec<u8>> {
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut pipe = child.stdout.take().expect("piped stdout");
         fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
-        let data = read_payload(&mut pipe, deadline, None)?;
+        let data = read_payload(&mut pipe, &mut { deadline }, None, None)?;
         let status = wait_until(&mut child, deadline, None)?;
         Ok(status.success().then_some(data))
     })();

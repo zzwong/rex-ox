@@ -70,6 +70,9 @@ pub struct AboutWindow {
     expiry: Option<Task<()>>,
     mutation: Option<Task<()>>,
     cancel_install: Option<updates::apply::CancelInstall>,
+    /// The version being installed and the helper's latest progress record.
+    install_progress: Option<(String, Option<updates::progress::Progress>)>,
+    _progress_task: Option<Task<()>>,
     mutation_message: &'static str,
     refresh_required: bool,
     confirm_restart: bool,
@@ -119,6 +122,8 @@ impl AboutWindow {
             expiry: None,
             mutation: None,
             cancel_install: None,
+            install_progress: None,
+            _progress_task: None,
             mutation_message: "",
             refresh_required: false,
             confirm_restart: false,
@@ -201,10 +206,10 @@ impl AboutWindow {
             return;
         }
         let Some(updates::Outcome::Available(offer)) = self.outcome.take() else { return };
-        if offer.version(status, Instant::now()).is_none() {
+        let Some(version) = offer.version(status, Instant::now()).map(str::to_owned) else {
             self.set_outcome(updates::Outcome::expired(), cx);
             return;
-        }
+        };
         self.expiry = None;
         let Ok(cancel) = updates::apply::CancelInstall::new() else {
             self.mutation_message = "Couldn't start the install. Check again and try again.";
@@ -212,9 +217,36 @@ impl AboutWindow {
             return;
         };
         self.cancel_install = Some(cancel.clone());
+        // The helper thread only queues records; this task applies them between frames.
+        let (progress, mut records) = futures::channel::mpsc::unbounded();
+        self.install_progress = Some((version, None));
+        self._progress_task = Some(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(record) = records.next().await {
+                let updated = this.update(cx, |about, cx| {
+                    if let Some((_, latest)) = &mut about.install_progress {
+                        *latest = Some(record);
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        }));
         self.run_mutation("Installing update…", window, cx, move |deliver| {
-            updates::apply::apply(offer, cancel, deliver)
+            updates::apply::apply(offer, cancel, move |record| drop(progress.unbounded_send(record)), deliver)
         });
+    }
+
+    /// The download line while the helper reports a known size.
+    fn install_progress_message(&self) -> Option<String> {
+        if self.cancel_install.as_ref()?.canceled() {
+            return None;
+        }
+        let (version, Some(progress)) = self.install_progress.as_ref()? else { return None };
+        let (done, total) = progress.download_megabytes()?;
+        Some(format!("Downloading version {version}… {done} of {total} MB"))
     }
 
     fn select_release(&mut self, selection: updates::apply::Select, window: &mut Window, cx: &mut Context<Self>) {
@@ -250,6 +282,8 @@ impl AboutWindow {
             let _ = this.update_in(cx, |about, window, cx| {
                 about.mutation = None;
                 about.cancel_install = None;
+                about.install_progress = None;
+                about._progress_task = None;
                 let mut previous = None;
                 if !result.publish(|result| {
                     about.mutation_message = result.message;
@@ -436,7 +470,9 @@ impl AboutWindow {
         let InstallGuidance::Ready(status) = &self.install else { return None };
         let restart = status.needs_restart() && !self.refresh_required && !self.manual_restart;
         let blocked = restart.then(|| updates::restart::blocked(cx)).flatten();
-        let message = if !self.mutation_message.is_empty() {
+        let message = if let Some(progress) = self.install_progress_message() {
+            progress
+        } else if !self.mutation_message.is_empty() {
             self.mutation_message.to_owned()
         } else if let Some(version) = status.selected_version().filter(|_| restart) {
             format!("Version {version} is installed. {RESTART_REX_OX} to use it. Your sessions keep running.")
@@ -1256,6 +1292,36 @@ mod tests {
         handle.update(&mut app, |about, _, _| {
             assert!(matches!(about.outcome.as_ref(), Some(updates::Outcome::Message(message)) if message.contains("expired")));
         }).unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn install_progress_shows_downloaded_megabytes_until_canceled() {
+        use updates::progress::{Phase, Progress};
+        let mut app = TestAppContext::single();
+        let handle = app.add_window(|window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            AboutWindow::new(report, Theme::kiln(), window, cx)
+        });
+        handle
+            .update(&mut app, |about, _, _| {
+                let cancel = updates::apply::CancelInstall::new().unwrap();
+                about.cancel_install = Some(cancel.clone());
+                about.install_progress = Some(("1.2.5".into(), None));
+                assert_eq!(about.install_progress_message(), None);
+                let downloading = Progress { phase: Phase::Downloading, done: 2_600_000, total: Some(48_200_000) };
+                about.install_progress = Some(("1.2.5".into(), Some(downloading)));
+                assert_eq!(about.install_progress_message().as_deref(), Some("Downloading version 1.2.5… 3 of 48 MB"));
+                for other in
+                    [Progress { total: None, ..downloading }, Progress { phase: Phase::Verifying, ..downloading }]
+                {
+                    about.install_progress = Some(("1.2.5".into(), Some(other)));
+                    assert_eq!(about.install_progress_message(), None);
+                }
+                about.install_progress = Some(("1.2.5".into(), Some(downloading)));
+                cancel.cancel();
+                assert_eq!(about.install_progress_message(), None);
+            })
+            .unwrap();
     }
 
     #[::core::prelude::v1::test]
