@@ -60,9 +60,8 @@ def gnupg_home():
         shutil.rmtree(home, ignore_errors=True)
 
 
-def gpg(home, *args, data=None, check=True):
-    return run(["gpg", "--homedir", str(home), "--batch", "--no-tty", "--with-colons", *args],
-               home=home, data=data, check=check)
+def gpg(home, *args, data=None):
+    return run(["gpg", "--homedir", str(home), "--batch", "--no-tty", "--with-colons", *args], home=home, data=data)
 
 
 def certificate_fingerprint(certificate, home):
@@ -150,6 +149,9 @@ def sign_tree(directory, secret_key, certificate, fingerprint, *, expect=None):
                 gpg(home, *sign, "--clearsign", "--output", str(directory / inline), source)
             gpg(home, *sign, "--armor", "--detach-sign", "--output", str(directory / detached), source)
     verify_tree(directory, certificate, fingerprint)
+    # The signatures cover the files as they are now; they must still be the approved ones.
+    if expect is not None and digests(directory) != expect:
+        raise ValueError("The index files changed while they were signed. Discard the signatures.")
 
 
 def main():
