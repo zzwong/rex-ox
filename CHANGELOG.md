@@ -5,21 +5,26 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
 ### Added
 
-- Sidebar tab hover cards show live program status and nested tasks by pane. Panes without reports still show the program and working directory.
-- Install or upgrade both clients with the one-line installer in the README.
-- The one-line installer uses native packages on AArch64 Ubuntu, Debian, and Fedora. Fedora Atomic and older AArch64 releases without a native package still use a per-user tarball.
-- Program icons use wide, rounded tiles in tabs, the sidebar, pane headers and **Go to Anything**. **Use color for tab icons** gives each program its own gradient and switches to a neutral tile when color is off. Rex Ox recognizes 126 more terminal programs.
-- Run `install.sh --update` to upgrade an existing install. For tarballs, it keeps the previous release so you can switch back offline with `install.sh --rollback`.
-- Linux release notes start with changes for that version and show the one-line install and package manager commands.
-- Tabs and panes use distinct shell icons for common commands such as `man`, `top` and `wget`.
-- In **Settings > Interface > Closing tabs**, choose **Keep session** under **Closing last tab** to leave the session open when you close its last tab or its program exits. **Close session** remains the default.
+- Rex Ox recognizes 126 more terminal programs. Program icons use wide, rounded tiles in tabs, the sidebar, pane headers, and **Go to Anything**. **Use color for tab icons** gives each program its own gradient and switches to a neutral tile when color is off.
+- Tabs and panes show distinct shell icons for common commands such as `man`, `top`, and `wget`.
+- Hover over a sidebar tab to see live program status and nested tasks by pane in a status popover. Panes without status reports still show the program and working directory.
 - Rex Ox shows a notice when a newer release is available, with **What's new** and, for copies from the one-line installer or the Debian or RPM package, **Copy update command**. To stop these checks, turn off **Check for updates automatically** in **Settings > General > App Version**.
+- Install or upgrade both clients with the one-line installer in the README.
+- Run `install.sh --update` to upgrade an existing install. For tarballs, it keeps the previous release so you can switch back offline with `install.sh --rollback`.
+- The one-line installer uses native packages on AArch64 Ubuntu, Debian, and Fedora. Fedora Atomic and older AArch64 releases without a native package still use a per-user tarball.
+- Choose **Keep session** under **Closing last tab** in **Settings > Interface > Closing tabs** to leave a session open when you close its last tab or its program exits. **Close session** remains the default.
+
+### Changed
+
+- Linux release notes start with changes for that version and show the one-line install and package manager commands.
 
 ### Fixed
 
-- Toolbar tab cards and the Activity card no longer open offset from their tab or row in unmaximized windows.
+- Toolbar tab cards and the **Activity** card no longer open offset from their tab or row in unmaximized windows.
 - The exact-tag installer can install a fresh tarball on Fedora beside an empty dpkg database. It refuses to install if a system package owns `rex-gui` or `rex-tui`.
 
 ## [1.1.0] - 2026-12-08
