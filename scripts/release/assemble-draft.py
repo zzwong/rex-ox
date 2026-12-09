@@ -114,7 +114,76 @@ class Draft:
     assets: tuple[Attachment, ...]
 
 
-def notes(version, commit, x86_receipt, arm_receipt):
+def changelog_sections(changelog):
+    # Split on top-level ATX headings without rewriting the Markdown in each section.
+    lines = changelog.split("\n")
+    title = None
+    fence = ""
+    comment = False
+    block_column = 0
+    list_columns = []
+    for index, raw_line in enumerate(lines):
+        line = raw_line.expandtabs(4)
+        indent = len(line) - len(line.lstrip(" "))
+        if line.strip():
+            while list_columns and indent < list_columns[-1]:
+                list_columns.pop()
+            if indent < block_column:
+                # Dedenting out of a list also ends blocks within that list.
+                fence, comment = "", False
+        if comment:
+            comment = "-->" not in line
+            continue
+        if fence:
+            marker = re.fullmatch(r" {0,3}(`{3,}|~{3,}) *", line[block_column:])
+            if marker and marker[1].startswith(fence):
+                fence = ""
+            continue
+        column = list_columns[-1] if list_columns else 0
+        while item := re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?:( {1,4})(?=\S)| *$)", line[column:]):
+            # A marker without text uses one column of padding.
+            column += item.end() if item[1] else len(item[0].rstrip()) + 1
+            list_columns.append(column)
+        content = line[column:]
+        if (marker := re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", content)) and (
+            marker[1][0] == "~" or "`" not in marker[2]
+        ):
+            fence, block_column = marker[1], column
+        elif opener := re.match(r" {0,3}<!--", content):
+            comment, block_column = "-->" not in content[opener.end():], column
+        elif column == 0 and (heading := re.fullmatch(r" {0,3}##(?: +(.*))?", content)):
+            if title is not None:
+                yield title, "\n".join(lines[body_start:index]), True
+            title = re.sub(r"(?:^| +)#+ *$", "", heading[1] or "").rstrip()
+            body_start = index + 1
+    if title is not None:
+        yield title, "\n".join(lines[body_start:]), not (fence or comment)
+
+
+def release_changes(version, commit, env):
+    # Read the admitted commit rather than the index or working tree.
+    try:
+        changelog = subprocess.check_output(
+            ["git", "cat-file", "blob", f"{commit}:CHANGELOG.md"], encoding="utf-8", stderr=subprocess.PIPE,
+            env=env | {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        raise ValueError("Could not read CHANGELOG.md at the approved source commit.") from None
+
+    heading = rf"\[{re.escape(version)}\](?:[ \t]+-[ \t]+[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})?"
+    entries = [(body, closed) for title, body, closed in changelog_sections(changelog) if re.fullmatch(heading, title)]
+    if len(entries) != 1:
+        raise ValueError(f"CHANGELOG.md must contain exactly one section for {version}.")
+    body, closed = entries[0]
+    if not closed:
+        raise ValueError(f"The CHANGELOG.md section for {version} has an unclosed code fence or comment.")
+    text = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    if not re.sub(r"^ {0,3}#{1,6}(?:[ \t]+.*)?$", "", text, flags=re.MULTILINE).strip():
+        raise ValueError(f"The CHANGELOG.md section for {version} is empty.")
+    return body.strip("\n")
+
+
+def notes(version, commit, x86_receipt, arm_receipt, changes):
     # A change to package qualification must not silently change what the notes claim.
     install_checks = {
         "x86_64": ["debian-13-deb-fresh", "debian-13-deb-upgrade", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
@@ -138,7 +207,45 @@ def notes(version, commit, x86_receipt, arm_receipt):
     tag = f"v{version}"
     recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag, version=version)
                        if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
-    return f"""These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
+    return f"""## What's new
+
+{changes}
+
+## Install
+
+The one-line command installs the latest release, which may differ from this release. It needs `curl` and `jq`. It checks the manifest signature only if Cosign is on `PATH`. To install this exact release, follow [Verify before installing](#verify-before-installing).
+
+```sh
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
+```
+
+These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
+
+To install a system package from this release, download the matching asset and [verify it](#verify-before-installing) before running the command.
+
+On Ubuntu 24.04 or Debian 13 (x86-64):
+
+```sh
+sudo apt install ./{deb_package}
+```
+
+On Ubuntu 24.04 or Debian 13 (AArch64):
+
+```sh
+sudo apt install ./{arm_deb_package}
+```
+
+On Fedora 44 (x86-64):
+
+```sh
+sudo dnf install ./{rpm}
+```
+
+On Fedora 44 (AArch64):
+
+```sh
+sudo dnf install ./{arm_rpm}
+```
 
 Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` is source only.
 
@@ -185,6 +292,7 @@ The first command checks that the file matches GitHub's release attestation for 
 
 def assemble(scratch, env):
     mode, tag, version, commit = source(env)
+    changes = release_changes(version, commit, env)
     downloads = scratch / "downloads"
     handoffs = packages.read_packages(downloads / "x86", downloads / "arm", scratch, env | {"PACKAGE_SHA": commit})
     expected = proofs.documents(version)
@@ -223,7 +331,7 @@ def assemble(scratch, env):
     for asset in assets:
         asset.path.chmod(0o400)
     x86, arm = (handoff[0] for handoff in handoffs)
-    return Draft(mode, tag, commit, f"Rex Ox v{version}", notes(version, commit, x86, arm),
+    return Draft(mode, tag, commit, f"Rex Ox v{version}", notes(version, commit, x86, arm, changes),
                  tuple(sorted(assets, key=lambda asset: asset.name)))
 
 

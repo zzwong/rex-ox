@@ -21,7 +21,9 @@ Use the numeric `X.Y.Z` in `Cargo.toml` and `Cargo.lock` and the exact tag
 `vX.Y.Z`. If `Unreleased` in `CHANGELOG.md` has an Added or Changed entry,
 bump at least the minor version. In the release change, rename
 `Unreleased` to the version and date and add a fresh empty
-`## [Unreleased]` section above it. Merge that change before tagging.
+`## [Unreleased]` section above it. The release workflow uses the dated
+section for **What's new** and stops if that section is missing or empty.
+Merge that change before tagging.
 
 ## Source releases
 
