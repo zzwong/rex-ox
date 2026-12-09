@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from zipfile import ZipFile, ZipInfo
 from unittest.mock import patch
@@ -1055,6 +1056,57 @@ class DebBaselineTests(ScratchTest):
                     pin_file.write_bytes(data)
                     with self.assertRaisesRegex(ValueError, "Debian upgrade baseline"):
                         deb_baseline.load_pins("amd64")
+
+    def test_committed_baseline_pins_are_distinct_and_name_a_released_version(self):
+        import release_changelog
+
+        def unique(pairs):
+            self.assertEqual(len(dict(pairs)), len(pairs), "duplicate key")
+            return dict(pairs)
+
+        # Read the file without the loader, so a loosened loader cannot hide a duplicate key.
+        baseline = json.loads(self.raw_baseline.decode("utf-8"), object_pairs_hook=unique)
+        digests = {baseline[arch][f"{kind}_sha256"] for arch in DEB_ARCHES.values() for kind in ("deb", "tar")}
+        self.assertEqual(len(digests), 4, "each pinned asset needs its own digest")
+        version = baseline["tag"][1:]
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+        release = re.match(r"[0-9]+\.[0-9]+\.[0-9]+", workspace)[0]
+        self.assertLessEqual(tuple(map(int, version.split("."))), tuple(map(int, release.split("."))))
+        changelog = (ROOT / "CHANGELOG.md").read_text()
+        self.assertIn(version, {section for section, *_ in release_changelog.sections(changelog)})
+        dated = [label for label in re.findall(r"(?m)^## +(.+?) *$", changelog)
+                 if (section := release_changelog.SECTION.fullmatch(label)) and section[1] == version
+                 and label != f"[{version}]"]
+        self.assertEqual(len(dated), 1, f"CHANGELOG.md needs one dated section for {version}")
+
+    def test_baseline_loader_rejects_tampered_or_incomplete_pins(self):
+        import deb_baseline
+
+        baseline = self.live_baseline
+        amd64 = baseline["amd64"]
+
+        def without(mapping, key):
+            return {name: value for name, value in mapping.items() if name != key}
+
+        invalid = {
+            "truncated": self.raw_baseline[:len(self.raw_baseline) // 2],
+            "not an object": b"[]",
+            "extra key": baseline | {"note": "unreviewed"},
+            "missing commit": without(baseline, "commit"),
+            "tag without v": baseline | {"tag": baseline["tag"][1:]},
+            "tag moved without its assets": baseline | {"tag": "v9.9.9"},
+            "uppercase commit": baseline | {"commit": baseline["commit"].upper()},
+            "amd64 as a list": baseline | {"amd64": list(amd64.values())},
+            "extra amd64 key": baseline | {"amd64": amd64 | {"sig": "unreviewed"}},
+            "missing amd64 tar_sha256": baseline | {"amd64": without(amd64, "tar_sha256")},
+            "uppercase digest": baseline | {"amd64": amd64 | {"deb_sha256": amd64["deb_sha256"].upper()}},
+            "short digest": baseline | {"amd64": amd64 | {"tar_sha256": amd64["tar_sha256"][:-1]}},
+            "prefixed digest": baseline | {"amd64": amd64 | {"deb_sha256": f'sha256:{amd64["deb_sha256"]}'}},
+            "null digest": baseline | {"amd64": amd64 | {"tar_sha256": None}},
+        }
+        for case, data in invalid.items():
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, "Debian upgrade baseline"):
+                deb_baseline.load_baseline(data if isinstance(data, bytes) else json.dumps(data).encode())
 
     def test_baseline_cli_requires_a_debian_arch_for_pins_and_fetch(self):
         import deb_baseline

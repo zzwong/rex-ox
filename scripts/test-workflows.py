@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,90 @@ VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
 GATES = ROOT / "scripts/release/recipient-gates.py"
 MANIFEST_PREFIXES = ("x86", "arm", "deb", "arm-deb")
+NETWORK_TOOLS = ("gh", "curl", "wget")
+SANDBOX = None
+
+
+def setUpModule():
+    # Every step under test runs with a private HOME and XDG directories, and its
+    # PATH resolves network clients to a guard that records the call and fails.
+    # Fixture stubs still come first, so a test that wants gh supplies its own.
+    global SANDBOX
+    SANDBOX = Path(tempfile.mkdtemp(prefix="rex-ox-workflow-tests-"))
+    guard = SANDBOX / "guard"
+    guard.mkdir()
+    for tool in NETWORK_TOOLS:
+        path = guard / tool
+        path.write_text(f'''#!/bin/sh
+printf '%s\\n' "{tool} $*" >> {shlex.quote(str(SANDBOX / "network-calls"))}
+echo 'A workflow test reached the real {tool}. Give the test a fixture stub.' >&2
+exit 97
+''')
+        path.chmod(0o755)
+    for name in ("home", "config", "cache", "data", "state", "runtime", "gh"):
+        (SANDBOX / name).mkdir(mode=0o700)
+
+
+def tearDownModule():
+    shutil.rmtree(SANDBOX)
+
+
+def tool_path(*fixtures, inherit=False):
+    """Search fixture stubs, then the network guard, then system tools."""
+    system = os.environ["PATH"] if inherit else os.defpath
+    return os.pathsep.join([*map(str, fixtures), str(SANDBOX / "guard"), system])
+
+
+def run(args, env=None, *, inherit=False, **kwargs):
+    """Run a test subprocess that cannot reach the real gh or the user's dotfiles."""
+    # Bash sources ~/.bashrc when stdin is a socket and SHLVL is unset, and a
+    # user's .bashrc can put the real gh ahead of a fixture stub. No stdin and
+    # a private HOME keep startup files out.
+    inherited = {key: value for key, value in os.environ.items()
+                 if key not in {"BASH_ENV", "ENV", "GITHUB_TOKEN"} and not key.startswith("GH_")} if inherit else {}
+    env = inherited | {
+        "PATH": tool_path(inherit=True) if inherit else tool_path(),
+        "HOME": str(SANDBOX / "home"), "XDG_CONFIG_HOME": str(SANDBOX / "config"),
+        "XDG_CACHE_HOME": str(SANDBOX / "cache"), "XDG_DATA_HOME": str(SANDBOX / "data"),
+        "XDG_STATE_HOME": str(SANDBOX / "state"), "XDG_RUNTIME_DIR": str(SANDBOX / "runtime"),
+        "GH_CONFIG_DIR": str(SANDBOX / "gh"),
+    } | (env or {})
+    # Only fixture stubs, which live in temporary directories, may come before the guard.
+    scratch = Path(tempfile.gettempdir()).resolve()
+    for tool in NETWORK_TOOLS:
+        found = shutil.which(tool, path=env["PATH"])
+        if found is None or not Path(found).resolve().is_relative_to(scratch):
+            raise AssertionError(f"{tool} resolves to {found} for {args[0]}. Build the PATH with tool_path().")
+    kwargs.setdefault("stdin", subprocess.DEVNULL)
+    try:
+        return subprocess.run(args, env=env, **kwargs)
+    finally:
+        calls = SANDBOX / "network-calls"
+        if calls.exists():
+            text = calls.read_text()
+            calls.unlink()
+            raise AssertionError(f"A test subprocess ran a real network client:\n{text}")
+
+
+class SandboxTests(unittest.TestCase):
+    def test_steps_fail_loudly_when_they_reach_a_real_network_client(self):
+        for inherit in (False, True):
+            for tool in NETWORK_TOOLS:
+                with (self.subTest(inherit=inherit, tool=tool),
+                      self.assertRaisesRegex(AssertionError, rf"real network client:\n{tool} api fixture\n")):
+                    run(["bash", "-c", f"{tool} api fixture"], inherit=inherit, capture_output=True)
+        if any(shutil.which(tool, path=os.defpath) for tool in NETWORK_TOOLS):
+            for path in (os.defpath, os.pathsep.join([os.defpath, str(SANDBOX / "guard")])):
+                with self.subTest(path=path), self.assertRaisesRegex(AssertionError, "tool_path"):
+                    run(["true"], {"PATH": path})
+
+    def test_steps_get_no_stdin_and_a_private_home(self):
+        script = '[ "$(readlink /proc/$$/fd/0)" = /dev/null ] && printf "%s\\n" "$HOME" "$XDG_STATE_HOME" "$GH_CONFIG_DIR"'
+        for inherit in (False, True):
+            with self.subTest(inherit=inherit):
+                result = run(["bash", "-c", script], inherit=inherit, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.split(), [str(SANDBOX / name) for name in ("home", "state", "gh")])
 
 
 class WorkflowTests(unittest.TestCase):
@@ -86,14 +171,13 @@ case $4 in
 esac
 ''')
         gh.chmod(0o755)
-        return {"PATH": f"{temp}:{os.defpath}", "GITHUB_OUTPUT": str(Path(temp) / "output"),
+        return {"PATH": tool_path(temp), "GITHUB_OUTPUT": str(Path(temp) / "output"),
                 "GH_TOKEN": "fixture", "LATEST_RELEASE": "42:v2.3.4", "API_STATUS": "0"}
 
     def run_pages_step(self, script, env):
         output = Path(env["GITHUB_OUTPUT"])
         output.unlink(missing_ok=True)
-        result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env,
-                                capture_output=True, text=True, timeout=5)
+        result = run(["bash", "-eo", "pipefail", "-c", script], env, capture_output=True, text=True, timeout=5)
         return result, output.read_text() if output.exists() else ""
 
     def test_pages_only_admits_published_releases_and_main_dispatches(self):
@@ -182,7 +266,7 @@ printf '%s' "$TREE_ENTRY"
 exit "$TREE_STATUS"
 ''')
             git.chmod(0o755)
-            env = {"PATH": f"{temp}:{os.defpath}", "GITHUB_OUTPUT": str(Path(temp) / "output"),
+            env = {"PATH": tool_path(temp), "GITHUB_OUTPUT": str(Path(temp) / "output"),
                    "RELEASE_REF": "refs/tags/v1.1.0", "GITHUB_SHA": "a" * 40}
             for name, entry, status, fallback in (
                 ("tracked installer", f"100755 blob {'b' * 40}\tscripts/install.sh", 0, False),
@@ -216,8 +300,8 @@ exit "$TREE_STATUS"
             installer = b"#!/bin/sh\r\n# Fixture installer\r\nexit 13"
             (root / "scripts/install.sh").write_bytes(installer)
             (root / "scripts/other.sh").write_bytes(b"Not part of the site.\n")
-            subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root, check=True, timeout=5,
-                           env={"PATH": os.defpath, "RUNNER_TEMP": str(runner_temp)})
+            run(["bash", "-eo", "pipefail", "-c", script], {"RUNNER_TEMP": str(runner_temp)},
+                cwd=root, check=True, timeout=5)
             site = runner_temp / "pages"
             self.assertEqual({path.name for path in site.iterdir()}, {"install.sh", "index.html"})
             self.assertEqual((site / "install.sh").read_bytes(), installer)
@@ -225,8 +309,8 @@ exit "$TREE_STATUS"
             (root / "scripts/install.sh").unlink()
             retry_temp = root / "retry temp"
             retry_temp.mkdir()
-            result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root, timeout=5,
-                                    env={"PATH": os.defpath, "RUNNER_TEMP": str(retry_temp)}, capture_output=True)
+            result = run(["bash", "-eo", "pipefail", "-c", script], {"RUNNER_TEMP": str(retry_temp)},
+                         cwd=root, timeout=5, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((retry_temp / "pages/index.html").exists())
 
@@ -303,9 +387,9 @@ exit "$TREE_STATUS"
         self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["workflow_dispatch"])
         self.assertIn("    tags: ['v*', 'rehearsal-linux-*']", CI.read_text())
         for tag in ("v1.2.3", "rehearsal-linux-321"):
-            result = subprocess.check_output(['bash', str(ROOT / 'scripts/ci.sh'), 'scope'], text=True,
-                                             env=os.environ | {'GITHUB_EVENT_NAME': 'push',
-                                                               'GITHUB_REF': f'refs/tags/{tag}'})
+            result = run(['bash', str(ROOT / 'scripts/ci.sh'), 'scope'],
+                         {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': f'refs/tags/{tag}'},
+                         inherit=True, capture_output=True, text=True, check=True).stdout
             self.assertEqual(result, 'code=true\ndeps=true\nscope=full\nreplay=true\n')
         text = PACKAGE.read_text()
         job, steps = text.split("    steps:\n", 1)
@@ -342,7 +426,8 @@ exit "$TREE_STATUS"
         self.assertIn("    permissions: {}\n", rejected)
         self.assertNotRegex(rejected, r"\bneeds:|\buses:")
         script = textwrap.dedent(rejected.split("        run: |\n", 1)[1])
-        rejected_run = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True, timeout=5)
+        rejected_run = run(["bash", "-eo", "pipefail", "-c", script], inherit=True,
+                           capture_output=True, text=True, timeout=5)
         self.assertEqual(rejected_run.returncode, 1, rejected_run.stderr)
         self.assertIn("::error::A published release tag is only supported with nixos-desktop.", rejected_run.stdout)
         for name, selector in (("package-x86_64", "preview"), ("native-arm", "native-arm"),
@@ -468,13 +553,12 @@ fi
                     with self.subTest(arch=arch, candidate=candidate, fetch_status=status):
                         for path in (output, summary, fetch_log):
                             path.unlink(missing_ok=True)
-                        result = subprocess.run(["/bin/bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
-                                                capture_output=True, text=True, timeout=5, env={
-                                                    "PATH": f"{root}:{os.environ['PATH']}", "VERSION": candidate,
-                                                    "ARCH": arch, "DEB_ARCH": deb_arch, "REAL_DPKG": shutil.which("dpkg"),
-                                                    "BASELINE_FETCH_LOG": str(fetch_log), "FETCH_STATUS": str(status),
-                                                    "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
-                                                })
+                        result = run(["/bin/bash", "-eo", "pipefail", "-c", script], {
+                                         "PATH": tool_path(root, inherit=True), "VERSION": candidate,
+                                         "ARCH": arch, "DEB_ARCH": deb_arch, "REAL_DPKG": shutil.which("dpkg"),
+                                         "BASELINE_FETCH_LOG": str(fetch_log), "FETCH_STATUS": str(status),
+                                         "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                                     }, cwd=ROOT, capture_output=True, text=True, timeout=5)
                         self.assertEqual(result.returncode, status, result.stderr)
                         self.assertEqual(output.exists(), ready)
                         if ready:
@@ -541,15 +625,15 @@ fi
             record["rows"][0]["evidence_sha256"]["not-for-success.raw"] = proof("not-for-success.raw")
             (source / "qualification.json").write_text(json.dumps(record))
 
-            def run(dest):
-                return subprocess.run([sys.executable, "-I", "-B", script, source, root / dest],
-                                      capture_output=True, text=True, timeout=5)
+            def stage_to(dest):
+                return run([sys.executable, "-I", "-B", script, source, root / dest], inherit=True,
+                           capture_output=True, text=True, timeout=5)
 
             outside = root / "outside.txt"
             outside.write_bytes(sample)
             row = source / "ubuntu-fresh"
             (row / "extra-packages.txt").symlink_to(outside)
-            result = run("out")
+            result = stage_to("out")
             self.assertEqual(result.returncode, 0, result.stderr)
             saved = root / "out" / "ubuntu-fresh"
             self.assertFalse((saved / "extra-packages.txt").exists())
@@ -561,7 +645,7 @@ fi
             self.assertEqual((root / "out" / "qualification.json").read_bytes(),
                              (source / "qualification.json").read_bytes())
             self.assertFalse((root / "out" / "not-for-success.raw").exists())
-            self.assertNotEqual(run("out").returncode, 0)
+            self.assertNotEqual(stage_to("out").returncode, 0)
 
             target = row / "base-packages.txt"
             target.unlink()
@@ -573,22 +657,22 @@ fi
                         os.mkfifo(target)
                     else:
                         target.write_bytes(b"Changed after qualification.\n")
-                    self.assertNotEqual(run(case).returncode, 0)
+                    self.assertNotEqual(stage_to(case).returncode, 0)
                     self.assertFalse((root / case).exists())
                     target.unlink()
             proof("ubuntu-fresh/base-packages.txt")
             (row / "prompts").rename(root / "outside-prompts")
             (row / "prompts").symlink_to(root / "outside-prompts", target_is_directory=True)
-            self.assertNotEqual(run("linked-dir").returncode, 0)
+            self.assertNotEqual(stage_to("linked-dir").returncode, 0)
             self.assertFalse((root / "linked-dir").exists())
 
             (source / "qualification.json").unlink()
             os.mkfifo(row / "fifo")
             stage_failure = [sys.executable, "-I", "-B", script, "--failed", source]
-            nested = subprocess.run([*stage_failure, source / "nested"], capture_output=True, text=True, timeout=5)
+            nested = run([*stage_failure, source / "nested"], inherit=True, capture_output=True, text=True, timeout=5)
             self.assertNotEqual(nested.returncode, 0)
             self.assertFalse((source / "nested").exists())
-            result = subprocess.run([*stage_failure, root / "failure"], capture_output=True, text=True, timeout=5)
+            result = run([*stage_failure, root / "failure"], inherit=True, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             failed_row = root / "failure" / "ubuntu-fresh"
             self.assertEqual((failed_row / "base-packages.txt").read_bytes(), sample)
@@ -710,12 +794,12 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
 ''')
             cargo.chmod(0o755)
             log = root / "cargo.log"
-            env = os.environ | {
-                "PATH": f"{mock_bin}:{os.environ['PATH']}", "CARGO_LOG": str(log), "FAIL_CARGO": fail, "TREE": str(tree),
+            env = {
+                "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log), "FAIL_CARGO": fail, "TREE": str(tree),
                 "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build", "REAL_PYTHON": sys.executable,
             }
-            result = subprocess.run([str(ROOT / "scripts/check.sh"), *args], cwd=root, env=env, text=True,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+            result = run([str(ROOT / "scripts/check.sh"), *args], env, inherit=True, cwd=root, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
             return result, log.read_text().splitlines() if log.exists() else []
 
     def test_main_target_save_requires_an_exact_cache_entry(self):
@@ -984,15 +1068,15 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-321")):
             with self.subTest(mode=mode):
                 ref = f"refs/tags/{tag}"
-                env = os.environ | {"GITHUB_REPOSITORY": "zzwong/rex-ox", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                env = {"GITHUB_REPOSITORY": "zzwong/rex-ox", "GITHUB_EVENT_NAME": "workflow_dispatch",
                                     "GITHUB_REF": ref, "GITHUB_REF_TYPE": "tag", "REF_PROTECTED": "true",
                                     "INPUT_SHA": sha, "PACKAGE_SHA": sha, "MODE": mode}
                 for approval in ("", f"{ref}@{'b' * 40}", f"{ref}@{sha}"):
                     cleared = approval == f"{ref}@{sha}"
                     env["CLEARED_SOURCE"] = approval
                     for gate, allowed in ((script, cleared or mode == "rehearse"), (upload_gate, cleared)):
-                        result = subprocess.run(["bash", "-eo", "pipefail", "-c", gate], env=env,
-                                                text=True, capture_output=True)
+                        result = run(["bash", "-eo", "pipefail", "-c", gate], env, inherit=True,
+                                     text=True, capture_output=True)
                         self.assertEqual(result.returncode == 0, allowed, result.stderr)
 
     def test_upload_uses_only_explicit_receipt_paths_after_checks_and_clearance(self):
@@ -1037,12 +1121,12 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
             (work / "not-guest-evidence.deb").write_text("Synthetic package bytes\n")
             ref, sha = "refs/tags/rehearsal-linux-321", "a" * 40
             output = root / "output"
-            env = os.environ | {"RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output),
+            env = {"RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output),
                                 "GITHUB_REF": ref, "PACKAGE_SHA": sha}
             for approval in ("", f"{ref}@{sha.upper()}", f"{ref}@{sha}"):
                 with self.subTest(approval=approval):
-                    subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT, check=True,
-                                   env=env | {"CLEARED_SOURCE": approval})
+                    run(["bash", "-eo", "pipefail", "-c", script], env | {"CLEARED_SOURCE": approval},
+                        inherit=True, cwd=ROOT, check=True)
                     staged = root / "debian-candidate-failure"
                     if approval == f"{ref}@{sha}":
                         self.assertEqual(output.read_text(), "staged=true\n")
@@ -1076,7 +1160,7 @@ esac
 ''')
             gh.chmod(0o755)
             base = {
-                "PATH": f"{temp}:{os.environ['PATH']}", "SOURCE_SHA": sha, "GITHUB_RUN_ID": "231", "GH_TOKEN": "fixture",
+                "PATH": tool_path(temp, inherit=True), "SOURCE_SHA": sha, "GITHUB_RUN_ID": "231", "GH_TOKEN": "fixture",
                 "GITHUB_STEP_SUMMARY": str(Path(temp) / "summary"), "GITHUB_RUN_ATTEMPT": "2",
                 "X86_ID": "100", "ARM_ID": "101", "SOURCE_ATTEMPT": "2", "X86_ATTEMPT": "2", "ARM_ATTEMPT": "2",
                 "X86_DIGEST": "a" * 64, "ARM_DIGEST": "b" * 64,
@@ -1092,8 +1176,8 @@ esac
             )]
             for update in updates:
                 with self.subTest(update=update):
-                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script],
-                                            env=os.environ | base | update, text=True, capture_output=True)
+                    result = run(["bash", "-eo", "pipefail", "-c", script], base | update, inherit=True,
+                                 text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, not update, result.stderr)
 
     def test_candidate_uploads_only_the_prepared_manifests_and_binds_their_digests(self):
