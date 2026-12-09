@@ -277,9 +277,10 @@ fn scene_uses_shared_stable_frames_at_each_scale() {
     })
     .unwrap();
 
-    let gallery = cx.add_window(|_, _| Logo(allowed.clone(), 48. * tile_paint::GLYPH));
+    let side = 48. * tile_paint::GLYPH * super::super::optical::fit(Program::Lua).colour;
+    let gallery = cx.add_window(|_, _| Logo(allowed.clone(), side));
     cx.simulate_window_scale_factor_change(gallery.into(), 2.0);
     draw(&mut cx, gallery.into(), None);
     cx.run_until_parked();
-    draw(&mut cx, gallery.into(), Some((52., 72)));
+    draw(&mut cx, gallery.into(), Some((44., 48)));
 }

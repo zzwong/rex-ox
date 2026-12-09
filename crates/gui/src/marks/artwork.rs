@@ -173,7 +173,7 @@ fn paint_ready(key: Key, cx: &mut App, draw: impl FnOnce(Arc<RenderImage>) -> an
     }
 }
 
-fn parse(bytes: &[u8], allow_png: bool) -> Option<usvg::Tree> {
+pub(super) fn parse(bytes: &[u8], allow_png: bool) -> Option<usvg::Tree> {
     // Rclone and Fastlane declare SVG 1.1. roxmltree does not fetch its
     // external subset; accept that declaration without allowing entity definitions.
     const SVG_11: &str = r#" svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">"#;
@@ -242,7 +242,7 @@ fn parse(bytes: &[u8], allow_png: bool) -> Option<usvg::Tree> {
     (tree.root().has_children() && !unsupported.load(Ordering::Relaxed)).then_some(tree)
 }
 
-fn raster(tree: &usvg::Tree, bucket: u32) -> Option<Vec<u8>> {
+pub(super) fn raster(tree: &usvg::Tree, bucket: u32) -> Option<Vec<u8>> {
     let mut pix = Pixmap::new(bucket, bucket)?;
     let (w, h) = (tree.size().width(), tree.size().height());
     let side = bucket as f32;

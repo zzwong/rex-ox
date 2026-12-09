@@ -18,7 +18,7 @@ use crate::{
     chrome::{client_frame_insets, frame_corner_radii, window_frame},
     desktop_theme::{self, DesktopTheme},
     header, icons,
-    marks::{self, tile_paint},
+    marks::{self, optical::Variant, tile_paint},
     scrollbars,
     settings::Settings,
     shell_roles::ShellRole,
@@ -305,7 +305,7 @@ fn source_sample(program: Program) -> impl IntoElement {
         move |bounds, (), window, cx| {
             if !bounds.intersect(&window.content_mask().bounds).is_empty() {
                 let tile = tile_paint::centered(bounds, dimensions, window);
-                let glyph = tile_paint::glyph_bounds(tile, window);
+                let glyph = tile_paint::glyph_bounds(tile, program, Variant::Colour, window);
                 marks::artwork::paint(program, glyph, window, cx);
             }
         },

@@ -10,14 +10,17 @@ use crate::{
 };
 
 use super::{
-    artwork, path,
+    artwork,
+    optical::{self, Variant},
+    path,
     tiles::{self, Glyph},
 };
 
 pub(crate) const ASPECT: f32 = 118.0 / 92.0;
 
-/// The glyph box inside a tile, as a fraction of the tile's height. Colour
-/// artwork and the monochrome mask share it, so a tile's glyph keeps its
+/// The glyph box inside a tile, as a fraction of the tile's height, before
+/// `optical::fit` scales it per program. The scales give colour artwork and
+/// the monochrome mask the same visible size, so a tile's glyph keeps its
 /// size when its artwork arrives or fails.
 pub(crate) const GLYPH: f32 = 0.54;
 
@@ -83,7 +86,7 @@ impl ProgramTile {
             let fill = gradient(tile.top, tile.bottom, self.opacity);
             plate(bounds, fill, alpha(0x000000, 0.12 * self.opacity), window);
             if tile.glyph == Glyph::Colour && self.show_artwork && self.opacity == 1.0 {
-                let glyph = glyph_bounds(bounds, window);
+                let glyph = glyph_bounds(bounds, self.program, Variant::Colour, window);
                 if artwork::paint(self.program, glyph, window, cx) {
                     return;
                 }
@@ -99,7 +102,7 @@ impl ProgramTile {
             self.ink
         };
         let ink = ink.opacity(self.opacity);
-        let glyph = glyph_bounds(bounds, window);
+        let glyph = glyph_bounds(bounds, self.program, Variant::Mask, window);
         if let Some(path) = path(self.program) {
             let _ = window.paint_svg(glyph, path.into(), None, Default::default(), ink, cx);
         } else {
@@ -109,8 +112,13 @@ impl ProgramTile {
     }
 }
 
-pub(crate) fn glyph_bounds(bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
-    let side = bounds.size.height * GLYPH;
+pub(crate) fn glyph_bounds(
+    bounds: Bounds<Pixels>,
+    program: Program,
+    variant: Variant,
+    window: &Window,
+) -> Bounds<Pixels> {
+    let side = bounds.size.height * GLYPH * optical::fit(program).scale(variant);
     centered(bounds, size(side, side), window)
 }
 
