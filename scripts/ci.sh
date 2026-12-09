@@ -69,10 +69,11 @@ cmd_scope() {
 # only warns when a version bump leaves a [patch.crates-io] entry unused.
 # Read the feature-resolved graph rather than Cargo.lock, which also keeps
 # optional dependencies that are never built and lists unused patches.
+# CI sets CARGO_TERM_COLOR=always, which would color the (*) marker.
 cmd_vendored() {
     cd "$here"
     root=$(pwd -P)
-    tree=$(cargo tree --locked -q -e all --workspace \
+    tree=$(cargo tree --locked -q --color never -e all --workspace \
         --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
         --prefix none -f '{p}')
     failed=0

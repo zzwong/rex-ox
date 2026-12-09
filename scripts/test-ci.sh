@@ -175,7 +175,7 @@ vendored_case() {
     status=0
     (cd "$vrepo" && PATH="$vrepo/bin:$PATH" scripts/ci.sh vendored) >"$scratch/guard.log" 2>&1 || status=$?
     if [ "$status" -eq "$want" ] && { [ -z "$message" ] || grep -Fq "$message" "$scratch/guard.log"; } &&
-        grep -Fqx 'tree --locked -q -e all --workspace --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu --prefix none -f {p}' "$VENDORED_ARGS"; then
+        grep -Fqx 'tree --locked -q --color never -e all --workspace --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu --prefix none -f {p}' "$VENDORED_ARGS"; then
         echo "ok   vendored: $label"
     else
         printf 'FAIL vendored: %s (exit %s, wanted %s)\n' "$label" "$status" "$want"
