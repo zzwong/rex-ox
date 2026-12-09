@@ -496,8 +496,9 @@ the cancellation. If the prepared files are missing or changed, the app
 shows `--rollback` instead. If the selected release needs confirmation and
 the previous release is missing or changed, the app shows `--confirm` without
 `--rollback`. **About Rex Ox** shows commands only after verifying the script
-and install paths. If it cannot verify the script, use the original
-trusted installer with the original `REX_OX_BIN` and `XDG_DATA_HOME`. A first
+and install paths. If it cannot verify the script, use the trusted
+installer you last installed or updated with, with the original
+`REX_OX_BIN` and `XDG_DATA_HOME`. A first
 install has no previous release to roll back to. If a rollback rename is
 refused, see `--previous-bin` below.
 
@@ -563,7 +564,7 @@ replaced install directory.
 
 ### Rehearse a signed tarball update
 
-To update an install made with the tagged release installer, see
+To update an install made with the exact-tag installer, see
 [Update an exact-tag install](releasing.md#update-an-exact-tag-install).
 These commands are only for local testing with signed fixtures. Run
 `sh scripts/test-signed-install.sh` for a complete test with disposable

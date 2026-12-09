@@ -619,7 +619,7 @@ first. See [Check install ownership](building.md#check-install-ownership).
 
 Keep the installer you installed with, even if the install stopped
 partway, and use the original bin and data roots. After an update, use
-the installer you updated with instead, as described in
+the installer you updated with instead. See
 [Update an exact-tag install](#update-an-exact-tag-install). Check status
 first. Run recovery only if the first install stopped after preparation:
 
@@ -633,13 +633,13 @@ A first install has no previous release to roll back to.
 
 ### Update an exact-tag install
 
-An install made with the exact-tag installer can move to a newer release
-in the same roots. This includes installs made with the `v1.1.0` and
-`v1.2.0` installers. Download the installer from a release whose
-`sh install-release.sh --help` lists `--update`, as described above. It
-needs the same prerequisites as a fresh install: Python with
-`cryptography`, `curl`, and Cosign v3.1.6 on `PATH`. Use the same
-`REX_OX_BIN` and `XDG_DATA_HOME` as the first install:
+You can update an exact-tag install to a newer release in the same roots.
+This includes installs made with the `v1.1.0` and `v1.2.0` installers.
+Download `install-release.sh` as described above from a release whose
+`sh install-release.sh --help` lists `--update`. It needs the same
+prerequisites as a fresh install, including Python with `cryptography`,
+`curl`, and Cosign v3.1.6 on `PATH`. Use the same `REX_OX_BIN` and
+`XDG_DATA_HOME` as the first install:
 
 ```sh
 sh install-release.sh --update
@@ -651,7 +651,7 @@ for Cosign and `cryptography` before it downloads anything. It verifies
 the new manifest the same way as a fresh install and checks its glibc
 floor. Then it downloads the package, checks its digest and runs both
 clients with `--version`. It installs the new release beside the selected
-one and then switches to it.
+one and switches to it.
 
 The installer refuses a release that is not newer than the newest release
 selected at these roots, including one you rolled back from. An
