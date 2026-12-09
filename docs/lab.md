@@ -106,9 +106,9 @@ For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
 and the r20 floor), and snapshot.2742 (r26 and r27). Run stable without a
 cap to check the default r31 selection, snapshot.3099 without a cap to check
 its r39 selection, and snapshot.2742 without a cap to check its r27
-selection. Use explicit
-caps for the lower pins on those builds, including r30 on stable. See
-[Rex API compatibility](rex-api-compatibility.md) for what those checks cover.
+selection. Use explicit caps for the lower pins on those builds, including
+r30 on stable. See [Rex API compatibility](rex-api-compatibility.md) for
+what those checks cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
 `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f`.
@@ -650,8 +650,9 @@ tools/lab/ownership_gui.py close-gui-block-r24 --bin target/debug/rex-gui \
 
 Use both display backends (`x11` and `gnome`) and the same four API pins
 as the headless probe. Also run against stable Rex Server 1.0.1 with
-`--revision 31`. The driver leaves both GUIs uncapped for r31 and checks
-the revision in each workspace's WELCOME. Lower revisions are pinned.
+`--revision 31`. The driver pins both GUIs below r39 and leaves them
+uncapped at r39. It checks the revision in each workspace's WELCOME and
+fails a close whose Undo Close argument does not match that revision.
 
 Two independent GUI processes directly attach to the sole-tab session.
 The driver matches their PIDs and WELCOME revisions to the server's

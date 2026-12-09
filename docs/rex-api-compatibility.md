@@ -191,7 +191,7 @@ method, or reads any of these fields.
 | r17 | A `rex.ui` call sends an app client `client_prompt_requested` and waits for `client.reply`. |
 | r18 | Nothing in those calls and events. |
 | r19 | `focus_history.reverse` becomes available. |
-| r20 | `block.close`, `session.close_window` and `session.destroy` accept the qualified boolean field `undoable`, and `client.undo_close {}` restores the caller's most recent undoable close (see the [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md); the published reference documents `undoable_for_secs` instead, which is not qualified on the tested builds). Both clients send `undoable: true` for deliberate closes. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
+| r20 | `block.close`, `session.close_window` and `session.destroy` accept the qualified boolean field `undoable`, and `client.undo_close {}` restores the caller's most recent undoable close (see the [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md); the published reference documents `undoable_for_secs` instead, which is not qualified before r33). Through r32, both clients send `undoable: true` for deliberate closes; see r33 for the replacement. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
 | r21 | A window view can carry `tiled_zoomed_block_id` even when a float has focus. Both clients draw the zoomed tile behind the floats. A separately zoomed float still fills the pane layout. |
 | r22 | `session.transfer_window` moves a tab and its running blocks to another session. Observers receive the existing close/create events. Transferring the last tab leaves the source session open. In **Close session** mode, `rex-gui` requires evidence of its own close or a `child_exited` event from the pane it typed into before cleaning up an empty session. `rex-gui`'s **Move Tab to New Window** creates an empty destination session, transfers the tab there, then attaches a new workspace window by session ID. `rex-tui` does not initiate transfers. |
 | r23 | The filesystem block's `com.superlogical.fs.download_begin` and `com.superlogical.fs.upload_begin` transfer tar streams. These are separate from the terminal's file methods. |
@@ -400,12 +400,15 @@ replay restored a pane, tab and session at both pins. An undoable close of
 a detached block left no undo entry at either pin.
 
 In X11 labs, `rex-gui` ran **Close Pane**, **Close Tab** and **Close
-Session**, each followed by **Undo Close**. `rex-tui` ran **Close pane**,
-**Close window** and **Close session**, each followed by **Undo close**.
-Both ran on snapshot.3099 at its default r39 and pinned at r32 and r33, and
-on stable 1.0.1 at r31. Each close removed its target, and the undo brought
-back the original pane, tab and session IDs. The relay recorded
-`undoable: true` at r31 and r32 and `undoable_for_secs` at r33 and r39.
+Session**, each followed by **Undo Close**. In a PTY, `rex-tui` ran
+**Close pane**, **Close window** and **Close session**, each followed by
+**Undo close**. Both ran on snapshot.3099 at its default r39 and pinned at
+r32 and r33, and on stable 1.0.1 at r31. `rex-gui` also ran on preview.2 at
+its default r37. Each close removed its target, and the undo brought back
+the original pane, tab and session IDs. The relay recorded `undoable: true`
+at r31 and r32 and `undoable_for_secs` at r33, r37 and r39. On headless
+GNOME Wayland, the same `rex-gui` checks passed on snapshot.3099 at r39 and
+on stable 1.0.1 at r31.
 
 ## Shared host edits
 
@@ -1329,13 +1332,13 @@ Preview.14 (0–12) and snapshot.2531 (0–19) passed the same probe while the
 client offered r9–r10, selecting 10. They weren't run again.
 
 The five lifecycle probes passed at all nine server and revision
-combinations in the matrix below.
-On the 1.0.2 builds, the control and terminal probe passed on snapshot.3099
-at r32, r33, r36 and r39 and on preview.2 at r37. The file transfer probe
-passed at r39 and r37, and the pairing probe at r33, r39 and r37. Both stall
-probes and the quiet-stream probe passed at r39. At r20, the filesystem probe checks
-refusal. The pairing probe also passed on stable at r27, r29, r30 and r31,
-on snapshot.2742 at r27, and on snapshot.2683 capped at r20.
+combinations in the matrix below. On the 1.0.2 builds, the control and
+terminal probe passed on snapshot.3099 at r32, r33, r36 and r39 and on
+preview.2 at r37. The file transfer probe passed at r39 and r37, and the
+pairing probe at r33, r39 and r37. Both stall probes and the quiet-stream
+probe passed at r39. At r20, the filesystem probe checks refusal. The
+pairing probe also passed on stable at r27, r29, r30 and r31, on
+snapshot.2742 at r27, and on snapshot.2683 capped at r20.
 
 Both clients selected r31 on stable 1.0.1, r30 with a client cap, and r27 on
 snapshot.2742. At r31, the GUI card on X11 and headless GNOME Wayland and
@@ -1346,12 +1349,13 @@ session ID and replaced the custom label with Rex's generated name.
 
 Both clients selected r39 on snapshot.3099 and r37 on preview.2 without a
 cap. On X11, `rex-gui` passed the lab smoke test (32 of 32 steps) on
-snapshot.3099. The
-[Undo Close checks](#undo-close-arguments) on X11 also covered typing,
-splits, the palette, **Rename Tab**, and **Move Tab to New Window** and
-back, at r39, r37, r33, r32 and r31. `rex-tui` attached, switched sessions
-and typed in a PTY at the same pins except r37. Neither client was run on
-GNOME Wayland against the 1.0.2 builds, nor over TLS, SSH, port forwards or
+snapshot.3099. On headless GNOME Wayland it passed 31 of 32 steps at r39.
+The `sidebar-toggle` step fails the same way in a client that offers only
+r20 to r31. The [Undo Close checks](#undo-close-arguments) on X11 also
+covered typing, splits, the palette, **Rename Tab**, and **Move Tab to New
+Window** and back, at r39, r37, r33, r32 and r31. `rex-tui` attached,
+switched sessions and typed in a PTY at the same pins except r37. Neither
+client was run against the 1.0.2 builds over TLS, SSH, port forwards or
 Program Resume.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
@@ -1426,8 +1430,9 @@ The same file holds more opt-in probes, run the same way by name:
 - `local_pairing_wire_contract` checks status, bootstrap and the four
   non-opening calls in the pairing table. It needs a fresh lab Unix socket
   and no relay. Expect `off` and inactive-device `not_found` on stable r31,
-  capped r30, or the 1.0.2 builds from r30. For the stable refusal controls, cap at r29 or r27. For
-  servers without these methods, use snapshot.2742 at r27 or snapshot.2683
+  capped r30, and the 1.0.2 builds at r33, r37 and r39, the only 1.0.2 pins
+  it ran at. For the stable refusal controls, cap at r29 or r27. For servers
+  without these methods, use snapshot.2742 at r27 or snapshot.2683
   capped at r20. Never run it on a server with a pairing window or paired
   devices.
 
