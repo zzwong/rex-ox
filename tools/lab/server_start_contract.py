@@ -830,8 +830,8 @@ class Exercise:
         common = original_preserved and len(processes) == listeners == 1 and after is None
         if self.guard:
             # The placeholder is the only socket allowed at the path: one create
-            # by the guard and one delete by the launcher or the guard's cleanup.
-            return {'passed': common and path_changes == ['create', 'delete'], 'start_exit': code, 'guard': guard,
+            # by the guard, then its cleanup renames it aside.
+            return {'passed': common and path_changes == ['create', 'move-from'], 'start_exit': code, 'guard': guard,
                     'owner_preserved': original_preserved, 'inode_after': after, 'rex_processes': len(processes),
                     'listeners': listeners, 'pathname_events': path_changes}
         return {'passed': code > 0 and common and not path_changes, 'start_exit': code,

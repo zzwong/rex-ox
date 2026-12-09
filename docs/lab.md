@@ -446,7 +446,7 @@ Start. The pass criteria change where the guard intends them to:
   starts.
 - In the unlinked-listener case the original server must still answer, the
   path must end absent, and the placeholder must be the only socket ever at
-  the path: one creation and one deletion.
+  the path: one creation, then the guard's rename away from the path.
 - In the race with a foreground server, either the guard refuses or the
   winner replaces the placeholder, and one server answers.
 
