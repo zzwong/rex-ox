@@ -4,8 +4,9 @@ A client and a Rex server talk over a versioned API on the server's control
 and data connections. This page summarizes how rex-ox uses them.
 [README.md](../README.md) covers what the clients do.
 
-The default API offer is **r20–r31**; the clients use the highest shared
+The default API offer is **r20–r39**; the clients use the highest shared
 revision. Rex Server 1.0.1 advertises r0–r31, so both clients select r31.
+Rex 1.0.2-snapshot.3099 advertises r0–r39, and both clients select r39.
 See [Rex server API compatibility](rex-api-compatibility.md) for negotiated
 pins, client policy, qualification results, and observed server quirks.
 

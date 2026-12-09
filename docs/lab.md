@@ -102,9 +102,11 @@ upload the fixture or substitute another build if verification fails.
 | `arm64` | `8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea` | `cfaf772e5aeb287a3ed871efe7cdea42ef73829888110de8047df97567486535` |
 
 For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
-preview.25 (r24), snapshot.2683 (r25 and the r20 floor), and snapshot.2742
-(r26 and r27). Run stable without a cap to check the default r31 selection
-and snapshot.2742 without a cap to check its r27 selection. Use explicit
+1.0.2-snapshot.3099 (r32 through r39), preview.25 (r24), snapshot.2683 (r25
+and the r20 floor), and snapshot.2742 (r26 and r27). Run stable without a
+cap to check the default r31 selection, snapshot.3099 without a cap to check
+its r39 selection, and snapshot.2742 without a cap to check its r27
+selection. Use explicit
 caps for the lower pins on those builds, including r30 on stable. See
 [Rex API compatibility](rex-api-compatibility.md) for what those checks cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
@@ -175,7 +177,7 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values below r20, and the client ignores values above r31.
+the kit rejects values below r20, and the client ignores values above r39.
 A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
 
@@ -540,6 +542,7 @@ tools/lab/addressed_key_probe.py keys-r20 --rex "$REX_FIXTURES/0.1.0-snapshot.26
 tools/lab/addressed_key_probe.py keys-r24 --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24
 tools/lab/addressed_key_probe.py keys-r30 --rex "$REX_FIXTURES/1.0.1/rex" --revision 30
 tools/lab/addressed_key_probe.py keys-r31 --rex "$REX_FIXTURES/1.0.1/rex" --revision 31
+tools/lab/addressed_key_probe.py keys-r39 --rex "$REX_FIXTURES/1.0.2-snapshot.3099/rex" --revision 39
 ```
 
 With tab D active and tiled pane A focused, the writer sends `client.key`
@@ -552,7 +555,9 @@ reader-driven tab change in between. An unaddressed key checks normal
 routing to session focus. A separate `session.focus_block` request shows
 what changes when the reader explicitly focuses a pane in another tab.
 
-The probe then closes the float with `block.close` and `undoable: true`,
+The probe then closes the float with `block.close` and the Undo Close
+argument for the selected revision (`undoable: true` below r33,
+`undoable_for_secs: 60` from r33),
 invokes `client.undo_close`, and records the pane and layer IDs and the
 session focus before and after Undo Close. It compares two float detach
 sequences: a reader that requested a size but never took ownership, and
