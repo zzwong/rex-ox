@@ -373,6 +373,11 @@ impl Workspace {
             None => (p.list_message(cx), p.message_is_error()),
         };
         let thumb = thumb_geometry(p.lines.len(), first, visible, max_first, list_viewport_h);
+        if p.thumb_first != first {
+            p.thumb_first = first;
+            p.thumb.moved(now);
+        }
+        let thumb_opacity = p.thumb.step(now, style == crate::motion::Style::Off, animating, cx);
         let card_w = card_width(viewport);
         let mut hints = if submitting { Vec::new() } else { p.footer_hints(availability, close_session_asks) };
         let dim_footer = empty_footer(&p.mode, &mut hints, empty);
@@ -466,9 +471,7 @@ impl Workspace {
                 }
             }))
             .children(rows)
-            .children(thumb.map(|(y, h)| {
-                // The only cue that the list holds rows past the ones on
-                // the card.
+            .children(thumb.filter(|_| thumb_opacity > 0.0).map(|(y, h)| {
                 div()
                     .absolute()
                     .top(px(y))
@@ -477,6 +480,7 @@ impl Workspace {
                     .h(px(h))
                     .rounded(scrollbar_style::RADIUS)
                     .bg(scrollbar_style::thumb_color(theme))
+                    .opacity(thumb_opacity)
             }));
         let body = div()
             .relative()

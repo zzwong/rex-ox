@@ -319,6 +319,10 @@ pub struct Palette {
     /// The first line in view. It follows the selection when the keyboard
     /// moves it out of view, and the wheel; hovering leaves it alone.
     pub first: usize,
+    /// The thumb shows while `first` moves, and `thumb_first` is the value
+    /// it last showed for.
+    thumb: crate::scrollbar_style::Reveal,
+    thumb_first: usize,
     /// The rows a setting's step opened with ticked. Typing replaces the
     /// rows, so the tick is kept here rather than read off them.
     ticks: Vec<String>,
@@ -416,6 +420,8 @@ impl Palette {
             forward: None,
             stale: false,
             first: 0,
+            thumb: Default::default(),
+            thumb_first: 0,
             ticks,
             viewport,
             availability: CommandAvailability::default(),
