@@ -113,7 +113,7 @@ build_deb_baseline() {
 
 build_deb() {
     (cd "$handoff" && sha256sum --strict -c "$manifest")
-    local tar_digest deb_digest baseline_pins baseline_tag='' old_sha=''
+    local tar_digest baseline_pins baseline_tag old_sha
     local qualify_args
     if [[ $guest == amd64 ]]; then
         baseline_pins=$(/usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" pins)
@@ -127,32 +127,13 @@ build_deb() {
     install -m644 -- "$tarball" "$packages/$asset"
     wrap_deb "$PWD" "$PACKAGE_SHA" "$tar_digest" "$(<"$work/build.log.floor")" "$VERSION" "$packages/$asset" "$packages"
     (cd "$packages" && sha256sum -- "$deb" > "$work/deb.sha256")
-    read -r deb_digest _ < "$work/deb.sha256"
 
     mkdir -m700 -- "$evidence"
     scripts/qualify-linux-deb.sh "${qualify_args[@]}" "$VERSION" "$PACKAGE_SHA" "$work/fixtures" "$evidence"
-    jq -es --arg sha "$PACKAGE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-        --arg platform "$platform" --arg arch "$ARCH" --arg baseline "$baseline_tag" --arg old_sha "$old_sha" \
-        --arg tar "$tar_digest" --arg deb "$deb_digest" '
-        def skipped:
-            {suite, release, mode: "upgrade", status: "skipped", reason: "No published arm64 Debian upgrade baseline."};
-        length == 1 and (.[0] |
-            .commit == $sha and .execution == "native" and .platform == $platform and .host_arch == $arch and
-            (if $platform == "linux/amd64" then .baseline.tag == $baseline and .baseline.commit == $old_sha
-             else has("baseline") and .baseline == null end) and
-            (.github_run_id | tostring) == $run and (.github_run_attempt | tostring) == $attempt and
-            .candidate.deb_sha256 == $deb and .candidate.tar_sha256 == $tar and .regression.status == "pass" and
-            (all(.rows[]; if $platform == "linux/arm64" and .mode == "upgrade" then . == skipped
-                          else .status == "pass" and .deb_sha256 == $deb and .tar_sha256 == $tar end)) and
-            ([.rows[] | [.suite, .release, .mode]] | sort) == [
-                ["debian", "13", "fresh"], ["debian", "13", "upgrade"],
-                ["ubuntu", "24.04", "fresh"], ["ubuntu", "24.04", "upgrade"]])
-    ' "$evidence/qualification.json" >/dev/null ||
-        fail 'The Debian qualification record does not match the expected rows, attempt or package digests.'
-    (cd "$packages" && sha256sum --strict -c "$work/deb.sha256")
     install -m644 -- "$packages/$deb" "$handoff/$deb"
     install -m644 -- "$work/deb.sha256" "$handoff/$deb.sha256"
     install -m644 -- "$evidence/qualification.json" "$handoff/qualification.json"
+    python3 -I -B scripts/release/package-receipt.py check-qualification "$handoff"
 }
 
 dry_run=false

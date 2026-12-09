@@ -30,7 +30,6 @@ PINS = {
 }
 LIBRARIES = ("libEGL.so.1 libvulkan.so.1 libwayland-client.so.0 libwayland-egl.so.1 "
              "libX11-xcb.so.1 libXcursor.so.1 libXi.so.6 libfontconfig.so.1")
-RPM_NAME = f"rex-ox-{VERSION}-1.x86_64"
 README = "share/doc/rex-ox/README.md"
 LEGAL = ("share/licenses/rex-ox/LICENSE", "share/doc/rex-ox/THIRD-PARTY-NOTICES.txt")
 
@@ -139,7 +138,9 @@ elif cmd in ("dnf", "rpm", "ldconfig", "install"):
         else:
             raise AssertionError(args)
     elif cmd == "rpm":
-        if args[0] == "-qa":
+        if args == ["--eval", "%{_arch}"]:
+            print(env.get("STUB_RPM_ARCH", env["STUB_UNAME"]))
+        elif args[0] == "-qa":
             if db.exists():
                 print("rex-ox")
         elif args[:2] == ["-q", "rex-ox"]:
@@ -167,7 +168,7 @@ elif cmd in ("dnf", "rpm", "ldconfig", "install"):
     elif cmd == "ldconfig":
         assert args == ["-p"], args
         for lib in env["STUB_LIBRARIES"].split():
-            print(f"{lib} (libc6,x86-64)")
+            print(f"{lib} (libc6) => /lib64/{lib}")
     else:
         if "-o" in args:
             i = args.index("-o")
@@ -532,7 +533,8 @@ wait() {
         self.assertEqual(output.readlink(), Path("missing"))
         self.assertTrue(self.calls_for("ln"))
 
-    def rpm_inputs(self):
+    def rpm_inputs(self, deb_arch="amd64"):
+        arch, _ = ARCHES[deb_arch]
         # Model the guest filesystem and EUID in a scratch copy. Keep the guard
         # predicates and the installed smoke/cleanup code intact.
         script = (SCRIPTS / "smoke-linux-rpm.sh").read_text()
@@ -552,10 +554,11 @@ wait() {
         script = self.write("guest/scripts/smoke-linux-rpm.sh", script.encode())
         self.write("guest/.dockerenv")
         self.write("guest/etc/os-release", b"ID=fedora\nVERSION_ID=44\n")
-        self.write("guest/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+        self.write(f"guest/usr/share/vulkan/icd.d/lvp_icd.{arch}.json")
         self.write("guest/tools/lab/check-installed-prompts.sh", executable=True)
         self.write("guest/tools/lab/lab.py")
-        name = f"rex-ox-{VERSION}-linux-x86_64"
+        name = f"rex-ox-{VERSION}-linux-{arch}"
+        nevra = f"rex-ox-{VERSION}-1.{arch}"
         app = "io.github.zzwong.RexOx"
         files = {
             README: b"Synthetic README\n",
@@ -573,11 +576,25 @@ wait() {
         for path, data in files.items():
             self.write(f"payload/{path}", data, path.startswith("bin/"))
         archive = self.archive(self.root / f"{name}.tar.gz", {f"{name}/{p}": data for p, data in files.items()})
-        rpm = self.write(f"{RPM_NAME}.rpm")
-        fixture = self.write("approved", elf("amd64"), True)
+        rpm = self.write(f"{nevra}.rpm")
+        fixture = self.write("approved", elf(deb_arch), True)
         grid = self.write("lab_grid", b"Synthetic grid\n", True)
-        self.env.update(STUB_EUID="0", STUB_LEGAL=" ".join(LEGAL), STUB_NEVRA=RPM_NAME, STUB_LIBRARIES=LIBRARIES)
+        self.env.update(STUB_EUID="0", STUB_LEGAL=" ".join(LEGAL), STUB_NEVRA=nevra,
+                        STUB_LIBRARIES=LIBRARIES, STUB_UNAME=arch)
         return script, "--installed-smoke", fixture, grid, archive, VERSION, COMMIT, rpm
+
+    def test_fedora_aarch64_installed_smoke_uses_native_rpm_and_driver(self):
+        args = self.rpm_inputs("arm64")
+        self.invoke(*args, status=1, message="Use a native Fedora 44 container", STUB_RPM_ARCH="x86_64")
+        self.no_calls("dnf", "runuser")
+        self.invoke(*args, status=0, message="PASS: Both installed clients returned to a prompt.",
+                    STUB_PROMPT_STATUS="0")
+        prompt = self.calls_for("runuser")[0]
+        self.assertEqual(prompt[prompt.index("--vulkan-driver") + 1],
+                         str(self.guest / "usr/share/vulkan/icd.d/lvp_icd.aarch64.json"))
+        self.assert_rpm_cleanup_order(args[2])
+        self.assertFalse((self.root / "rpm-installed").exists())
+        self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_fedora_installed_prompt_failure_still_removes_and_residual_fails(self):
         args = self.rpm_inputs()

@@ -143,7 +143,8 @@ done
 rpm -q dejavu-sans-fonts dejavu-sans-mono-fonts hicolor-icon-theme mesa-libEGL mesa-vulkan-drivers openssh-clients xdg-utils
 if $installed_smoke; then
     shopt -s nullglob
-    drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+    icd_dir=/usr/share/vulkan/icd.d
+    drivers=("$icd_dir"/lvp_icd*.json)
     [[ ${#drivers[@]} == 1 && -r ${drivers[0]} ]] ||
         fail 'Expected one Mesa lavapipe driver before smoke tools.'
     driver=${drivers[0]}

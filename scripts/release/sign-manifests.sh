@@ -79,7 +79,7 @@ admit() {
        ${CI_RUN:-} =~ $positive && ${CI_ATTEMPT:-} =~ $positive && ${MANIFEST_ID:-} =~ $positive &&
        ${SOURCE_ATTEMPT:-} == "$GITHUB_RUN_ATTEMPT" ]] ||
         refuse 'The approval must cover the current candidate attempt and its recorded CI and manifest artifact.'
-    for digest in "${MANIFEST_DIGEST:-}" "${X86_MANIFEST_SHA:-}" "${ARM_MANIFEST_SHA:-}" "${DEB_MANIFEST_SHA:-}"; do
+    for digest in "${MANIFEST_DIGEST:-}" "${X86_MANIFEST_SHA:-}" "${ARM_MANIFEST_SHA:-}" "${DEB_MANIFEST_SHA:-}" "${ARM_DEB_MANIFEST_SHA:-}"; do
         [[ $digest =~ ^[0-9a-f]{64}$ ]] || refuse 'Expected a SHA-256 for the archive and each approved manifest.'
     done
     # Require the signing capability separately from deployment approval.
@@ -110,7 +110,7 @@ check_manifest_artifact() {
             --arg sha "$SOURCE_SHA" --arg name "linux-manifests-$SOURCE_SHA-attempt-$GITHUB_RUN_ATTEMPT" '
             length == 1 and (.[0] | (.id | tostring) == $id and .name == $name and .digest == $digest and
                 .expired == false and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $sha and
-                (.size_in_bytes | type) == "number" and .size_in_bytes > 0 and .size_in_bytes <= 114688)' >/dev/null ||
+                (.size_in_bytes | type) == "number" and .size_in_bytes > 0 and .size_in_bytes <= 131072)' >/dev/null ||
         refuse 'The approved manifest artifact is missing, stale, oversized or has a different digest.'
 }
 
@@ -149,7 +149,7 @@ case $1 in
             check_manifest_artifact
             names=$(/usr/bin/python3 -I -B "$scripts/check-proofs.py" stage "$scratch")
             mapfile -t documents <<< "$names"
-            [[ ${#documents[@]} == 3 ]] || refuse 'Expected exactly three staged manifests.'
+            [[ ${#documents[@]} == 4 ]] || refuse 'Expected exactly four staged manifests.'
             (
                 cd -- "$scratch/documents"
                 for doc in "${documents[@]}"; do

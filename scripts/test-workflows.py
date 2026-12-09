@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,7 @@ BUILD = ROOT / ".github/actions/build-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
 GATES = ROOT / "scripts/release/recipient-gates.py"
+MANIFEST_PREFIXES = ("x86", "arm", "deb", "arm-deb")
 
 
 class WorkflowTests(unittest.TestCase):
@@ -394,7 +396,7 @@ exit "$TREE_STATUS"
         self.assertIn("      PACKAGE_SHA: ${{ github.sha }}\n", header)
         self.assertIn("      HOSTED_RELEASE_DRY_RUN: 'true'\n", header)
         self.assertNotRegex(job, r"environment:|\bneeds:|vars\.|upload-artifact|github\.token|\breceipt\b")
-        checkout, check, mise, setup, tar, rpm, notices = re.split(r"(?m)^      - ", steps)[1:]
+        checkout, check, mise, setup, baseline, tar, rpm, deb, notices = re.split(r"(?m)^      - ", steps)[1:]
         self.assertRegex(checkout, r"^uses: actions/checkout@[0-9a-f]{40} # v\d")
         self.assertIn("ref: ${{ github.sha }}\n", checkout)
         self.assertIn("persist-credentials: false\n", checkout)
@@ -404,10 +406,52 @@ exit "$TREE_STATUS"
         self.assertIn('VERSION=$(scripts/package-linux.sh --version)', check)
         self.assertIn(">> \"$GITHUB_ENV\"", check)
         self.assertEqual(re.findall(r"scripts/release/build-hosted\.sh (\S+)", steps),
-                         ["check", "setup", "tar", "rpm", "notices"])
-        self.assertIn("if: matrix.arch == 'x86_64'", rpm)
-        self.assertNotRegex(checkout + check + mise + setup + tar + notices, r"(?m)^ {8}if:")
+                         ["check", "setup", "deb-baseline", "tar", "rpm", "deb", "notices"])
+        self.assertIn("id: baseline\n", baseline)
+        self.assertIn("if: matrix.arch == 'x86_64'\n", baseline)
+        self.assertIn("if: matrix.arch == 'aarch64' || steps.baseline.outputs.ready == 'true'\n", deb)
+        self.assertIn('Ubuntu regression: \\(.regression.status)', deb)
+        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', deb)
+        self.assertNotRegex(checkout + check + mise + setup + tar + rpm + notices, r"(?m)^ {8}if:")
         self.assertNotIn("HOSTED_RELEASE_DRY_RUN", DISPATCH.read_text() + BUILD.read_text())
+
+    @unittest.skipUnless(shutil.which("dpkg"), "Debian preview version comparison needs dpkg")
+    def test_release_build_skips_amd64_debian_until_the_baseline_is_older(self):
+        dry_run = PREVIEW.read_text().split("\n  release-build:\n", 1)[1].split("\n  native-arm:\n", 1)[0]
+        baseline = next(step for step in re.split(r"(?m)^      - ", dry_run) if "id: baseline\n" in step)
+        script = textwrap.dedent(baseline.split("        run: |\n", 1)[1])
+        version = json.loads(GATES.with_name("deb-baseline-v1.json").read_text())["tag"][1:]
+        major, minor, patch_version = map(int, version.split("."))
+        next_version = f"{major}.{minor}.{patch_version + 1}"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bash = root / "bash"
+            bash.write_text('''#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = scripts/release/build-hosted.sh ] && [ "$2" = deb-baseline ] || exit 99
+printf '%s\\n' "$VERSION" > "$BASELINE_FETCH_LOG"
+exit "$FETCH_STATUS"
+''')
+            bash.chmod(0o755)
+            output, summary, fetch_log = (root / name for name in ("output", "summary", "fetch"))
+            for candidate, status, ready in ((version, 0, False), (next_version, 0, True), (next_version, 3, False)):
+                with self.subTest(candidate=candidate, fetch_status=status):
+                    for path in (output, summary, fetch_log):
+                        path.unlink(missing_ok=True)
+                    result = subprocess.run(["/bin/bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
+                                            capture_output=True, text=True, timeout=5, env={
+                                                "PATH": f"{root}:{os.environ['PATH']}", "VERSION": candidate,
+                                                "BASELINE_FETCH_LOG": str(fetch_log), "FETCH_STATUS": str(status),
+                                                "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                                            })
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(output.exists(), ready)
+                    if ready:
+                        self.assertEqual(output.read_text(), "ready=true\n")
+                    if candidate == version:
+                        self.assertFalse(fetch_log.exists())
+                        self.assertIn("Skipped the amd64 Debian preview", summary.read_text())
+                    else:
+                        self.assertEqual(fetch_log.read_text(), f"{candidate}\n")
 
     def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
         job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1], maxsplit=1)[0]
@@ -854,13 +898,16 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertNotIn("setup-rust-toolchain@", action)
         steps = [action.index(step) for step in (
             "Verify the published Debian upgrade baseline", "Build and smoke-test the native tarball",
-            "Wrap the Debian package", "Check the packaged legal files", "Record the qualified files",
-            "Require redistribution and privacy clearance", "uses: actions/upload-artifact@",
+            "Wrap and qualify the Fedora RPM", "Wrap the Debian package", "Check the packaged legal files",
+            "Record the qualified files", "Require redistribution and privacy clearance", "uses: actions/upload-artifact@",
         )]
         self.assertEqual(steps, sorted(steps))
-        _, _, deb, notices, _, clearance, upload = steps
-        self.assertIn("if: inputs.arch == 'x86_64'", action[deb:notices])
-        self.assertIn("bash scripts/release/build-hosted.sh deb", action[deb:notices])
+        baseline, tar, rpm, deb, notices, _, clearance, upload = steps
+        self.assertIn("if: inputs.arch == 'x86_64'", action[baseline:tar])
+        self.assertIn("bash scripts/release/build-hosted.sh deb-baseline", action[baseline:tar])
+        self.assertNotRegex(action[tar:notices], r"(?m)^ +if:")
+        self.assertIn("bash scripts/release/build-hosted.sh rpm", action[rpm:deb])
+        self.assertIn("bash scripts/release/build-hosted.sh deb\n", action[deb:notices])
         self.assertIn('"$GITHUB_REF@$PACKAGE_SHA"', action[clearance:upload])
         self.assertIn("path: ${{ steps.receipt.outputs.files }}", action[upload:])
         self.assertIn("retention-days: 5", action[upload:])
@@ -875,7 +922,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         stage, upload = failure.split("\n    - name: Retain Debian guest diagnostics", 1)
         self.assertIn("if: failure() && steps.deb.outcome == 'failure'", stage)
         self.assertIn("if: failure() && steps.deb-failure.outputs.staged == 'true'", upload)
-        self.assertIn("name: linux-x86_64-debian-failure-attempt-", upload)
+        self.assertIn("name: linux-${{ inputs.arch }}-debian-failure-attempt-", upload)
         self.assertIn("path: ${{ runner.temp }}/debian-candidate-failure/", upload)
         script = textwrap.dedent(stage.split("      run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as temp:
@@ -949,7 +996,7 @@ esac
     def test_candidate_uploads_only_the_prepared_manifests_and_binds_their_digests(self):
         _, jobs = self.candidate_jobs()
         action = VERIFY.read_text()
-        before, upload = action.split("- name: Upload the three unsigned manifests", 1)
+        before, upload = action.split("- name: Upload the four unsigned manifests", 1)
         upload = upload.split("\n    - ", 1)[0]
         self.assertIn('"$RUNNER_TEMP/candidate-manifests"', before)
         self.assertNotRegex(upload, r"\bif:|overwrite:")
@@ -958,7 +1005,7 @@ esac
         self.assertIn("compression-level: 0", upload)
         self.assertIn("if-no-files-found: error", upload)
         self.assertIn("name: linux-manifests-${{ inputs.sha }}-attempt-${{ github.run_attempt }}", upload)
-        for key in ("artifact-id", "artifact-digest", "x86-manifest-sha", "arm-manifest-sha", "deb-manifest-sha"):
+        for key in ("artifact-id", "artifact-digest", *(f"{prefix}-manifest-sha" for prefix in MANIFEST_PREFIXES)):
             step = "upload" if key.startswith("artifact-") else "manifests"
             self.assertIn(f"value: ${{{{ steps.{step}.outputs.{key} }}}}", before)
             self.assertIn(f"{key}: ${{{{ steps.verify.outputs.{key} }}}}", jobs["candidate"])
@@ -966,6 +1013,9 @@ esac
     def test_signing_admits_only_the_enabled_protected_tag_and_current_candidate(self):
         _, jobs = self.candidate_jobs()
         job = jobs["sign"]
+        sign_job = "Approve and sign the four manifests"
+        self.assertIn(f"    name: {sign_job}\n", job)
+        self.assertIn(f'SIGN_JOB = "{sign_job}"', GATES.with_name("release_inputs.py").read_text())
         self.assertIn("    needs: [approved-source, candidate]\n", job)
         condition = job.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
         self.assertEqual(" ".join(condition.split()),
@@ -1011,8 +1061,9 @@ esac
             ("TAG", approved + "tag"), ("VERSION", approved + "version"), ("SOURCE_SHA", approved + "sha"),
             ("SOURCE_ATTEMPT", approved + "build-attempt"), ("CI_RUN", approved + "ci-run"),
             ("CI_ATTEMPT", approved + "ci-attempt"), ("MANIFEST_ID", candidate + "artifact-id"),
-            ("MANIFEST_DIGEST", candidate + "artifact-digest"), ("X86_MANIFEST_SHA", candidate + "x86-manifest-sha"),
-            ("ARM_MANIFEST_SHA", candidate + "arm-manifest-sha"), ("DEB_MANIFEST_SHA", candidate + "deb-manifest-sha"),
+            ("MANIFEST_DIGEST", candidate + "artifact-digest"),
+            *((f"{prefix.upper().replace('-', '_')}_MANIFEST_SHA", candidate + f"{prefix}-manifest-sha")
+              for prefix in MANIFEST_PREFIXES),
         ])
         uses = re.findall(r"(?m)^ *(?:- )?uses: ([^@\s]+)", steps)
         self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "actions/attest-build-provenance",
@@ -1050,7 +1101,8 @@ esac
         self.assertIn("if: ${{ always() && steps.preflight.outcome == 'success' }}", cleanup)
         self.assertCountEqual(re.findall(r"(?m)^      ([\w-]+): \$\{\{ (.+) \}\}$", outputs), [
             (key, f"steps.{step}.outputs.{key}") for step, keys in (
-                ("upload", ("artifact-id", "artifact-digest")), ("verify", ("x86-proof-sha", "arm-proof-sha", "deb-proof-sha")),
+                ("upload", ("artifact-id", "artifact-digest")),
+                ("verify", tuple(f"{prefix}-proof-sha" for prefix in MANIFEST_PREFIXES)),
             ) for key in keys
         ])
 
@@ -1110,9 +1162,10 @@ esac
         for label, job in (("X86", "package-x86_64"), ("ARM", "package-aarch64"), ("MANIFEST", "candidate"), ("PROOF", "sign")):
             for key, output in (("ID", "artifact-id"), ("DIGEST", "artifact-digest")):
                 self.assertEqual(sources[f"{label}_{key}"], f"needs.{job}.outputs.{output}")
-        for label in ("X86", "ARM", "DEB"):
-            self.assertEqual(sources[f"{label}_MANIFEST_SHA"], f"needs.candidate.outputs.{label.lower()}-manifest-sha")
-            self.assertEqual(sources[f"{label}_PROOF_SHA"], f"needs.sign.outputs.{label.lower()}-proof-sha")
+        for prefix in MANIFEST_PREFIXES:
+            label = prefix.upper().replace("-", "_")
+            self.assertEqual(sources[f"{label}_MANIFEST_SHA"], f"needs.candidate.outputs.{prefix}-manifest-sha")
+            self.assertEqual(sources[f"{label}_PROOF_SHA"], f"needs.sign.outputs.{prefix}-proof-sha")
         for job in (proof, draft):
             self.assertIn("ref: ${{ needs.approved-source.outputs.sha }}", job)
             self.assertIn("fetch-depth: 0", job)

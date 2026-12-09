@@ -171,10 +171,11 @@ def check_glibc(required):
 @contextmanager
 def package(tag, directory, kind, *, online, scratch_parent=None):
     arch = host_arch()
-    if kind not in manifest.KINDS[arch] and not (arch == "x86_64" and kind == "deb"):
+    if kind not in (*manifest.KINDS[arch], "deb"):
         raise ValueError(f"There is no {kind} package for {arch}.")
     version = tag[1:]
-    metadata = manifest.deb_manifest_name(version) if kind == "deb" else manifest.manifest_name(version, arch)
+    metadata = (manifest.deb_manifest_name(version, manifest.DEB_ARCH[arch]) if kind == "deb"
+                else manifest.manifest_name(version, arch))
     proof = metadata + ".sigstore.json"
 
     def path(name, limit, label):

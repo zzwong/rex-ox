@@ -300,9 +300,13 @@ To try a branch build in Actions, dispatch **Linux package preview** on
 that branch. Under **Package check to run on this branch**, choose
 `preview` for the x86-64 tarball and Fedora RPM install smoke checks,
 `native-arm` for the native AArch64 tarball, `fedora-runtime` for an
-installed RPM runtime check, `debian-runtime` for the Debian install and
-upgrade matrix, `nixos-desktop` for the local Nix recipe, or `release-build`
-to time the hosted release build without signing or uploading packages.
+installed x86-64 RPM runtime check, `debian-runtime` for the amd64 Debian
+install and upgrade matrix, or `nixos-desktop` for the local Nix recipe.
+Choose `release-build` to time the native release builds and check the
+RPMs and Debian packages without signing or uploading them. The amd64
+Debian check requires a workspace version above the signed baseline.
+The arm64 check runs fresh installs and an Ubuntu regression test; it
+skips upgrades until there is a published arm64 baseline.
 On a non-`main` branch, `preview` can reuse an exact package from that
 branch and retest it. On `main`, `preview` builds fresh packages. The other
 checks build without restoring an Actions build or package cache. None

@@ -14,7 +14,7 @@ usage() {
         'Keep the inputs under your exclusive control. EVIDENCE_ROOT must already exist and be empty.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
-baseline_tag= old_sha=
+baseline_tag='' old_sha=''
 fresh_only=false
 if [[ ${1:-} == --fresh-only ]]; then
     fresh_only=true
@@ -91,7 +91,7 @@ rex_input_sha=$(digest_input "$fixtures/rex")
 grid_sha=$(digest_input "$fixtures/lab_grid")
 [[ $rex_input_sha == "$rex_sha" && -x $fixtures/rex && -x $fixtures/lab_grid ]] ||
     fail 'Supply the pinned stable Rex ELF and an executable lab_grid.'
-old_deb= old_tar= old_deb_sha= old_tar_sha=
+old_deb='' old_tar='' old_deb_sha='' old_tar_sha=''
 old_mount=() old_pool_args=() old_identity=() old_appstream=()
 if ! $fresh_only; then
     old_deb=rex-ox_${old}-1_$deb_arch.deb old_tar=rex-ox-$old-linux-$host_arch.tar.gz
