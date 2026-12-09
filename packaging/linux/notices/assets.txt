@@ -18,18 +18,17 @@ tile masks are repository artwork. The other 16 Settings glyphs have a Fluent
 UI System Icons attribution (the count includes the two redrawn command signs).
 
 Modified crates (see patches/README.md in the source checkout):
-* vendor/gpui-pre 0.3.14: published crate with the Wayland finger-scroll dispatch patch.
-* vendor/gpui-pre-linux 0.3.14: published crate with Linux platform patches.
-* vendor/gpui-pre-wgpu 0.3.14: renderer fork revision
-  6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5, with local renderer patches.
-* gpui-base 0.11.0: fork revision 87468a82a8df7794561b8f82e13e8b24c8711bfe,
+* vendor/gpui-pre 0.3.16: published crate with GPUI core patches.
+* vendor/gpui-pre-linux 0.3.16: published crate with Linux platform patches.
+* vendor/gpui-pre-wgpu 0.3.16: published crate with renderer patches.
+* gpui-base 0.13.0: fork revision eb5a3837a37a3048e930acffaad9cd718a45c391,
   with a change to caret timers in inactive windows.
 These crates use Apache-2.0. Their upstream licence files appear in the Rust
 notices below.
-* vendor/accesskit_atspi_common 0.19.1: published crate with disabled-state and
-  expanded-state accessibility backports. It offers MIT or Apache-2.0; this
-  package uses Apache-2.0. The Rust notices below include the upstream
-  Apache-2.0 and Chromium BSD-3-Clause texts and the source attributions.
+* vendor/accesskit_atspi_common 0.21.2: published crate with an expanded-state
+  accessibility change. It offers MIT or Apache-2.0; this package uses
+  Apache-2.0. The Rust notices below include the upstream Apache-2.0 and
+  Chromium BSD-3-Clause texts and the source attributions.
 
 No font files are shipped. The clients load fonts from the system. The RPM
 requires DejaVu Sans and DejaVu Sans Mono, which Fedora packages separately

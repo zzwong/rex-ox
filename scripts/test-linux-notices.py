@@ -33,7 +33,7 @@ class NoticeTests(unittest.TestCase):
         GENERATOR["verify_file_sets"](self.groups, self.review["file_set_sha256"])
 
     def test_text_wrapper_patch_has_no_deletions(self):
-        text = (HERE.parent / "patches/gpui-pre-0.3.14-original-text-example.patch").read_text()
+        text = (HERE.parent / "patches/gpui-pre-0.3.16-original-text-example.patch").read_text()
         self.assertFalse(
             any(line.startswith("-") and not line.startswith("--- ") for line in text.splitlines()),
             "the example patch must contain no deletion lines",
@@ -83,13 +83,13 @@ class NoticeTests(unittest.TestCase):
         source_bytes = (HERE.parent / "vendor/gpui-pre/examples/text_wrapper.rs").read_bytes()
         self.assertEqual(
             sha256(source_bytes).hexdigest(),
-            "409d2988ec584fcc5b3e6b89a8bf4f46a7cbd4fb4270d2438063cce6483d980e",
+            "93384b3f2ec1571b120e17c79e0819e0121beab01e7dac3dba6d9e4361740f37",
         )
         # Patch replay ignores leading prose, so pin the whole patch as well.
-        patch_bytes = (HERE.parent / "patches/gpui-pre-0.3.14-original-text-example.patch").read_bytes()
+        patch_bytes = (HERE.parent / "patches/gpui-pre-0.3.16-original-text-example.patch").read_bytes()
         self.assertEqual(
             sha256(patch_bytes).hexdigest(),
-            "df32a8739ade2e423ee6508f8d06b0c3b1eaf1f21b15972407faff66026602ac",
+            "077a826a51e2c7c38629304763259bbe69d9cf11ca4f49dde3d540b177c1acc9",
             "the text-wrapping example patch changed",
         )
         source = source_bytes.decode("utf-8")

@@ -25,12 +25,12 @@ from that same revision alongside the copy.
 
 | Source in this checkout | Pinned source and local changes | Terms and credits to retain |
 | --- | --- | --- |
-| [`gpui-pre`](../vendor/gpui-pre) | Published `gpui-pre` 0.3.14, a snapshot of Zed `f126950f9d3b62666f97437ae5d4ccac2272c4db` per `Cargo.toml.orig`; local finger-scroll dispatch, modification notices and the example omissions below. | Zed's [Apache-2.0 text](../vendor/gpui-pre/LICENSE-APACHE) and original manifest credits. `src/platform.rs` credits Microsoft Terminal; keep the [pinned MIT notice](../vendor/gpui-pre/LICENSE-MIT-Microsoft-terminal). `src/style.rs` also carries Taffy declarations and documentation; keep the [Taffy MIT notice](../vendor/gpui-pre/LICENSE-MIT-Taffy). |
-| [`gpui-pre-linux`](../vendor/gpui-pre-linux) | Published `gpui-pre-linux` 0.3.14 and the Linux platform patches. | Zed's [Apache-2.0 text](../vendor/gpui-pre-linux/LICENSE-APACHE) and original manifest credits. Use the Apache-2.0 option of the Arboard-derived X11 clipboard code and retain its source notice. The X11 refresh-rate implementation credits winit 0.29.11; keep its [Apache-2.0 licence](../vendor/gpui-pre-linux/LICENSE-APACHE-winit). The cited GTK click defaults and Chromium cursor names are values and identifiers. |
-| [`gpui-pre-wgpu`](../vendor/gpui-pre-wgpu) | Published 0.3.14 imported at `1ce881f` in the [renderer fork](https://github.com/zzwong/gpui-pre-wgpu/tree/6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5), followed by Vulkan priority, variable font weights and instance buffer changes through `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5`. Replay uses the manifest, licence, source and benches from that pin, with the sRGB omission below and the local patches. | Zed's [Apache-2.0 text](../vendor/gpui-pre-wgpu/LICENSE-APACHE) and the credits in `src/shaders.wgsl`. Keep the [Microsoft Terminal MIT notice](../vendor/gpui-pre-wgpu/LICENSE-MIT-Microsoft-terminal) and the [Slug MIT notice](../vendor/gpui-pre-wgpu/LICENSE-MIT-Slug). |
-| [`accesskit_atspi_common`](../vendor/accesskit_atspi_common) | Published `accesskit_atspi_common` 0.19.1, from `platforms/atspi-common` at AccessKit `c88605b96d04431f9c3c792464a0f2f253480e94`. The backport changes `src/node.rs`. | Use the [Apache-2.0 option](../vendor/accesskit_atspi_common/LICENSE-APACHE) of upstream's `MIT OR Apache-2.0`. `src/adapter.rs` and `src/node.rs` also carry Chromium credits. Keep the [BSD-3-Clause notice](../vendor/accesskit_atspi_common/LICENSE.chromium) alongside them. Both texts are copied from the AccessKit source pin. |
+| [`gpui-pre`](../vendor/gpui-pre) | Published `gpui-pre` 0.3.16, a snapshot of Zed `344bcda06a42124147911e689684d48a8853ef6b` per `Cargo.toml.orig`; local finger-scroll dispatch, file drop release, synchronous window opening, modification notices and the example omissions below. | Zed's [Apache-2.0 text](../vendor/gpui-pre/LICENSE-APACHE) and original manifest credits. `src/platform.rs` credits Microsoft Terminal; keep the [pinned MIT notice](../vendor/gpui-pre/LICENSE-MIT-Microsoft-terminal). `src/style.rs` also carries Taffy declarations and documentation; keep the [Taffy MIT notice](../vendor/gpui-pre/LICENSE-MIT-Taffy). |
+| [`gpui-pre-linux`](../vendor/gpui-pre-linux) | Published `gpui-pre-linux` 0.3.16 and the Linux platform patches. | Zed's [Apache-2.0 text](../vendor/gpui-pre-linux/LICENSE-APACHE) and original manifest credits. Use the Apache-2.0 option of the Arboard-derived X11 clipboard code and retain its source notice. The X11 refresh-rate implementation credits winit 0.29.11; keep its [Apache-2.0 licence](../vendor/gpui-pre-linux/LICENSE-APACHE-winit). The cited GTK click defaults and Chromium cursor names are values and identifiers. |
+| [`gpui-pre-wgpu`](../vendor/gpui-pre-wgpu) | Published `gpui-pre-wgpu` 0.3.16, with the sRGB omission below and the local patches. The first three patches carry the Vulkan priority, variable font weight and instance buffer changes from the [renderer fork](https://github.com/zzwong/gpui-pre-wgpu/tree/6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5). | Zed's [Apache-2.0 text](../vendor/gpui-pre-wgpu/LICENSE-APACHE) and the credits in `src/shaders.wgsl`. Keep the [Microsoft Terminal MIT notice](../vendor/gpui-pre-wgpu/LICENSE-MIT-Microsoft-terminal) and the [Slug MIT notice](../vendor/gpui-pre-wgpu/LICENSE-MIT-Slug). |
+| [`accesskit_atspi_common`](../vendor/accesskit_atspi_common) | Published `accesskit_atspi_common` 0.21.2, from `adapters/atspi-common` at AccessKit `6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8`. The expanded-state patch changes `src/node.rs`. | Use the [Apache-2.0 option](../vendor/accesskit_atspi_common/LICENSE-APACHE) of upstream's `MIT OR Apache-2.0`. `src/adapter.rs` and `src/node.rs` also carry Chromium credits. Keep the [BSD-3-Clause notice](../vendor/accesskit_atspi_common/LICENSE.chromium) alongside them. Both texts are copied from the AccessKit source pin. |
 
-The pinned crate archives and renderer tree contain no `NOTICE` file; the
+The pinned crate archives contain no `NOTICE` file; the
 AccessKit source pin has no root `NOTICE` either. Preserve applicable source
 credits, including author names and addresses, as well as the licence texts.
 Changed files carry a modification notice. The [patch series and replay
@@ -53,8 +53,8 @@ identifiers. The declarations do not identify the original revision. Taffy
 verbatim and `Display` apart from feature gates, the default and one comment.
 The vendored notice is that revision's `LICENSE.md`, including its credit to
 the original contributors and Visly. The GPUI crate declares a dependency on
-Taffy 0.15.0 and the rex-ox lockfile resolves 0.15.1; those revisions have a
-[separate MIT notice](../packaging/linux/notices/taffy-0.15.1-LICENSE.txt).
+Taffy 0.16.1, which the rex-ox lockfile resolves; that revision has a
+[separate MIT notice](../packaging/linux/notices/taffy-0.16.1-LICENSE.txt).
 
 ### Renderer color conversions
 
@@ -83,9 +83,9 @@ has no `NOTICE`. These terms cover the code adaptations, not the equations.
 ### Fetched GPUI Base dependency
 
 `gpui-base` is a fetched dependency, not part of the source clone or archive.
-The lock pins `87468a82a8df7794561b8f82e13e8b24c8711bfe`. Its parent,
-`2b3f127a93255ca579d476e7846ee244ef443b5d`, imports the published 0.11.0
-snapshot (`e97fe438129c5e4ccab504f2e6fafd9a4e396bba`, `crates/base`). The fork
+The lock pins `eb5a3837a37a3048e930acffaad9cd718a45c391`. Its parent,
+`3183e13c91ff0aaa62ca6380f30e92631f25d909`, imports the published 0.13.0
+snapshot (`24bbe05a8345e463355792e6d070f2269aec2e7a`, `crates/base`). The fork
 changes only `src/input/base/state.rs` to stop blinking the input caret in
 inactive windows. The fork retains the Apache-2.0 licence and Longbridge
 credit and has no `NOTICE` file at the pinned revision. This distribution
@@ -126,6 +126,8 @@ exact Corresponding Source.
 | [`docs/images/`](images/) | Original lab captures with synthetic session content under the root [MIT licence](../LICENSE). The captures show excerpts from Ghostty v1.4.0 source under its [MIT licence](images/ghostty-LICENSE.txt) and a page from the Rex documentation. The root MIT licence does not relicense those excerpts or the Rex documentation. The redistribution terms for the Rex documentation page are not verified. Clip B shows Omarchy's [MIT-licensed themes](https://github.com/basecamp/omarchy/blob/master/LICENSE) over generated wallpapers. |
 | GPUI `examples/image/app-icon.png`, `black-cat-typing.gif`, `arrow_circle.svg`, `color.svg` | Omitted from the Linux client source distribution. The icon includes EXIF metadata, the GIF is animated artwork, and neither SVG has a recorded asset-specific source and notice in the published archive. `color.svg` contains a Lucide class, which does not establish the source of that variant. |
 | GPUI `examples/svg/dragon.svg` | Omitted. The file credits Wikimedia Commons' `Dragon_clip_art.svg` and identifies CC BY-SA 3.0, not the crate's Apache-2.0 licence. |
+| GPUI `examples/example_support/image_http.rs`, `examples/image_gallery.rs` | Omitted. The helper embeds the omitted icon and SVG files at build time, and the gallery demo needs the helper. |
+| GPUI `test_fonts/GpuiTestColor.ttf` | Retained from the published crate as a functional test vector. Its [generator](../vendor/gpui-pre/test_fonts/make_test_color_font.py) draws one square layer for one COLRv0 glyph and uses no external font data. The name table holds only the generated family, style and version names. |
 | GPUI `examples/image/exif-orientation-rotate-180.jpg` | Retained from the published crate as a functional test vector. It is a 16 × 32 frame split into 256 white and 256 black pixels, with orientation 3 to test a 180° rotation. The orientation is the only EXIF entry. It contains no photograph or drawing. |
 | GPUI [`examples/text_wrapper.rs`](../vendor/gpui-pre/examples/text_wrapper.rs) | The replacement English prose is original rex-ox work under the root [MIT licence](../LICENSE). The retained GPUI example source uses [Apache-2.0](../vendor/gpui-pre/LICENSE-APACHE). Vendor replay drops the borrowed prose before applying the insertion-only patch. |
 | Remaining GPUI example source, resource scripts and tests | Retained from the same GPUI crate under its Apache-2.0 terms. The example sources that need omitted assets are excluded too. References to externally fetched assets are not copies of those assets. |

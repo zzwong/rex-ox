@@ -13,7 +13,7 @@ TEXTS = {
     ".github/rust-matcher.LICENSE": "98f373e8b4aa486373ca3832e3095a9823d39a36bd3bad8051b916a5ddbffe5d",
     "crates/gui/assets/glyphs/SOURCES.md": "a415d7644dd27c9012bdd717b4282893ac9cfd13315382f3a54ee1af221a8505",
     "crates/gui/assets/marks/SOURCES.md": "a6606844848ef2c0b4911152b409070590f6a43aeb16169f14ea2f7f7264dc6d",
-    "packaging/linux/notices/taffy-0.15.1-LICENSE.txt": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a",
+    "packaging/linux/notices/taffy-0.16.1-LICENSE.txt": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a",
     "packaging/linux/notices/x11-rgb.txt": "eb3b0a2c9810a0a364cd813377713a223651c17ae8be97c62c2e5d680f71f843",
     "vendor/accesskit_atspi_common/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
     "vendor/accesskit_atspi_common/LICENSE.chromium": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
@@ -29,10 +29,11 @@ TEXTS = {
 }
 OMITTED = {f"vendor/gpui-pre/examples/{name}" for name in (
     "image/app-icon.png", "image/arrow_circle.svg", "image/black-cat-typing.gif",
-    "image/color.svg", "svg/dragon.svg",
+    "image/color.svg", "svg/dragon.svg", "example_support/image_http.rs",
 )}
 FIXTURES = {
     "vendor/gpui-pre/examples/image/exif-orientation-rotate-180.jpg": "cb6c28e3e6065d62790ba38662d14f3f1510180375cacba18547720e8b48d9d5",
+    "vendor/gpui-pre/test_fonts/GpuiTestColor.ttf": "c5586fbea55574ae4accb0edfd7ccc5a59d08fb3919ff80486b36d92bb0c70b9",
     "crates/gui/tests/fixtures/mac-setting-args.json": "5b1d8f21ee2a7985fd957fa399c21df49001500516427745ef6d6543948c31eb",
     "crates/gui/tests/fixtures/mac-setting-enums.json": "e3118155f3cfdbe2a2cf1d09a4fb5dd47c5bcf3acc4bd684d353e8022e0dfc87",
     "scripts/fixtures/legacy-rex-ox.svg": "f2fd368807931aa7e9e85b8b4a54a1e5f6bf81d859be1ed7d779f086f3389b4e",
