@@ -303,10 +303,12 @@ class BootstrapTests(unittest.TestCase):
 
         with (patch.object(status.shutil, "which", side_effect=lambda name, **_: tools.get(name)),
               patch.object(status, "PACKAGE_DATABASES", {"dpkg": (dpkg,), "rpm": (rpm,)}),
-              patch.object(status, "run_tool", side_effect=query)):
-            for manager, client in (("dpkg", "rex-gui"), ("dpkg", "rex-tui"), ("rpm", "rex-gui")):
-                with self.subTest(manager=manager, client=client):
-                    owned = Path("/usr/bin") / client
+              patch.object(status, "run_tool", side_effect=query),
+              patch.object(module.Path, "samefile", autospec=True, return_value=True) as alias):
+            for manager, path in (("dpkg", "/usr/bin/rex-gui"), ("dpkg", "/usr/bin/rex-tui"),
+                                  ("rpm", "/usr/bin/rex-gui"), ("dpkg", "/bin/rex-gui")):
+                with self.subTest(manager=manager, path=path):
+                    owned = Path(path)
                     if manager == "dpkg":
                         (dpkg / "status").write_bytes(b"Package: lab-file-owner\nStatus: install ok installed\n")
                         dpkg_list.write_text(f"{owned}\n")
@@ -317,7 +319,11 @@ class BootstrapTests(unittest.TestCase):
                         module.require_empty(managed)
                     self.assertEqual(str(refused.exception), f"A system package owns {owned}. "
                                      "Check that package in your package manager before installing.")
+            alias.assert_called_with(Path("/bin"), Path("/usr/bin"))
+            alias.return_value = False
+            module.require_empty(managed)
             owned = None
+            alias.return_value = True
             module.require_empty(managed)
 
     def test_rpm_distinguishes_absent_paths_from_database_errors(self):

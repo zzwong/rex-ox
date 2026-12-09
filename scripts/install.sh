@@ -94,7 +94,8 @@ verify_manifest() {
         say "Signature not checked: cosign is not on PATH. See $guide#verify-a-sigstore-release-offline."
     fi
     record=$(jq -ers --arg version "$version" --arg arch "$manifest_arch" \
-        --arg kind "$kind" --arg name "$package" --arg tarball "$stem.tar.gz" '
+        --arg kind "$kind" --arg name "$package" --arg tarball "$stem.tar.gz" \
+        --argjson legacy_arm_tar "$legacy_arm_tar" '
         def glibc: test("\\A(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){1,2}\\z");
         select(length == 1) | .[0]
         | select(.schema == 1 and .product == "rex-ox" and .version == $version and .arch == $arch)
@@ -102,8 +103,7 @@ verify_manifest() {
         | if $arch == "aarch64" then
             select(type == "array")
             | if map(.kind) == ["tar", "rpm"] then .
-              else select(($version | split(".") | map(tonumber)) <= [1, 1, 0]
-                          and map(.kind) == ["tar"] and .[0].name == $tarball)
+              else select($legacy_arm_tar and map(.kind) == ["tar"] and .[0].name == $tarball)
               end
           else . end
         # Only the legacy tar-only layout can justify skipping the RPM.
@@ -563,7 +563,7 @@ read_native_version() {
 }
 
 select_arm_package() {
-    if [ "$kind" = deb ]; then
+    if [ "$kind" = deb ] && [ "$legacy_arm_tar" = true ]; then
         if ! download "$manifest" 16384 allow-missing; then
             use_tarball
             return
@@ -654,6 +654,10 @@ main() {
     case $tag in v1.0.0) die 'v1.0.0 is source only and has no Linux packages.' ;; esac
     version=${tag#v}
     if [ "$tag" = "$version" ] || ! valid_version "$version"; then die 'Choose an exact tag (vX.Y.Z).'; fi
+    legacy_arm_tar=false
+    if [ "$arch" = aarch64 ]; then
+        case $version in 0.*|1.0.*|1.1.0) legacy_arm_tar=true ;; esac
+    fi
     if [ "$kind" = tar ] && [ "$installed_version" = "$version" ]; then
         links make_link
         prune_releases "$old" "$(previous_release || :)"

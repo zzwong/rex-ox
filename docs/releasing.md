@@ -456,11 +456,11 @@ for one tag, but that does not prevent writes outside the workflow.
 The [README installer](../README.md#install) needs `curl` and `jq`. It
 installs the latest release, or the exact tag you pass with
 `sh -s -- --version vX.Y.Z` in place of `sh`. On Ubuntu, Debian and
-Fedora, the installer selects the native package. For older AArch64
-releases without that package, a plain install falls back to a per-user
-tarball. Pass `--tarball` to choose a per-user install. Fedora Atomic
-uses a tarball by default. Tarball installs need the runtime libraries
-listed below. If both installed clients already match the requested
+Fedora, the installer selects the native package. For AArch64 releases
+through `v1.1.0` without that package, a plain install falls back to a
+per-user tarball. Pass `--tarball` to choose a per-user install. Fedora
+Atomic uses a tarball by default. Tarball installs need the runtime
+libraries listed below. If both installed clients match the requested
 version, the installer skips the package download. It stops a tarball
 install if it finds an exact-tag install at those roots. Keep using the
 original installer for `--status` and recovery.

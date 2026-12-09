@@ -77,9 +77,12 @@ def sections(changelog):
                 continue
         if version is None or not visible.strip():
             continue
+        nested = visible
+        while prefix := re.match(r" {0,3}(?:> *|(?:[-+*]|[0-9]{1,9}[.)]) +)", nested):
+            nested = nested[prefix.end():]
         if HTML.search(visible):
             problem = "contains raw HTML. Use Markdown or an HTML comment instead."
-        elif heading or re.match(r"^ *(?:> *)+#{1,6}(?: |$)", visible) or re.fullmatch(r" {0,3}(?:=+|-+) *", visible):
+        elif re.match(r"^ {0,3}#{1,6}(?: |$)", nested) or re.fullmatch(r" {0,3}(?:=+|-+) *", nested):
             if not (column == 0 and visible.strip() in SUBHEADINGS):
                 problem = problem or "has an unsupported heading. Use Added, Changed, Fixed, Removed, Deprecated or Security."
         else:

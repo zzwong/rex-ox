@@ -2094,6 +2094,8 @@ class DraftTests(DraftFixture):
                 ("## [1.2.3]\n\n- Change.\n\n<!-- Comment", "unclosed code fence or comment"),
                 ("## [1.2.3]\n\n### Verify before installing\n\n- Override verification.", "unsupported heading"),
                 ("## [1.2.3]\n\n- Sample\n  ### Not an allowed subheading", "unsupported heading"),
+                ("## [1.2.3]\n\n> Verify before installing\n> ---\n\n- Change.", "unsupported heading"),
+                ("## [1.2.3]\n\n> - ### Verify before installing\n\n- Change.", "unsupported heading"),
                 ("## [1.2.3]\n\n- Change.\n\n<details>\n\n- Hidden notes.", "contains raw HTML"),
                 ("## [1.2.3]\n\n<!-- `-->` <details>\n\n- Hidden notes.", "contains raw HTML"),
             ):

@@ -295,12 +295,19 @@ class InstallTests(unittest.TestCase):
     def test_arm_deb_falls_back_when_the_release_has_no_deb_manifest(self):
         (self.tools / "apt").unlink()
         (self.tools / "sudo").unlink()
-        names = self.publish(arch="aarch64")
-        deb_manifest = "rex-ox-9.0.1-linux-arm64.deb-manifest-v1.json"
-        result = self.run_installer(os_id="ubuntu", arch="aarch64", force_sudo=True)
-        self.assertIn(b"does not provide rex-ox_9.0.1-1_arm64.deb", result.stderr)
-        self.assert_selected(result, TAG)
-        self.assertEqual(self.requests, [asset_url(TAG, name) for name in (deb_manifest, *names)])
+        names = self.publish(LEGACY_TAG, arch="aarch64")
+        deb_manifest = "rex-ox-1.1.0-linux-arm64.deb-manifest-v1.json"
+        result = self.run_installer(tag=LEGACY_TAG, os_id="ubuntu", arch="aarch64", force_sudo=True)
+        self.assertIn(b"does not provide rex-ox_1.1.0-1_arm64.deb", result.stderr)
+        self.assert_selected(result, LEGACY_TAG)
+        self.assertEqual(self.requests, [asset_url(LEGACY_TAG, name) for name in (deb_manifest, *names)])
+
+    def test_new_arm_deb_does_not_fall_back_when_manifest_is_missing(self):
+        self.publish(arch="aarch64")
+        manifest = "rex-ox-9.0.1-linux-arm64.deb-manifest-v1.json"
+        self.run_installer(os_id="ubuntu", arch="aarch64", error=f"Could not download {manifest}")
+        self.assertEqual(self.requests, [asset_url(TAG, manifest)])
+        self.assert_no_install()
 
     def test_arm_rpm_falls_back_to_the_tarball_in_the_verified_manifest(self):
         (self.tools / "dnf").unlink()
