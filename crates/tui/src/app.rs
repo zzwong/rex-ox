@@ -4859,8 +4859,13 @@ mod tests {
     }
 
     async fn recovery_fixture_with_view(view: Value) -> RecoveryFixture {
+        recovery_fixture_at(27, view).await
+    }
+
+    pub(super) async fn recovery_fixture_at(api_revision: u64, view: Value) -> RecoveryFixture {
         let (listener, endpoint) = Peer::listen().await;
-        let (connected, first) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+        let (connected, first) =
+            tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, api_revision, false));
         let (ctl, events) = connected.unwrap();
         let (data_tx, _data) = stream::bounded_channel();
         let (msg_tx, msgs) = mpsc::unbounded_channel();

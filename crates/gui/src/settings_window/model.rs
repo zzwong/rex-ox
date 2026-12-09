@@ -876,8 +876,9 @@ impl ServerLiveLoad {
     }
 }
 
-/// Neither client uses anything added after this revision, so stable Rex 1.0.1 at
-/// r31 is as capable as a server that negotiates the newest offer.
+/// Apart from the r33 replacement of the Undo Close argument, which both forms
+/// cover, neither client uses anything added after this revision. Stable Rex
+/// 1.0.1 at r31 is as capable as a server that negotiates the newest offer.
 const FULL_FEATURE_REVISION: u64 = 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
