@@ -61,11 +61,17 @@ and resulting `.deb` hash with the test results.
 
 ## Rehearse a Debian package candidate
 
-Run the `debian-runtime` choice in **Linux package preview** on a branch
-with a numeric workspace version above the baseline tag and a matching
-`Cargo.lock`. The read-only job builds on native Ubuntu 24.04 amd64. It
-restores no Actions cache and does not sign or publish a package. It builds
-only the candidate and verifies the pinned published baseline offline.
+The `release-build` choice in **Linux package preview** runs Debian
+qualification on amd64 and arm64. Both use the same published baseline
+release. The Debian checks run only when the workspace version is newer
+than that release.
+
+For a dedicated amd64 rehearsal, choose `debian-runtime` in
+**Linux package preview**. Use a branch with a numeric workspace version
+above the baseline tag and a matching `Cargo.lock`. The read-only job
+builds on native Ubuntu 24.04 amd64. It restores no Actions cache and does
+not sign or publish a package. It builds only the candidate and verifies
+the pinned published baseline offline.
 
 After a pass, the job keeps `qualification.json` and named text files in
 `debian-rehearsal-evidence-attempt-<N>`, including the GUI library audit
@@ -75,14 +81,15 @@ failure, check the job log and `debian-rehearsal-failure-attempt-<N>` for
 build and guest evidence. A failure before the build step may leave no
 artifact. Both artifacts expire after five days.
 
-The job checks the baseline `.deb` and x86-64 tarball against the SHA-256
-pins in `scripts/release/deb-baseline-v1.json`. It verifies the signed
-manifests with pinned Cosign and checks that the baseline tag peels to the
-pinned commit. Each upgrade row requires the installed executables to
-change and the candidate Debian version to sort after the baseline.
+Each job checks its baseline `.deb` and tarball against the architecture's
+SHA-256 pins in `scripts/release/deb-baseline-v2.json`. The verifier uses
+pinned native Cosign to check the signed manifests and their bundles. It
+also checks that the shared baseline tag peels to the pinned commit. Each
+upgrade row requires the installed executables to change and the
+candidate Debian version to sort after the baseline.
 
-Use a disposable native Ubuntu 24.04 amd64 builder and the build tools
-listed under **Build** above if you run the candidate path outside Actions.
+Use a disposable native Ubuntu 24.04 builder of the target architecture
+and the tools listed under **Build** to run the candidate path locally.
 For the candidate tarball, check the producing checkout and its full
 commit, compute the archive SHA-256, and take `FLOOR` from the package
 build's `requires: glibc` line. Set `OUTPUT_DIR` to a private directory
@@ -100,20 +107,24 @@ and both ELF files, uses the producing commit's Debian control and AppStream
 metadata, and runs `dpkg-shlibdeps` against the native builder's Ubuntu
 24.04 metadata. It does not build, run or strip the clients.
 
-Install Podman and `python3-cryptography`. Run the following from the
-candidate checkout to fetch and verify the baseline into `OUTPUT_DIR`.
-The command also fetches the baseline tag for the AppStream check. Put the
-candidate tarball and package in the same directory.
+Install Podman and `python3-cryptography`. Set `deb_arch` to `amd64` or
+`arm64` to match the builder. From the candidate checkout, fetch and
+verify the baseline into `OUTPUT_DIR`. The command also fetches the
+baseline tag for the AppStream check. Put the matching candidate tarball
+and `.deb` in the same directory.
 
 ```sh
-/usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch VERSION OUTPUT_DIR
-/usr/bin/python3 -I -B scripts/release/deb_baseline.py pins
+/usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch \
+    --arch "$deb_arch" VERSION OUTPUT_DIR
+/usr/bin/python3 -I -B scripts/release/deb_baseline.py pins \
+    --arch "$deb_arch"
 ```
 
-Use the printed tag and commit as `BASELINE_TAG` and `OLD_SHA`. Fetch Rex
-Server 1.0.1 with `scripts/fetch-linux-smoke-fixture.sh amd64
-FIXTURE_DIR/rex`. On Ubuntu 24.04, build `lab_grid` from the candidate
-with `cargo build --release --locked -p rex-tui --example lab_grid` and
+Use the printed tag and commit as `BASELINE_TAG` and `OLD_SHA`. Fetch the
+native Rex Server 1.0.1 fixture with
+`scripts/fetch-linux-smoke-fixture.sh "$deb_arch" FIXTURE_DIR/rex`.
+On Ubuntu 24.04, build `lab_grid` from the candidate with
+`cargo build --release --locked -p rex-tui --example lab_grid` and
 copy it to `FIXTURE_DIR/lab_grid`. Create an empty writable
 `EVIDENCE_ROOT`. If you set `TMPDIR`, use a directory outside `/tmp`.
 
@@ -122,28 +133,16 @@ scripts/qualify-linux-deb.sh OUTPUT_DIR BASELINE_TAG OLD_SHA VERSION \
     SHA FIXTURE_DIR EVIDENCE_ROOT
 ```
 
-The driver downloads dependencies from authenticated distro repositories
-into a separate apt pool for each suite. Each pinned suite runs one fresh
-install and one upgrade offline with its pool mounted read-only. Both
-package-owned clients run against Rex Server 1.0.1 without an API cap.
-The expected revision is r31; this check does not verify the negotiated
-revision. A fifth fresh Ubuntu guest runs the negative checks. No row mounts
-a host home, display, agent, socket or server.
+On each host, the driver downloads dependencies from authenticated distro
+repositories into a separate apt pool for each suite. Ubuntu 24.04 and
+Debian 13 each run one fresh install and one upgrade offline with their
+pool mounted read-only. Both package-owned clients run
+against Rex Server 1.0.1 without an API cap. The expected revision is
+r31; this check does not verify the negotiated revision. A fifth fresh
+Ubuntu guest runs the negative checks. No row mounts a host home, display,
+agent, socket or server.
 
-On native Ubuntu 24.04 arm64, wrap the AArch64 tarball the same way. Fetch
-the arm64 Rex fixture and build `lab_grid` natively. There is no published
-arm64 upgrade baseline. Use `--fresh-only` instead of passing a baseline:
-
-```sh
-scripts/qualify-linux-deb.sh --fresh-only OUTPUT_DIR VERSION SHA \
-    FIXTURE_DIR EVIDENCE_ROOT
-```
-
-The arm64 check runs the two fresh install guests and the Ubuntu regression
-guest. It records each upgrade row as skipped because there is no baseline.
-On amd64, `--fresh-only` is refused.
-
-The driver writes `qualification.json` only after the required guests pass
+The driver writes `qualification.json` only after all five guests pass
 and the input digests match. Retain reviewed prompt captures, package
 inventories and cleanup evidence separately from the bounded qualification
 record. Do not publish the old package, pool, Rex fixture, `lab_grid`, or

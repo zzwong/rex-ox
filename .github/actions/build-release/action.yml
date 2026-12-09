@@ -69,7 +69,6 @@ runs:
       run: bash scripts/release/build-hosted.sh setup
 
     - name: Verify the published Debian upgrade baseline
-      if: inputs.arch == 'x86_64'
       shell: bash
       env:
         ARCH: ${{ inputs.arch }}

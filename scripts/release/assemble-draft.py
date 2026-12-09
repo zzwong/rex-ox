@@ -120,8 +120,8 @@ def notes(version, commit, x86_receipt, arm_receipt, changes):
     install_checks = {
         "x86_64": ["debian-13-deb-fresh", "debian-13-deb-upgrade", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
                    "ubuntu-24.04-deb-regression", "ubuntu-24.04-deb-upgrade", "ubuntu-24.04-tar-r31"],
-        "aarch64": ["debian-13-deb-fresh", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
-                    "ubuntu-24.04-deb-regression", "ubuntu-24.04-tar-r20", "ubuntu-24.04-tar-r31"],
+        "aarch64": ["debian-13-deb-fresh", "debian-13-deb-upgrade", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
+                    "ubuntu-24.04-deb-regression", "ubuntu-24.04-deb-upgrade", "ubuntu-24.04-tar-r20", "ubuntu-24.04-tar-r31"],
     }
     for source_receipt in (x86_receipt, arm_receipt):
         if sorted(source_receipt["qualification"]) != install_checks[source_receipt["arch"]]:
@@ -135,7 +135,7 @@ def notes(version, commit, x86_receipt, arm_receipt, changes):
     arm_rpm = f"rex-ox-{version}-1.aarch64.rpm"
     deb_package = f"rex-ox_{version}-1_amd64.deb"
     arm_deb_package = f"rex-ox_{version}-1_arm64.deb"
-    baseline_tag = receipt.load_pins()["tag"]
+    baseline_tag = receipt.load_pins("amd64")["tag"]
     tag = f"v{version}"
     recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag, version=version)
                        if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
@@ -190,11 +190,9 @@ Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0`
 | Fedora x86-64 RPM | {x86_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
 | Fedora AArch64 RPM | {arm_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
 | amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
-| arm64 Debian package | {arm_glibc} | Fresh install on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
+| arm64 Debian package | {arm_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
 
 The glibc versions describe the client binaries. The RPM and Debian package managers also check system dependencies. The desktop checks use X11 in containers; they do not qualify Wayland or hardware rendering.
-
-The arm64 Debian upgrade checks were skipped. {receipt.ARM_UPGRADE_SKIP}
 
 ## Verify before installing
 
