@@ -106,7 +106,8 @@ impl ProgramTile {
         if let Some(path) = path(self.program) {
             let _ = window.paint_svg(glyph, path.into(), None, Default::default(), ink, cx);
         } else {
-            // Lua's artwork is the only mark without a coverage mask.
+            // Lua's artwork is the only mark without a coverage mask. Its mask
+            // scale in `optical::fit` sizes this icon to match the artwork.
             icons::paint(IconName::Terminal, glyph, glyph.size.height.as_f32(), ink, window, cx);
         }
     }
