@@ -127,8 +127,10 @@ Run this from the checkout after setting up the build tools and `ZIG`. You
 also need Bash, `cargo-nextest` (CI uses 0.9.152), Python 3.11 or later,
 `flock` (from `util-linux`), `jq`, `dbus-daemon`, and the OpenSSH client tools.
 Install `dpkg` and `dpkg-deb` to run the optional Debian qualification
-script test. These checks do not need a Rex server, a desktop session, or CI
-credentials. The script defaults `TMPDIR` to `/var/tmp`. If you set it
+script test. Install `uv` to run `scripts/check.sh python-types`, which
+type-checks the installer's Python modules with a pinned `ty`; without `uv`
+the check is skipped, and CI always runs it. These checks do not need a Rex
+server, a desktop session, or CI credentials. The script defaults `TMPDIR` to `/var/tmp`. If you set it
 yourself, use a short, writable directory outside `/tmp` with no symlinks in
 its path.
 

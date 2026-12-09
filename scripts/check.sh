@@ -72,6 +72,18 @@ run_step() {
             python3 -I -B scripts/test-maintainer-release.py
             ;;
         release-script-test:install) python3 -I -B scripts/test-install.py ;;
+        python-types)
+            # CI installs uv. Elsewhere the step is optional, like the Debian
+            # qualification test, because uvx downloads the pinned checker.
+            if command -v uv >/dev/null; then
+                uvx ty@1.3.0 check --config-file scripts/ty.toml
+            elif [[ -n ${CI:-} ]]; then
+                echo 'The python-types check needs uv. Install uv and run it again.' >&2
+                return 1
+            else
+                echo 'Skipping python-types: uv is required.'
+            fi
+            ;;
         package-repo-test) python3 -I -B scripts/test-package-repo.py ;;
         release-installer-drift) check_release_installer ;;
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
@@ -172,7 +184,7 @@ run_local() {
             fi
         fi
         for step in lab-tests build-cache-test ci-script-test "${release_steps[@]}" native-cache-test \
-            signed-install package-repo-test linux-notices; do
+            signed-install package-repo-test python-types linux-notices; do
             start_check "$step"
         done
     fi

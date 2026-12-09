@@ -358,11 +358,19 @@ jobs:
           scripts/ci.sh rust
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
 
+      # python-types runs ty through uvx, so uv is pinned here as ty is in check.sh.
+      - name: Install uv
+        if: steps.scope.outputs.scope == 'full'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: uv@0.13.4
+
       - name: Start release script tests
         id: start-release-tests
         if: steps.scope.outputs.scope == 'full'
         run: |
           scripts/ci.sh start release-generations scripts/check.sh release-generations
+          scripts/ci.sh start python-types scripts/check.sh python-types
           scripts/ci.sh start linux-notices scripts/check.sh linux-notices
 
       - name: Script test packages
@@ -468,7 +476,7 @@ jobs:
       - name: Wait for release script tests
         if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}
         timeout-minutes: 15
-        run: scripts/ci.sh wait signed-install release-generations linux-notices
+        run: scripts/ci.sh wait signed-install release-generations python-types linux-notices
 
       - name: Summarize script tests
         if: ${{ !cancelled() && (steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full') }}

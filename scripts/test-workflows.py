@@ -1208,7 +1208,7 @@ fi
         background = re.findall(r"^ +(?:run: )?scripts/ci\.sh start (\S+) scripts/check\.sh \1$", checks, re.M)
         self.assertCountEqual(foreground + background, [
             "lab-tests", "vendored", "scope-inputs", "fmt", "build-cache-test", "ci-script-test", "release-script-test",
-            "native-cache-test", "signed-install", "package-repo-test", "release-generations", "linux-notices", "clippy",
+            "native-cache-test", "signed-install", "package-repo-test", "release-generations", "python-types", "linux-notices", "clippy",
             "atlas", "test",
         ])
         split = [part for step in foreground + background for part in self.SPLIT.get(step, [step])]
@@ -1340,6 +1340,9 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
 if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
 ''')
             cargo.chmod(0o755)
+            for name in ("uv", "uvx"):
+                (mock_bin / name).write_text("#!/bin/sh\nexit 0\n")
+                (mock_bin / name).chmod(0o755)
             log = root / "cargo.log"
             env = {
                 "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log), "FAIL_CARGO": fail,
@@ -1349,6 +1352,22 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
             result = run([str(ROOT / "scripts/check.sh"), *args], env, inherit=True, cwd=root, text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
             return result, log.read_text().splitlines() if log.exists() else []
+
+    def test_python_types_pins_ty_and_requires_uv_in_ci(self):
+        check = (ROOT / "scripts/check.sh").read_text()
+        self.assertRegex(check, r"uvx ty@\d+\.\d+\.\d+ check --config-file scripts/ty\.toml")
+        self.assertRegex(CI.read_text(), r"tool: uv@\d+\.\d+\.\d+")
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            for name in ("bash", "dirname"):
+                (bin_dir / name).symlink_to(shutil.which(name))
+            for ci, status, message in (("", 0, "Skipping python-types"), ("1", 1, "needs uv")):
+                with self.subTest(ci=ci):
+                    result = subprocess.run([str(bin_dir / "bash"), str(ROOT / "scripts/check.sh"), "python-types"],
+                                            env={"PATH": str(bin_dir), "CI": ci}, text=True, timeout=15,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    self.assertEqual(result.returncode, status, result.stdout)
+                    self.assertIn(message, result.stdout)
 
     def test_main_target_save_requires_an_exact_cache_entry(self):
         text = CI.read_text()
@@ -1404,9 +1423,9 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("id: start-release-tests", start)
         self.assertIn("if: steps.scope.outputs.scope == 'full'", start)
         self.assertIn("if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}", wait)
-        for name in ("release-generations", "linux-notices"):
+        for name in ("release-generations", "python-types", "linux-notices"):
             self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", start)
-        self.assertIn("run: scripts/ci.sh wait signed-install release-generations linux-notices", wait)
+        self.assertIn("run: scripts/ci.sh wait signed-install release-generations python-types linux-notices", wait)
 
     def test_required_checks_run_portable_release_proofs_at_full_scope(self):
         text = CI.read_text()
@@ -1482,7 +1501,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
     def test_script_suites_run_beside_the_rust_checks(self):
         checks, dependencies = self.ci_jobs()
         suites = {"lab-tests", "build-cache-test", "ci-script-test", "release-script-test", "native-cache-test",
-                  "signed-install", "package-repo-test", "release-generations", "linux-notices"}
+                  "signed-install", "package-repo-test", "release-generations", "python-types", "linux-notices"}
         started = set(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh \1$", dependencies, re.M))
         self.assertEqual(started, suites)
         self.assertEqual(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh", checks), [])
