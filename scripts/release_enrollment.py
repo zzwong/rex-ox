@@ -309,10 +309,30 @@ def read_floor(install, floor, arch, record, *, missing=False):
     if key == initial["object"]:
         if binding["admission_sha256"] != initial["admission_sha256"]:
             raise ValueError(BLOCKED)
-    elif (record["discovery"] is None or record["discovery"]["profile"] != "test" or admitted["profile"] != "test"
+    elif (record["discovery"] is None or admitted["profile"] != record["discovery"]["profile"]
           or admitted["policy_sha256"] != record["discovery"]["policy_sha256"]
           or generations.version_key(version) <= generations.version_key(initial["tag"][1:])):
         raise ValueError(BLOCKED)
+    return admitted
+
+
+def admit(install, key, origin, policy_digest, *, manifest=None, bundle=None):
+    """Bind a sealed update object to its verified origin and raise the replay floor.
+
+    A production admission keeps the signed manifest and proof beside the
+    object, as enrollment does for the initial release.
+    """
+    production = manifest is not None or bundle is not None
+    if production and (type(manifest) is not bytes or type(bundle) is not bytes):
+        raise ValueError(BLOCKED)
+    admitted = admission(install, key, origin, policy_digest,
+                         bundle_sha256=sha256(bundle).hexdigest() if production else None)
+    if production:
+        validate_origin(install, admitted, verify=False)
+        validate_origin_bytes(admitted, manifest, bundle)
+        publish_origin_snapshots(install, key, manifest, bundle)
+    publish_record(install, admission_name(key), admitted)
+    publish_record(install, *floor_binding(admitted))
     return admitted
 
 
@@ -665,8 +685,8 @@ def offline(install, action, digest, *, rescue=None, authorize=None):
         print_floor(views.effective_floor)
         if record["discovery"] is None:
             print("Update authorization is not enabled.")
-        elif record["discovery"]["profile"] == "production":
-            print("Automatic update checks are not enabled. Check GitHub for a newer Linux release.")
+        elif record["discovery"]["profile"] == "production" and plan is None and views.current["confirm"] is None:
+            print("To install a newer release, run install-release.sh --update.")
         if plan is not None:
             print_release("Pending", views.pending)
         print_recovery_advice(install, current, views.current, plan)

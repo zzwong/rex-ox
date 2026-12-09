@@ -517,10 +517,8 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                 evidence.update((origin, f"{origin}/{enrollment.ORIGIN_MANIFEST}", f"{origin}/{enrollment.ORIGIN_BUNDLE}"))
             queries.require_unowned(install.store / name for name in sorted(evidence))
             identity.update(enrollment=record, enrollment_sha256=enrollment.record_digest(record),
-                            selected_admission_sha256=enrollment.record_digest(admitted), effective_floor={
-                                "version": floor["tag"][1:], "arch": floor["arch"], "commit": floor["commit"],
-                                "archive_sha256": floor["tarball_sha256"], "manifest_sha256": floor["manifest_sha256"],
-                            })
+                            selected_admission_sha256=enrollment.record_digest(admitted),
+                            effective_floor=floor_identity(floor))
             recovery = "verified"
             if production:
                 if interrupted:
@@ -567,6 +565,12 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
         status.update(kind="generation", reason=reason, running_version=running["version"],
                       selected_version=selected["version"], pending=pending)
         return identity
+
+
+def floor_identity(admitted):
+    """Describe the admission at the replay floor in the form compare_discovered reads."""
+    return {"version": admitted["tag"][1:], "arch": admitted["arch"], "commit": admitted["commit"],
+            "archive_sha256": admitted["tarball_sha256"], "manifest_sha256": admitted["manifest_sha256"]}
 
 
 def require_policy_binding(record, trust):

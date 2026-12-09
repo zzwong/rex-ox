@@ -198,12 +198,20 @@ def check_expiry(expires):
         raise ValueError(f"Release verification expired on {expires.isoformat()} UTC. Use the installer from a newer release.")
 
 
+class MissingPrerequisite(ValueError):
+    """A local verifier input the user has to install. The reason is stable for status reports."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 def _check_cosign(copy=None, *, search_path=None):
     path = shutil.which("cosign", path=search_path)
     message = f"Release verification needs Cosign {COSIGN_VERSION}. Install the reviewed Linux build before trying again."
     expected = COSIGN_SHA256.get(platform.machine())
     if path is None or expected is None:
-        raise ValueError(message)
+        raise MissingPrerequisite("cosign_unavailable", message)
     digest = hashlib.sha256()
     try:
         with open_regular(Path(path).resolve()) as source:
@@ -216,9 +224,9 @@ def _check_cosign(copy=None, *, search_path=None):
                 if copy is not None:
                     copy.write(chunk)
     except (OSError, ValueError, RuntimeError):
-        raise ValueError(message) from None
+        raise MissingPrerequisite("cosign_unavailable", message) from None
     if digest.hexdigest() != expected:
-        raise ValueError(message)
+        raise MissingPrerequisite("cosign_unavailable", message)
 
 
 @contextmanager

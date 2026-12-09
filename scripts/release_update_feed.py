@@ -225,18 +225,7 @@ class Feed:
         raise FeedError(invalid)
 
     def metadata(self, arch):
-        tag, names = _listing(self._get(LATEST, MAX_LISTING))
-        version = tag[1:]
-        tar = _asset_name("tar", version, arch)
-        manifest = manifest_name(version, arch)
-        bundle = manifest + ".sigstore.json"
-        target = re.compile(rf"rex-ox-.*-linux-{arch}\.(?:tar\.gz|manifest-v1\.json(?:\.sigstore\.json)?)")
-        seen = {name for name in names if target.fullmatch(name)}
-        expected = {tar, manifest, bundle}
-        if not seen:
-            raise FeedError("no_package")
-        if seen != expected or any(names[name] != "uploaded" for name in expected):
-            raise FeedError("verification_failed")
+        tag = listed_release(self._get(LATEST, MAX_LISTING), arch)
         return tag, *self.tag_metadata(tag, arch)
 
     def tag_metadata(self, tag, arch):
@@ -280,6 +269,23 @@ def _listing(data):
     except (KeyError, TypeError, ValueError, RecursionError):
         raise FeedError("unavailable") from None
     return tag, names
+
+
+def listed_release(data, arch):
+    """Return the latest tag if it lists exactly this target's archive, manifest and proof, all uploaded."""
+    tag, names = _listing(data)
+    version = tag[1:]
+    tar = _asset_name("tar", version, arch)
+    manifest = manifest_name(version, arch)
+    bundle = manifest + ".sigstore.json"
+    target = re.compile(rf"rex-ox-.*-linux-{arch}\.(?:tar\.gz|manifest-v1\.json(?:\.sigstore\.json)?)")
+    seen = {name for name in names if target.fullmatch(name)}
+    expected = {tar, manifest, bundle}
+    if not seen:
+        raise FeedError("no_package")
+    if seen != expected or any(names[name] != "uploaded" for name in expected):
+        raise FeedError("verification_failed")
+    return tag
 
 
 def _glibc_compatible(required):

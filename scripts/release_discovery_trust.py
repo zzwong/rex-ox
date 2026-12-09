@@ -9,8 +9,8 @@ import re
 from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_manifest
 from release_verify import (BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES,
                             PRODUCTION_OWNER_ID, PRODUCTION_REPOSITORY, PRODUCTION_REPOSITORY_ID,
-                            PRODUCTION_RUNNER_ENVIRONMENT, _check_cosign, _json_object, _require_blob_proof,
-                            _verify_blob_signature, asset_record, pinned_cosign)
+                            PRODUCTION_RUNNER_ENVIRONMENT, MissingPrerequisite, _check_cosign, _json_object,
+                            _require_blob_proof, _verify_blob_signature, asset_record, pinned_cosign)
 
 
 DISCOVERY_POLICY_ID = "sigstore-discovery-v1"
@@ -137,7 +137,8 @@ def _x509_reader():
     try:
         from cryptography import x509
     except ImportError:
-        raise ValueError("Release verification needs the system Python cryptography package. Install it and try again.") from None
+        raise MissingPrerequisite("cryptography_unavailable", "Release verification needs the system Python "
+                                  "cryptography package. Install it and try again.") from None
     return x509
 
 
