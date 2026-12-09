@@ -1,0 +1,377 @@
+//! **Start Server** for This Computer's default socket.
+//!
+//! Settings offers Start only after a status check found no listener at
+//! `rex_core::server::local_socket()`, the socket folder is private, and a
+//! `rex` executable reports a build whose guarded startup matrix passed
+//! (`tools/lab/server_start_contract.py --guard placeholder`). The launch
+//! itself holds a placeholder socket at the path (see `guard`), so the Rex
+//! CLI can only replace the app's own socket.
+
+mod guard;
+
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use rex_core::server;
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+
+/// Builds whose guarded startup matrix passed, with the API revision each
+/// reports. A build outside this list keeps **Start Server** disabled.
+const QUALIFIED: &[(&str, u64)] = &[("1.0.1", 31), ("1.0.2-preview.2", 37), ("1.0.2-snapshot.3099", 39)];
+
+pub(crate) const LAUNCH_WITHIN: Duration = Duration::from_secs(15);
+pub(crate) const CONFIRM_WITHIN: Duration = Duration::from_secs(5);
+const VERSION_WITHIN: Duration = Duration::from_secs(2);
+const VERSION_OUTPUT_LIMIT: u64 = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileId {
+    dev: u64,
+    ino: u64,
+    mtime: (i64, i64),
+}
+
+impl FileId {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self { dev: meta.dev(), ino: meta.ino(), mtime: (meta.mtime(), meta.mtime_nsec()) }
+    }
+
+    fn same_image(self, meta: &fs::Metadata) -> bool {
+        (self.dev, self.ino) == (meta.dev(), meta.ino())
+    }
+}
+
+/// The identity of a running server's executable, if the file at `path` is
+/// still the image that process runs.
+pub(crate) fn running_image(pid: u32, path: &Path) -> Option<FileId> {
+    let image = FileId::of(&fs::metadata(format!("/proc/{pid}/exe")).ok()?);
+    (FileId::of(&fs::symlink_metadata(path).ok()?) == image).then_some(image)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    path: PathBuf,
+    id: FileId,
+}
+
+static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+/// Records the executable of a server this app run saw **Running** at the
+/// default socket. It is the first choice of launcher after a Stop.
+pub(crate) fn remember_running(path: &Path, id: FileId) {
+    if let Ok(mut seen) = SEEN.lock() {
+        *seen = Some(Seen { path: path.to_owned(), id });
+    }
+}
+
+fn seen() -> Option<Seen> {
+    SEEN.lock().ok().and_then(|seen| seen.clone())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Launcher {
+    pub path: PathBuf,
+    id: FileId,
+    pub build: String,
+}
+
+impl Launcher {
+    fn is_current(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|meta| FileId::of(&meta) == self.id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unavailable {
+    NotThisComputer,
+    NotStopped,
+    Occupied,
+    Directory,
+    Sandboxed,
+    NoLauncher,
+    UntrustedLauncher,
+    UnknownBuild,
+    Unqualified(String),
+    Checking,
+}
+
+impl Unavailable {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::NotThisComputer => "Works only for This Computer at its default socket.".into(),
+            Self::NotStopped => "Available when Refresh finds no listener at the socket.".into(),
+            Self::Occupied => OCCUPIED.into(),
+            Self::Directory => "The socket folder must be a folder you own that others can't write to.".into(),
+            Self::Sandboxed => "Can't run Rex from a sandboxed app.".into(),
+            Self::NoLauncher => "No rex executable was found.".into(),
+            Self::UntrustedLauncher => "The rex executable can be changed by other users.".into(),
+            Self::UnknownBuild => "Could not read the rex executable's version.".into(),
+            Self::Unqualified(build) => format!("Rex {build} isn't qualified for Start Server."),
+            Self::Checking => "Checking the rex executable…".into(),
+        }
+    }
+}
+
+const OCCUPIED: &str = "Something already owns the server socket. Start Server won't replace it.";
+
+/// Why a confirmed start did not end with the started server answering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    Occupied,
+    UnlinkedListener,
+    Guard,
+    Changed,
+    Spawn,
+    Exit(Option<i32>),
+    TimedOut,
+    Unconfirmed,
+}
+
+impl Failure {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Occupied => OCCUPIED.into(),
+            Self::UnlinkedListener => {
+                "A Rex server is still running without its socket. Start Server won't start a second one.".into()
+            }
+            Self::Guard => "Could not claim the server socket. Nothing was started.".into(),
+            Self::Changed => "The rex executable changed after it was checked. Nothing was started.".into(),
+            Self::Spawn => "Could not run rex server start.".into(),
+            Self::Exit(Some(code)) => format!("rex server start failed with exit code {code}. Refresh to check."),
+            Self::Exit(None) => "rex server start was stopped by a signal. Refresh to check.".into(),
+            Self::TimedOut => format!(
+                "rex server start didn't finish within {} seconds. The server may still start. Refresh to check.",
+                LAUNCH_WITHIN.as_secs()
+            ),
+            Self::Unconfirmed => "The started server didn't answer. Refresh to check.".into(),
+        }
+    }
+}
+
+/// The socket path, when `endpoint` is This Computer at the default socket.
+/// `this_computer` is the endpoint Settings treats as This Computer.
+pub(crate) fn default_endpoint(endpoint: &str, this_computer: &str) -> Option<PathBuf> {
+    let default = server::local_socket();
+    let path = server::canonical_address(endpoint);
+    (server::is_local(endpoint)
+        && server::is_local(this_computer)
+        && path == default
+        && server::canonical_address(this_computer) == default
+        && default.starts_with('/')
+        && !default.contains('\n'))
+    .then(|| PathBuf::from(default))
+}
+
+fn sandboxed() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some()
+        || !fs::symlink_metadata("/.flatpak-info").is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn private_directory(dir: &Path, euid: u32) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && meta.uid() == euid && meta.mode() & 0o022 == 0)
+}
+
+fn euid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// The checks that need no subprocess. The caller has already seen a
+/// **No listener** status for `endpoint`.
+pub(crate) fn precheck(endpoint: &str, this_computer: &str) -> Result<PathBuf, Unavailable> {
+    let socket = default_endpoint(endpoint, this_computer).ok_or(Unavailable::NotThisComputer)?;
+    if sandboxed() {
+        return Err(Unavailable::Sandboxed);
+    }
+    if !socket.parent().is_some_and(|dir| private_directory(dir, euid())) {
+        return Err(Unavailable::Directory);
+    }
+    if !fs::symlink_metadata(&socket).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+        return Err(Unavailable::Occupied);
+    }
+    Ok(socket)
+}
+
+fn trusted_file(path: &Path, euid: u32) -> Result<FileId, Unavailable> {
+    let meta = fs::symlink_metadata(path).map_err(|_| Unavailable::NoLauncher)?;
+    let owner = meta.uid() == 0 || meta.uid() == euid;
+    if !meta.is_file() || !owner || meta.mode() & 0o6022 != 0 || meta.mode() & 0o100 == 0 {
+        return Err(Unavailable::UntrustedLauncher);
+    }
+    Ok(FileId::of(&meta))
+}
+
+fn locate(seen: Option<&Seen>, search: Option<&OsStr>, euid: u32) -> Result<(PathBuf, FileId), Unavailable> {
+    if let Some(seen) = seen
+        && fs::symlink_metadata(&seen.path).is_ok_and(|meta| FileId::of(&meta) == seen.id)
+    {
+        return trusted_file(&seen.path, euid).map(|id| (seen.path.clone(), id));
+    }
+    let found = search
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("rex"))
+        .find(|path| fs::metadata(path).is_ok_and(|meta| meta.is_file()))
+        .ok_or(Unavailable::NoLauncher)?;
+    // Check the file a symlink on PATH leads to, not the link.
+    let path = fs::canonicalize(found).map_err(|_| Unavailable::NoLauncher)?;
+    trusted_file(&path, euid).map(|id| (path, id))
+}
+
+fn qualified(build: &str, revision: u64) -> bool {
+    QUALIFIED.contains(&(build, revision))
+}
+
+fn parse_build(output: &[u8]) -> Option<(String, u64)> {
+    let reply: serde_json::Value = serde_json::from_slice(output).ok()?;
+    Some((reply["rex_version"].as_str()?.to_owned(), reply["api_revision"].as_u64()?))
+}
+
+fn launcher_environment(command: &mut Command) -> &mut Command {
+    // Activation and readiness variables belong to the app's own launch.
+    for name in ["LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES", "NOTIFY_SOCKET"] {
+        command.env_remove(name);
+    }
+    command.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true)
+}
+
+async fn reported_build(path: &Path) -> Option<(String, u64)> {
+    let mut command = Command::new(path);
+    launcher_environment(&mut command).args(["--autostart=false", "version", "--json"]).stdout(Stdio::piped());
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?.take(VERSION_OUTPUT_LIMIT + 1);
+    let mut bytes = Vec::new();
+    let finished = timeout(VERSION_WITHIN, async {
+        let read = stdout.read_to_end(&mut bytes).await?;
+        Ok::<_, std::io::Error>(read as u64 <= VERSION_OUTPUT_LIMIT && child.wait().await?.success())
+    })
+    .await;
+    if !matches!(finished, Ok(Ok(true))) {
+        let _ = child.kill().await;
+        return None;
+    }
+    parse_build(&bytes)
+}
+
+/// Finds the launcher: the executable of the server last seen running at the
+/// default socket if it is unchanged, otherwise `rex` on `PATH`.
+pub(crate) async fn identify() -> Result<Launcher, Unavailable> {
+    identify_from(seen(), std::env::var_os("PATH")).await
+}
+
+async fn identify_from(seen: Option<Seen>, search: Option<OsString>) -> Result<Launcher, Unavailable> {
+    let (path, id) = locate(seen.as_ref(), search.as_deref(), euid())?;
+    let (build, revision) = reported_build(&path).await.ok_or(Unavailable::UnknownBuild)?;
+    if !qualified(&build, revision) {
+        return Err(Unavailable::Unqualified(build));
+    }
+    let launcher = Launcher { path, id, build };
+    // The file that answered must still be the one that was checked.
+    if !launcher.is_current() {
+        return Err(Unavailable::UntrustedLauncher);
+    }
+    Ok(launcher)
+}
+
+/// Process start time in clock ticks since boot.
+fn process_started(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The parenthesized comm can contain spaces and parentheses. The first
+    // field after it is field 3; process start time is field 22.
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// A launcher that exited successfully. Any server it started began no
+/// earlier than the launcher itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Launched {
+    floor: u64,
+}
+
+impl Launched {
+    /// Whether `pid` is a process this start created from the launcher's executable.
+    pub(crate) fn started(&self, pid: u32, launcher: &Launcher) -> bool {
+        process_started(pid).is_some_and(|started| started >= self.floor)
+            && fs::metadata(format!("/proc/{pid}/exe")).is_ok_and(|meta| launcher.id.same_image(&meta))
+    }
+}
+
+/// Claims `socket`, runs `rex -S unix://SOCKET --autostart=false server start`
+/// once, and releases the claim. A launcher past `within` is killed and never
+/// run again.
+pub(crate) async fn launch(launcher: &Launcher, socket: &Path, within: Duration) -> Result<Launched, Failure> {
+    let placeholder = guard::claim(socket).map_err(|refusal| match refusal {
+        guard::Refusal::Occupied => Failure::Occupied,
+        guard::Refusal::UnlinkedListener => Failure::UnlinkedListener,
+        guard::Refusal::Failed => Failure::Guard,
+    })?;
+    let outcome = run_launcher(launcher, socket, within).await;
+    placeholder.release();
+    outcome
+}
+
+async fn run_launcher(launcher: &Launcher, socket: &Path, within: Duration) -> Result<Launched, Failure> {
+    if !launcher.is_current() || trusted_file(&launcher.path, euid()) != Ok(launcher.id) {
+        return Err(Failure::Changed);
+    }
+    let mut endpoint = OsString::from("unix://");
+    endpoint.push(socket);
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute() && home.is_dir());
+    let mut command = Command::new(&launcher.path);
+    launcher_environment(&mut command)
+        .arg("-S")
+        .arg(endpoint)
+        .args(["--autostart=false", "server", "start"])
+        .stdout(Stdio::null())
+        .current_dir(home.unwrap_or_else(|| PathBuf::from("/")));
+    let mut child = command.spawn().map_err(|_| Failure::Spawn)?;
+    // The child is not reaped before wait, so its stat stays readable.
+    let Some(floor) = child.id().and_then(process_started) else {
+        let _ = child.kill().await;
+        return Err(Failure::Spawn);
+    };
+    match timeout(within, child.wait()).await {
+        Ok(Ok(status)) if status.success() => Ok(Launched { floor }),
+        Ok(Ok(status)) => Err(Failure::Exit(status.code())),
+        Ok(Err(_)) => Err(Failure::Spawn),
+        Err(_) => {
+            let _ = child.kill().await;
+            Err(Failure::TimedOut)
+        }
+    }
+}
+
+static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// At most one start runs in the app at a time, across Settings windows.
+#[derive(Debug)]
+pub(crate) struct Flight(());
+
+impl Flight {
+    pub(crate) fn begin() -> Option<Self> {
+        IN_FLIGHT.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Self(()))
+    }
+
+    pub(crate) fn active() -> bool {
+        IN_FLIGHT.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
