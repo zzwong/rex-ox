@@ -1605,7 +1605,7 @@ mod tests {
             .unwrap()
         };
         assert!(sample(&mut cx).0.is_none(), "the bar hides at rest");
-        ::gpui::VisualTestContext::from_window(window.into(), &mut cx).simulate_mouse_move(
+        ::gpui::VisualTestContext::from_window(window.into(), &cx).simulate_mouse_move(
             point(px(294.0), px(100.0)),
             None,
             Default::default(),
