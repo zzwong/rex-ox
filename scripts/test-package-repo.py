@@ -6,12 +6,14 @@ createrepo_c or GnuPG. Without them they skip, except under GitHub Actions,
 where `scripts/ci.sh packages scripts` installs them for the dependencies job.
 """
 
+from email.utils import parsedate_to_datetime
 import gzip
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -130,8 +132,34 @@ class Packages:
         return self.built[key]
 
 
+# Runs build-repo.py's command line with only the Cosign calls stubbed, as Fixture does.
+DRIVER = """
+import importlib.util, sys
+from contextlib import contextmanager
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("build_repo", sys.argv[1])
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+verify = build.release_verify
+verify._require_blob_proof = lambda proof: {}
+verify._verify_blob_signature = lambda *args, **kwargs: None
+verify.production_commit = lambda proof, tag: sys.argv[2]
+verify.check_expiry = lambda expires: None
+@contextmanager
+def pinned_cosign(**kwargs):
+    yield Path("/nonexistent/cosign")
+verify.pinned_cosign = pinned_cosign
+sys.argv = [sys.argv[1], *sys.argv[3:]]
+build.main()
+"""
+
+
 class Fixture(unittest.TestCase):
-    """A private scratch directory that also receives the tools' temporary files."""
+    """A private scratch directory that also receives the tools' temporary files.
+
+    Manifest parsing, the trust root pin and the package digest checks run
+    for real; only the Cosign calls are stubbed.
+    """
 
     @classmethod
     def setUpClass(cls):
@@ -144,19 +172,26 @@ class Fixture(unittest.TestCase):
         self.scratch = self.root / "tmp"
         self.scratch.mkdir()
         self.enterContext(patch.object(tempfile, "tempdir", str(self.scratch)))
+        self.cosign_calls = []
+        for name, value in (("_require_blob_proof", lambda proof: {}),
+                            ("_verify_blob_signature", lambda *args, **kwargs: self.cosign_calls.append(args[0])),
+                            ("production_commit", lambda proof, tag: COMMIT),
+                            ("check_expiry", lambda expires: None)):
+            self.enterContext(patch.object(release_verify, name, value))
+        self.trust = {"trusted_root": build.TRUSTED_ROOT.read_bytes(), "cosign": Path("/nonexistent/cosign")}
 
     def tearDown(self):
         self.assertEqual(list(self.scratch.iterdir()), [], "a temporary directory was left behind")
 
-    def stage(self, plan, *, packages=True, name="stage"):
-        """Write plan.json and the plan's downloads; packages=False writes placeholder bytes."""
+    def stage(self, plan, *, real=("deb", "rpm"), name="stage"):
+        """Write plan.json and the plan's downloads; kinds not in real get placeholder bytes."""
         stage = self.root / name
         stage.mkdir()
         (stage / "plan.json").write_text(json.dumps(plan, indent=2))
         for tag, names in plan["downloads"].items():
             (stage / tag).mkdir()
             for kind, arch, package, manifest in build.package_assets(tag, build.release_kinds(plan, tag)):
-                if packages:
+                if kind in real:
                     deb_arch = release_manifest.DEB_ARCH[arch]
                     source = self.packages.deb(tag[1:], deb_arch) if kind == "deb" else self.packages.rpm(tag[1:], arch)
                     shutil.copyfile(source, stage / tag / package)
@@ -186,9 +221,17 @@ class Fixture(unittest.TestCase):
         for manifest in (stage / tag).glob("*manifest-v1.json"):
             (stage / tag / (manifest.name + build.PROOF_SUFFIX)).write_text("{}\n")
 
+    def verified(self, stage, plan):
+        private = Path(tempfile.mkdtemp(prefix="private-", dir=self.root))
+        return build.verify_stage(stage, plan, private, **self.trust)
+
     @staticmethod
     def tree(root):
         return {path: (Path(root) / path).read_bytes() for path in build.tree_files(root)}
+
+
+def tags(entries):
+    return [entry["tag"] for entry in entries]
 
 
 class SelectionTests(unittest.TestCase):
@@ -198,7 +241,8 @@ class SelectionTests(unittest.TestCase):
         plan = build.select_releases(FULL_LISTING + extra, CONFIG)
         self.assertEqual(plan["current"], [{"tag": tag, "published_at": PUBLISHED[tag]}
                                            for tag in ("v1.11.0", "v1.10.0", "v1.9.0")])
-        self.assertEqual([entry["tag"] for entry in plan["previous"]], ["v1.10.0", "v1.9.0", "v1.2.0"])
+        self.assertEqual(tags(plan["previous"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
+        self.assertEqual(tags(plan["eligible"]), ["v1.11.0", "v1.10.0", "v1.9.0", "v1.2.0"])
         self.assertEqual(sorted(plan["downloads"]), ["v1.10.0", "v1.11.0", "v1.2.0", "v1.9.0"])
         self.assertEqual(len(plan["downloads"]["v1.11.0"]), 12)
         # The release kept only for the previous generation needs its Debian packages alone.
@@ -212,31 +256,45 @@ class SelectionTests(unittest.TestCase):
     def test_previous_generation_follows_publication_order(self):
         patch_release = {**release_entry("v1.9.1"), "published_at": "2027-03-09T08:00:00Z"}
         plan = build.select_releases(FULL_LISTING + [patch_release], CONFIG)
-        self.assertEqual([entry["tag"] for entry in plan["current"]], ["v1.11.0", "v1.10.0", "v1.9.1"])
+        self.assertEqual(tags(plan["current"]), ["v1.11.0", "v1.10.0", "v1.9.1"])
         # The patch release was published last, so the live tree before it held v1.9.0.
-        self.assertEqual([entry["tag"] for entry in plan["previous"]], ["v1.11.0", "v1.10.0", "v1.9.0"])
-        self.assertEqual(build.rfc2822(build.newest_epoch(plan)), "Tue, 09 Mar 2027 08:00:00 UTC")
+        self.assertEqual(tags(plan["previous"]), ["v1.11.0", "v1.10.0", "v1.9.0"])
+        self.assertEqual(build.rfc2822(build.newest_epoch(plan, CONFIG)), "Tue, 09 Mar 2027 08:00:00 UTC")
         build.check_plan(plan, CONFIG)
         # A redeploy with nothing new still keeps the generation before the latest release.
         plan = build.select_releases(FULL_LISTING, CONFIG)
-        self.assertEqual(build.newest_epoch(plan), NEWEST_EPOCH)
+        self.assertEqual(build.newest_epoch(plan, CONFIG), NEWEST_EPOCH)
 
     def test_accepts_a_paginated_listing(self):
         pages = [FULL_LISTING[:2], FULL_LISTING[2:]]
         self.assertEqual(build.select_releases(pages, CONFIG), build.select_releases(FULL_LISTING, CONFIG))
 
     def test_withdrawn_release_leaves_both_generations(self):
-        config = {**CONFIG, "withdrawn": ["v1.10.0"]}
+        config = {**CONFIG, "withdrawn": [{"tag": "v1.10.0", "withdrawn_at": "2027-03-05T00:00:00Z"}]}
         plan = build.select_releases(FULL_LISTING, config)
-        self.assertEqual([entry["tag"] for entry in plan["current"]], ["v1.11.0", "v1.9.0", "v1.2.0"])
-        self.assertEqual([entry["tag"] for entry in plan["previous"]], ["v1.9.0", "v1.2.0"])
+        self.assertEqual(tags(plan["current"]), ["v1.11.0", "v1.9.0", "v1.2.0"])
+        self.assertEqual(tags(plan["previous"]), ["v1.9.0", "v1.2.0"])
+        build.check_plan(plan, config)
         # A plan made before the withdrawal is refused once config.json withdraws the release.
         with self.assertRaisesRegex(ValueError, "v1.10.0 is below the floor or withdrawn"):
             build.check_plan(build.select_releases(FULL_LISTING, CONFIG), config)
 
+    def test_withdrawing_the_newest_release_never_moves_date_back(self):
+        before = build.newest_epoch(build.select_releases(FULL_LISTING, CONFIG), CONFIG)
+        for withdrawn_at in (PUBLISHED["v1.11.0"], "2027-03-10T00:00:00Z"):
+            config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": withdrawn_at}]}
+            plan = build.select_releases(FULL_LISTING, config)
+            self.assertEqual(tags(plan["current"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
+            with self.subTest(withdrawn_at):
+                self.assertEqual(build.newest_epoch(plan, config), build.timestamp_epoch(withdrawn_at))
+                self.assertGreaterEqual(build.newest_epoch(plan, config), before)
+        config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-01T00:00:00Z"}]}
+        with self.assertRaisesRegex(ValueError, "withdraws v1.11.0 before it was published"):
+            build.select_releases(FULL_LISTING, config)
+
     def test_first_publication_has_no_previous_generation(self):
         plan = build.select_releases(listing("v1.1.0", "v1.2.0"), CONFIG)
-        self.assertEqual([entry["tag"] for entry in plan["current"]], ["v1.2.0"])
+        self.assertEqual(tags(plan["current"]), ["v1.2.0"])
         self.assertEqual(plan["previous"], [])
         build.check_plan(plan, CONFIG)
 
@@ -246,13 +304,13 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"v1\.10\.0 is missing rex-ox-1\.10\.0-1\.aarch64\.rpm"):
             build.select_releases(broken, CONFIG)
         # Withdrawing it is the way past.
-        plan = build.select_releases(broken, {**CONFIG, "withdrawn": ["v1.10.0"]})
-        self.assertNotIn("v1.10.0", plan["downloads"])
+        config = {**CONFIG, "withdrawn": [{"tag": "v1.10.0", "withdrawn_at": "2027-03-05T00:00:00Z"}]}
+        self.assertNotIn("v1.10.0", build.select_releases(broken, config)["downloads"])
 
     def test_rejects_unclear_listings(self):
         cases = {
             "names v1.2.0 twice": listing("v1.2.0", "v1.2.0"),
-            "not a UTC publication time": [{**release_entry("v1.2.0"), "published_at": "2026-12-09 07:14:58"}],
+            "not a UTC time": [{**release_entry("v1.2.0"), "published_at": "2026-12-09 07:14:58"}],
             "draft or prerelease": [{key: value for key, value in release_entry("v1.2.0").items() if key != "draft"}],
             "no asset list": [{key: value for key, value in release_entry("v1.2.0").items() if key != "assets"}],
             "No published release at or above v1.2.0": listing("v1.1.0"),
@@ -264,29 +322,28 @@ class SelectionTests(unittest.TestCase):
     def test_rejects_edited_plans(self):
         plan = build.select_releases(FULL_LISTING, CONFIG)
         edits = {
-            "newest first": lambda p: p["current"].reverse(),
-            "previous must be": lambda p: p["previous"].pop(0),
-            "without its latest publication": lambda p: p["previous"].__setitem__(
-                0, {"tag": "v1.11.0", "published_at": PUBLISHED["v1.11.0"]}),
-            "downloads do not match": lambda p: p["downloads"]["v1.11.0"].pop(),
-            "two publication times": lambda p: p["previous"][0].update(published_at="2027-02-02T09:30:01Z"),
-            "at most 3": lambda p: p["current"].append({"tag": "v1.2.0", "published_at": PUBLISHED["v1.2.0"]}),
+            "does not match": [
+                lambda p: p["current"].reverse(),
+                lambda p: p["previous"].pop(0),
+                lambda p: p["previous"].__setitem__(0, {"tag": "v1.11.0", "published_at": PUBLISHED["v1.11.0"]}),
+                lambda p: p["downloads"]["v1.11.0"].pop(),
+                lambda p: p["previous"][0].update(published_at="2027-02-02T09:30:01Z"),
+                lambda p: p["eligible"].pop(),
+            ],
+            "lists v1.10.0 twice": [lambda p: p["eligible"].append({"tag": "v1.10.0", "published_at": PUBLISHED["v1.9.0"]})],
+            "schema 1": [lambda p: p.update(schema=True)],
         }
-        for message, edit in edits.items():
-            edited = json.loads(json.dumps(plan))
-            edit(edited)
-            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
-                build.check_plan(edited, CONFIG)
-        # Only a full current set leaves an older release in the previous generation.
-        short = build.select_releases(listing("v1.9.0", "v1.10.0"), CONFIG)
-        short["previous"].append({"tag": "v1.2.0", "published_at": PUBLISHED["v1.2.0"]})
-        with self.assertRaisesRegex(ValueError, "then at most one older release"):
-            build.check_plan(short, CONFIG)
+        for message, changes in edits.items():
+            for index, edit in enumerate(changes):
+                edited = json.loads(json.dumps(plan))
+                edit(edited)
+                with self.subTest(message, index=index), self.assertRaisesRegex(ValueError, message):
+                    build.check_plan(edited, CONFIG)
 
     def test_dates_use_english_names_in_utc(self):
-        self.assertEqual(build.published_epoch(PUBLISHED["v1.11.0"]), NEWEST_EPOCH)
+        self.assertEqual(build.timestamp_epoch(PUBLISHED["v1.11.0"]), NEWEST_EPOCH)
         self.assertEqual(build.rfc2822(NEWEST_EPOCH), NEWEST_DATE)
-        self.assertEqual(build.rfc2822(build.published_epoch(PUBLISHED["v1.2.0"])), "Wed, 09 Dec 2026 07:14:58 UTC")
+        self.assertEqual(build.rfc2822(build.timestamp_epoch(PUBLISHED["v1.2.0"])), "Wed, 09 Dec 2026 07:14:58 UTC")
 
     def test_stored_gzip_round_trips_without_a_timestamp(self):
         for size in (0, 17, 0xFFFF, 0xFFFF + 1, 200_000):
@@ -302,7 +359,6 @@ class ConfigTests(unittest.TestCase):
     def test_committed_config_matches_the_retention_policy(self):
         config = build.load_config()
         self.assertEqual((config["floor"], config["keep"]), ("v1.2.0", 3))
-        self.assertEqual(config["withdrawn"], [])
 
     def test_fingerprint_is_pinned_with_the_committed_archive_key(self):
         fingerprint = build.load_config()["archive_key_fingerprint"]
@@ -315,8 +371,10 @@ class ConfigTests(unittest.TestCase):
 
     def test_rejects_malformed_config(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for edit in ({"keep": 0}, {"floor": "1.2.0"}, {"withdrawn": ["v1.3.0", "v1.3.0"]},
-                     {"archive_key_fingerprint": "abc"}, {"extra": True}):
+        withdrawal = {"tag": "v1.3.0", "withdrawn_at": "2027-01-01T00:00:00Z"}
+        for edit in ({"keep": 0}, {"floor": "1.2.0"}, {"schema": True}, {"withdrawn": ["v1.3.0"]},
+                     {"withdrawn": [withdrawal, withdrawal]}, {"withdrawn": [{**withdrawal, "withdrawn_at": "2027-01-01"}]},
+                     {"withdrawn": [{"tag": "v1.3.0"}]}, {"archive_key_fingerprint": "abc"}, {"extra": True}):
             path = root / "config.json"
             path.write_text(json.dumps({**CONFIG, **edit}))
             with self.subTest(edit), self.assertRaises(ValueError):
@@ -327,26 +385,23 @@ class ConfigTests(unittest.TestCase):
 
 
 class VerifyStageTests(Fixture):
-    """Runs the manifest and digest checks with only the Cosign call stubbed."""
-
     def setUp(self):
         super().setUp()
-        self.calls = []
-        for name, value in (("_require_blob_proof", lambda proof: {}),
-                            ("_verify_blob_signature", lambda *args, **kwargs: self.calls.append(args[0])),
-                            ("production_commit", lambda proof, tag: COMMIT),
-                            ("check_expiry", lambda expires: None)):
-            self.enterContext(patch.object(release_verify, name, value))
         self.plan = build.select_releases(FULL_LISTING, CONFIG)
-        self.staged = self.stage(self.plan, packages=False)
-        self.trusted_root = build.TRUSTED_ROOT.read_bytes()
+        self.staged = self.stage(self.plan, real=())
 
     def verify(self):
-        build.verify_stage(self.staged, self.plan, trusted_root=self.trusted_root, cosign=Path("/nonexistent/cosign"))
+        return self.verified(self.staged, self.plan)
 
-    def test_checks_every_package_the_plan_lists(self):
-        self.verify()
-        self.assertEqual(len(self.calls), 3 * 4 + 2)
+    def test_checks_and_copies_every_package_the_plan_lists(self):
+        packages = self.verify()
+        self.assertEqual(len(self.cosign_calls), 3 * 4 + 2)
+        self.assertEqual(len(packages), 3 * 4 + 2)
+        for (tag, name), package in packages.items():
+            data = (self.staged / tag / name).read_bytes()
+            self.assertEqual(package.path.read_bytes(), data)
+            self.assertNotEqual(package.path, self.staged / tag / name)
+            self.assertEqual((package.sha256, package.size), (sha256(data), len(data)))
 
     def test_rejects_a_changed_package(self):
         package = self.staged / "v1.10.0" / "rex-ox-1.10.0-1.aarch64.rpm"
@@ -366,7 +421,7 @@ class VerifyStageTests(Fixture):
             self.verify()
 
     def test_uses_the_production_trust_root(self):
-        self.trusted_root += b" "
+        self.trust["trusted_root"] += b" "
         with self.assertRaisesRegex(ValueError, "policy is invalid"):
             self.verify()
 
@@ -376,18 +431,14 @@ class AptTests(Fixture):
         super().setUp()
         require(self, "dpkg-deb")
         self.plan = build.select_releases(FULL_LISTING, CONFIG)
-        self.staged = self.stage(self.plan, packages=False)
-        for tag in self.plan["downloads"]:
-            for _, deb_arch in build.TARGETS:
-                shutil.copyfile(self.packages.deb(tag[1:], deb_arch),
-                                self.staged / tag / release_manifest._deb_asset_name(tag[1:], deb_arch))
+        self.staged = self.stage(self.plan, real=("deb",))
         self.out = self.root / "out"
-        build.build_apt(self.staged, self.plan, self.out)
+        build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, self.out)
         self.dist = self.out / "apt/dists/stable"
 
-    def expected_packages(self, deb_arch, tags):
+    def expected_packages(self, deb_arch, releases):
         stanzas = []
-        for tag in sorted(tags, key=build.version_key):
+        for tag in sorted(releases, key=build.version_key):
             name = release_manifest._deb_asset_name(tag[1:], deb_arch)
             data = (self.staged / tag / name).read_bytes()
             stanzas.append(
@@ -416,8 +467,8 @@ class AptTests(Fixture):
     def test_by_hash_holds_both_generations(self):
         for deb_arch in ("amd64", "arm64"):
             expected = set()
-            for tags in (["v1.9.0", "v1.10.0", "v1.11.0"], ["v1.2.0", "v1.9.0", "v1.10.0"]):
-                body = self.expected_packages(deb_arch, tags)
+            for releases in (["v1.9.0", "v1.10.0", "v1.11.0"], ["v1.2.0", "v1.9.0", "v1.10.0"]):
+                body = self.expected_packages(deb_arch, releases)
                 expected |= {sha256(body), sha256(build.gzip_stored(body))}
             by_hash = self.dist / f"main/binary-{deb_arch}/by-hash/SHA256"
             self.assertEqual({path.name for path in by_hash.iterdir()}, expected)
@@ -433,23 +484,42 @@ class AptTests(Fixture):
             tag = "v" + path.name.split("_")[1].removesuffix("-1")
             self.assertEqual(path.read_bytes(), (self.staged / tag / path.name).read_bytes())
 
+    def test_indexes_the_verified_copy_after_the_stage_changes(self):
+        packages = self.verified(self.staged, self.plan)
+        name = "rex-ox_1.11.0-1_amd64.deb"
+        original = (self.staged / "v1.11.0" / name).read_bytes()
+        shutil.copyfile(self.packages.deb("1.10.0", "amd64"), self.staged / "v1.11.0" / name)
+        again = self.root / "again"
+        build.build_apt(packages, self.plan, CONFIG, again)
+        self.assertEqual((again / "apt/pool/main/r/rex-ox" / name).read_bytes(), original)
+        self.assertEqual(self.tree(again), self.tree(self.out))
+
     def test_same_inputs_give_identical_bytes(self):
         for path in self.staged.rglob("*"):
             os.utime(path, (1, 1))
         again = self.root / "again"
-        build.build_apt(self.staged, self.plan, again)
+        build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, again)
         self.assertEqual(self.tree(again), self.tree(self.out))
+
+    def test_withdrawing_the_newest_release_moves_date_forward(self):
+        config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-10T00:00:00Z"}]}
+        plan = build.select_releases(FULL_LISTING, config)
+        out = self.root / "withdrawn"
+        build.build_apt(self.verified(self.stage(plan, real=("deb",), name="stage-withdrawn"), plan), plan, config, out)
+        self.assertIn("\nDate: Wed, 10 Mar 2027 00:00:00 UTC\n", (out / "apt/dists/stable/Release").read_text())
+        self.assertFalse((out / "apt/pool/main/r/rex-ox/rex-ox_1.11.0-1_amd64.deb").exists())
 
     def test_rejects_a_package_whose_control_file_disagrees(self):
         name = "rex-ox_1.10.0-1_arm64.deb"
         shutil.copyfile(self.packages.deb("1.10.0", "arm64", control_version="1.10.1"), self.staged / "v1.10.0" / name)
+        self.write_manifests(self.staged, "v1.10.0", ("deb", "rpm"))
         with self.assertRaisesRegex(ValueError, f"{name} has Version '1.10.1-1', not '1.10.0-1'"):
-            build.build_apt(self.staged, self.plan, self.root / "rejected")
+            build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, self.root / "rejected")
 
     def test_rejects_a_missing_package(self):
         (self.staged / "v1.2.0" / "rex-ox_1.2.0-1_amd64.deb").unlink()
         with self.assertRaisesRegex(ValueError, "v1.2.0 is missing rex-ox_1.2.0-1_amd64.deb"):
-            build.build_apt(self.staged, self.plan, self.root / "rejected")
+            self.verified(self.staged, self.plan)
 
 
 class TreeTests(Fixture):
@@ -458,41 +528,37 @@ class TreeTests(Fixture):
     def setUp(self):
         super().setUp()
         require(self, "dpkg-deb", "rpmbuild", "createrepo_c")
+        # createrepo_c 1.x writes zstd metadata, which Python reads only from 3.14.
+        if (re.match(r"Version: [1-9]", build.createrepo_version())
+                and importlib.util.find_spec("compression") is None):
+            require(self, "zstd")
         self.plan = build.select_releases(FULL_LISTING, CONFIG)
         self.staged = self.stage(self.plan)
         self.out = self.root / "out"
-        self.summary = build.build_tree(self.staged, self.plan, CONFIG, self.out)
+        self.summary = build.build_tree(self.staged, self.plan, CONFIG, self.out, **self.trust)
+
+    @staticmethod
+    def revision(out, arch):
+        repomd = ElementTree.parse(out / "rpm" / arch / "repodata/repomd.xml").getroot()
+        return repomd.findtext("repo:revision", namespaces=build.REPO_NS)
 
     def primary(self, arch):
         repodata = self.out / "rpm" / arch / "repodata"
         repomd = ElementTree.parse(repodata / "repomd.xml").getroot()
-        namespace = {"repo": "http://linux.duke.edu/metadata/repo", "common": "http://linux.duke.edu/metadata/common"}
-        self.assertEqual(repomd.findtext("repo:revision", namespaces=namespace), str(NEWEST_EPOCH))
-        location = next(data.find("repo:location", namespace).get("href")
-                        for data in repomd.findall("repo:data", namespace) if data.get("type") == "primary")
-        raw = (self.out / "rpm" / arch / location).read_bytes()
-        if location.endswith(".gz"):
-            raw = gzip.decompress(raw)
-        elif location.endswith(".zst"):
-            try:
-                from compression import zstd
-            except ImportError:
-                raw = subprocess.run(["zstd", "-dc"], input=raw, capture_output=True, check=True).stdout
-            else:
-                raw = zstd.decompress(raw)
-        return ElementTree.fromstring(raw), namespace
+        location = next(data.find("repo:location", build.REPO_NS).get("href")
+                        for data in repomd.findall("repo:data", build.REPO_NS) if data.get("type") == "primary")
+        return ElementTree.fromstring(build.decompress(location, (self.out / "rpm" / arch / location).read_bytes()))
 
     def test_dnf_metadata_points_each_package_at_its_release_download(self):
+        namespace = build.REPO_NS
         for arch in ("x86_64", "aarch64"):
-            primary, namespace = self.primary(arch)
-            packages = primary.findall("common:package", namespace)
+            self.assertEqual(self.revision(self.out, arch), str(NEWEST_EPOCH))
             seen = []
-            for package in packages:
+            for package in self.primary(arch).findall("common:package", namespace):
                 version = package.find("common:version", namespace).get("ver")
                 name = release_manifest._asset_name("rpm", version, arch)
                 location = package.find("common:location", namespace)
-                self.assertEqual(location.get("{http://www.w3.org/XML/1998/namespace}base"),
-                                 "https://github.com/zzwong/rex-ox/releases/download/")
+                self.assertEqual(location.get(build.XML_BASE), "https://github.com/zzwong/rex-ox/releases/download/")
                 self.assertEqual(location.get("href"), f"v{version}/{name}")
                 self.assertEqual(package.findtext("common:checksum", namespaces=namespace),
                                  sha256((self.staged / f"v{version}" / name).read_bytes()))
@@ -511,9 +577,32 @@ class TreeTests(Fixture):
             os.utime(path, (1_000_000_000, 1_000_000_000))
         time.sleep(1.1)
         again = self.root / "again"
-        summary = build.build_tree(moved, self.plan, CONFIG, again)
+        summary = build.build_tree(moved, self.plan, CONFIG, again, **self.trust)
         self.assertEqual(self.tree(again), self.tree(self.out))
         self.assertEqual(summary, self.summary)
+
+    def test_withdrawing_the_newest_release_never_moves_date_or_revision_back(self):
+        config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-10T00:00:00Z"}]}
+        plan = build.select_releases(FULL_LISTING, config)
+        out = self.root / "withdrawn"
+        build.build_tree(self.stage(plan, name="stage-withdrawn"), plan, config, out, **self.trust)
+
+        def date(tree):
+            line = next(line for line in (tree / "apt/dists/stable/Release").read_text().splitlines()
+                        if line.startswith("Date: "))
+            return parsedate_to_datetime(line.removeprefix("Date: ")).timestamp()
+
+        self.assertGreater(date(out), date(self.out))
+        for arch in ("x86_64", "aarch64"):
+            self.assertGreater(int(self.revision(out, arch)), int(self.revision(self.out, arch)))
+
+    def test_refuses_metadata_that_does_not_list_the_verified_digests(self):
+        private = Path(tempfile.mkdtemp(prefix="private-", dir=self.root))
+        packages = build.verify_stage(self.staged, self.plan, private, **self.trust)
+        key = ("v1.10.0", "rex-ox-1.10.0-1.aarch64.rpm")
+        packages[key] = packages[key]._replace(sha256="0" * 64)
+        with self.assertRaisesRegex(ValueError, "aarch64 primary.xml does not list exactly the verified packages"):
+            build.build_rpm(packages, self.plan, CONFIG, self.root / "rejected", private)
 
     def test_summary_lists_every_served_file_and_the_files_to_sign(self):
         self.assertEqual([item["path"] for item in self.summary["files"]], build.tree_files(self.out))
@@ -530,27 +619,39 @@ class TreeTests(Fixture):
     def test_command_line_matches_the_library(self):
         listing_file = self.root / "listing.json"
         listing_file.write_text(json.dumps([FULL_LISTING[:2], FULL_LISTING[2:]]))
-        command = [sys.executable, "-I", "-B", str(SCRIPTS / "repo/build-repo.py")]
+        script = str(SCRIPTS / "repo/build-repo.py")
         env = os.environ | {"TMPDIR": str(self.scratch)}
-        selected = subprocess.run([*command, "select", str(listing_file)], capture_output=True, text=True, env=env)
+        selected = subprocess.run([sys.executable, "-I", "-B", script, "select", str(listing_file)],
+                                  capture_output=True, text=True, env=env)
         self.assertEqual(selected.returncode, 0, selected.stderr)
         self.assertEqual(json.loads(selected.stdout), self.plan)
+        stubbed = [sys.executable, "-I", "-B", "-c", DRIVER, script, COMMIT, "build"]
         out, summary = self.root / "cli-out", self.root / "summary.json"
-        result = subprocess.run([*command, "build", str(self.staged), str(out), "--summary", str(summary)],
+        result = subprocess.run([*stubbed, str(self.staged), str(out), "--summary", str(summary)],
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.tree(out), self.tree(self.out))
         self.assertEqual(json.loads(summary.read_text()), self.summary)
         self.assertIn(f"{self.summary['signed']['apt/dists/stable/Release']}  apt/dists/stable/Release", result.stdout)
-        again = subprocess.run([*command, "build", str(self.staged), str(out)], capture_output=True, text=True, env=env)
+        again = subprocess.run([*stubbed, str(self.staged), str(out)], capture_output=True, text=True, env=env)
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("already exists", again.stderr)
+        # Without the stub the proofs cannot verify, so nothing is built.
+        unverified = subprocess.run([sys.executable, "-I", "-B", script, "build", str(self.staged),
+                                     str(self.root / "unverified")], capture_output=True, text=True, env=env)
+        self.assertNotEqual(unverified.returncode, 0)
+        self.assertTrue(unverified.stderr.startswith("build-repo: "), unverified.stderr)
+        self.assertFalse((self.root / "unverified").exists())
 
-    def test_rejects_a_missing_rpm_and_leaves_nothing(self):
-        (self.staged / "v1.9.0" / "rex-ox-1.9.0-1.aarch64.rpm").unlink()
+    def test_rejects_unverified_bytes_and_leaves_nothing(self):
+        package = self.staged / "v1.9.0" / "rex-ox-1.9.0-1.aarch64.rpm"
+        package.write_bytes(package.read_bytes() + b"\0")
         out = self.root / "rejected"
+        with self.assertRaisesRegex(ValueError, "digest does not match"):
+            build.build_tree(self.staged, self.plan, CONFIG, out, **self.trust)
+        package.unlink()
         with self.assertRaisesRegex(ValueError, "v1.9.0 is missing rex-ox-1.9.0-1.aarch64.rpm"):
-            build.build_tree(self.staged, self.plan, CONFIG, out)
+            build.build_tree(self.staged, self.plan, CONFIG, out, **self.trust)
         self.assertFalse(out.exists())
         self.assertEqual(sorted(path.name for path in self.root.iterdir() if path.name.startswith(".")), [])
 
@@ -577,9 +678,10 @@ class SigningTests(Fixture):
             certificate = cls.class_root / f"{name}.asc"
             certificate.write_bytes(subprocess.run([*gpg, "--armor", "--export", fingerprint], check=True,
                                                    capture_output=True).stdout)
-            secret = subprocess.run([*gpg, "--armor", "--export-secret-subkeys", fingerprint], check=True,
-                                    capture_output=True).stdout
-            cls.keys[name] = (certificate, fingerprint, secret)
+            subkeys, full = (subprocess.run([*gpg, "--armor", export, fingerprint], check=True,
+                                            capture_output=True).stdout
+                             for export in ("--export-secret-subkeys", "--export-secret-keys"))
+            cls.keys[name] = (certificate, fingerprint, subkeys, full)
 
     def setUp(self):
         super().setUp()
@@ -590,12 +692,17 @@ class SigningTests(Fixture):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"Synthetic index {index}\nSHA256:\n {'0' * 64} 12 main/binary-amd64/Packages\n")
 
-    def sign(self, signer="archive", certificate="archive", **kwargs):
-        cert, fingerprint, _ = self.keys[certificate]
-        sign.sign_tree(self.tree_dir, self.keys[signer][2], cert, fingerprint, **kwargs)
+    def approved(self):
+        return sign.digests(sign.read_indexes(self.tree_dir))
+
+    def sign(self, signer="archive", *, secret=None, expect=None):
+        certificate, fingerprint, *_ = self.keys["archive"]
+        secret = self.keys[signer][2] if secret is None else secret
+        sign.sign_tree(self.tree_dir, secret, certificate, fingerprint,
+                       expect=self.approved() if expect is None else expect)
 
     def verify(self, key="archive"):
-        certificate, fingerprint, _ = self.keys[key]
+        certificate, fingerprint, *_ = self.keys[key]
         sign.verify_tree(self.tree_dir, certificate, fingerprint)
 
     def test_signatures_verify_with_the_archive_key_only(self):
@@ -603,15 +710,14 @@ class SigningTests(Fixture):
         self.verify()
         with self.assertRaisesRegex(ValueError, "did not verify"):
             self.verify("other")
-        certificate, _, _ = self.keys["archive"]
         with self.assertRaisesRegex(ValueError, "not the pinned"):
-            sign.verify_tree(self.tree_dir, certificate, self.keys["other"][1])
+            sign.verify_tree(self.tree_dir, self.keys["archive"][0], self.keys["other"][1])
         release = (self.tree_dir / "apt/dists/stable/Release").read_bytes()
         self.assertIn(release, (self.tree_dir / "apt/dists/stable/InRelease").read_bytes())
 
     def test_signing_subkey_makes_the_signatures(self):
         self.sign()
-        certificate, fingerprint, _ = self.keys["archive"]
+        certificate, fingerprint, *_ = self.keys["archive"]
         with sign.keyring(certificate, fingerprint) as (home, ring):
             result = subprocess.run(
                 ["gpgv", "--homedir", str(home), "--keyring", str(ring), "--status-fd", "1",
@@ -638,44 +744,87 @@ class SigningTests(Fixture):
             path.write_bytes(original)
         self.verify()
         (self.tree_dir / "rpm/aarch64/repodata/repomd.xml.asc").unlink()
-        with self.assertRaisesRegex(ValueError, "aarch64/repodata/repomd.xml.asc did not verify"):
+        with self.assertRaisesRegex(ValueError, "aarch64/repodata/repomd.xml.asc is missing"):
             self.verify()
 
     def test_refuses_files_that_differ_from_the_approved_digests(self):
-        approved = sign.digests(self.tree_dir)
+        approved = self.approved()
         (self.tree_dir / "rpm/x86_64/repodata/repomd.xml").write_text("Synthetic replacement\n")
         with self.assertRaisesRegex(ValueError, "Nothing was signed"):
             self.sign(expect=approved)
         self.assertFalse((self.tree_dir / "rpm/x86_64/repodata/repomd.xml.asc").exists())
-        self.sign(expect=sign.digests(self.tree_dir))
+        self.sign()
+        self.verify()
 
-    def test_refuses_a_secret_key_from_another_certificate(self):
-        with self.assertRaisesRegex(ValueError, "does not belong"):
-            self.sign(signer="other")
+    def test_refuses_secret_keys_other_than_the_archive_signing_subkey(self):
+        for secret, message in ((self.keys["other"][2], "does not belong"),
+                                (self.keys["archive"][3], "holds the primary key")):
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                self.sign(secret=secret)
         self.assertFalse((self.tree_dir / "apt/dists/stable/InRelease").exists())
 
     def test_refuses_a_certificate_with_secret_material(self):
+        self.sign()
         secret_certificate = self.root / "secret.asc"
         secret_certificate.write_bytes(self.keys["archive"][2])
         with self.assertRaisesRegex(ValueError, "no secret key"):
             sign.verify_tree(self.tree_dir, secret_certificate, self.keys["archive"][1])
 
-    def test_command_line_reads_the_secret_key_from_stdin(self):
-        certificate, fingerprint, secret = self.keys["archive"]
+    def test_only_the_committed_key_is_accepted_without_test_key(self):
+        certificate, fingerprint, *_ = self.keys["archive"]
+        config = self.root / "config.json"
+        config.write_text(json.dumps({**CONFIG, "archive_key_fingerprint": fingerprint}))
+        self.enterContext(patch.object(sign, "CONFIG", config))
+        self.enterContext(patch.object(sign, "ARCHIVE_KEY", certificate))
+        self.assertEqual(sign.pinned_key(), (certificate, fingerprint))
+        self.assertEqual(sign.pinned_key(certificate, fingerprint), (certificate, fingerprint))
+        other_certificate, other_fingerprint, *_ = self.keys["other"]
+        with self.assertRaisesRegex(ValueError, "pass --test-key"):
+            sign.pinned_key(other_certificate)
+        with self.assertRaisesRegex(ValueError, "Pass --test-key"):
+            sign.pinned_key(fingerprint=other_fingerprint)
+        self.assertEqual(sign.pinned_key(other_certificate, other_fingerprint, test_key=True),
+                         (other_certificate, other_fingerprint))
+        with self.assertRaisesRegex(ValueError, "--test-key needs"):
+            sign.pinned_key(other_certificate, test_key=True)
+        config.write_text(json.dumps(CONFIG))
+        with self.assertRaisesRegex(ValueError, "No archive key is pinned yet"):
+            sign.pinned_key()
+
+    def test_gnupg_home_is_removed_without_gpgconf(self):
+        with patch.object(sign.subprocess, "run", side_effect=FileNotFoundError("gpgconf")):
+            with sign.gnupg_home() as home:
+                (home / "S.gpg-agent").write_text("")
+        self.assertFalse(home.exists())
+
+    def test_command_line(self):
+        certificate, fingerprint, secret, _ = self.keys["archive"]
         command = [sys.executable, "-I", "-B", str(SCRIPTS / "repo/sign-repo.py")]
         env = os.environ | {"TMPDIR": str(self.scratch)}
         approved = self.root / "approved.sha256"
         digests = subprocess.run([*command, "digests", str(self.tree_dir)], capture_output=True, env=env, check=True)
         approved.write_bytes(digests.stdout)
-        result = subprocess.run([*command, "sign", "--secret-key", "-", "--certificate", str(certificate),
-                                 "--fingerprint", fingerprint, "--expect", str(approved), str(self.tree_dir)],
-                                input=secret, capture_output=True, env=env)
+        test_key = ["--test-key", "--certificate", str(certificate), "--fingerprint", fingerprint]
+        missing = subprocess.run([*command, "sign", *test_key, "--secret-key", "-", str(self.tree_dir)],
+                                 input=secret, capture_output=True, env=env)
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn(b"--expect", missing.stderr)
+        result = subprocess.run([*command, "sign", *test_key, "--secret-key", "-", "--expect", str(approved),
+                                 str(self.tree_dir)], input=secret, capture_output=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        result = subprocess.run([*command, "verify", "--certificate", str(self.keys["other"][0]),
-                                 "--fingerprint", self.keys["other"][1], str(self.tree_dir)],
+        result = subprocess.run([*command, "verify", *test_key, str(self.tree_dir)], capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        other_certificate, other_fingerprint, *_ = self.keys["other"]
+        result = subprocess.run([*command, "verify", "--test-key", "--certificate", str(other_certificate),
+                                 "--fingerprint", other_fingerprint, str(self.tree_dir)],
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 1)
         self.assertIn("sign-repo: apt/dists/stable/InRelease did not verify", result.stderr)
+        if not ARCHIVE_KEY.exists():
+            result = subprocess.run([*command, "verify", "--certificate", str(certificate), "--fingerprint",
+                                     fingerprint, str(self.tree_dir)], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("No archive key is pinned yet", result.stderr)
 
 
 if __name__ == "__main__":

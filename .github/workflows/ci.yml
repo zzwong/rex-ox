@@ -341,8 +341,9 @@ jobs:
           scripts/ci.sh start ci-script-test scripts/check.sh ci-script-test
           scripts/ci.sh start release-script-test scripts/check.sh release-script-test
 
-      # OpenSSH and a C toolchain, not the GPUI libraries. Installing in the
-      # background lets the suites that need neither start now.
+      # OpenSSH, a C toolchain, rpmbuild, createrepo_c and GnuPG, not the GPUI
+      # libraries. Installing in the background lets the suites that need
+      # none of them start now.
       - name: Start package setup
         if: steps.scope.outputs.scope == 'full'
         run: scripts/ci.sh start packages scripts/ci.sh packages scripts
