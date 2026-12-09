@@ -19,9 +19,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import stat
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ElementTree
+from zipfile import ZipFile, ZipInfo, ZIP_STORED
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -39,6 +41,7 @@ def load(name):
 
 build = load("build-repo")
 sign = load("sign-repo")
+artifact = load("artifact")
 
 CONFIG = {"schema": 1, "floor": "v1.2.0", "keep": 3, "withdrawn": [], "archive_key_fingerprint": None}
 COMMIT = "c" * 40
@@ -54,6 +57,7 @@ NEWEST_DATE = "Tue, 02 Mar 2027 12:00:00 UTC"
 NOW = 1811808000  # 2027-06-01T00:00:00Z
 NEWEST_EPOCH = 1803988800
 ARCHIVE_KEY = ROOT / "packaging" / "repo" / "rex-ox-archive-key.asc"
+PAGES_URL = "https://zzwong.github.io/rex-ox"
 CI_TOOLS = "the CI dependencies job installs it with scripts/ci.sh packages scripts"
 
 
@@ -272,6 +276,29 @@ class SelectionTests(unittest.TestCase):
         plan = select(FULL_LISTING, CONFIG)
         self.assertEqual(build.newest_epoch(plan, CONFIG), NEWEST_EPOCH)
 
+    def test_serves_nothing_newer_than_the_latest_release(self):
+        plan = build.select_releases(FULL_LISTING, CONFIG, latest="v1.10.0", now=NOW)
+        self.assertEqual(tags(plan["current"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
+        self.assertEqual(tags(plan["previous"]), ["v1.9.0", "v1.2.0"])
+        self.assertEqual(tags(plan["eligible"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
+        self.assertNotIn("v1.11.0", plan["downloads"])
+        # The newer publication still counts, so Date never moves back when it becomes latest.
+        self.assertEqual(build.newest_epoch(plan, CONFIG), NEWEST_EPOCH)
+        build.check_plan(plan, CONFIG)
+        self.assertEqual(build.select_releases(FULL_LISTING, CONFIG, latest="v1.11.0", now=NOW),
+                         select(FULL_LISTING, CONFIG))
+
+    def test_rejects_a_latest_release_the_listing_does_not_publish(self):
+        for name, releases in (("absent", FULL_LISTING),
+                               ("prerelease", FULL_LISTING + [release_entry("v1.12.0", prerelease=True)]),
+                               ("draft", FULL_LISTING + [release_entry("v1.12.0", draft=True)])):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "no published release v1.12.0"):
+                build.select_releases(releases, CONFIG, latest="v1.12.0", now=NOW)
+        with self.assertRaisesRegex(ValueError, "No published release at or above v1.2.0"):
+            build.select_releases(FULL_LISTING, CONFIG, latest="v1.1.0", now=NOW)
+        with self.assertRaisesRegex(ValueError, "not a release tag"):
+            build.select_releases(FULL_LISTING, CONFIG, latest="latest", now=NOW)
+
     def test_accepts_a_paginated_listing(self):
         pages = [FULL_LISTING[:2], FULL_LISTING[2:]]
         self.assertEqual(select(pages, CONFIG), select(FULL_LISTING, CONFIG))
@@ -426,6 +453,115 @@ class ConfigTests(unittest.TestCase):
 
     def test_signer_and_generator_name_the_same_index_files(self):
         self.assertEqual(sorted(build.SIGNED_INDEXES), sorted(sign.SIGNED))
+
+    def test_manual_setup_files_name_the_served_repository(self):
+        sources = (ROOT / "packaging/repo/rex-ox.sources").read_text()
+        fields = dict(line.split(": ", 1) for line in sources.splitlines())
+        release = dict(build.APT_RELEASE)
+        self.assertEqual(fields, {"Types": "deb", "URIs": f"{PAGES_URL}/{build.APT_DIST.split('/')[0]}",
+                                  "Suites": release["Suite"], "Components": build.APT_COMPONENT,
+                                  "Signed-By": "/etc/apt/keyrings/rex-ox.asc"})
+        self.assertEqual(build.APT_DIST, f"apt/dists/{release['Suite']}")
+        lines = (ROOT / "packaging/repo/rex-ox.repo").read_text().splitlines()
+        self.assertEqual(lines[0], "[rex-ox]")
+        settings = dict(line.split("=", 1) for line in lines[1:])
+        self.assertEqual(settings["baseurl"], f"{PAGES_URL}/rpm/$basearch")
+        self.assertEqual({arch for arch, _ in build.TARGETS}, {"x86_64", "aarch64"})
+        # RPMs are the unsigned release assets; the signed repomd.xml vouches for their digests.
+        self.assertEqual((settings["repo_gpgcheck"], settings["gpgcheck"]), ("1", "0"))
+        # dnf imports a key without asking only from a file:/// URL under /etc/pki/rpm-gpg.
+        self.assertEqual(settings["gpgkey"], "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rex-ox")
+        self.assertEqual(settings["auto_import_local_keys"], "1")
+
+
+class ArtifactTests(unittest.TestCase):
+    INDEXES = sorted(sign.SIGNED)
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def download(self, members, name="download"):
+        """Write a zip of {name: bytes or ZipInfo-and-bytes} into a new download directory and return its digest."""
+        directory = self.root / name
+        directory.mkdir()
+        with ZipFile(directory / "artifact.zip", "w") as archive:
+            for member, data in members.items():
+                if isinstance(member, ZipInfo):
+                    archive.writestr(member, data)
+                else:
+                    info = ZipInfo(member)
+                    info.external_attr = (stat.S_IFREG | 0o644) << 16
+                    info.compress_type = ZIP_STORED
+                    archive.writestr(info, data)
+        return directory, sha256((directory / "artifact.zip").read_bytes())
+
+    def test_unpacks_exactly_the_named_files(self):
+        members = {name: f"synthetic {name}\n".encode() for name in self.INDEXES}
+        download, digest = self.download(members)
+        out = self.root / "out"
+        self.assertEqual(artifact.unpack(download, digest, out, self.INDEXES), self.INDEXES)
+        for name, data in members.items():
+            self.assertEqual((out / name).read_bytes(), data)
+            self.assertEqual(stat.S_IMODE((out / name).stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE((out / "apt/dists").stat().st_mode), 0o755)
+
+    def test_adds_files_without_replacing_any(self):
+        site, site_digest = self.download({"install.sh": b"#!/bin/sh\n", "apt/dists/stable/Release": b"Release\n"})
+        signatures, signatures_digest = self.download({"apt/dists/stable/InRelease": b"signed\n"}, "signatures")
+        out = self.root / "site"
+        artifact.unpack(site, site_digest, out)
+        artifact.unpack(signatures, signatures_digest, out, ["apt/dists/stable/InRelease"])
+        self.assertEqual(build.tree_files(out), ["apt/dists/stable/InRelease", "apt/dists/stable/Release", "install.sh"])
+        with self.assertRaises(FileExistsError):
+            artifact.unpack(signatures, signatures_digest, out)
+
+    def test_refuses_another_archive(self):
+        download, digest = self.download({name: b"index\n" for name in self.INDEXES})
+        out = self.root / "out"
+        with self.assertRaisesRegex(ValueError, "differs from the digest"):
+            artifact.unpack(download, "0" * 64, out, self.INDEXES)
+        with self.assertRaisesRegex(ValueError, "64 lowercase hexadecimal"):
+            artifact.unpack(download, digest.upper(), out, self.INDEXES)
+        with self.assertRaisesRegex(ValueError, "must hold exactly"):
+            artifact.unpack(download, digest, out, self.INDEXES[:2])
+        (download / "second.zip").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "exactly one downloaded archive"):
+            artifact.unpack(download, digest, out)
+        broken, _ = self.download({}, "broken")
+        (broken / "artifact.zip").write_bytes(b"not a zip")
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            artifact.unpack(broken, sha256(b"not a zip"), out)
+        self.assertFalse(out.exists())
+
+    def test_refuses_unsafe_members(self):
+        link = ZipInfo("apt/link")
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        folder = ZipInfo("apt/")
+        folder.external_attr = (stat.S_IFDIR | 0o755) << 16
+        encrypted = ZipInfo("apt/encrypted")
+        encrypted.flag_bits |= 1
+        cases = {"unsafe path": ["../escape", "/absolute", "apt//double", "apt\\windows", "./apt", ""],
+                 "not a plain regular file": [link, folder, encrypted]}
+        for index, (message, members) in enumerate(cases.items()):
+            for number, member in enumerate(members):
+                download, digest = self.download({member: b"data"}, f"case-{index}-{number}")
+                with self.subTest(member=member), self.assertRaisesRegex(ValueError, message):
+                    artifact.unpack(download, digest, self.root / "out")
+        self.assertFalse((self.root / "escape").exists())
+        self.assertFalse((self.root / "out").exists())
+
+    def test_command_line(self):
+        download, digest = self.download({name: b"index\n" for name in self.INDEXES})
+        command = [sys.executable, "-I", "-B", str(SCRIPTS / "repo/artifact.py"), "unpack", "--sha256"]
+        only = [argument for name in self.INDEXES for argument in ("--only", name)]
+        result = subprocess.run([*command, digest, *only, str(download), str(self.root / "out")],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Unpacked 3 files", result.stdout)
+        result = subprocess.run([*command, "0" * 64, str(download), str(self.root / "again")],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.startswith("artifact: The artifact archive differs"), result.stderr)
 
 
 class VerifyStageTests(Fixture):
@@ -668,8 +804,16 @@ class TreeTests(Fixture):
         env = os.environ | {"TMPDIR": str(self.scratch)}
         selected = subprocess.run([sys.executable, "-I", "-B", script, "select", str(listing_file)],
                                   capture_output=True, text=True, env=env)
+        self.assertEqual(selected.returncode, 2)
+        self.assertIn("--latest", selected.stderr)
+        selected = subprocess.run([sys.executable, "-I", "-B", script, "select", "--latest", "v1.11.0",
+                                   str(listing_file)], capture_output=True, text=True, env=env)
         self.assertEqual(selected.returncode, 0, selected.stderr)
         self.assertEqual(json.loads(selected.stdout), self.plan)
+        capped = subprocess.run([sys.executable, "-I", "-B", script, "select", "--latest", "v1.9.0",
+                                 str(listing_file)], capture_output=True, text=True, env=env)
+        self.assertEqual(capped.returncode, 0, capped.stderr)
+        self.assertEqual(tags(json.loads(capped.stdout)["current"]), ["v1.9.0", "v1.2.0"])
         stubbed = [sys.executable, "-I", "-B", "-c", DRIVER, script, COMMIT, "build"]
         out, summary = self.root / "cli-out", self.root / "summary.json"
         result = subprocess.run([*stubbed, str(self.staged), str(out), "--summary", str(summary)],
@@ -843,6 +987,20 @@ class SigningTests(Fixture):
         with self.assertRaisesRegex(ValueError, "No archive key is pinned yet"):
             sign.pinned_key()
 
+    def test_committed_fingerprint_checks_the_certificate_against_config(self):
+        certificate, fingerprint, *_ = self.keys["archive"]
+        config = self.root / "config.json"
+        self.enterContext(patch.object(sign, "CONFIG", config))
+        self.enterContext(patch.object(sign, "ARCHIVE_KEY", certificate))
+        config.write_text(json.dumps({**CONFIG, "archive_key_fingerprint": fingerprint}))
+        self.assertEqual(sign.committed_fingerprint(), fingerprint)
+        config.write_text(json.dumps({**CONFIG, "archive_key_fingerprint": self.keys["other"][1]}))
+        with self.assertRaisesRegex(ValueError, "not the pinned"):
+            sign.committed_fingerprint()
+        config.write_text(json.dumps(CONFIG))
+        with self.assertRaisesRegex(ValueError, "No archive key is pinned yet"):
+            sign.committed_fingerprint()
+
     def test_gnupg_home_is_removed_without_gpgconf(self):
         with patch.object(sign.subprocess, "run", side_effect=FileNotFoundError("gpgconf")):
             with sign.gnupg_home() as home:
@@ -872,11 +1030,17 @@ class SigningTests(Fixture):
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 1)
         self.assertIn("sign-repo: apt/dists/stable/InRelease did not verify", result.stderr)
+        fingerprint_result = subprocess.run([*command, "fingerprint"], capture_output=True, text=True, env=env)
         if not ARCHIVE_KEY.exists():
             result = subprocess.run([*command, "verify", "--certificate", str(certificate), "--fingerprint",
                                      fingerprint, str(self.tree_dir)], capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 1)
             self.assertIn("No archive key is pinned yet", result.stderr)
+            self.assertEqual(fingerprint_result.returncode, 1)
+            self.assertIn("No archive key is pinned yet", fingerprint_result.stderr)
+        else:
+            self.assertEqual(fingerprint_result.returncode, 0, fingerprint_result.stderr)
+            self.assertEqual(fingerprint_result.stdout, build.load_config()["archive_key_fingerprint"] + "\n")
 
 
 if __name__ == "__main__":
