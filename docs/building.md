@@ -558,7 +558,8 @@ replaced install directory.
 
 ### Rehearse a signed tarball update
 
-The tagged release installer does not update or migrate installs.
+To update an install made with the tagged release installer, see
+[Update an exact-tag install](releasing.md#update-an-exact-tag-install).
 These commands are only for local testing with signed fixtures. Run
 `sh scripts/test-signed-install.sh` for a complete test with disposable
 keys and a local download stand-in. To render a separate fixture installer,

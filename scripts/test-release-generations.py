@@ -640,10 +640,11 @@ exec {shutil.which('install')} "$@"
         self.assertIn("An update was interrupted", status)
         self.assertIn("only for local testing with signed fixtures", " ".join(status.split()))
         releasing = (SCRIPTS.parent / "docs/releasing.md").read_text()
-        heading = "\n### Install a fresh tarball\n"
+        heading = "\n### Update an exact-tag install\n"
         self.assertIn(heading, releasing)
-        install_bin = re.split(r"\n#{1,3} ", releasing.split(heading, 1)[1], maxsplit=1)[0]
-        self.assertIn("There is no `latest`, update or migration mode.", " ".join(install_bin.split()))
+        update = re.split(r"\n#{1,3} ", releasing.split(heading, 1)[1], maxsplit=1)[0]
+        for command in ("--update", "--confirm", "--rollback", "--previous-bin", "--recover"):
+            self.assertIn(command, update)
 
     def test_enospc_rollback_uses_reserved_rename_and_read_only_fallback(self):
         self.release(A)
