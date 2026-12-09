@@ -156,28 +156,37 @@ disposable Rex server, use the [lab kit](lab.md) (see
 
 ## Hosted checks
 
-On GitHub-hosted Ubuntu 24.04, the `checks` job runs the same steps as
-`scripts/check.sh`. A pull request scoped to `crates/tui/` runs the
-`rex-core` and `rex-tui` checks. One scoped to `tools/lab/` runs the lab
-unit tests without Cargo. Changes under `docs/` and to top-level Markdown
-files such as `CHANGELOG.md` can accompany either scope. Pull requests that
-change only those documentation paths skip build checks. Changes to a
-`Cargo.toml` or `build.rs` anywhere under either scoped directory run the
-full suite, as do mixed changes and pushes to `main`. When `main` saves the
-build cache, it also builds the `rex-core` and `rex-tui` dependency
-selection used by scoped checks.
+On GitHub-hosted Ubuntu 24.04, two required jobs run the steps of
+`scripts/check.sh` on separate runners. The `checks` job runs the Rust
+checks: formatting, clippy, the atlas test and the workspace tests. The
+`dependencies` job runs the lab unit tests and the release script suites,
+including the offline release proof tests with Bubblewrap and the pinned
+Cosign. It installs its own Rust toolchain and does not restore the Rust
+build cache.
+
+A pull request scoped to `crates/tui/` runs the `rex-core` and `rex-tui`
+checks. One scoped to `tools/lab/` runs the lab unit tests without Cargo.
+Changes under `docs/` and to top-level Markdown files such as
+`CHANGELOG.md` can accompany either scope. Pull requests that change only
+those documentation paths skip build checks. Changes to a `Cargo.toml` or
+`build.rs` anywhere under either scoped directory run the full suite, as do
+mixed changes, pushes to `main` and tag pushes. When `main` saves the build
+cache, it also builds the `rex-core` and `rex-tui` dependency selection used
+by scoped checks.
 
 The scope input test checks Rust includes and Cargo paths against the
 workspace's known cross-directory inputs. If a build script or test starts
 reading files elsewhere in the checkout, make sure edits to those files
 select checks that cover that reader.
 
-The `dependencies` job runs pinned `cargo deny --locked check advisories
-bans licenses sources` for changes to the dependency graph or policy, on
-pushes to `main`, and once a week. Both jobs report a result for fork and
-same-repository pull requests. If a change does not need a set of checks,
-the job summary says why. Neither job needs a Rex server or private
-credentials.
+The `dependencies` job also runs pinned `cargo deny --locked check
+advisories bans licenses sources` for changes to the dependency graph or
+policy, on pushes to `main`, and once a week. A change that skips this check
+still runs the script suites its scope needs. Both jobs report a result for
+fork and same-repository pull requests. If a change does not need a set of
+checks, the job summary says why, and the `dependencies` summary lists each
+script suite's result and duration. Neither job needs a Rex server or
+private credentials.
 
 The [Cargo license policy][cargo-license-policy] explains the allowlist and
 exceptions in `deny.toml`. Actions are pinned to commit SHAs. Dependabot

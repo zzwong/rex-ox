@@ -5,6 +5,7 @@
 #   ci.sh scope              print the check scope and dependency decision
 #   ci.sh start NAME CMD...  run CMD in the background, logging to RUNNER_TEMP
 #   ci.sh wait NAME...       print each job's log and return the first failure
+#   ci.sh summary            print a Markdown table of every started job's result
 #   ci.sh packages           install the GPUI build packages that are missing
 #   ci.sh rust               install rustup if needed and the pinned toolchain
 #   ci.sh vt-env             print the stored libghostty-vt's variables for
@@ -133,6 +134,26 @@ cmd_wait() {
         fi
     done
     return "$result"
+}
+
+# Reads only the status files, so it reports a job that a failed or skipped
+# wait step never printed.
+cmd_summary() {
+    printf '| Check | Result | Seconds |\n| --- | --- | ---: |\n'
+    for log in "$jobs"/*.log; do
+        [ -f "$log" ] || continue
+        name=${log##*/}
+        name=${name%.log}
+        seconds=
+        if [ -f "$jobs/$name.status" ]; then
+            read -r status seconds <"$jobs/$name.status" || return
+            if [ "$status" -eq 0 ]; then result=passed; else result="failed (exit $status)"; fi
+        else
+            result='did not finish'
+        fi
+        # shellcheck disable=SC2016
+        printf '| `%s` | %s | %s |\n' "$name" "$result" "$seconds"
+    done
 }
 
 apt_mirror=https://us.archive.ubuntu.com/ubuntu
@@ -355,6 +376,10 @@ start)
 wait)
     [ $# -ge 1 ] || exit 2
     cmd_wait "$@"
+    ;;
+summary)
+    [ $# -eq 0 ] || exit 2
+    cmd_summary
     ;;
 packages) cmd_packages ;;
 rust) cmd_rust ;;

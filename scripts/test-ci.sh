@@ -182,6 +182,23 @@ check_background_scripts() {
 check_background_scripts 0
 check_background_scripts 23
 
+# The summary lists every started job, including one with no status yet.
+: >"$RUNNER_TEMP/ci-jobs/stalled.log"
+scripts/ci.sh summary | sed 's/| [0-9][0-9]* |$/| N |/' >"$scratch/summary.md"
+# shellcheck disable=SC2016
+if [ "$(cat "$scratch/summary.md")" = '| Check | Result | Seconds |
+| --- | --- | ---: |
+| `linux-notices` | passed | N |
+| `release-generations` | failed (exit 23) | N |
+| `signed-install` | passed | N |
+| `stalled` | did not finish |  |' ]; then
+    echo 'ok   background summary'
+else
+    echo 'FAIL background summary'
+    cat "$scratch/summary.md"
+    failures=$((failures + 1))
+fi
+
 # Keep the non-libtest harness, doctests, and the vendored clipboard tests
 # alongside nextest. A failing runner must not be masked by a later command.
 test_bin=$scratch/test-bin
