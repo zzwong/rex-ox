@@ -135,7 +135,8 @@ def _der_utf8(text):
 
 def _x509_reader():
     try:
-        from cryptography import x509
+        # The system package is optional at runtime and is not a dependency here.
+        from cryptography import x509  # ty: ignore[import-not-found]
     except ImportError:
         raise MissingPrerequisite("cryptography_unavailable", "Release verification needs the system Python "
                                   "cryptography package. Install it and try again.") from None

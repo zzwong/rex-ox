@@ -392,7 +392,7 @@ def verify_asset(stream, name, record):
     stream.seek(0)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="expected numeric X.Y.Z without a leading v")
     parser.add_argument("arch", choices=KINDS)

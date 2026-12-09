@@ -43,7 +43,7 @@ def rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd):
         raise OSError(code, os.strerror(code), dst)
 
 
-def identifier():
+def identifier() -> str:
     return uuid.uuid4().hex
 
 
@@ -51,7 +51,7 @@ def valid_id(value):
     return isinstance(value, str) and ID.fullmatch(value)
 
 
-def version_key(version):
+def version_key(version: str) -> tuple[tuple[int, str], ...]:
     # Canonical components have no leading zeroes. Length and bytes compare
     # numerically without converting arbitrary signed input to integers.
     return tuple((len(component), component) for component in version.split("."))
@@ -90,7 +90,7 @@ def directory(path, *, create=False):
         os.close(fd)
 
 
-def require_user(fd):
+def require_user(fd: int) -> None:
     if os.fstat(fd).st_uid != os.getuid():
         raise ValueError(BLOCKED)
 
@@ -127,7 +127,7 @@ def read_state(fd, name, mode=0o400):
     return value
 
 
-def same_record(actual, expected):
+def same_record(actual: object, expected: object) -> bool:
     # Python equality also accepts different JSON types, such as 2.0 for schema 2.
     return ownership.receipt_bytes(actual) == ownership.receipt_bytes(expected)
 
@@ -257,6 +257,11 @@ class Install:
                 yield self
             finally:
                 self.fd = None
+
+    def sync(self) -> None:
+        # Only called inside open(), which holds the store descriptor.
+        assert self.fd is not None
+        os.fsync(self.fd)
 
     def present(self):
         return os.path.lexists(self.store)
@@ -397,7 +402,7 @@ class Install:
             raise ValueError(BLOCKED)
         rename = rename_noreplace if exclusive else os.replace
         rename(source, "current", src_dir_fd=self.fd, dst_dir_fd=self.fd)
-        os.fsync(self.fd)
+        self.sync()
 
     @contextmanager
     def staging(self):
@@ -437,7 +442,7 @@ class Install:
             with directory(root / path) as fd:
                 os.fchmod(fd, 0o500)
                 os.fsync(fd)
-        os.fsync(self.fd)
+        self.sync()
         return key
 
     def migrate(self, receipt, arch):
@@ -470,7 +475,7 @@ class Install:
         write_state(self.fd, name, value)
         rename = rename_noreplace if exclusive else os.replace
         rename(name, PLAN, src_dir_fd=self.fd, dst_dir_fd=self.fd)
-        os.fsync(self.fd)
+        self.sync()
 
     def keep_cancelled_floor(self, target):
         self.view(target)
@@ -480,7 +485,7 @@ class Install:
             if self.pointer(source) != target:
                 raise ValueError(BLOCKED)
             os.replace(source, CANCELLED, src_dir_fd=self.fd, dst_dir_fd=self.fd)
-        os.fsync(self.fd)
+        self.sync()
 
     def replay_floor(self, floor, arch):
         key = self.pointer(CANCELLED)
@@ -593,14 +598,14 @@ class Install:
 
     def clear_journal(self):
         os.unlink(PLAN, dir_fd=self.fd)
-        os.fsync(self.fd)
+        self.sync()
 
     def recover(self, *, cancel=False, exclusive=False):
         plan = self.plan()
         if plan is None:
             return False
         # A previous fsync may have failed after publishing the journal or pointer.
-        os.fsync(self.fd)
+        self.sync()
         target, base, bootstrap, old = (plan[k] for k in ("target", "base", "bootstrap", "old"))
         current = self.current()
         if current not in (target, base, bootstrap) or (base is not None and current is None):
@@ -668,7 +673,7 @@ class Install:
                 self.verify_links()
                 self.selected(state)
                 # A prior attempt may have switched the pointer without flushing it.
-                os.fsync(self.fd)
+                self.sync()
             print("There is no earlier release to return to.")
             return
         self.verify_links()
@@ -682,7 +687,7 @@ class Install:
                 raise ValueError(BLOCKED)
             self.selected(state, verify=False)
             # Flush the interrupted switch before removing its recovery record.
-            os.fsync(self.fd)
+            self.sync()
             self.clear_journal()
         self.switch(target)
         print(f"Switched back to Rex Ox {installed['version']}. "
@@ -714,7 +719,7 @@ class Install:
                     raise ValueError(BLOCKED)
                 self.switch(state["confirm"])
             else:
-                os.fsync(self.fd)
+                self.sync()
             print(f"Confirmed Rex Ox {installed['version']}.")
         else:
             print(f"Rex Ox {installed['version']} is ready." if recovered else "No interrupted update to finish.")
@@ -729,7 +734,7 @@ class Install:
         print(self.store / f"object-{saved['object']}" / "bin")
 
 
-def unlink_if_present(fd, name):
+def unlink_if_present(fd: int, name: str) -> None:
     try:
         os.unlink(name, dir_fd=fd)
     except FileNotFoundError:

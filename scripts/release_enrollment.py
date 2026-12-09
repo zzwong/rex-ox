@@ -491,7 +491,7 @@ def prepare(install, key, origin, policy_digest, rescue, *, discovery=None, migr
                        or not 0 < len(origin_manifest) <= MAX_ORIGIN_MANIFEST
                        or not 0 < len(origin_bundle) <= MAX_ORIGIN_BUNDLE):
         raise ValueError(BLOCKED)
-    bundle_digest = sha256(origin_bundle).hexdigest() if production else None
+    bundle_digest = sha256(origin_bundle).hexdigest() if origin_bundle is not None else None
     admitted = admission(install, key, origin, policy_digest, bundle_sha256=bundle_digest)
     validate_discovery(admitted, discovery)
     if production:
