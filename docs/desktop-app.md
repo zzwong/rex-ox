@@ -1367,9 +1367,9 @@ colors. The extended palette switch below also applies to followed themes.
 
 If the source disappears or is invalid, `rex-gui` keeps the last complete
 valid pair and watches for recovery. On a fresh start without a valid source
-it uses Paper and Kiln. A missing named theme uses those defaults as a base
-for any direct colors; a missing selected path, broken include, malformed
-recognized color or incomplete pair invalidates the source. Reads are
+it uses Paper and Kiln. A missing named theme, missing selected path, broken
+include, malformed recognized color or incomplete pair invalidates the
+source, even when the config also sets direct colors. Reads are
 bounded, and follow does not execute config commands, import fonts or write
 the source. Very large theme catalogs, procfs magic links and file bind
 mounts over special files are not supported.
