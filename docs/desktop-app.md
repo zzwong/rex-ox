@@ -1049,9 +1049,18 @@ of them has bound the path but isn't listening yet when you select
 server still listening after its socket file was deleted reads
 `/proc/net/unix`, which lists only sockets in the app's own network
 namespace. If the app quits while the launcher runs, its placeholder socket
-stays at the path, and Start refuses until you remove that file. When the
-app can't safely remove the placeholder, it leaves the file and logs the
-path.
+stays at the path, and Start refuses until you remove that file.
+
+To remove its placeholder, the app renames it to a hidden name beside the
+socket and deletes it there only if it is still the placeholder. Two
+outcomes need you, and **Settings** reports each as the start's failure.
+If the app can't rename the placeholder, the message says it may still be
+at the socket path. If **Refresh** then shows **No listener** and **Start
+Server** says something owns the socket, delete that file and select
+**Refresh**. If another process's socket replaced the placeholder during
+cleanup and can't be put back, the message names the hidden path it now
+has. Rename that file to the socket path if nothing is there, then select
+**Refresh**.
 
 **Details** also shows the current server's reported configured
 listeners and bound addresses. A wildcard bind is not an invitation address.
