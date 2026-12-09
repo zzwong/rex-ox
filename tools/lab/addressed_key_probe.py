@@ -472,3 +472,4 @@ if __name__ == "__main__":
         Fixture(Path(sys.argv[2]), sys.argv[3]).serve()
     else:
         sys.exit(main())
+
