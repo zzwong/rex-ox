@@ -54,8 +54,8 @@ else
         echo 'Legacy executor: linux/amd64 (direct)'
     fi
 fi
-if [[ -n $revision && ! $revision =~ ^(2[0-9]|3[01])$ ]]; then
-    echo 'SMOKE_API_REVISION must be between 20 and 31.' >&2
+if [[ -n $revision && ! $revision =~ ^(2[0-9]|3[0-9])$ ]]; then
+    echo 'SMOKE_API_REVISION must be between 20 and 39.' >&2
     exit 2
 fi
 here=$(dirname -- "$(realpath -e -- "$0")")

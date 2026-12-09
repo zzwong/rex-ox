@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
-from lab import API_MAX_REVISION, API_MIN_REVISION  # noqa: E402
+from lab import API_MAX_REVISION, API_MIN_REVISION, undo_close_args  # noqa: E402
 from ownership_fixture import Fixture  # noqa: E402
 from ownership_probe import (TIMEOUT, Cancelled, Interrupt, ProbeFailure, ProbeLab, View, dedicated_server,  # noqa: E402
                              direct_attachments, identifier, private_peers, require, single_block, unique_ids)
@@ -131,7 +131,7 @@ class CloseRace:
 
         # A uses the completed preflight without incorporating B's diagnostic reads.
         emit("destroy", actor="A", method="session.destroy", session="S", undoable=True)
-        _, error = observation(a, "session.destroy", session_id=target, undoable=True)
+        _, error = observation(a, "session.destroy", session_id=target, **undo_close_args(a.selected_revision))
         sessions = unique_ids(row["session_id"] for row in b.call("session.list")["sessions"])
         require(sessions in ({standby}, {target, standby}), "standby missing or unexpected session after destroy")
         reply, inventory_error = observation(b, "session.list_blocks", session_id=target)

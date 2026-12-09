@@ -1144,7 +1144,7 @@ fn undo_close_after_floating_still_restores_the_earlier_close() {
             tiled(&["elsewhere", "previously-closed"], split(leaf("elsewhere"), leaf("previously-closed"), 0.5));
         let id = f.request("session.attach", json!({"session_id":SESSION}));
         f.reply(id, json!({"view":before_close}));
-        let closed = json!({"session_id":SESSION,"block_id":"previously-closed","undoable":true});
+        let closed = json!({"session_id":SESSION,"block_id":"previously-closed","undoable_for_secs":60});
         let id = f.request("block.close", closed.clone());
         f.reply(id, json!({"revision":10}));
         f.start(app);

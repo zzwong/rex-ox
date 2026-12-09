@@ -45,7 +45,7 @@ fn held_close(name: &str, lost_reply: bool) {
         let held = rt.block_on(async {
             let close = next_routing_request(&mut peer).await;
             assert_eq!(close["method"], "block.close");
-            assert_eq!(close["payload"], json!({"session_id":"fixture", "block_id":TARGET, "undoable":true}));
+            assert_eq!(close["payload"], json!({"session_id":"fixture", "block_id":TARGET, "undoable_for_secs":60}));
             close
         });
         // The first close is in flight, but Rex still advertises the original pane.

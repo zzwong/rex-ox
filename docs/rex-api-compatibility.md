@@ -1,9 +1,9 @@
 # Rex server API compatibility
 
-rex-ox offers **r20–r31** by default; `REX_OX_API_REVISION` can lower the
+rex-ox offers **r20–r39** by default; `REX_OX_API_REVISION` can lower the
 maximum. The client checks that the server selects the highest shared
 revision. The floor is r20 so every supported server can undo an undoable
-close. If the server's range excludes r20–r31, use a compatible client or
+close. If the server's range excludes r20–r39, use a compatible client or
 server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
 or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
@@ -12,8 +12,11 @@ the client range and says when the server did not report its range. If
 panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
-at r30 selects r30. Snapshot.2742
-selects r27, and Settings reports it as compatible with fewer features.
+at r30 selects r30. Rex 1.0.2-snapshot.3099 advertises r0–r39 and selects
+r39; 1.0.2-preview.2 advertises r0–r37 and selects r37. Snapshot.2742
+selects r27, and **Settings** reports it as compatible with fewer features.
+**Settings** reports r31 and newer as fully compatible, because neither
+client uses anything added after r31.
 
 Unlike a server's general omitted-field default of zero, rex-ox deliberately
 uses the selected revision as the upper bound when WELCOME omits
@@ -138,6 +141,43 @@ matched after normalizing fixture paths and IDs. Pairing stayed `off`.
 This replay covers sampled operations on Unix, not all Rex operations or
 transports.
 
+A second paired Unix replay compared r31 with each of r32 through r39 on
+1.0.2-snapshot.3099, and r31 with r32, r33 and r37 on 1.0.2-preview.2. Each
+pin used a fresh server. An app peer and an observer made 90 requests: the
+status, catalog and keymap reads, a keyed create of each kind, terminal
+writes and reads, a data ticket, focus, zoom, swap, resize and move,
+generated-name reset, a TCP dial and a filesystem block, a tab transfer,
+Undo Close of a pane, a tab and a session, six error cases and a control
+resume. Each pin sent the close argument for its revision.
+
+| Per pin | r31 | r32–r39 |
+| --- | ---: | ---: |
+| Requests and matching replies (app / observer) | 88 / 2 | 88 / 2 |
+| Success / `not_found` / `session_not_found` / `method_not_found` | 84 / 4 / 1 / 1 | 84 / 4 / 1 / 1 |
+| Events (app / observer) | 111–112 / 123–124 | 111–112 / 123–124 |
+| Pane, tab and session restored with their original IDs | 3 | 3 |
+| Control resume kept the client ID and rotated the token | Yes | Yes |
+
+Error codes and the `help.all`, `session.help` and `block_creator.list`
+catalogs matched at every pin of a build after removing fixture IDs and
+paths. Event types matched. Counts differed only by one `process_changed`
+event between runs, as in the r30/r31 replay. The catalogs depend on the
+build regardless of the pin: on snapshot.3099 they list `undoable_for_secs`
+even at r31. Reply and event shapes differed only as the r33 and r36 rows
+below describe. The [lifecycle probes](#opt-in-lifecycle-probe) checked
+terminal streams, data resume and file transfers separately.
+
+Some 1.0.2 additions did not appear at any pin in this replay:
+`device_policy` in status replies (left out when the machine has no
+policy), `tailscale.outbound` (left out while built-in Tailscale is off),
+`program_path` in Program Resume records, and the optional `client_id` that
+`client.keymap`, `client.set_label` and `client.undo_close` accept. The
+snapshot.3099 WELCOME lists `features: ["device_policy"]` at every pin,
+including r31. The catalogs of both 1.0.2 builds add
+`com.superlogical.terminal.input` and an `area` argument to the terminal's
+`format` at every pin. Neither client sends `client_id`, calls the new
+method, or reads any of these fields.
+
 | Revision | What changes for this client |
 | --- | --- |
 | r10 | Optional Tailscale `control_url`. Ignored; no new calls or capability gates are needed. |
@@ -150,7 +190,7 @@ transports.
 | r17 | A `rex.ui` call sends an app client `client_prompt_requested` and waits for `client.reply`. |
 | r18 | Nothing in those calls and events. |
 | r19 | `focus_history.reverse` becomes available. |
-| r20 | `block.close`, `session.close_window` and `session.destroy` accept the qualified boolean field `undoable`, and `client.undo_close {}` restores the caller's most recent undoable close (see the [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md); the published reference documents `undoable_for_secs` instead, which is not qualified on the tested builds). Both clients send `undoable: true` for deliberate closes. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
+| r20 | `block.close`, `session.close_window` and `session.destroy` accept the qualified boolean field `undoable`, and `client.undo_close {}` restores the caller's most recent undoable close (see the [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md); the published reference documents `undoable_for_secs` instead, which is not qualified before r33). Through r32, both clients send `undoable: true` for deliberate closes; see r33 for the replacement. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
 | r21 | A window view can carry `tiled_zoomed_block_id` even when a float has focus. Both clients draw the zoomed tile behind the floats. A separately zoomed float still fills the pane layout. |
 | r22 | `session.transfer_window` moves a tab and its running blocks to another session. Observers receive the existing close/create events. Transferring the last tab leaves the source session open. In **Close session** mode, `rex-gui` requires evidence of its own close or a `child_exited` event from the pane it typed into before cleaning up an empty session. `rex-gui`'s **Move Tab to New Window** creates an empty destination session, transfers the tab there, then attaches a new workspace window by session ID. `rex-tui` does not initiate transfers. |
 | r23 | The filesystem block's `com.superlogical.fs.download_begin` and `com.superlogical.fs.upload_begin` transfer tar streams. These are separate from the terminal's file methods. |
@@ -162,6 +202,14 @@ transports.
 | r29 | Tunnel info identifies a session's SSH agent listener. Neither client starts such a listener. |
 | r30 | Eligible local status and bootstrap include device pairing status. Neither client manages device pairing or adds background reads. **Rex API** in **Rex Ox Diagnostics** keeps pairing details out of history. |
 | r31 | A deliberate Program Resume lookup can include environment values retained by a trusted rule. Both clients discard `env` when they decode the record. **Rex API** refuses these lookups at every revision. |
+| r32 | Nothing in those calls and events. |
+| r33 | `block.close`, `session.close_window` and `session.destroy` take `undoable_for_secs` in place of `undoable`. The server ignores `undoable: true` without an error and closes at once. Both clients send `undoable_for_secs: 60` from r33. See [Undo Close arguments](#undo-close-arguments). |
+| r34 | Nothing in those calls and events. |
+| r35 | Nothing in those calls and events. |
+| r36 | `session.list_blocks`, `session.describe_block` and `target.resolve` add `layer_id` for placed blocks. `block_created` adds `creator_name`, `flavor` and `label`; `block_closed` adds the same three and `reason`. Neither client reads them. |
+| r37 | Nothing in those calls and events. |
+| r38 | Nothing in those calls and events. |
+| r39 | Nothing in those calls and events. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -178,11 +226,12 @@ the generated name, including for sessions named at creation. The attached
 window refreshes its view when Rex announces the change. One selection sends
 one request; the app does not retry if Rex does not confirm it.
 
-The reset is qualified on r20–r31. It was checked on preview.25 at r24,
-snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, and
-1.0.1 at r28 through r31. A reset chosen before the connection changes is
-discarded. Reopen **Rename Session** on the current connection to choose it
-again.
+The reset is qualified on r20–r39. It was checked on preview.25 at r24,
+snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27,
+1.0.1 at r28 through r31, 1.0.2-preview.2 at r31, r32, r33 and r37, and
+1.0.2-snapshot.3099 at r31 through r39. A reset chosen before the
+connection changes is discarded. Reopen **Rename Session** on the current
+connection to choose it again.
 
 Revisions 11 to 16 only add to what r10 sends. The clients offered them
 without new code when they were supported. Operations that depend on
@@ -289,29 +338,37 @@ of program status event or Tailscale sign-in and approval.
 ## Undo Close arguments
 
 Both clients send `undoable: true` for deliberate pane, tab and session
-closes at r20–r31. Do not substitute `undoable_for_secs` from the published
-reference. At every tested pin, `undoable_for_secs: 2` closed the target
-without keeping it for **Undo Close**. If a new revision is offered, qualify
-its close argument before enabling deliberate closes at that revision.
+closes at r20–r32, and `undoable_for_secs: 60` from r33. The 60-second
+hold matches the boolean's hold of about a minute. From r33 the server
+ignores `undoable: true` without an error: the close succeeds, the program
+ends at once, and `client.undo_close` returns `not_found`. Stable 1.0.1
+ignores `undoable_for_secs` the same way. The clients refuse a deliberate
+close at any revision outside r20–r39, so an unqualified offer can't make
+it permanent. If you offer a new revision, qualify its close argument
+before enabling deliberate closes at that revision.
 
-| Server build | Revisions tested |
-| --- | --- |
-| `0.1.0-preview.25` | r20–r24 |
-| `0.1.0-snapshot.2683` | r20–r25 |
-| `0.1.0-snapshot.2742` | r20–r27 |
-| `0.1.0-snapshot.2819` | r20–r30 |
-| `1.0.1` | r20–r31 |
+| Server build | Revisions tested | Argument that keeps the target |
+| --- | --- | --- |
+| `0.1.0-preview.25` | r20–r24 | `undoable: true` |
+| `0.1.0-snapshot.2683` | r20–r25 | `undoable: true` |
+| `0.1.0-snapshot.2742` | r20–r27 | `undoable: true` |
+| `0.1.0-snapshot.2819` | r20–r30 | `undoable: true` |
+| `1.0.1` | r20–r31 | `undoable: true` |
+| `1.0.2-preview.2` | r31, r32, r33, r37 | Either at r31 and r32; `undoable_for_secs` from r33 |
+| `1.0.2-snapshot.3099` | r31–r39 | Either at r31 and r32; `undoable_for_secs` from r33 |
 
 The isolated servers listed `block.close`, `session.close_window`,
-`session.destroy` and `client.undo_close` in `rex api list`. On all five
-builds, `rex api describe` showed boolean `undoable` and described a hold of
-about a minute. The published reference instead describes a hold in seconds,
-capped at 600.
+`session.destroy` and `client.undo_close` in `rex api list`. On the five
+builds up to 1.0.1, `rex api describe` showed boolean `undoable` and
+described a hold of about a minute. On both 1.0.2 builds it shows
+`undoable_for_secs` instead, a hold in seconds capped at 600. That matches
+the published reference.
 
 The wire probe used a fresh attached client and a running terminal for each
 close. It pinned the revision and checked that the pane, tab or session left
 the live view or session list before trying `client.undo_close` on the same
-connection. All three close methods gave the same results at every pin:
+connection. All three close methods gave the same results at every pin up
+to 1.0.1:
 
 | Close argument | Close reply | Undo result |
 | --- | --- | --- |
@@ -321,13 +378,36 @@ connection. All three close methods gave the same results at every pin:
 
 Each time used a separate close so that an earlier undo could not consume the
 entry. These checks bracket the boolean hold without measuring its exact
-expiry. The probe tested `undoable_for_secs` with `2` and `0` only.
+expiry. On those builds, the probe tested `undoable_for_secs` with `2` and
+`0` only.
+
+On the 1.0.2 builds, a second probe closed a pane, a tab and a session with
+each argument and called `client.undo_close` one second later. It ran on a
+fresh server for each pin, and stable 1.0.1 at r31 was the control.
+
+| Close argument | 1.0.1 r31 | 1.0.2 builds at r31 and r32 | 1.0.2 builds from r33 |
+| --- | --- | --- | --- |
+| `undoable: true` | Restored the original IDs | Restored the original IDs | `not_found` |
+| `undoable_for_secs: 60` | `not_found` | Restored the original IDs | Restored the original IDs |
+| Neither field | `not_found` | `not_found` | `not_found` |
+
+Every close succeeded and removed its target before the undo. The 60-second
+hold was not timed to expiry on the 1.0.2 builds.
 
 Stable 1.0.1 uses the same close argument at r31 as at r30. The paired
 replay restored a pane, tab and session at both pins. An undoable close of
-a detached block left no undo entry at either pin. In the r31 X11 lab,
-**Close Pane**, **Close Tab** and **Close Session** each removed the target.
-**Undo Close** restored the original IDs in all three cases.
+a detached block left no undo entry at either pin.
+
+In X11 labs, `rex-gui` ran **Close Pane**, **Close Tab** and **Close
+Session**, each followed by **Undo Close**. In a PTY, `rex-tui` ran
+**Close pane**, **Close window** and **Close session**, each followed by
+**Undo close**. Both ran on snapshot.3099 at its default r39 and pinned at
+r32 and r33, and on stable 1.0.1 at r31. `rex-gui` also ran on preview.2 at
+its default r37. Each close removed its target, and the undo brought back
+the original pane, tab and session IDs. The relay recorded `undoable: true`
+at r31 and r32 and `undoable_for_secs` at r33, r37 and r39. On headless
+GNOME Wayland, the same `rex-gui` checks passed on snapshot.3099 at r39 and
+on stable 1.0.1 at r31.
 
 ## Shared host edits
 
@@ -404,8 +484,11 @@ key, therefore affects what the other client sees. Undo Close also changed
 shared session focus: it switched from T to D and focused F rather than A.
 
 On stable 1.0.1 at r31, the same probe passed all five key-routing cases.
-**Show Pane in Its Own Window** accepts r31 along with r20, r24 and r30.
-Other pins still need their own addressed-key check.
+It also passed them on 1.0.2-snapshot.3099 at each of r32 through r39 and on
+1.0.2-preview.2 at r32, r33 and r37, where the float came back with the
+same pane and layer IDs after Undo Close. **Show Pane in Its Own Window**
+accepts r20, r24 and r30 through r39. Other pins still need their own
+addressed-key check.
 
 The non-owner's resize was remembered: after the first detach the reader
 could explicitly take F and get its original 72 × 19 without another
@@ -511,7 +594,7 @@ With **Close session** (default), `rex-gui` reads `session.list_blocks`
 addressed close with `session.destroy`. It closes only the requested tab
 or pane if it sees other work, the view revision changes, or a check fails.
 
-No Rex API revision from r20 to r31 can check the target and all live
+No Rex API revision from r20 to r39 can check the target and all live
 blocks atomically with session removal. A narrow race remains in **Close
 session**, including when cleaning up an empty session after a program
 exits. Another client can add a tab after the view read, or a detached
@@ -898,6 +981,12 @@ returns `result.records[].env` at every sampled pin (r20, r23, r24, r27,
 r29, r30 and r31). Neither pin in the r30/r31 replay included `env` or
 command arguments in `program_resume_changed` events.
 
+The 1.0.2 builds add `program_path` to each record and two
+`untrusted_reason` values, `program_not_found` and `program_in_dir`. Both
+clients drop `program_path` when they decode a record, and both show
+"Reason unavailable" for a reason they don't know. Program Resume was not
+exercised against the 1.0.2 builds.
+
 Retained values can contain secrets. Both clients decode only known record
 fields before delivering a reply or publishing a live snapshot, regardless
 of revision. Both clients refuse the direct and wrapped lookup names on
@@ -1202,9 +1291,10 @@ authorizes a release, and an unanswered mouse release is never retried.
 
 ## Verification
 
-For current behavior checks, use stable 1.0.1 at the default r31 and pinned
-r28, r29 and r30, preview.25 at r24, snapshot.2683 at r25 and r20, and
-snapshot.2742 at r27 and pinned r26 (see [the lab kit](lab.md)).
+For current behavior checks, use 1.0.2-snapshot.3099 at the default r39 and
+pinned r32 and r33, stable 1.0.1 at the default r31 and pinned r28, r29 and
+r30, preview.25 at r24, snapshot.2683 at r25 and r20, and snapshot.2742 at
+r27 and pinned r26 (see [the lab kit](lab.md)).
 The table lists tested server builds, including builds below the r20 client
 floor.
 
@@ -1218,6 +1308,8 @@ floor.
 | `0.1.0-snapshot.2742` | `96b88e29` | 0–27 | 25, 26, 27 |
 | `0.1.0-snapshot.2819` | `55e9b634` | 0–30 | 20, 25, 27 (substitution probes); 20, 30 (wire checks) |
 | `1.0.1` (stable) | `fd6318a2` | 0–31 | 27, 28, 29, 30, 31 |
+| `1.0.2-preview.2` | `08104eed` | 0–37 | 31, 32, 33, 37 |
+| `1.0.2-snapshot.3099` | `b634ebb2` | 0–39 | 31, 32, 33, 34, 35, 36, 37, 38, 39 |
 
 `snapshot.2819` is recorded here for two narrower scopes rather than a
 separate full client qualification: substitution probes at r20, r25, and r27
@@ -1239,7 +1331,11 @@ Preview.14 (0–12) and snapshot.2531 (0–19) passed the same probe while the
 client offered r9–r10, selecting 10. They weren't run again.
 
 The five lifecycle probes passed at all nine server and revision
-combinations in the matrix below. At r20, the filesystem probe checks
+combinations up to stable 1.0.1 in the matrix below. On the 1.0.2 builds,
+the control and terminal probe passed on snapshot.3099 at r32, r33, r36 and
+r39 and on preview.2 at r37. The file transfer probe passed at r39 and r37,
+and the pairing probe at r33, r39 and r37. Both stall probes and the
+quiet-stream probe passed at r39. At r20, the filesystem probe checks
 refusal. The pairing probe also passed on stable at r27, r29, r30 and r31,
 on snapshot.2742 at r27, and on snapshot.2683 capped at r20.
 
@@ -1249,6 +1345,17 @@ the TUI overlay in a PTY showed a trusted fixture record. The replies
 contained a retained environment field; neither client displayed its
 names or values. On X11, **Restore Generated Name** kept the original
 session ID and replaced the custom label with Rex's generated name.
+
+Both clients selected r39 on snapshot.3099 and r37 on preview.2 without a
+cap. On X11, `rex-gui` passed the lab smoke test (32 of 32 steps) on
+snapshot.3099. On headless GNOME Wayland it passed 31 of 32 steps at r39.
+The `sidebar-toggle` step fails the same way in a client that offers only
+r20 to r31. The [Undo Close checks](#undo-close-arguments) on X11 also
+covered typing, splits, the palette, **Rename Tab**, and **Move Tab to New
+Window** and back, at r39, r37, r33, r32 and r31. `rex-tui` attached,
+switched sessions and typed in a PTY at the same pins except r37. Checks
+against the 1.0.2 builds did not cover TLS, SSH, port forwards or Program
+Resume for either client.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
@@ -1274,6 +1381,8 @@ server binary to probe and a fixture shell, then choose the expected revision.
 
 | Server | Default selection | Additional pins to check |
 | --- | ---: | --- |
+| snapshot.3099 | 39 | 32, 33, 36 |
+| preview.2 | 37 | — |
 | Stable 1.0.1 | 31 | 28, 29, 30 |
 | snapshot.2742 | 27 | 26 |
 | snapshot.2683 | 25 | 20 |
@@ -1319,8 +1428,9 @@ The same file holds more opt-in probes, run the same way by name:
   takes no relay. Below r23 it checks only that the transfer is refused.
 - `local_pairing_wire_contract` checks status, bootstrap and the four
   non-opening calls in the pairing table. It needs a fresh lab Unix socket
-  and no relay. Expect `off` and inactive-device `not_found` on stable r31
-  or capped r30. For the stable refusal controls, cap at r29 or r27. For
+  and no relay. Expect `off` and inactive-device `not_found` on stable r31,
+  capped r30, and the 1.0.2 builds at r33, r37 and r39 (the only 1.0.2 pins
+  it ran at). For the stable refusal controls, cap at r29 or r27. For
   servers without these methods, use snapshot.2742 at r27 or snapshot.2683
   capped at r20. Never run it on a server with a pairing window or paired
   devices.

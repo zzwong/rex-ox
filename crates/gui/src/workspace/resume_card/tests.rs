@@ -35,7 +35,7 @@ fn r31_details_render_metadata_and_only_deliberately_reveal_arguments() {
     use crate::workspace::{
         Workspace,
         tests::{
-            accept_test_peer, bootstrap_test_display, install_test_terminal_control, show_test_snapshot,
+            accept_test_peer_with_revision, bootstrap_test_display, install_test_terminal_control, show_test_snapshot,
             with_test_clipboard_workspace,
         },
     };
@@ -68,7 +68,7 @@ fn r31_details_render_metadata_and_only_deliberately_reveal_arguments() {
                 let endpoint = format!("http://{}", listener.local_addr().unwrap());
                 let (control, peer) = tokio::join!(
                     rex_core::control::Control::connect_as(&endpoint, "fixture"),
-                    accept_test_peer(&listener, false),
+                    accept_test_peer_with_revision(&listener, false, 31),
                 );
                 (control.unwrap().0, peer)
             });

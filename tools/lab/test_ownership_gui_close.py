@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from close_gate import ClosePreflight
+from lab import API_MAX_REVISION
 from ownership_audit import identity_tag
 from ownership_gui_close import CloseGate, GuiClose, close_preflight, close_requests, close_result, input_increased
 from ownership_probe import ProbeFailure, require
@@ -46,7 +47,7 @@ class TargetOnlyTests(unittest.TestCase):
         snapshot = [attach()]
         request = f"request session.close_window undoable=True tab={identity_tag(TAB)}"
         accepted = "reply session.close_window accepted"
-        self.assertEqual(close_result([*snapshot, request, accepted], snapshot, TAB, target_only=True),
+        self.assertEqual(close_result([*snapshot, request, accepted], snapshot, TAB, 31, target_only=True),
                          ("session.close_window", True))
         for tail in ([request, "reply session.close_window rejected"],
                      ["request session.destroy undoable=True tab=-", "reply session.destroy accepted"],
@@ -54,7 +55,33 @@ class TargetOnlyTests(unittest.TestCase):
                      [request.replace("True", "False"), accepted],
                      [request, accepted, request, accepted]):
             with self.subTest(tail=tail), self.assertRaises(ProbeFailure):
-                close_result([*snapshot, *tail], snapshot, TAB, target_only=True)
+                close_result([*snapshot, *tail], snapshot, TAB, 31, target_only=True)
+
+    def test_requires_the_undo_argument_of_the_selected_revision(self):
+        snapshot = [attach()]
+        tab = identity_tag(TAB)
+        boolean = f"request session.close_window undoable=True tab={tab}"
+        timed = f"request session.close_window undoable_for_secs=60 tab={tab}"
+        accepted = "reply session.close_window accepted"
+        for revision, sent, ignored in ((32, boolean, timed), (33, timed, boolean), (39, timed, boolean)):
+            with self.subTest(revision=revision):
+                self.assertEqual(close_result([*snapshot, sent, accepted], snapshot, TAB, revision, target_only=True),
+                                 ("session.close_window", True))
+                with self.assertRaisesRegex(ProbeFailure, f"Undo Close can restore at r{revision}"):
+                    close_result([*snapshot, ignored, accepted], snapshot, TAB, revision, target_only=True)
+
+    def test_the_gate_records_which_undo_argument_was_sent(self):
+        for args, recorded in (({"undoable": True}, "undoable=True"),
+                               ({"undoable_for_secs": 60}, "undoable_for_secs=60"),
+                               ({}, "undoable=None")):
+            with self.subTest(args=args):
+                notes = []
+                gate = ClosePreflight("close-tab/attach", identity_tag(S), notes.append)
+                self.assertTrue(gate.request("session.attach", "attach", {"session_id": S}))
+                gate.response("attach", {"payload": {"view": {"session_id": S, "revision": 3, "windows": []}}})
+                gate.request("session.close_window", "close", {"session_id": S, "window_id": TAB, **args})
+                self.assertEqual(notes[-1], f"request session.close_window {recorded} tab={identity_tag(TAB)}")
+                self.assertEqual("unexpected payload session.close_window" in notes, not args)
 
     def test_rejects_addressed_fallback_after_legacy_inventory_read(self):
         notes = []
@@ -71,7 +98,7 @@ class TargetOnlyTests(unittest.TestCase):
         gate.response("close", {"payload": {}})
         self.assertEqual(notes[1], "unexpected request session.list_blocks")
         with self.assertRaisesRegex(ProbeFailure, "preflight changed"):
-            close_result(notes, [attach()], TAB, target_only=True)
+            close_result(notes, [attach()], TAB, 31, target_only=True)
 
     def test_close_count_includes_other_sessions_and_sockets_but_not_replies(self):
         self.assertEqual(list(close_requests([
@@ -139,9 +166,9 @@ class TargetOnlyTests(unittest.TestCase):
                     with self.assertRaisesRegex(ProbeFailure, "empty stage missing"):
                         close.verify_preserved(S, U, {"A", "B", "peer"}, None)
 
-    def test_both_actors_use_the_private_keep_session_override_and_r31_is_uncapped(self):
+    def test_both_actors_use_the_private_keep_session_override_and_only_the_maximum_is_uncapped(self):
         for revision, policy, case in ((31, True, "close-detached-block"), (31, False, "close-late-tab"),
-                                       (20, True, "close-late-tab")):
+                                       (20, True, "close-late-tab"), (API_MAX_REVISION, False, "close-late-tab")):
             with self.subTest(revision=revision, target_only=policy, case=case):
                 close = GuiClose.__new__(GuiClose)
                 close.args = SimpleNamespace(case=case, target_only=policy, revision=revision)
@@ -154,8 +181,8 @@ class TargetOnlyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ProbeFailure, "launch checked"):
                     close.run()
                 settings = {"last_tab_closing": "keep_session"} if policy else None
-                close.a.start.assert_called_once_with(close.peer, S, settings_override=settings, pin=revision != 31)
-                close.b.start.assert_called_once_with(close.peer, S, settings_override=settings, pin=revision != 31,
+                close.a.start.assert_called_once_with(close.peer, S, settings_override=settings, pin=revision != API_MAX_REVISION)
+                close.b.start.assert_called_once_with(close.peer, S, settings_override=settings, pin=revision != API_MAX_REVISION,
                                                      startup_command="raw-pty" if case == "close-late-tab" else None)
                 if policy and case == "close-detached-block":
                     close.peer.call.assert_called_once_with("session.attach", session_id=S)

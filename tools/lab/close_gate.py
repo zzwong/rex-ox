@@ -11,6 +11,17 @@ PREFLIGHT = ("session.attach", "session.list", "session.list_blocks", "session.v
 CLOSE = ("session.destroy", "session.close_window")
 
 
+UNDO_KEYS = ("undoable", "undoable_for_secs")
+
+
+def undo_note(args):
+    """Name the Undo Close argument a close sent, so a probe can compare it with the selected revision's."""
+    # r20–r32 take the boolean. From r33 the server ignores it without an error, so
+    # accepting either form would let a close that cannot be undone pass.
+    sent = [f"{key}={args[key]!r}" for key in UNDO_KEYS if key in args]
+    return " ".join(sent) or "undoable=None"
+
+
 def tagged_rows(rows, key):
     return " ".join(sorted(identity_tag(obj(row).get(key)) for row in rows)) if isinstance(rows, list) else "-"
 
@@ -79,10 +90,10 @@ class ClosePreflight:
             return False
         self.pending = (method, request_id)
         if method in CLOSE:
-            keys = {"session_id", "undoable", "window_id"} if method == "session.close_window" else {"session_id", "undoable"}
-            if set(payload) != keys:
+            keys = {"session_id", "window_id"} if method == "session.close_window" else {"session_id"}
+            if set(payload) not in (keys | {key} for key in UNDO_KEYS):
                 self.note("unexpected payload " + method)
-            self.note(f"request {method} undoable={payload.get('undoable') is True} "
+            self.note(f"request {method} {undo_note(payload)} "
                       f"tab={identity_tag(payload.get('window_id'))}")
         return method == self.hold
 

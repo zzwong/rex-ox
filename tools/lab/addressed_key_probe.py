@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
 from float_tab_probe import check_pins, emit  # noqa: E402
-from lab import API_MAX_REVISION, API_MIN_REVISION  # noqa: E402
+from lab import API_MAX_REVISION, API_MIN_REVISION, undo_close_args  # noqa: E402
 from ownership_fixture import POLL, publish, read_record  # noqa: E402
 from ownership_gui import fresh_lab  # noqa: E402
 from ownership_probe import (ControlPeer, ProbeFailure, PTY_STABILITY_WINDOW, View,  # noqa: E402
@@ -316,7 +316,8 @@ class Scenario:
     def undo(self):
         _, locations, _, _ = self.observe("before-close")
         original = self.panes["F"]
-        close_accepted = self.accepted(self.writer, "block.close", session_id=self.sid, block_id=original, undoable=True)
+        close_accepted = self.accepted(self.writer, "block.close", session_id=self.sid, block_id=original,
+                                       **undo_close_args(self.writer.selected_revision))
         closed, _ = self.read()
         if original in closed.owners:
             self.observe("float-still-open")

@@ -197,7 +197,7 @@ impl EmptyCleanup {
             && socket.call("session.list_blocks", payload.clone()).await.is_ok_and(|v| no_live_blocks(&v))
             && socket.still_empty_at(session, self.revision).await
         {
-            // No Rex API revision from r20 to r31 offers an atomic check-and-end.
+            // No qualified Rex API revision offers an atomic check-and-end.
             // A new tab or detached pane can appear between the last read and destroy.
             let answer = self.permit.submit(|| {
                 let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
@@ -466,7 +466,7 @@ impl UndoableClose {
             attach.release_idle(session).await;
             return Ok(false);
         }
-        // No Rex API revision from r20 to r31 offers an atomic check-and-end.
+        // No qualified Rex API revision offers an atomic check-and-end.
         // Keep the final read next to submission to limit the remaining race.
         let before = view["revision"].as_u64();
         let may_clean_up = end_session && target.is_none();

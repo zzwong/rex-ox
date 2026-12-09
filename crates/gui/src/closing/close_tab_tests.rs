@@ -250,7 +250,11 @@ async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target:
                 } else {
                     assert_eq!(method, addressed);
                 }
-                expected["undoable"] = json!(true);
+                if revision < 33 {
+                    expected["undoable"] = json!(true);
+                } else {
+                    expected["undoable_for_secs"] = json!(60);
+                }
                 assert_eq!(call["payload"], expected);
                 live.original = false;
                 live.revision += 1;
@@ -333,7 +337,7 @@ async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target:
 
 #[tokio::test]
 async fn keep_session_preserves_late_peer_work_that_close_session_can_remove() {
-    for revision in [20, 31] {
+    for revision in [20, 31, 32, 33, 39] {
         for change in [PeerChange::LateTab, PeerChange::LateDetachedPane] {
             for policy in [LastTabClosing::KeepSession, LastTabClosing::CloseSession] {
                 close_across_peer_change(revision, policy, CloseTarget::Tab, change).await;
@@ -344,7 +348,7 @@ async fn keep_session_preserves_late_peer_work_that_close_session_can_remove() {
 
 #[tokio::test]
 async fn keep_session_leaves_an_empty_session_after_tab_and_pane_closes() {
-    for revision in [20, 31] {
+    for revision in [20, 31, 32, 33, 39] {
         for target in [CloseTarget::Tab, CloseTarget::Pane] {
             close_across_peer_change(revision, LastTabClosing::KeepSession, target, PeerChange::None).await;
         }
@@ -446,7 +450,7 @@ async fn keep_session_does_not_retry_an_unanswered_close() {
     respond(&mut peer, &attach, json!({"view":{"session_id":SESSION, "revision":5, "windows":[tab(TAB, PANE)]}})).await;
     let close = next_request(&mut peer, wait).await;
     assert_eq!(close["method"], "session.close_window");
-    assert_eq!(close["payload"], json!({"session_id":SESSION,"window_id":TAB,"undoable":true}));
+    assert_eq!(close["payload"], json!({"session_id":SESSION,"window_id":TAB,"undoable_for_secs":60}));
     assert!(timeout(wait, worker).await.unwrap().unwrap(), "a missing close reply has an unknown outcome");
     assert!(matches!(results.try_recv(), Ok(Msg::Status(_))));
     assert!(results.try_recv().is_err());
@@ -515,7 +519,7 @@ async fn keep_session_still_allows_an_explicit_confirmed_close() {
         if confirmed {
             let destroy = next_request(&mut peer, wait).await;
             assert_eq!(destroy["method"], "session.destroy");
-            assert_eq!(destroy["payload"], json!({"session_id":SESSION,"undoable":true}));
+            assert_eq!(destroy["payload"], json!({"session_id":SESSION,"undoable_for_secs":60}));
             respond(&mut peer, &destroy, json!({})).await;
             assert!(!timeout(wait, worker).await.unwrap().unwrap());
             assert!(results.try_recv().is_err());
@@ -612,11 +616,11 @@ async fn last_close(close_target: CloseTarget, change: BetweenReads) {
             "session.destroy" | "session.close_window" | "block.close" => {
                 if destroy {
                     assert_eq!(method, "session.destroy");
-                    assert_eq!(call["payload"], json!({"session_id":SESSION, "undoable":true}));
+                    assert_eq!(call["payload"], json!({"session_id":SESSION, "undoable_for_secs":60}));
                 } else {
                     assert_eq!(method, close_method, "must not destroy the session");
                     let mut expected = close_payload.clone();
-                    expected["undoable"] = json!(true);
+                    expected["undoable_for_secs"] = json!(60);
                     assert_eq!(call["payload"], expected);
                 }
                 // A newer close reply must not schedule a second attempt to destroy the session.
@@ -735,7 +739,7 @@ async fn a_detached_target_still_gets_one_undoable_pane_close() {
         _ = &mut worker => panic!("close finished without sending block.close for the detached pane"),
     };
     assert_eq!(call["method"], "block.close");
-    assert_eq!(call["payload"], json!({"session_id":SESSION, "block_id":PANE, "undoable":true}));
+    assert_eq!(call["payload"], json!({"session_id":SESSION, "block_id":PANE, "undoable_for_secs":60}));
     peer.send(Message::text(json!({"type":"response", "id":call["id"], "payload":{"revision":7}}).to_string()))
         .await
         .unwrap();

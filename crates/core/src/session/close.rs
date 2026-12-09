@@ -18,9 +18,15 @@ pub fn undoable(ctl: &Control, connection: u64, payload: Value) -> Result<Value>
     undoable_at(ctl.info_on_connection(connection)?.revision, payload)
 }
 
+/// How long the server holds a closed target for Undo Close. The r20–r32
+/// boolean holds for about a minute, so the timed argument asks for the same.
+const UNDO_HOLD_SECS: u64 = 60;
+
 fn undoable_at(revision: u64, mut payload: Value) -> Result<Value> {
     match revision {
-        20..=31 => payload["undoable"] = json!(true),
+        20..=32 => payload["undoable"] = json!(true),
+        // From r33 the server ignores the boolean without an error and closes at once.
+        33..=39 => payload["undoable_for_secs"] = json!(UNDO_HOLD_SECS),
         // Omitting the argument would close immediately instead of preserving Undo Close.
         _ => bail!("Undo Close is not enabled at API revision {revision}"),
     }
@@ -52,8 +58,8 @@ mod tests {
     use crate::control::tests::{accept_revision, connect_for_creation_tests, until_closed};
 
     #[test]
-    fn qualified_revisions_use_only_the_boolean_undo_argument() {
-        for revision in 20..=31 {
+    fn revisions_before_r33_use_only_the_boolean_undo_argument() {
+        for revision in 20..=32 {
             let payload = json!({"session_id": "lab", "block_id": "pane"});
             assert_eq!(
                 undoable_at(revision, payload).unwrap(),
@@ -63,8 +69,19 @@ mod tests {
     }
 
     #[test]
+    fn revisions_from_r33_use_only_the_timed_undo_argument() {
+        for revision in [33, 36, crate::control::API_REVISION] {
+            let payload = json!({"session_id": "lab", "window_id": "tab"});
+            assert_eq!(
+                undoable_at(revision, payload).unwrap(),
+                json!({"session_id": "lab", "window_id": "tab", "undoable_for_secs": 60}),
+            );
+        }
+    }
+
+    #[test]
     fn unqualified_revisions_cannot_fall_back_to_an_immediate_close() {
-        for revision in [19, 32, u64::MAX] {
+        for revision in [19, crate::control::API_REVISION + 1, u64::MAX] {
             assert!(undoable_at(revision, json!({"session_id": "lab"})).is_err());
         }
     }
@@ -87,13 +104,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn close_rejects_an_unqualified_revision_on_the_current_connection() {
+    async fn close_uses_the_timed_argument_on_an_r33_connection() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let peer = tokio::spawn(async move { until_closed(accept_revision(&listener, 32, 32).await).await });
-        let (ctl, _events) = connect_for_creation_tests(&endpoint, 32).await;
-        let error = undoable(&ctl, ctl.connection(), json!({"session_id": "lab"})).unwrap_err();
-        assert_eq!(error.to_string(), "Undo Close is not enabled at API revision 32");
+        let peer = tokio::spawn(async move { until_closed(accept_revision(&listener, 33, 39).await).await });
+        let (ctl, _events) = connect_for_creation_tests(&endpoint, 33).await;
+        assert_eq!(
+            undoable(&ctl, ctl.connection(), json!({"session_id": "lab"})).unwrap(),
+            json!({"session_id": "lab", "undoable_for_secs": 60})
+        );
         peer.abort();
         let _ = peer.await;
     }

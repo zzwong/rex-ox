@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::tests::{key, no_request, prefix, recovery_fixture};
+use crate::app::tests::{key, no_request, prefix, recovery_fixture, recovery_fixture_at};
 
 fn command(app: &mut App, ch: char) {
     app.render_to(&mut Vec::new()).unwrap();
@@ -49,6 +49,25 @@ async fn scoped_closes_and_undo_use_the_same_connection() {
             assert_eq!(app.status.as_deref(), Some("Reopened"));
         }
         no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn closes_from_r33_ask_rex_to_hold_the_target_for_undo() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for api_revision in [33, rex_core::control::API_REVISION] {
+            let (mut app, _msgs, mut peer, _, _) = recovery_fixture_at(api_revision, pane_view(4)).await;
+            command(&mut app, 'x');
+            let request = peer.next().await;
+            assert_eq!(request["method"], "block.close");
+            assert_eq!(
+                request["payload"],
+                json!({"session_id":"s", "block_id":"b", "undoable_for_secs":60}),
+                "r{api_revision}"
+            );
+        }
     })
     .await
     .unwrap();

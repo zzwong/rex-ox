@@ -69,7 +69,7 @@ class LabTests(unittest.TestCase):
     def test_api_revision_cap_is_passed_only_when_requested(self):
         self.lab.sock.touch()
         for command in (["gui", "start"], ["tui"]):
-            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31"))):
+            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31", "39"))):
                 with (self.subTest(command=command, options=options),
                       patch.dict(os.environ, {"REX_OX_API_REVISION": "21"}),
                       patch.object(sys, "argv", ["lab.py", self.lab.name, *command, "--bin", sys.executable, *options]),
@@ -84,10 +84,10 @@ class LabTests(unittest.TestCase):
                     self.assertNotIn("REX_OX_API_REVISION", env)
 
     def test_revision_pair_accepts_only_the_qualified_range(self):
-        for revision in (28, 29, 30, 31):
+        for revision in (28, 29, 30, 31, 32, 33, 39):
             self.assertEqual(revision_pair(f"{revision},20"), (revision, 20))
             self.assertEqual(revision_pair(f"27,{revision}"), (27, revision))
-        for pair in ("19,20", "31,32", "32,31", "31", "31,31,31", "invalid,31"):
+        for pair in ("19,20", "39,40", "40,39", "39", "39,39,39", "invalid,39"):
             with self.subTest(pair=pair), self.assertRaises(argparse.ArgumentTypeError):
                 revision_pair(pair)
 

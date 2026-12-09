@@ -859,8 +859,10 @@ impl ServerLiveLoad {
     pub fn compatibility(&self) -> ServerCompatibility {
         match self {
             Self::Ready(info) => match info.negotiated_revision {
-                Some(API_REVISION) => ServerCompatibility::Full,
-                Some(rev) if (API_MIN_REVISION..API_REVISION).contains(&rev) => ServerCompatibility::Limited(rev),
+                Some(rev) if (FULL_FEATURE_REVISION..=API_REVISION).contains(&rev) => ServerCompatibility::Full,
+                Some(rev) if (API_MIN_REVISION..FULL_FEATURE_REVISION).contains(&rev) => {
+                    ServerCompatibility::Limited(rev)
+                }
                 Some(rev) if rev < API_MIN_REVISION => ServerCompatibility::Unqualified(rev),
                 _ => ServerCompatibility::Unknown,
             },
@@ -873,6 +875,11 @@ impl ServerLiveLoad {
         }
     }
 }
+
+/// Apart from the r33 replacement of the Undo Close argument, which both forms
+/// cover, neither client uses anything added after this revision. Stable Rex
+/// 1.0.1 at r31 is as capable as a server that negotiates the newest offer.
+const FULL_FEATURE_REVISION: u64 = 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerCompatibility {
@@ -2461,6 +2468,9 @@ mod tests {
         };
         let ready = |negotiated_revision| compatible(31, negotiated_revision);
         assert_eq!(compatible(31, Some(31)), ServerCompatibility::Full);
+        assert_eq!(compatible(39, Some(39)), ServerCompatibility::Full);
+        assert_eq!(compatible(37, Some(37)), ServerCompatibility::Full);
+        assert_eq!(compatible(39, Some(33)), ServerCompatibility::Full);
         assert_eq!(compatible(31, Some(30)), ServerCompatibility::Limited(30));
         assert_eq!(compatible(31, Some(28)), ServerCompatibility::Limited(28));
         assert_eq!(compatible(27, Some(27)).label(), "Compatible with fewer features (API r27)");

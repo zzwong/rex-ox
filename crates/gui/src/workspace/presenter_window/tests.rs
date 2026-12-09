@@ -107,8 +107,8 @@ fn split_drop_finds_a_fitting_native_width_before_a_quantized_divider_jump() {
 #[::core::prelude::v1::test]
 fn pane_windows_require_a_revision_with_qualified_addressed_keys() {
     assert!(!pane_window_revision(None));
-    for revision in 19..=32 {
-        assert_eq!(pane_window_revision(Some(revision)), [20, 24, 30, 31].contains(&revision));
+    for revision in 19..=40 {
+        assert_eq!(pane_window_revision(Some(revision)), matches!(revision, 20 | 24 | 30..=39), "r{revision}");
     }
 }
 
@@ -753,7 +753,7 @@ fn close_after_cut(resumed: bool, test: &str) {
                         Some("session.close_window") => {
                             assert_eq!(
                                 call["payload"],
-                                json!({"session_id":"fixture", "window_id":"one", "undoable":true})
+                                json!({"session_id":"fixture", "window_id":"one", "undoable_for_secs":60})
                             );
                             reply(&mut relay, call["id"].clone(), json!({"revision":3})).await;
                             break;
