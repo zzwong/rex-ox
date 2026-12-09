@@ -153,7 +153,9 @@ impl Failure {
                 "rex server start didn't finish within {} seconds. The server may still start. Refresh to check.",
                 LAUNCH_WITHIN.as_secs()
             ),
-            Self::Unconfirmed => "The started server didn't answer. Refresh to check.".into(),
+            Self::Unconfirmed => {
+                "Could not confirm that the server Start Server launched is answering. Refresh to check.".into()
+            }
         }
     }
 }
