@@ -48,8 +48,8 @@ const fn titled(
     Row { page, crumb, title, mark, detail, keywords: &[] }
 }
 
-pub(super) const AUTOMATIC_UPDATES_HELP: &str = "Eligible copies check api.github.com for releases. Verification files come from github.com, \
-     release-assets.githubusercontent.com or objects.githubusercontent.com.";
+pub(super) const AUTOMATIC_UPDATES_HELP: &str =
+    "Checks GitHub once a day for a newer Rex Ox release. Nothing is downloaded or installed.";
 pub(super) const LAST_TAB_CLOSING_HELP: &str = "Choose what happens when you close the last tab or its program exits.";
 pub(super) const TAB_ICON_COLOR_HELP: &str = "Show program logos in color. When color is off, use monochrome icons.";
 

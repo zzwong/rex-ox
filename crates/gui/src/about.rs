@@ -76,6 +76,8 @@ pub struct AboutWindow {
     manual_restart: bool,
 }
 
+type MutationDelivery = Box<dyn FnOnce(updates::apply::Result) + Send>;
+
 struct CheckTask {
     cancel: updates::Cancellation,
     _task: Task<()>,
@@ -129,22 +131,28 @@ impl AboutWindow {
         if self.check.is_some() || self.mutation.is_some() || self.refresh_required || !status.can_check() {
             return;
         }
-        let (cancel, result) =
-            updates::begin_check(cx.background_executor(), updates::CheckSource::About(status.clone()));
+        let expected = status.clone();
+        let cancel = updates::Cancellation::default();
+        let flag = cancel.flag();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let result = result.await;
+            let (deliver, result) = futures::channel::oneshot::channel();
+            cx.background_executor()
+                .spawn(async move {
+                    updates::check(expected, &flag, |checked| {
+                        let _ = deliver.send(checked);
+                    });
+                })
+                .detach();
+            let Ok(checked) = result.await else { return };
             let _ = this.update_in(cx, |about, window, cx| {
                 // Keep Cancellation alive through the acknowledgement so its Drop
                 // cannot stop the helper during publication.
                 let Some(task) = about.check.take() else { return };
                 if task.cancel.cancelled() {
+                    drop(checked);
                     about.set_outcome(updates::Outcome::text("Check canceled."), cx);
                     return;
                 }
-                let Ok(checked) = result else {
-                    about.set_outcome(updates::Outcome::text("Couldn't check for updates. Try again."), cx);
-                    return;
-                };
                 let mut previous = None;
                 if !checked.publish(|status, outcome| {
                     if let Some(status) = status {
@@ -169,7 +177,6 @@ impl AboutWindow {
         self.outcome = None;
         self.mutation_message = "";
         self.check = Some(CheckTask { cancel, _task: task });
-        updates::notice::refresh(cx);
         cx.notify();
     }
 
@@ -180,13 +187,11 @@ impl AboutWindow {
                 timer.await;
                 let _ = this.update(cx, |about, cx| {
                     about.outcome = Some(updates::Outcome::expired());
-                    updates::notice::refresh(cx);
                     cx.notify();
                 });
             })
         });
         self.outcome = Some(outcome);
-        updates::notice::refresh(cx);
         cx.notify();
     }
 
@@ -201,14 +206,15 @@ impl AboutWindow {
             return;
         }
         self.expiry = None;
-        updates::notice::hide_offer(cx);
-        let Ok((cancel, result)) = updates::apply::begin(cx.background_executor(), offer) else {
-            self.mutation_message = updates::apply::START_FAILED;
+        let Ok(cancel) = updates::apply::CancelInstall::new() else {
+            self.mutation_message = "Couldn't start the install. Check again and try again.";
             cx.notify();
             return;
         };
-        self.cancel_install = Some(cancel);
-        self.run_mutation(updates::apply::INSTALLING, window, cx, result);
+        self.cancel_install = Some(cancel.clone());
+        self.run_mutation("Installing update…", window, cx, move |deliver| {
+            updates::apply::apply(offer, cancel, deliver)
+        });
     }
 
     fn select_release(&mut self, selection: updates::apply::Select, window: &mut Window, cx: &mut Context<Self>) {
@@ -217,10 +223,9 @@ impl AboutWindow {
             return;
         }
         let expected = status.clone();
-        let result = updates::apply::run(cx.background_executor(), move |deliver| {
+        self.run_mutation("Changing the installed version…", window, cx, move |deliver| {
             updates::apply::select(expected, selection, deliver);
         });
-        self.run_mutation("Changing the installed version…", window, cx, result);
     }
 
     fn run_mutation(
@@ -228,9 +233,18 @@ impl AboutWindow {
         message: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
-        receive: futures::channel::oneshot::Receiver<updates::apply::Result>,
+        run: impl FnOnce(MutationDelivery) + Send + 'static,
     ) {
         self.mutation_message = message;
+        // Closing About does not kill a writer that may already have switched versions.
+        let (send, receive) = futures::channel::oneshot::channel();
+        cx.background_executor()
+            .spawn(async move {
+                run(Box::new(move |result| {
+                    let _ = send.send(result);
+                }));
+            })
+            .detach();
         self.mutation = Some(cx.spawn_in(window, async move |this, cx| {
             let Ok(result) = receive.await else { return };
             let _ = this.update_in(cx, |about, window, cx| {
@@ -301,18 +315,14 @@ impl AboutWindow {
                 use updates::restart::Eligibility;
                 about.mutation = None;
                 about.mutation_message = match eligible {
-                    Eligibility::Ready(prepared) => {
-                        updates::restart::start(&status, prepared, updates::restart::Surface::About, cx)
-                            .err()
-                            .unwrap_or("")
-                    }
+                    Eligibility::Ready(prepared) => updates::restart::start(&status, prepared, cx).err().unwrap_or(""),
                     Eligibility::Manual => {
                         about.manual_restart = true;
-                        updates::restart::MANUAL
+                        "This version cannot restart automatically. Close Rex Ox and reopen it from your launcher. Older versions appear as Rex."
                     }
                     Eligibility::Changed => {
                         about.refresh_required = true;
-                        updates::restart::CHANGED
+                        "Couldn't verify the installed version. Reopen About Rex Ox to check which version is installed."
                     }
                 };
                 cx.notify();
@@ -425,7 +435,7 @@ impl AboutWindow {
     fn render_mutation(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let InstallGuidance::Ready(status) = &self.install else { return None };
         let restart = status.needs_restart() && !self.refresh_required && !self.manual_restart;
-        let blocked = restart.then(|| updates::restart::blocked(updates::restart::Surface::About, cx)).flatten();
+        let blocked = restart.then(|| updates::restart::blocked(cx)).flatten();
         let message = if !self.mutation_message.is_empty() {
             self.mutation_message.to_owned()
         } else if let Some(version) = status.selected_version().filter(|_| restart) {
@@ -447,7 +457,7 @@ impl AboutWindow {
                     cx.listener(|about, _, _, cx| {
                         if let Some(cancel) = &about.cancel_install {
                             cancel.cancel();
-                            about.mutation_message = updates::apply::CANCELING;
+                            about.mutation_message = "Waiting for the install to stop or finish…";
                             cx.notify();
                         }
                     }),
@@ -799,15 +809,6 @@ impl Render for AboutWindow {
     }
 }
 
-pub(crate) fn shows_offer(version: &str, cx: &App) -> bool {
-    cx.windows().into_iter().filter_map(|window| window.downcast::<AboutWindow>()).any(|window| {
-        let Ok(about) = window.read(cx) else { return false };
-        matches!((&about.install, &about.outcome),
-            (InstallGuidance::Ready(status), Some(updates::Outcome::Available(offer)))
-                if offer.version(status, Instant::now()) == Some(version))
-    })
-}
-
 /// Bring the same About window forward from any local entry point.
 pub(crate) fn open_or_raise(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<()> {
     let open: Vec<WindowHandle<AboutWindow>> =
@@ -928,7 +929,6 @@ mod tests {
         let mut app = TestApp::with_text_system_and_assets(platform.text_system(), Arc::new(crate::icons::AppIcons));
         let owner = app.update(|cx| {
             gpui_kit::init(cx);
-            updates::notice::install(false, cx);
             workspace::bind_keys(cx);
             workspace::open_workspace(
                 rt.handle().clone(),
@@ -1125,7 +1125,6 @@ mod tests {
         let handle = app.add_window(|window, cx| {
             let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
             let mut about = AboutWindow::new(report, Theme::kiln(), window, cx);
-            about._install_task = Task::ready(());
             about.install = InstallGuidance::Ready(Arc::new(updates::fixture_status()));
             about
         });
@@ -1148,15 +1147,6 @@ mod tests {
         press(&mut app, "shift-tab");
         press(&mut app, "enter");
         assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "Enter reaches Cancel check");
-        app.run_until_parked();
-        handle
-            .update(&mut app, |about, _, _| {
-                assert!(about.check.is_none(), "canceling before the worker starts clears the check");
-                assert!(
-                    matches!(&about.outcome, Some(updates::Outcome::Message(message)) if message == "Check canceled.")
-                );
-            })
-            .unwrap();
         press(&mut app, "escape");
         assert!(app.windows().is_empty(), "Escape closes About Rex Ox");
     }

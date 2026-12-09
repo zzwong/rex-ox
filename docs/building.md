@@ -429,8 +429,8 @@ Open **About Rex Ox** and look under **How to update**. The app checks the
 copy you opened, even if your shell finds a different copy first. Opening
 this window does not start a release check or change the install. If the
 app cannot identify the copy, use the original installer or package manager.
-See [Update notices](desktop-app.md#update-notices) for automatic checks on
-eligible copies.
+Automatic checks run separately and do not install releases. See
+[Update notices](desktop-app.md#update-notices) for details.
 
 From a trusted checkout, set `pid` to the process ID of a native `rex-gui`
 process in your namespace. Run this as the same user:
@@ -505,8 +505,8 @@ inputs from settings, arguments, or environment variables.
 ### Install a verified update from About Rex Ox
 
 This path is only for enrolled test tarballs. Older builds use **About Rex**
-and **Restart Rex** for the window and button. The public build does not
-check for or install releases.
+and **Restart Rex** for the window and button. Public builds do not check
+for or install releases from **About Rex Ox**.
 
 1. Open **About Rex Ox** and choose **Check for updates**. The app shows the
    running and offered versions before it downloads the package.

@@ -1,25 +1,17 @@
-//! Local install status, update checks and actions, and client restart.
+//! Local install status, explicit update actions, and client restart.
 
 pub(crate) mod apply;
 mod check;
 mod guard;
 mod install;
+mod listing;
 pub(crate) mod notice;
 pub(crate) mod restart;
 #[cfg(test)]
 pub(crate) mod test_feed;
 
-pub(crate) use check::{Cancellation, Outcome, Source as CheckSource, begin as begin_check};
+pub(crate) use check::{Cancellation, Outcome, check};
 pub(crate) use install::{Status, inspect};
-
-fn run_helper(executor: &gpui_kit::BackgroundExecutor, work: impl FnOnce() + Send + 'static) {
-    #[cfg(test)]
-    let work = match test_feed::run_on_test_worker(work) {
-        Ok(()) => return,
-        Err(work) => work,
-    };
-    executor.spawn(async move { work() }).detach();
-}
 
 #[cfg(test)]
 pub(crate) use check::fixture_offer;
@@ -48,19 +40,6 @@ pub(crate) fn fixture_restart_status() -> Status {
     value["identity"]["selected_object"] = serde_json::json!("b".repeat(32));
     value["selected_version"] = serde_json::json!("1.2.4");
     install::tests::decode(value.to_string().as_bytes()).unwrap()
-}
-
-#[cfg(test)]
-pub(crate) fn fixture_package_status() -> Status {
-    let mut report = install::tests::report();
-    report["kind"] = serde_json::json!("dpkg");
-    report["reason"] = serde_json::json!("package_manager");
-    report["recovery"] = serde_json::json!("not_applicable");
-    for field in ["identity", "running_version", "selected_version", "path_shadowed"] {
-        report[field] = serde_json::Value::Null;
-    }
-    report["capabilities"]["update"] = serde_json::json!(false);
-    install::tests::decode(report.to_string().as_bytes()).unwrap()
 }
 
 #[cfg(test)]

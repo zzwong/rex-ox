@@ -1,11 +1,78 @@
-use super::*;
-use crate::{settings::Settings, updates, workspace};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
-fn test_app(name: &str, test: impl FnOnce(&mut TestApp, WindowHandle<workspace::Workspace>, &tokio::runtime::Runtime)) {
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    runtime::Runtime,
+};
+
+use super::*;
+use crate::{settings::Settings, workspace};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+struct Feed {
+    requests: Arc<AtomicUsize>,
+    tag: Arc<Mutex<&'static str>>,
+    fixture: poll::Fixture,
+}
+
+impl Feed {
+    fn start(rt: &Runtime) -> Self {
+        let listener = rt.block_on(TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let tag = Arc::new(Mutex::new("v99.0.1"));
+        rt.spawn({
+            let requests = requests.clone();
+            let tag = tag.clone();
+            async move {
+                while let Ok((mut client, _)) = listener.accept().await {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    let mut request = Vec::new();
+                    while let Ok(byte) = client.read_u8().await {
+                        request.push(byte);
+                        if request.ends_with(b"\r\n\r\n") || request.len() >= 4096 {
+                            break;
+                        }
+                    }
+                    let tag = *tag.lock().unwrap();
+                    let body = serde_json::json!({
+                        "tag_name": tag, "html_url": format!("https://github.com/zzwong/rex-ox/releases/tag/{tag}"),
+                        "draft": false, "prerelease": false,
+                    })
+                    .to_string();
+                    let _ = client
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                }
+            }
+        });
+        Self { requests, tag, fixture: poll::Fixture { address, method: NoticeMethod::InstallerCommand } }
+    }
+
+    fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+}
+
+fn with_app(name: &str, test: impl FnOnce(&mut TestApp, WindowHandle<workspace::Workspace>, &Runtime)) {
     if !workspace::tests::test_workspace_child(module_path!(), name, |_, _| {}) {
         return;
     }
-    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
     let mut app = TestApp::with_text_system_and_assets(platform.text_system(), Arc::new(crate::icons::AppIcons));
     let window = app.update(|cx| {
@@ -17,240 +84,144 @@ fn test_app(name: &str, test: impl FnOnce(&mut TestApp, WindowHandle<workspace::
     test(&mut app, window, &rt);
 }
 
-fn advance(app: &mut TestApp, duration: Duration) {
-    app.advance_clock(duration);
-    settle(app);
+fn launch(app: &mut TestApp, rt: &Runtime, feed: &Feed, enabled: bool) {
+    app.update(|cx| {
+        install(enabled, rt.handle(), cx);
+        controller(cx).unwrap().update(cx, |notice, _| notice.fixture = Some(feed.fixture));
+    });
+    app.run_until_parked();
 }
 
-fn settle(app: &mut TestApp) {
+fn advance(app: &mut TestApp, time: Duration) {
     let deadline = Instant::now() + Duration::from_secs(5);
+    app.advance_clock(time);
     loop {
         app.run_until_parked();
-        if app.update(|cx| {
-            let entity = controller(cx).unwrap();
-            let state = entity.read(cx);
-            state.check.is_none() && state.mutation.is_none()
-        }) {
+        if app.update(|cx| controller(cx).unwrap().read(cx).check.is_none()) {
             return;
         }
-        assert!(Instant::now() < deadline, "waiting for the update helper");
+        assert!(Instant::now() < deadline, "the listing check never settled");
         std::thread::sleep(Duration::from_millis(2));
     }
 }
 
-fn assert_check(feed: &mut updates::test_feed::Recorder, version: &str) {
-    let metadata =
-        format!("/zzwong/rex-ox/releases/download/v{version}/rex-ox-{version}-linux-x86_64.manifest-v1.json");
-    let proof = format!("{metadata}.sigstore.json");
-    assert_eq!(
-        feed.requests(),
-        [
-            ["GET", "api.github.com", "/repos/zzwong/rex-ox/releases/latest"],
-            ["GET", "github.com", &metadata],
-            ["GET", "github.com", &proof],
-        ]
-    );
+fn write_preference(on: bool) {
+    Settings::update_committed(|settings| settings.check_for_updates_automatically = on).unwrap();
 }
 
 #[::core::prelude::v1::test]
-fn scheduled_checks_respect_the_live_setting_and_dismissals() {
-    test_app("scheduled_checks_respect_the_live_setting_and_dismissals", |app, window, rt| {
-        let mut feed = updates::test_feed::Recorder::available();
-        app.update(|cx| install(Settings::default().check_for_updates_automatically, cx));
+fn no_request_if_disabled_in_memory_or_in_the_saved_file() {
+    with_app("no_request_if_disabled_in_memory_or_in_the_saved_file", |app, window, rt| {
+        let feed = Feed::start(rt);
+        launch(app, rt, &feed, false);
+        advance(app, DAY * 2);
+        assert_eq!(feed.requests(), 0, "an off controller must not check");
+        app.update(|cx| set_enabled(true, cx));
         app.run_until_parked();
-        advance(app, FIRST_CHECK - Duration::from_secs(1));
-        feed.assert_idle("before the first delay");
-        advance(app, Duration::from_secs(1));
-        assert_check(&mut feed, "1.2.5");
-        let message = |app: &mut TestApp| app.update(|cx| card(window.into(), cx).map(|card| card.message));
-        assert_eq!(message(app).as_deref(), Some("Rex Ox 1.2.5 is available."));
-        let second = app.update(|cx| workspace::tests::open_test_workspace(rt.handle(), cx));
-        assert!(app.update(|cx| card(second.into(), cx).is_none()));
-        advance(app, CHECK_INTERVAL - Duration::from_secs(1));
-        feed.assert_idle("before the periodic interval");
-        advance(app, Duration::from_secs(1));
-        assert_check(&mut feed, "1.2.5");
-        assert_eq!(message(app).as_deref(), Some("Rex Ox 1.2.5 is available."));
-        assert!(app.update(|cx| card(second.into(), cx).is_none()));
-        assert!(!app.update(|cx| dispatch(window.into(), Action::Later, Some("1.2.5"), cx)));
-        assert_eq!(message(app), None);
-        assert!(dismissed("1.2.5"));
-        // A fresh controller has no in-memory dismissal to consult.
-        app.update(|cx| install(true, cx));
-        app.run_until_parked();
+        write_preference(false);
+        assert!(app.update(|cx| controller(cx).unwrap().read(cx).enabled));
         advance(app, FIRST_CHECK);
-        assert_check(&mut feed, "1.2.5");
-        assert_eq!(message(app), None);
-
-        let toggle = |app: &mut TestApp, enabled| {
-            app.update(|cx| {
-                window
-                    .update(cx, |ws, window, cx| {
-                        let settings = Settings { check_for_updates_automatically: enabled, ..Settings::default() };
-                        ws.apply_settings_from_window(settings, window, cx);
-                    })
-                    .unwrap();
-            })
-        };
-        toggle(app, false);
-        feed.publish("1.2.6");
-        advance(app, CHECK_INTERVAL * 2);
-        assert_eq!(message(app), None);
-        feed.assert_idle("while automatic checks are disabled");
-        toggle(app, true);
-        app.run_until_parked();
-        advance(app, FIRST_CHECK);
-        assert_check(&mut feed, "1.2.6");
-        assert_eq!(message(app).as_deref(), Some("Rex Ox 1.2.6 is available."));
-    });
-}
-
-#[::core::prelude::v1::test]
-fn background_errors_are_silent_and_ineligible_installs_do_not_use_the_feed() {
-    test_app("background_errors_are_silent_and_ineligible_installs_do_not_use_the_feed", |app, window, _| {
-        for eligible in [false, true] {
-            let mut feed = if eligible {
-                updates::test_feed::Recorder::start()
-            } else {
-                updates::test_feed::Recorder::ineligible()
-            };
-            app.update(|cx| install(true, cx));
-            app.run_until_parked();
-            advance(app, FIRST_CHECK);
-            if eligible {
-                assert_check(&mut feed, "1.2.5");
-            } else {
-                feed.assert_idle("an install that cannot check");
-            }
-            assert!(app.update(|cx| card(window.into(), cx).is_none()));
-        }
-    });
-}
-
-#[::core::prelude::v1::test]
-fn about_hides_only_the_notice_for_its_current_offer() {
-    test_app("about_hides_only_the_notice_for_its_current_offer", |app, window, _| {
-        let mut feed = updates::test_feed::Recorder::available();
-        app.update(|cx| install(true, cx));
-        app.run_until_parked();
-        advance(app, FIRST_CHECK);
-        assert_check(&mut feed, "1.2.5");
-        let about = app.update(|cx| {
-            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
-            about::open_or_raise(report, crate::theme::Theme::kiln(), cx).unwrap();
-            cx.windows().into_iter().find_map(|window| window.downcast::<about::AboutWindow>()).unwrap()
-        });
-        app.run_until_parked();
-        assert!(app.update(|cx| card(window.into(), cx).is_some()));
-        let key = |app: &mut TestApp, key| {
-            app.update(|cx| {
-                cx.update_window(about.into(), |_, window, cx| {
-                    window.draw(cx).clear(cx);
-                    let keystroke = Keystroke::parse(key).unwrap();
-                    window.dispatch_keystroke(keystroke.clone(), cx);
-                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
-                })
-                .unwrap();
-            })
-        };
-        key(app, "tab");
-        key(app, "enter");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !app.update(|cx| about::shows_offer("1.2.5", cx)) {
-            assert!(Instant::now() < deadline, "waiting for About to show the offer");
-            std::thread::sleep(Duration::from_millis(2));
-            app.run_until_parked();
-        }
-        assert_check(&mut feed, "1.2.5");
+        assert_eq!(feed.requests(), 0, "the disk opt-out applies to an already enabled controller");
         assert!(app.update(|cx| card(window.into(), cx).is_none()));
-        key(app, "escape");
-        assert!(app.update(|cx| card(window.into(), cx).is_some()));
+        assert!(!last_session::state_dir().unwrap().join("last-release-check").exists());
+
+        write_preference(true);
+        advance(app, DAY);
+        assert_eq!(feed.requests(), 1, "the same driver must exercise the feed when allowed");
     });
 }
 
 #[::core::prelude::v1::test]
-fn update_rechecks_an_expired_offer_and_installs_only_the_version_clicked() {
-    test_app("update_rechecks_an_expired_offer_and_installs_only_the_version_clicked", |app, window, _| {
-        let mut feed = updates::test_feed::Recorder::available();
-        app.update(|cx| {
-            restart::Restart::default().install(true, cx);
-            install(true, cx);
-        });
-        app.run_until_parked();
+fn scheduling_persists_last_check_and_later_is_per_release() {
+    with_app("scheduling_persists_last_check_and_later_is_per_release", |app, window, rt| {
+        let feed = Feed::start(rt);
+        launch(app, rt, &feed, true);
+        advance(app, FIRST_CHECK - Duration::from_secs(1));
+        assert_eq!(feed.requests(), 0);
+        advance(app, Duration::from_secs(1));
+        assert_eq!(feed.requests(), 1);
+        let offered = |app: &mut TestApp| app.update(|cx| card(window.into(), cx).map(|card| card.version));
+        assert_eq!(offered(app).as_deref(), Some("99.0.1"));
+        let other = app.update(|cx| workspace::tests::open_test_workspace(rt.handle(), cx));
+        assert!(app.update(|cx| card(other.into(), cx).is_none()));
+        // A stale button must not act on the current version.
+        app.update(|cx| dispatch(window.into(), Action::Later, "99.0.9", cx));
+        assert_eq!(offered(app).as_deref(), Some("99.0.1"));
+        app.update(|cx| dispatch(window.into(), Action::Later, "99.0.1", cx));
+        assert_eq!(offered(app), None);
+        assert!(dismissed("99.0.1"));
+
+        let stamp = last_session::state_dir().unwrap().join("last-release-check");
+        assert!(stamp.is_file());
+        launch(app, rt, &feed, true);
         advance(app, FIRST_CHECK);
-        assert_check(&mut feed, "1.2.5");
-        let expire = |app: &mut TestApp| {
-            app.update(|cx| {
-                controller(cx).unwrap().update(cx, |notice, _| {
-                    let Phase::Offered(available) = &mut notice.phase else { panic!("missing offer") };
-                    available.offer.expires = Instant::now();
-                })
-            })
+        assert_eq!(feed.requests(), 1, "a fresh controller shares the saved check time");
+        let age_check = || {
+            let old = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - DAY - Duration::from_secs(1);
+            fs::write(&stamp, old.as_millis().to_string()).unwrap();
         };
-        expire(app);
-        feed.publish("1.2.6");
-        let update = |app: &mut TestApp, version| {
-            assert!(!app.update(|cx| dispatch(window.into(), Action::Update, Some(version), cx)));
-            settle(app);
-        };
-        update(app, "1.2.5");
-        assert_check(&mut feed, "1.2.6");
-        assert_eq!(app.update(|cx| card(window.into(), cx).unwrap().message), "Rex Ox 1.2.6 is available.");
-        update(app, "1.2.5");
-        feed.assert_idle("a stale Update button from an older frame");
-        expire(app);
-        update(app, "1.2.6");
-        let request = "/zzwong/rex-ox/releases/download/v1.2.6/rex-ox-1.2.6-linux-x86_64.manifest-v1.json";
-        let metadata = [["GET", "github.com", request], ["GET", "github.com", &format!("{request}.sigstore.json")]];
-        assert_eq!(
-            feed.requests(),
-            [
-                ["GET", "api.github.com", "/repos/zzwong/rex-ox/releases/latest"],
-                metadata[0],
-                metadata[1],
-                metadata[0],
-                metadata[1]
-            ]
-        );
-        app.update(|cx| {
-            let card = card(window.into(), cx).unwrap();
-            assert_eq!(card.message, "Rex Ox 1.2.6 is installed.");
-            assert!(card.actions.contains(&(Action::Restart, true)));
-            assert!(!dispatch(window.into(), Action::Restart, None, cx));
-            assert!(matches!(controller(cx).unwrap().read(cx).phase, Phase::Restart { confirm: true, .. }));
-        });
+        age_check();
+        advance(app, DAY);
+        assert_eq!(feed.requests(), 2);
+        assert_eq!(offered(app), None, "the same version remains dismissed after relaunch");
+        *feed.tag.lock().unwrap() = "v99.0.2";
+        age_check();
+        advance(app, DAY);
+        assert_eq!(feed.requests(), 3);
+        assert_eq!(offered(app).as_deref(), Some("99.0.2"));
+        *feed.tag.lock().unwrap() = concat!("v", env!("CARGO_PKG_VERSION"));
+        age_check();
+        advance(app, DAY);
+        assert_eq!(feed.requests(), 4);
+        assert_eq!(offered(app), None, "a current release retracts an older notice");
     });
 }
 
 #[::core::prelude::v1::test]
-fn update_button_opens_about_when_it_cannot_install() {
+fn later_returns_focus_to_the_workspace() {
     workspace::tests::with_test_native_input_workspace(
         module_path!(),
-        "update_button_opens_about_when_it_cannot_install",
-        |window, view| {
-            view.update(|_, cx| {
-                install(false, cx);
-                let updates::Outcome::Available(offer) =
-                    updates::fixture_offer(Arc::new(updates::fixture_status()), Duration::from_secs(30))
-                else {
-                    unreachable!()
-                };
-                let status = Arc::new(updates::fixture_package_status());
-                assert!(!status.can_check());
+        "later_returns_focus_to_the_workspace",
+        |handle, view| {
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            view.update(|window, cx| {
+                install(false, rt.handle(), cx);
                 controller(cx).unwrap().update(cx, |notice, _| {
-                    notice.phase = Phase::Offered(Available { version: "1.2.5".into(), status, offer });
-                    notice.owner = Some(window.into());
+                    notice.offer = Some(Available {
+                        release: Release {
+                            version: "99.0.1".into(),
+                            url: "https://github.com/zzwong/rex-ox/releases/tag/v99.0.1".into(),
+                        },
+                        method: NoticeMethod::OriginalMethod,
+                    });
+                    notice.owner = Some(handle.into());
                 });
+                window.draw(cx).clear(cx);
             });
-            view.update(|window, cx| window.draw(cx).clear(cx));
-            let button = view.debug_bounds(Action::Update.id()).expect("Update notice button").center();
-            view.simulate_mouse_move(button, MouseButton::Left, Default::default());
-            view.simulate_mouse_down(button, MouseButton::Left, Default::default());
-            view.simulate_mouse_up(button, MouseButton::Left, Default::default());
-            view.update(|_, cx| {
-                assert!(cx.windows().iter().any(|window| window.downcast::<about::AboutWindow>().is_some()));
-                assert!(matches!(controller(cx).unwrap().read(cx).phase, Phase::Idle));
+            let later = view.debug_bounds(Action::Later.id()).unwrap().center();
+            view.simulate_mouse_move(later, MouseButton::Left, Default::default());
+            view.simulate_mouse_down(later, MouseButton::Left, Default::default());
+            view.simulate_mouse_up(later, MouseButton::Left, Default::default());
+            view.update(|window, cx| {
+                assert!(card(handle.into(), cx).is_none());
+                let workspace = window.root::<workspace::Workspace>().flatten().unwrap();
+                assert!(workspace.read(cx).surface.focus.is_focused(window));
             });
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn only_installer_supported_copies_have_the_fixed_command() {
+    let release =
+        || Release { version: "99.0.1".into(), url: "https://github.com/zzwong/rex-ox/releases/tag/v99.0.1".into() };
+    let supported = Available { release: release(), method: NoticeMethod::InstallerCommand };
+    assert_eq!(supported.actions(), [Action::WhatsNew, Action::Copy, Action::Later]);
+    assert_eq!(
+        supported.copy_command(),
+        Some("curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update")
+    );
+    let other = Available { release: release(), method: NoticeMethod::OriginalMethod };
+    assert_eq!(other.actions(), [Action::WhatsNew, Action::Later]);
+    assert_eq!(other.copy_command(), None);
 }

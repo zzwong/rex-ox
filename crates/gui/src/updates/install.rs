@@ -385,6 +385,22 @@ enum Kind {
     Generation,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoticeMethod {
+    InstallerCommand,
+    OriginalMethod,
+}
+
+impl Kind {
+    fn notice_method(&self) -> Option<NoticeMethod> {
+        match self {
+            Self::Dpkg | Self::Rpm | Self::TarballV1 | Self::Generation => Some(NoticeMethod::InstallerCommand),
+            Self::Pacman | Self::Unknown | Self::Unmanaged => Some(NoticeMethod::OriginalMethod),
+            Self::Source | Self::Nix | Self::Flatpak => None,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Reason {
@@ -853,6 +869,13 @@ impl Status {
         }
     }
 
+    pub(super) fn notice_method(&self) -> Option<NoticeMethod> {
+        if self.reason == Reason::SandboxIdentityUnknown {
+            return None;
+        }
+        self.kind.notice_method()
+    }
+
     pub(crate) fn can_check(&self) -> bool {
         self.capabilities.update
     }
@@ -1000,6 +1023,30 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
             Some(cancelled),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn informational_checks_follow_the_install_kind() {
+        use Kind::*;
+        use NoticeMethod::*;
+        for kind in [Dpkg, Rpm, TarballV1, Generation] {
+            assert_eq!(kind.notice_method(), Some(InstallerCommand));
+        }
+        for kind in [Pacman, Unknown, Unmanaged] {
+            assert_eq!(kind.notice_method(), Some(OriginalMethod));
+        }
+        for kind in [Source, Nix, Flatpak] {
+            assert_eq!(kind.notice_method(), None);
+        }
+        let mut report = report();
+        report["kind"] = json!("unknown");
+        report["reason"] = json!("sandbox_identity_unknown");
+        report["recovery"] = json!("not_applicable");
+        report["capabilities"]["update"] = json!(false);
+        for field in ["identity", "path_shadowed", "running_version", "selected_version"] {
+            report[field] = Value::Null;
+        }
+        assert_eq!(decode(report.to_string().as_bytes()).unwrap().notice_method(), None);
     }
 
     #[test]

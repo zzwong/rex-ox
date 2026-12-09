@@ -1810,8 +1810,9 @@ impl Settings {
         s.prefer_generated = v["prefer_generated"].as_bool().unwrap_or(s.prefer_generated);
         s.animate_blocked_tabs = v["animate_blocked_tabs"].as_bool().unwrap_or(s.animate_blocked_tabs);
 
-        s.check_for_updates_automatically =
-            v["check_for_updates_automatically"].as_bool().unwrap_or(s.check_for_updates_automatically);
+        if let Some(value) = v.get("check_for_updates_automatically") {
+            s.check_for_updates_automatically = value.as_bool() == Some(true);
+        }
 
         s.client_label = text("client_label").unwrap_or_default();
         s.ssh_agent_socket = text("ssh_agent_socket").unwrap_or_default();

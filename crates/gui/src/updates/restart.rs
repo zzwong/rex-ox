@@ -29,9 +29,6 @@ use super::install::{self, FileId, Identity, Status};
 
 pub(crate) const SUPERVISOR: &str = "--internal-update-supervisor";
 pub(crate) const CHILD: &str = "--internal-update-child";
-pub(crate) const MANUAL: &str = "This version cannot restart automatically. Close Rex Ox and reopen it from your launcher. Older versions appear as Rex.";
-pub(crate) const CHANGED: &str =
-    "Couldn't verify the installed version. Reopen About Rex Ox to check which version is installed.";
 const READY: &[u8] = b"rex-update-ui-ready-v1\n";
 // The verifier looks for this marker in the authenticated image without running it.
 const PROTOCOL: &[u8] = b"\0rex-ox-update-restart-lock-v1\0rex-update-ui-ready-v1\n";
@@ -96,39 +93,22 @@ impl Restart {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Surface {
-    About,
-    Notice,
-}
-
-pub(crate) const TRANSFER_BLOCKED: &str = "Wait for transfers to finish before restarting Rex Ox.";
-
-pub(crate) fn blocked(surface: Surface, cx: &App) -> Option<&'static str> {
+pub(crate) fn blocked(cx: &App) -> Option<&'static str> {
     if !cx.try_global::<RestartContext>().is_some_and(|context| context.allowed) {
         return Some("Close Rex Ox and open it the way you started it to use the installed version.");
     }
     let workspaces = crate::workspace::workspace_windows(cx);
-    let allowance = match surface {
-        Surface::About => 2,
-        Surface::Notice => 1,
-    };
-    if workspaces.len() != 1 || cx.windows().len() > allowance {
+    if workspaces.len() != 1 || cx.windows().len() > 2 {
         return Some("Close your other Rex Ox windows before restarting, or reopen the app yourself later.");
     }
     if workspaces[0].read(cx).is_ok_and(|ws| ws.restart_blocked_by_transfer(cx)) {
-        return Some(TRANSFER_BLOCKED);
+        return Some("Wait for transfers to finish before restarting Rex Ox.");
     }
     None
 }
 
-pub(crate) fn start(
-    status: &Status,
-    Prepared(image): Prepared,
-    surface: Surface,
-    cx: &mut App,
-) -> Result<(), &'static str> {
-    if let Some(reason) = blocked(surface, cx) {
+pub(crate) fn start(status: &Status, Prepared(image): Prepared, cx: &mut App) -> Result<(), &'static str> {
+    if let Some(reason) = blocked(cx) {
         return Err(reason);
     }
     const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";

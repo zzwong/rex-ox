@@ -809,17 +809,16 @@ fn reopen_last_session_defaults_on_and_round_trips() {
 }
 
 #[test]
-fn automatic_update_checks_default_on_and_require_a_boolean() {
+fn automatic_update_checks_default_on_and_disable_for_any_explicit_value_except_true() {
     assert!(Settings::default().check_for_updates_automatically);
     assert!(Settings::parse("{}").check_for_updates_automatically);
     assert!(Settings::default().to_json().get("check_for_updates_automatically").is_none());
-    for value in [json!("false"), json!(0), Value::Null] {
-        assert!(
-            Settings::parse_json(&json!({"check_for_updates_automatically": value})).check_for_updates_automatically
-        );
-    }
-    assert!(!Settings::parse(r#"{"check_for_updates_automatically": false}"#).check_for_updates_automatically);
     assert!(Settings::parse(r#"{"check_for_updates_automatically": true}"#).check_for_updates_automatically);
+
+    for value in [json!(false), Value::Null, json!(0), json!(1), json!("false"), json!("true"), json!([]), json!({})] {
+        let input = json!({"check_for_updates_automatically": value});
+        assert!(!Settings::parse_json(&input).check_for_updates_automatically, "{input}");
+    }
 }
 
 #[test]

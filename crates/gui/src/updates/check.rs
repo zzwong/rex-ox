@@ -1,4 +1,4 @@
-//! One check for the running executable. About and the update notice share the same offer lifetime.
+//! One user-initiated check for the running executable. Offers live only in About.
 
 use std::{
     fs::File,
@@ -10,8 +10,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use futures::channel::oneshot;
-use gpui_kit::BackgroundExecutor;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -106,7 +104,6 @@ pub(crate) enum Outcome {
     Available(Offer),
     Current { tag: String, install: Arc<Status> },
     Message(String),
-    AutomaticDisabled,
 }
 
 impl Outcome {
@@ -138,7 +135,6 @@ impl Outcome {
             }
             Self::Current { .. } => CHANGED.into(),
             Self::Message(message) => message.clone(),
-            Self::AutomaticDisabled => String::new(),
         }
     }
 
@@ -193,7 +189,7 @@ impl Checked {
         Self { status: None, outcome, publication: None }
     }
 
-    pub(super) fn text(message: &'static str) -> Self {
+    fn text(message: &'static str) -> Self {
         Self::without_status(Outcome::text(message))
     }
 
@@ -215,45 +211,7 @@ impl Checked {
     }
 }
 
-pub(crate) enum Source {
-    About(Arc<Status>),
-    Automatic,
-    RefreshOffer,
-}
-
-/// Inspect off the UI thread if the caller does not have an install snapshot.
-pub(crate) fn begin(executor: &BackgroundExecutor, source: Source) -> (Cancellation, oneshot::Receiver<Checked>) {
-    let cancel = Cancellation::default();
-    let flag = cancel.flag();
-    let (send, receive) = oneshot::channel();
-    super::run_helper(executor, move || {
-        if flag.load(Ordering::Relaxed) {
-            return;
-        }
-        let expected = match source {
-            Source::About(status) => Some(status),
-            // The setting may have changed in another process since launch.
-            Source::Automatic
-                if !crate::settings::Settings::read_committed()
-                    .is_ok_and(|settings| settings.check_for_updates_automatically) =>
-            {
-                let _ = send.send(Checked::without_status(Outcome::AutomaticDisabled));
-                return;
-            }
-            Source::Automatic | Source::RefreshOffer => install::inspect().map(Arc::new),
-        };
-        if let Some(status) = expected.filter(|status| status.can_check()) {
-            check(status, &flag, |checked| {
-                let _ = send.send(checked);
-            });
-        } else {
-            let _ = send.send(Checked::text("This copy can't check for updates."));
-        }
-    });
-    (cancel, receive)
-}
-
-fn check(expected: Arc<Status>, cancelled: &AtomicBool, deliver: impl FnOnce(Checked)) {
+pub(crate) fn check(expected: Arc<Status>, cancelled: &AtomicBool, deliver: impl FnOnce(Checked)) {
     let mut helper = None;
     let checked = check_with(expected, cancelled, |identity, cancelled, lock| {
         let (child, reply) = install::query(identity, cancelled, lock)?;

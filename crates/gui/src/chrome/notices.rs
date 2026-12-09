@@ -8,10 +8,7 @@ use crate::{
     settings::NotificationPosition,
     settings_window::kit::{self, ButtonStyle},
     theme::{Theme, alpha, color},
-    updates::{
-        notice::{self, Action},
-        restart::TRANSFER_BLOCKED,
-    },
+    updates::notice::{self, Action},
     workspace::Workspace,
 };
 
@@ -208,45 +205,34 @@ impl Workspace {
     }
 
     fn update_notice(&self, theme: &Theme, max_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mut card = notice::card(self.surface.window_handle, cx)?;
-        let restart = |action| matches!(action, Action::Restart | Action::ConfirmRestart);
-        if card.actions.iter().any(|&(action, _)| restart(action)) && self.restart_blocked_by_transfer(cx) {
-            card.detail = Some(TRANSFER_BLOCKED);
-            for (action, enabled) in &mut card.actions {
-                if restart(*action) {
-                    *enabled = false;
-                }
-            }
-        }
+        let card = notice::card(self.surface.window_handle, cx)?;
+        let message = format!("Rex Ox {} is available.", card.version);
         let status = div()
             .id("update-notice-status")
             .role(Role::Status)
-            .aria_label(card.message.clone())
+            .aria_label(message.clone())
             .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
-            .child(card.message);
+            .child(message);
         let actions =
-            div().flex().justify_end().gap(px(6.)).children(card.actions.into_iter().map(|(action, enabled)| {
+            div().flex().flex_wrap().justify_end().gap(px(6.)).children(card.actions.iter().copied().map(|action| {
                 let version = card.version.clone();
-                let style = match action {
-                    Action::Update | Action::Restart | Action::ConfirmRestart => ButtonStyle::Primary,
-                    _ => ButtonStyle::Neutral,
-                };
+                let style = if action == Action::WhatsNew { ButtonStyle::Primary } else { ButtonStyle::Neutral };
                 kit::dialog_button(
                     action.id(),
                     action.label(),
                     style,
-                    enabled,
+                    true,
                     theme,
-                    cx.listener(move |ws, event: &ClickEvent, window, cx| {
-                        // A second click on the opener must not accept the confirmation.
-                        if action == Action::ConfirmRestart && event.click_count() > 1 {
-                            return;
-                        }
-                        if restart(action) && ws.restart_blocked_by_transfer(cx) {
-                            return;
-                        }
-                        if notice::dispatch(window.window_handle(), action, version.as_deref(), cx) {
-                            ws.command_in(crate::workspace::Command::About, window, cx);
+                    cx.listener(move |ws, _, window, cx| {
+                        if notice::dispatch(window.window_handle(), action, &version, cx) {
+                            match action {
+                                Action::Copy => {
+                                    ws.toast("Copied update command.", false);
+                                    cx.notify();
+                                }
+                                Action::Later => ws.surface.focus.focus(window, cx),
+                                Action::WhatsNew => (),
+                            }
                         }
                     }),
                 )
@@ -284,9 +270,7 @@ impl Workspace {
                         inset: false,
                     }])
                     .child(status)
-                    .children(
-                        card.detail.map(|detail| div().max_w(px(240.)).text_color(color(theme.muted)).child(detail)),
-                    )
+                    .child(div().text_color(color(theme.muted)).child(card.detail))
                     .child(actions),
                 "update-notice",
             )

@@ -68,24 +68,28 @@ size to fit. **Settings** and **About Rex Ox** do not change the saved size.
 
 ## Update notices
 
-On eligible copies, Rex Ox checks for newer releases shortly after you open
-it and about once a day while it runs. The update notice uses your
-**Notification position**. Choose **Update** to install or **Later** to
-hide the notice for that version. If the check expired, **Update** checks
-again before installing. After the install, choose **Restart now** to use
-the new version.
+Rex Ox can show a notice when a newer release is available. The notice uses
+your **Notification position**. Choose **What's new** to open the release
+notes or **Later** to dismiss the notice. On Debian packages, RPM packages
+and tarball installs, **Copy update command** copies a command you can run
+in a terminal. The notice does not install updates.
+
+Automatic checks run on Debian packages, RPM packages, all tarball installs,
+Arch packages and copies whose install type is unknown. Source installs,
+Nix and Flatpak do not check automatically.
+
+Rex Ox checks about 30 seconds after you open it if no check completed in
+the past day. It then checks once a day while it runs and remembers the
+last check across restarts. It makes one HTTPS request to `api.github.com`
+for public release metadata. The request sends no user, account or machine
+data beyond what a normal HTTPS request exposes. The check does not download
+or install updates.
 
 To stop automatic checks, go to **Settings > General > App Version** and
-turn off **Check for updates automatically**. The switch is on by default.
-It does not change whether this copy is eligible or turn off manual checks.
-
-Only approved test builds on enrolled tarball installs can check for
-updates. Public builds do not check for updates. A check requests release
-metadata over HTTPS from `api.github.com` and `github.com`. Metadata
-requests can redirect to `release-assets.githubusercontent.com` or
-`objects.githubusercontent.com`. Checks do not download or install the
-package. Use **About Rex Ox** for
-[update guidance](building.md#check-the-copy-you-opened).
+turn off **Check for updates automatically**. Rex Ox saves this setting,
+which is on by default. It does not affect the separate manual flow in
+**About Rex Ox**. See
+[how to update the copy you opened](building.md#check-the-copy-you-opened).
 
 ## Startup recovery
 

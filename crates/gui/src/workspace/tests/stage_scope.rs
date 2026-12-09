@@ -87,7 +87,7 @@ fn rex_active_tab_reads_are_not_stage_queries() {
             "askpass.rs" => &["cx.active_window().and_then(|w| w.downcast::<Workspace>())"],
             "desktop_theme.rs" => &["cx.active_window().into_iter().chain(cx.windows())"],
             "global_shortcut.rs" => &["cx.active_window()"],
-            "updates/notice.rs" => &["self.owner.or_else(|| cx.active_window())"],
+            "updates/notice.rs" => &["notice.owner.or_else(|| cx.active_window())"],
             "workspace/clipboard.rs" => &[
                 "cx.active_window().is_some_and(|active| active.window_id()",
                 "assert_eq!(cx.active_window(), Some(presenter))",

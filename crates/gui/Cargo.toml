@@ -28,6 +28,9 @@ ghostty-vt = { workspace = true, features = ["png"] }
 gpui-kit = "=0.11.0"
 # Terminal key encoding also needs the raw key data exposed by the Linux patch.
 gpui-pre-linux = { version = "=0.3.14", features = ["glyph-paint-cache"] }
+http-body-util = "0.1.5"
+hyper = { version = "1.12", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 # GPUI's images are frames of this crate; the version is the one GPUI uses.
 image = { version = "0.25", default-features = false }
 # The file watcher GPUI's component kit uses; the version moves with it.
@@ -42,16 +45,22 @@ resvg = { version = "=0.46.0", default-features = false }
 rex-core.workspace = true
 roxmltree = "0.21"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "stdio", "time"] }
+# Match the TLS provider used by rex-core.
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+semver = "1.0.28"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11"
 shlex = "2.0.1"
 tempfile = "3"
 tokio.workspace = true
+tokio-rustls = { version = "0.26.6", default-features = false }
 url = "2"
 # Glyph overrides are checked with the parser GPUI draws SVGs with.
 usvg = { version = "0.46", default-features = false }
 wayland-client = { version = "0.31.15", features = ["system"] }
+webpki-roots = "1.0.12"
 # The X11 client GPUI uses; a second version would link two.
 x11rb = { version = "0.13.2", features = ["allow-unsafe-code", "randr", "xinput"] }
 zbus = "6.5"
@@ -65,7 +74,6 @@ gpui-pre = { version = "=0.3.14", default-features = false, features = ["test-su
 libc = "0.2.191"
 png = "0.18"
 rex-core = { workspace = true, features = ["test-support"] }
-rustls = { version = "0.23", default-features = false }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.30.0"
 
