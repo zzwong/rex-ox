@@ -241,10 +241,11 @@ async fn a_timed_out_launcher_leaves_a_socket_its_child_made_intact() {
     // of the placeholder while the launcher hangs.
     let replace = std::thread::spawn({
         let socket = socket.clone();
+        let pid_file = fake.dir.path().join("child.pid");
         move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while !fs::symlink_metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket()) {
-                assert!(std::time::Instant::now() < deadline, "the placeholder never appeared");
+            while !(pid_file.exists() && fs::symlink_metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket())) {
+                assert!(std::time::Instant::now() < deadline, "the launcher never ran");
                 std::thread::sleep(Duration::from_millis(10));
             }
             fs::remove_file(&socket).unwrap();
