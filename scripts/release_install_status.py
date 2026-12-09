@@ -533,16 +533,18 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                             selected_admission_sha256=enrollment.record_digest(admitted),
                             effective_floor=floor_identity(floor))
             recovery = "verified"
-            if production and getattr(discovery_trust, "profile", None) != "production":
-                # Without the production trust this helper cannot change the
-                # install, so guidance names the installer commands instead.
+            trusted = getattr(discovery_trust, "profile", None)
+            # A helper changes only installs enrolled under its own trust profile.
+            # Elsewhere the guidance names the installer commands instead.
+            if trusted != initial["profile"] and (production or trusted is not None):
                 if prep is not None:
                     status["guidance"] = ("Use the original installer with your install paths to recover offline. "
                                           "There is no earlier release.")
                 elif interrupted:
                     status["guidance"] = ("The update did not finish. Run install-release.sh --status with the "
                                           "installer you updated with, then follow its advice.")
-                else:
+                elif production:
+                    # Other profiles keep their state's default guidance.
                     reason = "production_enrollment"
                     guidance = GUIDANCE["stale_running_generation"] + " " if view["object"] != key else ""
                     if view["confirm"] is not None:
@@ -551,6 +553,7 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                     else:
                         guidance += GUIDANCE["production_enrollment"]
                     status["guidance"] = guidance
+
             elif interrupted:
                 commands, status["guidance"] = enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch)
             elif view["confirm"] is not None:
@@ -849,13 +852,19 @@ def read_request(fd):
 
 def embedded_trust(trusted_files):
     """Return the discovery trust and bootstrap inputs this helper was rendered with, if any."""
-    from release_discovery_trust import DiscoveryTrust, production_discovery_trust
+    from release_discovery_trust import DiscoveryTrust, PRODUCTION_POLICY_SHA256, production_discovery_trust
 
     binding = json.loads(trusted_files.get("discovery-identity.json", b"null"))
     policy, root = trusted_files.get("discovery-policy.json"), trusted_files.get("discovery-root.json")
     if binding is None or policy is None or root is None:
         return None, {}
     if binding["profile"] == "production":
+        # The renderer checked these pins too. Checking them here, without the
+        # policy's expiry, keeps a mismatched rendering from changing installs.
+        if (not generations.same_record(binding, enrollment.PRODUCTION_DISCOVERY_BINDING)
+                or hashlib.sha256(policy).hexdigest() != PRODUCTION_POLICY_SHA256
+                or json.loads(policy).get("trusted_root_sha256") != hashlib.sha256(root).hexdigest()):
+            return None, {}
         # Production bootstrap policies are checked per enrollment by authorize_production.
         return production_discovery_trust(policy, root), {}
     bootstrap = trusted_files.get("sigstore-policy-v1.json")

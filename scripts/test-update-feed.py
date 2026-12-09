@@ -116,6 +116,7 @@ class EmbeddedHelperTests(unittest.TestCase):
 
         inputs = production_inputs()
         production = trust.production_discovery_trust(inputs["discovery-policy.json"], inputs["discovery-root.json"])
+        self.enterContext(patch.object(trust, "datetime", PolicyClock))
         identity = require_policy_binding({"discovery": dict(PRODUCTION_DISCOVERY_BINDING)}, production)
         self.assertEqual(vars(identity), PRODUCTION_DISCOVERY_BINDING)
         for discovery in ({**PRODUCTION_DISCOVERY_BINDING, "profile": "test"},
@@ -128,6 +129,7 @@ class EmbeddedHelperTests(unittest.TestCase):
 
         inputs = production_inputs()
         approved = trust.production_discovery_trust(inputs["discovery-policy.json"], inputs["discovery-root.json"])
+        self.enterContext(patch.object(trust, "datetime", PolicyClock))
         self.assertEqual(vars(trust.discovery_policy_identity(approved)), json.loads(inputs["discovery-identity.json"]))
         # A self-consistent production policy for another workflow is still not the reviewed one.
         policy = json.loads(approved.policy)
@@ -139,6 +141,24 @@ class EmbeddedHelperTests(unittest.TestCase):
                 trust.discovery_policy_identity(replacement)
         with self.assertRaisesRegex(ValueError, "policy is invalid"):
             trust.discovery_policy_identity(replace(approved, policy=other))
+
+
+    def test_helper_checks_the_rendered_production_pins_at_startup(self):
+        from release_install_status import embedded_trust
+
+        inputs = production_inputs()
+        trust, bootstrap = embedded_trust(inputs)
+        self.assertEqual((trust.profile, trust.policy, trust.trusted_root, bootstrap),
+                         ("production", inputs["discovery-policy.json"], inputs["discovery-root.json"], {}))
+        policy = json.loads(inputs["discovery-policy.json"])
+        binding = json.loads(inputs["discovery-identity.json"])
+        for name, value in (
+                ("discovery-identity.json", json.dumps({**binding, "policy_sha256": "e" * 64}).encode()),
+                ("discovery-identity.json", json.dumps({**binding, "policy_id": "other"}).encode()),
+                ("discovery-policy.json", json.dumps({**policy, "expires": "2099-01-01"}).encode()),
+                ("discovery-root.json", inputs["discovery-root.json"] + b"\n")):
+            with self.subTest(name=name, value=value[:40]):
+                self.assertEqual(embedded_trust({**inputs, name: value}), (None, {}))
 
 
 class ProductionVectorTests(unittest.TestCase):
@@ -473,7 +493,7 @@ class LocalComparisonTests(unittest.TestCase):
 
 
 proof = runpy.run_path(str(SCRIPTS / "test-release-proof.py"))
-from release_discovery_proof_tests import modern_claims
+from release_discovery_proof_tests import PolicyClock, modern_claims
 from release_proof_fixture import fixture_discovery_trust
 
 
@@ -807,6 +827,22 @@ _writer.apply = delay_reply
         self.assertEqual(self.exact_tree(), before)
         self.assert_public_clients(A)
         self.assertNotEqual(self.call()['identity']['selector'], self.before['selector'])
+
+    def test_production_helper_offers_no_actions_for_a_fixture_install(self):
+        request, _, _ = self.offered_install()
+        installed = self.apply(request)["status"]
+        self.assertEqual((installed["pending"], installed["actions"]), ("unconfirmed", ["--confirm", "--rollback"]))
+        production = self.server.embed_transport(embed_package_evidence(status_program(production_inputs()), self.f.root))
+        status = helper_call(production, self.image, search_path=str(self.f.tools), home=self.env["HOME"])
+        self.assertEqual((status["reason"], status["pending"], status["recovery"], status["actions"]),
+                         (installed["reason"], "unconfirmed", "verified", []), status)
+        before = self.exact_tree()
+        for action in ("--confirm", "--rollback"):
+            with self.subTest(action):
+                reply = helper_call(production, self.image, search_path=str(self.f.tools), home=self.env["HOME"],
+                                    select={"identity": status["identity"], "action": action})
+                self.assertEqual(reply, {"kind": "changed"})
+        self.assertEqual(self.exact_tree(), before)
 
     def test_confirmation_and_rollback_check_the_view_and_keep_the_floor(self):
         request, _, _ = self.offered_install()
