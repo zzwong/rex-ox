@@ -2524,7 +2524,7 @@ mod tests {
         assert!(ready.glyphs.is_empty());
         let [logo] = ready.artwork.as_slice() else { panic!("expected a painted Lua logo") };
         assert_eq!(logo.opacity, 0.55);
-        assert_eq!(logo.bounds.size, size(px(11.0), px(11.0)).scale(1.0));
+        assert_eq!(logo.bounds.size, size(px(9.0), px(9.0)).scale(1.0));
         let plate = ready.quads.iter().position(|plate| plate.background == dim).unwrap();
         let plate_batch = ready
             .batches
