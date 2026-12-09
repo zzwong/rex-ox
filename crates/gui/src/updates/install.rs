@@ -30,6 +30,7 @@ const MAX_RESPONSE: usize = 16 * 1024;
 const MAX_LAUNCH_PATH: usize = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 const RESTORE: &str = ".rex-ox-releases-v1/recovery-v1.sh";
+const INSTALLER: &str = "install-release.sh";
 
 pub(crate) fn inspect() -> Option<Status> {
     let (sandbox, image, file_id, python) = launch_target().ok()?;
@@ -414,6 +415,7 @@ enum Reason {
     ArchitectureMismatch,
     FixtureEnrollment,
     FixtureDiscoveryReady,
+    DiscoveryReady,
     ProductionEnrollment,
     DiscoveryNotApproved,
     DiscoveryUnavailable,
@@ -782,22 +784,26 @@ impl Status {
             return false;
         }
         let production = self.identity.as_ref().is_some_and(Identity::is_production);
-        if (self.reason == R::ProductionEnrollment && !production)
-            || (production
-                && (!matches!(self.reason, R::ProductionEnrollment | R::InterruptedInstall)
-                    || !self.actions.is_empty()))
+        if production != matches!(self.reason, R::ProductionEnrollment | R::DiscoveryReady)
+            && !matches!(
+                self.reason,
+                R::InterruptedInstall | R::UnconfirmedGeneration | R::StaleRunningGeneration | R::DiscoveryUnavailable
+            )
         {
             return false;
         }
+        // A helper without the production trust names installer commands and offers no actions.
+        let manual = production && matches!(self.reason, R::ProductionEnrollment | R::InterruptedInstall);
         let interrupted = verified && self.pending == P::Interrupted;
         if !match self.actions.as_slice() {
-            // The installer, not the app, confirms or rolls back a production update.
-            [] => (!interrupted || production) && (production || !(verified && self.pending == P::Unconfirmed)),
+            [] => manual || !(interrupted || verified && self.pending == P::Unconfirmed),
             [Action::Recover] | [Action::Rollback] | [Action::Recover, Action::Rollback] => interrupted,
-            [Action::Confirm] | [Action::Confirm, Action::Rollback] => verified && self.pending == P::Unconfirmed,
+            [Action::Confirm] | [Action::Confirm, Action::Rollback] => {
+                verified && self.pending == P::Unconfirmed && self.reason != R::ProductionEnrollment
+            }
             _ => false,
         } || self.capabilities.recover != self.actions.contains(&Action::Recover)
-            || self.capabilities.update != (self.reason == R::FixtureDiscoveryReady)
+            || self.capabilities.update != matches!(self.reason, R::FixtureDiscoveryReady | R::DiscoveryReady)
         {
             return false;
         }
@@ -841,6 +847,7 @@ impl Status {
             }
             R::FixtureEnrollment
             | R::FixtureDiscoveryReady
+            | R::DiscoveryReady
             | R::DiscoveryNotApproved
             | R::DiscoveryUnavailable
             | R::UnenrolledGeneration => {
@@ -944,13 +951,19 @@ impl Status {
     }
 
     pub(crate) fn commands(&self) -> impl Iterator<Item = String> + '_ {
-        let script = self.identity.as_ref().map(|id| Path::new(&id.bin).join(RESTORE));
-        let quoted = script
-            .as_deref()
-            .and_then(Path::to_str)
-            .and_then(|path| shlex::try_quote(path).ok())
-            .map(|path| path.into_owned());
-        quoted.into_iter().flat_map(|path| self.actions.iter().map(move |action| format!("{path} {}", action.flag())))
+        let quote = |path: &str| shlex::try_quote(path).ok().map(|path| path.into_owned());
+        let prefix = self.identity.as_ref().and_then(|id| {
+            if id.is_production() {
+                // An older installer's recovery script refuses a store that a
+                // newer release updated, so name the installer the user updates with.
+                Some(format!("REX_OX_BIN={} XDG_DATA_HOME={} sh {INSTALLER}", quote(&id.bin)?, quote(&id.data)?))
+            } else {
+                Path::new(&id.bin).join(RESTORE).to_str().and_then(quote)
+            }
+        });
+        prefix
+            .into_iter()
+            .flat_map(|prefix| self.actions.iter().map(move |action| format!("{prefix} {}", action.flag())))
     }
 }
 
@@ -1104,8 +1117,99 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         value["pending"] = json!("interrupted");
         value["reason"] = json!("interrupted_install");
         assert!(decode(value.to_string().as_bytes()).is_some());
-        value["actions"] = json!(["--recover"]);
+    }
+
+    fn production_report() -> Value {
+        let mut value = report();
+        value["identity"]["enrollment"]["discovery"]["profile"] = json!("production");
+        value["reason"] = json!("discovery_ready");
+        value
+    }
+
+    #[test]
+    fn production_install_offers_update_only_where_fixture_installs_do() {
+        let status = decode(production_report().to_string().as_bytes()).unwrap();
+        assert!(status.can_check() && status.check_identity().is_some());
+        assert_eq!(status.commands().count(), 0);
+
+        for (profile, reason, valid) in [
+            ("production", "fixture_discovery_ready", false),
+            ("test", "discovery_ready", false),
+            ("test", "fixture_discovery_ready", true),
+        ] {
+            let mut value = production_report();
+            value["identity"]["enrollment"]["discovery"]["profile"] = json!(profile);
+            value["reason"] = json!(reason);
+            assert_eq!(decode(value.to_string().as_bytes()).is_some(), valid, "{profile} {reason}");
+        }
+        for (pointer, change) in [
+            ("/capabilities/update", json!(false)),
+            ("/pending", json!("unconfirmed")),
+            ("/actions", json!(["--confirm"])),
+            ("/identity/selected_object", json!("b".repeat(32))),
+            ("/selected_version", json!("1.2.4")),
+        ] {
+            let mut value = production_report();
+            *value.pointer_mut(pointer).unwrap() = change;
+            assert!(decode(value.to_string().as_bytes()).is_none(), "{pointer}");
+        }
+        // A missing verifier is reported without an update offer.
+        let mut value = production_report();
+        value["reason"] = json!("discovery_unavailable");
+        value["capabilities"]["update"] = json!(false);
+        assert!(decode(value.to_string().as_bytes()).is_some_and(|status| !status.can_check()));
+        // Production bootstrap trust is checked per install, so it is never "not approved".
+        value["reason"] = json!("discovery_not_approved");
+        assert!(decode(value.to_string().as_bytes()).is_none());
+    }
+
+    #[test]
+    fn production_install_offers_the_fixture_actions_and_names_the_installer() {
+        let installer = |flag: &str| {
+            vec![
+                "REX_OX_BIN=/var/tmp/Lab Alpha's bin".to_owned(),
+                "XDG_DATA_HOME=/var/tmp/Lab Alpha/data".to_owned(),
+                "sh".to_owned(),
+                "install-release.sh".to_owned(),
+                flag.to_owned(),
+            ]
+        };
+        let mut value = production_report();
+        value["capabilities"]["update"] = json!(false);
+        value["reason"] = json!("unconfirmed_generation");
+        value["pending"] = json!("unconfirmed");
+        value["identity"]["object"] = json!("b".repeat(32));
+        value["identity"]["selected_object"] = json!("b".repeat(32));
+        value["identity"]["selected_admission_sha256"] = json!("b".repeat(64));
+        value["running_version"] = json!("1.2.4");
+        value["selected_version"] = json!("1.2.4");
+        value["actions"] = json!(["--confirm", "--rollback"]);
+        let status = decode(value.to_string().as_bytes()).unwrap();
+        assert!(status.can_keep() && status.can_roll_back() && !status.can_check());
+        let commands: Vec<_> = status.commands().map(|line| shlex::split(&line).unwrap()).collect();
+        assert_eq!(commands, [installer("--confirm"), installer("--rollback")]);
+        // The app, not only the installer, confirms an unconfirmed update.
+        value["actions"] = json!([]);
+        assert!(decode(value.to_string().as_bytes()).is_none());
+
+        // The earlier release is still running after an in-app install.
+        value["actions"] = json!(["--confirm", "--rollback"]);
+        value["reason"] = json!("stale_running_generation");
+        value["identity"]["object"] = json!("c".repeat(32));
+        value["running_version"] = json!("1.2.3");
+        let status = decode(value.to_string().as_bytes()).unwrap();
+        assert!(status.needs_restart() && status.can_roll_back() && !status.can_keep());
+        assert_eq!(status.selected_version(), Some("1.2.4"));
+
+        value["reason"] = json!("interrupted_install");
+        value["pending"] = json!("interrupted");
+        value["actions"] = json!(["--recover", "--rollback"]);
         value["capabilities"]["recover"] = json!(true);
+        let status = decode(value.to_string().as_bytes()).unwrap();
+        let commands: Vec<_> = status.commands().map(|line| shlex::split(&line).unwrap()).collect();
+        assert_eq!(commands, [installer("--recover"), installer("--rollback")]);
+        value["actions"] = json!(["--confirm"]);
+        value["capabilities"]["recover"] = json!(false);
         assert!(decode(value.to_string().as_bytes()).is_none());
     }
 
