@@ -125,13 +125,30 @@ class CancellableOutput:
         return self.output.write(data)
 
 
-def prepare(install, expected, record, release, transport, cancelled):
+def reuse_snapshots(install, admitted, manifest, bundle):
+    """Require a reused production admission to keep its signed manifest and proof.
+
+    compare_discovered already matched the admission's manifest digest to the
+    release just verified, so these bytes can restore snapshots that are gone.
+    """
+    try:
+        enrollment.read_origin_snapshots(install, admitted)
+    except FileNotFoundError:
+        enrollment.validate_origin_bytes(admitted, manifest, bundle)
+        enrollment.publish_origin_snapshots(install, admitted["object"], manifest, bundle)
+
+
+def prepare(install, expected, record, release, transport, cancelled, manifest, bundle):
     version, digest, arch = release.tag[1:], release.tarball_sha256, release.arch
     floor = {"version": version, "digest": digest}
+    # Production admissions keep the signed manifest and proof, as enrollment does.
+    signed = {"manifest": manifest, "bundle": bundle} if release.policy.profile == "production" else {}
     admitted = enrollment.read_floor(install, floor, arch, record, missing=True)
     if admitted is not None:
         # A stopped writer may already have published a verified, unused admission.
         enrollment.validate_origin(install, admitted)
+        if signed:
+            reuse_snapshots(install, admitted, manifest, bundle)
         return admitted["object"], floor
     with private_stage(install, "stage-") as staging, tempfile.TemporaryFile(dir=staging) as archive:
         try:
@@ -150,7 +167,7 @@ def prepare(install, expected, record, release, transport, cancelled):
         key = install.seal(stage, version, digest, arch, release.commit)
     require_bound(install, expected)
     enrollment.admit(install, key, enrollment.Origin(release.tag, arch, release.commit, release.manifest_sha256, digest),
-                     release.policy.policy_sha256)
+                     release.policy.policy_sha256, **signed)
     return key, floor
 
 
@@ -191,7 +208,7 @@ def apply(fd, request, *, cancelled, retain=None, **inputs):
                                   require_policy_binding(record, inputs["discovery_trust"])) != "available":
                 raise Stop("changed")
             cancellation_point(cancelled)
-            key, floor = prepare(install, expected, record, release, transport, cancelled)
+            key, floor = prepare(install, expected, record, release, transport, cancelled, manifest, proof)
             target = install.reserve_update(key, floor, arch, view["object"])
             # All evidence the offline script needs is durable before the journal can exist.
             os.fsync(install.fd)
@@ -253,15 +270,20 @@ def restart_target(fd, expected, **inputs):
 
 
 def select(fd, request, *, retain=None, **inputs):
-    """Use the same offline engine, scoped to the selection the user saw."""
+    """Use the same offline engine, scoped to the selection the user saw.
+
+    This is the helper's own embedded engine. It never runs the recovery
+    script kept in the store, which an older installer may have written.
+    """
     started = False
     try:
-        if request.keys() != {"identity", "action"} or request["action"] not in ("--confirm", "--rollback"):
+        if request.keys() != {"identity", "action"} or request["action"] not in ("--confirm", "--rollback", "--recover"):
             raise Stop("changed")
         expected, action = request["identity"], request["action"]
         with writer(expected) as (install, locked, locks):
             before = require_expected(fd, expected, locked, **inputs)
-            if before["pending"] != "unconfirmed" or action not in before["actions"]:
+            # The status offers each action only in the pending state it applies to.
+            if action not in before["actions"]:
                 raise Stop("changed")
             if action == "--confirm" and expected["object"] != expected["selected_object"]:
                 raise Stop("changed")

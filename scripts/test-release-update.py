@@ -15,12 +15,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPTS))
+sys.path[:0] = [str(SCRIPTS / "fixtures"), str(SCRIPTS)]
 GEN = runpy.run_path(str(SCRIPTS / "test-release-generations.py"))
 SIGNED = GEN["signed"]
 from recovery_release import reviewed_recovery_digests
@@ -30,6 +31,8 @@ import release_install_status as install_status
 from release_manifest import KINDS, encode_manifest
 from release_ownership import CLIENTS
 import release_verify as verify
+from release_status_bundle import production_inputs, status_program
+from update_feed_fixture import Response, helper_call, recorder
 
 
 ARCH = os.uname().machine
@@ -132,7 +135,9 @@ def hooked(installer):
     return text.replace(ENTRY, "\n" + HOOKS + ENTRY).encode()
 
 
-class ProductionUpdateTests(unittest.TestCase):
+class ProductionStore(unittest.TestCase):
+    """Private roots, release files and synthetic signing shared by the CLI and in-app tests."""
+
     @classmethod
     def setUpClass(cls):
         root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="rex-ox-production-update-")))
@@ -303,6 +308,18 @@ fi
         self.assertIn("rolled back or cancelled", result.stderr)
         self.assertEqual(self.requested(), [])
 
+    def assert_legacy_refuses(self, tag):
+        # The installer and the recovery script it left in the store predate
+        # update admissions. Both refuse without writing, even after a rollback.
+        before = self.tree()
+        for command in (["/bin/sh", self.installers[tag], "--status"], [self.store / enrollment.RESCUE, "--status"]):
+            result = SIGNED["run_install_command"](command, cwd=self.root, env=self.env, timeout=60)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("enrollment evidence does not match", result.stderr)
+        self.assertEqual(self.tree(), before)
+
+
+class ProductionUpdateTests(ProductionStore):
     def test_update_confirm_rollback_and_previous_bin(self):
         self.install()
         self.publish(NEXT)
@@ -363,16 +380,6 @@ fi
         self.assertIn(f"Switched back to Rex Ox {BASE}", self.run_installer("--rollback").stdout)
         self.assert_clients(BASE)
         self.assert_production(self.app_status(), BASE, floor=LATER)
-
-    def assert_legacy_refuses(self, tag):
-        # The installer and the recovery script it left in the store predate
-        # update admissions. Both refuse without writing, even after a rollback.
-        before = self.tree()
-        for command in (["/bin/sh", self.installers[tag], "--status"], [self.store / enrollment.RESCUE, "--status"]):
-            result = SIGNED["run_install_command"](command, cwd=self.root, env=self.env, timeout=60)
-            self.assertNotEqual(result.returncode, 0, result.stdout)
-            self.assertIn("enrollment evidence does not match", result.stderr)
-        self.assertEqual(self.tree(), before)
 
     def test_legacy_enrollments_update_and_roll_back(self):
         for tag, (_, recovery) in LEGACY.items():
@@ -626,6 +633,346 @@ fi
                 if result.returncode:
                     self.skipTest("the release tags are not in this checkout")
                 self.assertEqual(result.stdout, legacy_installer(tag))
+
+
+# Inserted into the production GUI helper under test, which has no switch for
+# any of this. Only the Cosign check, Fulcio claim reader, package database and
+# socket are stand-ins; the production policy, root and identity are real.
+HELPER_HOOKS = r"""
+import hmac as _hmac
+import json as _json
+import platform as _platform
+import subprocess as _subprocess
+
+_verify = sys.modules["release_verify"]
+_trust = sys.modules["release_discovery_trust"]
+_status = sys.modules["release_install_status"]
+_generations = sys.modules["release_generations"]
+_enrollment = sys.modules["release_enrollment"]
+_fixture = _json.loads(@FIXTURE@)
+_verify.SNAPSHOT_BASE = _fixture["snapshots"]
+_verify.COSIGN_SHA256 = {_platform.machine(): _fixture["cosign_sha256"]}
+_status.FLATPAK_INFO = _status.Path(_fixture["root"]) / "no-flatpak-info"
+_status.ownership.PACKAGE_QUERIES = ()
+if _fixture["cryptography"]:
+    _trust._x509_reader = lambda: None
+else:
+    sys.modules["cryptography"] = None
+_Popen = _subprocess.Popen
+
+
+class _LoggedPopen(_Popen):
+    def __init__(self, args, *rest, **options):
+        with open(_fixture["children"], "a") as log:
+            print(_json.dumps(list(map(str, args if isinstance(args, (list, tuple)) else [args]))), file=log)
+        super().__init__(args, *rest, **options)
+
+
+_subprocess.Popen = _LoggedPopen
+
+
+def _signature(data, proof, root, cosign, *, issuer, identities, scratch_parent=None):
+    if _verify.hashlib.sha256(root).hexdigest() != _verify.PRODUCTION_ROOT_SHA256:
+        raise AssertionError("expected the production Sigstore root")
+    if _verify.hashlib.sha256(_verify.Path(cosign).read_bytes()).hexdigest() != _fixture["cosign_sha256"]:
+        raise AssertionError("expected the private copy of the pinned Cosign")
+    version = _json.loads(data)["version"]
+    expected = f"https://github.com/zzwong/rex-ox/.github/workflows/release-linux.yml@refs/tags/v{version}"
+    if issuer != _verify.GITHUB_ACTIONS_ISSUER or identities != (expected,):
+        raise ValueError(_verify.BUNDLE_ERROR)
+    claims = _json.loads(proof)
+    mac = _hmac.new(bytes.fromhex(_fixture["key"]), data + claims["commit"].encode(), "sha256").hexdigest()
+    if not _hmac.compare_digest(mac, claims["mac"]):
+        raise ValueError(_verify.BUNDLE_ERROR)
+
+
+def _source_commit(leaf, repository, ref):
+    if repository != "zzwong/rex-ox":
+        raise ValueError(_verify.BUNDLE_ERROR)
+    return _json.loads(leaf)["commit"]
+
+
+_trust._blob_leaf = lambda proof: proof
+_trust._verify_blob_signature = _signature
+_trust._verified_source_commit = _source_commit
+if _fixture["kill_after"]:
+    _owner, _name = {"admit": (_enrollment, "admit"), "journal": (_generations.Install, "journal"),
+                     "switch": (_generations.Install, "switch")}[_fixture["kill_after"]]
+    _original = getattr(_owner, _name)
+
+    def _kill(*args, **kwargs):
+        value = _original(*args, **kwargs)
+        _status.os.kill(_status.os.getpid(), _status.signal.SIGKILL)
+        return value
+
+    setattr(_owner, _name, _kill)
+"""
+
+
+class InAppUpdateTests(ProductionStore):
+    """Update, confirm, roll back and recover with the production GUI helper and its embedded engine."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = self.enterContext(recorder())
+        self.children = self.root / "helper-children"
+
+    def program(self, *, cryptography=True, kill_after=None):
+        fixture = {"snapshots": str(self.snapshots), "cosign_sha256": self.env["REX_TEST_COSIGN_SHA256"],
+                   "root": str(self.root), "cryptography": cryptography, "children": str(self.children),
+                   "key": self.key.hex(), "kill_after": kill_after}
+        program = self.server.embed_transport(status_program(production_inputs()))
+        marker = b'sys.modules["release_install_status"].embedded_main'
+        hooks = HELPER_HOOKS.replace("@FIXTURE@", repr(json.dumps(fixture)))
+        return program.replace(marker, hooks.encode() + marker)
+
+    def serve(self):
+        self.server.routes.clear()
+        latest = self.releases / "latest.json"
+        if latest.exists():
+            self.server.routes[("api.github.com", "/repos/zzwong/rex-ox/releases/latest")] = Response(
+                body=latest.read_bytes())
+        for path in self.releases.glob("v*/*"):
+            self.server.routes[("github.com", f"/zzwong/rex-ox/releases/download/{path.parent.name}/{path.name}")] = (
+                Response(body=path.read_bytes()))
+        self.server.drain_requests()
+
+    def fetched(self):
+        return [path.removeprefix("/repos/zzwong/rex-ox/").removeprefix("/zzwong/rex-ox/releases/download/")
+                for _, path, _, _ in self.server.drain_requests()]
+
+    def image(self, path=None):
+        return self.enterContext((path or (self.bin / "rex-gui").resolve()).open("rb"))
+
+    def call(self, image=None, *, program=None, **request):
+        return helper_call(program or self.program(), image or self.image(), search_path=str(self.tools),
+                           home=self.home, **request)
+
+    def check(self, image=None, **options):
+        image = image or self.image()
+        status = self.call(image)
+        reply = self.call(image, program=self.program(**options), expected=status["identity"])
+        return status, reply
+
+    def install_in_app(self, version, image=None):
+        image = image or self.image()
+        self.serve()
+        status, reply = self.check(image)
+        self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_ready", True), status)
+        self.assertEqual(reply["result"]["kind"], "available", reply)
+        offer = reply["result"]["offer"]
+        self.assertEqual((offer["tag"], offer["policy"]["profile"]), (f"v{version}", "production"))
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        return self.call(image, apply=request)
+
+    def select(self, action, image=None, *, expect="selected"):
+        image = image or self.image()
+        status = self.call(image)
+        reply = self.call(image, select={"identity": status["identity"], "action": action})
+        self.assertEqual(reply["kind"], expect, reply)
+        return reply
+
+    def assert_status(self, status, reason, *, running, selected, pending, actions=(), update=False):
+        self.assertEqual((status["kind"], status["reason"], status["recovery"], status["pending"]),
+                         ("generation", reason, "verified", pending), status["guidance"])
+        self.assertEqual((status["running_version"], status["selected_version"]), (running, selected))
+        self.assertEqual(status["actions"], list(actions))
+        self.assertEqual(status["capabilities"], {"recover": "--recover" in actions, "update": update})
+
+    def assert_no_store_script(self):
+        # The helper uses its own engine; it never runs a recovery script kept in the store.
+        commands = [json.loads(line) for line in self.children.read_text().splitlines()] if self.children.exists() else []
+        self.assertFalse([command for command in commands if any(enrollment.RESCUE in arg for arg in command)])
+
+    def test_install_confirm_and_roll_back_in_app(self):
+        self.install()
+        self.publish(NEXT)
+        name = f"rex-ox-{NEXT}-linux-{ARCH}"
+        reply = self.install_in_app(NEXT)
+        self.assertEqual(reply["kind"], "installed", reply)
+        self.assertEqual(self.fetched(), [
+            "releases/latest", f"v{NEXT}/{name}.manifest-v1.json", f"v{NEXT}/{name}.manifest-v1.json.sigstore.json",
+            f"v{NEXT}/{name}.manifest-v1.json", f"v{NEXT}/{name}.manifest-v1.json.sigstore.json",
+            f"v{NEXT}/{name}.tar.gz",
+        ])
+        self.assert_status(reply["status"], "stale_running_generation", running=BASE, selected=NEXT,
+                           pending="unconfirmed", actions=("--confirm", "--rollback"))
+        self.assert_clients(NEXT)
+        # The admission keeps its signed manifest and proof, so the installer reads the same records.
+        admitted = json.loads((self.store / f"admitted-{self.admitted_object(NEXT)}.json").read_bytes())
+        self.assertEqual((admitted["profile"], admitted["policy_sha256"]),
+                         ("production", enrollment.PRODUCTION_DISCOVERY_BINDING["policy_sha256"]))
+        self.assertEqual(len(list(self.store.glob("origin-*"))), 2)
+        self.assertIn(f"Selected release: v{NEXT}", self.status())
+
+        new = self.image((self.bin / "rex-gui").resolve())
+        self.assert_status(self.call(new), "unconfirmed_generation", running=NEXT, selected=NEXT,
+                           pending="unconfirmed", actions=("--confirm", "--rollback"))
+        reply = self.select("--rollback", new)
+        self.assert_status(reply["status"], "stale_running_generation", running=NEXT, selected=BASE, pending="none")
+        self.assert_clients(BASE)
+        old = self.image()
+        self.assert_status(self.call(old), "discovery_ready", running=BASE, selected=BASE, pending="none", update=True)
+        self.serve()
+        self.assertEqual(self.check(old)[1]["result"]["kind"], "replay")
+        self.floor_after_rollback(NEXT)
+
+        self.publish(LATER)
+        self.assertEqual(self.install_in_app(LATER, old)["kind"], "installed")
+        self.assert_clients(LATER)
+        later = self.image((self.bin / "rex-gui").resolve())
+        # Confirm only from the release being kept, and only actions the status offers.
+        self.select("--confirm", old, expect="changed")
+        self.select("--recover", later, expect="changed")
+        reply = self.select("--confirm", later)
+        self.assert_status(reply["status"], "discovery_ready", running=LATER, selected=LATER, pending="none",
+                           update=True)
+        self.select("--rollback", later, expect="changed")
+        self.assert_clients(LATER)
+        self.assertIn(f"Selected release: v{LATER}", self.status())
+        self.assertNotIn("--confirm", self.status())
+        self.assert_no_store_script()
+
+    def test_legacy_enrollments_confirm_update_and_roll_back_in_app(self):
+        self.publish(NEXT, listed=False)
+        for tag, (_, recovery) in LEGACY.items():
+            with self.subTest(tag=tag):
+                self.roots(tag)
+                self.install(tag[1:], installer=tag)
+                rescue = self.store / enrollment.RESCUE
+                # The helper accepts the legacy enrollment as it is.
+                self.assert_status(self.call(), "discovery_ready", running=tag[1:], selected=tag[1:],
+                                   pending="none", update=True)
+                # Only the installer can take these releases' own clients to a newer one.
+                self.run_installer("--update", f"v{NEXT}")
+                self.assert_legacy_refuses(tag)
+                current = self.image((self.bin / "rex-gui").resolve())
+                self.select("--confirm", current)
+                self.assert_clients(NEXT)
+                if not (self.releases / f"v{LATER}").exists():
+                    self.publish(LATER)
+                self.assertEqual(self.install_in_app(LATER, current)["kind"], "installed")
+                later = self.image((self.bin / "rex-gui").resolve())
+                self.assert_status(self.call(later), "unconfirmed_generation", running=LATER, selected=LATER,
+                                   pending="unconfirmed", actions=("--confirm", "--rollback"))
+                self.select("--rollback", later)
+                self.assert_clients(NEXT)
+                self.assertIn(f"Updates must be newer than: v{LATER}", self.status())
+                self.assert_legacy_refuses(tag)
+                self.assertEqual(sha256(rescue.read_bytes()).hexdigest(), recovery)
+        self.assert_no_store_script()
+
+    def test_interrupted_in_app_install_recovers_or_rolls_back_in_app(self):
+        self.publish(NEXT)
+        for step, action in (("journal", "--rollback"), ("switch", "--recover"), ("journal", "--recover")):
+            with self.subTest(step=step, action=action):
+                self.roots(f"killed-{step}{action}")
+                self.install()
+                image = self.image()
+                status = self.call(image)
+                self.serve()
+                offer = self.call(image, expected=status["identity"])["result"]["offer"]
+                request = {"identity": status["identity"], "offer": offer,
+                           "expires_ns": time.monotonic_ns() + 60_000_000_000}
+                with self.assertRaises(AssertionError):
+                    self.call(image, program=self.program(kill_after=step), apply=request)
+                status = self.call(image)
+                self.assert_status(status, "interrupted_install", running=BASE,
+                                   selected=NEXT if step == "switch" else BASE, pending="interrupted",
+                                   actions=("--recover", "--rollback"))
+                reply = self.select(action, image)
+                if action == "--rollback":
+                    self.assert_status(reply["status"], "discovery_ready", running=BASE, selected=BASE,
+                                       pending="none", update=True)
+                    self.assert_clients(BASE)
+                    self.floor_after_rollback(NEXT)
+                else:
+                    self.assert_status(reply["status"], "stale_running_generation", running=BASE, selected=NEXT,
+                                       pending="unconfirmed", actions=("--confirm", "--rollback"))
+                    self.assert_clients(NEXT)
+                    self.assertIn("Run --confirm to keep it.", self.status())
+        self.assert_no_store_script()
+
+    def test_rerun_after_a_stop_restores_snapshots_of_the_prepared_release(self):
+        self.install()
+        self.publish(NEXT)
+        image = self.image()
+        status = self.call(image)
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        with self.assertRaises(AssertionError):
+            self.call(image, program=self.program(kill_after="admit"), apply=request)
+        origin = self.store / enrollment.origin_directory(self.admitted_object(NEXT))
+        saved = {path.name: path.read_bytes() for path in origin.iterdir()}
+        origin.chmod(0o700)
+        shutil.rmtree(origin)
+        self.fetched()
+        reply = self.call(image, apply=request)
+        self.assertEqual(reply["kind"], "installed", reply)
+        self.assertNotIn(f"v{NEXT}/{offer['asset_name']}", self.fetched())
+        self.assertEqual({path.name: path.read_bytes() for path in origin.iterdir()}, saved)
+        self.assert_clients(NEXT)
+
+    def test_missing_verifier_is_reported_before_any_request(self):
+        self.install()
+        self.publish(NEXT)
+        self.serve()
+        before = self.tree()
+        for label, options, reason in (("cosign", {}, "Cosign 3.1.6"), ("cryptography", {"cryptography": False}, "cryptography")):
+            with self.subTest(label):
+                if label == "cosign":
+                    self.cosign.rename(self.root / "cosign")
+                try:
+                    image = self.image()
+                    status = self.call(image, program=self.program(**options))
+                    reply = self.call(image, program=self.program(**options), expected=status["identity"])
+                finally:
+                    if label == "cosign":
+                        (self.root / "cosign").rename(self.cosign)
+                self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_unavailable", False))
+                self.assertIn(reason, status["guidance"])
+                self.assertEqual(reply["result"]["kind"], "ineligible")
+                self.assertEqual(self.fetched(), [])
+        self.assertEqual(self.tree(), before)
+
+    def test_wrong_signer_or_altered_package_switches_nothing(self):
+        self.install()
+        self.publish(NEXT, key=os.urandom(32))
+        self.serve()
+        image = self.image()
+        status, reply = self.check(image)
+        self.assertEqual(reply["result"]["kind"], "verification_failed")
+        self.assertNotIn(f"v{NEXT}/rex-ox-{NEXT}-linux-{ARCH}.tar.gz", self.fetched())
+
+        shutil.rmtree(self.releases / f"v{NEXT}")
+        self.publish(NEXT, tamper_archive=True)
+        before = self.tree()
+        self.assertEqual(self.install_in_app(NEXT, image)["kind"], "failed")
+        self.assertEqual(self.tree(), before)
+        self.assert_clients(BASE)
+
+    def test_changed_initial_policy_is_not_an_enrolled_install(self):
+        self.install()
+        record = json.loads((self.store / enrollment.ENROLLMENT).read_bytes())
+        key = record["initial"]["object"]
+        admitted = json.loads((self.store / enrollment.admission_name(key)).read_bytes())
+        # Rewrite the chain of records for a production admission bound to another bootstrap policy.
+        admitted["policy_sha256"] = "e" * 64
+        record["bootstrap"]["sha256"] = admitted["policy_sha256"]
+        record["initial"]["admission_sha256"] = enrollment.record_digest(admitted)
+        floor_name, floor = enrollment.floor_binding(admitted)
+        for name in (enrollment.admission_name(key), enrollment.ENROLLMENT):
+            (self.store / name).unlink()
+        (self.store / floor_name).unlink()
+        for name, value in ((enrollment.admission_name(key), admitted), (enrollment.ENROLLMENT, record),
+                            (floor_name, floor)):
+            path = self.store / name
+            path.write_bytes(install_status.ownership.receipt_bytes(value))
+            path.chmod(0o400)
+        status = self.call()
+        self.assertEqual((status["reason"], status["identity"], status["actions"], status["capabilities"]),
+                         ("invalid_enrollment", None, [], {"recover": False, "update": False}))
 
 
 if __name__ == "__main__":

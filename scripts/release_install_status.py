@@ -43,6 +43,7 @@ GUIDANCE = {
     "architecture_mismatch": "Use an installation built for this machine's architecture.",
     "fixture_enrollment": "Update checks are not enabled. Use the original trusted installer with your install paths.",
     "fixture_discovery_ready": "Check GitHub for a newer Linux release.",
+    "discovery_ready": "Check GitHub for a newer Linux release.",
     "production_enrollment": "Check GitHub for a newer Linux release. This copy does not check for updates automatically.",
     "discovery_not_approved": "This build does not support the update policy for this copy. Use the original trusted installer.",
     "install_busy": "Wait for the installer to finish, then reopen this window.",
@@ -519,6 +520,10 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
             if production:
                 if prep is not None and (key != key_initial or view["object"] != key_initial):
                     raise Refusal("invalid_enrollment")
+                try:
+                    authorize_production(initial, record)
+                except ValueError as error:
+                    raise Refusal("invalid_enrollment") from error
                 for object_key in {key_initial, *(updates if prep is None else ())}:
                     origin = enrollment.origin_directory(object_key)
                     evidence.update((origin, f"{origin}/{enrollment.ORIGIN_MANIFEST}",
@@ -528,9 +533,9 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                             selected_admission_sha256=enrollment.record_digest(admitted),
                             effective_floor=floor_identity(floor))
             recovery = "verified"
-            if production:
-                # The clients cannot change a production install, so guidance
-                # names the installer commands instead of offering actions.
+            if production and getattr(discovery_trust, "profile", None) != "production":
+                # Without the production trust this helper cannot change the
+                # install, so guidance names the installer commands instead.
                 if prep is not None:
                     status["guidance"] = ("Use the original installer with your install paths to recover offline. "
                                           "There is no earlier release.")
@@ -561,7 +566,9 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
             if reason == "unenrolled_generation":
                 reason = "fixture_enrollment"
                 if record["discovery"] is not None:
-                    if (discovery_trust is None or record["bootstrap"]["sha256"] != bootstrap_policy_sha256
+                    # authorize_production checked a production bootstrap above.
+                    if discovery_trust is None or not production and (
+                            record["bootstrap"]["sha256"] != bootstrap_policy_sha256
                             or (bootstrap_tags is not None and bootstrap_tags.get(initial["tag"]) != initial["commit"])):
                         reason = "discovery_not_approved"
                     else:
@@ -575,7 +582,7 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                         else:
                             if compare_release is not None:
                                 compare_release(install, record, admitted, identity["effective_floor"], policy)
-                            reason, update = "fixture_discovery_ready", True
+                            reason, update = "discovery_ready" if production else "fixture_discovery_ready", True
         if not same_file(path, info):
             raise Refusal("running_image_unavailable")
         if not same_file(install.store, os.fstat(install.fd)) or selector_identity(install) != selector:
@@ -622,9 +629,22 @@ def require_policy_binding(record, trust):
     from release_discovery_trust import discovery_policy_identity
 
     identity = discovery_policy_identity(trust)
-    if identity.profile != "test" or not generations.same_record(record["discovery"], vars(identity)):
+    if not generations.same_record(record["discovery"], vars(identity)):
         raise ValueError("This copy does not match the approved update policy. Use the original trusted installer.")
     return identity
+
+
+def authorize_production(admitted, record):
+    """Require the exact-tag policy a production installer enrolls with.
+
+    Enrollment validation already requires the production discovery binding.
+    """
+    from release_verify import production_policy
+
+    if admitted["profile"] != "production":
+        return
+    if admitted["policy_sha256"] != hashlib.sha256(production_policy(admitted["tag"], admitted["commit"])).hexdigest():
+        raise ValueError(enrollment.BLOCKED)
 
 
 def compare_discovered(install, record, selected, floor, release, policy):
@@ -827,21 +847,36 @@ def read_request(fd):
     return json.loads(data)
 
 
-def embedded_main(argv, trusted_files):
-    from release_discovery_trust import DiscoveryTrust
+def embedded_trust(trusted_files):
+    """Return the discovery trust and bootstrap inputs this helper was rendered with, if any."""
+    from release_discovery_trust import DiscoveryTrust, production_discovery_trust
 
-    policy = trusted_files.get("sigstore-policy-v1.json")
     binding = json.loads(trusted_files.get("discovery-identity.json", b"null"))
-    fixture = policy is not None and binding is not None and binding["profile"] == "test"
+    policy, root = trusted_files.get("discovery-policy.json"), trusted_files.get("discovery-root.json")
+    if binding is None or policy is None or root is None:
+        return None, {}
+    if binding["profile"] == "production":
+        # Production bootstrap policies are checked per enrollment by authorize_production.
+        return production_discovery_trust(policy, root), {}
+    bootstrap = trusted_files.get("sigstore-policy-v1.json")
+    if binding["profile"] != "test" or bootstrap is None:
+        return None, {}
+    return (DiscoveryTrust("test", policy, root, binding["policy_sha256"]),
+            {"bootstrap_policy_sha256": hashlib.sha256(bootstrap).hexdigest(),
+             "bootstrap_tags": json.loads(bootstrap)["tags"]})
+
+
+def embedded_main(argv, trusted_files):
+    trust, bootstrap = embedded_trust(trusted_files)
     args = parse_args(argv, embedded=True)
-    if not fixture and any(value is not None for value in (args.apply_fd, args.select_fd, args.restart_fd)):
+    if trust is None and any(value is not None for value in (args.apply_fd, args.select_fd, args.restart_fd)):
         print("This build does not modify or restart installs.", file=sys.stderr)
         sys.exit(2)
     fd = args.exe_fd
     os.set_inheritable(fd, False)
     inputs = {"rescue_digest": frozenset(trusted_files["recovery-pins-v1"].decode("ascii").splitlines()),
               "launch_path": os.environ.get("REX_OX_STATUS_LAUNCH_PATH")}
-    if not fixture:
+    if trust is None:
         status = inspect(fd, **inputs)
         if args.check_fd is None:
             print(json.dumps(status, sort_keys=True))
@@ -850,10 +885,7 @@ def embedded_main(argv, trusted_files):
             with socket.socket(fileno=os.dup(sys.stdout.fileno())) as channel:
                 send_check_reply(channel, {"status": status, "result": {"kind": "ineligible"}}, None)
         return
-    inputs.update(bootstrap_policy_sha256=hashlib.sha256(policy).hexdigest(),
-                  bootstrap_tags=json.loads(policy)["tags"],
-                  discovery_trust=DiscoveryTrust("test", trusted_files["discovery-policy.json"],
-                                                 trusted_files["discovery-root.json"], binding["policy_sha256"]))
+    inputs.update(bootstrap, discovery_trust=trust)
     if args.restart_fd is not None:
         from release_apply_update import restart_target
 
