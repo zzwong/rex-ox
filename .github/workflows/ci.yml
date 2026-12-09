@@ -57,7 +57,7 @@ jobs:
           case "$CHECK_SCOPE" in
             docs) echo 'Only documentation changed. No build checks ran.' ;;
             advisories) echo 'This run checks for new dependency advisories only.' ;;
-            lab) echo 'Changes are limited to the lab kit and documentation. This run checks the lab kit without building either client.' ;;
+            lab) echo 'Changes are limited to the lab kit and documentation. Neither client is built. The dependencies job runs the lab unit tests.' ;;
             tui) echo 'Changes are limited to rex-tui and documentation. This run checks rex-tui and rex-core without building rex-gui.' ;;
           esac >> "$GITHUB_STEP_SUMMARY"
 
@@ -66,10 +66,6 @@ jobs:
       - name: Check the vendor replay
         if: steps.scope.outputs.replay == 'true'
         run: sh scripts/verify-vendor-replay.sh --fetch
-
-      - name: Start lab unit tests
-        if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
-        run: scripts/ci.sh start lab-tests scripts/check.sh lab-tests
 
       # The rex-gui test crate peaks near 3.9 GB in one rustc, more than a
       # 4 GiB guest holds beside the runner, whose OOM handling then drops
@@ -84,7 +80,7 @@ jobs:
           sudo swapon /ci-swapfile
           free -m
 
-      # Overlap the setup and offline tests with cache restores.
+      # Overlap the setup with cache restores.
       - name: start setup in the background
         if: steps.scope.outputs.code != 'false'
         run: |
@@ -96,13 +92,6 @@ jobs:
           # setup-rust-toolchain's problem matcher (MIT), which turns rustfmt
           # and clippy output into annotations.
           echo "::add-matcher::$GITHUB_WORKSPACE/.github/rust-matcher.json"
-
-      - name: Start offline script tests
-        if: steps.scope.outputs.scope == 'full'
-        run: |
-          scripts/ci.sh start build-cache-test scripts/check.sh build-cache-test
-          scripts/ci.sh start ci-script-test scripts/check.sh ci-script-test
-          scripts/ci.sh start release-script-test scripts/check.sh release-script-test
 
       # This namespace is only for CI. The release controller never consumes
       # it. actions/cache stores paths outside the workspace relative to it,
@@ -162,59 +151,10 @@ jobs:
         timeout-minutes: 10
         run: scripts/ci.sh wait rust
 
-      - name: Start native cache test
-        if: steps.scope.outputs.scope == 'full'
-        run: scripts/ci.sh start native-cache-test scripts/check.sh native-cache-test
-
       - name: Build and test dependencies
         if: steps.scope.outputs.code != 'false'
         timeout-minutes: 25
         run: scripts/ci.sh wait packages
-
-      - name: Start release script tests
-        id: start-release-tests
-        if: steps.scope.outputs.scope == 'full'
-        run: |
-          scripts/ci.sh start signed-install scripts/check.sh signed-install
-          scripts/ci.sh start release-generations scripts/check.sh release-generations
-          scripts/ci.sh start linux-notices scripts/check.sh linux-notices
-
-      - name: Test release proofs without network access
-        if: steps.scope.outputs.scope == 'full'
-        timeout-minutes: 10
-        run: |
-          scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
-          if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography
-          fi
-          export PATH="$scratch:$PATH"
-          uid=$(id -u)
-          gid=$(id -g)
-          probe() {
-            # shellcheck disable=SC2016
-            "$1" --unshare-net --ro-bind / / --clearenv -- /usr/bin/bash -ec \
-              '[[ $(/usr/bin/id -u) == "$1" && $(/usr/bin/id -g) == "$2" ]]' -- "$uid" "$gid"
-          }
-          if ! probe "$(command -v bwrap)"; then
-            if [[ $RUNNER_ENVIRONMENT != github-hosted ]]; then
-              echo 'Release proof tests need Bubblewrap with network namespaces enabled.' >&2
-              exit 1
-            fi
-            # Bubblewrap can set up the sandbox with effective UID 0 and drop
-            # to the invoking user. Use that mode without making a setuid file
-            # or changing AppArmor policy on the hosted VM.
-            {
-              printf '%s\n' '#!/bin/bash'
-              printf 'exec /usr/bin/sudo -n /usr/bin/setpriv --ruid %s --euid 0 --regid %s --clear-groups -- /usr/bin/bwrap "$@"\n' "$uid" "$gid"
-            } > "$scratch/bwrap"
-            chmod 0500 "$scratch/bwrap"
-            echo 'Checking privileged Bubblewrap setup with an unprivileged sandbox process.'
-            probe "$scratch/bwrap"
-          fi
-          /usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"
-          PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof
 
       - name: Build libghostty-vt
         if: steps.scope.outputs.code != 'false' && steps.restore-vt.outputs.cache-hit != 'true'
@@ -237,11 +177,6 @@ jobs:
         if: steps.scope.outputs.scope == 'full'
         run: scripts/ci.sh vendor-mtimes
 
-      - name: lab unit tests
-        if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
-        timeout-minutes: 10
-        run: scripts/ci.sh wait lab-tests
-
       - name: vendored GPUI is the one built
         if: steps.scope.outputs.scope == 'full'
         run: scripts/check.sh vendored
@@ -255,21 +190,6 @@ jobs:
         env:
           CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
         run: scripts/check.sh fmt "$CHECK_SCOPE"
-
-      - name: build-cache script
-        if: steps.scope.outputs.scope == 'full'
-        timeout-minutes: 10
-        run: scripts/ci.sh wait build-cache-test
-
-      - name: CI script tests
-        if: steps.scope.outputs.scope == 'full'
-        timeout-minutes: 10
-        run: scripts/ci.sh wait ci-script-test
-
-      - name: Release script tests
-        if: steps.scope.outputs.scope == 'full'
-        timeout-minutes: 10
-        run: scripts/ci.sh wait release-script-test native-cache-test
 
       - name: Install nextest
         if: steps.scope.outputs.code != 'false'
@@ -305,11 +225,6 @@ jobs:
           (steps.workspace-test.outcome == 'success' || steps.workspace-test.outcome == 'failure')
         run: free -m
 
-      - name: Wait for release script tests
-        if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}
-        timeout-minutes: 10
-        run: scripts/ci.sh wait signed-install release-generations linux-notices
-
       # Even with the same lockfile, selecting fewer workspace members changes
       # dependency features. Build that selection before publishing a new cache.
       - name: Warm target/ for TUI checks
@@ -323,7 +238,7 @@ jobs:
           scripts/check.sh test-build tui
 
       # Only main saves, so pull requests share one entry per lockfile, and
-      # only after every check passed, because the vendor trees prune-target
+      # only after every Rust check passed, because the vendor trees prune-target
       # records must be the ones that built target/.
       - name: Prune target/
         if: >-
@@ -372,9 +287,21 @@ jobs:
       # Rex server binary. This runner has none, and the lab kit does not
       # download one or take a secret for it. See docs/lab.md.
 
+  # Also runs the script suites, on their own CPUs beside the Rust checks.
+  # It keeps its name because branch protection and tag admission require
+  # both jobs on the exact attempt. It restores no Rust target/ cache.
   dependencies:
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
-    timeout-minutes: 10
+    timeout-minutes: 30
+    # The script suites ran with the checks job's environment and expect it.
+    env:
+      TMPDIR: /var/tmp
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: short
+      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -391,21 +318,116 @@ jobs:
         if: steps.scope.outputs.deps == 'false'
         run: echo 'This change does not affect dependency policy.' >> "$GITHUB_STEP_SUMMARY"
 
-      # cargo-deny reads the tree with cargo metadata. Nothing is compiled,
-      # so nothing is cached.
+      - name: Explain skipped script tests
+        if: steps.scope.outputs.scope != 'full' && steps.scope.outputs.scope != 'lab'
+        env:
+          CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
+        run: |
+          case "$CHECK_SCOPE" in
+            docs) echo 'Only documentation changed. No script tests ran.' ;;
+            advisories) echo 'This run checks for new dependency advisories only.' ;;
+            tui) echo 'Changes are limited to rex-tui and documentation. No script tests ran.' ;;
+          esac >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start lab unit tests
+        if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
+        run: scripts/ci.sh start lab-tests scripts/check.sh lab-tests
+
+      # Before any package install, as in a fresh checkout's first minute.
+      - name: Start offline script tests
+        if: steps.scope.outputs.scope == 'full'
+        run: |
+          scripts/ci.sh start build-cache-test scripts/check.sh build-cache-test
+          scripts/ci.sh start ci-script-test scripts/check.sh ci-script-test
+          scripts/ci.sh start release-script-test scripts/check.sh release-script-test
+
+      # OpenSSH and a C toolchain, not the GPUI libraries. Installing in the
+      # background lets the suites that need neither start now.
+      - name: Start package setup
+        if: steps.scope.outputs.scope == 'full'
+        run: scripts/ci.sh start packages scripts/ci.sh packages scripts
+
+      # cargo-deny reads the tree with cargo metadata, and the native cache
+      # test builds a small crate. Neither needs the client's target/.
       - name: Rust toolchain
-        if: steps.scope.outputs.deps != 'false'
+        id: rust
+        if: steps.scope.outputs.deps != 'false' || steps.scope.outputs.scope == 'full'
+        timeout-minutes: 10
         run: |
           scripts/ci.sh rust
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
 
+      - name: Start release script tests
+        id: start-release-tests
+        if: steps.scope.outputs.scope == 'full'
+        run: |
+          scripts/ci.sh start release-generations scripts/check.sh release-generations
+          scripts/ci.sh start linux-notices scripts/check.sh linux-notices
+
+      - name: Script test packages
+        if: steps.scope.outputs.scope == 'full'
+        timeout-minutes: 25
+        run: scripts/ci.sh wait packages
+
+      # The signed install tests run ssh-keygen, and the native cache test
+      # links a small crate with the C toolchain.
+      - name: Start native cache and signed install tests
+        id: start-package-tests
+        if: steps.scope.outputs.scope == 'full'
+        run: |
+          scripts/ci.sh start native-cache-test scripts/check.sh native-cache-test
+          scripts/ci.sh start signed-install scripts/check.sh signed-install
+
+      - name: Test release proofs without network access
+        if: steps.scope.outputs.scope == 'full'
+        timeout-minutes: 10
+        run: |
+          scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography
+          fi
+          export PATH="$scratch:$PATH"
+          uid=$(id -u)
+          gid=$(id -g)
+          probe() {
+            # shellcheck disable=SC2016
+            "$1" --unshare-net --ro-bind / / --clearenv -- /usr/bin/bash -ec \
+              '[[ $(/usr/bin/id -u) == "$1" && $(/usr/bin/id -g) == "$2" ]]' -- "$uid" "$gid"
+          }
+          if ! probe "$(command -v bwrap)"; then
+            if [[ $RUNNER_ENVIRONMENT != github-hosted ]]; then
+              echo 'Release proof tests need Bubblewrap with network namespaces enabled.' >&2
+              exit 1
+            fi
+            # Bubblewrap can set up the sandbox with effective UID 0 and drop
+            # to the invoking user. Use that mode without making a setuid file
+            # or changing AppArmor policy on the hosted VM.
+            {
+              printf '%s\n' '#!/bin/bash'
+              printf 'exec /usr/bin/sudo -n /usr/bin/setpriv --ruid %s --euid 0 --regid %s --clear-groups -- /usr/bin/bwrap "$@"\n' "$uid" "$gid"
+            } > "$scratch/bwrap"
+            chmod 0500 "$scratch/bwrap"
+            echo 'Checking privileged Bubblewrap setup with an unprivileged sandbox process.'
+            probe "$scratch/bwrap"
+          fi
+          /usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"
+          PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof
+
+      # Policy still runs after a failed script suite, but not after the
+      # scope or toolchain failed, which would only add a misleading error.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        if: steps.scope.outputs.deps != 'false'
+        id: deny-tool
+        if: >-
+          !cancelled() && steps.scope.outcome == 'success' && steps.rust.outcome == 'success' &&
+          steps.scope.outputs.deps != 'false'
         with:
           tool: cargo-deny@0.22.0
 
       - name: advisories, bans, licenses, sources
-        if: steps.scope.outputs.deps != 'false'
+        if: >-
+          !cancelled() && steps.deny-tool.outcome == 'success' && steps.scope.outputs.deps != 'false'
         run: |
           # Select the repository pin for cargo-deny and its cargo subprocesses,
           # not the runner image's preinstalled default.
@@ -418,3 +440,33 @@ jobs:
             exit 1
           fi
           cargo deny --locked check advisories bans licenses sources
+
+      # A failed step above must not hide the other suites' logs.
+      - name: lab unit tests
+        if: ${{ !cancelled() && (steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full') }}
+        timeout-minutes: 10
+        run: scripts/ci.sh wait lab-tests
+
+      - name: build-cache script
+        if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}
+        timeout-minutes: 10
+        run: scripts/ci.sh wait build-cache-test
+
+      - name: CI script tests
+        if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}
+        timeout-minutes: 10
+        run: scripts/ci.sh wait ci-script-test
+
+      - name: Release script tests
+        if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}
+        timeout-minutes: 15
+        run: scripts/ci.sh wait release-script-test native-cache-test
+
+      - name: Wait for release script tests
+        if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}
+        timeout-minutes: 15
+        run: scripts/ci.sh wait signed-install release-generations linux-notices
+
+      - name: Summarize script tests
+        if: ${{ !cancelled() && (steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full') }}
+        run: scripts/ci.sh summary >> "$GITHUB_STEP_SUMMARY"

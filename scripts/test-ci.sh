@@ -241,6 +241,23 @@ check_background_scripts() {
 check_background_scripts 0
 check_background_scripts 23
 
+# The summary lists every started job, including one with no status yet.
+: >"$RUNNER_TEMP/ci-jobs/stalled.log"
+scripts/ci.sh summary | sed 's/| [0-9][0-9]* |$/| N |/' >"$scratch/summary.md"
+# shellcheck disable=SC2016
+if [ "$(cat "$scratch/summary.md")" = '| Check | Result | Seconds |
+| --- | --- | ---: |
+| `linux-notices` | passed | N |
+| `release-generations` | failed (exit 23) | N |
+| `signed-install` | passed | N |
+| `stalled` | did not finish |  |' ]; then
+    echo 'ok   background summary'
+else
+    echo 'FAIL background summary'
+    cat "$scratch/summary.md"
+    failures=$((failures + 1))
+fi
+
 # Keep the non-libtest harness, doctests, and the vendored clipboard tests
 # alongside nextest. A failing runner must not be masked by a later command.
 test_bin=$scratch/test-bin
@@ -437,6 +454,24 @@ retried_fetch='update:us.archive.ubuntu.com'
 check_packages never 0 "$ubuntu_fetch download install"
 check_packages once 0 "$ubuntu_fetch download rewrite $retried_fetch download install"
 check_packages always 124 "$ubuntu_fetch download rewrite $retried_fetch download"
+
+# The script suites' smaller set leaves out the GPUI build packages, so the
+# missing cmake is not fetched.
+: >"$APT_LOG"
+reset_apt
+status=0
+PATH="$scratch/bin:$PATH" APT_DIR=$apt scripts/ci.sh packages scripts >"$scratch/packages.log" 2>&1 || status=$?
+other=0
+PATH="$scratch/bin:$PATH" APT_DIR=$apt scripts/ci.sh packages gpui >/dev/null 2>&1 || other=$?
+if [ "$status" -eq 0 ] && [ "$other" -eq 2 ] && [ ! -s "$APT_LOG" ] &&
+    grep -Fxq 'every build package is already installed' "$scratch/packages.log"; then
+    echo 'ok   hosted package setup: script suites'
+else
+    printf 'FAIL hosted package setup: script suites (exit %s, unknown set exit %s, calls: %s)\n' \
+        "$status" "$other" "$(uniq "$APT_LOG" | paste -sd ' ')"
+    cat "$scratch/packages.log"
+    failures=$((failures + 1))
+fi
 
 # A configuration directory whose Ubuntu sources this script cannot find
 # fails before apt reads the third-party files in it.

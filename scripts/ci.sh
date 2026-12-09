@@ -6,7 +6,9 @@
 #                            replay decisions
 #   ci.sh start NAME CMD...  run CMD in the background, logging to RUNNER_TEMP
 #   ci.sh wait NAME...       print each job's log and return the first failure
-#   ci.sh packages           install the GPUI build packages that are missing
+#   ci.sh summary            print a Markdown table of every started job's result
+#   ci.sh packages [scripts] install the GPUI build packages that are missing,
+#                            or with scripts, only what the script suites need
 #   ci.sh rust               install rustup if needed and the pinned toolchain
 #   ci.sh vt-env             print the stored libghostty-vt's variables for
 #                            GITHUB_ENV, or fail when none is stored
@@ -23,8 +25,8 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 jobs=${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-jobs
 
-# OpenSSH runs the release verifier tests. GPUI links the windowing, font
-# and Vulkan libraries.
+# OpenSSH runs the release verifier tests and the client's SSH tests. GPUI
+# links the windowing, font and Vulkan libraries.
 packages="build-essential clang cmake pkg-config openssh-client
 libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
 libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxcb1-dev
@@ -146,6 +148,26 @@ cmd_wait() {
     return "$result"
 }
 
+# Reads only the status files, so it reports a job that a failed or skipped
+# wait step never printed.
+cmd_summary() {
+    printf '| Check | Result | Seconds |\n| --- | --- | ---: |\n'
+    for log in "$jobs"/*.log; do
+        [ -f "$log" ] || continue
+        name=${log##*/}
+        name=${name%.log}
+        seconds=
+        if [ -f "$jobs/$name.status" ]; then
+            read -r status seconds <"$jobs/$name.status" || return
+            if [ "$status" -eq 0 ]; then result=passed; else result="failed (exit $status)"; fi
+        else
+            result='did not finish'
+        fi
+        # shellcheck disable=SC2016
+        printf '| `%s` | %s | %s |\n' "$name" "$result" "$seconds"
+    done
+}
+
 apt_mirror=https://us.archive.ubuntu.com/ubuntu
 # The offline test points this at fixtures instead of the host's files.
 apt_dir=${APT_DIR:-/etc/apt}
@@ -201,7 +223,16 @@ fetch_packages() {
     return "$status"
 }
 
+# The script suites need OpenSSH for the release verifier tests and a C
+# toolchain for the native cache test's Cargo build, not the GPUI libraries.
+script_packages="build-essential openssh-client"
+
 cmd_packages() {
+    case ${1:-} in
+    '') ;;
+    scripts) packages=$script_packages ;;
+    *) exit 2 ;;
+    esac
     missing=
     for package in $packages; do
         state=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) || state=
@@ -351,7 +382,7 @@ cmd_target_build_jobs() {
 }
 
 [ $# -gt 0 ] || {
-    sed -n '2,20s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0" >&2
     exit 2
 }
 command=$1
@@ -366,7 +397,14 @@ wait)
     [ $# -ge 1 ] || exit 2
     cmd_wait "$@"
     ;;
-packages) cmd_packages ;;
+summary)
+    [ $# -eq 0 ] || exit 2
+    cmd_summary
+    ;;
+packages)
+    [ $# -le 1 ] || exit 2
+    cmd_packages "$@"
+    ;;
 rust) cmd_rust ;;
 vt-env) cmd_vt_env ;;
 vendor-mtimes) cmd_vendor_mtimes ;;
@@ -381,7 +419,7 @@ target-build-jobs)
     cmd_target_build_jobs "$1"
     ;;
 *)
-    sed -n '2,20s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0" >&2
     exit 2
     ;;
 esac
