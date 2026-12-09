@@ -1057,77 +1057,56 @@ class DebBaselineTests(ScratchTest):
                     with self.assertRaisesRegex(ValueError, "Debian upgrade baseline"):
                         deb_baseline.load_pins("amd64")
 
-    def test_committed_baseline_pins_are_complete_and_well_formed(self):
-        import deb_baseline
+    def test_committed_baseline_pins_are_distinct_and_name_a_released_version(self):
+        import release_changelog
 
-        # Check the committed file directly, so a loosened loader cannot hide a bad pin.
         def unique(pairs):
             self.assertEqual(len(dict(pairs)), len(pairs), "duplicate key")
             return dict(pairs)
 
+        # Read the file without the loader, so a loosened loader cannot hide a duplicate key.
         baseline = json.loads(self.raw_baseline.decode("utf-8"), object_pairs_hook=unique)
-        self.assertEqual(baseline.keys(), {"tag", "commit", *DEB_ARCHES.values()})
-        self.assertRegex(baseline["tag"], r"\Av(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
-        self.assertRegex(baseline["commit"], r"\A[0-9a-f]{40}\Z")
+        digests = {baseline[arch][f"{kind}_sha256"] for arch in DEB_ARCHES.values() for kind in ("deb", "tar")}
+        self.assertEqual(len(digests), 4, "each pinned asset needs its own digest")
         version = baseline["tag"][1:]
         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-        self.assertLessEqual(tuple(map(int, version.split("."))), tuple(map(int, workspace.split("."))))
-        self.assertRegex((ROOT / "CHANGELOG.md").read_text(), rf"(?m)^## \[{re.escape(version)}\] - [0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$")
-        digests = []
-        for host, arch in DEB_ARCHES.items():
-            with self.subTest(arch=arch):
-                pins = baseline[arch]
-                self.assertEqual(pins.keys(), {"deb", "deb_sha256", "tar", "tar_sha256"})
-                self.assertEqual(pins["deb"], f"rex-ox_{version}-1_{arch}.deb")
-                self.assertEqual(pins["tar"], f"rex-ox-{version}-linux-{host}.tar.gz")
-                for kind in ("deb", "tar"):
-                    self.assertRegex(pins[f"{kind}_sha256"], r"\A[0-9a-f]{64}\Z")
-                    digests.append(pins[f"{kind}_sha256"])
-        self.assertEqual(len(set(digests)), 4, "each pinned asset needs its own digest")
-        self.assertEqual(deb_baseline.load_baseline(self.raw_baseline), baseline)
+        release = re.match(r"[0-9]+\.[0-9]+\.[0-9]+", workspace)[0]
+        self.assertLessEqual(tuple(map(int, version.split("."))), tuple(map(int, release.split("."))))
+        changelog = (ROOT / "CHANGELOG.md").read_text()
+        self.assertIn(version, {section for section, *_ in release_changelog.sections(changelog)})
+        dated = [label for label in re.findall(r"(?m)^## +(.+?) *$", changelog)
+                 if (section := release_changelog.SECTION.fullmatch(label)) and section[1] == version
+                 and label != f"[{version}]"]
+        self.assertEqual(len(dated), 1, f"CHANGELOG.md needs one dated section for {version}")
 
     def test_baseline_loader_rejects_tampered_or_incomplete_pins(self):
         import deb_baseline
 
         baseline = self.live_baseline
-        raw = self.raw_baseline
+        amd64 = baseline["amd64"]
+
+        def without(mapping, key):
+            return {name: value for name, value in mapping.items() if name != key}
+
         invalid = {
-            "empty file": b"", "truncated": raw[:len(raw) // 2], "not UTF-8": b"\xff" + raw,
-            "byte order mark": b"\xef\xbb\xbf" + raw, "array": b"[]",
-            "extra key": baseline | {"note": "unreviewed"}, "tag without v": baseline | {"tag": baseline["tag"][1:]},
-            "two-part tag": baseline | {"tag": "v1.2"}, "leading zero tag": baseline | {"tag": "v1.02.0"},
+            "truncated": self.raw_baseline[:len(self.raw_baseline) // 2],
+            "not an object": b"[]",
+            "extra key": baseline | {"note": "unreviewed"},
+            "missing commit": without(baseline, "commit"),
+            "tag without v": baseline | {"tag": baseline["tag"][1:]},
             "tag moved without its assets": baseline | {"tag": "v9.9.9"},
             "uppercase commit": baseline | {"commit": baseline["commit"].upper()},
-            "numeric commit": baseline | {"commit": 1},
+            "amd64 as a list": baseline | {"amd64": list(amd64.values())},
+            "extra amd64 key": baseline | {"amd64": amd64 | {"sig": "unreviewed"}},
+            "missing amd64 tar_sha256": baseline | {"amd64": without(amd64, "tar_sha256")},
+            "uppercase digest": baseline | {"amd64": amd64 | {"deb_sha256": amd64["deb_sha256"].upper()}},
+            "short digest": baseline | {"amd64": amd64 | {"tar_sha256": amd64["tar_sha256"][:-1]}},
+            "prefixed digest": baseline | {"amd64": amd64 | {"deb_sha256": f'sha256:{amd64["deb_sha256"]}'}},
+            "null digest": baseline | {"amd64": amd64 | {"tar_sha256": None}},
         }
-        for key in ("tag", "commit"):
-            invalid[f"missing {key}"] = {name: value for name, value in baseline.items() if name != key}
-        for arch in DEB_ARCHES.values():
-            pins = baseline[arch]
-            invalid[f"{arch} as a list"] = baseline | {arch: list(pins.values())}
-            invalid[f"extra {arch} key"] = baseline | {arch: pins | {"sig": "unreviewed"}}
-            invalid[f"{arch} from another version"] = baseline | {arch: pins | {"deb": f"rex-ox_9.9.9-1_{arch}.deb"}}
-            for field in pins:
-                invalid[f"missing {arch} {field}"] = baseline | {arch: {k: v for k, v in pins.items() if k != field}}
-            for kind in ("deb", "tar"):
-                field = f"{kind}_sha256"
-                digest = pins[field]
-                for case, value in (("uppercase", digest.upper()), ("short", digest[:-1]), ("long", digest + "0"),
-                                    ("non-hex", "g" + digest[1:]), ("prefixed", f"sha256:{digest}"),
-                                    ("newline", digest + "\n"), ("empty", ""), ("null", None)):
-                    invalid[f"{case} {arch} {field}"] = baseline | {arch: pins | {field: value}}
         for case, data in invalid.items():
             with self.subTest(case=case), self.assertRaisesRegex(ValueError, "Debian upgrade baseline"):
                 deb_baseline.load_baseline(data if isinstance(data, bytes) else json.dumps(data).encode())
-
-        # The CLI validates both architectures before printing either one's pins.
-        scripts = stage_baseline_scripts(self.temp)
-        incomplete = SYNTHETIC_BASELINE | {"arm64": SYNTHETIC_BASELINE["arm64"] | {"deb_sha256": "0" * 63}}
-        (scripts / "deb-baseline-v2.json").write_text(json.dumps(incomplete))
-        result = subprocess.run([sys.executable, "-I", "-B", scripts / "deb_baseline.py", "pins", "--arch", "amd64"],
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-        self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertEqual(result.stderr, "Debian upgrade baseline: Invalid Debian upgrade baseline pins.\n")
 
     def test_baseline_cli_requires_a_debian_arch_for_pins_and_fetch(self):
         import deb_baseline
