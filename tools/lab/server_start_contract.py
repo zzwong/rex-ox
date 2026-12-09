@@ -387,9 +387,26 @@ def file_identity(path):
     return info.st_ino, info.st_mtime_ns, info.st_ctime_ns, digest(path)
 
 
+def same_entry(name, path):
+    """Whether a socket bound as `name` names the same directory entry as
+    `path`. The table keeps the spelling the server bound with, so folders
+    reached through a symlink or bind mount are compared by inode, as the app
+    does."""
+    if name == str(path):
+        return True
+    if not os.path.isabs(name) or os.path.basename(name) != path.name:
+        return False
+    try:
+        bound, mine = os.stat(os.path.dirname(name)), os.stat(path.parent)
+    except OSError:
+        return False
+    return (bound.st_dev, bound.st_ino) == (mine.st_dev, mine.st_ino)
+
+
 def listen_count(path):
-    return sum(line.split(maxsplit=7)[7:] == [str(path)] and line.split()[3] == '00010000'
-               for line in Path('/proc/net/unix').read_text().splitlines()[1:])
+    return sum(line.split()[3] == '00010000' and same_entry(name[0], path)
+               for line in Path('/proc/net/unix').read_text().splitlines()[1:]
+               if (name := line.split(maxsplit=7)[7:]))
 
 
 def inode(path):

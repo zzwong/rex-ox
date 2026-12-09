@@ -469,6 +469,21 @@ class PlaceholderGuardTests(unittest.TestCase):
                 probe.connect(str(self.path))
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['server.sock'])
 
+    def test_unlinked_listener_bound_through_a_symlinked_folder_refuses(self):
+        real = self.root / 'real'
+        real.mkdir()
+        (self.root / 'link').symlink_to(real)
+        path = real / 'server.sock'
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(self.root / 'link' / 'server.sock'))
+            server.listen()
+            path.unlink()
+            self.assertEqual(contract.listen_count(path), 1)
+            result = contract.placeholder_start(path, self.launch, dict(os.environ), timeout=5)
+        self.assertEqual((result['refused'], result['error']), (True, 'unlinked listener'))
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(os.path.lexists(path))
+
     def test_guarded_report_from_a_separate_process(self):
         report = self.root / 'report.json'
         run = subprocess.run([sys.executable, '-I', '-B', '-c', contract.GUARD_ENTRY, str(LAB_TOOLS), str(report),
