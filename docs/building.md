@@ -142,12 +142,13 @@ uses Cargo's incremental builds. Clippy runs beside the tests in
 `target/clippy/` (about 2 GiB); with `CARGO_TARGET_DIR` set, it uses a
 `clippy/` subdirectory there instead. The script tests run beside both.
 With eight or more CPUs (as `nproc` reports), the installer tests, the
-generation tests and the enrollment tests each run as their own job, apart
-from the other release script tests. Their logs appear as
-`release-script-test:core`, `release-script-test:install`,
-`release-generations:generations` and `release-generations:enrollment`.
-When `REX_TEST_DATA_MOUNT` is set, the generation and enrollment tests run
-one after the other in `release-generations`, because both fill that mount.
+generation and updater tests, and the enrollment tests each run as their own
+job, apart from the other release script tests. Their logs appear as
+`release-script-test:install`, `release-generations:generations` and
+`release-generations:enrollment`, and the rest appear as
+`release-script-test:core`. When `REX_TEST_DATA_MOUNT` is set, the
+generation and enrollment tests run one after the other in
+`release-generations`, because both fill that mount.
 Use `CARGO_BUILD_JOBS` to limit jobs per build on a shared or low-memory
 machine. To use the optional caches for one run:
 

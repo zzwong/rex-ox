@@ -736,6 +736,7 @@ fi
     def test_split_local_steps_run_every_program_once_and_report_failures(self):
         for name, script in (("release-script-test:install", "scripts/test-install.py"),
                              ("release-generations:generations", "scripts/test-release-generations.py"),
+                             ("release-generations:generations", "scripts/test-release-update.py"),
                              ("release-generations:enrollment", "scripts/test-release-enrollment.py")):
             with self.subTest(step=name):
                 result, _ = self.run_local_checks(cpus=32, fail_python=script)
@@ -749,9 +750,10 @@ fi
         self.assertIn("if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi", together)
         self.assertEqual(together.count("scripts/test-install.py"), 1)
         self.assertIn("python3 -I -B scripts/test-install.py", body("release-script-test:install"))
-        both = body("release-generations")
-        self.assertIn(body("release-generations:generations").strip(), both)
-        self.assertIn(body("release-generations:enrollment").strip(), both)
+        def programs(name):
+            return [line.strip() for line in body(name).splitlines() if line.strip()]
+        self.assertCountEqual(programs("release-generations:generations") + programs("release-generations:enrollment"),
+                              programs("release-generations"))
 
     def test_scoped_local_checks_use_the_ci_steps(self):
         for scope, steps, commands in (
