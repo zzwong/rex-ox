@@ -59,7 +59,8 @@ fn only_this_computers_default_socket_qualifies() {
     assert_eq!(default_endpoint(&default, &default), Some(PathBuf::from(&default)));
     assert_eq!(default_endpoint(&format!("unix://{default}"), &default), Some(PathBuf::from(&default)));
     let custom = "/run/user/4242/lab-alpha/custom.sock";
-    for endpoint in [custom, "unix:///run/user/4242/other.sock", "https://build-01.example.invalid", "ssh://lab-alpha"] {
+    for endpoint in [custom, "unix:///run/user/4242/other.sock", "https://build-01.example.invalid", "ssh://lab-alpha"]
+    {
         assert_eq!(default_endpoint(endpoint, &default), None, "{endpoint}");
     }
     // A REX_SOCKET launch makes another socket This Computer.
@@ -147,12 +148,19 @@ async fn only_a_listed_build_and_revision_qualify() {
         (r#"{"rex_version": "1.0.1", "api_revision": 31}"#, Ok("1.0.1")),
         (r#"{"rex_version": "1.0.2-snapshot.3099", "api_revision": 39}"#, Ok("1.0.2-snapshot.3099")),
         (r#"{"rex_version": "1.0.1", "api_revision": 30}"#, Err(Unavailable::Unqualified("1.0.1".into()))),
-        (r#"{"rex_version": "0.1.0-snapshot.2819", "api_revision": 30}"#, Err(Unavailable::Unqualified("0.1.0-snapshot.2819".into()))),
+        (
+            r#"{"rex_version": "0.1.0-snapshot.2819", "api_revision": 30}"#,
+            Err(Unavailable::Unqualified("0.1.0-snapshot.2819".into())),
+        ),
         ("rex 1.0.1", Err(Unavailable::UnknownBuild)),
     ] {
         let fake = Fake::new(version);
         let result = identify_from(None, Some(fake.dir.path().as_os_str().to_owned())).await;
-        assert_eq!(result.as_ref().map(|launcher| launcher.build.as_str()).map_err(Clone::clone), expected, "{version}");
+        assert_eq!(
+            result.as_ref().map(|launcher| launcher.build.as_str()).map_err(Clone::clone),
+            expected,
+            "{version}"
+        );
         assert!(fake.launches().is_empty(), "identification never starts a server");
     }
 }

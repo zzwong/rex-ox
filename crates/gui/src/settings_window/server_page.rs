@@ -383,10 +383,11 @@ impl SettingsWindow {
     /// **No listener** result at This Computer's default socket can lead to an
     /// enabled button, and only once a qualified launcher is identified.
     fn offer_server_start(&mut self, cx: &mut Context<Self>) {
-        let this_computer =
-            server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).is_some();
-        let stopped =
-            matches!(self.server_state.load, ServerLiveLoad::Unavailable { reason: ServerCheckFailure::NoListener, .. });
+        let this_computer = server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).is_some();
+        let stopped = matches!(
+            self.server_state.load,
+            ServerLiveLoad::Unavailable { reason: ServerCheckFailure::NoListener, .. }
+        );
         self.server_state.start = if !this_computer {
             StartOffer::Unavailable(server_start::Unavailable::NotThisComputer)
         } else if !stopped {
@@ -405,10 +406,7 @@ impl SettingsWindow {
     fn identify_server_launcher(&mut self, socket: PathBuf, cx: &mut Context<Self>) {
         let seq = self.server_state.op_seq;
         let endpoint = self.server.local_endpoint.clone();
-        let rx = run_detached(
-            || Box::pin(server_start::identify()),
-            Err(server_start::Unavailable::UnknownBuild),
-        );
+        let rx = run_detached(|| Box::pin(server_start::identify()), Err(server_start::Unavailable::UnknownBuild));
         cx.spawn(async move |this, cx| {
             let result = rx.await.unwrap_or(Err(server_start::Unavailable::UnknownBuild));
             let _ = this.update(cx, |sw, cx| {
@@ -1661,7 +1659,9 @@ mod start_tests {
     use gpui_kit::{TestApp, TestAppWindow, WindowOptions};
 
     use super::*;
-    use crate::{server_start::Unavailable, settings::Settings, workspace::tests::with_test_clipboard_workspace_configured};
+    use crate::{
+        server_start::Unavailable, settings::Settings, workspace::tests::with_test_clipboard_workspace_configured,
+    };
 
     const FAKE_REX: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -1689,11 +1689,7 @@ exit 64
         })
     }
 
-    fn wait_for(
-        app: &mut TestApp,
-        window: &mut TestAppWindow<SettingsWindow>,
-        done: impl Fn(&SettingsWindow) -> bool,
-    ) {
+    fn wait_for(app: &mut TestApp, window: &mut TestAppWindow<SettingsWindow>, done: impl Fn(&SettingsWindow) -> bool) {
         for _ in 0..200 {
             app.run_until_parked();
             if window.read(|sw, _| done(sw)) {

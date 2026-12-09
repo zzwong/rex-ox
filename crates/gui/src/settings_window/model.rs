@@ -899,7 +899,10 @@ impl ServerCompatibility {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartOffer {
     Unavailable(server_start::Unavailable),
-    Ready { launcher: server_start::Launcher, socket: PathBuf },
+    Ready {
+        launcher: server_start::Launcher,
+        socket: PathBuf,
+    },
     Starting,
     /// A start that did not end with its own server answering. Only **Refresh**
     /// is offered until a status check finds no listener again.
