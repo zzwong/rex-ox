@@ -879,6 +879,38 @@ The run used preview.25 for r24 and snapshot.2819 pinned to r20, r25 and r27
 because snapshot.2683 and snapshot.2742 were unavailable. This does not change
 the documented qualification builds.
 
+A wider isolated run used `rex-gui` 1.3.0 from source with stable Rex
+Server 1.0.1 at r31, on X11 (Xvfb) and on headless GNOME Shell 51.1 Wayland.
+A pane printed the default colors, ANSI 0–15 and the 256-color ramp, and
+OSC 10 and 11 queries read the server-side defaults. On both backends,
+these cases updated the workspace, open Settings and the terminal
+defaults without a restart, each within the first screenshot after the
+write (under 0.7 s including capture):
+
+- switches between synthetic palettes, from `config.ghostty` and from
+  `config`, by name, light and dark pair, `~/` and absolute path, and
+  with direct colors over the theme
+- relative, `~/`, nested and optional includes
+- directory remove and rename along an include path, symlink swaps and
+  chains, atomic file replacement, and paths that appear later
+- recovery after a malformed color, incomplete pair, missing path,
+  missing theme name, broken include or deleted config; each kept the last
+  valid pair and showed a toast until fixed
+- a pinned slot, with the other slot following and **Following Ghostty**
+  resuming
+- **Change Theme** and theme editor previews staying on top until Escape,
+  Cancel or Enter
+- Auto, Light and Dark slot selection, with Auto driven through the lab's
+  private session bus
+
+Stopping a relay left the server-side defaults on the old palette until
+the client reconnected, then each block received one `set_theme`. A
+stalled relay delayed that delivery until the client replaced the
+connection. Not yet checked on a physical desktop: GNOME's own Auto
+appearance switch, including scheduled changes, KDE Plasma and other
+compositors, theme managers that generate Ghostty palettes, Flatpak
+portals, and timing on real hardware.
+
 A physical check on Omarchy passed on Hyprland 0.56.2 with `rex-gui` 0.1.11.
 With the dark theme slot following Ghostty, switching the theme from
 Omarchy's menu recolored the open workspace without a restart. A physical
