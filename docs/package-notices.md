@@ -108,13 +108,13 @@ The check covers the resolved workspace with default features, no target
 filter, and build and workspace dev dependencies included. It does not cover
 all of `Cargo.lock` or tell you what ships in a Linux package. In the initial
 review, `cargo metadata --locked --format-version 1` listed 892 packages;
-cargo-deny 0.22.0 evaluated 782, including all three workspace crates. Of
-those 782, `cbindgen`, `dwrote` and `webpki-root-certs` are checked but are
-outside the Linux normal release graphs. `option-ext` and both
-`webpki-roots` versions are in both Linux release inventories: keep the exact
-Corresponding Source instructions for `option-ext` and ship the CDLA agreement
-for the roots. `xxhash-rust` (BSL-1.0) enters both inventories through
-`notify`; ship its licence text. The 110 lock-only packages were not checked. One of them,
+cargo-deny 0.22.0 evaluated 769, including all three workspace crates. Of
+those 769, `cbindgen`, `dwrote` and `webpki-root-certs` are checked but are
+outside the Linux normal release graphs. `option-ext` and both `webpki-roots`
+versions are in both Linux release inventories: keep the exact Corresponding
+Source instructions for `option-ext` and ship the CDLA agreement for the
+roots. `xxhash-rust` (BSL-1.0) enters both inventories through `notify`; ship
+its licence text. The 123 lock-only packages were not checked. One of them,
 `libfuzzer-sys 0.4.13`, requires NCSA in addition to MIT or Apache-2.0. It is
 not in either Linux release inventory. Review it if it enters the checked
 graph rather than allowing NCSA across the workspace.

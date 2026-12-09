@@ -19,9 +19,9 @@ launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
 "notice snapshots" = "2865c6f3429876fd5697a7fed0587e63e0f0a44c9c2627968a6d34059475ed84"
 "accesskit_atspi_common 0.21.2" = "10c36768d386ae6cbc266c8e3c7aad012612b55088bc2706e0e6cca2bf1a6438"
 "gpui-base 0.13.0" = "7355de3f70a47a1cee5e3d4335cc4bfa87c7786bba731e5fc49a9a2dc567882f"
-"gpui-pre 0.3.16" = "90b27023630b58ff0e2281f75ba8565e962534c703c3a397e38cc39f5270e841"
+"gpui-pre 0.3.16" = "3b0d651ee0679fbd0b87921eae9381a0ce7411d35e29be95b2a59896794932b4"
 "gpui-pre-linux 0.3.16" = "1badd47fc83693de62db8f0cad0095373b68a72b946077ba68c0c707ef82d0d5"
-"gpui-pre-wgpu 0.3.16" = "60589dbbd1669ddcf348d6007cf14a3b47552b0247cfa9492cc1a8b8b1fd0eb1"
+"gpui-pre-wgpu 0.3.16" = "ff8632a350db4121669a54e4b3a0f2b756b0321ed27e1782f34add3b78b7ab93"
 
 # Exact published versions lacking a primary licence file. Cargo declares the
 # terms; use the standard text and retain any attributions in the archive.
@@ -45,6 +45,7 @@ launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
 # Licence texts and attributions from source releases or distribution records.
 [upstream]
 "aws-lc-sys 0.47.0" = ["aws-lc-sys-0.47.0-jitterentropy.txt"]
+"harfrust 0.12.0" = ["harfbuzz-COPYING.txt"]
 "harfrust 0.5.2" = ["harfrust-0.5.2-LICENSE.txt", "harfbuzz-COPYING.txt"]
 "rust-i18n-support 4.2.4" = ["rust-i18n-support-4.2.4-LICENSE.txt"]
 "seahash 4.1.0" = ["seahash-4.1.0-LICENSE.txt"]
