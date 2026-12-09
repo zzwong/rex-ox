@@ -4,8 +4,8 @@ import shlex
 import shutil
 import time
 
-from close_gate import CLOSE
-from lab import shot
+from close_gate import CLOSE, undo_note
+from lab import API_MAX_REVISION, shot, undo_close_args
 from ownership_audit import identity_tag
 from ownership_close import block_locations, observation
 from ownership_faults import Gate
@@ -42,15 +42,15 @@ def close_requests(lines):
             yield request
 
 
-def close_result(notes, preflight, tab, *, target_only):
+def close_result(notes, preflight, tab, revision, *, target_only):
     require(len(notes) == len(preflight) + 2 and notes[:-2] == preflight,
             "the Close Tab preflight changed before the close")
     request, reply = notes[-2:]
     method = next((m for m in CLOSE if reply in (f"reply {m} accepted", f"reply {m} rejected")), None)
     require(method is not None, "expected a reply to the actual GUI close")
     window = identity_tag(tab) if method == "session.close_window" else "-"
-    require(request == f"request {method} undoable=True tab={window}",
-            "expected one undoable close of the original target")
+    require(request == f"request {method} {undo_note(undo_close_args(revision))} tab={window}",
+            f"expected one close of the original target that Undo Close can restore at r{revision}")
     accepted = reply.endswith(" accepted")
     if target_only:
         require(accepted and method == "session.close_window", "Keep session did not accept an addressed tab close")
@@ -223,7 +223,8 @@ class GuiClose(TwoGui):
         if attach_peer:
             peer.call("session.attach", session_id=s)
         settings = {"last_tab_closing": "keep_session"} if target_only else None
-        pin = self.args.revision != 31
+        # Uncapped, a newer server would select a revision above the one asked for.
+        pin = self.args.revision != API_MAX_REVISION
         a.start(peer, s, settings_override=settings, pin=pin)
         command = self.fixtures["Q"].layout(self.lab.home)["block"]["options"]["command"]
         b.start(peer, s, startup_command=shlex.join(command) if late_tab else None,
@@ -280,12 +281,13 @@ class GuiClose(TwoGui):
             preflight.append(f"reply session.view {view}")
         a.wait(lambda: any(note.startswith(CLOSE_REPLIES) for note in gate.preflight()),
                "Close Tab mutation and reply")
-        method, accepted = close_result(gate.preflight(), preflight, tab, target_only=target_only)
+        method, accepted = close_result(gate.preflight(), preflight, tab, self.args.revision,
+                                        target_only=target_only)
         expected_close = [f"{method} session={identity_tag(s)}"]
         require(self.closes() == expected_close, "expected exactly one close of the original target")
         if not late_tab and not target_only:
             emit("final-view", actor="A", tree={"T": ["P"]}, revision=revision)
-        emit("close", actor="A", method=method, accepted=accepted, undoable=True)
+        emit("close", actor="A", method=method, accepted=accepted, undo=undo_note(undo_close_args(self.args.revision)))
 
         if target_only:
             self.verify_preserved(s, u, clients, new_tab)

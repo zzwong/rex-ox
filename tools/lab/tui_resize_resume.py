@@ -11,6 +11,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from lab import API_MAX_REVISION
 from ownership_gui import TIMEOUT, emit, fresh_lab
 from ownership_probe import ControlPeer, ProbeFailure, dedicated_server, require, single_block
 from ownership_tui import GuiLab, TerminalActor, executable
@@ -47,7 +48,8 @@ def run(lab, args, peer):
     peer.call("session.attach", session_id=session)
     actor = TerminalActor(lab, args)
     with ExitStack() as stack:
-        actor.start(stack, peer, session, size=(100, 20), cap_revision=args.revision in (20, 30))
+        # Uncapped, a newer server would select a revision above the one asked for.
+        actor.start(stack, peer, session, size=(100, 20), cap_revision=args.revision != API_MAX_REVISION)
 
         def line(prefix):
             return actor.wait(lambda end: next((row for row in grid_text(actor.pty.grid(end))
@@ -116,7 +118,7 @@ def main():
     parser.add_argument("name")
     for name in ("tui", "grid-bin", "rex"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--revision", type=int, choices=(20, 24, 27, 30, 31), required=True)
+    parser.add_argument("--revision", type=int, choices=(20, 24, 27, 30, *range(31, API_MAX_REVISION + 1)), required=True)
     args = parser.parse_args()
     args.tui, args.grid_bin = executable(args.tui), executable(args.grid_bin)
     lab = GuiLab(args.name)

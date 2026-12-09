@@ -10,7 +10,7 @@ from unittest.mock import patch
 LAB = Path(__file__).resolve().parent
 sys.path[:0] = [str(LAB), str(LAB / "hardware")]
 
-from close_gate import undoable  # noqa: E402
+from close_gate import undo_note  # noqa: E402
 from lab import API_MAX_REVISION, API_MIN_REVISION, undo_close_args  # noqa: E402
 
 FRONTENDS = ("tui_redraw", "renderer_startup", "ownership_gui", "ownership_probe", "ownership_close", "run")
@@ -52,8 +52,9 @@ class UndoCloseArgumentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 undo_close_args(revision)
 
-    def test_the_close_gate_counts_either_argument_as_undoable(self):
-        self.assertTrue(undoable({"undoable": True}))
-        self.assertTrue(undoable({"undoable_for_secs": 60}))
-        for payload in ({}, {"undoable": False}, {"undoable_for_secs": 0}):
-            self.assertFalse(undoable(payload))
+    def test_the_gate_names_the_argument_the_selected_revision_expects(self):
+        self.assertEqual(undo_note(undo_close_args(32)), "undoable=True")
+        self.assertEqual(undo_note(undo_close_args(33)), "undoable_for_secs=60")
+        self.assertEqual(undo_note({"undoable": False}), "undoable=False")
+        self.assertEqual(undo_note({}), "undoable=None")
+        self.assertNotEqual(undo_note({"undoable": True}), undo_note(undo_close_args(API_MAX_REVISION)))
