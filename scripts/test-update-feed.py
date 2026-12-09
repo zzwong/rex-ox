@@ -1247,7 +1247,7 @@ _writer = __import__('release_apply_update')
 _archive = _writer.CancellableOutput.write
 def fail_archive_write(self, data):
     _archive(self, data[:8])
-    raise OSError({errno.ENOSPC}, 'archive write failed')
+    raise OSError({errno.EIO}, 'archive write failed')
 _writer.CancellableOutput.write = fail_archive_write
 ''')
         self.assertEqual(self.apply(request, program=write_fault), {'kind': 'failed'})
