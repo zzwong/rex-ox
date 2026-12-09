@@ -5,6 +5,10 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+### Fixed
+
+- Hovering a tab's close button, in the toolbar or the sidebar, now turns it red like a pane's **Close** button. The **Close?** confirmation is unchanged.
+
 ## [1.2.0] - 2026-12-09
 
 ### Added

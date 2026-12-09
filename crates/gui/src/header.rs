@@ -348,6 +348,12 @@ fn header_ink(ink: Hsla, ground: Option<HeaderBackdrop>, minimum: f32) -> Hsla {
     if bg.ratio(light) > bg.ratio(dark) { light } else { dark }
 }
 
+/// The wash a hovered **Close** button paints at full hover, in
+/// `theme.danger`. The pane header and both tab close buttons share it.
+pub(crate) const CLOSE_HOVER_WASH: f32 = HOVER_WASH * DANGER_BOOST;
+const HOVER_WASH: f32 = 0.12;
+const DANGER_BOOST: f32 = 1.4;
+
 fn paint_button(
     btn: HeaderBtn,
     b: Bounds<Pixels>,
@@ -370,8 +376,8 @@ fn paint_button(
         ink = alpha(theme.accent, strength);
     }
     if look.hover > 0.001 || look.pressed {
-        let strength = if look.pressed { 0.22 } else { 0.12 * look.hover };
-        let (tone, strength) = if danger { (theme.danger, strength * 1.4) } else { (theme.text, strength) };
+        let strength = if look.pressed { 0.22 } else { HOVER_WASH * look.hover };
+        let (tone, strength) = if danger { (theme.danger, strength * DANGER_BOOST) } else { (theme.text, strength) };
         window.paint_quad(fill(b, alpha(tone, strength * look.fade)).corner_radii(px(6.0)));
         ground = ground.map(|bg| bg.with_wash(tone, strength));
     }
