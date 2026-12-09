@@ -5,6 +5,7 @@ use gpui_kit::{prelude::*, *};
 use super::{
     SettingsWindow,
     kit::{self, ButtonStyle, text_field_box},
+    search::AUTOMATIC_UPDATES_HELP,
 };
 use crate::{
     ABOUT_REX_OX, about,
@@ -64,6 +65,27 @@ impl SettingsWindow {
                         }),
                     ),
                     theme,
+                )
+                .into_any_element(),
+                crate::bounds::watching(
+                    self.row(
+                        "Check for updates automatically",
+                        Some(AUTOMATIC_UPDATES_HELP),
+                        self.toggle_switch(
+                            "general-automatic-updates",
+                            "Check for updates automatically",
+                            self.data.check_for_updates_automatically,
+                            theme,
+                            cx,
+                            cx.listener(|sw, _, _, cx| {
+                                sw.data.check_for_updates_automatically = !sw.data.check_for_updates_automatically;
+                                sw.save_and_notify(cx);
+                            }),
+                        )
+                        .map_element(|d| crate::bounds::watching(d, "general-automatic-updates")),
+                        theme,
+                    ),
+                    "general-check-for-updates",
                 )
                 .into_any_element(),
             ],

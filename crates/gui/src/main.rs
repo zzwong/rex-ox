@@ -363,6 +363,7 @@ fn main() -> Result<ExitCode> {
         if restarted && let Some(handle) = workspace::workspace_windows(cx).first() {
             let _ = handle.update(cx, |_, window, _| updates::restart::ready(window));
         }
+        updates::notice::install(initial_settings.check_for_updates_automatically, &handle, cx);
         // The local notification watcher signs in even when no workspace can open.
         notify::Notifier::install(&handle, local_server, &initial_settings, cx);
         if remote_control_migrated && let Some(window) = workspace::workspace_windows(cx).first() {

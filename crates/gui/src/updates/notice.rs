@@ -1,0 +1,306 @@
+//! A release notice that never changes the installed copy.
+
+use std::{collections::HashSet, fs, io, path::PathBuf, time::Duration};
+
+use gpui_kit::{prelude::*, *};
+use tokio::{runtime::Handle, task::AbortHandle};
+
+use super::{
+    install::{NoticeMethod, version},
+    listing::Release,
+};
+use crate::{
+    last_session, links,
+    workspace::{workspace_windows, write_explicit_clipboard},
+};
+
+mod poll;
+
+const FIRST_CHECK: Duration = Duration::from_secs(30);
+const UPDATE_COMMAND: &str = "curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update";
+
+struct Controller(Entity<Notice>);
+impl Global for Controller {}
+
+struct Notice {
+    runtime: Handle,
+    enabled: bool,
+    timer: Option<Task<()>>,
+    check: Option<CheckTask>,
+    offer: Option<Available>,
+    owner: Option<AnyWindowHandle>,
+    focus: FocusHandle,
+    dismissed_here: HashSet<String>,
+    #[cfg(test)]
+    fixture: Option<poll::Fixture>,
+}
+
+struct CheckTask {
+    abort: AbortHandle,
+    _delivery: Task<()>,
+}
+
+impl Drop for CheckTask {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+struct Available {
+    release: Release,
+    method: NoticeMethod,
+}
+
+impl Available {
+    fn actions(&self) -> &'static [Action] {
+        use self::Action::*;
+        match self.method {
+            NoticeMethod::InstallerCommand => &[WhatsNew, Copy, Later],
+            NoticeMethod::OriginalMethod => &[WhatsNew, Later],
+        }
+    }
+
+    fn copy_command(&self) -> Option<&'static str> {
+        (self.method == NoticeMethod::InstallerCommand).then_some(UPDATE_COMMAND)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    WhatsNew,
+    Copy,
+    Later,
+}
+
+impl Action {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::WhatsNew => "What's new",
+            Self::Copy => "Copy update command",
+            Self::Later => "Later",
+        }
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::WhatsNew => "update-notice-whats-new",
+            Self::Copy => "update-notice-copy",
+            Self::Later => "update-notice-later",
+        }
+    }
+}
+
+pub(crate) struct Card {
+    pub(crate) version: String,
+    pub(crate) detail: &'static str,
+    pub(crate) actions: &'static [Action],
+    pub(crate) focus: FocusHandle,
+}
+
+fn controller(cx: &App) -> Option<Entity<Notice>> {
+    cx.try_global::<Controller>().map(|global| global.0.clone())
+}
+
+pub(crate) fn install(enabled: bool, runtime: &Handle, cx: &mut App) {
+    let notice = cx.new(|cx| Notice {
+        runtime: runtime.clone(),
+        enabled: false,
+        timer: None,
+        check: None,
+        offer: None,
+        owner: None,
+        focus: cx.focus_handle(),
+        dismissed_here: HashSet::new(),
+        #[cfg(test)]
+        fixture: None,
+    });
+    cx.set_global(Controller(notice));
+    set_enabled(enabled, cx);
+    cx.on_window_closed(|cx, _| {
+        if let Some(notice) = controller(cx) {
+            notice.update(cx, |notice, cx| {
+                if notice.offer.is_some() {
+                    notice.owner = notice_window(notice.owner, cx);
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn set_enabled(enabled: bool, cx: &mut App) {
+    let Some(notice) = controller(cx) else { return };
+    notice.update(cx, |notice, cx| {
+        if notice.enabled == enabled {
+            return;
+        }
+        notice.enabled = enabled;
+        if enabled {
+            notice.schedule(FIRST_CHECK, cx);
+        } else {
+            notice.timer = None;
+            notice.check = None;
+            if notice.offer.take().is_some() {
+                notice.restore_focus(cx);
+                cx.refresh_windows();
+            }
+            notice.owner = None;
+        }
+    });
+}
+
+fn notice_window(owner: Option<AnyWindowHandle>, cx: &App) -> Option<AnyWindowHandle> {
+    let workspaces = workspace_windows(cx);
+    owner
+        .filter(|window| workspaces.iter().any(|ws| ws.window_id() == window.window_id()))
+        .or_else(|| workspaces.first().map(|ws| (*ws).into()))
+}
+
+pub(crate) fn card(window: AnyWindowHandle, cx: &App) -> Option<Card> {
+    let controller = controller(cx)?;
+    let notice = controller.read(cx);
+    let offer = notice.offer.as_ref()?;
+    if notice_window(notice.owner, cx)?.window_id() != window.window_id() {
+        return None;
+    }
+    Some(Card {
+        version: offer.release.version.clone(),
+        detail: match offer.method {
+            NoticeMethod::InstallerCommand => "Close Rex Ox, then run the update command in a terminal.",
+            NoticeMethod::OriginalMethod => "Update Rex Ox the same way you installed it.",
+        },
+        actions: offer.actions(),
+        focus: notice.focus.clone(),
+    })
+}
+
+/// Returns whether the displayed offer accepted the action.
+pub(crate) fn dispatch(window: AnyWindowHandle, action: Action, version: &str, cx: &mut App) -> bool {
+    let Some(notice) = controller(cx) else { return false };
+    notice.update(cx, |notice, cx| {
+        let Some(offer) = &notice.offer else { return false };
+        // Buttons from an older frame must not act on a different release.
+        if offer.release.version != version
+            || !offer.actions().contains(&action)
+            || notice_window(notice.owner, cx).is_none_or(|owner| owner.window_id() != window.window_id())
+        {
+            return false;
+        }
+        match action {
+            Action::WhatsNew => {
+                links::open(&offer.release.url, cx);
+            }
+            Action::Copy => {
+                let Some(command) = offer.copy_command() else { return false };
+                write_explicit_clipboard(command.into(), cx);
+            }
+            Action::Later => {
+                if let Err(error) = dismiss(version) {
+                    notice.dismissed_here.insert(version.to_owned());
+                    eprintln!("rex-gui: could not save the dismissed update: {error}");
+                }
+                notice.offer = None;
+                notice.owner = None;
+                cx.refresh_windows();
+            }
+        }
+        true
+    })
+}
+
+impl Notice {
+    fn restore_focus(&self, cx: &mut Context<Self>) {
+        let Some(owner) =
+            notice_window(self.owner, cx).and_then(|owner| owner.downcast::<crate::workspace::Workspace>())
+        else {
+            return;
+        };
+        let focus = self.focus.clone();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |workspace, window, cx| {
+                if focus.contains_focused(window, cx) {
+                    workspace.surface.focus.focus(window, cx);
+                }
+            });
+        });
+    }
+
+    fn schedule(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(delay);
+        self.timer = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |notice, cx| {
+                if notice.enabled {
+                    notice.check(cx);
+                }
+            });
+        }));
+    }
+
+    fn check(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        let fixture = self.fixture;
+        let worker = self.runtime.spawn(async move {
+            #[cfg(test)]
+            if let Some(fixture) = fixture {
+                return poll::check_fixture(fixture).await;
+            }
+            poll::check().await
+        });
+        let abort = worker.abort_handle();
+        self.check = Some(CheckTask {
+            abort,
+            _delivery: cx.spawn(async move |this, cx| {
+                let result = worker.await.unwrap_or_default();
+                let _ = this.update(cx, |notice, cx| {
+                    notice.check = None;
+                    if notice.enabled {
+                        if result.replace_offer {
+                            let was_visible = notice.offer.is_some();
+                            notice.offer = result.offer.filter(|offer| {
+                                let version = &offer.release.version;
+                                !notice.dismissed_here.contains(version) && !dismissed(version)
+                            });
+                            if was_visible && notice.offer.is_none() {
+                                notice.restore_focus(cx);
+                            }
+                            notice.owner = if notice.offer.is_some() {
+                                notice_window(notice.owner.or_else(|| cx.active_window()), cx)
+                            } else {
+                                None
+                            };
+                            if was_visible || notice.offer.is_some() {
+                                cx.refresh_windows();
+                            }
+                        }
+                        notice.schedule(result.next, cx);
+                    }
+                });
+            }),
+        });
+    }
+}
+
+fn dismissal_path(offered: &str) -> Option<PathBuf> {
+    version(offered)?;
+    Some(last_session::state_dir()?.join("dismissed-updates").join(offered))
+}
+
+fn dismissed(offered: &str) -> bool {
+    dismissal_path(offered).is_some_and(|path| path.is_file())
+}
+
+fn dismiss(offered: &str) -> io::Result<()> {
+    let path = dismissal_path(offered).ok_or_else(|| io::Error::other("could not locate the update state file"))?;
+    fs::create_dir_all(path.parent().unwrap())?;
+    // A marker per version lets two processes dismiss releases without overwriting each other.
+    match fs::File::create_new(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests;

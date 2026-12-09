@@ -327,6 +327,27 @@ fn saving_the_corner_preserves_other_edits_and_removes_the_key_at_default() {
 }
 
 #[test]
+fn automatic_update_check_opt_out_persists_without_overwriting_other_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let base = Settings::default();
+    fs::write(&path, r#"{"future_flag": true, "opacity": 0.85}"#).unwrap();
+
+    let off = Settings { check_for_updates_automatically: false, ..base.clone() };
+    let saved = off.save_changes_to_path(&base, &path).unwrap();
+    assert!(!saved.check_for_updates_automatically);
+    assert!(!Settings::load_from_path(&path).check_for_updates_automatically);
+    assert_eq!(
+        raw_settings(&path),
+        json!({"check_for_updates_automatically": false, "future_flag": true, "opacity": 0.85})
+    );
+
+    let reset = base.save_changes_to_path(&off, &path).unwrap();
+    assert!(reset.check_for_updates_automatically);
+    assert_eq!(raw_settings(&path), json!({"future_flag": true, "opacity": 0.85}));
+}
+
+#[test]
 fn fresh_and_sparse_profiles_use_defaults_but_saved_values_win() {
     let fresh = Settings::default();
     let built_in = crate::themes::Choice::default();

@@ -6,7 +6,9 @@ use crate::{
     icons::{IconName, compact, sized},
     motion::ease_out_cubic,
     settings::NotificationPosition,
+    settings_window::kit::{self, ButtonStyle},
     theme::{Theme, alpha, color},
+    updates::notice::{self, Action},
     workspace::Workspace,
 };
 
@@ -83,12 +85,14 @@ impl Workspace {
         let max_w = (viewport.width.as_f32() - 36.0).clamp(160.0, 640.0);
         let card = self.transfer_card(theme, now, animating, max_w, cx);
         let remote = self.remote_control_notices(theme, max_w);
+        let update = self.update_notice(theme, max_w, cx);
         self.prune_toast(now, TOAST);
         let Some(toast) = self.question_notices.toast.as_ref().or(self.toast.as_ref()) else {
             // A transfer's card on its own sits where a settled toast does.
             let (v_anchor, h_align) = toast_anchor(self.settings.notification_position, bars, 1.0);
-            return (card.is_some() || !remote.is_empty())
-                .then(|| notices(v_anchor, h_align).children(card).children(remote).into_any_element());
+            return (card.is_some() || !remote.is_empty() || update.is_some()).then(|| {
+                notices(v_anchor, h_align).children(card).children(remote).children(update).into_any_element()
+            });
         };
         let (shown, toast_animating) =
             toast_presentation(now.duration_since(toast.start), toast.host_switch_seq.is_some());
@@ -103,9 +107,10 @@ impl Workspace {
         };
         // Beside a transfer's card the toast only fades: the card keeps its
         // place, and the toast takes the next one in from the edge.
+        let settled = card.is_some() || update.is_some();
         let (v_anchor, h_align) =
-            toast_anchor(self.settings.notification_position, bars, if card.is_some() { 1.0 } else { shown });
-        let container = notices(v_anchor, h_align).children(card).children(remote);
+            toast_anchor(self.settings.notification_position, bars, if settled { 1.0 } else { shown });
+        let container = notices(v_anchor, h_align).children(card).children(remote).children(update);
         Some(
             container
                 .child(
@@ -196,6 +201,81 @@ impl Workspace {
                         }),
                 )
                 .into_any_element(),
+        )
+    }
+
+    fn update_notice(&self, theme: &Theme, max_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let card = notice::card(self.surface.window_handle, cx)?;
+        let message = format!("Rex Ox {} is available.", card.version);
+        let status = div()
+            .id("update-notice-status")
+            .role(Role::Status)
+            .aria_label(message.clone())
+            .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
+            .child(message);
+        let actions =
+            div().flex().flex_wrap().justify_end().gap(px(6.)).children(card.actions.iter().copied().map(|action| {
+                let version = card.version.clone();
+                let style = if action == Action::WhatsNew { ButtonStyle::Primary } else { ButtonStyle::Neutral };
+                kit::dialog_button(
+                    action.id(),
+                    action.label(),
+                    style,
+                    true,
+                    theme,
+                    cx.listener(move |ws, _, window, cx| {
+                        if notice::dispatch(window.window_handle(), action, &version, cx) {
+                            match action {
+                                Action::Copy => {
+                                    ws.toast("Copied update command.", false);
+                                    cx.notify();
+                                }
+                                Action::Later => ws.surface.focus.focus(window, cx),
+                                Action::WhatsNew => (),
+                            }
+                        }
+                    }),
+                )
+                .map_element(|button| {
+                    let focus = color(theme.text);
+                    crate::bounds::watching(
+                        button
+                            .focus_visible(move |button| button.border_color(focus))
+                            .debug_selector(move || action.id().into()),
+                        action.id(),
+                    )
+                })
+            }));
+        Some(
+            crate::bounds::watching(
+                div()
+                    .id("update-notice")
+                    .track_focus(&card.focus)
+                    .occlude()
+                    .max_w(px(max_w.min(360.)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(color(theme.raised))
+                    .border_1()
+                    .border_color(alpha(theme.accent, 0.45))
+                    .text_color(color(theme.text))
+                    .shadow(vec![BoxShadow {
+                        color: alpha(0x000000, 0.3),
+                        offset: point(px(0.), px(6.)),
+                        blur_radius: px(20.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .child(status)
+                    .child(div().text_color(color(theme.muted)).child(card.detail))
+                    .child(actions),
+                "update-notice",
+            )
+            .into_any_element(),
         )
     }
 }

@@ -1,4 +1,4 @@
-//! A per-install lock outside the release store.
+//! Per-user release-check locks outside the release store.
 
 use std::{fs::File, io, os::unix::fs::MetadataExt, path::Path};
 
@@ -19,7 +19,7 @@ pub(super) fn acquire(install_key: &str) -> io::Result<File> {
     acquire_in(install_key, Path::new("/var/tmp"), getuid().as_raw())
 }
 
-fn acquire_in(install_key: &str, parent: &Path, uid: u32) -> io::Result<File> {
+pub(super) fn acquire_in(install_key: &str, parent: &Path, uid: u32) -> io::Result<File> {
     let name = format!("rex-ox-update-{uid}");
     let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let parent = open(parent, directory, Mode::empty())?;

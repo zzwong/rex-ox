@@ -438,6 +438,13 @@ impl Settings {
             set_or_remove(map, key, value != default, value);
         }
 
+        set_or_remove(
+            map,
+            "check_for_updates_automatically",
+            self.check_for_updates_automatically != def.check_for_updates_automatically,
+            json!(self.check_for_updates_automatically),
+        );
+
         set_or_remove(map, "client_label", !self.client_label.is_empty(), json!(self.client_label));
         set_or_remove(map, "ssh_agent_socket", !self.ssh_agent_socket.is_empty(), json!(self.ssh_agent_socket));
         set_or_remove(map, "remote_control", self.remote_control != def.remote_control, json!(self.remote_control));

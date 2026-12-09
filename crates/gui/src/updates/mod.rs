@@ -4,6 +4,8 @@ pub(crate) mod apply;
 mod check;
 mod guard;
 mod install;
+mod listing;
+pub(crate) mod notice;
 pub(crate) mod restart;
 #[cfg(test)]
 pub(crate) mod test_feed;

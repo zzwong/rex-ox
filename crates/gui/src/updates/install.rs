@@ -21,6 +21,8 @@ use rustix::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
+mod notice_method;
+
 const PYTHON: &str = "/usr/bin/python3";
 const NIX_PYTHON: &str = "/run/current-system/sw/bin/python3";
 const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/install-status.py"));
@@ -383,6 +385,24 @@ enum Kind {
     Unmanaged,
     TarballV1,
     Generation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoticeMethod {
+    InstallerCommand,
+    OriginalMethod,
+}
+
+impl Kind {
+    fn notice_method(&self, has_command: impl FnOnce(&Self) -> bool) -> Option<NoticeMethod> {
+        match self {
+            Self::Dpkg | Self::Rpm | Self::Unknown | Self::Unmanaged => {
+                Some(if has_command(self) { NoticeMethod::InstallerCommand } else { NoticeMethod::OriginalMethod })
+            }
+            Self::Source | Self::Nix | Self::Flatpak => None,
+            _ => Some(NoticeMethod::OriginalMethod),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -853,6 +873,13 @@ impl Status {
         }
     }
 
+    pub(super) fn notice_method(&self) -> Option<NoticeMethod> {
+        if self.reason == Reason::SandboxIdentityUnknown {
+            return None;
+        }
+        self.kind.notice_method(notice_method::has_command)
+    }
+
     pub(crate) fn can_check(&self) -> bool {
         self.capabilities.update
     }
@@ -1000,6 +1027,31 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
             Some(cancelled),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn informational_checks_follow_the_install_kind() {
+        use Kind::*;
+        use NoticeMethod::*;
+        for kind in [Dpkg, Rpm, Unknown, Unmanaged] {
+            assert_eq!(kind.notice_method(|_| true), Some(InstallerCommand));
+            assert_eq!(kind.notice_method(|_| false), Some(OriginalMethod));
+        }
+        for kind in [Pacman, TarballV1, Generation] {
+            assert_eq!(kind.notice_method(|_| unreachable!()), Some(OriginalMethod));
+        }
+        for kind in [Source, Nix, Flatpak] {
+            assert_eq!(kind.notice_method(|_| unreachable!()), None);
+        }
+        let mut report = report();
+        report["kind"] = json!("unknown");
+        report["reason"] = json!("sandbox_identity_unknown");
+        report["recovery"] = json!("not_applicable");
+        report["capabilities"]["update"] = json!(false);
+        for field in ["identity", "path_shadowed", "running_version", "selected_version"] {
+            report[field] = Value::Null;
+        }
+        assert_eq!(decode(report.to_string().as_bytes()).unwrap().notice_method(), None);
     }
 
     #[test]

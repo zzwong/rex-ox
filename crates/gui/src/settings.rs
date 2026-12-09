@@ -1345,6 +1345,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "character_spacing_pct",
     "character_spacing_px",
     "character_spacing_unit",
+    "check_for_updates_automatically",
     "client_label",
     "color_scheme",
     "copy_animation",
@@ -1502,6 +1503,9 @@ pub struct Settings {
     /// A blocked tab alternates between its title and the program's message.
     pub animate_blocked_tabs: bool,
 
+    // General
+    pub check_for_updates_automatically: bool,
+
     // Server
     pub client_label: String,
     pub remote_control: bool,
@@ -1647,6 +1651,8 @@ impl Default for Settings {
             recent_paths: true,
             prefer_generated: true,
             animate_blocked_tabs: true,
+
+            check_for_updates_automatically: true,
 
             client_label: String::new(),
             ssh_agent_socket: String::new(),
@@ -1803,6 +1809,10 @@ impl Settings {
         s.recent_paths = v["recent_paths"].as_bool().unwrap_or(s.recent_paths);
         s.prefer_generated = v["prefer_generated"].as_bool().unwrap_or(s.prefer_generated);
         s.animate_blocked_tabs = v["animate_blocked_tabs"].as_bool().unwrap_or(s.animate_blocked_tabs);
+
+        if let Some(value) = v.get("check_for_updates_automatically") {
+            s.check_for_updates_automatically = value.as_bool() == Some(true);
+        }
 
         s.client_label = text("client_label").unwrap_or_default();
         s.ssh_agent_socket = text("ssh_agent_socket").unwrap_or_default();
