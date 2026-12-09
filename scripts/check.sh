@@ -80,6 +80,7 @@ run_step() {
         release-generations)
             python3 -I -B scripts/test-release-generations.py
             python3 -I -B scripts/test-release-enrollment.py
+            python3 -I -B scripts/test-release-update.py
             ;;
         linux-notices) python3 -I -B scripts/test-linux-notices.py ;;
         clippy) cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings ;;

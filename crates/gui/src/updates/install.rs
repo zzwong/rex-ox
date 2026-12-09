@@ -667,7 +667,8 @@ impl Identity {
                 || !self.selected_object.as_deref().is_some_and(|key| hex(key, 32))
                 || (self.object == self.selected_object && status.running_version != status.selected_version)
                 || (status.pending != Pending::Interrupted
-                    && (self.object != self.selected_object) != (status.reason == Reason::StaleRunningGeneration))
+                    && (self.object != self.selected_object) != (status.reason == Reason::StaleRunningGeneration)
+                    && !(self.is_production() && status.reason == Reason::ProductionEnrollment))
                 || !self
                     .selector
                     .as_ref()
@@ -699,10 +700,8 @@ impl Identity {
                             && *admitted == record.initial.admission_sha256))
                     && (!status.capabilities.update || record.discovery.is_some())
                     && (!record.is_production()
-                        || (self.object.as_deref() == initial_object
-                            && self.selected_object.as_deref() == initial_object
-                            && Some(floor.version.as_str()) == initial_version
-                            && floor.commit == record.initial.commit
+                        || Some(floor.version.as_str()) != initial_version
+                        || (floor.commit == record.initial.commit
                             && floor.archive_sha256 == record.initial.tarball_sha256
                             && floor.manifest_sha256 == record.initial.manifest_sha256))
                     && floor.arch == record.initial.arch
@@ -792,7 +791,8 @@ impl Status {
         }
         let interrupted = verified && self.pending == P::Interrupted;
         if !match self.actions.as_slice() {
-            [] => (!interrupted || production) && !(verified && self.pending == P::Unconfirmed),
+            // The installer, not the app, confirms or rolls back a production update.
+            [] => (!interrupted || production) && (production || !(verified && self.pending == P::Unconfirmed)),
             [Action::Recover] | [Action::Rollback] | [Action::Recover, Action::Rollback] => interrupted,
             [Action::Confirm] | [Action::Confirm, Action::Rollback] => verified && self.pending == P::Unconfirmed,
             _ => false,
@@ -836,8 +836,10 @@ impl Status {
             R::StaleRunningGeneration => {
                 known && self.kind == K::Generation && matches!(self.pending, P::None | P::Unconfirmed)
             }
-            R::ProductionEnrollment
-            | R::FixtureEnrollment
+            R::ProductionEnrollment => {
+                known && self.kind == K::Generation && verified && matches!(self.pending, P::None | P::Unconfirmed)
+            }
+            R::FixtureEnrollment
             | R::FixtureDiscoveryReady
             | R::DiscoveryNotApproved
             | R::DiscoveryUnavailable
@@ -1104,6 +1106,50 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         assert!(decode(value.to_string().as_bytes()).is_some());
         value["actions"] = json!(["--recover"]);
         value["capabilities"]["recover"] = json!(true);
+        assert!(decode(value.to_string().as_bytes()).is_none());
+    }
+
+    #[test]
+    fn updated_production_install_only_offers_manual_guidance() {
+        let initial = "c".repeat(32);
+        let updated = "b".repeat(32);
+        let mut value = report();
+        value["identity"]["enrollment"]["discovery"]["profile"] = json!("production");
+        value["reason"] = json!("production_enrollment");
+        value["capabilities"]["update"] = json!(false);
+
+        // Updated by the installer and not yet confirmed.
+        value["identity"]["object"] = json!(updated);
+        value["identity"]["selected_object"] = json!(updated);
+        value["identity"]["selected_admission_sha256"] = json!("b".repeat(64));
+        value["running_version"] = json!("1.2.4");
+        value["selected_version"] = json!("1.2.4");
+        value["pending"] = json!("unconfirmed");
+        let status = decode(value.to_string().as_bytes()).unwrap();
+        assert!(!status.can_check() && !status.can_keep() && !status.can_roll_back() && !status.needs_restart());
+        assert_eq!(status.commands().count(), 0);
+        value["actions"] = json!(["--confirm", "--rollback"]);
+        assert!(decode(value.to_string().as_bytes()).is_none());
+        value["actions"] = json!([]);
+        value["capabilities"]["update"] = json!(true);
+        assert!(decode(value.to_string().as_bytes()).is_none());
+        value["capabilities"]["update"] = json!(false);
+
+        // The first release is still running after the update.
+        value["identity"]["object"] = json!(initial);
+        value["running_version"] = json!("1.2.3");
+        let status = decode(value.to_string().as_bytes()).unwrap();
+        assert!(!status.needs_restart());
+        assert_eq!(status.selected_version(), None);
+
+        // Confirmed, then rolled back to the first release behind the newer floor.
+        value["pending"] = json!("none");
+        value["identity"]["selected_object"] = json!(initial);
+        value["identity"]["selected_admission_sha256"] = json!("a".repeat(64));
+        value["selected_version"] = json!("1.2.3");
+        assert!(decode(value.to_string().as_bytes()).is_some());
+        value["identity"]["effective_floor"]["version"] = json!("1.2.3");
+        value["identity"]["effective_floor"]["commit"] = json!("f".repeat(40));
         assert!(decode(value.to_string().as_bytes()).is_none());
     }
 

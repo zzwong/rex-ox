@@ -640,10 +640,11 @@ exec {shutil.which('install')} "$@"
         self.assertIn("An update was interrupted", status)
         self.assertIn("only for local testing with signed fixtures", " ".join(status.split()))
         releasing = (SCRIPTS.parent / "docs/releasing.md").read_text()
-        heading = "\n### Install a fresh tarball\n"
+        heading = "\n### Update an exact-tag install\n"
         self.assertIn(heading, releasing)
-        install_bin = re.split(r"\n#{1,3} ", releasing.split(heading, 1)[1], maxsplit=1)[0]
-        self.assertIn("There is no `latest`, update or migration mode.", " ".join(install_bin.split()))
+        update = re.split(r"\n#{1,3} ", releasing.split(heading, 1)[1], maxsplit=1)[0]
+        for command in ("--update", "--confirm", "--rollback", "--previous-bin", "--recover"):
+            self.assertIn(command, update)
 
     def test_enospc_rollback_uses_reserved_rename_and_read_only_fallback(self):
         self.release(A)
@@ -703,7 +704,7 @@ exec {shutil.which('install')} "$@"
             report = install_status.inspect(stream.fileno())
         self.assertEqual((report["kind"], report["pending"], report["reason"]),
                          ("unknown", "interrupted", "interrupted_install"))
-        self.assertIn("original trusted installer", report["guidance"])
+        self.assertIn("installer you last installed or updated with", report["guidance"])
         for field in ("identity", "running_version", "selected_version"):
             self.assertIsNone(report[field])
         self.assertEqual(report["capabilities"], {"update": False, "recover": False})

@@ -46,11 +46,14 @@ GUIDANCE = {
     "production_enrollment": "Check GitHub for a newer Linux release. This copy does not check for updates automatically.",
     "discovery_not_approved": "This build does not support the update policy for this copy. Use the original trusted installer.",
     "install_busy": "Wait for the installer to finish, then reopen this window.",
-    "interrupted_install": ("The install did not finish. Use the original trusted installer with your install paths to "
-                            "recover offline, or roll back if there is an earlier release."),
-    "invalid_enrollment": "Could not verify the install records. Use the original trusted installer with your install paths.",
-    "rescue_unverified": "The recovery script is missing or changed. Use the original trusted installer with your install paths.",
-    "unsupported_recovery": "This copy uses an unsupported recovery format. Use the original trusted installer with your install paths.",
+    "interrupted_install": ("The install did not finish. Use the trusted installer you last installed or updated with, and your install paths, "
+                            "to recover offline, or roll back if there is an earlier release."),
+    "invalid_enrollment": ("Could not verify the install records. Use the trusted installer you last installed or updated with, "
+                           "and your install paths."),
+    "rescue_unverified": ("The recovery script is missing or changed. Use the trusted installer you last installed or updated with, "
+                          "and your install paths."),
+    "unsupported_recovery": ("This copy uses an unsupported recovery format. Use the trusted installer you last installed or updated with, "
+                             "and your install paths."),
     "missing_receipt": "Could not identify this copy. Update it the same way you installed it.",
     "mixed_ownership": "Check which package owns these files. Do not install over them.",
     "nix_registration_unavailable": "Check this output through your local Nix installation.",
@@ -499,6 +502,9 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                     if not generations.same_record(floor, referenced.effective_floor):
                         raise ValueError(enrollment.BLOCKED)
                     evidence = referenced.evidence | {enrollment.ENROLLMENT}
+                    if initial["profile"] == "production":
+                        updates = production_admissions(install, record, initial, key, running,
+                                                        referenced.admissions, arch, evidence)
             except Refusal:
                 raise
             except (OSError, ValueError, RecursionError) as error:
@@ -511,23 +517,35 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
             }
             production = initial["profile"] == "production"
             if production:
-                if key != key_initial or view["object"] != key_initial:
+                if prep is not None and (key != key_initial or view["object"] != key_initial):
                     raise Refusal("invalid_enrollment")
-                origin = enrollment.origin_directory(key_initial)
-                evidence.update((origin, f"{origin}/{enrollment.ORIGIN_MANIFEST}", f"{origin}/{enrollment.ORIGIN_BUNDLE}"))
+                for object_key in {key_initial, *(updates if prep is None else ())}:
+                    origin = enrollment.origin_directory(object_key)
+                    evidence.update((origin, f"{origin}/{enrollment.ORIGIN_MANIFEST}",
+                                     f"{origin}/{enrollment.ORIGIN_BUNDLE}"))
             queries.require_unowned(install.store / name for name in sorted(evidence))
             identity.update(enrollment=record, enrollment_sha256=enrollment.record_digest(record),
-                            selected_admission_sha256=enrollment.record_digest(admitted), effective_floor={
-                                "version": floor["tag"][1:], "arch": floor["arch"], "commit": floor["commit"],
-                                "archive_sha256": floor["tarball_sha256"], "manifest_sha256": floor["manifest_sha256"],
-                            })
+                            selected_admission_sha256=enrollment.record_digest(admitted),
+                            effective_floor=floor_identity(floor))
             recovery = "verified"
             if production:
-                if interrupted:
+                # The clients cannot change a production install, so guidance
+                # names the installer commands instead of offering actions.
+                if prep is not None:
                     status["guidance"] = ("Use the original installer with your install paths to recover offline. "
                                           "There is no earlier release.")
+                elif interrupted:
+                    status["guidance"] = ("The update did not finish. Run install-release.sh --status with the "
+                                          "installer you updated with, then follow its advice.")
                 else:
                     reason = "production_enrollment"
+                    guidance = GUIDANCE["stale_running_generation"] + " " if view["object"] != key else ""
+                    if view["confirm"] is not None:
+                        guidance += ("Try both clients, then run install-release.sh --confirm to keep this release, "
+                                     "or --rollback to switch back.")
+                    else:
+                        guidance += GUIDANCE["production_enrollment"]
+                    status["guidance"] = guidance
             elif interrupted:
                 commands, status["guidance"] = enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch)
             elif view["confirm"] is not None:
@@ -567,6 +585,37 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
         status.update(kind="generation", reason=reason, running_version=running["version"],
                       selected_version=selected["version"], pending=pending)
         return identity
+
+
+def production_admissions(install, record, initial, key, running, admissions, arch, evidence):
+    """Check every update admission a production status names and return their object keys.
+
+    The views name the selected release, its floor, an undo or confirm
+    target, a cancelled update and a pending one. Updates come from the
+    installer, so each admitted release beyond the first must keep the
+    signed manifest and proof it was admitted with.
+    """
+    if key not in {initial["object"], *(admitted["object"] for admitted in admissions)}:
+        # A copy still running after later updates was admitted when it was installed.
+        admitted = enrollment.read_floor(install, {"version": running["version"], "digest": running["digest"]},
+                                         arch, record)
+        if admitted["object"] != key:
+            raise ValueError(enrollment.BLOCKED)
+        evidence.update((enrollment.admission_name(key), enrollment.floor_binding(admitted)[0],
+                         f"object-{key}/.files.json"))
+        admissions = (*admissions, admitted)
+    keys = set()
+    for admitted in admissions:
+        if admitted["object"] != initial["object"]:
+            enrollment.read_origin_snapshots(install, admitted)
+            keys.add(admitted["object"])
+    return keys
+
+
+def floor_identity(admitted):
+    """Describe the admission at the replay floor in the form compare_discovered reads."""
+    return {"version": admitted["tag"][1:], "arch": admitted["arch"], "commit": admitted["commit"],
+            "archive_sha256": admitted["tarball_sha256"], "manifest_sha256": admitted["manifest_sha256"]}
 
 
 def require_policy_binding(record, trust):
@@ -742,7 +791,8 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release
                       capabilities={"update": False, "recover": False})
     if status["reason"] == "invalid_install" and status["pending"] == "interrupted":
         status["guidance"] = GUIDANCE["interrupted_install"]
-    elif not status["actions"] and not (status["identity"] is not None and status["reason"] == "interrupted_install"):
+    elif not status["actions"] and not (status["identity"] is not None
+                                        and status["reason"] in ("interrupted_install", "production_enrollment")):
         status["guidance"] = GUIDANCE.get(status["reason"], status["guidance"])
     return status
 

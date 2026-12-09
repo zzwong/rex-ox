@@ -27,7 +27,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent
 GEN = runpy.run_path(str(SCRIPTS / "test-release-generations.py"))
 SIGNED = GEN["signed"]
-from recovery_release import recovery_bytes, render, reviewed_recovery_digests
+from recovery_release import module_sources, recovery_bytes, render, reviewed_recovery_digests
 from release_discovery_trust import DiscoveryTrust, DiscoveredRelease, discovery_policy_identity
 import release_enrollment as enrollment
 import release_generations as generations
@@ -466,7 +466,7 @@ class EnrollmentTests(unittest.TestCase):
                 self.assertEqual(status["capabilities"], {"update": False, "recover": False})
                 self.assertEqual(status["recovery"], "unverified")
                 self.assertEqual(status["actions"], [])
-                self.assertIn("original trusted installer", status["guidance"])
+                self.assertIn("installer you last installed or updated with", status["guidance"])
                 if failure == "missing":
                     self.rescue.write_bytes(rescue)
                     self.rescue.chmod(0o500)
@@ -1414,7 +1414,7 @@ class EnrollmentTests(unittest.TestCase):
                     self.assertEqual(status["recovery"], "unverified")
                     self.assertIsNone(status["identity"])
                     self.assertEqual(status["actions"], [])
-                    self.assertIn("original trusted installer", status["guidance"])
+                    self.assertIn("installer you last installed or updated with", status["guidance"])
                 result = self.offline("--recover", external=True, trace=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 trace = [line.removeprefix("after:").rsplit(":", 1)[0]
@@ -2002,6 +2002,49 @@ class ProductionEnrollmentTests(unittest.TestCase):
         self.assertEqual((policy["repository"], policy["workflow"]), (proofs["REPOSITORY"], proofs["WORKFLOW"]))
         self.assertEqual(enrollment.MAX_ORIGIN_BUNDLE, MAX_BUNDLE_BYTES)
 
+    def seal_release(self, version, label):
+        archive = self.root / f"{label}.tar.gz"
+        files = SIGNED["PAYLOAD_FIXTURE"](ARCH)
+        files["share/doc/rex-ox/README.md"] = (0o644, label.encode())
+        GEN["write_asset"](archive, f"rex-ox-{version}-linux-{ARCH}", files)
+        digests = {kind: "c" * 64 for kind in KINDS[ARCH]}
+        digests["tar"] = sha256(archive.read_bytes()).hexdigest()
+        manifest = encode_manifest(version=version, arch=ARCH, commit=GEN["COMMIT"], digests=digests,
+                                   min_glibc="2.17")
+        with archive.open("rb") as stream, self.managed.staging() as staging:
+            staged = payload.stage_payload(stream, staging, version=version, arch=ARCH)
+            generations.rewrite_launcher(staged, self.managed.bin)
+            key = self.managed.publish_object(staged, version, digests["tar"], ARCH, GEN["COMMIT"], exclusive=True)
+        origin = enrollment.Origin(f"v{version}", ARCH, GEN["COMMIT"], sha256(manifest).hexdigest(), digests["tar"])
+        return key, origin, manifest
+
+    def test_update_admissions_need_the_production_binding_and_a_newer_version(self):
+        with self.managed.open():
+            self.prepare()
+            self.recover()
+            record = enrollment.read_optional(self.managed, enrollment.ENROLLMENT)
+            older = f"{TAG[1:].rsplit('.', 1)[0]}.0"
+            self.assertLess(generations.version_key(older), generations.version_key(TAG[1:]))
+            policy = self.binding["policy_sha256"]
+            for label, version, policy_digest, production in (
+                ("accepted", GEN["B"], policy, True),
+                ("test profile", GEN["B"], policy, False),
+                ("other policy", GEN["B"], "f" * 64, True),
+                ("same version", TAG[1:], policy, True),
+                ("older version", older, policy, True),
+            ):
+                with self.subTest(label=label):
+                    key, origin, manifest = self.seal_release(version, label.replace(" ", "-"))
+                    snapshots = {"manifest": manifest, "bundle": self.bundle} if production else {}
+                    admitted = enrollment.admit(self.managed, key, origin, policy_digest, **snapshots)
+                    floor = {"version": version, "digest": origin.tarball_sha256}
+                    if label == "accepted":
+                        self.assertEqual(enrollment.read_floor(self.managed, floor, ARCH, record), admitted)
+                        continue
+                    with self.assertRaises(ValueError) as error:
+                        enrollment.read_floor(self.managed, floor, ARCH, record)
+                    self.assertEqual(str(error.exception), enrollment.BLOCKED)
+
     def test_origin_pair_is_durable_before_preparation(self):
         trace = []
         sync, rename = os.fsync, generations.rename_noreplace
@@ -2129,7 +2172,7 @@ verify.datetime = AfterExpiry
 
 if __name__ == "__main__":''')
         installer = self.root / "original.sh"
-        installer.write_bytes(render(template, inputs | status_sources(inputs)))
+        installer.write_bytes(render(template, inputs | status_sources(inputs) | module_sources(("release_update_feed",))))
         tools = self.root / "offline-tools"
         tools.mkdir()
         (tools / "python3").symlink_to(sys.executable)
@@ -2148,7 +2191,7 @@ if __name__ == "__main__":''')
         result = subprocess.run([self.managed.store / enrollment.RESCUE, "--status"], check=True, capture_output=True,
                                 text=True, env=env, timeout=5)
         self.assertIn(f"Selected release: {TAG}", result.stdout)
-        self.assertIn("Automatic update checks are not enabled.", result.stdout)
+        self.assertIn("To install a newer release, run install-release.sh --update.", result.stdout)
 
     def test_nonfixture_embedded_helper_refuses_changes(self):
         for files in ({}, {"discovery-identity.json": receipt_bytes(self.binding)}):

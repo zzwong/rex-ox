@@ -149,10 +149,8 @@ def prepare(install, expected, record, release, transport, cancelled):
         stage = install.store / stage.relative_to(Path(staging).parent)
         key = install.seal(stage, version, digest, arch, release.commit)
     require_bound(install, expected)
-    admitted = enrollment.admission(install, key, enrollment.Origin(
-        release.tag, arch, release.commit, release.manifest_sha256, digest), release.policy.policy_sha256)
-    enrollment.publish_record(install, enrollment.admission_name(key), admitted)
-    enrollment.publish_record(install, *enrollment.floor_binding(admitted))
+    enrollment.admit(install, key, enrollment.Origin(release.tag, arch, release.commit, release.manifest_sha256, digest),
+                     release.policy.policy_sha256)
     return key, floor
 
 

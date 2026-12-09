@@ -484,8 +484,8 @@ per-user tarball. Pass `--tarball` to choose a per-user install. Fedora
 Atomic uses a tarball by default. Tarball installs need the runtime
 libraries listed below. If both installed clients match the requested
 version, the installer skips the package download. It stops a tarball
-install if it finds an exact-tag install at those roots. Keep using the
-original installer for `--status` and recovery.
+install if it finds an exact-tag install at those roots. Use the
+exact-tag installer for updates, `--status` and recovery.
 A system package install leaves per-user files in place and warns if they
 take precedence on `PATH`.
 
@@ -588,8 +588,10 @@ private copy of the pinned bytes. The clients do not need Cosign.
 [cosign]: https://github.com/sigstore/cosign/releases/tag/v3.1.6
 
 For a fresh tarball install, continue to
-[Install a fresh tarball](#install-a-fresh-tarball). To verify a tarball
-offline or install an RPM or `.deb`, skip to
+[Install a fresh tarball](#install-a-fresh-tarball). To move an existing
+exact-tag install to a newer release, see
+[Update an exact-tag install](#update-an-exact-tag-install). To verify a
+tarball offline or install an RPM or `.deb`, skip to
 [Verify a Sigstore release offline](#verify-a-sigstore-release-offline).
 
 ### Install a fresh tarball
@@ -611,14 +613,15 @@ sh install-release.sh "$tag"
 The installer checks the manifest signature, package digest and glibc
 floor before installing both clients in `~/.local/bin` (or `REX_OX_BIN`).
 It puts the launcher, icons and legal files under `~/.local/share` (or
-`XDG_DATA_HOME`). There is no `latest`, update or migration mode. For a
-later release, choose different roots or back up and move the existing
-install first. See
-[Check install ownership](building.md#check-install-ownership).
+`XDG_DATA_HOME`). It does not take over an install made by another
+installer. Choose different roots, or back up and move that install
+first. See [Check install ownership](building.md#check-install-ownership).
 
-Keep the installer from the exact tag you installed or tried to install.
-Use the original bin and data roots. Check status first. Run recovery only
-if the first install stopped after preparation:
+Keep the installer you installed with, even if the install stopped
+partway, and use the original bin and data roots. After an update, use
+the installer you updated with instead. See
+[Update an exact-tag install](#update-an-exact-tag-install). Check status
+first. Run recovery only if the first install stopped after preparation:
 
 ```sh
 sh install-release.sh --status
@@ -627,6 +630,63 @@ sh install-release.sh --recover
 
 Neither command needs Cosign or a network connection, even after expiry.
 A first install has no previous release to roll back to.
+
+### Update an exact-tag install
+
+You can update an exact-tag install to a newer release in the same roots.
+This includes installs made with the `v1.1.0` and `v1.2.0` installers.
+Download `install-release.sh` as described above from a release whose
+`sh install-release.sh --help` lists `--update`. It needs the same
+prerequisites as a fresh install, including Python with `cryptography`,
+`curl`, and Cosign v3.1.6 on `PATH`. Use the same `REX_OX_BIN` and
+`XDG_DATA_HOME` as the first install:
+
+```sh
+sh install-release.sh --update
+```
+
+Without a tag, `--update` reads the latest release from the GitHub API.
+To choose a release, pass its tag: `--update vX.Y.Z`. The installer checks
+for Cosign and `cryptography` before it downloads anything. It verifies
+the new manifest the same way as a fresh install and checks its glibc
+floor. Then it downloads the package, checks its digest and runs both
+clients with `--version`. It installs the new release beside the selected
+one and switches to it.
+
+The installer refuses a release that is not newer than the newest release
+selected at these roots, including one you rolled back from. An
+interrupted update that you stop with `--rollback` also counts. A run
+that stops before it starts switching does not: it has only downloaded
+and checked the release, and `--update` can use that copy. If the release
+is already selected, nothing changes.
+
+Close and reopen both clients to try the new release. Then keep it or
+switch back to the previous release:
+
+```sh
+sh install-release.sh --confirm
+sh install-release.sh --rollback
+```
+
+Until you run one of them, `--update` refuses to start another update.
+Neither command needs Cosign or a network connection. `--rollback` also
+works after `--confirm`, until the next update. It does not restore
+settings or session state. If the disk is too full to switch back,
+`sh install-release.sh --previous-bin` prints the directory that holds the
+previous clients.
+
+If an update stops partway, `--status` reports that an update was
+interrupted. Run `--recover` to finish it, or `--rollback` to keep the
+earlier release. `--update` does not start another update until you do.
+
+Each install keeps the recovery script its first installer wrote in
+`.rex-ox-releases-v1`. The `v1.1.0` and `v1.2.0` installers, and the
+recovery scripts they wrote, cannot read an install after an update, even
+after `--rollback` to their own release. They stop without changing it.
+Use the installer you updated with for `--status`, `--confirm`,
+`--rollback` and `--recover`. After a rollback to 1.1.0 or 1.2.0,
+**About Rex Ox** in that version reports that it could not verify the
+install records.
 
 ### Verify a Sigstore release offline
 

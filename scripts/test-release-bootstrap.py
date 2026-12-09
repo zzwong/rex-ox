@@ -55,6 +55,27 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(outputs[0].read_bytes(), outputs[1].read_bytes())
 
+    def test_production_render_requires_the_exact_tag_signer_in_the_discovery_policy(self):
+        maker = runpy.run_path(SCRIPTS / "make-release-installer.py")
+        sources = self.directory / "sources"
+        (sources / "release").mkdir(parents=True)
+        for name in ("install-release.in.sh", "release/sigstore-trusted-root.json"):
+            (sources / name).write_bytes((SCRIPTS / name).read_bytes())
+        canonical = json.loads((SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes())
+        for changes in ({}, {"repository": "release-fixture/rex-ox"}, {"workflow": ".github/workflows/other.yml"},
+                        {"issuer": "https://issuer.example.invalid"}, {"ref_rule": "refs/heads/*"}):
+            with self.subTest(changes=changes):
+                data = (json.dumps(canonical | changes, sort_keys=True, indent=2) + "\n").encode()
+                (sources / "release/sigstore-discovery-v1.json").write_bytes(data)
+                binding = maker["PRODUCTION_DISCOVERY_BINDING"] | {"policy_sha256": sha256(data).hexdigest()}
+                with patch.dict(maker["production_installer"].__globals__,
+                                SCRIPTS=sources, PRODUCTION_DISCOVERY_BINDING=binding):
+                    if not changes:
+                        self.assertTrue(maker["production_installer"]().startswith(b"#!/bin/sh"))
+                        continue
+                    with self.assertRaisesRegex(ValueError, "does not name the exact-tag signing identity"):
+                        maker["production_installer"]()
+
     def test_canonical_policy_pins_exact_production_authority(self):
         root = (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes()
         self.assertEqual(sha256(root).hexdigest(), verify.PRODUCTION_ROOT_SHA256)
@@ -147,9 +168,10 @@ class BootstrapTests(unittest.TestCase):
     def test_public_commands_refuse_invalid_modes_tags_and_pipes(self):
         env = {"PATH": os.defpath}  # Verification must not need a home or install roots.
         raw = self.installer.read_bytes()
-        for invalid in (b"rehearsal-linux-", b"releases/latest", b"--enroll-installed", b"release_apply_update.py"):
+        for invalid in (b"rehearsal-linux-", b"--enroll-installed", b"release_apply_update.py"):
             self.assertNotIn(invalid, raw)
-        for args in ((), ("latest",), ("v01.0.1",), ("v1.0.0",), ("--update",), ("--rollback",),
+        for args in ((), ("latest",), ("v01.0.1",), ("v1.0.0",), ("--update", "latest"), ("--update", "v1.0.0"),
+                     ("--update", TAG, TAG), ("--rollback", TAG), ("--migrate",),
                      ("--verify-only", "latest", "/absent", "tar"), ("--verify-only", TAG, "/absent", "zip")):
             with self.subTest(args=args):
                 result = subprocess.run(["sh", self.installer, *args], capture_output=True, text=True, env=env)
