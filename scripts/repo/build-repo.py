@@ -75,7 +75,7 @@ class Package(NamedTuple):
     size: int
 
 
-def rfc2822(epoch):
+def rfc2822(epoch: float) -> str:
     # strftime would follow the process locale; apt expects English names.
     moment = datetime.fromtimestamp(epoch, timezone.utc)
     return (f"{DAYS[moment.weekday()]}, {moment.day:02d} {MONTHS[moment.month - 1]} {moment.year} "
@@ -388,7 +388,8 @@ def decompress(name, data):
         return lzma.decompress(data)
     if name.endswith(".zst"):
         try:
-            from compression import zstd
+            # Python 3.14 adds this module; ty checks against the 3.11 floor.
+            from compression import zstd  # ty: ignore[import-not-found]
         except ImportError:
             try:
                 result = subprocess.run(["zstd", "-dcq"], input=data, capture_output=True)
@@ -404,8 +405,14 @@ def decompress(name, data):
 def primary_locations(repodata):
     """Return [(xml:base, href, sha256)] for each package in repodata's primary.xml."""
     repomd = ElementTree.parse(repodata / "repomd.xml").getroot()
-    hrefs = [data.find("repo:location", REPO_NS).get("href")
-             for data in repomd.findall("repo:data", REPO_NS) if data.get("type") == "primary"]
+    hrefs = []
+    for data in repomd.findall("repo:data", REPO_NS):
+        if data.get("type") != "primary":
+            continue
+        location = data.find("repo:location", REPO_NS)
+        if location is None:
+            raise ValueError(f"{repodata}/repomd.xml has a primary entry without a location.")
+        hrefs.append(location.get("href"))
     if len(hrefs) != 1:
         raise ValueError(f"{repodata}/repomd.xml must name one primary file.")
     primary = ElementTree.fromstring(decompress(hrefs[0], (repodata.parent / hrefs[0]).read_bytes()))

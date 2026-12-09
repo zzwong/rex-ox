@@ -36,11 +36,11 @@ def _allows_tar_only(version, arch):
     return arch == "aarch64" and _version_key(version) <= _version_key("1.1.0")
 
 
-def manifest_name(version, arch):
+def manifest_name(version: str, arch: str) -> str:
     return f"rex-ox-{version}-linux-{arch}.manifest-v1.json"
 
 
-def deb_manifest_name(version, arch="amd64"):
+def deb_manifest_name(version: str, arch: str = "amd64") -> str:
     return f"rex-ox-{version}-linux-{arch}.deb-manifest-v1.json"
 
 
@@ -218,7 +218,7 @@ def _produce(output_dir):
     return path
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Write an unsigned manifest for one verified Linux release target.")
     parser.add_argument("output_dir", type=Path, help="existing directory outside target/release-assets")
     args = parser.parse_args()

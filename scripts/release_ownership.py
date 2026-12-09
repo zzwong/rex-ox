@@ -51,7 +51,7 @@ SYSTEM_TOOL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 MIGRATION = "Choose empty bin and data roots, or back up and move the existing Rex Ox files first."
 
 
-def absolute(path):
+def absolute(path: str | os.PathLike[str]) -> Path:
     return Path(os.path.abspath(path))
 
 
@@ -472,7 +472,7 @@ def warn_shadowing(bin_dir):
             print(f"note: {found} comes first on PATH for {name}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=absolute, help="bin root (defaults to the tarball install root)")
     parser.add_argument("--data", type=absolute, help="data root (defaults to XDG_DATA_HOME)")

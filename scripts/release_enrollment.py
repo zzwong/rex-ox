@@ -326,7 +326,7 @@ def admit(install, key, origin, policy_digest, *, manifest=None, bundle=None):
     if production and (type(manifest) is not bytes or type(bundle) is not bytes):
         raise ValueError(BLOCKED)
     admitted = admission(install, key, origin, policy_digest,
-                         bundle_sha256=sha256(bundle).hexdigest() if production else None)
+                         bundle_sha256=sha256(bundle).hexdigest() if bundle is not None else None)
     if production:
         validate_origin(install, admitted, verify=False)
         validate_origin_bytes(admitted, manifest, bundle)
@@ -491,7 +491,7 @@ def prepare(install, key, origin, policy_digest, rescue, *, discovery=None, migr
                        or not 0 < len(origin_manifest) <= MAX_ORIGIN_MANIFEST
                        or not 0 < len(origin_bundle) <= MAX_ORIGIN_BUNDLE):
         raise ValueError(BLOCKED)
-    bundle_digest = sha256(origin_bundle).hexdigest() if production else None
+    bundle_digest = sha256(origin_bundle).hexdigest() if origin_bundle is not None else None
     admitted = admission(install, key, origin, policy_digest, bundle_sha256=bundle_digest)
     validate_discovery(admitted, discovery)
     if production:

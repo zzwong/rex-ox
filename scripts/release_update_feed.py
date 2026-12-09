@@ -258,7 +258,7 @@ def _listing(data):
                 or not isinstance(tag, str) or len(tag) > 63 or not re.fullmatch(rf"v{VERSION}", tag)
                 or any(int(part) > (1 << 64) - 1 for part in tag[1:].split("."))
                 or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", published)
-                or datetime.fromisoformat(published) > datetime.now(timezone.utc) or not isinstance(assets, list)):
+                or datetime.fromisoformat(published).astimezone(timezone.utc) > datetime.now(timezone.utc) or not isinstance(assets, list)):
             raise ValueError
         names = {}
         for asset in assets:
@@ -327,6 +327,7 @@ def check(fd, expected, *, retain_for_publication=None, **inputs):
 
     def compare(install, record, selected, floor, policy):
         nonlocal result
+        assert release is not None  # check() passes compare only with a release
         try:
             comparison = compare_discovered(install, record, selected, floor, release, policy)
         except DiscoveryRefusal:
@@ -342,6 +343,7 @@ def check(fd, expected, *, retain_for_publication=None, **inputs):
 
     def capture(status, locks):
         if result["kind"] in ("available", "current") and matches(status):
+            assert retain_for_publication is not None  # passed only when set
             retain_for_publication(locks)
 
     latest = inspect(fd, **inputs, compare_release=compare if release is not None else None,

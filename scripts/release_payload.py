@@ -209,7 +209,7 @@ def stage_payload(archive, staging, *, version, arch):
     return destination
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="numeric X.Y.Z without a leading v")
     parser.add_argument("arch", choices=ELF_MACHINE)

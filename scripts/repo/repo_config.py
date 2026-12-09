@@ -18,14 +18,14 @@ def _unique_object(pairs):
     return result
 
 
-def read_json(path):
+def read_json(path: str | Path) -> object:
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
     except (UnicodeError, json.JSONDecodeError) as error:
         raise ValueError(f"{path} is not valid JSON: {error}") from None
 
 
-def version_key(tag):
+def version_key(tag: str) -> tuple[int, ...]:
     match = TAG.fullmatch(tag) if isinstance(tag, str) else None
     if match is None:
         raise ValueError(f"{tag!r} is not a release tag of the form vX.Y.Z.")

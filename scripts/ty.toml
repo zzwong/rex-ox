@@ -1,0 +1,11 @@
+# Type check for the Python modules the installer embeds and the update
+# helper runs, plus the package repository generator. Run it with
+# scripts/check.sh python-types. Python 3.11 is the oldest version the
+# installer accepts.
+[environment]
+python-version = "3.11"
+extra-paths = ["scripts"]
+
+[src]
+include = ["scripts/release_*.py", "scripts/repo/*.py"]
+exclude = ["scripts/release_discovery_proof_tests.py"]

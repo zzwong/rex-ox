@@ -926,7 +926,7 @@ def send_check_reply(channel, report, deadline):
         pass
 
 
-def main():
+def main() -> None:
     print(json.dumps(inspect(parse_args(None).exe_fd), sort_keys=True))
 
 
