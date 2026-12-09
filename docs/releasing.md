@@ -551,10 +551,11 @@ result with the same test the workflow runs:
 GH_TOKEN=$(gh auth token) bash scripts/repo/check-environment.sh
 ```
 
-It must print
-`repo-sign requires approval from one reviewer and admits only main and
-v* tags.` Do not add `REPO_SIGNING_SUBKEY` anywhere else. Repository and
-organization secrets would reach jobs that skip the approval.
+It must report that `repo-sign` requires approval from one reviewer. If
+it refuses, fix the rule it names under **Settings > Environments**.
+Leave **Prevent self-review** off so you can dispatch and approve. Do not
+add `REPO_SIGNING_SUBKEY` anywhere else. Repository and organization
+secrets would reach jobs that skip the approval.
 
 ### Create the archive key
 
@@ -620,9 +621,9 @@ step 1 and keep it offline until step 6.
 
    The `grep` count is the number of keys, `2` for a new key, and every
    key must be a version 4 Ed25519 key. The last command must print
-   `Signed and verified` with the three index paths. It runs the checks the signing job runs: the export holds no
-   primary secret key, needs no passphrase and signs as the certificate's
-   key.
+   `Signed and verified` with the three index paths. It runs the checks
+   the signing job runs: the export holds no primary secret key, needs no
+   passphrase and signs as the certificate's key.
 
 4. Protect the key with a passphrase and export the full secret key for
    the backups:
@@ -823,14 +824,15 @@ rm -rf -- "$GNUPGHOME"
 unset GNUPGHOME
 ```
 
-Advisory text, with the date, reason and new fingerprint filled in:
+Advisory text, with the date, the reason and the key's current fingerprint
+filled in:
 
 > **Rex Ox package repository key replaced.** On DATE we replaced the key
 > that signs the Rex Ox APT and DNF repositories because REASON. Until you
 > update the key, `apt update` and `dnf` report a signature error for the
-> Rex Ox repository and stop installing Rex Ox updates from it. `apt
-> update` can still exit with status 0, and `dnf` skips the repository.
-> Rex Ox already installed keeps working.
+> Rex Ox repository and stop installing Rex Ox updates from it.
+> `apt update` can still exit with status 0, and `dnf` skips the
+> repository. Rex Ox already installed keeps working.
 >
 > To update the key, rerun the installer:
 >
