@@ -1,0 +1,211 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index be97713..5cf8b2a 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -108,7 +108,7 @@ use gpui::{
+     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
+     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
+-    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
++    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowKind,
+     WindowParams, point, px, size,
+ };
+ use gpui_wgpu::{CompositorGpuHint, GpuContext};
+@@ -1220,11 +1220,10 @@ impl WaylandConnection {
+                             }
+                         }
+                     }
+-                    XDPEvent::ButtonLayout(layout_str) => {
++                    XDPEvent::ButtonLayout(layout) => {
+                         if let Some(client) = client.0.upgrade() {
+-                            let layout = WindowButtonLayout::parse(&layout_str).log_err();
+                             let mut client = client.borrow_mut();
+-                            client.common.borrow_mut().button_layout = layout;
++                            client.common.borrow_mut().button_layout = Some(layout);
+ 
+                             for window in client.windows.values_mut() {
+                                 window.set_button_layout();
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 1917fca..44f7bb4 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -68,7 +68,7 @@ use gpui::{
+     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
+     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
+     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
+-    RequestFrameOptions, ScrollDelta, TouchPhase, WindowButtonLayout, WindowParams,
++    RequestFrameOptions, ScrollDelta, TouchPhase, WindowParams,
+     WindowVisibility, point, px,
+ };
+ use gpui_wgpu::{CompositorGpuHint, GpuContext};
+@@ -686,9 +686,8 @@ impl X11Client {
+                                 window.window.set_appearance(appearance);
+                             }
+                         }
+-                        XDPEvent::ButtonLayout(layout_str) => {
+-                            let layout = WindowButtonLayout::parse(&layout_str).log_err();
+-                            client.with_common(|common| common.button_layout = layout);
++                        XDPEvent::ButtonLayout(layout) => {
++                            client.with_common(|common| common.button_layout = Some(layout));
+                             for window in client.0.borrow_mut().windows.values_mut() {
+                                 window.window.set_button_layout();
+                             }
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/window.rs b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+index b4c8420..7c6dee8 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+@@ -9,7 +9,7 @@ use gpui::{
+     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
+     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
+     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+-    WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
++    WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
+     px,
+ };
+ use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
+@@ -67,6 +67,11 @@ x11rb::atom_manager! {
+         _NET_WM_NAME,
+         _NET_WM_ICON,
+         _NET_WM_STATE,
++        _NET_WM_ALLOWED_ACTIONS,
++        _NET_WM_ACTION_MINIMIZE,
++        _NET_WM_ACTION_MAXIMIZE_HORZ,
++        _NET_WM_ACTION_MAXIMIZE_VERT,
++        _NET_WM_ACTION_FULLSCREEN,
+         _NET_WM_STATE_MAXIMIZED_VERT,
+         _NET_WM_STATE_MAXIMIZED_HORZ,
+         _NET_WM_STATE_FULLSCREEN,
+@@ -295,6 +300,7 @@ pub struct X11WindowState {
+     client_side_decorations_supported: bool,
+     decorations: WindowDecorations,
+     edge_constraints: Option<EdgeConstraints>,
++    window_controls: WindowControls,
+     pub handle: AnyWindowHandle,
+     last_insets: [u32; 4],
+     accesskit_adapter: Option<accesskit_unix::Adapter>,
+@@ -887,6 +893,7 @@ impl X11WindowState {
+                 decorations: WindowDecorations::Server,
+                 last_insets: [0, 0, 0, 0],
+                 edge_constraints: None,
++                window_controls: WindowControls::default(),
+                 accesskit_adapter: None,
+                 counter_id: sync_request_counter,
+                 last_sync_counter: None,
+@@ -1155,6 +1162,30 @@ impl X11WindowStatePtr {
+             }
+         } else if event.atom == state.atoms._GTK_EDGE_CONSTRAINTS {
+             self.set_edge_constraints(state)?;
++        } else if event.atom == state.atoms._NET_WM_ALLOWED_ACTIONS {
++            drop(state);
++            self.update_allowed_actions()?;
++        }
++        Ok(())
++    }
++
++    fn update_allowed_actions(&self) -> anyhow::Result<()> {
++        let mut state = self.state.borrow_mut();
++        let atoms = &state.atoms;
++        let reply = self.xcb.get_property(false, self.x_window, atoms._NET_WM_ALLOWED_ACTIONS,
++            xproto::AtomEnum::ATOM, 0, u32::MAX)?.reply()?;
++        let mut controls = WindowControls::default();
++        if let Some(values) = reply.value32().filter(|_| reply.type_ == u32::from(xproto::AtomEnum::ATOM)) {
++            let allowed: FxHashSet<_> = values.collect();
++            controls.minimize = allowed.contains(&atoms._NET_WM_ACTION_MINIMIZE);
++            controls.maximize = allowed.contains(&atoms._NET_WM_ACTION_MAXIMIZE_HORZ)
++                && allowed.contains(&atoms._NET_WM_ACTION_MAXIMIZE_VERT);
++            controls.fullscreen = allowed.contains(&atoms._NET_WM_ACTION_FULLSCREEN);
++        }
++        let changed = std::mem::replace(&mut state.window_controls, controls) != controls;
++        drop(state);
++        if changed {
++            self.set_button_layout();
+         }
+         Ok(())
+     }
+@@ -1539,6 +1570,10 @@ fn wake_frame_source(client: &X11ClientStatePtr, executor: &ForegroundExecutor,
+ }
+ 
+ impl PlatformWindow for X11Window {
++    fn window_controls(&self) -> WindowControls {
++        self.0.state.borrow().window_controls
++    }
++
+     fn bounds(&self) -> Bounds<Pixels> {
+         self.0.state.borrow().bounds
+     }
+diff --git a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
+index f0ab207..33bc235 100644
+--- a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
++++ b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ //! Provides a [calloop] event source from [XDG Desktop Portal] events
+ //!
+ //! This module uses the [ashpd] crate
+@@ -8,7 +10,7 @@ use calloop::{EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
+ use futures::future::BoxFuture;
+ use smol::stream::StreamExt;
+ 
+-use gpui::{BackgroundExecutor, Task, WindowAppearance};
++use gpui::{BackgroundExecutor, MAX_BUTTONS_PER_SIDE, Task, WindowAppearance, WindowButtonLayout};
+ 
+ pub enum Event {
+     WindowAppearance(WindowAppearance),
+@@ -16,7 +18,7 @@ pub enum Event {
+     CursorTheme(String),
+     #[cfg_attr(feature = "x11", allow(dead_code))]
+     CursorSize(u32),
+-    ButtonLayout(String),
++    ButtonLayout(WindowButtonLayout),
+     #[cfg_attr(feature = "x11", allow(dead_code))]
+     TextScaleFactor(f32),
+ }
+@@ -68,11 +70,12 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+         sender.send(Event::CursorSize(initial_size as u32))?;
+     }
+ 
+-    if let Ok(initial_layout) = settings
+-        .read::<String>("org.gnome.desktop.wm.preferences", "button-layout")
+-        .await
+-    {
+-        sender.send(Event::ButtonLayout(initial_layout))?;
++    const NS: &str = "org.gnome.desktop.wm.preferences";
++    const KEY: &str = "button-layout";
++    // Queue changes during the read, then deliver them after the snapshot.
++    let layout_changed = settings.receive_setting_changed_with_args::<String>(NS, KEY).await;
++    if let Ok(initial_layout) = settings.read::<String>(NS, KEY).await {
++        sender.send(button_layout(&initial_layout))?;
+     }
+ 
+     if let Ok(initial_scale) = settings
+@@ -114,14 +117,11 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+         }));
+     }
+ 
+-    if let Ok(mut button_layout_changed) = settings
+-        .receive_setting_changed_with_args("org.gnome.desktop.wm.preferences", "button-layout")
+-        .await
+-    {
++    if let Ok(mut button_layout_changed) = layout_changed {
+         let sender = sender.clone();
+         listeners.push(Box::pin(async move {
+             while let Some(layout) = button_layout_changed.next().await {
+-                sender.send(Event::ButtonLayout(layout?))?;
++                sender.send(button_layout(&layout?))?;
+             }
+             anyhow::Ok(())
+         }));
+@@ -222,6 +222,12 @@ fn text_scale_factor(value: f64) -> Option<f32> {
+     Some((value as f32).clamp(MIN_TEXT_SCALE_FACTOR, MAX_TEXT_SCALE_FACTOR))
+ }
+ 
++fn button_layout(raw: &str) -> Event {
++    // A supplied layout can contain only unsupported buttons, such as menu or spacer.
++    let empty = [None; MAX_BUTTONS_PER_SIDE];
++    Event::ButtonLayout(WindowButtonLayout::parse(raw).unwrap_or(WindowButtonLayout { left: empty, right: empty }))
++}
++
+ fn window_appearance_from_color_scheme(cs: ColorScheme) -> WindowAppearance {
+     match cs {
+         ColorScheme::PreferDark => WindowAppearance::Dark,

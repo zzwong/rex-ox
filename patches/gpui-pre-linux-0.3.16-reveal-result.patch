@@ -1,0 +1,245 @@
+diff --git a/vendor/gpui-pre-linux/src/gpui_linux.rs b/vendor/gpui-pre-linux/src/gpui_linux.rs
+index 04d9de0..2ba11fc 100644
+--- a/vendor/gpui-pre-linux/src/gpui_linux.rs
++++ b/vendor/gpui-pre-linux/src/gpui_linux.rs
+@@ -15,5 +15,5 @@ pub use linux::{
+     PaneClipboardSource, PaneClipboardValidation, current_platform,
+     current_platform_with_pane_clipboard, current_platform_with_startup_token, key_up_info,
+     last_key_altgr, last_key_altgr_text, last_key_code, last_key_held, last_key_info,
+-    last_key_shift, linux_platform,
++    last_key_shift, linux_platform, reveal_path_with_result,
+ };
+diff --git a/vendor/gpui-pre-linux/src/linux.rs b/vendor/gpui-pre-linux/src/linux.rs
+index 9823a9f..f4eeee0 100644
+--- a/vendor/gpui-pre-linux/src/linux.rs
++++ b/vendor/gpui-pre-linux/src/linux.rs
+@@ -27,7 +27,7 @@ pub use pane_clipboard::*;
+ pub(crate) use platform::*;
+ pub use platform::{
+     key_up_info, last_key_altgr, last_key_altgr_text, last_key_code, last_key_held,
+-    last_key_info, last_key_shift,
++    last_key_info, last_key_shift, reveal_path_with_result,
+ };
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) use text_system::*;
+diff --git a/vendor/gpui-pre-linux/src/linux/display_connection.rs b/vendor/gpui-pre-linux/src/linux/display_connection.rs
+index e0e187f..d3e6e67 100644
+--- a/vendor/gpui-pre-linux/src/linux/display_connection.rs
++++ b/vendor/gpui-pre-linux/src/linux/display_connection.rs
+@@ -9,7 +9,7 @@ use gpui::{
+ use super::WaylandConnection;
+ #[cfg(feature = "x11")]
+ use super::X11Connection;
+-use super::{HeadlessConnection, LinuxKeyboardLayout, PaneClipboardOffer};
++use super::{HeadlessConnection, LinuxKeyboardLayout, PaneClipboardOffer, platform::RevealResultSender};
+ 
+ /// Returns the display server `environment` selects among the windowed modes in `modes`:
+ /// Wayland, then X11.
+@@ -170,8 +170,8 @@ impl DisplayConnection {
+         dispatch!(self, connection => connection.open_uri(uri), headless => ())
+     }
+ 
+-    pub(crate) fn reveal_path(&self, path: PathBuf) {
+-        dispatch!(self, connection => connection.reveal_path(path), headless => ())
++    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<RevealResultSender>) {
++        dispatch!(self, connection => connection.reveal_path(path, result), headless => drop(result))
+     }
+ 
+     pub(crate) fn write_to_primary(&self, item: ClipboardItem) {
+diff --git a/vendor/gpui-pre-linux/src/linux/platform.rs b/vendor/gpui-pre-linux/src/linux/platform.rs
+index 17941e5..837b217 100644
+--- a/vendor/gpui-pre-linux/src/linux/platform.rs
++++ b/vendor/gpui-pre-linux/src/linux/platform.rs
+@@ -967,7 +967,8 @@ impl Platform for LinuxPlatform {
+     }
+ 
+     fn reveal_path(&self, path: &Path) {
+-        self.connection.borrow().reveal_path(path.to_owned());
++        let result = REVEAL_RESULT.take();
++        self.connection.borrow().reveal_path(path.to_owned(), result);
+     }
+ 
+     fn open_with_system(&self, path: &Path) {
+@@ -1268,40 +1269,76 @@ pub(super) fn open_uri_internal(
+     }
+ }
+ 
++pub(super) type RevealResultSender = smol::channel::Sender<bool>;
++
++thread_local! {
++    static REVEAL_RESULT: std::cell::Cell<Option<RevealResultSender>> = const { std::cell::Cell::new(None) };
++}
++
++/// Reveals a path through the current Linux backend and reports whether it
++/// was handled. Call from the input handler so Wayland can use its serial.
++/// A cancelled portal request is handled; a missing backend reports failure.
++pub fn reveal_path_with_result(cx: &gpui::App, path: &Path) -> impl Future<Output = bool> + use<> {
++    let (sender, receiver) = smol::channel::bounded(1);
++    // The App dispatches synchronously to LinuxPlatform. Pass the sender just
++    // for this call so the GPUI Platform trait and other callers stay unchanged.
++    struct ResetResult;
++    impl Drop for ResetResult {
++        fn drop(&mut self) {
++            REVEAL_RESULT.take();
++        }
++    }
++    REVEAL_RESULT.set(Some(sender));
++    let _reset = ResetResult;
++    cx.reveal_path(path);
++    async move { receiver.recv().await.unwrap_or(false) }
++}
++
+ #[cfg(any(feature = "x11", feature = "wayland"))]
+ pub(super) fn reveal_path_internal(
+     executor: BackgroundExecutor,
+     path: PathBuf,
+     activation_token: Option<String>,
+     environment: GraphicalEnvironment,
++    result: Option<RevealResultSender>,
+ ) {
+     executor
+         .spawn(async move {
+-            if let Some(dir) = File::open(path.clone()).log_err() {
+-                match ashpd::desktop::open_uri::OpenDirectoryRequest::default()
+-                    .activation_token(activation_token.clone().map(ashpd::ActivationToken::from))
+-                    .send(&dir.as_fd())
+-                    .await
+-                {
+-                    Ok(_) => return,
+-                    Err(e) => log::error!("Failed to open with dbus: {}", e),
+-                }
+-                let directory = if path.is_dir() {
+-                    path.as_path()
+-                } else {
+-                    path.parent().unwrap_or(Path::new(""))
+-                };
+-                run_open_commands(
+-                    directory.as_os_str(),
+-                    activation_token.as_deref(),
+-                    &environment,
+-                )
+-                .await;
++            let opened = try_reveal_path(&path, activation_token, &environment, result.is_some()).await;
++            if let Some(result) = result {
++                let _ = result.try_send(opened);
+             }
+         })
+         .detach();
+ }
+ 
++#[cfg(any(feature = "x11", feature = "wayland"))]
++async fn try_reveal_path(
++    path: &Path,
++    activation_token: Option<String>,
++    environment: &GraphicalEnvironment,
++    check_response: bool,
++) -> bool {
++    let Some(dir) = File::open(path).log_err() else {
++        return false;
++    };
++    let response = ashpd::desktop::open_uri::OpenDirectoryRequest::default()
++        .activation_token(activation_token.clone().map(ashpd::ActivationToken::from))
++        .send(&dir.as_fd())
++        .await
++        .and_then(|request| if check_response { request.response() } else { Ok(()) });
++    match response {
++        Ok(()) | Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => return true,
++        Err(e) => log::error!("Failed to open with dbus: {}", e),
++    }
++    let directory = if path.is_dir() {
++        path
++    } else {
++        path.parent().unwrap_or(Path::new(""))
++    };
++    run_open_commands(directory.as_os_str(), activation_token.as_deref(), environment).await
++}
++
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(super) fn is_within_click_distance(a: Point<Pixels>, b: Point<Pixels>) -> bool {
+     let diff = a - b;
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index 985518f..47db838 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -91,7 +91,8 @@ use crate::linux::{
+     altgr_from_xkb, capslock_from_xkb, clear_last_key_down, cursor_style_to_icon_names,
+     get_xkb_compose_state, is_within_click_distance, keystroke_from_xkb,
+     keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
+-    read_fd_with_timeout, record_key_down, reveal_path_internal, unshifted_utf32_from_xkb,
++    platform::RevealResultSender, read_fd_with_timeout, record_key_down, reveal_path_internal,
++    unshifted_utf32_from_xkb,
+     wayland::{
+         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
+         cursor::Cursor,
+@@ -580,7 +581,7 @@ pub(crate) enum PendingActivation {
+     /// URI to open in the web browser.
+     Uri(String),
+     /// Path to open in the file explorer.
+-    Path(PathBuf),
++    Path(PathBuf, Option<RevealResultSender>),
+     /// A window from ourselves to raise.
+     Window(ObjectId),
+ }
+@@ -1472,20 +1473,20 @@ impl WaylandConnection {
+         }
+     }
+ 
+-    pub(crate) fn reveal_path(&self, path: PathBuf) {
++    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<RevealResultSender>) {
+         let state = self.0.borrow();
+         if let (Some(activation), Some(context)) = (
+             state.globals.activation.clone(),
+             state.serial_tracker.activation_context(),
+         ) {
+             let token =
+-                activation.get_activation_token(&state.globals.qh, PendingActivation::Path(path));
++                activation.get_activation_token(&state.globals.qh, PendingActivation::Path(path, result));
+             token.set_serial(context.serial.as_raw(), &state.wl_seat);
+             token.set_surface(&context.requesting_surface);
+             token.commit();
+         } else {
+             let executor = state.common.borrow().background_executor.clone();
+-            reveal_path_internal(executor, path, None, state.graphical_environment.clone());
++            reveal_path_internal(executor, path, None, state.graphical_environment.clone(), result);
+         }
+     }
+ 
+@@ -1991,8 +1992,8 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
+                 PendingActivation::Uri(uri) => {
+                     open_uri_internal(executor, uri, Some(token), environment)
+                 }
+-                PendingActivation::Path(path) => {
+-                    reveal_path_internal(executor, path.clone(), Some(token), environment)
++                PendingActivation::Path(path, result) => {
++                    reveal_path_internal(executor, path.clone(), Some(token), environment, result.clone())
+                 }
+                 PendingActivation::Window(window) => {
+                     let activation = state.globals.activation.clone();
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 3dbe798..12dd650 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -56,7 +56,7 @@ use crate::linux::{
+     get_xkb_compose_state,
+     is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
+     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
+-    platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
++    platform::{DOUBLE_CLICK_INTERVAL, RevealResultSender, SCROLL_LINES},
+     record_key_down, reveal_path_internal, unshifted_utf32_from_xkb,
+     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
+ };
+@@ -1955,12 +1955,13 @@ impl X11Client {
+         );
+     }
+ 
+-    pub(crate) fn reveal_path(&self, path: PathBuf) {
++    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<RevealResultSender>) {
+         reveal_path_internal(
+             self.with_common(|c| c.background_executor.clone()),
+             path,
+             None,
+             self.graphical_environment(),
++            result,
+         );
+     }
+ 

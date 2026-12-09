@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests scope, the vendored crate lock guard and hosted package setup offline.
+# Tests scope, the vendored crate guard and hosted package setup offline.
 #
 #   sh scripts/test-ci.sh
 set -eu
@@ -26,20 +26,25 @@ git -c user.name=ci -c user.email=ci@example.invalid commit -q -m base
 base=$(git rev-parse HEAD)
 
 # Merge each fixture the way a pull request does and compare the check decisions.
+merge_change() {
+    git checkout -q main
+    git reset -q --hard "$base"
+    git checkout -q -B pr
+    sh -c "$1"
+    git add -A
+    git -c user.name=ci -c user.email=ci@example.invalid commit -q -m pr
+    git checkout -q main
+    git -c user.name=ci -c user.email=ci@example.invalid merge -q --no-ff -m merge pr
+}
+
+# The replay decision has its own cases below.
 case_() {
     want="code=$1
 deps=$2
 scope=${4:-full}"
     change=$3
-    git checkout -q main
-    git reset -q --hard "$base"
-    git checkout -q -B pr
-    sh -c "$change"
-    git add -A
-    git -c user.name=ci -c user.email=ci@example.invalid commit -q -m pr
-    git checkout -q main
-    git -c user.name=ci -c user.email=ci@example.invalid merge -q --no-ff -m merge pr
-    got=$(GITHUB_EVENT_NAME=pull_request scripts/ci.sh scope)
+    merge_change "$change"
+    got=$(GITHUB_EVENT_NAME=pull_request scripts/ci.sh scope | grep -v '^replay=')
     if [ "$got" = "$want" ]; then
         printf 'ok   scope=%s: %s\n' "${4:-full}" "$change"
     else
@@ -90,12 +95,35 @@ case_ true false 'mkdir -p crates/test_support; touch crates/test_support/proper
 case_ true false 'mkdir -p build; touch build/git_revision.rs'
 case_ true false 'mkdir -p packaging/linux; touch packaging/linux/external.md'
 
+replay_case() {
+    merge_change "$2"
+    got=$(GITHUB_EVENT_NAME=pull_request scripts/ci.sh scope | grep '^replay=')
+    if [ "$got" = "replay=$1" ]; then
+        printf 'ok   replay=%s: %s\n' "$1" "$2"
+    else
+        printf 'FAIL replay=%s: %s (got %s)\n' "$1" "$2" "$got"
+        failures=$((failures + 1))
+    fi
+}
+
+replay_case true 'echo more >>vendor/a/README.md'
+replay_case true 'mkdir -p patches; echo fix >patches/a.patch'
+replay_case true 'echo more >>README.md; echo x >scripts/verify-vendor-replay.sh'
+replay_case true 'echo x >scripts/verify-vendor-example-match.sh'
+replay_case true 'echo x >scripts/test-vendor-replay.sh'
+replay_case true 'mkdir -p .github/workflows; echo workflow >.github/workflows/ci.yml'
+replay_case false 'echo more >>crates/core/src/lib.rs'
+replay_case false 'echo more >>README.md'
+replay_case false 'echo lock >Cargo.lock'
+replay_case false 'echo x >scripts/verify-vendor-replay.sh.orig'
+
 check_event() {
     want="code=$1
 deps=$2
-scope=$3"
-    label=$4
-    shift 4
+scope=$3
+replay=$4"
+    label=$5
+    shift 5
     got=$(env "$@" scripts/ci.sh scope)
     if [ "$got" = "$want" ]; then
         echo "ok   $label"
@@ -110,39 +138,70 @@ git reset -q --hard "$base"
 echo more >>README.md
 git add README.md
 git -c user.name=ci -c user.email=ci@example.invalid commit -q -m docs
-check_event true true full 'docs push' GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+check_event true true full true 'docs push' GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 for dir in tools/lab crates/tui; do
     mkdir -p "$dir"
     touch "$dir/push-fixture"
     git add "$dir"
     git -c user.name=ci -c user.email=ci@example.invalid commit -q -m scoped-push
-    check_event true true full "$dir push" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+    check_event true true full true "$dir push" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 done
-check_event true true full 'pull request checkout without a merge commit' GITHUB_EVENT_NAME=pull_request
+check_event true true full true 'pull request checkout without a merge commit' GITHUB_EVENT_NAME=pull_request
 
-check_event true true full 'tag push' GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/v1.0.0
-check_event false true advisories 'schedule' GITHUB_EVENT_NAME=schedule
-check_event true true full 'workflow dispatch' GITHUB_EVENT_NAME=workflow_dispatch
+check_event true true full true 'tag push' GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/v1.0.0
+check_event false true advisories false 'schedule' GITHUB_EVENT_NAME=schedule
+check_event true true full true 'workflow dispatch' GITHUB_EVENT_NAME=workflow_dispatch
 git checkout -q -b empty
 git -c user.name=ci -c user.email=ci@example.invalid commit -q --allow-empty -m empty
 git checkout -q main
 git -c user.name=ci -c user.email=ci@example.invalid merge -q --no-ff -m merge empty
-check_event true true full 'empty diff' GITHUB_EVENT_NAME=pull_request
+check_event true true full true 'empty diff' GITHUB_EVENT_NAME=pull_request
 git rev-parse HEAD >.git/shallow
-check_event true true full 'missing parent' GITHUB_EVENT_NAME=pull_request 2>"$scratch/missing-parent.log"
+check_event true true full true 'missing parent' GITHUB_EVENT_NAME=pull_request 2>"$scratch/missing-parent.log"
 rm .git/shallow
 
-cp "$here/Cargo.lock" Cargo.lock
-scripts/ci.sh vendored
-printf 'ok   locked patched crates\n'
-awk '{ print } /^name = "accesskit_atspi_common"$/ { print "source = \"registry+https://example.invalid\"" }' \
-    "$here/Cargo.lock" >Cargo.lock
-if scripts/ci.sh vendored >"$scratch/guard.log" 2>&1; then
-    echo 'FAIL registry AT-SPI crate accepted' >&2
-    exit 1
-fi
-grep -Fq 'accesskit_atspi_common comes from' "$scratch/guard.log"
-echo 'ok   registry AT-SPI crate rejected'
+# The guard reads `cargo tree`, so a stub prints each fixture graph.
+vrepo=$scratch/vendored
+mkdir -p "$vrepo/scripts" "$vrepo/vendor/alpha" "$vrepo/vendor/beta" "$vrepo/bin"
+cp "$here/scripts/ci.sh" "$vrepo/scripts/"
+printf '[package]\nname = "alpha"\nversion = "1.2.0"\n\n[dependencies.other]\nversion = "9"\n' >"$vrepo/vendor/alpha/Cargo.toml"
+printf '[package]\nedition = "2021"\nname = "beta-sys"\nversion = "0.3.0"\n' >"$vrepo/vendor/beta/Cargo.toml"
+vroot=$(cd "$vrepo" && pwd -P)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >"$VENDORED_ARGS"\ncat "$VENDORED_TREE"\n' >"$vrepo/bin/cargo"
+chmod +x "$vrepo/bin/cargo"
+export VENDORED_ARGS="$scratch/vendored-args" VENDORED_TREE="$scratch/vendored-tree"
+vendored_case() {
+    want=$1 label=$2 message=$3
+    status=0
+    (cd "$vrepo" && PATH="$vrepo/bin:$PATH" scripts/ci.sh vendored) >"$scratch/guard.log" 2>&1 || status=$?
+    if [ "$status" -eq "$want" ] && { [ -z "$message" ] || grep -Fq "$message" "$scratch/guard.log"; } &&
+        grep -Fqx 'tree --locked -q --color never -e all --workspace --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu --prefix none -f {p}' "$VENDORED_ARGS"; then
+        echo "ok   vendored: $label"
+    else
+        printf 'FAIL vendored: %s (exit %s, wanted %s)\n' "$label" "$status" "$want"
+        cat "$scratch/guard.log"
+        failures=$((failures + 1))
+    fi
+}
+vendored_graph() {
+    printf '%s\n' "fixture v0.1.0 ($vroot/crates/fixture)" \
+        "alpha v1.2.0 ($vroot/vendor/alpha)" 'alpha feature "default"' \
+        "alpha v1.2.0 ($vroot/vendor/alpha) (*)" "beta-sys v0.3.0 ($vroot/vendor/beta)" "$@" >"$VENDORED_TREE"
+}
+vendored_graph
+vendored_case 0 'only the vendored copies' ''
+vendored_graph 'alpha v1.1.0'
+vendored_case 1 'registry copy of another version' 'alpha v1.1.0 is built without the patches in vendor/alpha'
+vendored_graph 'beta-sys v0.3.0 (*)'
+vendored_case 1 'registry copy of the vendored version' 'beta-sys v0.3.0 is built without the patches in vendor/beta'
+vendored_graph 'alpha v1.2.0 (https://example.invalid/alpha?rev=1#1)'
+vendored_case 1 'git copy' 'built without the patches in vendor/alpha'
+# An unused patch stays in Cargo.lock as [[patch.unused]]; only the graph counts.
+printf '[[patch.unused]]\nname = "alpha"\nversion = "1.2.0"\n' >"$vrepo/Cargo.lock"
+printf '%s\n' "beta-sys v0.3.0 ($vroot/vendor/beta)" 'alpha v1.3.0' >"$VENDORED_TREE"
+vendored_case 1 'unused patch' 'the build does not use vendor/alpha'
+vendored_graph 'alpha v1.1.0' 'beta-sys v0.2.0'
+vendored_case 1 'a registry copy of each crate' 'beta-sys v0.2.0 is built without the patches in vendor/beta'
 
 check_target_cache() {
     status=0

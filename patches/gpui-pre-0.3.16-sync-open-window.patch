@@ -1,0 +1,23 @@
+diff --git a/vendor/gpui-pre/src/app.rs b/vendor/gpui-pre/src/app.rs
+index 838cc40..53da57e 100644
+--- a/vendor/gpui-pre/src/app.rs
++++ b/vendor/gpui-pre/src/app.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ use scheduler::Instant;
+ use std::{
+     any::{TypeId, type_name},
+@@ -1783,7 +1785,11 @@ impl App {
+         })
+     }
+ 
+-    pub(crate) fn open_window_sync<V: 'static + Render>(
++    /// Opens a window and returns its handle once the platform window
++    /// exists. `open_window` creates the window in a spawned task instead.
++    /// Use this when platform state scoped around the call, such as an
++    /// activation timestamp, must apply to the new window.
++    pub fn open_window_sync<V: 'static + Render>(
+         &mut self,
+         options: crate::WindowOptions,
+         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,

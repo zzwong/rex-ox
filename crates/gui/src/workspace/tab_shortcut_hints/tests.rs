@@ -368,7 +368,7 @@ fn tab_shortcut_chord_follows_modifiers_seen_by_a_prompt() {
                 })
                 .unwrap();
                 let other = cx
-                    .open_window(WindowOptions::default(), |_, cx| cx.new(|cx| TestPrompt(cx.focus_handle())))
+                    .open_window_sync(WindowOptions::default(), |_, cx| cx.new(|cx| TestPrompt(cx.focus_handle())))
                     .unwrap();
                 other.update(cx, |_, window, _| window.activate_window()).unwrap();
             });

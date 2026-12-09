@@ -202,7 +202,7 @@ fn closing_a_workspace_drops_its_pending_release() {
         let (first_ctl, _, mut first_peer) = rt.block_on(connect_test_peer(&listener));
         let (second_ctl, _, mut second_peer) = rt.block_on(connect_test_peer(&listener));
         let second = cx
-            .open_window(WindowOptions::default(), |window, cx| {
+            .open_window_sync(WindowOptions::default(), |window, cx| {
                 cx.new(|cx| {
                     let mut ws = Workspace::build_base(
                         background.handle().clone(),

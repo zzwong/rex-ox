@@ -2,11 +2,11 @@
 
 [package]
 name = "gpui-pre-linux"
-version = "0.3.14"
+version = "0.3.16"
 edition = { workspace = true }
 publish = true
 license = "Apache-2.0"
-description = "Zed's `gpui_linux` crate (gpui-pre snapshot of zed@f126950)"
+description = "Zed's `gpui_linux` crate (gpui-pre snapshot of zed@344bcda)"
 repository = "https://github.com/zed-industries/zed"
 
 [package.metadata.cargo-shear]
@@ -15,7 +15,7 @@ ignored = ["scap"]
 [package.metadata.gpui-pre]
 zed-crate = "gpui_linux"
 zed-version = "0.1.0"
-zed-rev = "f126950f9d3b62666f97437ae5d4ccac2272c4db"
+zed-rev = "344bcda06a42124147911e689684d48a8853ef6b"
 
 [lib]
 path = "src/gpui_linux.rs"
@@ -60,7 +60,6 @@ accesskit = { workspace = true }
 accesskit_unix = { workspace = true, optional = true }
 anyhow = { workspace = true }
 bytemuck = { workspace = true }
-collections = { workspace = true }
 futures = { workspace = true }
 gpui = { workspace = true }
 gpui_util = { workspace = true }

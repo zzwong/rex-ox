@@ -1669,7 +1669,7 @@ impl PresenterWindow {
             window_background: WindowBackgroundAppearance::Transparent,
             ..gpui_kit::component::TitleBar::window_options()
         };
-        cx.open_window(options, |window, cx| {
+        cx.open_window_sync(options, |window, cx| {
             window.set_window_title(&title);
             window.set_rem_size(px(14.0));
             chrome::watch_window_buttons(window);

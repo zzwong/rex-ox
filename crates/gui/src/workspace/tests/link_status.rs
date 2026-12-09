@@ -36,7 +36,7 @@ fn disconnected_exact_choice_overrides_suspended_work_and_survives_deferred_reop
                     let endpoint = sockets.path().join(format!("server-{index}-{case}.sock"));
                     let endpoint = endpoint.to_str().unwrap();
                     let workspace = app
-                        .open_window(WindowOptions::default(), |window, cx| {
+                        .open_window_sync(WindowOptions::default(), |window, cx| {
                             cx.new(|cx| test_workspace_root_at(&rt, endpoint, window, cx))
                         })
                         .unwrap();
@@ -156,7 +156,7 @@ fn connecting_choice_dispatches_once_only_after_its_current_attach() {
                 let endpoint = sockets.path().join(format!("server-{index}.sock"));
                 let endpoint = endpoint.to_str().unwrap();
                 let workspace = app
-                    .open_window(WindowOptions::default(), |window, cx| {
+                    .open_window_sync(WindowOptions::default(), |window, cx| {
                         cx.new(|cx| test_workspace_root_at(&startup_rt, endpoint, window, cx))
                     })
                     .unwrap();
@@ -363,7 +363,7 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
             )
             .unwrap();
                 let workspace = app
-                    .open_window(WindowOptions::default(), |window, cx| {
+                    .open_window_sync(WindowOptions::default(), |window, cx| {
                         cx.new(|cx| {
                             let mut ws = test_workspace_root_at(&rt, endpoint, window, cx);
                             ws.settings = Settings::load();

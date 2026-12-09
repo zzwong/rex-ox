@@ -31,4 +31,6 @@ exceptions = [
   { crate = "webpki-roots@=0.26.11", allow = ["CDLA-Permissive-2.0"] },
   # Roots compatibility dependency; ship the agreement for both Linux targets.
   { crate = "webpki-roots@=1.0.12", allow = ["CDLA-Permissive-2.0"] },
+  # notify 9, required by gpui-component; ship the licence for both Linux targets.
+  { crate = "xxhash-rust@=0.8.21", allow = ["BSL-1.0"] },
 ]

@@ -325,7 +325,7 @@ fn recovery_window(message: &'static str, command: Option<String>) {
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
     Application::with_platform(platform).run(move |cx| {
-        let open = cx.open_window(
+        let open = cx.open_window_sync(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.), px(240.)), cx))),
                 ..Default::default()

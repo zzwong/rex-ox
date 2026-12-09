@@ -50,10 +50,10 @@ its Corresponding Source.
 | Program marks from `crates/gui/assets/marks/` | Two hundred and nine one-colour SVG masks. [Program mark sources](../crates/gui/assets/marks/SOURCES.md) ships with notice texts: Creative Commons terms for `git.svg`, `jq.svg`, `nvim.svg`, `rustc.svg`, `zig.svg`, `yarn.svg`, `php.svg`, `ruby.svg` and `perl.svg`; MIT for `copilot.svg` (Primer Octicons), `amp.svg`, `antigravity.svg`, `codex.svg` (LobeHub), `mise.svg`, `ollama.svg`, `task.svg`, `deno.svg`, `yazi.svg` and `zellij.svg`; BSD-3-Clause for `jupyterlab.svg`; ISC for `tmux.svg`; Apache-2.0 for `herdr.svg`, `maven.svg`, `btop.svg` and `tilt.svg`; CC BY-NC 4.0 with the project's brand usage terms for `llama-cpp.svg`. Trademark notices ship for Helm, Kubernetes, Prometheus, Argo, etcd, Flux, K3s, Podman and Cloud Native Buildpacks, and for Node.js, ESLint and Webpack. The app's `LICENSE` covers `aider.svg`, `lazygit.svg`, `k9s.svg`, `fzf.svg`, `vim.svg` and `emacs.svg`. Mask rows record Apache-2.0, MIT, CC0-1.0, CC BY 4.0, CC BY-SA 4.0, CC BY-NC-SA 4.0 and FSL-1.1-MIT terms. Of the 209 rows, 84 carry no policy label, 84 record `silent`, 36 `restricted` and 5 `permits`; the silent and restricted files are retained without a grant, and each row states any minimum size, attribution or no-modification term. Fifty-one drawings record no artwork licence, including the Python drawing from Simple Icons, and the rows record each gap per file, including Simple Icons icons whose CC0 package licence does not cover the drawing. |
 | `crates/gui/assets/marks/colour/lua.svg` | One SVG carrier containing the unmodified official Lua logo PNG from the Lua 5.4.8 release. [Lua.org's logo terms](https://www.lua.org/images/) allow copying and redistribution, including commercial use, subject to their conditions. Copyright © 1998 Lua.org. Graphic design by Alexandre Nakonechnyj. The terms and source hashes ship in [Program mark sources](../crates/gui/assets/marks/SOURCES.md#notices). |
 | Official colour program marks from `crates/gui/assets/marks/colour/` | Ninety unmodified upstream SVGs ship alongside the retained masks and the Lua logo. [Program mark sources](../crates/gui/assets/marks/SOURCES.md#official-colour-svgs) records the pinned sources, retrieval dates, hashes, attributions, policy labels, and licence and trademark notices. Of the 91 rows, 22 record policy `silent`, 33 `restricted` and 4 `permits`; the other 31 carry a source policy link or `None recorded`, and Lua's row records the logo terms. Silent and restricted files are retained without a grant. The four files recorded under CC BY-NC-SA 4.0 (`julia.svg`, `vite.svg`, `vitest.svg` and `vite-plus.svg`) ship unmodified with that licence and its notice, by maintainer decision. The record points to the exact Corresponding Source for the MPL-2.0 Helix and Syncthing SVGs. |
-| Chrome and Settings | The GPUI Kit Assets 0.11.0 inventory contains 154 unique SVGs. It includes 142 exact Lucide 1.43.0 files and six retained Lucide variants, covered by `LICENSE-LUCIDE` (ISC and Feather MIT). The seven shell command icons are among the exact files. Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
+| Chrome and Settings | The GPUI Kit Assets 0.13.0 inventory contains 154 unique SVGs. It includes 142 exact Lucide 1.43.0 files and six retained Lucide variants, covered by `LICENSE-LUCIDE` (ISC and Feather MIT). The seven shell command icons are among the exact files. Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
 | `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
-| Modified GPUI | `gpui-pre` and `gpui-pre-linux` use the published 0.3.14 sources plus the patches listed in `patches/README.md`. `gpui-pre-wgpu` 0.3.14 uses `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` plus local patches; `gpui-base` 0.11.0 uses `87468a82a8df7794561b8f82e13e8b24c8711bfe`. The modification summary and Apache-2.0 terms ship. |
-| Modified `vendor/accesskit_atspi_common` | Published 0.19.1 with disabled- and expanded-state backports. The package and source ship the Apache-2.0 option and the Chromium BSD-3-Clause notice from the pinned AccessKit source. |
+| Modified GPUI | `gpui-pre`, `gpui-pre-linux` and `gpui-pre-wgpu` use the published 0.3.16 sources plus the patches listed in `patches/README.md`; `gpui-base` 0.13.0 uses `eb5a3837a37a3048e930acffaad9cd718a45c391`. The modification summary and Apache-2.0 terms ship. |
+| Modified `vendor/accesskit_atspi_common` | Published 0.21.2 with an expanded-state change. The package and source ship the Apache-2.0 option and the Chromium BSD-3-Clause notice from the pinned AccessKit source. |
 | uucode 0.2.0 | `LICENSE.md` points to two files that Zig's dependency archive omits. Both exact texts ship: `licenses/LICENSE_Bjoern_Hoehrmann` (MIT; attributed by `src/utf8.zig`) and `licenses/LICENSE_unicode` (Unicode-3.0; for the embedded tables from UCD 18.0.0). The notice retains the decoder attribution and the Unicode data's 2026 attribution. |
 
 The vendored [GPUI text-wrapping example](../vendor/gpui-pre/examples/text_wrapper.rs)
@@ -108,12 +108,13 @@ The check covers the resolved workspace with default features, no target
 filter, and build and workspace dev dependencies included. It does not cover
 all of `Cargo.lock` or tell you what ships in a Linux package. In the initial
 review, `cargo metadata --locked --format-version 1` listed 892 packages;
-cargo-deny 0.22.0 evaluated 782, including all three workspace crates. Of
-those 782, `cbindgen`, `dwrote` and `webpki-root-certs` are checked but are
-outside the Linux normal release graphs. `option-ext` and both
-`webpki-roots` versions are in both Linux release inventories: keep the exact
-Corresponding Source instructions for `option-ext` and ship the CDLA agreement
-for the roots. The 110 lock-only packages were not checked. One of them,
+cargo-deny 0.22.0 evaluated 769, including all three workspace crates. Of
+those 769, `cbindgen`, `dwrote` and `webpki-root-certs` are checked but are
+outside the Linux normal release graphs. `option-ext` and both `webpki-roots`
+versions are in both Linux release inventories: keep the exact Corresponding
+Source instructions for `option-ext` and ship the CDLA agreement for the
+roots. `xxhash-rust` (BSL-1.0) enters both inventories through `notify`; ship
+its licence text. The 123 lock-only packages were not checked. One of them,
 `libfuzzer-sys 0.4.13`, requires NCSA in addition to MIT or Apache-2.0. It is
 not in either Linux release inventory. Review it if it enters the checked
 graph rather than allowing NCSA across the workspace.
@@ -137,8 +138,8 @@ The project retains the current launcher illustration, 209 program masks,
 91 colour files and GPUI Kit defaults in the source and in packages built
 from it. This decision does not establish asset-level grants or blanket
 permission. The evidence below comes from the repository's source records and
-introducing changes and the cached `gpui-kit-assets` 0.11.0 crate at source
-revision `e97fe438129c5e4ccab504f2e6fafd9a4e396bba` (`.cargo_vcs_info.json`).
+introducing changes and the cached `gpui-kit-assets` 0.13.0 crate at source
+revision `24bbe05a8345e463355792e6d070f2269aec2e7a` (`.cargo_vcs_info.json`).
 Asset digests are bound in the reviewed
 [`review.toml`](../packaging/linux/notices/review.toml).
 Existing notices cover the recorded terms for Lucide, Feather, Fluent UI,

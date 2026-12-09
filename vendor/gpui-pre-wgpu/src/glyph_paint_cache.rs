@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use collections::FxHashMap;
+use gpui_util::collections::FxHashMap;
 use gpui::{AtlasTile, RenderGlyphParams};
 
 thread_local! {

@@ -74,7 +74,7 @@ fn pane_restore_and_three_window_controls_fit_the_smallest_float_on_either_side(
                         let bounds = Rc::new(RefCell::new(StripBounds::default()));
                         let restores = Rc::new(Cell::new(0));
                         let fixture = cx
-                            .open_window(Default::default(), |window, cx| {
+                            .open_window_sync(Default::default(), |window, cx| {
                                 window.set_rem_size(px(14.0));
                                 cx.new(|_| StripFixture {
                                     width,
@@ -137,7 +137,7 @@ fn tab_presenter_keeps_its_text_restore_button() {
         for left in [false, true] {
             let bounds = Rc::new(RefCell::new(StripBounds::default()));
             let fixture = cx
-                .open_window(Default::default(), |window, cx| {
+                .open_window_sync(Default::default(), |window, cx| {
                     window.set_rem_size(px(14.0));
                     cx.new(|_| StripFixture {
                         width: 530.0,
@@ -253,7 +253,7 @@ fn strip_tracks_motion_and_release_without_a_terminal_stage() {
             Link::Disconnected { host_name: "Test Host".into(), resume_session: None },
         ] {
             let workspace = cx
-                .open_window(Default::default(), |window, cx| {
+                .open_window_sync(Default::default(), |window, cx| {
                     cx.new(|cx| {
                         let mut ws = test_workspace_root(&rt, window, cx);
                         // Exercise title chrome without opening a transport or changing host settings.

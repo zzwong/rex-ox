@@ -1,0 +1,1941 @@
+diff --git a/vendor/gpui-pre-wgpu/Cargo.toml b/vendor/gpui-pre-wgpu/Cargo.toml
+index 9688485..df01db7 100644
+--- a/vendor/gpui-pre-wgpu/Cargo.toml
++++ b/vendor/gpui-pre-wgpu/Cargo.toml
+@@ -144,6 +144,13 @@ default-features = false
+ [dependencies.unicode-segmentation]
+ version = "1.10"
+ 
++[target.'cfg(target_os = "linux")'.dependencies]
++harfrust = "0.5.2"
++png = "0.18.1"
++skrifa = "0.44.0"
++tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
++unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
++
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wgpu]
+ version = "30.0.1"
+ features = [
+diff --git a/vendor/gpui-pre-wgpu/src/bitmap_glyph.rs b/vendor/gpui-pre-wgpu/src/bitmap_glyph.rs
+new file mode 100644
+index 0000000..c273251
+--- /dev/null
++++ b/vendor/gpui-pre-wgpu/src/bitmap_glyph.rs
+@@ -0,0 +1,155 @@
++//! Linux color strikes. Inspect encoded bytes and both tile sizes before decoding.
++
++use std::io::Cursor;
++
++use skrifa::{
++    GlyphId,
++    bitmap::{BitmapData, BitmapFormat, BitmapStrikes},
++    raw::{FontRef, TableProvider, types::Tag},
++};
++use swash::{
++    scale::image::{Content, Image},
++    zeno::Placement,
++};
++
++use super::glyph_tile::{has_color_ink, resample_color, tile_pixels};
++
++const MAX_STRIKES: usize = 128;
++const MAX_ENCODED_BYTES: usize = 8 * 1024 * 1024;
++const MAX_DECODER_BYTES: usize = 8 * 1024 * 1024;
++
++struct Strike<'a> {
++    data: BitmapData<'a>,
++    ppem: f32,
++    placement: Placement,
++}
++
++pub(super) fn render(font: &FontRef<'_>, gid: u16, ppem: f32) -> Option<Image> {
++    if !ppem.is_finite() || ppem <= 0. {
++        return None;
++    }
++    let gid = GlyphId::from(gid);
++    let strike = if let Ok(sbix) = font.sbix() {
++        sbix.strikes()
++            .iter()
++            .take(MAX_STRIKES)
++            .filter_map(|strike| {
++                let strike = strike.ok()?;
++                let glyph = strike.glyph_data(gid).ok()??;
++                let png = if glyph.graphic_type() == Tag::new(b"dupe") {
++                    let target = u16::from_be_bytes(glyph.data().try_into().ok()?);
++                    strike.glyph_data(target.into()).ok()??
++                } else {
++                    glyph.clone()
++                };
++                if png.graphic_type() != Tag::new(b"png ") {
++                    return None;
++                }
++                let (width, height) = png_size(png.data())?;
++                Some(Strike {
++                    data: BitmapData::Png(png.data()),
++                    ppem: strike.ppem().into(),
++                    placement: Placement {
++                        width,
++                        height,
++                        left: glyph.origin_offset_x().into(),
++                        top: i32::from(glyph.origin_offset_y()) + height as i32,
++                    },
++                })
++            })
++            .min_by_key(|s| strike_order(s.ppem, ppem))
++    } else {
++        BitmapStrikes::with_format(font, BitmapFormat::Cbdt)?
++            .iter()
++            .take(MAX_STRIKES)
++            .filter_map(|strike| {
++                let glyph = strike.get(gid)?;
++                let (width, height) = match glyph.data {
++                    BitmapData::Png(bytes) => png_size(bytes)?,
++                    BitmapData::Bgra(_) => (glyph.width, glyph.height),
++                    BitmapData::Mask(_) => return None,
++                };
++                Some(Strike {
++                    data: glyph.data,
++                    ppem: glyph.ppem_y,
++                    placement: Placement {
++                        width,
++                        height,
++                        left: glyph.inner_bearing_x as i32,
++                        top: glyph.inner_bearing_y as i32,
++                    },
++                })
++            })
++            .min_by_key(|s| strike_order(s.ppem, ppem))
++    }?;
++    let p = strike.placement;
++    let scale = ppem / strike.ppem;
++    if !scale.is_finite() || scale <= 0. {
++        return None;
++    }
++    let pixels = tile_pixels(p.width, p.height)?;
++    tile_pixels((p.width as f32 * scale).round().max(1.) as u32, (p.height as f32 * scale).round().max(1.) as u32)?;
++    let data = match strike.data {
++        BitmapData::Png(bytes) => decode_png(bytes, pixels)?,
++        BitmapData::Bgra(bytes) => {
++            if bytes.len() != pixels * 4 {
++                return None;
++            }
++            let mut rgba = bytes.to_vec();
++            for p in rgba.chunks_exact_mut(4) {
++                p.swap(0, 2);
++                let a = u32::from(p[3]);
++                for c in &mut p[..3] {
++                    *c = if a == 0 { 0 } else { (u32::from(*c).min(a) * 255).div_ceil(a) as u8 };
++                }
++            }
++            rgba
++        }
++        BitmapData::Mask(_) => return None,
++    };
++    has_color_ink(&data).then_some(())?;
++    resample_color(Image { content: Content::Color, placement: p, data, ..Default::default() }, scale)
++}
++
++fn strike_order(strike_ppem: f32, ppem: f32) -> (bool, u16) {
++    (strike_ppem < ppem, (strike_ppem - ppem).abs() as u16)
++}
++
++fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
++    if bytes.len() > MAX_ENCODED_BYTES || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") {
++        return None;
++    }
++    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
++    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
++    tile_pixels(width, height)?;
++    Some((width, height))
++}
++
++fn decode_png(bytes: &[u8], pixels: usize) -> Option<Vec<u8>> {
++    let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: MAX_DECODER_BYTES });
++    decoder.set_transformations(png::Transformations::normalize_to_color8());
++    decoder.set_ignore_text_chunk(true);
++    decoder.set_ignore_iccp_chunk(true);
++    let mut reader = decoder.read_info().ok()?;
++    let len = pixels * 4;
++    if reader.output_buffer_size()? > len {
++        return None;
++    }
++    let mut rgba = vec![0; len];
++    let frame = reader.next_frame(&mut rgba).ok()?;
++    let channels = frame.color_type.samples();
++    if frame.buffer_size() != pixels * channels || frame.bit_depth != png::BitDepth::Eight {
++        return None;
++    }
++    for i in (0..pixels).rev() {
++        let src = &rgba[i * channels..][..channels];
++        let pixel = match *src {
++            [g] => [g, g, g, 255],
++            [g, a] => [g, g, g, a],
++            [r, g, b] => [r, g, b, 255],
++            [..] => break,
++        };
++        rgba[i * 4..][..4].copy_from_slice(&pixel);
++    }
++    Some(rgba)
++}
+diff --git a/vendor/gpui-pre-wgpu/src/colr_glyph.rs b/vendor/gpui-pre-wgpu/src/colr_glyph.rs
+new file mode 100644
+index 0000000..b664b5c
+--- /dev/null
++++ b/vendor/gpui-pre-wgpu/src/colr_glyph.rs
+@@ -0,0 +1,780 @@
++//! Bounded CPU tiles for COLR glyphs and their monochrome outlines.
++
++use skrifa::{
++    GlyphId, MetadataProvider,
++    color::{Brush, Color, ColorGlyphFormat, ColorPainter, CompositeMode, Extend, Transform},
++    instance::{LocationRef, NormalizedCoord, Size},
++    outline::{DrawSettings, OutlineGlyphCollection, OutlineGlyphFormat, OutlinePen},
++    raw::{
++        FontRef, TableProvider,
++        tables::{
++            colr::{Colr, Paint as Node},
++            glyf::{Glyf, Glyph},
++            loca::Loca,
++        },
++        types::BoundingBox,
++    },
++};
++use swash::scale::image::{Content, Image};
++use tiny_skia::{BlendMode, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Transform as Matrix};
++
++use super::glyph_tile::{RectTile, has_color_ink, tile_pixels};
++const MAX_SCRATCH: usize = 16 * 1024 * 1024;
++const MAX_TILE_WORK: usize = 32 * 1024 * 1024;
++const MAX_OPS: usize = 16 * 1024;
++const MAX_PATH_POINTS: usize = 64 * 1024;
++const MAX_STOPS: usize = 64;
++const MAX_TOTAL_STOPS: usize = 16 * 1024;
++const MAX_DEPTH: usize = 32;
++
++pub(super) fn render(font: &FontRef<'_>, coords: &[i16], gid: u16, ppem: f32) -> Option<Image> {
++    render_format(font, coords, gid.into(), ppem, ColorGlyphFormat::ColrV1)
++        .or_else(|| render_format(font, coords, gid.into(), ppem, ColorGlyphFormat::ColrV0))
++}
++
++fn render_format(
++    font: &FontRef<'_>,
++    coords: &[i16],
++    gid: GlyphId,
++    ppem: f32,
++    format: ColorGlyphFormat,
++) -> Option<Image> {
++    let scale = font_scale(font, ppem)?;
++    let color = font.color_glyphs().get_with_format(gid, format)?;
++    let colr = font.colr().ok()?;
++    let palettes = font.color_palettes();
++    let palette = palettes.get(0)?;
++    // Bound the expanded raw graph before entering callbacks that cannot abort traversal.
++    // Restrict clip outlines to glyf so component expansion can also be checked first.
++    let mut preflight = Preflight {
++        colr: &colr,
++        outlines: OutlineBudget::new(font)?,
++        ops_left: MAX_OPS,
++        stops_left: MAX_TOTAL_STOPS,
++        palette_len: palette.colors().len(),
++    };
++    match format {
++        ColorGlyphFormat::ColrV1 => preflight.base(gid, 0, 1)?,
++        ColorGlyphFormat::ColrV0 => preflight.legacy(gid)?,
++    }
++
++    let coords: Vec<_> = coords.iter().copied().map(NormalizedCoord::from_bits).collect();
++    let location = LocationRef::new(&coords);
++    let mut list = DisplayList::new(font.outline_glyphs(), location, palette.colors(), scale);
++    color.paint(location, &mut list).ok()?;
++    let measured = list.bounds?;
++    if list.failed || list.transforms.len() != 1 || !list.clips.is_empty() || list.layers != 0 {
++        return None;
++    }
++    let bounds = if let Some(b) = color.bounding_box(location, Size::new(ppem)) {
++        Rect::from_ltrb(b.x_min, -b.y_max, b.x_max, -b.y_min)?
++    } else {
++        measured
++    };
++    let tile = RectTile::from_bounds(bounds)?;
++    let pixels = tile_pixels(tile.width, tile.height)?;
++    // Allow for display-list capacity, expanded quadratic outlines, and the
++    // resolved stop vectors as well as all simultaneously live raster surfaces.
++    let list_bytes = list.ops.capacity() * std::mem::size_of::<Op>()
++        + (MAX_PATH_POINTS - preflight.outlines.points_left) * 64
++        + (MAX_TOTAL_STOPS - preflight.stops_left) * 32;
++    if pixels.checked_mul(list.live_bytes_per_pixel)?.checked_add(list_bytes)? > MAX_SCRATCH
++        || pixels.checked_mul(list.tile_ops)? > MAX_TILE_WORK
++    {
++        return None;
++    }
++    let mut raster = Raster::new(&tile)?;
++    for op in list.ops {
++        raster.apply(op)?;
++    }
++    let mut data = raster.layers.pop()?.pixmap.take();
++    if !has_color_ink(&data) {
++        return None;
++    }
++    for p in data.chunks_exact_mut(4) {
++        // COLR blends premultiplied RGB in linear light. The atlas expects straight sRGB.
++        let alpha = p[3];
++        for component in &mut p[..3] {
++            *component = if alpha == 0 {
++                0
++            } else {
++                (linear_to_srgb(f32::from((*component).min(alpha)) / f32::from(alpha)) * 255.).round() as u8
++            };
++        }
++    }
++    Some(Image { content: Content::Color, placement: tile.into(), data, ..Default::default() })
++}
++
++fn font_scale(font: &FontRef<'_>, ppem: f32) -> Option<f32> {
++    let scale = ppem / f32::from(font.head().ok()?.units_per_em());
++    (scale.is_finite() && scale > 0.).then_some(scale)
++}
++
++pub(super) fn has_postscript_outlines(font: &FontRef<'_>) -> bool {
++    matches!(font.outline_glyphs().format(), Some(OutlineGlyphFormat::Cff | OutlineGlyphFormat::Cff2))
++}
++
++// Color faces can have empty base outlines. Measure and rasterize real ink
++// within the same limits as color layers, without Swash's implicit bitmap path.
++pub(super) fn render_outline(
++    font: &FontRef<'_>,
++    coords: &[i16],
++    gid: u16,
++    ppem: f32,
++    offset: (f32, f32),
++) -> Option<Image> {
++    let gid = GlyphId::from(gid);
++    let scale = font_scale(font, ppem)?;
++    OutlineBudget::new(font)?.outline(gid, 0, 1)?;
++    let coords: Vec<_> = coords.iter().copied().map(NormalizedCoord::from_bits).collect();
++    let matrix = Matrix::from_row(scale, 0., 0., -scale, offset.0, offset.1);
++    let path = glyph_path(&font.outline_glyphs(), LocationRef::new(&coords), gid, matrix)??;
++    let tile = RectTile::from_bounds(path.bounds())?;
++    let mask = path_mask(&tile, &path)?;
++    Some(Image { content: Content::Mask, placement: tile.into(), data: mask.data().to_vec(), ..Default::default() })
++}
++
++struct Preflight<'a> {
++    colr: &'a Colr<'a>,
++    outlines: OutlineBudget<'a>,
++    palette_len: usize,
++    ops_left: usize,
++    stops_left: usize,
++}
++
++impl Preflight<'_> {
++    fn legacy(&mut self, gid: GlyphId) -> Option<()> {
++        let layers = self.colr.v0_base_glyph(gid).ok()??;
++        self.ops_left = self.ops_left.checked_sub(layers.len().checked_mul(3)?)?;
++        for index in layers {
++            let (gid, palette) = self.colr.v0_layer(index).ok()?;
++            self.palette(palette)?;
++            self.outlines.outline(gid.into(), 0, 1)?;
++        }
++        Some(())
++    }
++
++    fn base(&mut self, gid: GlyphId, depth: usize, cost: usize) -> Option<()> {
++        self.colr.v1_clip_box(gid).ok()?;
++        self.node(self.colr.v1_base_glyph(gid).ok()??.0, depth, cost, false)
++    }
++
++    fn palette(&self, index: u16) -> Option<()> {
++        // The sprite path cannot supply the span foreground (palette index 0xFFFF).
++        (usize::from(index) < self.palette_len).then_some(())
++    }
++
++    fn node(&mut self, node: Node<'_>, depth: usize, cost: usize, inside_glyph: bool) -> Option<()> {
++        if depth >= MAX_DEPTH {
++            return None;
++        }
++        self.ops_left = self.ops_left.checked_sub(cost)?;
++        let mut child = |node| self.node(node, depth + 1, cost, inside_glyph);
++        macro_rules! gradient {
++            ($p:expr) => {{
++                let line = $p.color_line().ok()?;
++                if line.num_stops() == 0
++                    || usize::from(line.num_stops()) > MAX_STOPS
++                    || line.extend() == Extend::Unknown
++                {
++                    return None;
++                }
++                self.stops_left =
++                    self.stops_left.checked_sub((usize::from(line.num_stops()) + 1).checked_mul(cost)?)?;
++                for stop in line.color_stops() {
++                    self.palette(stop.palette_index())?;
++                }
++                Some(())
++            }};
++        }
++        match node {
++            Node::ColrLayers(p) if !inside_glyph => {
++                for i in 0..usize::from(p.num_layers()) {
++                    let layer = (p.first_layer_index() as usize).checked_add(i)?;
++                    self.node(self.colr.v1_layer(layer).ok()?.0, depth + 1, cost, false)?;
++                }
++                Some(())
++            }
++            Node::ColrGlyph(p) if !inside_glyph => self.base(p.glyph_id().into(), depth + 1, cost),
++            Node::Glyph(p) => {
++                self.outlines.outline(p.glyph_id().into(), 0, cost)?;
++                // Skrifa can traverse the child twice when a clip or a layer breaks its
++                // fill_glyph optimization. Charge both visits. A branch/reference before
++                // that barrier could emit speculative fills; decline that graph instead.
++                self.node(p.paint().ok()?, depth + 1, cost.checked_mul(2)?, true)
++            }
++            Node::Composite(p) => {
++                blend_mode(p.composite_mode())?;
++                self.node(p.backdrop_paint().ok()?, depth + 1, cost, false)?;
++                self.node(p.source_paint().ok()?, depth + 1, cost, false)
++            }
++            Node::Solid(p) => self.palette(p.palette_index()),
++            Node::VarSolid(p) => self.palette(p.palette_index()),
++            Node::LinearGradient(p) => {
++                let cross = |x, y, x2, y2| i64::from(x) * i64::from(y2) - i64::from(y) * i64::from(x2);
++                let delta = |a: skrifa::raw::types::FWord, b: skrifa::raw::types::FWord| {
++                    i32::from(a.to_i16()) - i32::from(b.to_i16())
++                };
++                if cross(delta(p.x1(), p.x0()), delta(p.y1(), p.y0()), delta(p.x2(), p.x0()), delta(p.y2(), p.y0()))
++                    == 0
++                {
++                    // Skrifa replaces a degenerate linear gradient with its first stop.
++                    return None;
++                }
++                gradient!(p)
++            }
++            // Variation deltas can make the linear geometry degenerate, which
++            // Skrifa would also silently replace with one solid stop.
++            Node::VarLinearGradient(_) => None,
++            Node::RadialGradient(p) => gradient!(p),
++            Node::VarRadialGradient(p) => gradient!(p),
++            Node::Transform(p) => child(p.paint().ok()?),
++            Node::VarTransform(p) => child(p.paint().ok()?),
++            Node::Translate(p) => child(p.paint().ok()?),
++            Node::VarTranslate(p) => child(p.paint().ok()?),
++            Node::Scale(p) => child(p.paint().ok()?),
++            Node::VarScale(p) => child(p.paint().ok()?),
++            Node::ScaleAroundCenter(p) => child(p.paint().ok()?),
++            Node::VarScaleAroundCenter(p) => child(p.paint().ok()?),
++            Node::ScaleUniform(p) => child(p.paint().ok()?),
++            Node::VarScaleUniform(p) => child(p.paint().ok()?),
++            Node::ScaleUniformAroundCenter(p) => child(p.paint().ok()?),
++            Node::VarScaleUniformAroundCenter(p) => child(p.paint().ok()?),
++            Node::Rotate(p) => child(p.paint().ok()?),
++            Node::VarRotate(p) => child(p.paint().ok()?),
++            Node::RotateAroundCenter(p) => child(p.paint().ok()?),
++            Node::VarRotateAroundCenter(p) => child(p.paint().ok()?),
++            Node::Skew(p) => child(p.paint().ok()?),
++            Node::VarSkew(p) => child(p.paint().ok()?),
++            Node::SkewAroundCenter(p) => child(p.paint().ok()?),
++            Node::VarSkewAroundCenter(p) => child(p.paint().ok()?),
++            _ => None,
++        }
++    }
++}
++
++struct OutlineBudget<'a> {
++    glyf: Glyf<'a>,
++    loca: Loca<'a>,
++    ops_left: usize,
++    points_left: usize,
++}
++
++impl<'a> OutlineBudget<'a> {
++    fn new(font: &FontRef<'a>) -> Option<Self> {
++        Some(Self {
++            glyf: font.glyf().ok()?,
++            loca: font.loca(None).ok()?,
++            ops_left: MAX_OPS,
++            points_left: MAX_PATH_POINTS,
++        })
++    }
++
++    fn outline(&mut self, gid: GlyphId, depth: usize, cost: usize) -> Option<()> {
++        if depth >= MAX_DEPTH {
++            return None;
++        }
++        self.ops_left = self.ops_left.checked_sub(cost)?;
++        match self.loca.get_glyf(gid, &self.glyf).ok()? {
++            Some(Glyph::Simple(glyph)) => {
++                self.points_left = self.points_left.checked_sub(glyph.num_points().checked_mul(cost)?)?;
++            }
++            Some(Glyph::Composite(glyph)) => {
++                for (id, _) in glyph.component_glyphs_and_flags() {
++                    self.outline(id.into(), depth + 1, cost)?;
++                }
++            }
++            None => {}
++        }
++        Some(())
++    }
++}
++
++#[derive(Clone, Copy)]
++enum ClipBounds {
++    Unbounded,
++    Empty,
++    Rect(Rect),
++}
++
++struct DisplayList<'a> {
++    outlines: OutlineGlyphCollection<'a>,
++    location: LocationRef<'a>,
++    palette: &'a [Color],
++    transforms: Vec<Matrix>,
++    clips: Vec<ClipBounds>,
++    layers: usize,
++    live_bytes_per_pixel: usize,
++    tile_ops: usize,
++    ops: Vec<Op>,
++    bounds: Option<Rect>,
++    failed: bool,
++}
++
++enum Op {
++    Clip(Option<Path>),
++    Unclip,
++    Layer,
++    Merge(BlendMode),
++    Fill(Fill),
++}
++
++impl<'a> DisplayList<'a> {
++    fn new(outlines: OutlineGlyphCollection<'a>, location: LocationRef<'a>, palette: &'a [Color], scale: f32) -> Self {
++        Self {
++            outlines,
++            location,
++            palette,
++            transforms: vec![Matrix::from_scale(scale, -scale)],
++            clips: Vec::new(),
++            layers: 0,
++            live_bytes_per_pixel: 4,
++            tile_ops: 0,
++            ops: Vec::new(),
++            bounds: None,
++            failed: false,
++        }
++    }
++
++    fn matrix(&self) -> Matrix {
++        self.transforms.last().copied().unwrap_or_default()
++    }
++
++    fn add(&mut self, op: Op) {
++        if self.ops.len() >= MAX_OPS || self.clips.len() > MAX_DEPTH || self.layers > MAX_DEPTH {
++            self.failed = true;
++            return;
++        }
++        self.live_bytes_per_pixel = self.live_bytes_per_pixel.max(4 * (1 + self.layers) + self.clips.len() + 1);
++        self.ops.push(op);
++    }
++
++    fn clip(&mut self, path: Option<Path>) {
++        let bounds = match (self.clips.last(), path.as_ref()) {
++            (Some(ClipBounds::Empty), _) | (_, None) => None,
++            (Some(ClipBounds::Rect(r)), Some(p)) => r.intersect(&p.bounds()),
++            (_, Some(p)) => Some(p.bounds()),
++        };
++        self.clips.push(bounds.map_or(ClipBounds::Empty, ClipBounds::Rect));
++        self.tile_ops += 1;
++        self.add(Op::Clip(path));
++    }
++}
++
++impl ColorPainter for DisplayList<'_> {
++    fn push_transform(&mut self, t: Transform) {
++        if self.failed {
++            return;
++        }
++        let matrix = self.matrix().pre_concat(Matrix::from_row(t.xx, t.yx, t.xy, t.yy, t.dx, t.dy));
++        self.failed = !matrix.is_finite() || self.transforms.len() >= MAX_DEPTH;
++        self.transforms.push(matrix);
++    }
++
++    fn pop_transform(&mut self) {
++        if !self.failed {
++            self.transforms.pop();
++        }
++    }
++
++    fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
++        if self.failed {
++            return;
++        }
++        if let Some(path) = glyph_path(&self.outlines, self.location, glyph_id, self.matrix()) {
++            self.clip(path);
++        } else {
++            self.failed = true;
++        }
++    }
++
++    fn push_clip_box(&mut self, b: BoundingBox<f32>) {
++        if self.failed {
++            return;
++        }
++        let Some(rect) = Rect::from_ltrb(b.x_min, b.y_min, b.x_max, b.y_max) else {
++            self.failed = true;
++            return;
++        };
++        let matrix = self.matrix();
++        let mut pen = PathPen { matrix, path: PathBuilder::new(), valid: true };
++        pen.move_to(rect.left(), rect.top());
++        pen.line_to(rect.right(), rect.top());
++        pen.line_to(rect.right(), rect.bottom());
++        pen.line_to(rect.left(), rect.bottom());
++        pen.close();
++        if pen.valid {
++            self.clip(pen.path.finish());
++        } else {
++            self.failed = true;
++        }
++    }
++
++    fn pop_clip(&mut self) {
++        if self.failed {
++            return;
++        }
++        self.clips.pop();
++        self.add(Op::Unclip);
++    }
++
++    fn fill(&mut self, brush: Brush<'_>) {
++        if self.failed {
++            return;
++        }
++        match self.clips.last().unwrap_or(&ClipBounds::Unbounded) {
++            ClipBounds::Unbounded => {
++                self.failed = true;
++                return;
++            }
++            ClipBounds::Empty => return,
++            ClipBounds::Rect(r) => {
++                self.bounds = self.bounds.map_or(Some(*r), |b| {
++                    Rect::from_ltrb(
++                        b.left().min(r.left()),
++                        b.top().min(r.top()),
++                        b.right().max(r.right()),
++                        b.bottom().max(r.bottom()),
++                    )
++                })
++            }
++        }
++        if let Some(fill) = Fill::new(brush, self.palette, self.matrix()) {
++            self.tile_ops += 1;
++            self.add(Op::Fill(fill));
++        } else {
++            self.failed = true;
++        }
++    }
++
++    fn push_layer(&mut self, _: CompositeMode) {
++        if self.failed {
++            return;
++        }
++        self.layers += 1;
++        self.add(Op::Layer);
++    }
++
++    fn pop_layer_with_mode(&mut self, mode: CompositeMode) {
++        if self.failed {
++            return;
++        }
++        if let (Some(depth), Some(mode)) = (self.layers.checked_sub(1), blend_mode(mode)) {
++            self.layers = depth;
++            self.tile_ops += 1;
++            self.add(Op::Merge(mode));
++        } else {
++            self.failed = true;
++        }
++    }
++}
++
++fn glyph_path(
++    outlines: &OutlineGlyphCollection<'_>,
++    location: LocationRef<'_>,
++    gid: GlyphId,
++    matrix: Matrix,
++) -> Option<Option<Path>> {
++    let mut pen = PathPen { matrix, path: PathBuilder::new(), valid: true };
++    outlines.get(gid)?.draw(DrawSettings::unhinted(Size::unscaled(), location), &mut pen).ok()?;
++    pen.valid.then(|| pen.path.finish())
++}
++
++fn path_mask(tile: &RectTile, path: &Path) -> Option<Mask> {
++    let mut mask = Mask::new(tile.width, tile.height)?;
++    mask.fill_path(path, FillRule::Winding, true, Matrix::from_translate(-tile.left as f32, -tile.top as f32));
++    Some(mask)
++}
++
++struct PathPen {
++    matrix: Matrix,
++    path: PathBuilder,
++    valid: bool,
++}
++
++impl PathPen {
++    fn map<const N: usize>(&mut self, points: [(f32, f32); N]) -> [tiny_skia::Point; N] {
++        let mut points = points.map(|(x, y)| tiny_skia::Point::from_xy(x, y));
++        self.matrix.map_points(&mut points);
++        // Limit device coordinates before handing them to the scan converter.
++        self.valid &=
++            points.iter().all(|p| p.x.abs() <= 16_384.0 && p.y.abs() <= 16_384.0) && self.path.len() < MAX_PATH_POINTS;
++        points
++    }
++}
++
++impl OutlinePen for PathPen {
++    fn move_to(&mut self, x: f32, y: f32) {
++        let [p] = self.map([(x, y)]);
++        if self.valid {
++            self.path.move_to(p.x, p.y);
++        }
++    }
++    fn line_to(&mut self, x: f32, y: f32) {
++        let [p] = self.map([(x, y)]);
++        if self.valid {
++            self.path.line_to(p.x, p.y);
++        }
++    }
++    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
++        let [c, p] = self.map([(cx, cy), (x, y)]);
++        if self.valid {
++            self.path.quad_to(c.x, c.y, p.x, p.y);
++        }
++    }
++    fn curve_to(&mut self, cx: f32, cy: f32, dx: f32, dy: f32, x: f32, y: f32) {
++        let [c, d, p] = self.map([(cx, cy), (dx, dy), (x, y)]);
++        if self.valid {
++            self.path.cubic_to(c.x, c.y, d.x, d.y, p.x, p.y);
++        }
++    }
++    fn close(&mut self) {
++        if self.valid {
++            self.path.close();
++        }
++    }
++}
++
++struct Layer {
++    clip_base: usize,
++    pixmap: Pixmap,
++}
++
++struct Raster<'a> {
++    tile: &'a RectTile,
++    clips: Vec<Mask>,
++    layers: Vec<Layer>,
++}
++
++impl<'a> Raster<'a> {
++    fn new(tile: &'a RectTile) -> Option<Self> {
++        let pixmap = Pixmap::new(tile.width, tile.height)?;
++        Some(Self { tile, clips: Vec::new(), layers: vec![Layer { clip_base: 0, pixmap }] })
++    }
++
++    fn apply(&mut self, op: Op) -> Option<()> {
++        let layer = self.layers.last_mut()?;
++        let local_clip = self.clips[layer.clip_base..].last();
++        let (width, height) = (self.tile.width, self.tile.height);
++        match op {
++            Op::Clip(path) => {
++                let mut mask =
++                    if let Some(path) = &path { path_mask(self.tile, path)? } else { Mask::new(width, height)? };
++                if let Some(previous) = local_clip.filter(|_| path.is_some()) {
++                    for (a, &b) in mask.data_mut().iter_mut().zip(previous.data()) {
++                        *a = ((u16::from(*a) * u16::from(b) + 127) / 255) as u8;
++                    }
++                }
++                self.clips.push(mask);
++            }
++            Op::Unclip => {
++                self.clips.pop()?;
++            }
++            Op::Layer => self.layers.push(Layer { clip_base: self.clips.len(), pixmap: Pixmap::new(width, height)? }),
++            Op::Merge(blend_mode) => {
++                let source = self.layers.pop()?;
++                let target = self.layers.last_mut()?;
++                // Skrifa emits the backdrop in an isolated group, then merges
++                // the source into it. Only the finished group gets the parent clip.
++                let clip = self.clips[target.clip_base..source.clip_base].last();
++                let paint = PixmapPaint { blend_mode, ..Default::default() };
++                target.pixmap.draw_pixmap(0, 0, source.pixmap.as_ref(), &paint, Matrix::identity(), clip);
++            }
++            Op::Fill(Fill::Solid(color)) => {
++                let mut paint = Paint::default();
++                paint.set_color(color);
++                layer.pixmap.fill_rect(
++                    Rect::from_xywh(0., 0., width as f32, height as f32)?,
++                    &paint,
++                    Matrix::identity(),
++                    local_clip,
++                );
++            }
++            Op::Fill(Fill::Gradient(gradient)) => {
++                for (i, p) in layer.pixmap.data_mut().chunks_exact_mut(4).enumerate() {
++                    let coverage = local_clip.map_or(255, |mask| mask.data()[i]);
++                    if coverage == 0 {
++                        continue;
++                    }
++                    let pixel = tiny_skia::Point::from_xy(
++                        self.tile.left as f32 + (i % width as usize) as f32 + 0.5,
++                        self.tile.top as f32 + (i / width as usize) as f32 + 0.5,
++                    );
++                    if let Some(color) = gradient.sample(pixel) {
++                        let coverage = f32::from(coverage) / 255.0;
++                        let remaining = 1.0 - color[3] * coverage;
++                        for (channel, src) in p.iter_mut().zip(color) {
++                            *channel = (src * coverage * 255.0 + f32::from(*channel) * remaining).round() as u8;
++                        }
++                    }
++                }
++            }
++        }
++        Some(())
++    }
++}
++
++fn blend_mode(mode: CompositeMode) -> Option<BlendMode> {
++    Some(match mode {
++        CompositeMode::Clear => BlendMode::Clear,
++        CompositeMode::Src => BlendMode::Source,
++        CompositeMode::Dest => BlendMode::Destination,
++        CompositeMode::SrcOver => BlendMode::SourceOver,
++        CompositeMode::DestOver => BlendMode::DestinationOver,
++        CompositeMode::SrcIn => BlendMode::SourceIn,
++        CompositeMode::DestIn => BlendMode::DestinationIn,
++        CompositeMode::SrcOut => BlendMode::SourceOut,
++        CompositeMode::DestOut => BlendMode::DestinationOut,
++        CompositeMode::SrcAtop => BlendMode::SourceAtop,
++        CompositeMode::DestAtop => BlendMode::DestinationAtop,
++        CompositeMode::Xor => BlendMode::Xor,
++        CompositeMode::Plus => BlendMode::Plus,
++        CompositeMode::Screen => BlendMode::Screen,
++        CompositeMode::Overlay => BlendMode::Overlay,
++        CompositeMode::Darken => BlendMode::Darken,
++        CompositeMode::Lighten => BlendMode::Lighten,
++        CompositeMode::ColorDodge => BlendMode::ColorDodge,
++        CompositeMode::ColorBurn => BlendMode::ColorBurn,
++        CompositeMode::HardLight => BlendMode::HardLight,
++        CompositeMode::SoftLight => BlendMode::SoftLight,
++        CompositeMode::Difference => BlendMode::Difference,
++        CompositeMode::Exclusion => BlendMode::Exclusion,
++        CompositeMode::Multiply => BlendMode::Multiply,
++        CompositeMode::HslHue => BlendMode::Hue,
++        CompositeMode::HslSaturation => BlendMode::Saturation,
++        CompositeMode::HslColor => BlendMode::Color,
++        CompositeMode::HslLuminosity => BlendMode::Luminosity,
++        _ => return None,
++    })
++}
++
++enum Fill {
++    Solid(tiny_skia::Color),
++    Gradient(Gradient),
++}
++
++fn srgb_to_linear(s: f32) -> f32 {
++    if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
++}
++
++fn linear_to_srgb(c: f32) -> f32 {
++    if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1. / 2.4) - 0.055 }
++}
++
++fn color(palette: &[Color], index: u16, opacity: f32) -> Option<tiny_skia::Color> {
++    let color = palette.get(usize::from(index))?;
++    let channel = |n| f32::from(n) / 255.0;
++    tiny_skia::Color::from_rgba(
++        srgb_to_linear(channel(color.red())),
++        srgb_to_linear(channel(color.green())),
++        srgb_to_linear(channel(color.blue())),
++        channel(color.alpha()) * opacity.clamp(0.0, 1.0),
++    )
++}
++
++impl Fill {
++    fn new(brush: Brush<'_>, palette: &[Color], matrix: Matrix) -> Option<Self> {
++        let (geometry, stops, extend) = match brush {
++            Brush::Solid { palette_index, alpha } => return Some(Self::Solid(color(palette, palette_index, alpha)?)),
++            Brush::LinearGradient { p0, p1, color_stops, extend } => {
++                (Geometry::Linear { start: (p0.x, p0.y), delta: (p1.x - p0.x, p1.y - p0.y) }, color_stops, extend)
++            }
++            Brush::RadialGradient { c0, r0, c1, r1, color_stops, extend } => (
++                Geometry::Radial { start: (c0.x, c0.y), delta: (c1.x - c0.x, c1.y - c0.y), radius: r0, dr: r1 - r0 },
++                color_stops,
++                extend,
++            ),
++            Brush::SweepGradient { .. } => return None,
++        };
++        let mut resolved = Vec::with_capacity(stops.len());
++        for stop in stops {
++            let c = color(palette, stop.palette_index, stop.alpha)?.premultiply();
++            if !stop.offset.is_finite() {
++                return None;
++            }
++            resolved.push((stop.offset, [c.red(), c.green(), c.blue(), c.alpha()]));
++        }
++        if resolved.is_empty() || resolved.len() > MAX_STOPS + 1 {
++            return None;
++        }
++        if let Geometry::Linear { delta: (x, y), .. } = geometry
++            && (x == 0. && y == 0. || !x.is_finite() || !y.is_finite())
++        {
++            return None;
++        }
++        let inverse = matrix.invert().filter(Matrix::is_finite)?;
++        Some(Self::Gradient(Gradient { inverse, geometry, stops: resolved, extend }))
++    }
++}
++
++struct Gradient {
++    inverse: Matrix,
++    geometry: Geometry,
++    stops: Vec<(f32, [f32; 4])>,
++    extend: Extend,
++}
++
++impl Gradient {
++    fn sample(&self, point: tiny_skia::Point) -> Option<[f32; 4]> {
++        let mut points = [point];
++        self.inverse.map_points(&mut points);
++        let t = self.geometry.parameter(points[0].x, points[0].y)?;
++        if !t.is_finite() {
++            return None;
++        }
++        let t = match self.extend {
++            Extend::Pad => t.clamp(0.0, 1.0),
++            Extend::Repeat => t.rem_euclid(1.0),
++            Extend::Reflect => 1.0 - (t.rem_euclid(2.0) - 1.0).abs(),
++            _ => return None,
++        } as f32;
++        let i = self.stops.partition_point(|(offset, _)| *offset <= t);
++        let (a, ca) = self.stops[i.saturating_sub(1)];
++        match self.stops.get(i).copied() {
++            Some((b, cb)) if i != 0 => {
++                let f = (t - a) / (b - a);
++                Some(std::array::from_fn(|j| ca[j] + f * (cb[j] - ca[j])))
++            }
++            _ => Some(ca),
++        }
++    }
++}
++
++enum Geometry {
++    Linear { start: (f32, f32), delta: (f32, f32) },
++    Radial { start: (f32, f32), delta: (f32, f32), radius: f32, dr: f32 },
++}
++
++impl Geometry {
++    fn parameter(&self, x: f32, y: f32) -> Option<f64> {
++        let (start, delta) = match *self {
++            Self::Linear { start, delta } | Self::Radial { start, delta, .. } => (start, delta),
++        };
++        let (x, y) = (f64::from(x) - f64::from(start.0), f64::from(y) - f64::from(start.1));
++        let (dx, dy) = (f64::from(delta.0), f64::from(delta.1));
++        let dot = x * dx + y * dy;
++        let length_squared = dx * dx + dy * dy;
++        let Self::Radial { radius, dr, .. } = *self else {
++            return Some(dot / length_squared);
++        };
++        let (r, dr) = (f64::from(radius), f64::from(dr));
++        // |P - (C0 + t*dC)|² = (r0 + t*dr)². The largest root with a
++        // positive radius is the first circle seen when drawing from +infinity.
++        let a = length_squared - dr * dr;
++        let b = -2.0 * (dot + r * dr);
++        let c = x * x + y * y - r * r;
++        let valid = |t: f64| t.is_finite() && r + t * dr > 0.0;
++        if a == 0.0 {
++            let t = -c / b;
++            return valid(t).then_some(t);
++        }
++        let discriminant = b * b - 4.0 * a * c;
++        if discriminant < 0.0 {
++            return None;
++        }
++        let q = -0.5 * (b + discriminant.sqrt().copysign(b));
++        let t1 = q / a;
++        let t2 = if q == 0.0 { t1 } else { c / q };
++        [t1, t2].into_iter().filter(|&t| valid(t)).max_by(f64::total_cmp)
++    }
++}
+diff --git a/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs b/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
+index 0222212..3186cb6 100644
+--- a/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
++++ b/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
+@@ -20,7 +20,7 @@ use smallvec::SmallVec;
+ use std::{borrow::Cow, ops::Range, sync::Arc};
+ use swash::{
+     NormalizedCoord,
+-    scale::{Render, ScaleContext, Source, StrikeWith},
++    scale::{Render, ScaleContext, Source, StrikeWith, image::Image},
+     text::{
+         Codepoint as _, Script,
+         cluster::{CharCluster, Parser, Status, Token},
+@@ -29,6 +29,12 @@ use swash::{
+ };
+ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+ 
++#[cfg(target_os = "linux")]
++use crate::{bitmap_glyph, colr_glyph, glyph_tile};
++#[cfg(target_os = "linux")]
++#[path = "emoji_fallback.rs"]
++mod emoji_fallback;
++
+ pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+@@ -58,7 +64,11 @@ struct CosmicTextSystemState {
+     font_system: FontSystem,
+     scratch: ShapeBuffer,
+     swash_scale_context: ScaleContext,
+-    pending_glyph_images: FxHashMap<RenderGlyphParams, swash::scale::image::Image>,
++    pending_glyph_images: FxHashMap<RenderGlyphParams, GlyphRaster>,
++    #[cfg(target_os = "linux")]
++    emoji_shaper: harfrust::UnicodeBuffer,
++    #[cfg(target_os = "linux")]
++    emoji_capabilities: FxHashMap<(FontId, u16, u32, bool), bool>,
+     /// Drawable faces and layout aliases, both indexed by `FontId`.
+     loaded_fonts: Vec<FontEntry>,
+     loaded_font_ids_by_key: FxHashMap<LoadedFontKey, FontId>,
+@@ -75,6 +85,30 @@ struct CosmicTextSystemState {
+     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
+ }
+ 
++struct GlyphRaster {
++    image: Image,
++    bounds: Bounds<DevicePixels>,
++}
++
++impl GlyphRaster {
++    fn new(image: Image, placement: swash::zeno::Placement) -> Self {
++        Self {
++            image,
++            bounds: Bounds {
++                origin: point(placement.left.into(), (-placement.top).into()),
++                size: size(placement.width.into(), placement.height.into()),
++            },
++        }
++    }
++}
++
++impl From<Image> for GlyphRaster {
++    fn from(image: Image) -> Self {
++        let placement = image.placement;
++        Self::new(image, placement)
++    }
++}
++
+ enum FontEntry {
+     Drawable(LoadedFont),
+     Layout { drawable: FontId, target: Weight },
+@@ -94,7 +128,12 @@ struct LoadedFont {
+     base_id: FontId,
+     font: Arc<CosmicTextFont>,
+     features: CosmicFontFeatures,
++    #[cfg(not(target_os = "linux"))]
+     has_color_glyphs: bool,
++    #[cfg(target_os = "linux")]
++    has_color_tables: bool,
++    #[cfg(target_os = "linux")]
++    emoji_family: bool,
+     /// resolved at load time so `layout_line` shares one chain across faces.
+     /// `Arc` keeps clone cheap on the per-run hot path.
+     user_fallback_chain: Arc<[ListedFallback]>,
+@@ -209,6 +248,10 @@ impl CosmicTextSystem {
+             scratch: ShapeBuffer::default(),
+             swash_scale_context: ScaleContext::new(),
+             pending_glyph_images: FxHashMap::default(),
++            #[cfg(target_os = "linux")]
++            emoji_shaper: Default::default(),
++            #[cfg(target_os = "linux")]
++            emoji_capabilities: FxHashMap::default(),
+             loaded_fonts: Vec::new(),
+             loaded_font_ids_by_key: FxHashMap::default(),
+             font_ids_by_family_cache: FxHashMap::default(),
+@@ -237,6 +280,10 @@ impl CosmicTextSystem {
+             scratch: ShapeBuffer::default(),
+             swash_scale_context: ScaleContext::new(),
+             pending_glyph_images: FxHashMap::default(),
++            #[cfg(target_os = "linux")]
++            emoji_shaper: Default::default(),
++            #[cfg(target_os = "linux")]
++            emoji_capabilities: FxHashMap::default(),
+             loaded_fonts: Vec::new(),
+             loaded_font_ids_by_key: FxHashMap::default(),
+             font_ids_by_family_cache: FxHashMap::default(),
+@@ -456,6 +503,14 @@ impl CosmicTextSystemState {
+         self.get_loaded_font(font_id).expect("invalid font ID")
+     }
+ 
++    #[cfg(target_os = "linux")]
++    fn drawable_id(&self, font_id: FontId) -> FontId {
++        match self.loaded_fonts[font_id.0] {
++            FontEntry::Drawable(_) => font_id,
++            FontEntry::Layout { drawable, .. } => drawable,
++        }
++    }
++
+     fn font_match_properties(&self, font_id: FontId) -> Option<FontMatchProperties> {
+         let loaded_font = self.loaded_font(font_id);
+         let Some(face) = self.font_system.db().face(loaded_font.font.id()) else {
+@@ -542,7 +597,12 @@ impl CosmicTextSystemState {
+         let first = chars.next().expect("nonempty grapheme");
+         let parsed = chars.next().map(|_| parse_cluster(cluster));
+         let covers = |face: &ListedFace| {
+-            let map = self.loaded_font(face.id).font.as_swash().charmap();
++            let loaded = self.loaded_font(face.id);
++            #[cfg(target_os = "linux")]
++            if loaded.emoji_family {
++                return false;
++            }
++            let map = loaded.font.as_swash().charmap();
+             match &parsed {
+                 None => map.map(first) != 0,
+                 Some(parts) => parts.iter().all(|part| {
+@@ -648,8 +708,13 @@ impl CosmicTextSystemState {
+             loaded_font_ids.push(font_id);
+             self.loaded_fonts.push(FontEntry::Drawable(LoadedFont {
+                 base_id: font_id,
++                #[cfg(target_os = "linux")]
++                has_color_tables: emoji_fallback::has_color_tables(font.as_swash()),
++                #[cfg(target_os = "linux")]
++                emoji_family: name == emoji_fallback::EMOJI_FAMILY,
+                 font,
+                 features: cosmic_features.clone(),
++                #[cfg(not(target_os = "linux"))]
+                 has_color_glyphs: has_color_glyphs(self.font_system.db(), database_id),
+                 user_fallback_chain: Arc::clone(&user_fallback_chain),
+                 variable_weight: None,
+@@ -740,15 +805,10 @@ impl CosmicTextSystemState {
+     }
+ 
+     fn raster_bounds(&mut self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+-        let Some(image) = self.render_glyph_image(params)? else {
+-            return Ok(Bounds::default());
+-        };
+-        let bounds = Bounds {
+-            origin: point(image.placement.left.into(), (-image.placement.top).into()),
+-            size: size(image.placement.width.into(), image.placement.height.into()),
+-        };
++        let raster = self.render_glyph_raster(params)?;
++        let bounds = raster.bounds;
+         if !bounds.is_zero() {
+-            self.pending_glyph_images.insert(params.clone(), image);
++            self.pending_glyph_images.insert(params.clone(), raster);
+         }
+         Ok(bounds)
+     }
+@@ -764,12 +824,11 @@ impl CosmicTextSystemState {
+         }
+ 
+         let mut image = match self.pending_glyph_images.remove(params) {
+-            Some(image) => image,
+-            None => self
+-                .render_glyph_image(params)?
+-                .context("no glyph image for nonempty raster bounds")?,
+-        };
+-        let bitmap_size = glyph_bounds.size;
++            Some(raster) => raster,
++            None => self.render_glyph_raster(params)?,
++        }
++        .image;
++        let bitmap_size = size(image.placement.width.into(), image.placement.height.into());
+         match image.content {
+             swash::scale::image::Content::Color | swash::scale::image::Content::SubpixelMask => {
+                 // Convert from RGBA to BGRA.
+@@ -790,13 +849,62 @@ impl CosmicTextSystemState {
+         }
+     }
+ 
+-    fn render_glyph_image(
+-        &mut self,
+-        params: &RenderGlyphParams,
+-    ) -> Result<Option<swash::scale::image::Image>> {
++    fn render_glyph_raster(&mut self, params: &RenderGlyphParams) -> Result<GlyphRaster> {
++        #[cfg(target_os = "linux")]
++        if params.is_emoji {
++            return self.render_color_glyph(params);
++        }
++        self.render_outline_or_swash(params, false).map(Into::into)
++    }
++
++    #[cfg(target_os = "linux")]
++    fn render_color_glyph(&self, params: &RenderGlyphParams) -> Result<GlyphRaster> {
++        let loaded = self.loaded_font(params.font_id);
++        let index = self.font_system.db().face(loaded.font.id()).context("glyph face not found")?.index;
++        let font = skrifa::raw::FontRef::from_index(loaded.font.data(), index)?;
++        let glyph_id = params.glyph_id.0.try_into()?;
++        let pixel_size = f32::from(params.font_size);
++        let scale = params.scale_factor;
++        let render = |ppem| {
++            colr_glyph::render(&font, &loaded.coords, glyph_id, ppem)
++                .or_else(|| bitmap_glyph::render(&font, glyph_id, ppem))
++        };
++        if let Some(image) = render(pixel_size * scale) {
++            return Ok(image.into());
++        }
++        // Layout checked ink at the logical size. Cap the texture, not the sprite.
++        let fallback = || {
++            let image = (scale != 1.).then(|| render(pixel_size)).flatten()?;
++            let placement = glyph_tile::scale_placement(image.placement, scale)?;
++            Some(GlyphRaster::new(glyph_tile::resample_color(image, scale)?, placement))
++        };
++        fallback().context("no drawable color glyph within raster limits")
++    }
++
++    fn render_outline_or_swash(&mut self, params: &RenderGlyphParams, ink_probe: bool) -> Result<Image> {
+         let loaded_font = self.loaded_fonts[params.font_id.0].drawable(&self.loaded_fonts);
+         let font_ref = loaded_font.font.as_swash();
+-        let pixel_size = f32::from(params.font_size);
++        let ppem = f32::from(params.font_size) * params.scale_factor;
++        let glyph_id = params.glyph_id.0.try_into()?;
++        #[cfg(target_os = "linux")]
++        let outline_only = ink_probe || loaded_font.has_color_tables;
++        #[cfg(not(target_os = "linux"))]
++        let outline_only = ink_probe;
++
++        #[cfg(target_os = "linux")]
++        if outline_only {
++            let index = self.font_system.db().face(loaded_font.font.id()).context("glyph face not found")?.index;
++            let font = skrifa::raw::FontRef::from_index(loaded_font.font.data(), index)?;
++            // The bounded outline path requires TrueType outlines. Keep
++            // monochrome CFF on Swash without bitmap or color sources.
++            if !colr_glyph::has_postscript_outlines(&font) {
++                let offset = (
++                    params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32,
++                    params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32,
++                );
++                return Ok(colr_glyph::render_outline(&font, &loaded_font.coords, glyph_id, ppem, offset).unwrap_or_default());
++            }
++        }
+ 
+         let subpixel_offset = Vector::new(
+             params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
+@@ -808,16 +916,14 @@ impl CosmicTextSystemState {
+             .builder(font_ref)
+             // Empty coordinates also clear the scaler when switching back to a static face.
+             .normalized_coords(&loaded_font.coords)
+-            .size(pixel_size * params.scale_factor)
++            .size(ppem)
+             .hint(true)
+             .build();
+ 
+-        let sources: &[Source] = if params.is_emoji {
+-            &[
+-                Source::ColorOutline(0),
+-                Source::ColorBitmap(StrikeWith::BestFit),
+-                Source::Outline,
+-            ]
++        let sources: &[Source] = if outline_only {
++            &[Source::Outline]
++        } else if !cfg!(target_os = "linux") && params.is_emoji {
++            &[Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline]
+         } else if loaded_font.variable_weight.is_some() {
+             // Embedded strikes cannot follow a variation axis.
+             &[Source::Outline, Source::Bitmap(StrikeWith::ExactSize)]
+@@ -835,8 +941,8 @@ impl CosmicTextSystemState {
+             renderer.format(Format::Alpha).offset(subpixel_offset);
+         }
+ 
+-        let glyph_id: u16 = params.glyph_id.0.try_into()?;
+-        Ok(renderer.render(&mut scaler, glyph_id))
++        // A glyph without an image, such as an empty color glyph, has empty bounds.
++        Ok(renderer.render(&mut scaler, glyph_id).unwrap_or_default())
+     }
+ 
+     fn drawable_font_id(
+@@ -872,8 +978,13 @@ impl CosmicTextSystemState {
+         let base = FontId(self.loaded_fonts.len());
+         self.loaded_fonts.push(FontEntry::Drawable(LoadedFont {
+             base_id: base,
++            #[cfg(target_os = "linux")]
++            has_color_tables: emoji_fallback::has_color_tables(font.as_swash()),
++            #[cfg(target_os = "linux")]
++            emoji_family: false,
+             font,
+             features: CosmicFontFeatures::new(),
++            #[cfg(not(target_os = "linux"))]
+             has_color_glyphs: has_color_glyphs(self.font_system.db(), id),
+             user_fallback_chain: Arc::from(Vec::new()),
+             variable_weight: None,
+@@ -1084,6 +1195,8 @@ impl CosmicTextSystemState {
+                 4,
+             );
+         }
++        #[cfg(target_os = "linux")]
++        let emoji = self.select_emoji(&mut line, text, font_runs, font_size);
+         let mut layout_lines = Vec::with_capacity(1);
+         line.layout_to_buffer(
+             &mut self.scratch,
+@@ -1137,14 +1250,21 @@ impl CosmicTextSystemState {
+                     }
+                 },
+             };
++            #[cfg(not(target_os = "linux"))]
++            let (glyph_id, is_emoji) = (glyph.glyph_id, self.loaded_font(font_id).has_color_glyphs);
++            #[cfg(target_os = "linux")]
++            let (glyph_id, is_emoji) = (glyph.glyph_id, glyph.glyph_id != 0
++                && self.loaded_font(font_id).has_color_tables && emoji.contains(glyph.start)
++                && self.drawable_color(font_id, glyph.glyph_id, font_size));
++
+             let shaped_glyph = ShapedGlyph {
+-                id: GlyphId(glyph.glyph_id as u32),
++                id: GlyphId(u32::from(glyph_id)),
+                 position: point(
+                     (glyph.x + glyph.x_offset * f32::from(font_size)).into(),
+                     (glyph.y - glyph.y_offset * f32::from(font_size)).into(),
+                 ),
+                 index: glyph.start,
+-                is_emoji: self.loaded_font(font_id).has_color_glyphs,
++                is_emoji,
+             };
+ 
+             if let Some(last_run) = runs
+@@ -1550,6 +1670,7 @@ fn face_info_into_properties(
+     }
+ }
+ 
++#[cfg(not(target_os = "linux"))]
+ fn has_color_glyphs(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb::ID) -> bool {
+     db.with_face_data(id, |data, face_index| {
+         ttf_parser::Face::parse(data, face_index)
+@@ -1594,6 +1715,8 @@ mod tests {
+         Ok(())
+     }
+ 
++    // Linux detects color glyphs per glyph; see `emoji_fallback`.
++    #[cfg(not(target_os = "linux"))]
+     #[test]
+     fn color_glyph_support_is_detected_from_tables() -> Result<()> {
+         let platform_text_system = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
+diff --git a/vendor/gpui-pre-wgpu/src/emoji_fallback.rs b/vendor/gpui-pre-wgpu/src/emoji_fallback.rs
+new file mode 100644
+index 0000000..ef07915
+--- /dev/null
++++ b/vendor/gpui-pre-wgpu/src/emoji_fallback.rs
+@@ -0,0 +1,490 @@
++//! Emoji presentation and exact-face shaping for fallback candidates.
++
++use std::{
++    collections::{BTreeMap, BTreeSet},
++    ops::Range,
++};
++
++use cosmic_text::{ShapeGlyph, ShapeLine, fallback::FontFallbackIter, fontdb};
++use gpui::{FontId, FontRun, GlyphId, Pixels, RenderGlyphParams, point};
++use harfrust::{BufferFlags, Shaper, ShaperData, ShaperInstance, UnicodeBuffer};
++use smallvec::SmallVec;
++use swash::FontRef;
++use unicode_properties::{EmojiStatus as Status, UnicodeEmoji};
++use unicode_segmentation::UnicodeSegmentation;
++
++use super::{CosmicTextSystemState, FontMatchProperties, LoadedFont};
++
++pub(super) const EMOJI_FAMILY: &str = "Noto Color Emoji";
++
++#[derive(Default)]
++pub(super) struct EmojiSpans(Vec<Range<usize>>);
++
++impl EmojiSpans {
++    pub(super) fn contains(&self, index: usize) -> bool {
++        self.at(index).is_some()
++    }
++
++    fn at(&self, index: usize) -> Option<&Range<usize>> {
++        let i = self.0.partition_point(|span| span.end <= index);
++        self.0.get(i).filter(|span| span.contains(&index))
++    }
++}
++
++impl CosmicTextSystemState {
++    pub(super) fn select_emoji(
++        &mut self,
++        line: &mut ShapeLine,
++        text: &str,
++        font_runs: &[FontRun],
++        size: Pixels,
++    ) -> EmojiSpans {
++        let mut spans = EmojiSpans::default();
++        if text.is_ascii() {
++            return spans;
++        }
++        let mut replacements = BTreeMap::new();
++        let primary_runs = font_runs
++            .iter()
++            .scan(0, |offset, run| {
++                *offset += run.len;
++                Some((*offset, run.font_id))
++            })
++            .collect::<SmallVec<[_; 4]>>();
++        let mut runs = primary_runs.iter().copied();
++        let mut run = runs.next();
++        for (start, text) in text.grapheme_indices(true) {
++            let Some(presentation) = presentation(text) else {
++                continue;
++            };
++            let end = start + text.len();
++            spans.0.push(start..end);
++            while run.is_some_and(|(run_end, _)| run_end <= start) {
++                run = runs.next();
++            }
++            if let Some((run_end, primary)) = run
++                && end <= run_end
++                && let Some(replacement) = self.emoji_replacement(primary, text, presentation, size, end)
++            {
++                replacements.insert(start, replacement);
++            }
++        }
++        for glyph in line.spans.iter().flat_map(|span| &span.words).flat_map(|word| &word.glyphs) {
++            if glyph.x_advance == 0. || glyph.glyph_id == 0 {
++                continue;
++            }
++            let emoji = spans.at(glyph.start);
++            let range = emoji.cloned().unwrap_or(glyph.start..glyph.end);
++            if replacements.contains_key(&range.start) {
++                continue;
++            }
++            let slot = FontId(glyph.metadata);
++            let Ok(id) = self.drawable_font_id(slot, glyph.font_id, glyph.font_weight) else {
++                continue;
++            };
++            if !self.loaded_font(id).has_color_tables
++                || (emoji.is_some() && self.drawable_color(id, glyph.glyph_id, size))
++                || self.drawable_outline(id, glyph.glyph_id, size)
++            {
++                continue;
++            }
++            let cluster = &text[range.clone()];
++            if cluster.chars().all(|c| c.is_whitespace() || c.is_control()) {
++                continue;
++            }
++            let run = primary_runs.partition_point(|(end, _)| *end <= range.start);
++            let primary = primary_runs.get(run).map_or(slot, |&(_, id)| id);
++            let alternate = self.retry_fallback(primary, glyph, cluster, size, range.end);
++            replacements.insert(
++                range.start,
++                alternate.unwrap_or_else(|| {
++                    let font_id = self.drawable_id(primary);
++                    let db_id = self.loaded_font(font_id).font.id();
++                    let weight = self.font_match_properties(primary).map_or(glyph.font_weight, |p| p.primary_weight);
++                    Replacement {
++                        end: range.end,
++                        font_id,
++                        db_id,
++                        weight,
++                        glyphs: smallvec::smallvec![ClusterGlyph { id: 0, advance: glyph.x_advance, x: 0., y: 0. }],
++                    }
++                }),
++            );
++        }
++        replace_clusters(line, &replacements);
++        spans
++    }
++
++    fn retry_fallback(
++        &mut self,
++        primary: FontId,
++        glyph: &ShapeGlyph,
++        text: &str,
++        size: Pixels,
++        end: usize,
++    ) -> Option<Replacement> {
++        if text.len() > 128 {
++            return None;
++        }
++        let properties = self.font_match_properties(primary)?;
++        let attrs = properties.fallback_attributes(primary, &properties.primary_family_name);
++        let pres = presentation(text);
++        let first = text.chars().next()?;
++        let mut tried = BTreeSet::from([self.original_face(glyph.font_id), self.loaded_font(primary).font.id()]);
++        if let Some(replacement) = self.probe_listed(&properties, text, pres, size, end, Some(&mut tried)) {
++            return Some(replacement);
++        }
++        let matches = self.font_system.get_font_matches(&attrs);
++        let aliases = &self.listed_originals;
++        // Resume automatic fallback without retrying a face through its synthetic selector.
++        let candidates: SmallVec<[_; 8]> =
++            FontFallbackIter::new(&mut self.font_system, &matches, &[&attrs.family], &[], text, attrs.weight)
++                .filter(|font| !aliases.contains_key(&font.id()))
++                .take(64)
++                .filter(|font| {
++                    tried.insert(font.id())
++                        && (pres == Some(Presentation::EmojiSelector) || font.as_swash().charmap().map(first) != 0)
++                })
++                .map(|font| font.id())
++                .collect();
++        for db_id in candidates {
++            let Ok(id) = self.fallback_base(db_id) else {
++                continue;
++            };
++            let id = self.instance_for_weight(id, attrs.weight);
++            if let Some(replacement) = self.probe_face(id, text, pres, size, end, Ink::CheckOutline) {
++                return Some(replacement);
++            }
++        }
++        None
++    }
++
++    fn emoji_replacement(
++        &mut self,
++        primary: FontId,
++        text: &str,
++        presentation: Presentation,
++        size: Pixels,
++        end: usize,
++    ) -> Option<Replacement> {
++        let properties = self.font_match_properties(primary)?;
++        if properties.fallback_chain.is_empty() {
++            return None;
++        }
++        let primary = self.drawable_id(primary);
++        let needs_color =
++            properties.primary_family_name.as_ref() == EMOJI_FAMILY || presentation == Presentation::EmojiSelector;
++        let ink = if needs_color { Ink::Color } else { Ink::OrdinaryCoverage };
++        if let Some(replacement) = self.probe_face(primary, text, Some(presentation), size, end, ink) {
++            // Leave the ordinary primary shaping untouched when it already wins.
++            return needs_color.then_some(replacement);
++        }
++        self.probe_listed(&properties, text, Some(presentation), size, end, None)
++    }
++
++    fn probe_listed(
++        &mut self,
++        properties: &FontMatchProperties,
++        text: &str,
++        presentation: Option<Presentation>,
++        size: Pixels,
++        end: usize,
++        mut tried: Option<&mut BTreeSet<fontdb::ID>>,
++    ) -> Option<Replacement> {
++        for family in properties.fallback_chain.iter() {
++            let mut faces: SmallVec<[_; 4]> = family.faces.iter().collect();
++            faces.sort_by_key(|face| face.rank(properties));
++            for face in faces {
++                let loaded = self.loaded_font(face.id);
++                let ink = if loaded.emoji_family {
++                    Ink::Color
++                } else if tried.is_some() {
++                    Ink::CheckOutline
++                } else {
++                    Ink::OrdinaryCoverage
++                };
++                if tried.as_mut().is_some_and(|tried| !tried.insert(loaded.font.id())) {
++                    continue;
++                }
++                let id = self.instance_for_weight(face.id, properties.fallback_weight);
++                if let Some(replacement) = self.probe_face(id, text, presentation, size, end, ink) {
++                    return Some(replacement);
++                }
++            }
++        }
++        None
++    }
++
++    fn probe_face(
++        &mut self,
++        id: FontId,
++        text: &str,
++        presentation: Option<Presentation>,
++        size: Pixels,
++        end: usize,
++        ink: Ink,
++    ) -> Option<Replacement> {
++        let font = self.loaded_fonts[id.0].drawable(&self.loaded_fonts);
++        let db_id = font.font.id();
++        let face = self.font_system.db().face(db_id)?;
++        let weight = font.variable_weight.unwrap_or(face.weight);
++        let has_color = font.has_color_tables;
++        let glyphs = shape_face(&mut self.emoji_shaper, font, face.index, text, presentation)?;
++        let color = presentation.is_some() && has_color && glyphs.iter().all(|g| self.drawable_color(id, g.id, size));
++        let drawable = color
++            || match ink {
++                Ink::Color => false,
++                Ink::OrdinaryCoverage if !has_color => true,
++                _ => glyphs.iter().all(|g| self.drawable_outline(id, g.id, size)),
++            };
++        drawable.then_some(Replacement { end, font_id: id, db_id, weight, glyphs })
++    }
++
++    pub(super) fn drawable_color(&mut self, id: FontId, gid: u16, size: Pixels) -> bool {
++        self.has_ink(id, gid, size, true)
++    }
++
++    pub(super) fn drawable_outline(&mut self, id: FontId, gid: u16, size: Pixels) -> bool {
++        self.has_ink(id, gid, size, false)
++    }
++
++    fn has_ink(&mut self, id: FontId, gid: u16, size: Pixels, color: bool) -> bool {
++        let key = (id, gid, size.as_f32().to_bits(), color);
++        if let Some(&result) = self.emoji_capabilities.get(&key) {
++            return result;
++        }
++        let params = probe_params(id, gid, size, color);
++        let drawable = if color {
++            self.render_color_glyph(&params).is_ok()
++        } else {
++            self.render_outline_or_swash(&params, true).is_ok_and(|image| image.data.iter().any(|&byte| byte != 0))
++        };
++        if self.emoji_capabilities.len() >= 8192 {
++            self.emoji_capabilities.clear();
++        }
++        self.emoji_capabilities.insert(key, drawable);
++        drawable
++    }
++}
++
++fn probe_params(font_id: FontId, gid: u16, font_size: Pixels, is_emoji: bool) -> RenderGlyphParams {
++    RenderGlyphParams {
++        font_id,
++        glyph_id: GlyphId(u32::from(gid)),
++        font_size,
++        is_emoji,
++        subpixel_variant: point(0, 0),
++        scale_factor: 1.,
++        subpixel_rendering: false,
++        dilation: 0,
++    }
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(crate) enum Presentation {
++    Default,
++    EmojiSelector,
++    Sequence,
++}
++
++pub(crate) fn presentation(text: &str) -> Option<Presentation> {
++    let mut chars = text.chars();
++    let first = chars.next()?;
++    if text.len() > 128 || text.contains('\u{fe0e}') {
++        return None;
++    }
++    if first.is_ascii() {
++        return (matches!(first, '0'..='9' | '#' | '*') && matches!(chars.as_str(), "\u{20e3}" | "\u{fe0f}\u{20e3}"))
++            .then_some(Presentation::Sequence);
++    }
++    let status = first.emoji_status();
++    let second = chars.next();
++    let regional = |c| matches!(c, '\u{1f1e6}'..='\u{1f1ff}');
++    let modifier = |c: char| c.emoji_status() == Status::EmojiPresentationAndModifierAndEmojiComponent;
++    if (regional(first) && second.is_some_and(regional))
++        || (matches!(status, Status::EmojiModifierBase | Status::EmojiPresentationAndModifierBase)
++            && text.chars().skip(1).any(modifier))
++        || emoji_zwj_sequence(text)
++        || (first == '\u{1f3f4}' && text.ends_with('\u{e007f}'))
++    {
++        Some(Presentation::Sequence)
++    } else if first.is_emoji_char() && second == Some('\u{fe0f}') {
++        Some(Presentation::EmojiSelector)
++    } else if matches!(
++        status,
++        Status::EmojiPresentation
++            | Status::EmojiPresentationAndModifierBase
++            | Status::EmojiPresentationAndEmojiComponent
++            | Status::EmojiPresentationAndModifierAndEmojiComponent
++    ) {
++        Some(Presentation::Default)
++    } else {
++        None
++    }
++}
++
++fn emoji_zwj_sequence(text: &str) -> bool {
++    text.contains('\u{200d}')
++        && text.split('\u{200d}').all(|component| {
++            let mut chars = component.chars();
++            let Some(base) = chars.next() else { return false };
++            let modifier = |c: char| c.emoji_status() == Status::EmojiPresentationAndModifierAndEmojiComponent;
++            if base.is_ascii() || !base.is_emoji_char() || modifier(base) || matches!(base, '\u{1f1e6}'..='\u{1f1ff}') {
++                return false;
++            }
++            if let Some(rest) = chars.as_str().strip_prefix('\u{fe0f}') {
++                chars = rest.chars();
++            }
++            match chars.next() {
++                None => true,
++                Some(c) => {
++                    matches!(base.emoji_status(), Status::EmojiModifierBase | Status::EmojiPresentationAndModifierBase)
++                        && modifier(c)
++                        && chars.next().is_none()
++                }
++            }
++        })
++}
++
++pub(crate) fn has_color_tables(font: FontRef<'_>) -> bool {
++    [b"COLR", b"CBDT", b"sbix"].into_iter().any(|tag| font.table(swash::tag_from_bytes(tag)).is_some())
++}
++
++enum Ink {
++    Color,
++    // Keep ordinary coverage for explicit non-color fallbacks. An ink retry
++    // is only needed when ordinary shaping found a color face with no ink.
++    OrdinaryCoverage,
++    CheckOutline,
++}
++
++type ClusterGlyphs = SmallVec<[ClusterGlyph; 2]>;
++
++struct ClusterGlyph {
++    id: u16,
++    advance: f32,
++    x: f32,
++    y: f32,
++}
++
++fn shape_face(
++    ctx: &mut UnicodeBuffer,
++    loaded: &LoadedFont,
++    index: u32,
++    text: &str,
++    presentation: Option<Presentation>,
++) -> Option<ClusterGlyphs> {
++    let font = loaded.font.as_swash();
++    if presentation != Some(Presentation::EmojiSelector) && font.charmap().map(text.chars().next()?) == 0 {
++        return None;
++    }
++    let upem = f32::from(loaded.font.metrics().units_per_em);
++    let features: SmallVec<[_; 4]> = loaded
++        .features
++        .features
++        .iter()
++        .map(|feature| harfrust::Feature::new(harfrust::Tag::new(feature.tag.as_bytes()), feature.value, ..))
++        .collect();
++    let shape = |ctx: &mut UnicodeBuffer, shaper: &Shaper<'_>| {
++        ctx.push_str(text);
++        ctx.set_flags(BufferFlags::REMOVE_DEFAULT_IGNORABLES);
++        ctx.guess_segment_properties();
++        shaper.shape(std::mem::take(ctx), &features)
++    };
++    let output = if loaded.coords.is_empty() && font.variations().find_by_tag(swash::tag_from_bytes(b"wght")).is_none()
++    {
++        shape(ctx, loaded.font.shaper())
++    } else {
++        // The cosmic-text font is loaded at weight 400. Match the exact
++        // normalized instance used by rasterization, including a default
++        // weight that differs from 400.
++        let exact = harfrust::FontRef::from_index(loaded.font.data(), index).ok()?;
++        let data = ShaperData::new(&exact);
++        let instance = ShaperInstance::from_coords(
++            &exact,
++            loaded.coords.iter().copied().map(harfrust::NormalizedCoord::from_bits),
++        );
++        shape(ctx, &data.shaper(&exact).instance(Some(&instance)).build())
++    };
++    let infos = output.glyph_infos();
++    let positions = output.glyph_positions();
++    // Multiple advances are not a supported sequence even if the shaper
++    // assigned all of the glyphs to the same cluster.
++    let complete = !infos.is_empty()
++        && infos.iter().all(|g| g.glyph_id != 0)
++        && (presentation != Some(Presentation::Sequence)
++            || (infos.iter().all(|g| g.cluster == 0) && positions.iter().filter(|g| g.x_advance != 0).count() == 1));
++    let glyphs = complete.then(|| {
++        infos
++            .iter()
++            .zip(positions)
++            .map(|(info, pos)| ClusterGlyph {
++                id: info.glyph_id as u16,
++                advance: pos.x_advance as f32 / upem,
++                x: pos.x_offset as f32 / upem,
++                y: pos.y_offset as f32 / upem,
++            })
++            .collect()
++    });
++    *ctx = output.clear();
++    glyphs
++}
++
++struct Replacement {
++    end: usize,
++    font_id: FontId,
++    db_id: fontdb::ID,
++    weight: cosmic_text::Weight,
++    glyphs: ClusterGlyphs,
++}
++
++fn replace_clusters(line: &mut ShapeLine, replacements: &BTreeMap<usize, Replacement>) {
++    if replacements.is_empty() {
++        return;
++    }
++    // Keep cosmic's bidi and word layout. Replace only the output for source
++    // ranges whose entire grapheme was successfully shaped in a specific face.
++    let mut emitted = BTreeSet::new();
++    for span in &mut line.spans {
++        for word in &mut span.words {
++            if !word.glyphs.iter().any(|g| replacement(replacements, g).is_some()) {
++                continue;
++            }
++            let original = std::mem::take(&mut word.glyphs);
++            word.glyphs.reserve(original.len());
++            for g in original {
++                if let Some((&start, next)) = replacement(replacements, &g) {
++                    if emitted.insert(start) {
++                        for glyph in &next.glyphs {
++                            word.glyphs.push(ShapeGlyph {
++                                start,
++                                end: next.end,
++                                font_id: next.db_id,
++                                // The original glyph may have a different face or requested weight.
++                                font_weight: next.weight,
++                                metadata: next.font_id.0,
++                                glyph_id: glyph.id,
++                                x_advance: glyph.advance,
++                                y_advance: 0.,
++                                x_offset: glyph.x,
++                                y_offset: glyph.y,
++                                ..g.clone()
++                            });
++                        }
++                    }
++                } else {
++                    word.glyphs.push(g);
++                }
++            }
++        }
++    }
++}
++
++fn replacement<'a>(
++    replacements: &'a BTreeMap<usize, Replacement>,
++    glyph: &ShapeGlyph,
++) -> Option<(&'a usize, &'a Replacement)> {
++    let (start, next) = replacements.range(..=glyph.start).next_back()?;
++    let range = Range { start: *start, end: next.end };
++    (range.contains(&glyph.start) && glyph.end <= range.end).then_some((start, next))
++}
+diff --git a/vendor/gpui-pre-wgpu/src/glyph_tile.rs b/vendor/gpui-pre-wgpu/src/glyph_tile.rs
+new file mode 100644
+index 0000000..5c7ab97
+--- /dev/null
++++ b/vendor/gpui-pre-wgpu/src/glyph_tile.rs
+@@ -0,0 +1,107 @@
++//! Allocation limits shared by the Linux color glyph sources.
++
++use swash::{scale::image::Image, zeno::Placement};
++
++pub(super) const MAX_SIDE: u32 = 1024;
++
++pub(super) fn tile_pixels(width: u32, height: u32) -> Option<usize> {
++    (width != 0 && height != 0 && width <= MAX_SIDE && height <= MAX_SIDE).then(|| width as usize * height as usize)
++}
++
++impl From<RectTile> for Placement {
++    fn from(tile: RectTile) -> Self {
++        Self { left: tile.left, top: -tile.top, width: tile.width, height: tile.height }
++    }
++}
++
++pub(super) struct RectTile {
++    pub left: i32,
++    pub top: i32,
++    pub width: u32,
++    pub height: u32,
++}
++
++impl RectTile {
++    pub fn from_bounds(bounds: tiny_skia::Rect) -> Option<Self> {
++        let left = bounds.left().floor();
++        let top = bounds.top().floor();
++        let width = (bounds.right().ceil() - left) as u32;
++        let height = (bounds.bottom().ceil() - top) as u32;
++        tile_pixels(width, height)?;
++        Some(Self { left: left as i32, top: top as i32, width, height })
++    }
++}
++
++pub(super) fn scale_placement(p: Placement, scale: f32) -> Option<Placement> {
++    if !scale.is_finite() || scale <= 0. {
++        return None;
++    }
++    let left = (p.left as f32 * scale).round();
++    let top = (p.top as f32 * scale).round();
++    let width = (p.width as f32 * scale).round().max(1.);
++    let height = (p.height as f32 * scale).round().max(1.);
++    // GPUI uses signed device pixels and negates the top bearing.
++    if left.abs().max(top.abs()).max(width).max(height) >= i32::MAX as f32 {
++        return None;
++    }
++    Some(Placement { left: left as i32, top: top as i32, width: width as u32, height: height as u32 })
++}
++
++/// Resample within the texture budget. The caller keeps the sprite placement separately.
++pub(super) fn resample_color(mut image: Image, scale: f32) -> Option<Image> {
++    let p = image.placement;
++    tile_pixels(p.width, p.height)?;
++    let placement = scale_placement(p, scale.min(MAX_SIDE as f32 / p.width.max(p.height) as f32))?;
++    let (width, height) = (placement.width, placement.height);
++    let len = tile_pixels(width, height)? * 4;
++    if (width, height) != (p.width, p.height) {
++        let mut data = vec![0; len];
++        for y in 0..height {
++            let (y0, y1, fy) = taps(y, height, p.height);
++            for x in 0..width {
++                let (x0, x1, fx) = taps(x, width, p.width);
++                let mut rgba = [0.; 4];
++                for (sx, sy, weight) in [
++                    (x0, y0, (1. - fx) * (1. - fy)),
++                    (x1, y0, fx * (1. - fy)),
++                    (x0, y1, (1. - fx) * fy),
++                    (x1, y1, fx * fy),
++                ] {
++                    let src = (sy * p.width + sx) as usize * 4;
++                    let pixel = &image.data[src..][..4];
++                    let alpha = weight * f32::from(pixel[3]);
++                    for c in 0..3 {
++                        rgba[c] += alpha * f32::from(pixel[c]);
++                    }
++                    rgba[3] += alpha;
++                }
++                let dst = (y * width + x) as usize * 4;
++                let alpha = rgba[3].round() as u8;
++                if alpha > 0 {
++                    for c in 0..3 {
++                        data[dst + c] = (rgba[c] / rgba[3]).round() as u8;
++                    }
++                    data[dst + 3] = alpha;
++                }
++            }
++        }
++        if !has_color_ink(&data) {
++            // Very small tiles can land between thin strokes.
++            let pixel = image.data.chunks_exact(4).max_by_key(|p| p[3]).filter(|p| p[3] > 0)?;
++            data[..4].copy_from_slice(pixel);
++        }
++        image.data = data;
++    }
++    image.placement = placement;
++    Some(image)
++}
++
++fn taps(at: u32, dest: u32, source: u32) -> (u32, u32, f32) {
++    let center = ((at as f32 + 0.5) * source as f32 / dest as f32 - 0.5).clamp(0., (source - 1) as f32);
++    let left = center as u32;
++    (left, (left + 1).min(source - 1), center - left as f32)
++}
++
++pub(super) fn has_color_ink(rgba: &[u8]) -> bool {
++    rgba.chunks_exact(4).any(|p| p[3] != 0)
++}
+diff --git a/vendor/gpui-pre-wgpu/src/gpui_wgpu.rs b/vendor/gpui-pre-wgpu/src/gpui_wgpu.rs
+index 7357ad9..c9bf8b3 100644
+--- a/vendor/gpui-pre-wgpu/src/gpui_wgpu.rs
++++ b/vendor/gpui-pre-wgpu/src/gpui_wgpu.rs
+@@ -1,6 +1,12 @@
+ // Modified by the rex-ox project; see patches/README.md.
+ 
++#[cfg(target_os = "linux")]
++mod bitmap_glyph;
++#[cfg(target_os = "linux")]
++mod colr_glyph;
+ mod cosmic_text_system;
++#[cfg(target_os = "linux")]
++mod glyph_tile;
+ #[cfg(feature = "glyph-paint-cache")]
+ mod glyph_paint_cache;
+ mod wgpu_atlas;

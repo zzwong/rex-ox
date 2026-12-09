@@ -511,7 +511,7 @@ mod tests {
                     connect_test_peer(&listener).await
                 });
                 let first = cx
-                    .open_window(WindowOptions::default(), |window, cx| {
+                    .open_window_sync(WindowOptions::default(), |window, cx| {
                         cx.new(|cx| {
                             let mut ws = test_workspace_root_at(rt.handle(), &host.address, window, cx);
                             install_test_terminal_control(&mut ws, ctl.clone(), rt.handle().clone(), |err| {
@@ -522,7 +522,7 @@ mod tests {
                     })
                     .unwrap();
                 let second = cx
-                    .open_window(WindowOptions::default(), |window, cx| {
+                    .open_window_sync(WindowOptions::default(), |window, cx| {
                         cx.new(|cx| {
                             let mut ws = test_workspace_root_at(rt.handle(), &format!("{}/", host.address), window, cx);
                             ws.started_via_cli_server = true;

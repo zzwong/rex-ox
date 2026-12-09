@@ -1,0 +1,186 @@
+diff --git a/vendor/gpui-pre-wgpu/src/wgpu_context.rs b/vendor/gpui-pre-wgpu/src/wgpu_context.rs
+index 56826ee..872b621 100644
+--- a/vendor/gpui-pre-wgpu/src/wgpu_context.rs
++++ b/vendor/gpui-pre-wgpu/src/wgpu_context.rs
+@@ -488,10 +488,43 @@ impl WgpuContext {
+         ))
+     }
+ 
++    /// The backend sets to try, in order, when a window creates the first GPU context.
++    ///
++    /// On Linux and the BSDs, Vulkan is tried on its own first. Putting the GL
++    /// backend in the same instance makes wgpu initialise EGL just to enumerate
++    /// a GL adapter, which loads Mesa's whole GL driver stack (`libEGL`,
++    /// `libgallium`, `libLLVM`, `libgbm`, X11 client libraries) into every
++    /// process even though that adapter is never selected once Vulkan works.
++    /// GL is only initialised when no Vulkan adapter can drive the surface.
++    #[cfg(not(target_family = "wasm"))]
++    pub(crate) fn backend_candidates() -> &'static [wgpu::Backends] {
++        const VULKAN_THEN_GL: &[wgpu::Backends] = &[wgpu::Backends::VULKAN, wgpu::Backends::GL];
++        const VULKAN_AND_GL: &[wgpu::Backends] =
++            &[wgpu::Backends::VULKAN.union(wgpu::Backends::GL)];
++        if cfg!(any(
++            target_os = "linux",
++            target_os = "freebsd",
++            target_os = "netbsd",
++            target_os = "openbsd"
++        )) {
++            VULKAN_THEN_GL
++        } else {
++            VULKAN_AND_GL
++        }
++    }
++
+     #[cfg(not(target_family = "wasm"))]
+     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
++        Self::instance_with_backends(display, wgpu::Backends::VULKAN | wgpu::Backends::GL)
++    }
++
++    #[cfg(not(target_family = "wasm"))]
++    pub(crate) fn instance_with_backends(
++        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
++        backends: wgpu::Backends,
++    ) -> wgpu::Instance {
+         wgpu::Instance::new(wgpu::InstanceDescriptor {
+-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
++            backends,
+             flags: wgpu::InstanceFlags::default(),
+             backend_options: wgpu::BackendOptions::default(),
+             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+diff --git a/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs b/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
+index feb8cde..6dec9d4 100644
+--- a/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
++++ b/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
+@@ -310,43 +310,24 @@ impl WgpuRenderer {
+             .window_handle()
+             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
+ 
+-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+-            // Fall back to the display handle already provided via InstanceDescriptor::display.
+-            raw_display_handle: None,
+-            raw_window_handle: window_handle.as_raw(),
+-        };
+-
+-        // Use the existing context's instance if available, otherwise create a new one.
+-        // The surface must be created with the same instance that will be used for
+-        // adapter selection, otherwise wgpu will panic.
+-        let instance = gpu_context
+-            .borrow()
+-            .as_ref()
+-            .map(|ctx| ctx.instance.clone())
+-            .unwrap_or_else(|| WgpuContext::instance(Some(Box::new(window.clone()))));
+-
+-        // Safety: The caller guarantees that the window handle is valid for the
+-        // lifetime of this renderer. In practice, the RawWindow struct is created
+-        // from the native window handles and the surface is dropped before the window.
+-        let surface = unsafe {
+-            instance
+-                .create_surface_unsafe(target)
+-                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
+-        };
+-
+         let mut ctx_ref = gpu_context.borrow_mut();
+         let surface_configured = ctx_ref.is_none();
+-        let context = match ctx_ref.as_mut() {
++        let (surface, context) = match ctx_ref.as_mut() {
+             Some(context) => {
++                let surface = create_surface(&context.instance, window_handle.as_raw())?;
+                 context.check_compatible_with_surface(&surface)?;
+-                context
++                (surface, context)
++            }
++            None => {
++                let (surface, context) = create_context_for_window(
++                    window,
++                    window_handle.as_raw(),
++                    &config,
++                    compositor_gpu,
++                    true,
++                )?;
++                (surface, ctx_ref.insert(context))
+             }
+-            None => ctx_ref.insert(WgpuContext::new(
+-                instance,
+-                &surface,
+-                &config,
+-                compositor_gpu,
+-            )?),
+         };
+ 
+         let atlas = Arc::new(WgpuAtlas::from_context(context));
+@@ -2227,13 +2208,12 @@ impl WgpuRenderer {
+             // may need more time to come back (e.g. after suspend/resume).
+             std::thread::sleep(std::time::Duration::from_millis(350));
+ 
+-            let instance = WgpuContext::instance(Some(Box::new(window.clone())));
+-            let surface = create_surface(&instance, window_handle.as_raw())?;
+-            let new_context = WgpuContext::new_rejecting_software(
+-                instance,
+-                &surface,
++            let (surface, new_context) = create_context_for_window(
++                window,
++                window_handle.as_raw(),
+                 &config,
+                 self.compositor_gpu,
++                false,
+             )?;
+             *gpu_context.borrow_mut() = Some(new_context);
+             surface
+@@ -2804,6 +2784,57 @@ fn instance_range(range: Range<usize>) -> Range<u32> {
+     range.start as u32..range.end as u32
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
++fn create_context_for_window<W>(
++    window: &W,
++    raw_window_handle: raw_window_handle::RawWindowHandle,
++    config: &WgpuSurfaceConfig,
++    compositor_gpu: Option<CompositorGpuHint>,
++    allow_software: bool,
++) -> Result<(wgpu::Surface<'static>, WgpuContext)>
++where
++    W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
++{
++    let mut errors = Vec::new();
++    let mut software_candidates = Vec::new();
++    for &backends in WgpuContext::backend_candidates() {
++        let instance =
++            WgpuContext::instance_with_backends(Some(Box::new(window.clone())), backends);
++        let surface = match create_surface(&instance, raw_window_handle) {
++            Ok(surface) => surface,
++            Err(error) => {
++                errors.push(format!("{backends:?}: {error:#}"));
++                continue;
++            }
++        };
++        match WgpuContext::new_rejecting_software(
++            instance.clone(),
++            &surface,
++            config,
++            compositor_gpu,
++        ) {
++            Ok(context) => return Ok((surface, context)),
++            Err(error) => {
++                errors.push(format!("{backends:?}: {error:#}"));
++                if allow_software {
++                    software_candidates.push((backends, instance, surface));
++                }
++            }
++        }
++    }
++    // A hardware GL adapter should still win over a CPU Vulkan adapter.
++    for (backends, instance, surface) in software_candidates {
++        match WgpuContext::new(instance, &surface, config, compositor_gpu) {
++            Ok(context) => return Ok((surface, context)),
++            Err(error) => errors.push(format!("{backends:?} (software): {error:#}")),
++        }
++    }
++    anyhow::bail!(
++        "No GPU adapter found that can configure the display surface: {}",
++        errors.join("; ")
++    )
++}
++
+ #[cfg(not(target_family = "wasm"))]
+ fn create_surface(
+     instance: &wgpu::Instance,

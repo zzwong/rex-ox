@@ -3,7 +3,7 @@
 set -eu
 
 if [ "$#" -ne 4 ]; then
-    echo "Usage: $0 GPUI_PRE_LINUX_CRATE GPUI_PRE_WGPU_GIT_REPO ACCESSKIT_ATSPI_COMMON_CRATE GPUI_PRE_CRATE" >&2
+    echo "Usage: $0 GPUI_PRE_LINUX_CRATE GPUI_PRE_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_PRE_CRATE" >&2
     exit 2
 fi
 
@@ -92,6 +92,9 @@ printf 'not the pinned crate\n' >"$scratch/wrong.crate"
 check 1 'wrong Linux archive' "$scratch/wrong.crate" "$2" "$3" "$4"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
+check 1 'wrong renderer archive' "$1" "$scratch/wrong.crate" "$3" "$4"
+expect 'SHA-256 mismatch'
+echo "ok   $label"
 check 1 'wrong AT-SPI archive' "$1" "$2" "$scratch/wrong.crate" "$4"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
@@ -99,7 +102,6 @@ check 1 'wrong GPUI core archive' "$1" "$2" "$3" "$scratch/wrong.crate"
 expect 'SHA-256 mismatch'
 echo "ok   $label"
 
-git init --bare -q "$scratch/empty.git"
-check 1 'missing renderer revision' "$1" "$scratch/empty.git" "$3" "$4"
-expect 'cannot export gpui-pre-wgpu revision'
+check 2 'usage' "$1" "$2" "$3"
+expect 'Usage:'
 echo "ok   $label"

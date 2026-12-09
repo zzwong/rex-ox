@@ -78,7 +78,7 @@ fn transfer_root(
         (ws.rt.clone(), ws.local_server.clone())
     });
     let root = app.update(|cx| {
-        cx.open_window(Default::default(), |window, cx| {
+        cx.open_window_sync(Default::default(), |window, cx| {
             cx.new(|cx| {
                 let mut ws = test_workspace_root_at(&rt, endpoint, window, cx);
                 ws.local_server = local;
@@ -565,7 +565,7 @@ fn transfer_availability_reads_the_shown_connection_session_and_pane() {
             let handle = template.rt.clone();
             let local = template.local_server.clone();
             let remote = app
-                .open_window(Default::default(), |window, cx| {
+                .open_window_sync(Default::default(), |window, cx| {
                     cx.new(|cx| {
                         let mut ws = test_workspace_root_at(&handle, "http://remote.example.invalid", window, cx);
                         ws.local_server = local;
@@ -613,7 +613,7 @@ fn a_transfer_binding_refuses_another_host_connection_session_or_pane() {
 
             // A root for another host can repeat the connection number, client ID, session and pane.
             let other = app
-                .open_window(Default::default(), |window, cx| {
+                .open_window_sync(Default::default(), |window, cx| {
                     cx.new(|cx| test_workspace_root_at(&handle, "http://other.example.invalid", window, cx))
                 })
                 .unwrap();

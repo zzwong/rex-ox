@@ -1,0 +1,89 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/window.rs b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+index 7c6dee8..a6473a6 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+@@ -68,6 +68,7 @@ x11rb::atom_manager! {
+         _NET_WM_ICON,
+         _NET_WM_STATE,
+         _NET_WM_ALLOWED_ACTIONS,
++        _NET_WM_ACTION_CLOSE,
+         _NET_WM_ACTION_MINIMIZE,
+         _NET_WM_ACTION_MAXIMIZE_HORZ,
+         _NET_WM_ACTION_MAXIMIZE_VERT,
+@@ -301,6 +302,7 @@ pub struct X11WindowState {
+     decorations: WindowDecorations,
+     edge_constraints: Option<EdgeConstraints>,
+     window_controls: WindowControls,
++    supports_close_button: bool,
+     pub handle: AnyWindowHandle,
+     last_insets: [u32; 4],
+     accesskit_adapter: Option<accesskit_unix::Adapter>,
+@@ -894,6 +896,7 @@ impl X11WindowState {
+                 last_insets: [0, 0, 0, 0],
+                 edge_constraints: None,
+                 window_controls: WindowControls::default(),
++                supports_close_button: true,
+                 accesskit_adapter: None,
+                 counter_id: sync_request_counter,
+                 last_sync_counter: None,
+@@ -1175,16 +1178,19 @@ impl X11WindowStatePtr {
+         let reply = self.xcb.get_property(false, self.x_window, atoms._NET_WM_ALLOWED_ACTIONS,
+             xproto::AtomEnum::ATOM, 0, u32::MAX)?.reply()?;
+         let mut controls = WindowControls::default();
++        let mut close = true;
+         if let Some(values) = reply.value32().filter(|_| reply.type_ == u32::from(xproto::AtomEnum::ATOM)) {
+             let allowed: FxHashSet<_> = values.collect();
+             controls.minimize = allowed.contains(&atoms._NET_WM_ACTION_MINIMIZE);
+             controls.maximize = allowed.contains(&atoms._NET_WM_ACTION_MAXIMIZE_HORZ)
+                 && allowed.contains(&atoms._NET_WM_ACTION_MAXIMIZE_VERT);
+             controls.fullscreen = allowed.contains(&atoms._NET_WM_ACTION_FULLSCREEN);
++            close = allowed.contains(&atoms._NET_WM_ACTION_CLOSE);
+         }
+         let changed = std::mem::replace(&mut state.window_controls, controls) != controls;
++        let close_changed = std::mem::replace(&mut state.supports_close_button, close) != close;
+         drop(state);
+-        if changed {
++        if changed || close_changed {
+             self.set_button_layout();
+         }
+         Ok(())
+@@ -1574,6 +1580,10 @@ impl PlatformWindow for X11Window {
+         self.0.state.borrow().window_controls
+     }
+ 
++    fn supports_close_button(&self) -> bool {
++        self.0.state.borrow().supports_close_button
++    }
++
+     fn bounds(&self) -> Bounds<Pixels> {
+         self.0.state.borrow().bounds
+     }
+diff --git a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
+index 33bc235..f7a42e5 100644
+--- a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
++++ b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
+@@ -121,7 +121,9 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+         let sender = sender.clone();
+         listeners.push(Box::pin(async move {
+             while let Some(layout) = button_layout_changed.next().await {
+-                sender.send(button_layout(&layout?))?;
++                if let Ok(layout) = layout {
++                    sender.send(button_layout(&layout))?;
++                }
+             }
+             anyhow::Ok(())
+         }));
+@@ -225,7 +227,12 @@ fn text_scale_factor(value: f64) -> Option<f32> {
+ fn button_layout(raw: &str) -> Event {
+     // A supplied layout can contain only unsupported buttons, such as menu or spacer.
+     let empty = [None; MAX_BUTTONS_PER_SIDE];
+-    Event::ButtonLayout(WindowButtonLayout::parse(raw).unwrap_or(WindowButtonLayout { left: empty, right: empty }))
++    let mut layout = WindowButtonLayout::parse(raw).unwrap_or(WindowButtonLayout { left: empty, right: empty });
++    // GNOME interprets a single field as the leading group, unlike GPUI's shorthand.
++    if !raw.contains(':') {
++        std::mem::swap(&mut layout.left, &mut layout.right);
++    }
++    Event::ButtonLayout(layout)
+ }
+ 
+ fn window_appearance_from_color_scheme(cs: ColorScheme) -> WindowAppearance {

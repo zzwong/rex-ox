@@ -7,30 +7,53 @@ fail() {
     exit 1
 }
 
-if [ "$#" -ne 4 ]; then
-    echo "Usage: $0 GPUI_PRE_LINUX_CRATE GPUI_PRE_WGPU_GIT_REPO ACCESSKIT_ATSPI_COMMON_CRATE GPUI_PRE_CRATE" >&2
+usage() {
+    echo "Usage: $0 GPUI_PRE_LINUX_CRATE GPUI_PRE_WGPU_CRATE ACCESSKIT_ATSPI_COMMON_CRATE GPUI_PRE_CRATE" >&2
+    echo "       $0 --fetch" >&2
     exit 2
-fi
+}
+
+fetch=0
+case $# in
+    1) [ "$1" = --fetch ] || usage; fetch=1 ;;
+    4) ;;
+    *) usage ;;
+esac
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 patches=$here/patches
 core=gpui-pre
-core_release=$core-0.3.14
-core_sha256=ab22c23c1304a0b3f34f64568f59a4ce2abbfab3727273a90c66b37924d31089
+core_version=0.3.16
+core_sha256=1187be100b89c72fde97a3cff45523ea097e8bce74e798d9395f96fdda0ff01c
 linux=gpui-pre-linux
+linux_version=0.3.16
+linux_sha256=19d6edadbc622a7421c08ba17b2b75a6dcc8a31947f9ec34dca5aeb96ce8d662
 renderer=gpui-pre-wgpu
-linux_release=$linux-0.3.14
-linux_sha256=9515d52d8378c5dda95b3b2536d3d05ea2431bc25d1d8bb4cdeb32f21090f4a1
-renderer_rev=6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5
+renderer_version=0.3.16
+renderer_sha256=2a6e83b112d4349778d3e4ca71f9b6fa1f3b0751dc73e5502f0aae604377070a
 atspi=accesskit_atspi_common
-atspi_release=$atspi-0.19.1
-atspi_sha256=023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636
-
-[ -d "$2" ] || fail "missing local $renderer Git repository: $2"
+atspi_version=0.21.2
+atspi_sha256=49d8189d4f4ea662799d2ecfc5274643d6c00ae0537f3b117e59cb71674ebb0a
 
 scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-vendor-replay.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
+
+if [ "$fetch" = 1 ]; then
+    # unpack_crate checks each download's SHA-256 before reading it.
+    mkdir "$scratch/download"
+    for crate in "$linux:$linux_version" "$renderer:$renderer_version" \
+        "$atspi:$atspi_version" "$core:$core_version"; do
+        name=${crate%%:*} version=${crate#*:}
+        curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
+            -o "$scratch/download/$name-$version.crate" \
+            "https://static.crates.io/crates/$name/$name-$version.crate" ||
+            fail "cannot download $name $version from crates.io"
+    done
+    d=$scratch/download
+    set -- "$d/$linux-$linux_version.crate" "$d/$renderer-$renderer_version.crate" \
+        "$d/$atspi-$atspi_version.crate" "$d/$core-$core_version.crate"
+fi
 
 unpack_crate() {
     archive=$1 release=$2 digest=$3 tree=$4
@@ -44,9 +67,10 @@ unpack_crate() {
     rm "$scratch/$tree/Cargo.lock"
 }
 
-unpack_crate "$1" "$linux_release" "$linux_sha256" "$linux"
-unpack_crate "$3" "$atspi_release" "$atspi_sha256" "$atspi"
-unpack_crate "$4" "$core_release" "$core_sha256" "$core"
+unpack_crate "$1" "$linux-$linux_version" "$linux_sha256" "$linux"
+unpack_crate "$2" "$renderer-$renderer_version" "$renderer_sha256" "$renderer"
+unpack_crate "$3" "$atspi-$atspi_version" "$atspi_sha256" "$atspi"
+unpack_crate "$4" "$core-$core_version" "$core_sha256" "$core"
 
 # Omit source-only media without a retained grant and the demos that need it.
 # Do not embed the omitted files as deleted lines or binary blobs in a patch.
@@ -54,7 +78,8 @@ unpack_crate "$4" "$core_release" "$core_sha256" "$core"
     cd "$scratch/$core/examples"
     rm image/app-icon.png image/arrow_circle.svg image/black-cat-typing.gif \
         image/color.svg svg/dragon.svg animation.rs gif_viewer.rs image/image.rs \
-        image_loading.rs opacity.rs svg/svg.rs svg_animation.rs
+        image_loading.rs opacity.rs svg/svg.rs svg_animation.rs \
+        example_support/image_http.rs image_gallery.rs
     rmdir svg
 )
 
@@ -67,14 +92,6 @@ awk '
     END { if (starts != 1 || ends != 1) exit 1 }
 ' "$example" >"$scratch/text_wrapper.rs" || fail 'cannot locate the old text-wrapping sample'
 mv "$scratch/text_wrapper.rs" "$example"
-
-# Use the pinned objects, not the working tree or replacement refs. Deny all
-# transports so even a partial clone cannot fetch missing objects.
-GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
-    git -C "$2" archive --format=tar "$renderer_rev" Cargo.toml LICENSE-APACHE src benches \
-    >"$scratch/renderer.tar" || fail "cannot export $renderer revision $renderer_rev from $2; supply a complete local copy of that revision"
-mkdir "$scratch/$renderer"
-tar -xf "$scratch/renderer.tar" -C "$scratch/$renderer"
 
 # Drop the attributed sRGB implementation without carrying it in a patch.
 shader=$scratch/$renderer/src/shaders.wgsl

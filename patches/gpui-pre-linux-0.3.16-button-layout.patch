@@ -1,0 +1,61 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/platform.rs b/vendor/gpui-pre-linux/src/linux/platform.rs
+index 33ed07f..90ba21c 100644
+--- a/vendor/gpui-pre-linux/src/linux/platform.rs
++++ b/vendor/gpui-pre-linux/src/linux/platform.rs
+@@ -94,7 +94,7 @@ pub(crate) struct LinuxCommon {
+     pub(crate) text_system: Arc<dyn PlatformTextSystem>,
+     pub(crate) appearance: WindowAppearance,
+     pub(crate) auto_hide_scrollbars: bool,
+-    pub(crate) button_layout: WindowButtonLayout,
++    pub(crate) button_layout: Option<WindowButtonLayout>,
+     pub(crate) text_scale_factor: f32,
+     pub(crate) callbacks: PlatformHandlers,
+     pub(crate) signal: LoopSignal,
+@@ -145,7 +145,7 @@ impl LinuxCommon {
+             text_system,
+             appearance: WindowAppearance::Light,
+             auto_hide_scrollbars: false,
+-            button_layout: WindowButtonLayout::linux_default(),
++            button_layout: None,
+             text_scale_factor: 1.0,
+             callbacks,
+             signal,
+@@ -1174,7 +1174,7 @@ impl Platform for LinuxPlatform {
+     }
+ 
+     fn button_layout(&self) -> Option<WindowButtonLayout> {
+-        Some(self.with_common(|common| common.button_layout))
++        self.with_common(|common| common.button_layout)
+     }
+ 
+     fn text_scale_factor(&self) -> f32 {
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index 0d35709..be97713 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -1222,9 +1222,7 @@ impl WaylandConnection {
+                     }
+                     XDPEvent::ButtonLayout(layout_str) => {
+                         if let Some(client) = client.0.upgrade() {
+-                            let layout = WindowButtonLayout::parse(&layout_str)
+-                                .log_err()
+-                                .unwrap_or_else(WindowButtonLayout::linux_default);
++                            let layout = WindowButtonLayout::parse(&layout_str).log_err();
+                             let mut client = client.borrow_mut();
+                             client.common.borrow_mut().button_layout = layout;
+ 
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index df70ebc..1917fca 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -687,9 +687,7 @@ impl X11Client {
+                             }
+                         }
+                         XDPEvent::ButtonLayout(layout_str) => {
+-                            let layout = WindowButtonLayout::parse(&layout_str)
+-                                .log_err()
+-                                .unwrap_or_else(WindowButtonLayout::linux_default);
++                            let layout = WindowButtonLayout::parse(&layout_str).log_err();
+                             client.with_common(|common| common.button_layout = layout);
+                             for window in client.0.borrow_mut().windows.values_mut() {
+                                 window.window.set_button_layout();

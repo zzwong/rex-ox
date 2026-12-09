@@ -377,7 +377,7 @@ impl Render for SecondStage {
 }
 
 pub(in crate::workspace) fn second_stage(workspace: &Entity<Workspace>, cx: &mut App) -> WindowHandle<SecondStage> {
-    cx.open_window(WindowOptions::default(), |window, cx| {
+    cx.open_window_sync(WindowOptions::default(), |window, cx| {
         window.resize(size(px(740.), px(480.)));
         window.bounds_changed(cx);
         window.set_scale_factor(1.5);
@@ -744,9 +744,11 @@ fn interleaved_stages_keep_their_geometry_hits_and_textures() {
                 (second, layer_image)
             });
             app.update(|cx| {
-                second.update(cx, |_, window, _| assert!(!window.has_image_atlas_entry(&layer_image))).unwrap();
-                // A stage element can outlive its assignment until its next draw.
+                // A stage element can outlive its assignment until its next draw,
+                // and GPUI evicts a dropped image only after a frame that does not
+                // paint it.
                 draw_second(second, cx);
+                second.update(cx, |_, window, _| assert!(!window.has_image_atlas_entry(&layer_image))).unwrap();
             });
         },
     );

@@ -1,0 +1,21 @@
+diff --git a/vendor/gpui-pre/examples/text_wrapper.rs b/vendor/gpui-pre/examples/text_wrapper.rs
+index 36e4159..7516229 100644
+--- a/vendor/gpui-pre/examples/text_wrapper.rs
++++ b/vendor/gpui-pre/examples/text_wrapper.rs
+@@ -1,3 +1,4 @@
++// Modified by the rex-ox project; see patches/README.md.
+ #![cfg_attr(target_family = "wasm", no_main)]
+ 
+ #[path = "example_support/fonts.rs"]
+@@ -13,6 +14,11 @@ struct HelloWorld {}
+ 
+ impl Render for HelloWorld {
+     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++        let text = "A wrapping sample 你好世界这段是中文，こんにちはこの段落は日本語です mixes several scripts \
++            with a very long word, pneumonoultramicroscopicsilicovolcanoconiosis, to show how text \
++            behaves in narrow spaces. Resize the window to compare the lines and their endings. \
++            The plain-text URL https://example.com/samples/wrapping?width=narrow&lines=3 \
++            gives the layout another long sequence of characters to arrange.";
+         div()
+             .id("page")
+             .size_full()

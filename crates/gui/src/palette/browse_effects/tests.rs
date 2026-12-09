@@ -14,7 +14,7 @@ fn open_browser_peer(
 ) -> (gpui_kit::WindowHandle<Workspace>, crate::workspace::tests::TestPeer) {
     let (ctl, _, peer) = rt.block_on(connect_test_peer(listener));
     let window = cx
-        .open_window(Default::default(), |window, cx| {
+        .open_window_sync(Default::default(), |window, cx| {
             cx.new(|cx| {
                 let mut ws = test_workspace_root_at(rt.handle(), endpoint, window, cx);
                 install_test_terminal_control(&mut ws, ctl, rt.handle().clone(), |err| panic!("{err}"));

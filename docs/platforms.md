@@ -84,8 +84,8 @@ and report entropy failure before sending a mutation.
 
 ## `rex-gui` and GPUI
 
-The lockfile pins `gpui-kit 0.11.0` and `gpui-pre-platform 0.3.14`. The
-latter selects the published `gpui-pre-windows 0.3.14` backend through
+The lockfile pins `gpui-kit 0.13.0` and `gpui-pre-platform 0.3.16`. The
+latter selects the published `gpui-pre-windows 0.3.16` backend through
 `WindowsPlatform::new(headless)` on Windows. The backend's lockfile entry
 includes Win32 bindings and `accesskit_windows`. This review verified the
 selection in the cached platform crate; the unvendored Windows backend
@@ -98,7 +98,7 @@ resource. Verify those tools as part of provisioning the GUI check. The
 platform crate's headless renderer constructor returns `Ok(None)` on
 Windows.
 
-The workspace pins the `gpui-base` fork at `87468a82a8df` for caret timers
+The workspace pins the `gpui-base` fork at `eb5a3837a37a` for caret timers
 and vendors GPUI core, Linux, WGPU and AT-SPI changes. These patches supply
 hooks used by `rex-gui` on Linux, including input dispatch and glyph atlas
 behavior. The vendored `gpui-pre-linux` library is gated to Linux and

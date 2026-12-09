@@ -1181,7 +1181,7 @@ mod receipt_tests {
                     ("unix:///fixture/b.sock", "ACTUAL PEER REASON B\n5 back C678 handshake resumed"),
                 ] {
                     let handle = cx
-                        .open_window(WindowOptions::default(), |window, cx| {
+                        .open_window_sync(WindowOptions::default(), |window, cx| {
                             cx.new(|cx| {
                                 let mut ws = test_workspace_root_at(rt.handle(), endpoint, window, cx);
                                 // Keep the shown root's status while omitting its transport.
@@ -1496,7 +1496,7 @@ mod receipt_tests {
                 let endpoint = format!("unix://{}/private-fixture.sock", std::env::var("HOME").unwrap());
                 let (handle, old) = app.update(|cx| {
                     let handle = cx
-                        .open_window(WindowOptions::default(), |window, cx| {
+                        .open_window_sync(WindowOptions::default(), |window, cx| {
                             cx.new(|cx| test_workspace_root_at(rt.handle(), &endpoint, window, cx))
                         })
                         .unwrap();

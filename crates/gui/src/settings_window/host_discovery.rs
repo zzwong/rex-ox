@@ -442,7 +442,7 @@ pub(super) mod tests {
                     ..Default::default()
                 };
                 let settings = cx
-                    .open_window(options, |window, cx| {
+                    .open_window_sync(options, |window, cx| {
                         cx.new(|cx| {
                             SettingsWindow::new(
                                 super::super::Page::Section(super::super::Section::General),

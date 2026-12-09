@@ -1,0 +1,104 @@
+diff --git a/vendor/gpui-pre-linux/src/gpui_linux.rs b/vendor/gpui-pre-linux/src/gpui_linux.rs
+index 45bdef1..e576aa1 100644
+--- a/vendor/gpui-pre-linux/src/gpui_linux.rs
++++ b/vendor/gpui-pre-linux/src/gpui_linux.rs
+@@ -11,5 +11,5 @@ pub use linux::activate_wayland_window;
+ pub use linux::{with_x11_window_activation, x11_user_event_time};
+ pub use linux::{
+     current_platform, current_platform_with_startup_token, last_key_altgr, last_key_altgr_text,
+-    last_key_code, last_key_info, last_key_shift, linux_platform,
++    last_key_code, last_key_held, last_key_info, last_key_shift, linux_platform,
+ };
+diff --git a/vendor/gpui-pre-linux/src/linux.rs b/vendor/gpui-pre-linux/src/linux.rs
+index a6bd45d..5a92245 100644
+--- a/vendor/gpui-pre-linux/src/linux.rs
++++ b/vendor/gpui-pre-linux/src/linux.rs
+@@ -24,7 +24,7 @@ pub(crate) use headless::*;
+ pub(crate) use keyboard::*;
+ pub(crate) use platform::*;
+ pub use platform::{
+-    last_key_altgr, last_key_altgr_text, last_key_code, last_key_info, last_key_shift,
++    last_key_altgr, last_key_altgr_text, last_key_code, last_key_held, last_key_info, last_key_shift,
+ };
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) use text_system::*;
+diff --git a/vendor/gpui-pre-linux/src/linux/platform.rs b/vendor/gpui-pre-linux/src/linux/platform.rs
+index cbf5f39..0734ad0 100644
+--- a/vendor/gpui-pre-linux/src/linux/platform.rs
++++ b/vendor/gpui-pre-linux/src/linux/platform.rs
+@@ -1484,10 +1484,10 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
+     Some(c)
+ }
+ 
+-/// Packed keycode, raw Shift, raw AltGr, AltGr text and unshifted codepoint
+-/// of the key-down event most recently dispatched to a window, or 0 before any. GPUI's
+-/// `Keystroke` names keys by the layout's characters; this lets an app that
+-/// needs the physical key and modifiers read them while handling the event.
++/// Packed keycode, raw Shift, raw AltGr, AltGr text, repeat flag and unshifted
++/// codepoint of the key-down event most recently dispatched to a window, or 0
++/// before any. Actions and keystroke interceptors receive only a `Keystroke`,
++/// so they can read these details while handling that event.
+ static LAST_KEY_INFO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+ 
+ /// The xkb keycode (evdev code plus 8) and unshifted Unicode codepoint of the
+@@ -1513,6 +1513,11 @@ pub fn last_key_altgr_text() -> bool {
+     LAST_KEY_INFO.load(std::sync::atomic::Ordering::Relaxed) & (1 << 29) != 0
+ }
+ 
++/// Whether the key-down event being handled is an auto-repeat.
++pub fn last_key_held() -> bool {
++    LAST_KEY_INFO.load(std::sync::atomic::Ordering::Relaxed) & (1 << 28) != 0
++}
++
+ /// The xkb keycode (evdev code plus 8) of the key-down event being handled.
+ pub fn last_key_code() -> Option<u32> {
+     last_key_info().map(|(code, _)| code)
+@@ -1545,11 +1550,13 @@ pub(super) fn record_key_down(
+     shift: bool,
+     altgr: bool,
+     altgr_text: bool,
++    held: bool,
+ ) {
+     let packed = (u64::from(keycode.raw()) << 32)
+         | (u64::from(shift) << 31)
+         | (u64::from(altgr) << 30)
+         | (u64::from(altgr_text) << 29)
++        | (u64::from(held) << 28)
+         | u64::from(unshifted_utf32);
+     LAST_KEY_INFO.store(packed, std::sync::atomic::Ordering::Relaxed);
+ }
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index e8d2822..44e4436 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -2288,7 +2288,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+ 
+                                     let shift = state.modifiers.shift;
+                                     drop(state);
+-                                    record_key_down(keycode, unshifted, shift, altgr, altgr_text);
++                                    record_key_down(keycode, unshifted, shift, altgr, altgr_text, true);
+                                     focused_window.handle_input(input.clone());
+ 
+                                     // If the new scheduled time is in the past the event will repeat as soon as possible
+@@ -2298,7 +2298,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                             .unwrap();
+ 
+                         drop(state);
+-                        record_key_down(keycode, unshifted, modifiers.shift, altgr, altgr_text);
++                        record_key_down(keycode, unshifted, modifiers.shift, altgr, altgr_text, false);
+                         focused_window.handle_input(input);
+                     }
+                     wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 081dce7..04bc15d 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -1336,7 +1336,7 @@ impl X11Client {
+                     (keystroke, code, unshifted, is_held, altgr_text)
+                 };
+                 drop(state);
+-                record_key_down(code, unshifted, modifiers.shift, altgr, altgr_text);
++                record_key_down(code, unshifted, modifiers.shift, altgr, altgr_text, is_held);
+                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                     keystroke,
+                     is_held,

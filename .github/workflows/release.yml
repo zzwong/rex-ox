@@ -159,7 +159,7 @@ jobs:
             "$ID" "$VERSION_ID" "$runner_arch" "$userspace_arch" "$rust" "$zig" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $ID == ubuntu && $VERSION_ID == 24.04 && $runner_arch == aarch64 && $userspace_arch == arm64 ]]
           grep -Fx 'host: aarch64-unknown-linux-gnu' <<< "$rust"
-          grep -Fx 'release: 1.99.1' <<< "$rust"
+          grep -Fx 'release: 1.100.1' <<< "$rust"
           [[ $zig == 0.17.1 && -z ${CARGO_BUILD_TARGET:-} ]]
 
       - name: Install native build dependencies
@@ -232,7 +232,7 @@ jobs:
             "$ID" "$VERSION_ID" "$runner_arch" "$userspace_arch" "$rust" "$zig" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ $ID == ubuntu && $VERSION_ID == 24.04 && $runner_arch == x86_64 && $userspace_arch == amd64 ]]
           grep -Fx 'host: x86_64-unknown-linux-gnu' <<< "$rust"
-          grep -Fx 'release: 1.99.1' <<< "$rust"
+          grep -Fx 'release: 1.100.1' <<< "$rust"
           [[ $zig == 0.17.1 && -z ${CARGO_BUILD_TARGET:-} ]]
 
       - name: Install native build dependencies

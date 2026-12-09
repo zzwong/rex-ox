@@ -25,23 +25,23 @@ futures = "0.3.31"
 # PNG images sent with the kitty graphics protocol decode through the
 # png crate, which GPUI's image support already builds.
 ghostty-vt = { workspace = true, features = ["png"] }
-gpui-kit = "=0.11.0"
+gpui-kit = "=0.13.0"
 # Terminal key encoding also needs the raw key data exposed by the Linux patch.
-gpui-pre-linux = { version = "=0.3.14", features = ["glyph-paint-cache"] }
+gpui-pre-linux = { version = "=0.3.16", features = ["glyph-paint-cache"] }
 http-body-util = "0.1.5"
 hyper = { version = "1.12", features = ["client", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 # GPUI's images are frames of this crate; the version is the one GPUI uses.
 image = { version = "0.25", default-features = false }
 # The file watcher GPUI's component kit uses; the version moves with it.
-notify = "=8.2.2"
+notify = "=9.0.0"
 qrcode = { version = "0.15.0", default-features = false }
 # The portal's parent-window identifier takes the window's raw handles.
 raw-window-handle = "0.6"
 # Settings reads a font's fvar axes to know whether it has a variable weight.
 skrifa = "0.44"
 # The renderer GPUI uses; a second version would link two.
-resvg = { version = "=0.46.0", default-features = false }
+resvg = { version = "=0.49.0", default-features = false }
 rex-core.workspace = true
 roxmltree = "0.21"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "stdio", "time"] }
@@ -58,7 +58,7 @@ tokio.workspace = true
 tokio-rustls = { version = "0.26.6", default-features = false }
 url = "2"
 # Glyph overrides are checked with the parser GPUI draws SVGs with.
-usvg = { version = "0.46", default-features = false }
+usvg = { version = "0.49", default-features = false }
 wayland-client = { version = "0.31.15", features = ["system"] }
 webpki-roots = "1.0.12"
 # The X11 client GPUI uses; a second version would link two.
@@ -70,7 +70,7 @@ libc = "0.2.191"
 
 [dev-dependencies]
 base64.workspace = true
-gpui-pre = { version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui-pre = { version = "=0.3.16", default-features = false, features = ["test-support"] }
 libc = "0.2.191"
 png = "0.18"
 rex-core = { workspace = true, features = ["test-support"] }
@@ -78,4 +78,4 @@ tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.30.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-gpui-pre-wgpu = "=0.3.14"
+gpui-pre-wgpu = "=0.3.16"

@@ -1,0 +1,138 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index a42ee23..1fbd2ea 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -499,7 +499,6 @@ where
+         generation: u64,
+         data_offer: DataOffer,
+         window: Window,
+-        position: Point<Pixels>,
+         paths: gpui::ExternalPaths,
+     ) -> Option<(Window, PlatformInput)> {
+         if !self.is_uri_read_current(generation) {
+@@ -509,10 +508,12 @@ where
+ 
+         self.data_offer = Some(data_offer);
+         self.window = Some(window.clone());
+-        self.position = position;
+         Some((
+             window,
+-            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
++            PlatformInput::FileDrop(FileDropEvent::Entered {
++                position: self.position,
++                paths,
++            }),
+         ))
+     }
+ }
+@@ -2915,9 +2916,20 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+             } => {
+                 state.serial_tracker.update(SerialKind::DataDevice, serial);
+                 if let Some(data_offer) = data_offer {
++                    // The offer's MIME events precede Enter, which carries the
++                    // serial that the compositor expects when accepting it.
++                    let offers_paths = state.data_offers.iter().any(|offer| {
++                        offer.inner.id() == data_offer.id() && offer.has_mime_type(FILE_LIST_MIME_TYPE)
++                    });
++                    if !offers_paths {
++                        data_offer.accept(serial, None);
++                        return;
++                    }
+                     let Some(drag_window) = get_window(&mut state, &surface.id()) else {
+                         return;
+                     };
++                    data_offer.accept(serial, Some(FILE_LIST_MIME_TYPE.to_string()));
++                    state.drag.position = Point::new(x.into(), y.into());
+                     let uri_read_generation = state.drag.begin_uri_read();
+ 
+                     const ACTIONS: DndAction = DndAction::Copy;
+@@ -2962,8 +2974,6 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                                     }
+                                 })
+                                 .collect();
+-                            let position = Point::new(x.into(), y.into());
+-
+                             // Prevent dropping text from other programs.
+                             if paths.is_empty() {
+                                 data_offer.destroy();
+@@ -2978,7 +2988,6 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                                 uri_read_generation,
+                                 data_offer,
+                                 drag_window,
+-                                position,
+                                 gpui::ExternalPaths(paths),
+                             );
+ 
+@@ -2991,11 +3000,13 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                 }
+             }
+             wl_data_device::Event::Motion { x, y, .. } => {
++                // The URI read can finish after this motion. Use the latest
++                // position when installing the file payload in the window.
++                let position = Point::new(x.into(), y.into());
++                state.drag.position = position;
+                 let Some(drag_window) = state.drag.window.clone() else {
+                     return;
+                 };
+-                let position = Point::new(x.into(), y.into());
+-                state.drag.position = position;
+ 
+                 let input = PlatformInput::FileDrop(FileDropEvent::Pending { position });
+                 drop(state);
+@@ -3037,14 +3048,6 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+         let mut state = client.borrow_mut();
+ 
+         if let wl_data_offer::Event::Offer { mime_type } = event {
+-            // Drag and drop
+-            if mime_type == FILE_LIST_MIME_TYPE {
+-                let serial = state.serial_tracker.get(SerialKind::DataDevice);
+-                let mime_type = mime_type.clone();
+-                data_offer.accept(serial.as_raw(), Some(mime_type));
+-            }
+-
+-            // Clipboard
+             if let Some(offer) = state
+                 .data_offers
+                 .iter_mut()
+@@ -3270,8 +3273,7 @@ mod tests {
+             generation,
+             data_offer,
+             window,
+-            Point::default(),
+-            gpui::ExternalPaths(SmallVec::from_vec(vec![PathBuf::from("/tmp/file")])),
++            gpui::ExternalPaths(SmallVec::from_vec(vec![PathBuf::from("/file")])),
+         )
+     }
+ 
+@@ -3284,6 +3286,18 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn uri_read_uses_the_latest_drag_position() {
++        let mut drag = drag_state();
++        let generation = drag.begin_uri_read();
++        drag.position = Point::new(px(20.), px(100.));
++        let entered = complete_drag_uri_read(&mut drag, generation, FakeDataOffer::new("A"), "window A");
++        let Some((_, PlatformInput::FileDrop(FileDropEvent::Entered { position, .. }))) = entered else {
++            panic!("an active drag enters the window when its paths arrive");
++        };
++        assert_eq!(position, drag.position);
++    }
++
+     #[test]
+     fn leave_discards_pending_drag_uri_read() {
+         let mut drag = drag_state();
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/clipboard.rs b/vendor/gpui-pre-linux/src/linux/wayland/clipboard.rs
+index 86dc7da..ca1687d 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/clipboard.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/clipboard.rs
+@@ -72,7 +72,7 @@ impl<T: ReceiveData> DataOffer<T> {
+         self.mime_types.push(mime_type)
+     }
+ 
+-    fn has_mime_type(&self, mime_type: &str) -> bool {
++    pub(super) fn has_mime_type(&self, mime_type: &str) -> bool {
+         self.mime_types.iter().any(|t| t == mime_type)
+     }
+ 

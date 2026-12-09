@@ -147,7 +147,7 @@ fn check_first_inventory_reveal(name: &str, fresh_selection: bool) {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let local = original.read(cx).unwrap().endpoint().to_owned();
         let workspace = cx
-            .open_window(WindowOptions::default(), |window, cx| {
+            .open_window_sync(WindowOptions::default(), |window, cx| {
                 cx.new(|cx| {
                     let mut ws = test_workspace_root_at(rt.handle(), "unix:///later-reveal-fixture.sock", window, cx);
                     ws.local_server = local;

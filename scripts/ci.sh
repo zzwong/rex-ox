@@ -2,7 +2,8 @@
 # CI steps that are easier to read as shell. Running setup in the background
 # lets downloads overlap cache restores on fresh hosted machines.
 #
-#   ci.sh scope              print the check scope and dependency decision
+#   ci.sh scope              print the check scope, dependency and vendor
+#                            replay decisions
 #   ci.sh start NAME CMD...  run CMD in the background, logging to RUNNER_TEMP
 #   ci.sh wait NAME...       print each job's log and return the first failure
 #   ci.sh packages           install the GPUI build packages that are missing
@@ -11,7 +12,8 @@
 #                            GITHUB_ENV, or fail when none is stored
 #   ci.sh vendor-mtimes      backdate vendor/ crates the cached target/ built
 #   ci.sh prune-target       drop what the next run rebuilds before a save
-#   ci.sh vendored           fail unless Cargo.lock uses the patched crates
+#   ci.sh vendored           fail unless the build uses only the vendored
+#                            copies of the patched crates
 #   ci.sh verify-target-cache CACHE_HIT
 #                            fail unless the cache service found the saved key
 #   ci.sh target-build-jobs MATCHED_KEY
@@ -31,7 +33,7 @@ libssl-dev libzstd-dev libvulkan-dev mesa-vulkan-drivers libegl1"
 cmd_scope() {
     case ${GITHUB_EVENT_NAME:-} in
     schedule)
-        printf 'code=false\ndeps=true\nscope=advisories\n'
+        printf 'code=false\ndeps=true\nscope=advisories\nreplay=false\n'
         return
         ;;
     pull_request)
@@ -49,39 +51,48 @@ cmd_scope() {
                 # lockfile diff. Build scripts can also change what Cargo builds.
                 /(^|\/)(Cargo\.toml|build\.rs)$/ { not_lab = not_tui = 1 }
                 /(^|\/)Cargo\.toml$/ || /^(Cargo\.lock|deny\.toml|rust-toolchain\.toml|\.github\/workflows\/ci\.yml|scripts\/ci\.sh)$/ || /^\.cargo\// { deps = 1 }
+                /^(vendor|patches)\// || /^(scripts\/(verify-vendor-replay|verify-vendor-example-match|test-vendor-replay)\.sh|\.github\/workflows\/ci\.yml)$/ { replay = 1 }
                 END {
                     scope = !not_docs ? "docs" : !not_lab ? "lab" : !not_tui ? "tui" : "full"
                     code = scope == "tui" || scope == "full"
-                    printf "code=%s\ndeps=%s\nscope=%s\n", code ? "true" : "false", code && deps ? "true" : "false", scope
+                    printf "code=%s\ndeps=%s\nscope=%s\nreplay=%s\n", code ? "true" : "false", code && deps ? "true" : "false", scope, replay ? "true" : "false"
                 }'
             return
         fi
         ;;
     esac
     # Pushes also populate the shared cache and never take a narrow path.
-    printf 'code=true\ndeps=true\nscope=full\n'
+    printf 'code=true\ndeps=true\nscope=full\nreplay=true\n'
 }
 
-# A path dependency's lockfile entry has no source line. If a version bump
-# leaves the [patch.crates-io] entries unused, Cargo builds the registry
-# crates without the patches and only warns.
+# Cargo builds a registry copy of a vendored crate without its patches, and
+# only warns when a version bump leaves a [patch.crates-io] entry unused.
+# Read the feature-resolved graph rather than Cargo.lock, which also keeps
+# optional dependencies that are never built and lists unused patches.
+# CI sets CARGO_TERM_COLOR=always, which would color the (*) marker.
 cmd_vendored() {
-    crates='gpui-pre-linux gpui-pre-wgpu accesskit_atspi_common'
-    awk -v crates="$crates" '
-        BEGIN { split(crates, names); for (i in names) patched[names[i]] = 1 }
-        /^\[\[package\]\]/ { name = ""; next }
-        /^name = / { name = $3; gsub(/"/, "", name); next }
-        /^source = / && name in patched { bad[name] = 1 }
-        END {
-            for (n in bad) { printf "ci.sh: %s comes from a registry, not vendor/; its patches are not applied\n", n > "/dev/stderr"; failed = 1 }
-            exit failed
-        }' "$here/Cargo.lock"
-    for name in $crates; do
-        grep -qx "name = \"$name\"" "$here/Cargo.lock" || {
-            echo "ci.sh: $name is missing from Cargo.lock" >&2
-            exit 1
-        }
+    cd "$here"
+    root=$(pwd -P)
+    tree=$(cargo tree --locked -q --color never -e all --workspace \
+        --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
+        --prefix none -f '{p}')
+    failed=0
+    for manifest in vendor/*/Cargo.toml; do
+        dir=${manifest%/Cargo.toml}
+        name=$(sed -n '/^\[package\]/,/^\[/s/^name = "\(.*\)"/\1/p' "$manifest")
+        version=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$manifest")
+        printf '%s\n' "$tree" | awk -v name="$name" -v want="$name v$version ($root/$dir)" -v dir="$dir" '
+            $1 == name && $2 ~ /^v[0-9]/ {
+                sub(/ \(\*\)$/, "")
+                if ($0 == want) found = 1
+                else if (!seen[$0]++) { printf "ci.sh: %s is built without the patches in %s\n", $0, dir > "/dev/stderr"; bad = 1 }
+            }
+            END {
+                if (!found) { printf "ci.sh: the build does not use %s; check its [patch.crates-io] entry\n", dir > "/dev/stderr"; bad = 1 }
+                exit bad
+            }' || failed=1
     done
+    return "$failed"
 }
 
 cmd_start() {
@@ -268,15 +279,16 @@ cmd_vendor_mtimes() {
             git ls-files -z -- "$dir" | xargs -0 touch -h -d @946684800 --
             echo "$dir matches the cached build"
         else
-            # Dropping the fingerprints forces the rebuild rather than
-            # trusting the new mtimes to be later than the cached build's,
-            # which depends on the clocks of the guests involved.
+            # Dropping the package's build directory, fingerprints included,
+            # forces the rebuild rather than trusting the new mtimes to be
+            # later than the cached build's, which depends on the clocks of
+            # the guests involved.
             package=$(sed -n '/^\[package\]/,/^\[/s/^name = "\(.*\)"/\1/p' "$dir/Cargo.toml")
             [ -n "$package" ] || {
                 echo "ci.sh: $dir/Cargo.toml names no package" >&2
                 exit 1
             }
-            rm -rf target/debug/.fingerprint/"$package"-*
+            rm -rf target/debug/build/"$package"
             echo "$dir differs from the cached build; $package rebuilds"
         fi
     done
@@ -286,6 +298,7 @@ cmd_vendor_mtimes() {
 # artifacts, which every run rebuilds from its checkout, top-level outputs,
 # and the registry sources cargo unpacks again from registry/cache. It keeps
 # the -sys crates' sources, whose build scripts can watch files there.
+# Cargo keeps each package's outputs and fingerprints in build/PACKAGE/.
 cmd_prune_target() {
     cd "$here"
     names=$(cargo metadata --no-deps --format-version 1 | python3 -I -c '
@@ -300,13 +313,10 @@ print("\n".join(sorted(names)))
 ')
     profile=target/debug
     if [ -d "$profile" ]; then
-        find "$profile" -mindepth 1 -maxdepth 1 ! -name build ! -name deps ! -name .fingerprint \
-            -exec rm -rf {} +
+        find "$profile" -mindepth 1 -maxdepth 1 ! -name build -exec rm -rf {} +
         for name in $names; do
             dashed=$(printf '%s' "$name" | tr _ -)
-            rm -rf "$profile/deps/$name"-* "$profile/deps/lib$name"-* \
-                "$profile/.fingerprint/$name"-* "$profile/.fingerprint/$dashed"-* \
-                "$profile/build/$name"-* "$profile/build/$dashed"-*
+            rm -rf "$profile/build/$name" "$profile/build/$dashed"
         done
     fi
     registry=${CARGO_HOME:-$HOME/.cargo}/registry
