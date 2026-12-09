@@ -1,0 +1,30 @@
+diff --git a/vendor/gpui-pre/src/platform.rs b/vendor/gpui-pre/src/platform.rs
+index 4e9774d..b28634d 100644
+--- a/vendor/gpui-pre/src/platform.rs
++++ b/vendor/gpui-pre/src/platform.rs
+@@ -1491,6 +1491,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn window_controls(&self) -> WindowControls {
+         WindowControls::default()
+     }
++    fn supports_close_button(&self) -> bool {
++        true
++    }
+     fn set_client_inset(&self, _inset: Pixels) {}
+     fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
+     fn gpu_specs(&self) -> Option<GpuSpecs>;
+diff --git a/vendor/gpui-pre/src/window.rs b/vendor/gpui-pre/src/window.rs
+index 94bf403..4175b2b 100644
+--- a/vendor/gpui-pre/src/window.rs
++++ b/vendor/gpui-pre/src/window.rs
+@@ -3669,6 +3669,11 @@ impl Window {
+         self.platform_window.window_controls()
+     }
+ 
++    /// Whether the window manager allows a client-drawn Close button.
++    pub fn supports_close_button(&self) -> bool {
++        self.platform_window.supports_close_button()
++    }
++
+     /// Updates the window's title at the platform level.
+     pub fn set_window_title(&mut self, title: &str) {
+         self.platform_window.set_title(title);

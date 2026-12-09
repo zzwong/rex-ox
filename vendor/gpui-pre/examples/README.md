@@ -120,7 +120,6 @@ clipboard.
 ## Images, drawing, and animation
 
 - `gradient` demonstrates linear gradients and color spaces.
-- `image_gallery` demonstrates image caching and loading remote images.
 - `painting` demonstrates custom drawing with paths and canvas.
 
 ## Windows and application behavior

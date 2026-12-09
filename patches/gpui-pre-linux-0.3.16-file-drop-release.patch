@@ -1,0 +1,284 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index 2e131d5..ebd4196 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -106,7 +106,7 @@ use crate::linux::{
+ };
+ use gpui::{
+     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
+-    FileDragPaths, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
++    FileDragPaths, FileDropEvent, FileDropId, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
+     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
+     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
+@@ -433,6 +433,7 @@ struct DragOffer<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
+     window: Window,
+     position: Point<Pixels>,
+     phase: DragPhase,
++    release: Option<FileDropId>,
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+@@ -467,6 +468,7 @@ where
+             window,
+             position,
+             phase: DragPhase::Reading,
++            release: None,
+         });
+         self.uri_read_generation
+     }
+@@ -474,8 +476,12 @@ where
+     fn cancel(&mut self) -> Option<(Window, PlatformInput)> {
+         let drag = self.current.take()?;
+         drag.data_offer.destroy();
+-        (drag.phase == DragPhase::Ready)
+-            .then_some((drag.window, PlatformInput::FileDrop(FileDropEvent::Exited {})))
++        let event = match drag.phase {
++            DragPhase::Ready => FileDropEvent::Exited,
++            DragPhase::Dropped => FileDropEvent::ReleaseFinished { id: drag.release? },
++            DragPhase::Reading => return None,
++        };
++        Some((drag.window, PlatformInput::FileDrop(event)))
+     }
+ 
+     fn handle_leave(&mut self) -> Option<(Window, PlatformInput)> {
+@@ -491,6 +497,17 @@ where
+         self.current.as_ref().is_some_and(|drag| drag.phase == DragPhase::Dropped)
+     }
+ 
++    fn release(&mut self) -> Option<(Window, PlatformInput)> {
++        let drag = self.current.as_mut()?;
++        if drag.release.is_some() {
++            return None;
++        }
++        let id = FileDropId::allocate();
++        drag.release = Some(id);
++        let event = FileDropEvent::Released { id, position: drag.position };
++        Some((drag.window.clone(), PlatformInput::FileDrop(event)))
++    }
++
+     fn handle_drop(&mut self) -> Option<DragOffer<DataOffer, Window>> {
+         let drag = self.current.as_mut()?;
+         if drag.phase == DragPhase::Ready {
+@@ -509,8 +526,7 @@ where
+             return None;
+         }
+         let Some(paths) = paths else {
+-            self.cancel();
+-            return None;
++            return self.cancel();
+         };
+ 
+         let drag = self.current.as_mut()?;
+@@ -532,6 +548,9 @@ impl DragOffer {
+         }));
+         self.data_offer.finish();
+         self.data_offer.destroy();
++        if let Some(id) = self.release {
++            self.window.handle_input(PlatformInput::FileDrop(FileDropEvent::ReleaseFinished { id }));
++        }
+     }
+ }
+ 
+@@ -3061,8 +3080,12 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                 }
+             }
+             wl_data_device::Event::Drop => {
++                let release = state.drag.release();
+                 let ready_drop = state.drag.handle_drop();
+                 drop(state);
++                if let Some((window, input)) = release {
++                    window.handle_input(input);
++                }
+                 if let Some(ready_drop) = ready_drop {
+                     ready_drop.submit();
+                 }
+@@ -3323,6 +3346,12 @@ mod tests {
+         let position = Point::new(px(20.), px(100.));
+         let generation = drag.begin_uri_read(data_offer.clone(), "window", position);
+ 
++        let Some(("window", PlatformInput::FileDrop(FileDropEvent::Released { id, position: at }))) = drag.release()
++        else {
++            panic!("native release must precede URI delivery");
++        };
++        assert_eq!(at, position);
++        assert!(drag.release().is_none());
+         assert!(drag.handle_drop().is_none());
+         assert!(drag.handle_leave().is_none());
+         assert!(drag.is_dropped());
+@@ -3334,18 +3363,24 @@ mod tests {
+         let ready = drag.handle_drop().unwrap();
+         assert_eq!(ready.window, "window");
+         assert_eq!(ready.position, position);
++        assert_eq!(ready.release, Some(id));
+         assert!(Rc::ptr_eq(&ready.data_offer.0, &data_offer.0));
+         assert!(drag.current.is_none());
+     }
+ 
+     #[test]
+-    fn failed_read_destroys_released_offer_without_input() {
++    fn failed_read_ends_the_release_without_submitting() {
+         let mut drag = drag_state();
+         let data_offer = FakeDataOffer::default();
+         let generation = drag.begin_uri_read(data_offer.clone(), "window", Point::default());
+-
++        let Some(("window", PlatformInput::FileDrop(FileDropEvent::Released { id, .. }))) = drag.release() else {
++            panic!("native release must precede URI delivery");
++        };
+         assert!(drag.handle_drop().is_none());
+-        assert!(drag.complete_uri_read(generation, None).is_none());
++        assert!(matches!(
++            drag.complete_uri_read(generation, None),
++            Some(("window", PlatformInput::FileDrop(FileDropEvent::ReleaseFinished { id: ended }))) if ended == id
++        ));
+         assert!(data_offer.0.get());
+         assert!(drag.current.is_none());
+     }
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/window.rs b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+index 30f3d09..975ce1f 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+@@ -1643,7 +1643,10 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     fn dispatch_input(&self, input: PlatformInput, finger: bool) {
+-        if self.is_blocked() {
++        // A modal may open after release, but it must not suppress transfer cleanup.
++        if self.is_blocked()
++            && !matches!(&input, PlatformInput::FileDrop(gpui::FileDropEvent::ReleaseFinished { .. }))
++        {
+             return;
+         }
+         let callback = self.callbacks.borrow_mut().input.take();
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index a5bac1b..aaccec1 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -67,7 +67,7 @@ use crate::linux::{
+ use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
+ 
+ use gpui::{
+-    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
++    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FileDropId, FrameRequestSource,
+     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
+     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
+     RequestFrameOptions, ScrollDelta, TouchPhase, WindowParams,
+@@ -173,6 +173,15 @@ pub struct Xdnd {
+     retrieved: bool,
+     position: Option<Point<Pixels>>,
+     drop_timeout: Option<RegistrationToken>,
++    release: Option<FileDropId>,
++}
++
++impl Xdnd {
++    fn finish_release(&self, window: &X11WindowStatePtr) {
++        if let Some(id) = self.release {
++            window.handle_input(PlatformInput::FileDrop(FileDropEvent::ReleaseFinished { id }));
++        }
++    }
+ }
+ 
+ #[derive(Debug)]
+@@ -1150,10 +1159,11 @@ impl X11Client {
+                         ..Xdnd::default()
+                     };
+                     drop(state);
+-                    if previous.retrieved
+-                        && let Some(window) = self.get_window(previous.target_window)
+-                    {
+-                        window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
++                    if let Some(window) = self.get_window(previous.target_window) {
++                        if previous.retrieved {
++                            window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
++                        }
++                        previous.finish_release(&window);
+                     }
+                 } else if state.xdnd_state.other_window != atom
+                     || state.xdnd_state.target_window != event.window
+@@ -1212,7 +1222,12 @@ impl X11Client {
+                         window.handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
+                     }
+                 } else if event.type_ == state.atoms.XdndDrop {
+-                    let drag = &state.xdnd_state;
++                    let drag = &mut state.xdnd_state;
++                    let release = drag.position.filter(|_| drag.offers_paths).map(|position| {
++                        let id = FileDropId::allocate();
++                        drag.release = Some(id);
++                        PlatformInput::FileDrop(FileDropEvent::Released { id, position })
++                    });
+                     if drag.offers_paths
+                         && drag.position.is_some()
+                         && drag.requested_at.is_some()
+@@ -1227,12 +1242,21 @@ impl X11Client {
+                                     let mut state = client.borrow_mut();
+                                     let drag = std::mem::take(&mut state.xdnd_state);
+                                     state.send_xdnd_finished(&drag, false);
++                                    let window = state.windows.get(&drag.target_window).map(|w| w.window.clone());
++                                    drop(state);
++                                    if let Some(window) = window {
++                                        drag.finish_release(&window);
++                                    }
+                                 }
+                                 TimeoutAction::Drop
+                             })
+                             .log_err()
+                         {
+                             state.xdnd_state.drop_timeout = Some(token);
++                            drop(state);
++                            if let Some(release) = release {
++                                window.handle_input(release);
++                            }
+                             return Some(());
+                         }
+                     }
+@@ -1240,11 +1264,15 @@ impl X11Client {
+                     let position = drag.position.filter(|_| drag.retrieved);
+                     state.send_xdnd_finished(&drag, position.is_some());
+                     drop(state);
++                    if let Some(release) = release {
++                        window.handle_input(release);
++                    }
+                     if let Some(position) = position {
+                         window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
+                     } else if drag.retrieved {
+                         window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
+                     }
++                    drag.finish_release(&window);
+                 }
+             }
+             Event::SelectionNotify(event) => {
+@@ -1266,7 +1294,9 @@ impl X11Client {
+                     .flatten();
+                 let Some(paths) = paths else {
+                     if state.xdnd_state.drop_timeout.is_some() {
+-                        state.cancel_xdnd();
++                        let drag = state.cancel_xdnd();
++                        drop(state);
++                        drag.finish_release(&window);
+                     } else {
+                         state.xdnd_state.offers_paths = false;
+                     }
+@@ -1288,6 +1318,7 @@ impl X11Client {
+                 if let Some(drag) = released {
+                     window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
+                     self.0.borrow().send_xdnd_finished(&drag, true);
++                    drag.finish_release(&window);
+                 }
+             }
+             Event::ConfigureNotify(event) => {
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/window.rs b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+index 10d267b..03cf8fd 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+@@ -1343,7 +1343,10 @@ impl X11WindowStatePtr {
+     }
+ 
+     fn dispatch_input(&self, input: PlatformInput, finger: bool) {
+-        if self.is_blocked() {
++        // A modal may open after release, but it must not suppress transfer cleanup.
++        if self.is_blocked()
++            && !matches!(&input, PlatformInput::FileDrop(gpui::FileDropEvent::ReleaseFinished { .. }))
++        {
+             return;
+         }
+         let callback = self.callbacks.borrow_mut().input.take();

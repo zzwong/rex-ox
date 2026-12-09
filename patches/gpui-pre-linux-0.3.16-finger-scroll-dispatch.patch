@@ -1,0 +1,98 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/platform.rs b/vendor/gpui-pre-linux/src/linux/platform.rs
+index 93f0e78..74c5468 100644
+--- a/vendor/gpui-pre-linux/src/linux/platform.rs
++++ b/vendor/gpui-pre-linux/src/linux/platform.rs
+@@ -1,5 +1,5 @@
+ use std::{
+-    cell::{Cell, RefCell},
++    cell::RefCell,
+     env,
+     path::{Path, PathBuf},
+     rc::Rc,
+@@ -1532,28 +1532,10 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
+ static LAST_KEY_INFO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+ 
+ thread_local! {
+-    static SCROLL_IS_FINGER: Cell<bool> = const { Cell::new(false) };
+     static KEY_UP_INFO: std::cell::Cell<Option<(u32, gpui::Modifiers)>> = const { std::cell::Cell::new(None) };
+ }
+ 
+-/// Whether the current native pointer scroll is tagged as finger input.
+-/// Read this synchronously while handling a `ScrollSource::Pointer` event.
+-/// It is false outside dispatch and does not describe a device or contact count.
+-pub fn current_scroll_is_finger() -> bool {
+-    SCROLL_IS_FINGER.with(Cell::get)
+-}
+-
+-#[cfg(any(feature = "wayland", feature = "x11"))]
+-pub(super) fn with_scroll_source<T>(finger: bool, dispatch: impl FnOnce() -> T) -> T {
+-    struct Reset(bool);
+-    impl Drop for Reset {
+-        fn drop(&mut self) {
+-            SCROLL_IS_FINGER.with(|slot| slot.set(self.0));
+-        }
+-    }
+-    let _reset = Reset(SCROLL_IS_FINGER.with(|slot| slot.replace(finger)));
+-    dispatch()
+-}
++pub use gpui::current_scroll_is_finger;
+ 
+ /// The xkb keycode and raw modifiers of the nonmodifier key-up being dispatched.
+ pub fn key_up_info() -> Option<(u32, gpui::Modifiers)> {
+@@ -1991,26 +1973,6 @@ mod tests {
+     use super::*;
+     use gpui::{Point, px};
+ 
+-    #[cfg(any(feature = "wayland", feature = "x11"))]
+-    #[test]
+-    fn scroll_source_is_scoped_to_the_current_dispatch() {
+-        assert!(!current_scroll_is_finger());
+-        with_scroll_source(true, || {
+-            assert!(current_scroll_is_finger());
+-            let result = with_scroll_source(false, || {
+-                assert!(!current_scroll_is_finger());
+-                with_scroll_source(true, || assert!(current_scroll_is_finger()));
+-                assert!(!current_scroll_is_finger());
+-                Err::<(), _>("early return")
+-            });
+-            assert!(result.is_err());
+-            assert!(current_scroll_is_finger());
+-        });
+-        assert!(!current_scroll_is_finger());
+-        let _ = std::panic::catch_unwind(|| with_scroll_source(true, || panic!("callback panicked")));
+-        assert!(!current_scroll_is_finger());
+-    }
+-
+     #[test]
+     fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {
+         let event_loop = EventLoop::<()>::try_new()?;
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/window.rs b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+index c106dbf..f0bf9cc 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+@@ -1641,7 +1641,11 @@ impl WaylandWindowStatePtr {
+         }
+         let callback = self.callbacks.borrow_mut().input.take();
+         if let Some(mut fun) = callback {
+-            let result = crate::linux::with_scroll_source(finger, || fun(input.clone()));
++            let result = if finger {
++                gpui::with_finger_pointer_scroll(|| fun(input.clone()))
++            } else {
++                fun(input.clone())
++            };
+             self.callbacks.borrow_mut().input = Some(fun);
+             if !result.propagate {
+                 return;
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/window.rs b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+index cbe47b6..2c42b1d 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+@@ -1296,7 +1296,7 @@ impl X11WindowStatePtr {
+         }
+         let callback = self.callbacks.borrow_mut().input.take();
+         if let Some(mut fun) = callback {
+-            let result = crate::linux::with_scroll_source(false, || fun(input.clone()));
++            let result = fun(input.clone());
+             self.callbacks.borrow_mut().input = Some(fun);
+             if !result.propagate {
+                 return;

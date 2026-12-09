@@ -94,7 +94,7 @@ fn read_frame(
     renderer.check_gpu_errors()?;
     renderer.ensure_render_target(size)?;
     let view = &renderer.render_target.as_ref().unwrap().view;
-    renderer.core.render_frame(scene, view, size, clear)?;
+    renderer.core.render_frame(scene, view, size, clear, None)?;
     renderer.read_image()
 }
 
