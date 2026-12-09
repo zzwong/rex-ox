@@ -869,7 +869,7 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
         qualify.chmod(0o755)
         pins = receipt.load_pins()
         self.env["BASELINE_PINS"] = json.dumps(pins)
-        cases = ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression")
+        cases = ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression", "wrong-image")
         scenarios = [(arch, case) for arch in ("x86_64", "aarch64") for case in cases] + [("aarch64", "wrong-skip")]
         for arch, case in scenarios:
             with self.subTest(arch=arch, case=case):
@@ -895,11 +895,13 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                 shutil.copyfile(handoff / tar, runner / tar)
                 self.env |= {"ARCH": arch, "VERSION": "1.2.3", "RUNNER_TEMP": str(runner),
                              "PACKAGE_SHA": "a" * 40, "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2",
-                             "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION)}
+                             "HOSTED_RELEASE_DRY_RUN": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                             "GITHUB_REF_TYPE": "branch", "GITHUB_REF": "refs/heads/fixture", "GITHUB_SHA": "a" * 40,
+                             "MODE": "", "TAG": "", "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION)}
                 record = write_deb_qualification(runner, self.env, arch)
                 expected_error = {
                     "wrong-deb": "candidate packages", "wrong-attempt": "metadata", "missing-row": "four unique",
-                    "regression": "Ubuntu regression", "wrong-skip": "debian-upgrade row",
+                    "regression": "Ubuntu regression", "wrong-skip": "debian-upgrade row", "wrong-image": "ubuntu-fresh row",
                 }
                 if case == "wrong-deb":
                     record["candidate"]["deb_sha256"] = "b" * 64
@@ -911,6 +913,8 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                     record["regression"]["status"] = "failure"
                 elif case == "wrong-skip":
                     record["rows"][-1]["status"] = "pass"
+                elif case == "wrong-image":
+                    record["rows"][0]["image"] = "docker.io/library/ubuntu@sha256:" + "0" * 64
                 (runner / receipt.DEB_QUALIFICATION).write_text(json.dumps(record))
                 result = self.invoke("build-hosted.sh", "deb", success=case == "pass")
                 self.assertFalse((handoff / receipt.RECEIPT).exists())
@@ -1553,6 +1557,18 @@ out.chmod(0o500)
         self.docs["ARM_DEB"] = (f"../{name}", raw)
         self.make_archive()
         self.signing("sign", message="only the approved manifest names")
+
+    def test_approved_debian_manifest_must_bind_its_tarball_before_signing(self):
+        for key, arch in (("DEB", "amd64"), ("ARM_DEB", "arm64")):
+            original = json.loads(self.docs[key][1])
+            inputs = dict(version=original["version"], commit=self.sha, arch=arch, tar_sha256=original["tar_sha256"],
+                          sha256=original["asset"]["sha256"], min_glibc=original["asset"]["min_glibc"])
+            for changes in ({"tar_sha256": "7" * 64}, {"min_glibc": "2.38"}):
+                with self.subTest(arch=arch, changes=changes):
+                    raw = encode_deb_manifest(**(inputs | changes))
+                    self.make_archive({key: raw})
+                    self.signing("sign", message=f"{arch} Debian manifest does not match its tarball manifest",
+                                 **{f"{key}_MANIFEST_SHA": hashlib.sha256(raw).hexdigest()})
 
     def test_approved_digests_do_not_allow_legacy_arm_or_swapped_debian_manifests(self):
         legacy = json.loads(self.docs["ARM"][1])

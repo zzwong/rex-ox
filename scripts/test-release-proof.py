@@ -1205,13 +1205,20 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
             f"{'6' * 64}  rex-ox_1.2.3-1_arm64.deb",
         ])
 
-    def test_signed_arm_deb_from_different_tarball_does_not_pass_set_verification(self):
-        self.data["arm-deb"] = release_manifest.encode_deb_manifest(
-            version=TAG[1:], arch="arm64", commit=COMMIT, tar_sha256="7" * 64, sha256="6" * 64, min_glibc="2.39",
-        )
-        self.write_set()
-        self.refused("arm64 Debian manifest does not match its tarball manifest",
-                     ARM_DEB_MANIFEST_SHA=sha256(self.data["arm-deb"]).hexdigest())
+    def test_signed_debian_manifest_must_bind_its_tarball_at_verification(self):
+        approved = self.data.copy()
+        for key, arch in (("deb", "amd64"), ("arm-deb", "arm64")):
+            original = json.loads(approved[key])
+            inputs = dict(version=TAG[1:], arch=arch, commit=COMMIT, tar_sha256=original["tar_sha256"],
+                          sha256=original["asset"]["sha256"], min_glibc=original["asset"]["min_glibc"])
+            for changes in ({"tar_sha256": "7" * 64}, {"min_glibc": "2.38"}):
+                with self.subTest(arch=arch, changes=changes):
+                    raw = release_manifest.encode_deb_manifest(**(inputs | changes))
+                    self.data = approved | {key: raw}
+                    self.write_set()
+                    prefix = self.checker.output_prefix(key)
+                    self.refused(f"{arch} Debian manifest does not match its tarball manifest",
+                                 **{f"{prefix}_MANIFEST_SHA": sha256(raw).hexdigest()})
 
     def test_draft_assembly_and_read_back_use_real_fixture_proofs(self):
         maintainer = runpy.run_path(str(SCRIPTS / "test-maintainer-release.py"))
