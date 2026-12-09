@@ -630,7 +630,7 @@ enrollment.publish = publish
 
     def test_bound_install_checks_authentic_unlisted_release_without_archive(self):
         import release_install_status as status
-        from release_discovery_trust import PRODUCTION_DISCOVERY_TRUST
+        from release_discovery_proof_tests import production_trust
 
         policy, root = self.policy(tags={TAG: COMMIT})
         discovery = self.discovery_trust()
@@ -651,7 +651,7 @@ enrollment.publish = publish
             self.assertTrue(report["capabilities"]["update"], report)
             self.assertEqual(report["identity"], status.check_discovered_release(fd, newer, **inputs))
             self.assertFalse(status.inspect(fd, bootstrap_policy_sha256=inputs["bootstrap_policy_sha256"],
-                                            discovery_trust=PRODUCTION_DISCOVERY_TRUST)["capabilities"]["update"])
+                                            discovery_trust=production_trust())["capabilities"]["update"])
         self.assertEqual(self.f.requests(), requests)
         self.assertEqual(self.f.tree(), before)
 

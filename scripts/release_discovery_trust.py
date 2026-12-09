@@ -31,9 +31,15 @@ class DiscoveryTrust:
     approved_policy_sha256: str | None
 
 
-# The distributed checker binds these inputs, not a path to a policy or root.
-# Review the policy, root and digest together before enabling production discovery.
-PRODUCTION_DISCOVERY_TRUST = DiscoveryTrust("production", b"", b"", None)
+# The helper is rendered with the committed policy and root bytes, never a
+# path. This pin, not the caller, approves those bytes. It repeats the
+# enrollment binding's digest so the signing checker does not load the
+# generation engine; a test keeps the two equal.
+PRODUCTION_POLICY_SHA256 = "3219814c53af00ac3ec16c31e416c721411b842b9bbd7ccc67140edeba2123d8"
+
+
+def production_discovery_trust(policy, trusted_root):
+    return DiscoveryTrust("production", policy, trusted_root, PRODUCTION_POLICY_SHA256)
 
 
 @dataclass(frozen=True)
@@ -63,7 +69,8 @@ def _load_policy(trust):
     if trust.profile == "production":
         repository = "zzwong/rex-ox"
         # A caller cannot turn a replacement digest into production approval.
-        if PRODUCTION_DISCOVERY_TRUST.approved_policy_sha256 is None or trust != PRODUCTION_DISCOVERY_TRUST:
+        # The pinned policy in turn pins the root's digest.
+        if trust.approved_policy_sha256 != PRODUCTION_POLICY_SHA256:
             raise ValueError(NOT_APPROVED)
     elif trust.profile == "test":
         repository = "release-fixture/rex-ox"

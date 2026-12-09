@@ -32,7 +32,7 @@ from release_install_status import GUIDANCE, compare_discovered
 from release_manifest import manifest_name
 import release_ownership as ownership
 import release_payload as payload
-from release_status_bundle import status_program
+from release_status_bundle import production_inputs, status_program
 from update_feed_fixture import Response, embed_package_evidence, helper_call, listing, recorder
 
 A, B, ARCH = "v1.2.3", "v1.2.4", "x86_64"
@@ -62,14 +62,122 @@ class EmbeddedHelperTests(unittest.TestCase):
         self.assertEqual(reply["result"]["kind"], "ineligible")
         self.assertFalse(reply["status"]["capabilities"]["update"])
 
-    def test_production_rendering_has_no_fixture_transport_or_trust_inputs(self):
-        program = status_program({})
+    def test_production_rendering_has_only_the_committed_production_trust(self):
+        import release_discovery_trust as trust
+
+        program = status_program(production_inputs())
+        self.assertEqual(subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "release_status_bundle.py"],
+                                        capture_output=True, check=True).stdout, program)
         assignment = next(node for node in ast.parse(program).body if isinstance(node, ast.Assign))
         files = ast.literal_eval(assignment.value)
-        for name in ("discovery-identity.json", "discovery-root.json", "discovery-policy.json", "sigstore-policy-v1.json"):
-            self.assertNotIn(name, files)
+        release = SCRIPTS / "release"
+        self.assertEqual(files["discovery-policy.json"], (release / "sigstore-discovery-v1.json").read_bytes())
+        self.assertEqual(files["discovery-root.json"], (release / "sigstore-trusted-root.json").read_bytes())
+        self.assertEqual(json.loads(files["discovery-identity.json"]), {
+            "policy_id": "sigstore-discovery-v1", "profile": "production",
+            "policy_sha256": sha256(files["discovery-policy.json"]).hexdigest()})
+        self.assertEqual(trust.PRODUCTION_POLICY_SHA256, sha256(files["discovery-policy.json"]).hexdigest())
+        self.assertNotIn("sigstore-policy-v1.json", files)
         for marker in (b"127.0.0.1", b"LoopbackConnection", b"_connect = connect"):
             self.assertNotIn(marker, program)
+
+    def test_production_render_refuses_other_policy_or_root(self):
+        import release_status_bundle as bundle
+
+        names = ("sigstore-discovery-v1.json", "sigstore-trusted-root.json")
+        for changed in names:
+            with self.subTest(changed), tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")) as tmp:
+                release = Path(tmp) / "release"
+                release.mkdir()
+                for name in names:
+                    data = (SCRIPTS / "release" / name).read_bytes()
+                    (release / name).write_bytes(data + b"\n" if name == changed else data)
+                with patch.object(bundle, "__file__", str(Path(tmp) / "release_status_bundle.py")), \
+                        self.assertRaisesRegex(ValueError, "does not match its pin"):
+                    bundle.production_inputs()
+
+    def test_helper_without_trust_inputs_never_modifies_an_install(self):
+        with open(os.devnull, "rb") as image, tempfile.TemporaryFile() as request:
+            request.write(b"{}")
+            request.seek(0)
+            for mode in ("--apply-fd", "--select-fd", "--restart-fd"):
+                with self.subTest(mode):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", "-", "--exe-fd", str(image.fileno()), mode, str(request.fileno())],
+                        input=status_program({}), capture_output=True, pass_fds=(image.fileno(), request.fileno()),
+                        env={"PATH": "/usr/bin:/bin"}, timeout=30)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(b"does not modify or restart installs", result.stderr)
+
+    def test_update_checks_need_the_enrolled_discovery_binding(self):
+        import release_discovery_trust as trust
+        from release_enrollment import PRODUCTION_DISCOVERY_BINDING
+        from release_install_status import require_policy_binding
+
+        inputs = production_inputs()
+        production = trust.production_discovery_trust(inputs["discovery-policy.json"], inputs["discovery-root.json"])
+        self.enterContext(patch.object(trust, "datetime", PolicyClock))
+        identity = require_policy_binding({"discovery": dict(PRODUCTION_DISCOVERY_BINDING)}, production)
+        self.assertEqual(vars(identity), PRODUCTION_DISCOVERY_BINDING)
+        for discovery in ({**PRODUCTION_DISCOVERY_BINDING, "profile": "test"},
+                          {**PRODUCTION_DISCOVERY_BINDING, "policy_sha256": "e" * 64}, None):
+            with self.subTest(discovery=discovery), self.assertRaisesRegex(ValueError, "approved update policy"):
+                require_policy_binding({"discovery": discovery}, production)
+
+    def test_production_trust_takes_no_replacement_policy(self):
+        import release_discovery_trust as trust
+
+        inputs = production_inputs()
+        approved = trust.production_discovery_trust(inputs["discovery-policy.json"], inputs["discovery-root.json"])
+        self.enterContext(patch.object(trust, "datetime", PolicyClock))
+        self.assertEqual(vars(trust.discovery_policy_identity(approved)), json.loads(inputs["discovery-identity.json"]))
+        # A self-consistent production policy for another workflow is still not the reviewed one.
+        policy = json.loads(approved.policy)
+        policy["workflow"] = ".github/workflows/other.yml"
+        other = json.dumps(policy).encode()
+        for replacement in (replace(approved, policy=other, approved_policy_sha256=sha256(other).hexdigest()),
+                            trust.DiscoveryTrust("production", other, approved.trusted_root, None)):
+            with self.subTest(replacement.approved_policy_sha256), self.assertRaisesRegex(ValueError, "not approved"):
+                trust.discovery_policy_identity(replacement)
+        with self.assertRaisesRegex(ValueError, "policy is invalid"):
+            trust.discovery_policy_identity(replace(approved, policy=other))
+
+
+    def test_helper_checks_the_rendered_production_pins_at_startup(self):
+        from release_install_status import embedded_trust
+
+        inputs = production_inputs()
+        trust, bootstrap = embedded_trust(inputs)
+        self.assertEqual((trust.profile, trust.policy, trust.trusted_root, bootstrap),
+                         ("production", inputs["discovery-policy.json"], inputs["discovery-root.json"], {}))
+        policy = json.loads(inputs["discovery-policy.json"])
+        binding = json.loads(inputs["discovery-identity.json"])
+        for name, value in (
+                ("discovery-identity.json", json.dumps({**binding, "policy_sha256": "e" * 64}).encode()),
+                ("discovery-identity.json", json.dumps({**binding, "policy_id": "other"}).encode()),
+                ("discovery-policy.json", json.dumps({**policy, "expires": "2099-01-01"}).encode()),
+                ("discovery-root.json", inputs["discovery-root.json"] + b"\n")):
+            with self.subTest(name=name, value=value[:40]):
+                self.assertEqual(embedded_trust({**inputs, name: value}), (None, {}))
+
+
+class ProductionVectorTests(unittest.TestCase):
+    """The committed public proofs match the independently pinned baseline; the proof suite verifies them."""
+
+    def test_public_vectors_match_the_baseline_pins(self):
+        from release_discovery_proof_tests import PRODUCTION_TAG, production_vector
+        from release_discovery_trust import _blob_leaf
+        from release_manifest import parse_manifest
+
+        baseline = json.loads((SCRIPTS / "release/deb-baseline-v2.json").read_bytes())
+        self.assertEqual(baseline["tag"], PRODUCTION_TAG)
+        for arch, package in (("x86_64", "amd64"), ("aarch64", "arm64")):
+            with self.subTest(arch=arch):
+                manifest, proof = production_vector(arch)
+                signed = parse_manifest(manifest, version=PRODUCTION_TAG[1:], arch=arch, commit=baseline["commit"])
+                tar = next(asset for asset in signed["assets"] if asset["kind"] == "tar")
+                self.assertEqual((tar["name"], tar["sha256"]), (baseline[package]["tar"], baseline[package]["tar_sha256"]))
+                self.assertTrue(_blob_leaf(proof))
 
 
 class FeedTests(unittest.TestCase):
@@ -385,7 +493,7 @@ class LocalComparisonTests(unittest.TestCase):
 
 
 proof = runpy.run_path(str(SCRIPTS / "test-release-proof.py"))
-from release_discovery_proof_tests import modern_claims
+from release_discovery_proof_tests import PolicyClock, modern_claims
 from release_proof_fixture import fixture_discovery_trust
 
 
@@ -720,6 +828,22 @@ _writer.apply = delay_reply
         self.assert_public_clients(A)
         self.assertNotEqual(self.call()['identity']['selector'], self.before['selector'])
 
+    def test_production_helper_offers_no_actions_for_a_fixture_install(self):
+        request, _, _ = self.offered_install()
+        installed = self.apply(request)["status"]
+        self.assertEqual((installed["pending"], installed["actions"]), ("unconfirmed", ["--confirm", "--rollback"]))
+        production = self.server.embed_transport(embed_package_evidence(status_program(production_inputs()), self.f.root))
+        status = helper_call(production, self.image, search_path=str(self.f.tools), home=self.env["HOME"])
+        self.assertEqual((status["reason"], status["pending"], status["recovery"], status["actions"]),
+                         (installed["reason"], "unconfirmed", "verified", []), status)
+        before = self.exact_tree()
+        for action in ("--confirm", "--rollback"):
+            with self.subTest(action):
+                reply = helper_call(production, self.image, search_path=str(self.f.tools), home=self.env["HOME"],
+                                    select={"identity": status["identity"], "action": action})
+                self.assertEqual(reply, {"kind": "changed"})
+        self.assertEqual(self.exact_tree(), before)
+
     def test_confirmation_and_rollback_check_the_view_and_keep_the_floor(self):
         request, _, _ = self.offered_install()
         installed = self.apply(request)["status"]
@@ -969,6 +1093,9 @@ _os.fsync = fail_selector_directory_flush
         self.assert_no_release_requests("discovery_unavailable", search_path="/does-not-exist")
         unapproved = self.server.embed_transport(embed_package_evidence(status_program({}), self.f.root))
         self.assert_no_release_requests("discovery_not_approved", program=unapproved)
+        # The production helper does not take a fixture enrollment's bootstrap policy.
+        production = self.server.embed_transport(embed_package_evidence(status_program(production_inputs()), self.f.root))
+        self.assert_no_release_requests("discovery_not_approved", program=production)
         store = self.f.bin / ".rex-ox-releases-v1"
         for name in ("enrollment-v1.json", f"admitted-{self.before['object']}.json"):
             with self.subTest(evidence=name):

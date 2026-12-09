@@ -74,3 +74,31 @@ fn a_child_must_send_readiness_from_the_expected_image() {
         assert_eq!(actual, expected);
     }
 }
+
+#[::core::prelude::v1::test]
+fn a_legacy_production_rollback_says_where_to_run_the_installer() {
+    let mut value = install::tests::report();
+    value["identity"]["enrollment"]["discovery"]["profile"] = serde_json::json!("production");
+    value["reason"] = serde_json::json!("stale_running_generation");
+    value["pending"] = serde_json::json!("unconfirmed");
+    value["capabilities"]["update"] = serde_json::json!(false);
+    value["actions"] = serde_json::json!(["--confirm", "--rollback"]);
+    value["identity"]["selected_object"] = serde_json::json!("b".repeat(32));
+    value["identity"]["selected_admission_sha256"] = serde_json::json!("b".repeat(64));
+    value["selected_version"] = serde_json::json!("1.2.4");
+    let decode = |value: &serde_json::Value| install::tests::decode(value.to_string().as_bytes()).unwrap();
+
+    let (command, installer) = rollback_command(&decode(&value)).unwrap();
+    assert_eq!(
+        shlex::split(&command).unwrap(),
+        ["/var/tmp/Lab Alpha's bin/.rex-ox-releases-v1/recovery-v1.sh", "--rollback"]
+    );
+    assert!(!installer);
+
+    // Installs from the v1.2.0 installer keep its recovery script, which refuses updated stores.
+    value["identity"]["enrollment"]["recovery"]["sha256"] =
+        serde_json::json!("035193dda059b6c16328a215bda5b0c3a6147c4597577ffdf825a57da91f2183");
+    let (command, installer) = rollback_command(&decode(&value)).unwrap();
+    assert_eq!(shlex::split(&command).unwrap()[2..], ["sh", "install-release.sh", "--rollback"]);
+    assert!(installer);
+}
