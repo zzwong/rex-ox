@@ -18,6 +18,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Toolbar tab cards and the Activity card no longer open offset from their tab or row in unmaximized windows.
 - The exact-tag installer can install a fresh tarball on Fedora beside an empty dpkg database. It refuses to install if a system package owns `rex-gui` or `rex-tui`.
 
 ## [1.1.0] - 2026-12-08

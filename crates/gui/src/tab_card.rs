@@ -51,7 +51,7 @@ pub(crate) struct Pane<'a> {
     pub terminal: Option<&'a Terminal>,
     pub title: String,
     pub focus: IconFocus,
-    /// A legacy pane card can list a stale focused pane ahead of the current panes.
+    /// False for a stale focused pane, which the pane card lists ahead of the tab's panes.
     pub in_tab: bool,
     view: View,
     mark: Option<TabMark>,
