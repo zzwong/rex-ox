@@ -750,7 +750,13 @@ fn bulk_then_presented_close(name: &str, keeper_removed: bool) {
             .update(cx, |ws, _, _| {
                 show_test_snapshot(ws, before.clone());
                 let keep = CloseOthers { tab: "main".into(), pane: None };
-                assert!(ws.queue_close(UndoableClose::other(keep, "fixture", "presented", ws.accepted_epoch())));
+                assert!(ws.queue_close(UndoableClose::other(
+                    keep,
+                    "fixture",
+                    "presented",
+                    ws.accepted_epoch(),
+                    ws.implicit_end.clone()
+                )));
             })
             .unwrap();
         let preflight = rt.block_on(next_routing_request(&mut peer));

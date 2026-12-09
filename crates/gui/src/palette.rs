@@ -1516,7 +1516,9 @@ impl Workspace {
         let jobs: Vec<_> = captured
             .iter()
             .filter(|id| live.contains(&id.as_str()))
-            .map(|id| UndoableClose::other(keep.clone(), &scope.session, id, scope.connection))
+            .map(|id| {
+                UndoableClose::other(keep.clone(), &scope.session, id, scope.connection, self.implicit_end.clone())
+            })
             .collect();
         for job in jobs {
             self.queue_close(job);

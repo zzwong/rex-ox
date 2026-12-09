@@ -82,7 +82,13 @@ async fn bulk_close_rechecks_the_keeper_on_the_ordered_worker() {
         } else {
             ("vanished", TAB, vec![tab(TAB, PANE)])
         };
-        let close = UndoableClose::other(CloseOthers { tab: keep.into(), pane: keeper }, SESSION, victim, connection);
+        let close = UndoableClose::other(
+            CloseOthers { tab: keep.into(), pane: keeper },
+            SESSION,
+            victim,
+            connection,
+            ImplicitEnd::new(LastTabClosing::CloseSession),
+        );
         let worker = tokio::spawn(async move { close.run(&replies, &attachments).await });
         let call = next_request(&mut peer, Duration::from_secs(2)).await;
         assert_eq!(call["method"], "session.attach");

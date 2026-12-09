@@ -59,7 +59,13 @@ fn held_close(name: &str, lost_reply: bool) {
                 queue_close(ws); // No assignment: must not fall through to an ordinary close.
                 let keep = crate::closing::CloseOthers { tab: "presented".into(), pane: Some(ALT.into()) };
                 assert!(
-                    !ws.queue_close(crate::closing::UndoableClose::other(keep, "fixture", TARGET, ws.accepted_epoch())),
+                    !ws.queue_close(crate::closing::UndoableClose::other(
+                        keep,
+                        "fixture",
+                        TARGET,
+                        ws.accepted_epoch(),
+                        ws.implicit_end.clone()
+                    )),
                     "bulk close must respect the receipt after native Restore"
                 );
                 let reopened = ws.open_test_presenter_scope(float_scope(), cx).downcast::<PresenterWindow>().unwrap();

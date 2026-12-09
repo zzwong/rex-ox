@@ -306,16 +306,17 @@ impl UndoableClose {
         }
     }
 
-    pub(crate) fn other(keep: CloseOthers, session: &str, target: &str, connection: u64) -> Self {
+    pub(crate) fn other(
+        keep: CloseOthers,
+        session: &str,
+        target: &str,
+        connection: u64,
+        implicit_end: ImplicitEnd,
+    ) -> Self {
         let (method, field) = keep.address();
         Self {
             keep: Some(keep),
-            ..Self::new(
-                method,
-                json!({"session_id": session, (field): target}),
-                connection,
-                ImplicitEnd::new(LastTabClosing::KeepSession),
-            )
+            ..Self::new(method, json!({"session_id": session, (field): target}), connection, implicit_end)
         }
     }
 
