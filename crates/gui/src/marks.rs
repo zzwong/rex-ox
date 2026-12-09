@@ -5,6 +5,7 @@
 //! with approved artwork can instead show an embedded full-colour logo.
 
 pub(crate) mod artwork;
+pub(crate) mod optical;
 #[cfg(test)]
 pub(crate) mod test_scene;
 pub(crate) mod tile_paint;

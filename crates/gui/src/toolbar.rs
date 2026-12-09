@@ -2206,6 +2206,7 @@ mod tests {
     use rex_core::program::Program;
 
     use super::*;
+    use crate::marks::optical::Variant;
 
     #[::core::prelude::v1::test]
     fn toolbar_button_frames_export_their_names() {
@@ -2486,7 +2487,12 @@ mod tests {
             .open_window(viewport, |window, cx| {
                 let bounds = Bounds { origin: Point::default(), size: tile_paint::dimensions(TAB_ICON_HEIGHT) };
                 let bounds = window.pixel_snap_bounds(bounds);
-                artwork::fail_raster_for_test(Program::Lua, tile_paint::glyph_bounds(bounds, window), window, cx);
+                artwork::fail_raster_for_test(
+                    Program::Lua,
+                    tile_paint::glyph_bounds(bounds, Program::Lua, Variant::Colour, window),
+                    window,
+                    cx,
+                );
                 cx.new(|_| TabTile(1.0))
             })
             .unwrap();
@@ -2518,7 +2524,7 @@ mod tests {
         assert!(ready.glyphs.is_empty());
         let [logo] = ready.artwork.as_slice() else { panic!("expected a painted Lua logo") };
         assert_eq!(logo.opacity, 0.55);
-        assert_eq!(logo.bounds.size, size(px(11.0), px(11.0)).scale(1.0));
+        assert_eq!(logo.bounds.size, size(px(9.0), px(9.0)).scale(1.0));
         let plate = ready.quads.iter().position(|plate| plate.background == dim).unwrap();
         let plate_batch = ready
             .batches

@@ -11,7 +11,7 @@ reviewed_licences = [
 # Names and bytes of the reviewed inputs. A matching digest records which
 # files were reviewed; it does not clear the open artwork rights.
 [file_set_sha256]
-marks = "2c825837829a214b8130df0f66ecaf371be5e2a6f34dacb9c6bc78de38686803"
+marks = "0a49f01a8080fde3ab1e906999098f8c65635eedaf1f3632139eb8cae3789f5b"
 glyphs = "737f6ecd2ca0c9be7dd9f20f767f4f49d46e8d96f7b3637988823a5f83bfa24e"
 "settings masks" = "0f5649c4050300eb2e6ba587ca03c257406a9da20cac7d23fc8086946fb5da3e"
 launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"

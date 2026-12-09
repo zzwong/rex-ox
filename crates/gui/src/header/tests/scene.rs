@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    marks::{artwork::fail_raster_for_test, test_scene::SceneProbe},
+    marks::{artwork::fail_raster_for_test, optical::Variant, test_scene::SceneProbe},
     settings::{Fade, PaneStyle, ToolbarLayout},
     workspace::tests::{
         install_test_mirror, show_test_session, show_test_snapshot, test_workspace_child, test_workspace_root,
@@ -106,7 +106,12 @@ fn lua_header_paints_failed_fallback_and_ready_artwork_above_the_veil() {
                 origin: Point::default(),
                 size: tile_paint::dimensions(TITLE_TILE_HEIGHT),
             });
-            fail_raster_for_test(Program::Lua, tile_paint::glyph_bounds(bounds, window), window, cx);
+            fail_raster_for_test(
+                Program::Lua,
+                tile_paint::glyph_bounds(bounds, Program::Lua, Variant::Colour, window),
+                window,
+                cx,
+            );
             let workspace = cx.new(|cx| {
                 let mut ws = test_workspace_root(rt.handle(), window, cx);
                 seed_workspace(&mut ws);
@@ -134,7 +139,7 @@ fn lua_header_paints_failed_fallback_and_ready_artwork_above_the_veil() {
                 assert!(glyphs.is_empty(), "ready artwork replaces the fallback");
                 let tile =
                     tile_paint::centered(title_icon(bar(pane)), tile_paint::dimensions(TITLE_TILE_HEIGHT), window);
-                let expected = tile_paint::glyph_bounds(tile, window).scale(scale);
+                let expected = tile_paint::glyph_bounds(tile, Program::Lua, Variant::Colour, window).scale(scale);
                 assert_eq!(logo.bounds, expected);
                 assert_eq!(logo.opacity, 1.0);
                 assert!(!logo.grayscale.as_bool());

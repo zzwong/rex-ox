@@ -2179,7 +2179,7 @@ Mask adapted from the [pinned source](https://github.com/simple-icons/simple-ico
 HashiCorp Boundary. The logo contains a product symbol and white label; the fitted mask uses only the red symbol.
 
 Mask adapted from the [pinned source](https://raw.githubusercontent.com/hashicorp/boundary-ui/25d78b2fc52929fae7dcdc08def5752781fc42ef/addons/core/public/logo-app.svg). No separate artwork licence verified.
-Colour SVG unchanged: [pinned source](https://raw.githubusercontent.com/hashicorp/boundary-ui/25d78b2fc52929fae7dcdc08def5752781fc42ef/addons/core/public/logo-app.svg).
+Colour SVG from the [pinned source](https://raw.githubusercontent.com/hashicorp/boundary-ui/25d78b2fc52929fae7dcdc08def5752781fc42ef/addons/core/public/logo-app.svg), with its `viewBox` moved to centre the symbol in the drawn square.
 
 ### Nextflow (`nextflow.svg`)
 
@@ -2476,10 +2476,11 @@ applicable component.
 
 ## Official colour SVGs
 
-These SVGs ship unmodified alongside the masks. A policy quote may describe
-terms for the project rather than the artwork. “No artwork licence recorded”
-means no artwork licence was established. The marks identify the running
-programs and imply no endorsement.
+These SVGs ship unmodified alongside the masks, except where a row records
+a `viewBox` change. A policy quote may describe terms for the project rather
+than the artwork. “No artwork licence recorded” means no artwork licence was
+established. The marks identify the running programs and imply no
+endorsement.
 
 | File | Program | Pinned source | SHA-256 | Policy | Policy quote or artwork licence | Attribution |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -2553,7 +2554,7 @@ programs and imply no endorsement.
 | `colour/azure.svg` | Azure CLI | [Pinned original SVG](https://raw.githubusercontent.com/MicrosoftDocs/azure-docs/9c699e39ec2a57112d22fbfac8aa6b2ac46b9fb2/articles/media/index/azure.svg); retrieved 2026-12-08; SHA-256 `56c8e1d2e51b07a8e7b15b173dee7f98ebe21f0dd8fd92d659d36ca9b635a8a1` | Policy `restricted`: [upstream record](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) — “Don’t use Microsoft’s Brand Assets in the name of your business, product, service, app, domain name, social media account, other offering, or business indicator.” | Microsoft Azure. The Azure docs mark identifies its first-party az CLI; it is not the Azure Cloud Shell icon. |
 | `colour/buck2.svg` | Buck2 | [Pinned original SVG](https://buck2.build/img/logo.svg); retrieved 2026-12-08; SHA-256 `00c19095a4485d831cf90834ee4b521627b271617428f33cbb383168131e547d` | Policy `silent`: no separate policy found | Meta / Buck2 project, official Buck2 docs mark. |
 | `colour/kiro.svg` | Kiro CLI | [Pinned original SVG](https://kiro.dev/icon.svg?fe599162bb293ea0); retrieved 2026-12-08; SHA-256 `774cbc1c7ecec8c935a6091595583d7a92fc8289d6f1db3f071c0f50c61c369f` | Policy `silent`: no separate policy found | AWS Kiro. The website’s original purple/white SVG is unmodified. The mask keeps the ghost and the two eye cutouts. |
-| `colour/boundary.svg` | Boundary | [Pinned original SVG](https://raw.githubusercontent.com/hashicorp/boundary-ui/25d78b2fc52929fae7dcdc08def5752781fc42ef/addons/core/public/logo-app.svg); retrieved 2026-12-08; SHA-256 `8dd5843d98b9096130d1483f3da70758d10a5fe91bcd9609a9d3f60e41c8ffb2` | Policy `silent`: [upstream record](https://www.hashicorp.com/brand) | HashiCorp Boundary. The logo contains a product symbol and white label; the fitted mask uses only the red symbol. |
+| `colour/boundary.svg` | Boundary | [Pinned original SVG](https://raw.githubusercontent.com/hashicorp/boundary-ui/25d78b2fc52929fae7dcdc08def5752781fc42ef/addons/core/public/logo-app.svg); retrieved 2026-12-08; source SHA-256 `8dd5843d98b9096130d1483f3da70758d10a5fe91bcd9609a9d3f60e41c8ffb2`; `viewBox` moved 6.18 units left to centre the symbol; file SHA-256 `d364b698bf70be7f894874cd725b3e3c00e8a4122c9748bc7b66f5ba2dc1f590` | Policy `silent`: [upstream record](https://www.hashicorp.com/brand) | HashiCorp Boundary. The logo contains a product symbol and white label; the fitted mask uses only the red symbol. |
 | `colour/ember.svg` | Ember CLI | [Pinned original SVG](https://raw.githubusercontent.com/ember-learn/ember-website/59e6c2baa4323659d65d9e635e2c505af9d41ec8/public/images/brand/ember-e-circle-icon-4c.svg); retrieved 2026-12-08; SHA-256 `1a88cd1d7497667f768d2dee3280a514c7a3ca4f791082d44513ba5e7ca349dc` | Policy `restricted`: [upstream record](https://emberjs.com/logos/) — “They may not be manipulated in any way, and may never be incorporated into other logos.” | Ember is a trademark of Tilde Inc. |
 | `colour/minimax-code.svg` | MiniMax Code | [Pinned original SVG](https://raw.githubusercontent.com/MiniMax-AI/MiniMax-01/57cf223b177e99636c7711a0f179e9fdc9c38e8a/figures/minimax.svg); retrieved 2026-12-08; SHA-256 `1de341543d54099467e1c786020fe003b3a5edaf84151f31798f3e432fba9e6b` | Policy `silent`: no separate policy found | MiniMax. First-party vendor waveform symbol from the MiniMax-AI/MiniMax-01 repository; used to identify MiniMax Code. |
 | `colour/stripe.svg` | Stripe CLI | [Pinned original SVG](https://images.stripeassets.com/fzn2n1nzq965/1hgcBNd12BfT9VLgbId7By/01d91920114b124fb4cf6d448f9f06eb/favicon.svg); retrieved 2026-12-08; SHA-256 `7253e3eb4657773723a696a1f4ad9c8f62794191b9f09c1359db74a51d2d3ae5` | Policy `restricted`: [upstream record](https://stripe.com/newsroom/information) — “All Stripe trademarks, logos, or other brand elements are subject to Stripe’s Marks Usage Agreement.” | Stripe. The official site’s compact Stripe app tile is unchanged; only its white symbol is fitted for mono mode. |
