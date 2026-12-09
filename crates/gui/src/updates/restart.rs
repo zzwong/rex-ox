@@ -11,6 +11,7 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -25,7 +26,10 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::install::{self, FileId, Identity, Status};
+use super::{
+    apply,
+    install::{self, FileId, Identity, Status},
+};
 
 pub(crate) const SUPERVISOR: &str = "--internal-update-supervisor";
 pub(crate) const CHILD: &str = "--internal-update-child";
@@ -189,6 +193,7 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
     }
     anyhow::ensure!(bytes.len() <= 16 * 1024, "restart request too large");
     let Request { expected, image, rollback } = serde_json::from_slice::<Request<Identity>>(&bytes)?;
+    let mut update = None;
     let result = (|| {
         // A live activation listener must not turn this restart into a handoff.
         if let Some(old) = old {
@@ -197,14 +202,16 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
                 return Ok(Restarted::Unconfirmed);
             }
         }
-        launch(&expected, image, startup)
+        launch(&expected, image, startup, &mut update)
     })();
     let message = match result {
         Ok(Restarted::Ready | Restarted::OpenedSelection) => return Ok(()),
         Ok(Restarted::Unconfirmed) => "Couldn't tell if the new Rex Ox window opened. The update is not confirmed.",
         Err(_) => "Couldn't open the installed version of Rex Ox. The update is not confirmed.",
     };
-    recovery_window(message, rollback);
+    // The command line exists only when the helper offered a rollback.
+    let previous = rollback.as_ref().map(|_| -> Rollback { Box::new(move || use_previous(&expected, update)) });
+    recovery_window(message, rollback, previous);
     Ok(())
 }
 
@@ -249,7 +256,12 @@ fn verified_entry(expected: &Identity, image: FileId) -> anyhow::Result<(File, V
     Ok((open_image(&bin.join("rex-gui"), image)?, roots))
 }
 
-fn launch(expected: &Identity, image: FileId, startup: Option<OwnedFd>) -> anyhow::Result<Restarted> {
+fn launch(
+    expected: &Identity,
+    image: FileId,
+    startup: Option<OwnedFd>,
+    update: &mut Option<Child>,
+) -> anyhow::Result<Restarted> {
     let target = install::restart_target(expected);
     let roots = open_roots(expected)?;
     let locked = lock_roots(&roots);
@@ -274,14 +286,16 @@ fn launch(expected: &Identity, image: FileId, startup: Option<OwnedFd>) -> anyho
     let file = open_image(&entry, image)?;
     // Execute exactly the ELF we opened through the public path, even if the
     // selection changes after exec. The visible invocation keeps that path.
-    let mut child = Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
-        .arg0(entry)
-        .arg(CHILD)
-        .stdin(startup.map_or_else(Stdio::null, Stdio::from))
-        .stdout(Stdio::piped())
-        .spawn()?;
+    let child = update.insert(
+        Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            .arg0(entry)
+            .arg(CHILD)
+            .stdin(startup.map_or_else(Stdio::null, Stdio::from))
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
     drop(roots);
-    await_ready(&mut child, image, READY_LIMIT)
+    await_ready(child, image, READY_LIMIT)
 }
 
 fn await_ready(child: &mut Child, image: FileId, limit: Duration) -> anyhow::Result<Restarted> {
@@ -331,7 +345,67 @@ fn rollback_command(status: &Status) -> Option<(String, bool)> {
 const INSTALLER_FOLDER: &str = "Run it in the folder that holds install-release.sh for the version you updated to. \
      If you don't have that file, download it for that version first.";
 
-fn recovery_window(message: &'static str, command: Option<(String, bool)>) {
+/// Selects the earlier release again and opens its client. `Err` is the
+/// line the recovery window shows instead.
+type Rollback = Box<dyn FnOnce() -> Result<(), &'static str> + Send>;
+
+const PREVIOUS_UNCHECKED: &str = "Couldn't check this copy of Rex Ox. Nothing was changed.";
+const PREVIOUS_CHANGED: &str = "The installed version changed after the restart. Nothing was changed here.";
+const PREVIOUS_FAILED: &str = "Couldn't switch to the earlier version. Nothing was changed.";
+const PREVIOUS_UNKNOWN: &str =
+    "Couldn't confirm whether the earlier version is installed. Open Rex Ox from your launcher to check.";
+const PREVIOUS_INSTALLED: &str = "The earlier version is installed. Open Rex Ox from your launcher.";
+const PREVIOUS_UPDATE_OPEN: &str =
+    "The earlier version is installed. Quit the newer Rex Ox, then open Rex Ox from your launcher.";
+
+fn use_previous(expected: &Identity, mut update: Option<Child>) -> Result<(), &'static str> {
+    let status = install::inspect().ok_or(PREVIOUS_UNCHECKED)?;
+    // Roll back only the selection that failed to open, and only while the helper offers it.
+    if status.identity() != Some(expected) || !status.can_roll_back() {
+        return Err(PREVIOUS_CHANGED);
+    }
+    let mut reply = None;
+    // select returns only after the helper exits, so its writer locks are
+    // gone before the selected image is verified below.
+    apply::select(Arc::new(status), apply::Select::Previous, |result| {
+        let mut published = None;
+        let acknowledged = result.publish(|result| published = Some(result));
+        reply = published.filter(|_| acknowledged);
+    });
+    let selected = match reply {
+        Some(apply::Result { status: Some(status), .. }) => status,
+        Some(result) if !result.refresh_required => return Err(PREVIOUS_FAILED),
+        _ => return Err(PREVIOUS_UNKNOWN),
+    };
+    open_previous(selected.identity().ok_or(PREVIOUS_INSTALLED)?, update.as_mut())
+}
+
+fn open_previous(selected: &Identity, update: Option<&mut Child>) -> Result<(), &'static str> {
+    // A newer client that is still starting would take this launch over.
+    if update.is_some_and(|child| matches!(child.try_wait(), Ok(None))) {
+        return Err(PREVIOUS_UPDATE_OPEN);
+    }
+    open_selected(selected).map_err(|_| PREVIOUS_INSTALLED)
+}
+
+/// Open the selected release as a normal launch, after the helper has
+/// verified its image as it does before a restart.
+fn open_selected(selected: &Identity) -> anyhow::Result<()> {
+    let Target::Ready { image } = install::restart_target(selected)? else {
+        anyhow::bail!("the selected release cannot be verified for a restart");
+    };
+    anyhow::ensure!(image == selected.running, "the selected release is not this client");
+    let (file, roots) = verified_entry(selected, image)?;
+    Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .arg0(Path::new(&selected.bin).join("rex-gui"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()?;
+    drop(roots);
+    Ok(())
+}
+
+fn recovery_window(message: &'static str, command: Option<(String, bool)>, previous: Option<Rollback>) {
     match &command {
         Some((command, true)) => eprintln!("{message} {command}\n{INSTALLER_FOLDER}"),
         Some((command, false)) => eprintln!("{message} {command}"),
@@ -342,12 +416,12 @@ fn recovery_window(message: &'static str, command: Option<(String, bool)>) {
     Application::with_platform(platform).run(move |cx| {
         let open = cx.open_window_sync(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.), px(240.)), cx))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.), px(300.)), cx))),
                 ..Default::default()
             },
             |window, cx| {
                 window.set_window_title("Rex Ox update");
-                cx.new(|_| RecoveryWindow { message, command })
+                cx.new(|_| RecoveryWindow::new(message, command, previous))
             },
         );
         if open.is_err() {
@@ -362,11 +436,80 @@ fn recovery_window(message: &'static str, command: Option<(String, bool)>) {
 struct RecoveryWindow {
     message: &'static str,
     command: Option<(String, bool)>,
+    previous: Previous,
+}
+
+enum Previous {
+    Unavailable,
+    Offered(Rollback),
+    Running { _task: Task<()> },
+    Finished(&'static str),
+}
+
+impl RecoveryWindow {
+    fn new(message: &'static str, command: Option<(String, bool)>, previous: Option<Rollback>) -> Self {
+        Self { message, command, previous: previous.map_or(Previous::Unavailable, Previous::Offered) }
+    }
+
+    fn use_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = std::mem::replace(&mut self.previous, Previous::Unavailable);
+        let Previous::Offered(rollback) = previous else {
+            self.previous = previous;
+            return;
+        };
+        let work = cx.background_executor().spawn(async move { rollback() });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |view, window, cx| match result {
+                Ok(()) => window.remove_window(),
+                Err(line) => {
+                    view.previous = Previous::Finished(line);
+                    cx.notify();
+                }
+            });
+        });
+        self.previous = Previous::Running { _task: task };
+        cx.notify();
+    }
 }
 
 impl Render for RecoveryWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::settings_window::kit::{ButtonStyle, dialog_button};
+
         let theme = crate::theme::Theme::kiln();
+        let progress = match &self.previous {
+            Previous::Running { .. } => Some("Changing the installed version…"),
+            Previous::Finished(line) => Some(*line),
+            Previous::Unavailable | Previous::Offered(_) => None,
+        };
+        let offered = matches!(self.previous, Previous::Offered(_));
+        let previous = matches!(self.previous, Previous::Offered(_) | Previous::Running { .. }).then(|| {
+            dialog_button(
+                "recovery-previous",
+                "Use previous version",
+                ButtonStyle::Primary,
+                offered,
+                &theme,
+                cx.listener(|view, _, window, cx| view.use_previous(window, cx)),
+            )
+            .map_element(|d| d.debug_selector(|| "recovery-previous".into()))
+        });
+        let copy = self.command.as_ref().map(|(command, _)| {
+            let command = command.clone();
+            let style = if previous.is_some() { ButtonStyle::Neutral } else { ButtonStyle::Primary };
+            dialog_button(
+                "copy-recovery",
+                "Copy rollback command",
+                style,
+                true,
+                &theme,
+                cx.listener(move |_, _, _, cx| {
+                    crate::workspace::write_explicit_clipboard(command.clone(), cx);
+                }),
+            )
+            .map_element(|d| d.debug_selector(|| "copy-recovery".into()))
+        });
         div()
             .size_full()
             .flex()
@@ -378,19 +521,8 @@ impl Render for RecoveryWindow {
             .child(self.message)
             .child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
             .children(self.command.as_ref().filter(|(_, installer)| *installer).map(|_| INSTALLER_FOLDER))
-            .children(self.command.as_ref().map(|(command, _)| {
-                let command = command.clone();
-                crate::settings_window::kit::dialog_button(
-                    "copy-recovery",
-                    "Copy rollback command",
-                    crate::settings_window::kit::ButtonStyle::Primary,
-                    true,
-                    &theme,
-                    cx.listener(move |_, _, _, cx| {
-                        crate::workspace::write_explicit_clipboard(command.clone(), cx);
-                    }),
-                )
-            }))
+            .children(progress)
+            .child(div().flex().gap(px(8.)).children(previous).children(copy))
     }
 }
 
