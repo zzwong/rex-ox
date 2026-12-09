@@ -1034,11 +1034,24 @@ refuses and nothing runs. Otherwise the app runs
 `rex -S unix://PATH --autostart=false server start` once and waits up to
 15 seconds. **Running** appears only when the server answers within 5 more
 seconds and its process started after the click from the same executable.
-Otherwise **Settings** shows why and offers only **Refresh**. **Start
-Server** returns when a **Refresh** reports **No listener** again. A server
-that crashed can leave its socket file behind; remove the file yourself
-before starting again. Start never retries, installs a service, asks for
-privileges, or starts a server on its own.
+Otherwise **Settings** shows why and offers only **Refresh**. In every
+**Settings** window, **Start Server** returns only when a **Refresh**
+reports **No listener** again. A server that crashed can leave its socket
+file behind; remove the file yourself before starting again. Start never
+retries, installs a service, asks for privileges, or starts a server on its
+own.
+
+Start Server has known limits. Other Rex launchers, such as another client's
+autostart, `rex server start` in a terminal or a server run in the
+foreground, replace any socket at the path that refuses connections. If one
+of them has bound the path but isn't listening yet when you select
+**Start**, the launcher that Start runs can replace it. The check for a
+server still listening after its socket file was deleted reads
+`/proc/net/unix`, which lists only sockets in the app's own network
+namespace. If the app quits while the launcher runs, its placeholder socket
+stays at the path, and Start refuses until you remove that file. When the
+app can't safely remove the placeholder, it leaves the file and logs the
+path.
 
 **Details** also shows the current server's reported configured
 listeners and bound addresses. A wildcard bind is not an invitation address.
