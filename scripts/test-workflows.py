@@ -608,7 +608,7 @@ fi
         self.assertIn("steps.scope.outputs.deps == 'false'", text)
 
     def test_local_and_ci_use_the_same_checks(self):
-        checks = CI.read_text().split("\n  dependencies:\n", 1)[0]
+        checks = CI.read_text()
         foreground = re.findall(r'^        run: scripts/check\.sh (\S+)(?: "\$CHECK_SCOPE")?$', checks, re.M)
         background = re.findall(r"^ +(?:run: )?scripts/ci\.sh start (\S+) scripts/check\.sh \1$", checks, re.M)
         self.assertCountEqual(foreground + background, [
@@ -646,13 +646,23 @@ fi
                 self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), steps)
                 self.assertCountEqual([call.split(":")[0] for call in cargo], commands)
 
+    def ci_jobs(self):
+        checks, dependencies = CI.read_text().split("\n  dependencies:\n", 1)
+        return checks, dependencies
+
     def test_ci_scope_gates_steps_not_the_required_check(self):
-        checks = CI.read_text().split("\n  dependencies:\n", 1)[0]
+        checks, dependencies = self.ci_jobs()
         steps = dict(re.findall(r"^      - name: (.+)\n((?:        .+\n)*)", checks, re.M))
-        for name in ("Start lab unit tests", "lab unit tests"):
-            self.assertIn("if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'", steps[name])
-        for name in ("Start offline script tests", "Start native cache test", "Start release script tests",
-                     "vendored GPUI is the one built", "terminal benchmark hooks and atlas lifetime"):
+        scripts = dict(re.findall(r"^      - name: (.+)\n((?:        .+\n)*)", dependencies, re.M))
+        lab = "steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'"
+        self.assertIn(f"if: {lab}\n", scripts["Start lab unit tests"])
+        self.assertIn(f"if: ${{{{ !cancelled() && ({lab}) }}}}\n", scripts["lab unit tests"])
+        for name in ("Start offline script tests", "Start package setup", "Script test packages",
+                     "Start native cache and signed install tests", "Start release script tests"):
+            self.assertIn("if: steps.scope.outputs.scope == 'full'\n", scripts[name])
+        for name in ("build-cache script", "CI script tests", "Release script tests"):
+            self.assertIn("if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}\n", scripts[name])
+        for name in ("vendored GPUI is the one built", "terminal benchmark hooks and atlas lifetime"):
             self.assertIn("if: steps.scope.outputs.scope == 'full'", steps[name])
         for name in ("start setup in the background", "Restore target/", "Rust toolchain",
                      "Check scope inputs", "Install nextest", "fmt", "clippy", "test"):
@@ -741,27 +751,35 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("CACHE_HIT: ${{ steps.lookup-target.outputs.cache-hit }}", guard)
         self.assertIn('scripts/ci.sh verify-target-cache "$CACHE_HIT"', guard)
 
-    def test_release_script_tests_start_after_packages_and_are_all_waited_for(self):
-        text = CI.read_text()
+    def test_release_script_tests_start_after_rust_and_are_all_waited_for(self):
+        _, text = self.ci_jobs()
         start = text.split("- name: Start release script tests\n", 1)[1].split("\n\n", 1)[0]
         wait = text.split("- name: Wait for release script tests\n", 1)[1].split("\n\n", 1)[0]
-        self.assertLess(text.index("scripts/ci.sh wait packages"), text.index(start))
-        self.assertLess(text.index(start), text.index("      - name: clippy\n"))
-        self.assertLess(text.index("      - name: test\n"), text.index(wait))
-        self.assertLess(text.index(wait), text.index("      - name: Save target/\n"))
+        packaged = text.split("- name: Start native cache and signed install tests\n", 1)[1].split("\n\n", 1)[0]
+        setup = "run: scripts/ci.sh start packages scripts/ci.sh packages scripts"
+        self.assertLess(text.index(setup), text.index("scripts/ci.sh rust"))
+        self.assertLess(text.index("scripts/ci.sh rust"), text.index(start))
+        self.assertLess(text.index(start), text.index("run: scripts/ci.sh wait packages"))
+        self.assertLess(text.index("run: scripts/ci.sh wait packages"), text.index(packaged))
+        self.assertLess(text.index(packaged), text.index("      - name: Test release proofs without network access\n"))
+        self.assertLess(text.index("cargo deny --locked check"), text.index(wait))
+        self.assertLess(text.index(wait), text.index("      - name: Summarize script tests\n"))
+        self.assertIn("id: start-package-tests", packaged)
+        for name in ("native-cache-test", "signed-install"):
+            self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", packaged)
+            self.assertNotIn(name, start)
         self.assertIn("id: start-release-tests", start)
         self.assertIn("if: steps.scope.outputs.scope == 'full'", start)
         self.assertIn("if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}", wait)
-        names = ("signed-install", "release-generations", "linux-notices")
-        for name in names:
+        for name in ("release-generations", "linux-notices"):
             self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", start)
-        self.assertIn("run: scripts/ci.sh wait " + " ".join(names), wait)
+        self.assertIn("run: scripts/ci.sh wait signed-install release-generations linux-notices", wait)
 
     def test_required_checks_run_portable_release_proofs_at_full_scope(self):
         text = CI.read_text()
-        checks = text.split("\n  dependencies:\n", 1)[0]
-        job, _ = checks.split("    steps:\n", 1)
-        step = checks.split("- name: Test release proofs without network access\n", 1)[1].split("\n\n", 1)[0]
+        _, dependencies = self.ci_jobs()
+        job, _ = dependencies.split("    steps:\n", 1)
+        step = dependencies.split("- name: Test release proofs without network access\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"(?m)^        if: (.+)$", step), ["steps.scope.outputs.scope == 'full'"])
         self.assertNotRegex(job + step, r"continue-on-error:")
         self.assertNotRegex(step, r"runner\.environment|secrets\.|GH_TOKEN|GITHUB_TOKEN")
@@ -821,10 +839,48 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("run: free -m", memory)
 
     def test_native_cache_test_runs_only_after_pinned_rust_is_ready(self):
-        text = CI.read_text().split("\n  dependencies:\n", 1)[0]
+        _, text = self.ci_jobs()
         start = "scripts/ci.sh start native-cache-test scripts/check.sh native-cache-test"
         self.assertEqual(text.count(start), 1)
-        self.assertLess(text.index("scripts/ci.sh wait rust"), text.index(start))
+        self.assertLess(text.index("          scripts/ci.sh rust\n"), text.index(start))
+
+    # The script suites have their own runner. Required job names stay fixed
+    # for branch protection and tag admission, so they share the dependencies job.
+    def test_script_suites_run_beside_the_rust_checks(self):
+        checks, dependencies = self.ci_jobs()
+        suites = {"lab-tests", "build-cache-test", "ci-script-test", "release-script-test", "native-cache-test",
+                  "signed-install", "release-generations", "linux-notices"}
+        started = set(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh \1$", dependencies, re.M))
+        self.assertEqual(started, suites)
+        self.assertEqual(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh", checks), [])
+        self.assertNotIn("release-proof", checks)
+        self.assertIn("scripts/check.sh release-proof", dependencies)
+        waited = set(re.findall(r"(?m)^        run: scripts/ci\.sh wait (.+)$", dependencies))
+        self.assertEqual({name for line in waited for name in line.split()}, suites | {"packages"})
+        # No Rust target/ restore on the script runner, and more time than cargo-deny alone needed.
+        self.assertNotIn("actions/cache", dependencies)
+        self.assertNotRegex(dependencies, r"(?m)^ +target/$")
+        self.assertEqual(re.findall(r"(?m)^    timeout-minutes: (\d+)$", dependencies), ["30"])
+        steps = dict(re.findall(r"^      - name: (.+)\n((?:        .+\n)*)", dependencies, re.M))
+        self.assertIn("if: steps.scope.outputs.deps != 'false' || steps.scope.outputs.scope == 'full'\n",
+                      steps["Rust toolchain"])
+        deps_only = re.findall(r"(?m)^        if: (.*outputs\.deps.*)$", dependencies)
+        self.assertCountEqual(deps_only, [
+            "steps.scope.outputs.deps == 'false'",
+            "steps.scope.outputs.deps != 'false' || steps.scope.outputs.scope == 'full'",
+        ])
+        # cargo-deny still reports after a failed suite, but not after its own prerequisites failed.
+        tool = dependencies.split("tool: cargo-deny@", 1)[0].rsplit("      - uses: ", 1)[1]
+        self.assertIn("id: deny-tool\n", tool)
+        self.assertIn("        if: >-\n          !cancelled() && steps.scope.outcome == 'success' && steps.rust.outcome == 'success' &&\n"
+                      "          steps.scope.outputs.deps != 'false'\n", tool)
+        self.assertIn("id: rust\n", steps["Rust toolchain"])
+        self.assertIn("        if: >-\n          !cancelled() && steps.deny-tool.outcome == 'success' && steps.scope.outputs.deps != 'false'\n",
+                      steps["advisories, bans, licenses, sources"])
+        self.assertIn("tool: cargo-deny@0.22.0", dependencies)
+        self.assertIn("if: ${{ !cancelled() && (steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full') }}\n"
+                      '        run: scripts/ci.sh summary >> "$GITHUB_STEP_SUMMARY"', dependencies)
+        self.assertIn("      TMPDIR: /var/tmp\n", dependencies)
 
     def candidate_jobs(self):
         triggers, jobs = DISPATCH.read_text().split("\njobs:\n", 1)
