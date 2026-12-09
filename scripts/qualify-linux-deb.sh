@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qualify a local Debian package candidate against a published signed baseline in offline Podman guests.
+# Qualify a local Debian package candidate in offline Podman guests.
 set -euo pipefail
 export LC_ALL=C
 umask 077
@@ -7,24 +7,48 @@ umask 077
 fail() { printf 'qualify-linux-deb: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Usage: qualify-linux-deb.sh PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
-        'Put the candidate and verified baseline tarballs and .deb packages in PACKAGES_DIR.' \
-        'Pass the published baseline tag and its full source commit. Fetch that tag locally before running the check.' \
-        'Supply the pinned stable amd64 rex and the candidate lab_grid in FIXTURE_DIR.' \
+        '   or: qualify-linux-deb.sh --fresh-only PACKAGES_DIR NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
+        'On amd64, supply the verified baseline tarball and .deb and fetch the baseline tag locally.' \
+        'On arm64, use --fresh-only; there is no published arm64 upgrade baseline.' \
+        'Put the candidate tarball and .deb in PACKAGES_DIR, and the pinned native Rex and candidate lab_grid in FIXTURE_DIR.' \
         'Keep the inputs under your exclusive control. EVIDENCE_ROOT must already exist and be empty.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
-[[ $# == 7 ]] || { usage >&2; exit 2; }
+baseline_tag= old_sha=
+fresh_only=false
+if [[ ${1:-} == --fresh-only ]]; then
+    fresh_only=true
+    shift
+else
+    [[ $# == 7 ]] || { usage >&2; exit 2; }
+    baseline_tag=$2 old_sha=$3
+    set -- "$1" "${@:4}"
+fi
+[[ $# == 5 ]] || { usage >&2; exit 2; }
 
-baseline_tag=$2 old_sha=$3 new=$4 new_sha=$5
+host_arch=$(uname -m) deb_arch=$(dpkg --print-architecture)
+case "$host_arch:$deb_arch" in
+    x86_64:amd64)
+        ! $fresh_only || fail 'amd64 qualification requires the published baseline.'
+        ubuntu=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+        debian=docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9 ;;
+    aarch64:arm64)
+        $fresh_only || fail 'Use --fresh-only; there is no published arm64 upgrade baseline.'
+        ubuntu=docker.io/library/ubuntu@sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f
+        debian=docker.io/library/debian@sha256:5f7804931eafcc35b5b18ed000c1858c88a5773ff78e1316e6bb6d10d0615fa0 ;;
+    *) fail 'Use a native amd64 or arm64 Debian-family host.' ;;
+esac
+new=$2 new_sha=$3
 version_pattern='(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})'
-[[ $baseline_tag =~ ^v${version_pattern}$ && $old_sha =~ ^[0-9a-f]{40}$ ]] ||
-    fail 'Give a vX.Y.Z baseline tag and its full source commit.'
-old=${baseline_tag#v}
 [[ $new =~ ^${version_pattern}$ && $new_sha =~ ^[0-9a-f]{40}$ && $new_sha != "$old_sha" ]] ||
     fail 'Give the numeric candidate version and a full candidate commit distinct from the baseline.'
-ubuntu=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
-debian=docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
-dpkg --compare-versions "$old" lt "$new" || fail 'The candidate must sort after the baseline.'
+old=
+if ! $fresh_only; then
+    [[ $baseline_tag =~ ^v${version_pattern}$ && $old_sha =~ ^[0-9a-f]{40}$ ]] ||
+        fail 'Give a vX.Y.Z baseline tag and its full source commit.'
+    old=${baseline_tag#v}
+    dpkg --compare-versions "$old" lt "$new" || fail 'The candidate must sort after the baseline.'
+fi
 run_id=${GITHUB_RUN_ID-} run_attempt=${GITHUB_RUN_ATTEMPT-}
 if [[ ${GITHUB_RUN_ID+x}${GITHUB_RUN_ATTEMPT+x} ]]; then
     [[ $run_id =~ ^[1-9][0-9]{0,19}$ && $run_attempt =~ ^[1-9][0-9]{0,19}$ ]] ||
@@ -39,36 +63,41 @@ resolve_dir() {
 }
 src=$(resolve_dir "$(dirname -- "${BASH_SOURCE[0]}")/..")
 packages=$(resolve_dir "$1")
-fixtures=$(resolve_dir "$6")
-evidence=$(resolve_dir "$7")
+fixtures=$(resolve_dir "$4")
+evidence=$(resolve_dir "$5")
 existing=$(ls -A -- "$evidence")
 [[ -z $existing && -w $evidence ]] || fail 'Use an empty writable evidence root.'
-[[ $(git -C "$src" --no-replace-objects rev-parse --verify "refs/tags/$baseline_tag^{commit}" 2>/dev/null) == "$old_sha" ]] ||
-    fail "The local $baseline_tag tag does not peel to the baseline source commit."
+if ! $fresh_only; then
+    [[ $(git -C "$src" --no-replace-objects rev-parse --verify "refs/tags/$baseline_tag^{commit}" 2>/dev/null) == "$old_sha" ]] ||
+        fail "The local $baseline_tag tag does not peel to the baseline source commit."
+fi
 [[ $(git -C "$src" rev-parse HEAD) == "$new_sha" ]] || fail 'The checkout does not match the candidate commit.'
 
-pins=$("$src/scripts/fetch-linux-smoke-fixture.sh" --pins amd64)
+pins=$("$src/scripts/fetch-linux-smoke-fixture.sh" --pins "$deb_arch")
 IFS=$'\t' read -r rex_server_version api_revision rex_archive_sha rex_sha <<< "$pins"
 [[ $rex_server_version =~ ^${version_pattern}$ && $api_revision =~ ^[1-9][0-9]{0,2}$ &&
-   $rex_archive_sha =~ ^[0-9a-f]{64}$ && $rex_sha =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid amd64 Rex fixture pins.'
+   $rex_archive_sha =~ ^[0-9a-f]{64}$ && $rex_sha =~ ^[0-9a-f]{64}$ ]] || fail "Invalid $deb_arch Rex fixture pins."
 
-old_deb=rex-ox_${old}-1_amd64.deb old_tar=rex-ox-$old-linux-x86_64.tar.gz
-new_deb=rex-ox_${new}-1_amd64.deb new_tar=rex-ox-$new-linux-x86_64.tar.gz
+new_deb=rex-ox_${new}-1_$deb_arch.deb new_tar=rex-ox-$new-linux-$host_arch.tar.gz
 digest_input() {
     local path=$1 digest
     [[ -f $path && ! -L $path && -s $path ]] || fail "Missing nonempty regular input: ${path##*/}."
     digest=$(sha256sum < "$path") || return
     printf '%s\n' "${digest%% *}"
 }
-old_deb_sha=$(digest_input "$packages/$old_deb")
-old_tar_sha=$(digest_input "$packages/$old_tar")
 new_deb_sha=$(digest_input "$packages/$new_deb")
 new_tar_sha=$(digest_input "$packages/$new_tar")
 rex_input_sha=$(digest_input "$fixtures/rex")
 grid_sha=$(digest_input "$fixtures/lab_grid")
 [[ $rex_input_sha == "$rex_sha" && -x $fixtures/rex && -x $fixtures/lab_grid ]] ||
     fail 'Supply the pinned stable Rex ELF and an executable lab_grid.'
-python3 -I -B - "$src" "$baseline_tag" "$old_sha" "$old_deb" "$old_deb_sha" "$old_tar" "$old_tar_sha" <<'PY'
+old_deb= old_tar= old_deb_sha= old_tar_sha=
+old_mount=() old_pool_args=() old_identity=() old_appstream=()
+if ! $fresh_only; then
+    old_deb=rex-ox_${old}-1_$deb_arch.deb old_tar=rex-ox-$old-linux-$host_arch.tar.gz
+    old_deb_sha=$(digest_input "$packages/$old_deb")
+    old_tar_sha=$(digest_input "$packages/$old_tar")
+    python3 -I -B - "$src" "$baseline_tag" "$old_sha" "$old_deb" "$old_deb_sha" "$old_tar" "$old_tar_sha" <<'PY'
 from pathlib import Path
 import sys
 
@@ -83,14 +112,20 @@ except (OSError, ValueError) as error:
     sys.exit(f"qualify-linux-deb: {error}")
 PY
 
-for pair in "$old:$old_deb" "$new:$new_deb"; do
+    old_mount=(-v "$packages/$old_deb:/packages/$old_deb:ro")
+    old_pool_args=("/packages/$old_deb")
+    old_identity=("$old:$old_deb")
+    old_appstream=("$old_sha" "$packages/$old_deb")
+fi
+
+for pair in "${old_identity[@]}" "$new:$new_deb"; do
     file=$packages/${pair#*:}
-    [[ $(dpkg-deb -f "$file" Package) == rex-ox && $(dpkg-deb -f "$file" Architecture) == amd64 &&
+    [[ $(dpkg-deb -f "$file" Package) == rex-ox && $(dpkg-deb -f "$file" Architecture) == "$deb_arch" &&
        $(dpkg-deb -f "$file" Version) == "${pair%%:*}-1" ]] || fail "Unexpected package identity: ${pair#*:}."
 done
 
 # The guests compare tarball files; AppStream XML is only in the .deb, so check it against Git here.
-python3 -I -B - "$src" "$old_sha" "$packages/$old_deb" "$new_sha" "$packages/$new_deb" <<'PY'
+python3 -I -B - "$src" "${old_appstream[@]}" "$new_sha" "$packages/$new_deb" <<'PY'
 from pathlib import Path
 import subprocess
 import sys
@@ -123,8 +158,8 @@ def check_appstream(src, commit, deb):
         raise ValueError("missing AppStream XML member")
 
 
-src, old_sha, old_deb, new_sha, new_deb = sys.argv[1:]
-for commit, deb in ((old_sha, old_deb), (new_sha, new_deb)):
+src, *inputs = sys.argv[1:]
+for commit, deb in zip(inputs[::2], inputs[1::2], strict=True):
     try:
         check_appstream(src, commit, deb)
     except (OSError, EOFError, subprocess.CalledProcessError, tarfile.TarError, ValueError) as error:
@@ -146,9 +181,9 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-common=(--rm --pull=never --http-proxy=false --platform linux/amd64)
+platform=linux/$deb_arch
+common=(--rm --pull=never --http-proxy=false --platform "$platform")
 offline=(--network=none --cpus=2 --memory=2g --pids-limit=512 --timeout=180)
-old_mount=(-v "$packages/$old_deb:/packages/$old_deb:ro")
 new_mount=(-v "$packages/$new_deb:/packages/$new_deb:ro")
 # Avoid relabeling the checkout or artifacts when running on an enforcing host.
 if command -v selinuxenabled >/dev/null && selinuxenabled; then common+=(--security-opt label=disable); fi
@@ -166,14 +201,14 @@ run_guest() {
 
 prepare_pool() {
     local suite=$1 release=$2 image=$3 pool=$4 inspected
-    if ! podman pull --platform linux/amd64 "$image" > "$evidence/$suite-pull.log" 2>&1; then
+    if ! podman pull --platform "$platform" "$image" > "$evidence/$suite-pull.log" 2>&1; then
         cat -- "$evidence/$suite-pull.log" >&2
         fail "Could not pull the $suite image at its pinned digest."
     fi
     # The primary Digest can be the image index, even when the platform pin is present.
     inspected=$(podman image inspect --format '{{.Os}}/{{.Architecture}}{{range .RepoDigests}}{{printf "\n%s" .}}{{end}}' "$image") ||
         fail "Could not inspect the pinned $suite image."
-    [[ ${inspected%%$'\n'*} == linux/amd64 ]] || fail "Unexpected platform for $suite; expected linux/amd64."
+    [[ ${inspected%%$'\n'*} == "$platform" ]] || fail "Unexpected platform for $suite; expected $platform."
     grep -Fxq -- "$image" <<< "$inspected" || fail "Pinned reference is missing from RepoDigests for $suite."
     mkdir -m 755 -- "$pool"
     # shellcheck disable=SC2016
@@ -181,15 +216,15 @@ prepare_pool() {
         "${old_mount[@]}" "${new_mount[@]}" -v "$pool:/out:rw" "$image" \
         bash -euc '
             . /etc/os-release
-            [[ $ID:$VERSION_ID == "$1" && $(dpkg --print-architecture) == amd64 && $(uname -m) == x86_64 ]]
+            [[ $ID:$VERSION_ID == "$1" && $(dpkg --print-architecture) == "$2" && $(uname -m) == "$3" ]]
+            shift 3
             export DEBIAN_FRONTEND=noninteractive
             mkdir -m 755 /pool
             apt=(apt-get -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false
                  -o Acquire::AllowWeakRepositories=false -o APT::Get::AllowUnauthenticated=false)
             "${apt[@]}" -o APT::Update::Error-Mode=any update
             download=("${apt[@]}" -o Dir::Cache::archives=/pool --download-only --no-install-recommends install -y)
-            "${download[@]}" "$2"
-            "${download[@]}" "$3"
+            for package in "$@"; do "${download[@]}" "$package"; done
             "${download[@]}" python3 python3-apt xvfb imagemagick libxtst6
             "${apt[@]}" install -y --no-install-recommends dpkg-dev
             # Local build inputs must never become part of the distro dependency pool.
@@ -198,7 +233,7 @@ prepare_pool() {
             install -m 644 -- ./*.deb /out/
             dpkg-scanpackages --multiversion . > /out/Packages
             chmod 644 /out/Packages
-        ' bash "$release" "/packages/$old_deb" "/packages/$new_deb"
+        ' bash "$release" "$deb_arch" "$host_arch" "${old_pool_args[@]}" "/packages/$new_deb"
 }
 
 run_row() {
@@ -220,26 +255,28 @@ for suite in ubuntu debian; do
     pool_indexes[$suite]=$(digest_input "$work/$suite/Packages")
     command=(/src/scripts/smoke-linux-deb.sh --fresh "${new_args[@]}")
     run_row "$suite" fresh "$image" "${new_mount[@]}" "${new_tar_mount[@]}"
-    command=(/src/scripts/smoke-linux-deb.sh "/packages/$old_deb" "/packages/$old_tar" "$old_sha" "${new_args[@]}")
-    run_row "$suite" upgrade "$image" "${old_mount[@]}" -v "$packages/$old_tar:/packages/$old_tar:ro" \
-        "${new_mount[@]}" "${new_tar_mount[@]}"
+    if ! $fresh_only; then
+        command=(/src/scripts/smoke-linux-deb.sh "/packages/$old_deb" "/packages/$old_tar" "$old_sha" "${new_args[@]}")
+        run_row "$suite" upgrade "$image" "${old_mount[@]}" -v "$packages/$old_tar:/packages/$old_tar:ro" \
+            "${new_mount[@]}" "${new_tar_mount[@]}"
+    fi
 done
 command=(bash /src/scripts/test-smoke-linux-deb.sh /fixtures/rex)
 run_row ubuntu regression "$ubuntu"
 
 # The qualification record contains only bounded fields, never a raw guest log or a host path.
 record_tmp=$(mktemp -- "$evidence/.qualification.XXXXXXXX")
-python3 -I - "$evidence" "$baseline_tag" "$old" "$old_sha" "$new" "$new_sha" "$run_id" "$run_attempt" "$(uname -m)" \
+python3 -I - "$evidence" "$baseline_tag" "$old" "$old_sha" "$new" "$new_sha" "$run_id" "$run_attempt" "$host_arch" "$platform" \
     "$ubuntu" "${pool_indexes[ubuntu]}" "$debian" "${pool_indexes[debian]}" \
     "$rex_server_version" "$api_revision" "$rex_archive_sha" "$rex_sha" "$grid_sha" \
     "$old_deb" "$old_deb_sha" "$old_tar" "$old_tar_sha" "$new_deb" "$new_deb_sha" "$new_tar" "$new_tar_sha" > "$record_tmp" <<'PY'
 import hashlib
 import json
 from pathlib import Path
-import re
 import sys
 
-(root, baseline_tag, old, old_sha, new, new_sha, run_id, attempt, host_arch, ubuntu, ubuntu_index, debian, debian_index,
+(root, baseline_tag, old, old_sha, new, new_sha, run_id, attempt, host_arch, platform,
+ ubuntu, ubuntu_index, debian, debian_index,
  rex_server_version, api_revision, rex_archive_sha, rex_sha, grid_sha,
  old_deb, old_deb_sha, old_tar, old_tar_sha, new_deb, new_deb_sha, new_tar, new_tar_sha) = sys.argv[1:]
 root = Path(root)
@@ -278,10 +315,10 @@ def assets(version, commit, deb, deb_sha, tar, tar_sha):
 
 
 try:
-    if not re.fullmatch(r"[a-zA-Z0-9_]{1,32}", host_arch):
-        raise ValueError("unexpected host architecture")
-    baseline = assets(old, old_sha, old_deb, old_deb_sha, old_tar, old_tar_sha)
-    baseline.update(tag=baseline_tag, provenance="published signed release")
+    baseline = None
+    if baseline_tag:
+        baseline = assets(old, old_sha, old_deb, old_deb_sha, old_tar, old_tar_sha)
+        baseline.update(tag=baseline_tag, provenance="published signed release")
     fixture = {"rex_server_version": rex_server_version, "expected_api_revision": int(api_revision),
                "archive_sha256": rex_archive_sha, "elf_sha256": rex_sha, "lab_grid_sha256": grid_sha}
     rows = []
@@ -290,6 +327,10 @@ try:
         context = {"suite": suite, "release": release, "image": image, "image_digest": image.split("@")[1],
                    "pool_index_sha256": index, "rex_sha256": rex_sha}
         for mode in "fresh", "upgrade":
+            if mode == "upgrade" and baseline is None:
+                rows.append(dict(suite=suite, release=release, mode=mode, status="skipped",
+                                 reason="No published arm64 Debian upgrade baseline."))
+                continue
             name = f"{suite}-{mode}"
             required = ["dpkg-config.txt", "remove-paths.txt", "base-packages.txt", "app-packages.txt",
                         "smoke-packages.txt", "new-paths.txt", "new-owners.txt", "new-payload-sha256.txt",
@@ -318,8 +359,8 @@ try:
         if suite == "ubuntu":
             regression = dict(context, status="pass", evidence_sha256={"ubuntu-regression.log": evidence_digest(
                 "ubuntu-regression.log", marker=b"PASS: all Debian smoke regression checks.")})
-    record = {"schema": 1, "purpose": "debian-package-qualification", "platform": "linux/amd64", "host_arch": host_arch,
-              "execution": "native" if host_arch == "x86_64" else "emulated", "tag": "v" + new, "version": new,
+    record = {"schema": 1, "purpose": "debian-package-qualification", "platform": platform, "host_arch": host_arch,
+              "execution": "native", "tag": "v" + new, "version": new,
               "commit": new_sha, "github_run_id": int(run_id) if run_id else None,
               "github_run_attempt": int(attempt) if attempt else None, "baseline": baseline,
               "candidate": assets(new, new_sha, new_deb, new_deb_sha, new_tar, new_tar_sha),
@@ -337,4 +378,8 @@ work=
 mv -nT -- "$record_tmp" "$evidence/qualification.json" && [[ ! -e $record_tmp ]] ||
     fail 'Could not write qualification.json without overwriting an existing file.'
 record_tmp=
-printf 'PASS: Four Debian package rows and the Ubuntu regression passed with baseline %s. See qualification.json.\n' "$baseline_tag"
+if $fresh_only; then
+    printf '%s\n' 'PASS: Both fresh installs and the Ubuntu regression passed. No published arm64 Debian upgrade baseline. See qualification.json.'
+else
+    printf 'PASS: Four Debian package rows and the Ubuntu regression passed with baseline %s. See qualification.json.\n' "$baseline_tag"
+fi

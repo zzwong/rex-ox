@@ -9,7 +9,7 @@ usage() {
         '    OLD_DEB OLD_TAR OLD_COMMIT NEW_DEB NEW_TAR NEW_COMMIT REX GRID EVIDENCE' \
         '   or: smoke-linux-deb.sh --fresh [--api-revision N] [--record]' \
         '    NEW_DEB NEW_TAR NEW_COMMIT REX GRID EVIDENCE' \
-        'Use a pinned amd64 Podman guest with --pull=never --network=none, as in packaging/debian/README.md.' \
+        'Use a pinned native Podman guest with --pull=never --network=none.' \
         'Mount a trusted local apt pool with a Packages index read-only at /pool.' \
         'Supply each qualified tarball, its local Debian package and full build commit,' \
         'a dedicated Rex fixture, and lab_grid. EVIDENCE must be an empty writable directory.'
@@ -42,9 +42,10 @@ fi
     fail 'Start a fresh Podman guest with --network=none and run this as guest root.'
 # shellcheck disable=SC1091
 . /etc/os-release
-case "$ID:$VERSION_ID:$(dpkg --print-architecture):$(uname -m)" in
-    ubuntu:24.04:amd64:x86_64|debian:13:amd64:x86_64) ;;
-    *) fail 'Use an amd64 Ubuntu 24.04 or Debian 13 guest.' ;;
+native=$(uname -m) deb_arch=$(dpkg --print-architecture)
+case "$ID:$VERSION_ID:$deb_arch:$native" in
+    ubuntu:24.04:amd64:x86_64|debian:13:amd64:x86_64|ubuntu:24.04:arm64:aarch64|debian:13:arm64:aarch64) ;;
+    *) fail 'Use a native amd64 or arm64 Ubuntu 24.04 or Debian 13 guest.' ;;
 esac
 if [[ ! -s /pool/Packages ]] || ! awk '$5 == "/pool" && $6 ~ /^ro(,|$)/ {found=1} END {exit !found}' /proc/self/mountinfo; then
     fail 'Mount the local apt pool read-only at /pool with its Packages index.'
@@ -116,10 +117,10 @@ verify_dpkg_policy "$ID" "$evidence"
 stage_expected() {
     local stage=$1 deb=$2 archive=$3 name version
     name=${archive##*/}
-    [[ $name =~ ^rex-ox-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.tar\.gz$ ]] ||
-        fail 'Use a tarball named rex-ox-X.Y.Z-linux-x86_64.tar.gz.'
+    [[ $name =~ ^rex-ox-([0-9]+\.[0-9]+\.[0-9]+)-linux-$native\.tar\.gz$ ]] ||
+        fail "Use a tarball named rex-ox-X.Y.Z-linux-$native.tar.gz."
     version=${BASH_REMATCH[1]}
-    [[ $(dpkg-deb -f "$deb" Package) == rex-ox && $(dpkg-deb -f "$deb" Architecture) == amd64 &&
+    [[ $(dpkg-deb -f "$deb" Package) == rex-ox && $(dpkg-deb -f "$deb" Architecture) == "$deb_arch" &&
        $(dpkg-deb -f "$deb" Version) == "$version-1" ]] || fail "The package does not match $name."
     [[ $(dpkg-deb --ctrl-tarfile "$deb" | tar -tf - | sort) == $'./\n./control\n./md5sums' ]] ||
         fail 'Expected package metadata and checksums only, with no maintainer scripts or conffiles.'
@@ -133,8 +134,8 @@ verify_install() {
     local stage=$1 commit=$2 label=$3 version package status arch binary actual path owner
     version=$(<"$stage/version")
     IFS=$'\t' read -r package status arch < <(dpkg-query -W -f='${Version}\t${Status}\t${Architecture}\n' rex-ox)
-    [[ $package == "$version-1" && $status == 'install ok installed' && $arch == amd64 ]] ||
-        fail "Expected rex-ox $version-1 (amd64) to be installed."
+    [[ $package == "$version-1" && $status == 'install ok installed' && $arch == "$deb_arch" ]] ||
+        fail "Expected rex-ox $version-1 ($deb_arch) to be installed."
     dpkg-query -W -f='${Package} ${Version} ${Architecture}: ${Status}\nDepends: ${Depends}\n' rex-ox
     [[ -z $(dpkg-query -W -f='${Conffiles}' rex-ox) ]] || fail 'Unexpected package configuration files.'
     verify_integrity "$stage" "$evidence/$label-verify.txt" "$ID" "$evidence"

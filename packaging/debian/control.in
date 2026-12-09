@@ -2,7 +2,7 @@ Package: rex-ox
 Version: @VERSION@-1
 Section: utils
 Priority: optional
-Architecture: amd64
+Architecture: @ARCHITECTURE@
 Maintainer: zzwong <6979793+zzwong@users.noreply.github.com>
 Homepage: https://github.com/zzwong/rex-ox
 Installed-Size: @INSTALLED_SIZE@

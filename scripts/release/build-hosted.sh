@@ -7,8 +7,12 @@ export LC_ALL=C
 fail() { printf 'Linux candidate: %s\n' "$*" >&2; exit 1; }
 
 case ${ARCH:-} in
-    x86_64) guest=amd64; manifest=SHA256SUMS ;;
-    aarch64) guest=arm64; manifest=SHA256SUMS-aarch64 ;;
+    x86_64)
+        guest=amd64; manifest=SHA256SUMS
+        fedora=docker.io/library/fedora@sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0 ;;
+    aarch64)
+        guest=arm64; manifest=SHA256SUMS-aarch64
+        fedora=docker.io/library/fedora@sha256:4388ba9b8c96a9c1af4026220ac17ea7a577c1352cc8855409e4615b9f1843f9 ;;
     *) fail 'Expected x86_64 or aarch64.' ;;
 esac
 number='(0|[1-9][0-9]{0,9})'
@@ -23,9 +27,9 @@ scripts_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 triple=$ARCH-unknown-linux-gnu
 asset=rex-ox-$VERSION-linux-$ARCH.tar.gz
 tarball=$handoff/$asset
-rpm=rex-ox-$VERSION-1.x86_64.rpm
-deb=rex-ox_${VERSION}-1_amd64.deb
-fedora=docker.io/library/fedora@sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0
+rpm=rex-ox-$VERSION-1.$ARCH.rpm
+deb=rex-ox_${VERSION}-1_$guest.deb
+platform=linux/$guest
 
 # Each job starts without a saved Cargo registry, compiler output or libghostty-vt.
 export CARGO_HOME=$work/cargo XDG_CACHE_HOME=$work/cache TMPDIR=$work/tmp
@@ -109,9 +113,16 @@ build_deb_baseline() {
 
 build_deb() {
     (cd "$handoff" && sha256sum --strict -c "$manifest")
-    local tar_digest deb_digest baseline_pins baseline_tag old_sha
-    baseline_pins=$(/usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" pins)
-    IFS=$'\t' read -r baseline_tag old_sha <<< "$baseline_pins"
+    local tar_digest deb_digest baseline_pins baseline_tag='' old_sha=''
+    local qualify_args
+    if [[ $guest == amd64 ]]; then
+        baseline_pins=$(/usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" pins)
+        IFS=$'\t' read -r baseline_tag old_sha <<< "$baseline_pins"
+        qualify_args=("$packages" "$baseline_tag" "$old_sha")
+    else
+        mkdir -m700 -- "$packages"
+        qualify_args=(--fresh-only "$packages")
+    fi
     read -r tar_digest _ < "$handoff/$manifest"
     install -m644 -- "$tarball" "$packages/$asset"
     wrap_deb "$PWD" "$PACKAGE_SHA" "$tar_digest" "$(<"$work/build.log.floor")" "$VERSION" "$packages/$asset" "$packages"
@@ -119,21 +130,25 @@ build_deb() {
     read -r deb_digest _ < "$work/deb.sha256"
 
     mkdir -m700 -- "$evidence"
-    scripts/qualify-linux-deb.sh "$packages" "$baseline_tag" "$old_sha" "$VERSION" "$PACKAGE_SHA" \
-        "$work/fixtures" "$evidence"
+    scripts/qualify-linux-deb.sh "${qualify_args[@]}" "$VERSION" "$PACKAGE_SHA" "$work/fixtures" "$evidence"
     jq -es --arg sha "$PACKAGE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-        --arg baseline "$baseline_tag" --arg old_sha "$old_sha" --arg tar "$tar_digest" --arg deb "$deb_digest" '
+        --arg platform "$platform" --arg arch "$ARCH" --arg baseline "$baseline_tag" --arg old_sha "$old_sha" \
+        --arg tar "$tar_digest" --arg deb "$deb_digest" '
+        def skipped:
+            {suite, release, mode: "upgrade", status: "skipped", reason: "No published arm64 Debian upgrade baseline."};
         length == 1 and (.[0] |
-            .commit == $sha and .execution == "native" and .platform == "linux/amd64" and
-            .baseline.tag == $baseline and .baseline.commit == $old_sha and
+            .commit == $sha and .execution == "native" and .platform == $platform and .host_arch == $arch and
+            (if $platform == "linux/amd64" then .baseline.tag == $baseline and .baseline.commit == $old_sha
+             else has("baseline") and .baseline == null end) and
             (.github_run_id | tostring) == $run and (.github_run_attempt | tostring) == $attempt and
             .candidate.deb_sha256 == $deb and .candidate.tar_sha256 == $tar and .regression.status == "pass" and
-            (all(.rows[]; .status == "pass" and .deb_sha256 == $deb and .tar_sha256 == $tar)) and
+            (all(.rows[]; if $platform == "linux/arm64" and .mode == "upgrade" then . == skipped
+                          else .status == "pass" and .deb_sha256 == $deb and .tar_sha256 == $tar end)) and
             ([.rows[] | [.suite, .release, .mode]] | sort) == [
                 ["debian", "13", "fresh"], ["debian", "13", "upgrade"],
                 ["ubuntu", "24.04", "fresh"], ["ubuntu", "24.04", "upgrade"]])
     ' "$evidence/qualification.json" >/dev/null ||
-        fail 'Expected all four Ubuntu 24.04 and Debian 13 qualification rows and the regression check to pass for this attempt and these files.'
+        fail 'The Debian qualification record does not match the expected rows, attempt or package digests.'
     (cd "$packages" && sha256sum --strict -c "$work/deb.sha256")
     install -m644 -- "$packages/$deb" "$handoff/$deb"
     install -m644 -- "$work/deb.sha256" "$handoff/$deb.sha256"
@@ -148,8 +163,8 @@ if [[ -v HOSTED_RELEASE_DRY_RUN ]]; then
         $PACKAGE_SHA == "${GITHUB_SHA:-}" ]] ||
         fail 'The hosted release build dry run requires a branch dispatch at its exact commit.'
     case ${1:-} in
-        check|setup|tar|rpm|notices) dry_run=true ;;
-        *) fail 'The hosted release build dry run only supports check, setup, tar, rpm and notices.' ;;
+        check|setup|deb-baseline|tar|rpm|deb|notices) dry_run=true ;;
+        *) fail 'The hosted release build dry run only supports check, setup, deb-baseline, tar, rpm, deb and notices.' ;;
     esac
 fi
 
@@ -172,12 +187,10 @@ case ${1:-} in
         scripts/ci.sh rust
         rustup component add rust-docs
         scripts/native-release-cache.sh packages
-        if [[ $ARCH == x86_64 ]]; then
-            # Ubuntu 24.04 ships rpm2archive in rpm2cpio.
-            sudo apt-get install -y --no-install-recommends rpm rpm2cpio podman uidmap slirp4netns \
-                binutils dpkg-dev desktop-file-utils appstream openssh-client python3-cryptography zlib1g-dev
-            command -v rpm2archive >/dev/null || fail 'Install rpm2archive before checking the Fedora package.'
-        fi
+        # Ubuntu 24.04 ships rpm2archive in rpm2cpio.
+        sudo apt-get install -y --no-install-recommends rpm rpm2cpio podman uidmap slirp4netns \
+            binutils dpkg-dev desktop-file-utils appstream openssh-client python3-cryptography zlib1g-dev
+        command -v rpm2archive >/dev/null || fail 'Install rpm2archive before checking the Fedora package.'
         ;;
     tar)
         check_source
@@ -208,37 +221,34 @@ case ${1:-} in
         if [[ $ARCH == aarch64 ]]; then
             SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
                 --native --rex "$work/fixtures/rex" "$tarball" "$VERSION" "$commit" "$triple"
-        else
-            zig=$(mise which zig)
-            ZIG="$zig" scripts/build-cache.sh run --ensure -- \
-                cargo build --release --locked -p rex-tui --example lab_grid
-            install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
         fi
+        zig=$(mise which zig)
+        ZIG="$zig" scripts/build-cache.sh run --ensure -- \
+            cargo build --release --locked -p rex-tui --example lab_grid
+        install -m755 -- target/release/examples/lab_grid "$work/fixtures/lab_grid"
         ;;
     rpm)
-        [[ $ARCH == x86_64 ]] || fail 'The Fedora package is x86-64 only.'
         mkdir -- "$work/rpms"
-        builder=$(docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$fedora" \
+        builder=$(docker build --quiet --platform "$platform" --build-arg "BASE_IMAGE=$fedora" \
             -f packaging/linux/Dockerfile.rpm packaging/linux)
-        docker run --rm --platform linux/amd64 --network=none -v "$PWD:/src:ro" \
+        docker run --rm --platform "$platform" --network=none -v "$PWD:/src:ro" \
             -v "$tarball:/in/$asset:ro" -v "$work/rpms:/rpms" "$builder" \
             /src/scripts/package-rpm.sh "/in/$asset" /rpms
         install -m644 -- "$work/rpms/$rpm" "$handoff/$rpm"
         (cd "$handoff" && sha256sum -- "$rpm" > "$rpm.sha256")
-        docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$work/fixtures:/fixtures:ro" \
+        docker run --rm --platform "$platform" -v "$PWD:/src:ro" -v "$work/fixtures:/fixtures:ro" \
             -v "$handoff:/in:ro" "$fedora" /src/scripts/smoke-linux-rpm.sh --installed-smoke \
             /fixtures/rex /fixtures/lab_grid "/in/$asset" "$VERSION" "$(<"$work/short-commit")" "/in/$rpm"
         ;;
-    deb-baseline|deb)
-        [[ $ARCH == x86_64 ]] || fail 'The Debian package is amd64 only.'
-        if [[ $1 == deb-baseline ]]; then build_deb_baseline; else build_deb; fi
+    deb-baseline)
+        [[ $guest == amd64 ]] || fail 'No published arm64 Debian upgrade baseline.'
+        build_deb_baseline
+        ;;
+    deb)
+        build_deb
         ;;
     notices)
-        if [[ $ARCH == x86_64 ]]; then
-            python3 -I -B scripts/check-linux-package-notices.py "$tarball" --rpm "$handoff/$rpm"
-        else
-            python3 -I -B scripts/check-linux-package-notices.py "$tarball"
-        fi
+        python3 -I -B scripts/check-linux-package-notices.py "$tarball" --rpm "$handoff/$rpm"
         ;;
     receipt)
         export GLIBC

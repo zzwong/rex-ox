@@ -36,7 +36,7 @@ jobs:
             runner: ubuntu-24.04
           - arch: aarch64
             runner: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
     defaults:
@@ -67,12 +67,35 @@ jobs:
       - name: Install the pinned Rust toolchain, rust-docs and build dependencies
         run: bash scripts/release/build-hosted.sh setup
 
+      - name: Verify the published Debian upgrade baseline
+        id: baseline
+        if: matrix.arch == 'x86_64'
+        run: |
+          pins=$(/usr/bin/python3 -I -B scripts/release/deb_baseline.py pins)
+          IFS=$'\t' read -r baseline_tag _ <<< "$pins"
+          if dpkg --compare-versions "$VERSION" gt "${baseline_tag#v}"; then
+            bash scripts/release/build-hosted.sh deb-baseline
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            printf '\nSkipped the amd64 Debian preview: the workspace version %s must sort after the signed baseline %s.\n' \
+              "$VERSION" "$baseline_tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Build and smoke-test the native tarball
         run: exec bash scripts/release/build-hosted.sh tar
 
       - name: Wrap and qualify the Fedora RPM
-        if: matrix.arch == 'x86_64'
         run: bash scripts/release/build-hosted.sh rpm
+
+      - name: Wrap the Debian package and qualify it on Ubuntu 24.04 and Debian 13
+        if: matrix.arch == 'aarch64' || steps.baseline.outputs.ready == 'true'
+        run: |
+          bash scripts/release/build-hosted.sh deb
+          {
+            printf '\n### Debian package qualification\n\n'
+            jq -r '(.rows[] | "- \(.suite) \(.release) \(.mode): \(.status)\(if .reason then " (\(.reason))" else "" end)"),
+                   "- Ubuntu regression: \(.regression.status)"' "$RUNNER_TEMP/rex-ox-candidate/handoff/qualification.json"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check the packaged legal files
         run: bash scripts/release/build-hosted.sh notices

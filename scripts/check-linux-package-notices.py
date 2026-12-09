@@ -49,7 +49,7 @@ def check_tarball(path):
     return arch, expected
 
 
-def check_rpm(path, expected):
+def check_rpm(path, arch, expected):
     package = str(path.resolve())
     listed = subprocess.check_output(["rpm", "-qp", "--licensefiles", package], text=True).splitlines()
     if set(listed) != {f"/usr/{name}" for name in expected}:
@@ -68,7 +68,7 @@ def check_rpm(path, expected):
         archive.communicate()
         if archive.returncode:
             raise ValueError(f"{path}: rpm2archive exited with status {archive.returncode}")
-    print(f"{path.name}: both licence files match the x86-64 generator; License: {actual}")
+    print(f"{path.name}: both licence files match the {arch} generator; License: {actual}")
 
 
 def main():
@@ -78,9 +78,10 @@ def main():
     args = parser.parse_args()
     expected_by_arch = dict(check_tarball(path) for path in args.archive)
     if args.rpm:
-        if "x86_64" not in expected_by_arch:
-            parser.error("--rpm requires the x86-64 tarball")
-        check_rpm(args.rpm, expected_by_arch["x86_64"])
+        arch = subprocess.check_output(["rpm", "-qp", "--qf", "%{ARCH}", str(args.rpm.resolve())], text=True)
+        if arch not in expected_by_arch:
+            parser.error(f"--rpm requires the matching {arch} tarball")
+        check_rpm(args.rpm, arch, expected_by_arch[arch])
 
 
 if __name__ == "__main__":
