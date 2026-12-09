@@ -404,10 +404,11 @@ def build_package():
     machine.succeed(f"test ! -e {q(expected_out)} && test ! -L {q(expected_out)}")
     machine.fail(command("nix-store", "--check-validity", expected_out))
     machine.succeed(command("install", "-d", "-m755", work, f"{work}/build"))
+    mode = ["--sigstore"] if proof_mode == "sigstore" else []
     checker = command("env", f"TMPDIR={work}/build", "NIX_CONFIG=store = daemon", "bash",
-                      f"{source}/scripts/test-nix-package.sh", nixpkgs,
-                      f"{inputs}/release-pins.json", f"{inputs}/{archive_name}", f"{inputs}/manifest.json",
-                      f"{inputs}/manifest.json.sig", f"{inputs}/allowed-signers")
+                      f"{source}/scripts/test-nix-package.sh", *mode, nixpkgs,
+                      f"{inputs}/release-pins.json", f"{inputs}/{archive_name}", f"{inputs}/{manifest_name}",
+                      f"{inputs}/{proof_name}", f"{inputs}/{trust_name}")
     report = machine.succeed(checker, timeout=420)
     assert f"Output {expected_out}\n" in report, report
     assert re.search(r"^NAR hash \S+$", report, re.M), report

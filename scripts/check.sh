@@ -62,6 +62,8 @@ run_step() {
             sh -n scripts/install-release.sh
             sh -n scripts/install-release.in.sh
             bash -n scripts/test-nix-package.sh
+            bash -n scripts/qualify-nixos.sh
+            python3 -I -B scripts/test-nixos-release.py
             check_release_installer
             sh scripts/test-install-release.sh
             python3 -I -B scripts/test-install.py

@@ -3,9 +3,12 @@
   inputsDir,
   rexFixture,
   rehearsalId,
+  releaseSource ? "",
 }:
 let
-  pins = import ../pins.nix;
+  sigstore = releaseSource != "";
+  repo = if sigstore then /. + releaseSource else ../../..;
+  pins = import (repo + "/packaging/nix/pins.nix");
   nixpkgs = builtins.path {
     path = /. + nixpkgsPath;
     name = "nixpkgs-${pins.nixpkgs.rev}";
@@ -17,12 +20,12 @@ let
     overlays = [ ];
   };
   inherit (pkgs) lib;
-  repo = ../../..;
+  # The guest must run the same tagged recipe and verifier that the host evaluated.
   source = lib.fileset.toSource {
     root = repo;
-    fileset = lib.fileset.unions [
-      ../default.nix
-      ../pins.nix
+    fileset = lib.fileset.unions ([
+      (repo + "/packaging/nix/default.nix")
+      (repo + "/packaging/nix/pins.nix")
       (repo + "/Cargo.toml")
       (repo + "/scripts/release_manifest.py")
       (repo + "/scripts/release_payload.py")
@@ -32,32 +35,36 @@ let
       (repo + "/tools/lab/ownership_audit.py")
       (repo + "/tools/lab/relay.py")
       (repo + "/tools/lab/resume_audit.py")
-    ];
+    ] ++ lib.optionals sigstore [
+      (repo + "/scripts/install-release.sh")
+      (repo + "/scripts/stage-nix-release.py")
+    ]);
   };
   release = builtins.fromJSON (builtins.readFile (/. + "${inputsDir}/release-pins.json"));
   archiveName = "rex-ox-${release.version}-linux-${pins.arch}.tar.gz";
-  expectedInputs = lib.genAttrs [
-    "allowed-signers"
-    archiveName
-    "manifest.json"
-    "manifest.json.sig"
-    "release-pins.json"
-  ] (_: "regular");
+  manifestName = if sigstore then "rex-ox-${release.version}-linux-${pins.arch}.manifest-v1.json" else "manifest.json";
+  proofName = if sigstore then "${manifestName}.sigstore.json" else "manifest.json.sig";
+  trustName = if sigstore then "cosign" else "allowed-signers";
+  expectedInputs = lib.genAttrs [ archiveName manifestName proofName trustName "release-pins.json" ] (_: "regular");
   inputs = assert lib.assertMsg (builtins.readDir (/. + inputsDir) == expectedInputs)
     "Use an input directory that contains only the archive, public verification files and pins.";
     builtins.path {
       path = /. + inputsDir;
       name = "rex-ox-nixos-inputs";
     };
-  manifest = builtins.fromJSON (builtins.readFile "${inputs}/manifest.json");
-  recipe = import ../default.nix {
+  manifest = builtins.fromJSON (builtins.readFile "${inputs}/${manifestName}");
+  recipe = import (repo + "/packaging/nix/default.nix") ({
     inherit nixpkgsPath;
     releasePins = "${inputsDir}/release-pins.json";
     archive = "${inputsDir}/${archiveName}";
-    manifest = "${inputsDir}/manifest.json";
-    signature = "${inputsDir}/manifest.json.sig";
-    allowedSigners = "${inputsDir}/allowed-signers";
-  };
+    manifest = "${inputsDir}/${manifestName}";
+  } // (if sigstore then {
+    bundle = "${inputsDir}/${proofName}";
+    cosignBinary = "${inputsDir}/${trustName}";
+  } else {
+    signature = "${inputsDir}/${proofName}";
+    allowedSigners = "${inputsDir}/${trustName}";
+  }));
   # Only the server fixture uses the explicit loader. The clients must use
   # the recipe's patched ELFs and wrapped launchers.
   rexBinary = builtins.path {
@@ -154,7 +161,7 @@ pkgs.testers.runNixOSTest {
         hicolor-icon-theme
         imagemagick
         jq
-        python3
+        (if sigstore then python3.withPackages (ps: [ ps.cryptography ]) else python3)
         tesseract
         vulkan-tools
         wmctrl
@@ -193,7 +200,11 @@ pkgs.testers.runNixOSTest {
     source = ${builtins.toJSON "${source}"}
     nixpkgs = ${builtins.toJSON "${nixpkgs}"}
     inputs = ${builtins.toJSON "${inputs}"}
+    proof_mode = ${builtins.toJSON (if sigstore then "sigstore" else "openssh")}
     archive_name = ${builtins.toJSON archiveName}
+    manifest_name = ${builtins.toJSON manifestName}
+    proof_name = ${builtins.toJSON proofName}
+    trust_name = ${builtins.toJSON trustName}
     rex = ${builtins.toJSON "${rex}"}
     expected_out = ${builtins.toJSON (builtins.unsafeDiscardStringContext recipe.outPath)}
     version = ${builtins.toJSON release.version}
