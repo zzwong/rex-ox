@@ -10,7 +10,8 @@ from unittest.mock import patch
 LAB = Path(__file__).resolve().parent
 sys.path[:0] = [str(LAB), str(LAB / "hardware")]
 
-from lab import API_MAX_REVISION, API_MIN_REVISION  # noqa: E402
+from close_gate import undoable  # noqa: E402
+from lab import API_MAX_REVISION, API_MIN_REVISION, undo_close_args  # noqa: E402
 
 FRONTENDS = ("tui_redraw", "renderer_startup", "ownership_gui", "ownership_probe", "ownership_close", "run")
 
@@ -34,8 +35,25 @@ class RevisionChoiceTests(unittest.TestCase):
             with self.subTest(frontend=name):
                 action = self.revision_action(name)
                 self.assertEqual(tuple(action.choices), tuple(range(API_MIN_REVISION, API_MAX_REVISION + 1)))
-                self.assertIn(31, action.choices)
-                self.assertNotIn(32, action.choices)
+                self.assertIn(39, action.choices)
+                self.assertNotIn(40, action.choices)
 
     def test_hardware_help_shows_the_qualified_range(self):
         self.assertEqual(self.revision_action("run").metavar, f"{API_MIN_REVISION}..{API_MAX_REVISION}")
+
+
+class UndoCloseArgumentTests(unittest.TestCase):
+    def test_the_close_argument_follows_the_selected_revision(self):
+        for revision in (20, 31, 32):
+            self.assertEqual(undo_close_args(revision), {"undoable": True})
+        for revision in (33, 36, API_MAX_REVISION):
+            self.assertEqual(undo_close_args(revision), {"undoable_for_secs": 60})
+        for revision in (19, API_MAX_REVISION + 1):
+            with self.assertRaises(ValueError):
+                undo_close_args(revision)
+
+    def test_the_close_gate_counts_either_argument_as_undoable(self):
+        self.assertTrue(undoable({"undoable": True}))
+        self.assertTrue(undoable({"undoable_for_secs": 60}))
+        for payload in ({}, {"undoable": False}, {"undoable_for_secs": 0}):
+            self.assertFalse(undoable(payload))

@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
 from core import Lab, is_installed_rex, prepare_private_directory  # noqa: E402
-from lab import API_MAX_REVISION, API_MIN_REVISION, _down, _server_start  # noqa: E402
+from lab import API_MAX_REVISION, API_MIN_REVISION, _down, _server_start, undo_close_args  # noqa: E402
 from ownership_fixture import Fixture, MARKERS, SLOTS  # noqa: E402
 from terminal_link import ControlSocket, PROTOCOL, TIMEOUT  # noqa: E402
 
@@ -417,7 +417,7 @@ class Scenario:
         self.counts.update(P1=(1, 0, 0), P2=(0, 1, 0))
         self.checkpoint("addressed-writes", **pair, active="T1", focused="P1", settle=True, watch_input=True)
 
-        self.call(a, "session.close_window", window_id=self.tabs["T2"], undoable=True)
+        self.call(a, "session.close_window", window_id=self.tabs["T2"], **undo_close_args(a.selected_revision))
         closed = dict(attached=(a, b), tree={"T1": tree["T1"]}, owners={"P1": a, "P3": a})
         self.checkpoint("close-tab", **closed, refresh=b)
         self.undo(b, not_found=True)
@@ -425,7 +425,7 @@ class Scenario:
         self.undo(a)
         self.checkpoint("restore-tab-for-A", **pair, refresh=b)
 
-        self.call(a, "block.close", block_id=self.blocks["P3"], undoable=True)
+        self.call(a, "block.close", block_id=self.blocks["P3"], **undo_close_args(a.selected_revision))
         closed = dict(attached=(a, b), tree={"T1": ("P1",), "T2": tree["T2"]}, owners={"P1": a, "P2": a})
         self.checkpoint("close-pane", **closed, refresh=b)
         self.undo(b, not_found=True)

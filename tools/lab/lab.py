@@ -272,7 +272,16 @@ def display_env(lab: Lab) -> dict:
 
 
 API_MIN_REVISION = 20
-API_MAX_REVISION = 31
+API_MAX_REVISION = 39
+# From r33 the server ignores the boolean `undoable` without an error and closes at once.
+TIMED_UNDO_REVISION = 33
+
+
+def undo_close_args(revision: int) -> dict:
+    """The close argument that keeps a target for Undo Close at one selected revision."""
+    if not API_MIN_REVISION <= revision <= API_MAX_REVISION:
+        raise ValueError(f"Undo Close is not qualified at r{revision}")
+    return {"undoable": True} if revision < TIMED_UNDO_REVISION else {"undoable_for_secs": 60}
 
 
 def api_revision(value: str) -> int:

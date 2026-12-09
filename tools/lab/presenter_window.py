@@ -1759,7 +1759,7 @@ class PaneWindowLab(KeysLab):
         self.display.run(["text:resumed"])
         self.delivery("pane-window-resumed", F=b"resumed")
 
-        call("block.close", block_id=self.panes["F"], undoable=True)
+        call("block.close", block_id=self.panes["F"], **kit.undo_close_args(self.peer.selected_revision))
         retired("peer-close-pane")
         require(self.panes["F"] not in self.view().panes[self.tabs["U"]], "the peer did not close the pane")
         self.peer.call("client.undo_close")

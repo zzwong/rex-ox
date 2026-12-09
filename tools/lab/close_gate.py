@@ -11,6 +11,11 @@ PREFLIGHT = ("session.attach", "session.list", "session.list_blocks", "session.v
 CLOSE = ("session.destroy", "session.close_window")
 
 
+def undoable(payload):
+    # r20–r32 take a boolean; from r33 the server ignores it and needs a hold in seconds.
+    return payload.get("undoable") is True or (payload.get("undoable_for_secs") or 0) > 0
+
+
 def tagged_rows(rows, key):
     return " ".join(sorted(identity_tag(obj(row).get(key)) for row in rows)) if isinstance(rows, list) else "-"
 
@@ -79,10 +84,10 @@ class ClosePreflight:
             return False
         self.pending = (method, request_id)
         if method in CLOSE:
-            keys = {"session_id", "undoable", "window_id"} if method == "session.close_window" else {"session_id", "undoable"}
-            if set(payload) != keys:
+            keys = {"session_id", "window_id"} if method == "session.close_window" else {"session_id"}
+            if set(payload) not in (keys | {"undoable"}, keys | {"undoable_for_secs"}):
                 self.note("unexpected payload " + method)
-            self.note(f"request {method} undoable={payload.get('undoable') is True} "
+            self.note(f"request {method} undoable={undoable(payload)} "
                       f"tab={identity_tag(payload.get('window_id'))}")
         return method == self.hold
 

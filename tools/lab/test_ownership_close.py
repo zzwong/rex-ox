@@ -31,7 +31,7 @@ class CloseRaceChecks(unittest.TestCase):
     def setUp(self):
         self.steps = deque()
         self.emit = Mock()
-        a, b = (Mock(client_id="client-" + actor, expected_pid=42) for actor in ("A", "B"))
+        a, b = (Mock(client_id="client-" + actor, expected_pid=42, selected_revision=31) for actor in ("A", "B"))
         for peer, actor in ((a, "A"), (b, "B")):
             def take(method, *, actor=actor, **payload):
                 self.assertTrue(self.steps, f"unexpected {actor} {method}")

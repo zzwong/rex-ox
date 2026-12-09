@@ -5,6 +5,7 @@ import secrets
 import shutil
 import time
 
+from lab import undo_close_args
 from ownership_fixture import Fixture
 from ownership_probe import ProbeFailure, View, require, single_block
 from presenter_window import LABELS, OPEN_LAYER, RESTORE, WAIT, KeysLab, LiveLab, PresenterLab, emit, marker_windows
@@ -215,7 +216,7 @@ class SizingLab(LiveLab):
         self.call("session.attach")
         self.take("S")
         index, start = len(self.requests()), time.monotonic_ns()
-        self.call("block.close", block_id=self.blocks["S"], undoable=True)
+        self.call("block.close", block_id=self.blocks["S"], **undo_close_args(self.peer.selected_revision))
         self.wait(lambda: self.blocks["S"] not in self.view().owners, "peer closed the split pane")
 
         def expanded_grid():
