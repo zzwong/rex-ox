@@ -426,9 +426,11 @@ unlinking anything and without listening. The bind fails for any existing
 pathname, so Start refuses before launching if anything is there. If the
 bind succeeds, the guard reads `/proc/net/unix` and refuses when a socket
 still listens under that name after its pathname was deleted. Otherwise it
-runs the CLI once while holding the placeholder. Afterwards it removes the
-path only if it still holds the placeholder's inode. The JSON report records
-each guard's outcome.
+runs the CLI once while holding the placeholder, as the app does: from
+`HOME`, without `LISTEN_*` or `NOTIFY_SOCKET`. Afterwards it renames the
+placeholder to a sibling name of its own and deletes it there only if the
+inode is still the placeholder's. Anything else is renamed back. The JSON
+report records each guard's outcome.
 
 The guarded matrix adds `stop-start`: a guarded Start, `rex server stop`,
 then a second guarded Start. It records whether Stop removes the socket
