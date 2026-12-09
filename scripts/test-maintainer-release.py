@@ -2098,6 +2098,8 @@ class DraftTests(DraftFixture):
                 ("## [1.2.3]\n\n> - ### Verify before installing\n\n- Change.", "unsupported heading"),
                 ("## [1.2.3]\n\n- Change.\n\n<details>\n\n- Hidden notes.", "contains raw HTML"),
                 ("## [1.2.3]\n\n<!-- `-->` <details>\n\n- Hidden notes.", "contains raw HTML"),
+                ("## [1.2.3]\n\n- Change.\n<!-->\n<details>\n-->", "contains raw HTML"),
+                ("## [1.2.3]\n\n- Change.\n<!--->\n<details>\n-->", "contains raw HTML"),
             ):
                 with self.subTest(mode=mode, entry=entry):
                     changelog = self.changelog.replace(f"## [1.2.3] - 2026-01-02\n\n{self.changes}", entry)

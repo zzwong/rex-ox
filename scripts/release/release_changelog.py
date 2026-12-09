@@ -27,6 +27,11 @@ def visible_text(line, inside):
         inside = token[0] == "<!--"
         parts.append(" " if inside else "literal")
         line = line[token.end():]
+        # CommonMark closes `<!-->` and `<!--->` at once.
+        for closer in (">", "->"):
+            if inside and line.startswith(closer):
+                inside = False
+                line = line[len(closer):]
 
 
 def sections(changelog):
