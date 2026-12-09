@@ -6,9 +6,9 @@ Summary:        Desktop and terminal clients for the Rex multiplexer
 License:        0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CC-BY-3.0 AND CC-BY-4.0 AND CC-BY-NC-SA-4.0 AND CC-BY-SA-2.5 AND CC-BY-SA-4.0 AND CC0-1.0 AND CDLA-Permissive-2.0 AND FSL-1.1-MIT AND ISC AND MIT AND MIT-Modern-Variant AND MIT-open-group AND MPL-2.0 AND Unicode-3.0 AND Zlib
 URL:            https://github.com/zzwong/rex-ox
 # The wrapper supplies the locally qualified tarball.
-Source0:        rex-ox-%{version}-linux-x86_64.tar.gz
+Source0:        rex-ox-%{version}-linux-%{_arch}.tar.gz
 Source1:        io.github.zzwong.RexOx.metainfo.xml
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 BuildRequires:  appstream
 BuildRequires:  desktop-file-utils
 Requires:       dejavu-sans-fonts
@@ -39,7 +39,7 @@ rex-gui shows a Rex server's sessions, tabs and panes in a window.
 rex-tui attaches to a Rex session from a terminal.
 
 %prep
-%setup -q -n rex-ox-%{version}-linux-x86_64
+%setup -q -n rex-ox-%{version}-linux-%{_arch}
 
 %install
 mkdir -p "%{buildroot}/usr"

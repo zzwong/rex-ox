@@ -1,5 +1,5 @@
 name: Prepare unsigned Linux release manifests
-description: Verify both package handoffs and upload three unsigned manifests.
+description: Verify both package handoffs and upload four unsigned manifests.
 inputs:
   mode:
     description: Admitted rehearsal or release mode.
@@ -66,8 +66,11 @@ outputs:
     description: SHA-256 of the AArch64 manifest.
     value: ${{ steps.manifests.outputs.arm-manifest-sha }}
   deb-manifest-sha:
-    description: SHA-256 of the Debian package manifest.
+    description: SHA-256 of the amd64 Debian package manifest.
     value: ${{ steps.manifests.outputs.deb-manifest-sha }}
+  arm-deb-manifest-sha:
+    description: SHA-256 of the arm64 Debian package manifest.
+    value: ${{ steps.manifests.outputs.arm-deb-manifest-sha }}
 runs:
   using: composite
   steps:
@@ -140,7 +143,7 @@ runs:
         bash scripts/release/approved-source.sh "$MODE" "$SOURCE_SHA"
         bash scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA" "$CI_RUN" "$CI_ATTEMPT"
 
-    - name: Upload the three unsigned manifests
+    - name: Upload the four unsigned manifests
       id: upload
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -164,5 +167,5 @@ runs:
           printf 'Workflow SHA: `%s`.\n\n' "$GITHUB_WORKFLOW_SHA"
           printf 'Qualifying jobs: `checks`, `dependencies`, `package-x86_64`, `package-aarch64`, and `candidate`.\n\n'
           printf 'Unsigned manifest artifact: ID %s, SHA-256 `%s`.\n\n' "$MANIFEST_ID" "$MANIFEST_DIGEST"
-          printf 'If signing is enabled, review this tag, commit, workflow SHA, CI and build attempts, artifact IDs, and all three manifest digests before approving. Approval allows signatures for these bytes only. It does not publish a release.\n'
+          printf 'If signing is enabled, review this tag, commit, workflow SHA, CI and build attempts, artifact IDs, and all four manifest digests before approving. Approval allows signatures for these bytes only. It does not publish a release.\n'
         } >> "$GITHUB_STEP_SUMMARY"

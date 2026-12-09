@@ -18,7 +18,8 @@ VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 GLIBC = rf"{NUMBER}\.{NUMBER}(?:\.{NUMBER})?"
 COMMIT = r"[a-f0-9]{40}"
 SHA256 = r"[a-f0-9]{64}"
-KINDS = {"x86_64": ("tar", "rpm"), "aarch64": ("tar",)}
+KINDS = {"x86_64": ("tar", "rpm"), "aarch64": ("tar", "rpm")}
+DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 MAX_BYTES = 16 * 1024
 
 
@@ -30,12 +31,12 @@ def manifest_name(version, arch):
     return f"rex-ox-{version}-linux-{arch}.manifest-v1.json"
 
 
-def deb_manifest_name(version):
-    return f"rex-ox-{version}-linux-amd64.deb-manifest-v1.json"
+def deb_manifest_name(version, arch="amd64"):
+    return f"rex-ox-{version}-linux-{arch}.deb-manifest-v1.json"
 
 
-def _deb_asset_name(version):
-    return f"rex-ox_{version}-1_amd64.deb"
+def _deb_asset_name(version, arch="amd64"):
+    return f"rex-ox_{version}-1_{arch}.deb"
 
 
 def _asset_name(kind, version, arch):
@@ -55,7 +56,7 @@ def _unique_object(pairs):
     return obj
 
 
-def parse_manifest(data, *, version, arch, commit=None, digests=None, min_glibc=None):
+def parse_manifest(data, *, version, arch, commit=None, digests=None, min_glibc=None, require_complete=False):
     """Check raw JSON against the requested version/arch and any other trusted values.
 
     If provided, digests is the complete mapping of asset kind to expected SHA-256.
@@ -79,6 +80,9 @@ def parse_manifest(data, *, version, arch, commit=None, digests=None, min_glibc=
 
     assets = manifest["assets"]
     kinds = KINDS[arch]
+    # Older signed AArch64 releases list only the tarball. New handoffs require both packages.
+    if arch == "aarch64" and not require_complete and isinstance(assets, list) and len(assets) == 1:
+        kinds = ("tar",)
     if not isinstance(assets, list) or len(assets) != len(kinds):
         raise ValueError("The release manifest does not list the expected packages.")
     actual_digests = {}
@@ -100,10 +104,10 @@ def parse_manifest(data, *, version, arch, commit=None, digests=None, min_glibc=
     return manifest
 
 
-def parse_deb_manifest(data, *, version, commit=None, tar_sha256=None, sha256=None, min_glibc=None):
+def parse_deb_manifest(data, *, version, arch="amd64", commit=None, tar_sha256=None, sha256=None, min_glibc=None):
     """Check a Debian manifest against the requested release and any other trusted values."""
-    if not _matches(VERSION, version):
-        raise ValueError("Choose a numeric release version.")
+    if not _matches(VERSION, version) or arch not in DEB_ARCH.values():
+        raise ValueError("Choose a numeric release version and a supported Debian architecture.")
     if len(data) > MAX_BYTES:
         raise ValueError("The Debian manifest is too large.")
     try:
@@ -116,16 +120,16 @@ def parse_deb_manifest(data, *, version, commit=None, tar_sha256=None, sha256=No
     if type(manifest["schema"]) is not int or manifest["schema"] != 1:
         raise ValueError("The Debian manifest version is not supported.")
     if (manifest["purpose"] != "debian-package" or manifest["product"] != "rex-ox"
-            or manifest["version"] != version or manifest["arch"] != "amd64"
+            or manifest["version"] != version or manifest["arch"] != arch
             or not _matches(COMMIT, manifest["commit"]) or (commit is not None and manifest["commit"] != commit)):
         raise ValueError("The Debian manifest does not match the requested release.")
     if (not _matches(SHA256, manifest["tar_sha256"])
             or (tar_sha256 is not None and manifest["tar_sha256"] != tar_sha256)):
-        raise ValueError("The x86-64 binary tarball checksum is invalid or does not match the expected value.")
+        raise ValueError("The source tarball checksum is invalid or does not match the expected value.")
     asset = manifest["asset"]
     if not isinstance(asset, dict) or asset.keys() != {"kind", "name", "sha256", "min_glibc"}:
         raise ValueError("The Debian package record has missing or unexpected fields.")
-    if asset["kind"] != "deb" or asset["name"] != _deb_asset_name(version) or not _matches(SHA256, asset["sha256"]):
+    if asset["kind"] != "deb" or asset["name"] != _deb_asset_name(version, arch) or not _matches(SHA256, asset["sha256"]):
         raise ValueError("The Debian package kind, name or checksum is invalid.")
     if sha256 is not None and asset["sha256"] != sha256:
         raise ValueError("The Debian package checksum does not match the expected value.")
@@ -147,22 +151,27 @@ def encode_manifest(*, version, arch, commit, digests, min_glibc):
     """Return canonical v1 bytes for a complete Linux target handoff."""
     if not isinstance(arch, str) or arch not in KINDS:
         raise ValueError("Choose a numeric release version and a supported Linux architecture.")
-    if not isinstance(digests, Mapping) or digests.keys() != set(KINDS[arch]):
+    kinds = KINDS[arch]
+    if not isinstance(digests, Mapping):
+        raise ValueError("Supply a checksum for each expected package.")
+    if arch == "aarch64" and digests.keys() == {"tar"}:
+        kinds = ("tar",)
+    if digests.keys() != set(kinds):
         raise ValueError("Supply a checksum for each expected package.")
     assets = [{"kind": kind, "name": _asset_name(kind, version, arch), "sha256": digests[kind], "min_glibc": min_glibc}
-              for kind in KINDS[arch]]
+              for kind in kinds]
     data = _encode_document({"schema": 1, "product": "rex-ox", "version": version, "commit": commit,
                              "arch": arch, "assets": assets})
     parse_manifest(data, version=version, arch=arch)
     return data
 
 
-def encode_deb_manifest(*, version, commit, tar_sha256, sha256, min_glibc):
-    """Return canonical bytes for a Debian package derived from a qualified x86-64 tarball."""
-    asset = {"kind": "deb", "name": _deb_asset_name(version), "sha256": sha256, "min_glibc": min_glibc}
+def encode_deb_manifest(*, version, arch="amd64", commit, tar_sha256, sha256, min_glibc):
+    """Return canonical bytes for a Debian package derived from its native tarball."""
+    asset = {"kind": "deb", "name": _deb_asset_name(version, arch), "sha256": sha256, "min_glibc": min_glibc}
     data = _encode_document({"schema": 1, "purpose": "debian-package", "product": "rex-ox", "version": version,
-                             "commit": commit, "arch": "amd64", "tar_sha256": tar_sha256, "asset": asset})
-    parse_deb_manifest(data, version=version)
+                             "commit": commit, "arch": arch, "tar_sha256": tar_sha256, "asset": asset})
+    parse_deb_manifest(data, version=version, arch=arch)
     return data
 
 
@@ -187,7 +196,10 @@ def _produce(output_dir):
     if checked.returncode:
         raise ValueError("The package handoff could not be verified. Check the restored files and package job outputs.")
     # verify-handoff matched each complete checksum line against the files.
-    digests = {kind: env["CHECKSUM" if kind == "tar" else "RPM_CHECKSUM"].split("  ", 1)[0] for kind in KINDS[arch]}
+    # The package cache belongs to the separate preview workflow, which only wraps x86-64 RPMs.
+    digests = {"tar": env["CHECKSUM"].split("  ", 1)[0]}
+    if arch == "x86_64":
+        digests["rpm"] = env["RPM_CHECKSUM"].split("  ", 1)[0]
     data = encode_manifest(version=version, arch=arch, commit=commit, digests=digests, min_glibc=requirement[1])
     path = output_dir / manifest_name(version, arch)
     # Linking a finished file keeps partial writes private and preserves an existing manifest.

@@ -15,7 +15,7 @@ from zipfile import BadZipFile, ZipFile, ZIP_STORED
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from release_discovery_trust import _blob_leaf, _verified_source_commit, _x509_reader
-from release_manifest import COMMIT, MAX_BYTES, SHA256, VERSION, deb_manifest_name, manifest_name, parse_deb_manifest, parse_manifest
+from release_manifest import COMMIT, DEB_ARCH, MAX_BYTES, SHA256, VERSION, deb_manifest_name, manifest_name, parse_deb_manifest, parse_manifest
 from release_verify import (
     BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES, _json_object, _read_bounded,
     _verify_blob_signature, github_workflow_options, pinned_cosign,
@@ -85,14 +85,28 @@ def documents(version):
     return {
         "x86": (manifest_name(version, "x86_64"), "x86_64"),
         "arm": (manifest_name(version, "aarch64"), "aarch64"),
-        "deb": (deb_manifest_name(version), None),
+        "deb": (deb_manifest_name(version, "amd64"), "amd64"),
+        "arm-deb": (deb_manifest_name(version, "arm64"), "arm64"),
     }
 
 
+def output_prefix(label):
+    return label.replace("-", "_").upper()
+
+
 def parse(data, version, sha, arch):
-    if arch is None:
-        return parse_deb_manifest(data, version=version, commit=sha)
-    return parse_manifest(data, version=version, arch=arch, commit=sha)
+    if arch in DEB_ARCH.values():
+        return parse_deb_manifest(data, version=version, arch=arch, commit=sha)
+    return parse_manifest(data, version=version, arch=arch, commit=sha, require_complete=True)
+
+
+def require_deb_bindings(manifests):
+    for target, deb in (("x86", "deb"), ("arm", "arm-deb")):
+        tarball = manifests[target]["assets"][0]
+        package = manifests[deb]
+        if (package["tar_sha256"] != tarball["sha256"]
+                or package["asset"]["min_glibc"] != tarball["min_glibc"]):
+            raise ValueError(f"The {package['arch']} Debian manifest does not match its tarball manifest.")
 
 
 def _run_source(env):
@@ -113,13 +127,13 @@ def restore_documents(download, expected, envelope_digest, *, member_limit, labe
         entry = next(entries, None)
         if entry is None or next(entries, None) is not None:
             raise ValueError(f"Expected one downloaded {label} archive.")
-    envelope = _read_bounded(Path(entry.path), 3 * member_limit + 64 * 1024, f"{label} archive")
+    envelope = _read_bounded(Path(entry.path), len(expected) * member_limit + 64 * 1024, f"{label} archive")
     if digest(envelope) != envelope_digest:
         raise ValueError(f"The {label} archive differs from the approved artifact SHA-256.")
     with ZipFile(BytesIO(envelope)) as archive:
         members = archive.infolist()
         if len(members) != len(expected) or {member.filename for member in members} != expected:
-            raise ValueError(f"The archive must contain only the three approved {label} names.")
+            raise ValueError(f"The archive must contain only the approved {label} names.")
         for member in members:
             if (member.orig_filename != member.filename or not stat.S_ISREG(member.external_attr >> 16)
                     or member.compress_type != ZIP_STORED or member.compress_size != member.file_size
@@ -134,10 +148,12 @@ def stage(scratch, env):
     expected = documents(version)
     contents = restore_documents(scratch / "download", {name for name, _ in expected.values()},
                                  env["MANIFEST_DIGEST"], member_limit=MAX_BYTES, label="manifest")
+    parsed = {}
     for label, (name, arch) in expected.items():
         data = contents[name]
-        require_approved_digest(data, env[f"{label.upper()}_MANIFEST_SHA"])
-        parse(data, version, sha, arch)
+        require_approved_digest(data, env[f"{output_prefix(label)}_MANIFEST_SHA"])
+        parsed[label] = parse(data, version, sha, arch)
+    require_deb_bindings(parsed)
 
     staged = scratch / "documents"
     staged.mkdir(mode=0o700)
@@ -232,14 +248,14 @@ def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, sea
     file_sets = ((manifests, names | proof_names),) if manifests == proofs else ((manifests, names), (proofs, proof_names))
     for directory, files in file_sets:
         if directory.is_symlink() or set(os.listdir(directory)) != files:
-            raise ValueError("Expected only the three manifests and their matching proofs in the supplied directories.")
+            raise ValueError("Expected only the four manifests and their matching proofs in the supplied directories.")
     identity = f"https://github.com/{REPOSITORY}/{WORKFLOW}@{ref}"
     verified = {}
     with pinned_cosign(search_path=search_path, scratch_parent=scratch_parent) as cosign:
         for label, (name, arch) in records.items():
             data = _read_bounded(manifests / name, MAX_BYTES, "manifest")
             if expected is not None:
-                require_approved_digest(data, expected[f"{label.upper()}_MANIFEST_SHA"])
+                require_approved_digest(data, expected[f"{output_prefix(label)}_MANIFEST_SHA"])
             proof = _read_bounded(proofs / proof_name(name), MAX_BUNDLE_BYTES, "proof")
             try:
                 leaf = _blob_leaf(proof)
@@ -254,14 +270,15 @@ def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, sea
             if _verified_source_commit(leaf, REPOSITORY, ref) != sha:
                 raise ValueError(BUNDLE_ERROR)
             verified[label] = (proof_name(name), proof, parse(data, version, sha, arch))
+    require_deb_bindings({label: manifest for label, (_, _, manifest) in verified.items()})
     return verified
 
 
 def subject_checksums(verified):
     # These package records came from the authenticated candidate manifests.
     records = [asset for _, _, doc in verified.values() for asset in (doc["assets"] if "assets" in doc else [doc["asset"]])]
-    if len(records) != 4 or len({asset["name"] for asset in records}) != 4:
-        raise ValueError("Expected four distinct packages for build provenance.")
+    if len(records) != 6 or len({asset["name"] for asset in records}) != 6:
+        raise ValueError("Expected six distinct packages for build provenance.")
     return "".join(f'{asset["sha256"]}  {asset["name"]}\n' for asset in sorted(records, key=lambda asset: asset["name"]))
 
 
@@ -283,19 +300,19 @@ def publish(scratch, env):
     except BaseException:
         shutil.rmtree(destination)
         raise
-    print("Verified all three proofs against the admitted tag, source commit and manifest bytes.")
+    print("Verified all four proofs against the admitted tag, source commit and manifest bytes.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    verify = commands.add_parser("verify", help="verify the three local proofs offline with the pinned Sigstore root and Cosign")
+    verify = commands.add_parser("verify", help="verify the four local proofs offline with the pinned Sigstore root and Cosign")
     verify.add_argument("mode", choices=("rehearse", "release"))
     verify.add_argument("tag", help="independently supplied exact tag")
     verify.add_argument("version", help="independently supplied workspace version")
     verify.add_argument("sha", help="independently supplied full source commit")
-    verify.add_argument("manifests", type=Path, help="directory with the three manifests only")
-    verify.add_argument("proofs", type=Path, help="directory with the three matching bundles only")
+    verify.add_argument("manifests", type=Path, help="directory with the four manifests only")
+    verify.add_argument("proofs", type=Path, help="directory with the four matching bundles only")
     index = commands.add_parser("log-index", help="print only the Rekor log index from an emitted bundle")
     index.add_argument("bundle", type=Path, help="bundle created by the signing job")
     for name, help_text in (("stage", "check the unsigned artifact before signing"),

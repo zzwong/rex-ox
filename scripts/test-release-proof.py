@@ -142,7 +142,8 @@ class ReleaseProofFixture:
         return output
 
     def release(self, *, tag=TAG, arch=ARCH, authority=None, changes=None, name=None, raw=None,
-                certificate_tag=None, change_payload=None, commit=None, archive_source=None, min_glibc="2.17", **claims):
+                certificate_tag=None, change_payload=None, commit=None, archive_source=None, min_glibc="2.17",
+                rpm_sha256=None, **claims):
         version = tag[1:]
         basename = f"rex-ox-{version}-linux-{arch}"
         archive = self.f.release / f"{basename}.tar.gz"
@@ -160,8 +161,8 @@ class ReleaseProofFixture:
             digest = file_digest(stream, "sha256").hexdigest()
         assets = [{"kind": "tar", "name": name or archive.name, "sha256": digest,
                    "min_glibc": min_glibc}]
-        if arch == ARCH:
-            assets.append({"kind": "rpm", "name": f"rex-ox-{version}-1.{arch}.rpm", "sha256": "c" * 64,
+        if arch == ARCH or rpm_sha256 is not None:
+            assets.append({"kind": "rpm", "name": f"rex-ox-{version}-1.{arch}.rpm", "sha256": rpm_sha256 or "c" * 64,
                            "min_glibc": min_glibc})
         commit = commit or PROFILE["tags"][tag]
         doc = {"schema": 1, "product": "rex-ox", "version": version, "commit": commit, "arch": arch, "assets": assets}
@@ -801,7 +802,7 @@ exec "{download}" "$@"
         self.assertTrue(self.stage.exists())
         self.assertEqual((self.f.bin / "rex-tui").read_bytes(), self.clients[TAG])
 
-    def test_aarch64_manifest_and_payload_selection(self):
+    def test_legacy_aarch64_tar_only_manifest_and_payload_selection(self):
         installer = self.render(*self.policy())
         self.env["REX_TEST_ARCH"] = "aarch64"
         manifest, bundle, archive = self.release(arch="aarch64")
@@ -812,13 +813,13 @@ exec "{download}" "$@"
         self.assertFalse(self.version_probe.exists())
         self.f.assert_installed(legacy["PAYLOAD_FIXTURE"]("aarch64"))
 
-    def verify_local(self, kind, manifest, proof, asset, *trust_args):
-        return subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", TAG[1:], ARCH, kind,
+    def verify_local(self, kind, manifest, proof, asset, *trust_args, arch=ARCH):
+        return subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", TAG[1:], arch, kind,
                                manifest, proof, asset, *trust_args], cwd=self.f.root, env=self.env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
 
-    def offline_verify(self, policy, root, manifest, bundle, archive, *, kind="tar"):
-        return self.verify_local(kind, manifest, bundle, archive, "--sigstore-policy", policy, "--trusted-root", root)
+    def offline_verify(self, policy, root, manifest, bundle, archive, *, kind="tar", arch=ARCH):
+        return self.verify_local(kind, manifest, bundle, archive, "--sigstore-policy", policy, "--trusted-root", root, arch=arch)
 
     def test_offline_asset_command(self):
         manifest, bundle, archive = self.release()
@@ -833,11 +834,11 @@ exec "{download}" "$@"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Verified {archive.name}", result.stdout)
 
-    def build_deb(self, asset, *, description="Synthetic package"):
+    def build_deb(self, asset, *, description="Synthetic package", arch="amd64"):
         package = self.f.root / "deb"
         control = package / "DEBIAN/control"
         control.parent.mkdir(parents=True, exist_ok=True)
-        control.write_text(f"Package: rex-ox\nVersion: {TAG[1:]}-1\nArchitecture: amd64\n"
+        control.write_text(f"Package: rex-ox\nVersion: {TAG[1:]}-1\nArchitecture: {arch}\n"
                            f"Maintainer: Lab <lab@example.invalid>\nDescription: {description}\n")
         dpkg_deb = shutil.which("dpkg-deb")
         self.assertIsNotNone(dpkg_deb, "Install dpkg-deb to build the offline Debian proof fixture.")
@@ -846,14 +847,14 @@ exec "{download}" "$@"
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def deb_release(self, archive):
+    def deb_release(self, archive, *, arch="amd64"):
         version = TAG[1:]
-        asset = self.f.release / f"rex-ox_{version}-1_amd64.deb"
-        self.build_deb(asset)
+        asset = self.f.release / f"rex-ox_{version}-1_{arch}.deb"
+        self.build_deb(asset, arch=arch)
         data = release_manifest.encode_deb_manifest(
-            version=version, commit=COMMIT, tar_sha256=sha256(archive.read_bytes()).hexdigest(),
+            version=version, arch=arch, commit=COMMIT, tar_sha256=sha256(archive.read_bytes()).hexdigest(),
             sha256=sha256(asset.read_bytes()).hexdigest(), min_glibc="2.17")
-        manifest = self.f.release / release_manifest.deb_manifest_name(version)
+        manifest = self.f.release / release_manifest.deb_manifest_name(version, arch)
         bundle = self.sign_manifest(manifest, data, commit=COMMIT)
         return manifest, bundle, asset
 
@@ -872,6 +873,30 @@ exec "{download}" "$@"
         result = self.offline_verify(*self.policy(), manifest, bundle, asset, kind="deb")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f"Verified {asset.name}\n")
+        self.f.assert_requests()
+        self.assertEqual(self.f.tree(), {})
+
+    def test_offline_aarch64_rpm_and_arm64_deb(self):
+        rpm = self.f.release / f"rex-ox-{TAG[1:]}-1.aarch64.rpm"
+        data = b"Synthetic AArch64 Fedora package"
+        rpm.write_bytes(data)
+        metadata, bundle, archive = self.release(arch="aarch64", rpm_sha256=sha256(data).hexdigest())
+        deb_metadata, deb_bundle, deb = self.deb_release(archive, arch="arm64")
+        trust = self.policy()
+        self.assertEqual(deb_metadata.name, f"rex-ox-{TAG[1:]}-linux-arm64.deb-manifest-v1.json")
+        for kind, manifest, proof, asset in (("tar", metadata, bundle, archive), ("rpm", metadata, bundle, rpm),
+                                             ("deb", deb_metadata, deb_bundle, deb)):
+            with self.subTest(kind=kind):
+                result = self.offline_verify(*trust, manifest, proof, asset, kind=kind, arch="aarch64")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"Verified {asset.name}\n")
+                result = self.offline_verify(*trust, manifest, proof, asset, kind=kind)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("signed release details do not match", result.stderr)
+        self.build_deb(deb, arch="arm64", description="Modified synthetic package")
+        result = self.offline_verify(*trust, deb_metadata, deb_bundle, deb, kind="deb", arch="aarch64")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("asset digest does not match", result.stderr)
         self.f.assert_requests()
         self.assertEqual(self.f.tree(), {})
 
@@ -936,7 +961,7 @@ exec "{download}" "$@"
         result = self.verify_local("deb", manifest, signature, asset, "--allowed-signers", signers)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(result.stdout, "")
-        self.assertIn("use x86_64 deb and supply --sigstore-policy and --trusted-root", result.stderr)
+        self.assertIn("--sigstore-policy and --trusted-root", result.stderr)
         self.f.assert_requests()
 
     def test_wrong_certificate_claims_or_signing_time(self):
@@ -1123,10 +1148,12 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
         common = dict(version=TAG[1:], commit=COMMIT, min_glibc="2.39")
         self.data = {
             "x86": release_manifest.encode_manifest(**common, arch="x86_64", digests={"tar": "1" * 64, "rpm": "2" * 64}),
-            "arm": release_manifest.encode_manifest(**common, arch="aarch64", digests={"tar": "3" * 64}),
+            "arm": release_manifest.encode_manifest(**common, arch="aarch64", digests={"tar": "3" * 64, "rpm": "5" * 64}),
             "deb": release_manifest.encode_deb_manifest(**common, tar_sha256="1" * 64, sha256="4" * 64),
+            "arm-deb": release_manifest.encode_deb_manifest(**common, arch="arm64", tar_sha256="3" * 64, sha256="6" * 64),
         }
-        self.approved = {f"{key.upper()}_MANIFEST_SHA": sha256(raw).hexdigest() for key, raw in self.data.items()}
+        self.approved = {f"{key.upper().replace('-', '_')}_MANIFEST_SHA": sha256(raw).hexdigest()
+                         for key, raw in self.data.items()}
         # Use the location the signing job will check, with the real pinned
         # Cosign and temporary authority instead of live Sigstore services.
         (self.f.root / "cosign").symlink_to(self.cosign)
@@ -1155,8 +1182,9 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
             self.publish(**overrides)
         self.assertFalse((self.f.root / "verified").exists())
         self.assertFalse((self.f.root / "outputs").exists())
+        self.assertFalse((self.f.root / "package-checksums.txt").exists())
 
-    def test_verified_handoff_is_three_bundles_with_exact_file_hashes(self):
+    def test_verified_handoff_has_four_bundles_and_six_distinct_package_checksums(self):
         self.write_set()
         self.publish()
         files = self.f.root / "verified"
@@ -1167,13 +1195,30 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
             self.assertEqual((files / self.proof(key).name).read_bytes(), signed)
             hashes.append(f"{key}-proof-sha={sha256(signed).hexdigest()}")
         subjects = self.f.root / "package-checksums.txt"
-        self.assertEqual((self.f.root / "outputs").read_text().splitlines(), hashes + [f"subject-checksums={subjects}"])
+        self.assertCountEqual((self.f.root / "outputs").read_text().splitlines(), hashes + [f"subject-checksums={subjects}"])
         self.assertEqual(subjects.read_text().splitlines(), [
+            f"{'5' * 64}  rex-ox-1.2.3-1.aarch64.rpm",
             f"{'2' * 64}  rex-ox-1.2.3-1.x86_64.rpm",
             f"{'3' * 64}  rex-ox-1.2.3-linux-aarch64.tar.gz",
             f"{'1' * 64}  rex-ox-1.2.3-linux-x86_64.tar.gz",
             f"{'4' * 64}  rex-ox_1.2.3-1_amd64.deb",
+            f"{'6' * 64}  rex-ox_1.2.3-1_arm64.deb",
         ])
+
+    def test_signed_debian_manifest_must_bind_its_tarball_at_verification(self):
+        approved = self.data.copy()
+        for key, arch in (("deb", "amd64"), ("arm-deb", "arm64")):
+            original = json.loads(approved[key])
+            inputs = dict(version=TAG[1:], arch=arch, commit=COMMIT, tar_sha256=original["tar_sha256"],
+                          sha256=original["asset"]["sha256"], min_glibc=original["asset"]["min_glibc"])
+            for changes in ({"tar_sha256": "7" * 64}, {"min_glibc": "2.38"}):
+                with self.subTest(arch=arch, changes=changes):
+                    raw = release_manifest.encode_deb_manifest(**(inputs | changes))
+                    self.data = approved | {key: raw}
+                    self.write_set()
+                    prefix = self.checker.output_prefix(key)
+                    self.refused(f"{arch} Debian manifest does not match its tarball manifest",
+                                 **{f"{prefix}_MANIFEST_SHA": sha256(raw).hexdigest()})
 
     def test_draft_assembly_and_read_back_use_real_fixture_proofs(self):
         maintainer = runpy.run_path(str(SCRIPTS / "test-maintainer-release.py"))
@@ -1198,11 +1243,16 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
         (draft.scratch / "cosign").symlink_to(self.cosign)
         draft.check()
         draft.write()
-        self.assertEqual(len(draft.uploads), 14)
-        self.assertIn("Read-back passed for all 14 attachments", Path(draft.env["GITHUB_STEP_SUMMARY"]).read_text())
+        self.assertEqual(len(draft.uploads), 20)
+        self.assertIn("Read-back passed for all 20 attachments", Path(draft.env["GITHUB_STEP_SUMMARY"]).read_text())
         draft.requests.clear()
         draft.uploads.clear()
-        draft.stage_handoffs(sign=lambda raw, env: signed(raw, env, tag=self.tag))
+
+        def arm_deb_with_wrong_tag(raw, env):
+            tag = self.tag if json.loads(raw)["arch"] == "arm64" else env["TAG"]
+            return signed(raw, env, tag=tag)
+
+        draft.stage_handoffs(sign=arm_deb_with_wrong_tag)
         (draft.scratch / "cosign").symlink_to(self.cosign)
         draft.refused("could not be verified")
 
@@ -1241,13 +1291,17 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
             self.refused("trust review has expired")
         extra = self.docs / "extra"
         extra.touch()
-        self.refused("only the three manifests")
+        self.refused("only the four manifests")
         extra.unlink()
-        manifest = self.docs / self.records["arm"][0]
-        manifest.write_bytes(self.data["arm"] + b"\n")
+        manifest = self.docs / self.records["arm-deb"][0]
+        manifest.write_bytes(self.data["arm-deb"] + b"\n")
         self.refused("differs from the approved SHA-256")
-        manifest.write_bytes(self.data["arm"])
-        self.proof("arm").write_bytes(self.proof("deb").read_bytes())
+        manifest.write_bytes(self.data["arm-deb"])
+        self.refused("differs from the approved SHA-256", ARM_DEB_MANIFEST_SHA=self.approved["DEB_MANIFEST_SHA"])
+        proof = self.proof("arm-deb")
+        proof.unlink()
+        self.refused("only the four manifests")
+        proof.write_bytes(self.proof("deb").read_bytes())
         self.refused("could not be verified")
 
     def test_wrong_exact_identity_and_claims_or_untrusted_time_fail(self):

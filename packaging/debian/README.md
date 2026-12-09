@@ -1,6 +1,6 @@
 # Debian packages
 
-If a release lists an amd64 `.deb`, follow
+If a release lists an amd64 or arm64 `.deb`, follow
 [Verify a Sigstore release offline](../../docs/releasing.md#verify-a-sigstore-release-offline)
 to verify and install it. You do not need to rebuild it. The recipe below
 is for local packaging with OpenSSH signing inputs. It does not accept the
@@ -97,8 +97,8 @@ This is an internal build step. It takes no manifest or signature and
 does not authenticate a downloaded tarball. The build that produced the
 tarball is the source of the expected values. The wrapper checks the archive
 and both ELF files, uses the producing commit's Debian control and AppStream
-metadata, and runs `dpkg-shlibdeps` against Ubuntu 24.04 amd64 metadata. It
-does not build, run or strip the clients.
+metadata, and runs `dpkg-shlibdeps` against the native builder's Ubuntu
+24.04 metadata. It does not build, run or strip the clients.
 
 Install Podman and `python3-cryptography`. Run the following from the
 candidate checkout to fetch and verify the baseline into `OUTPUT_DIR`.
@@ -130,8 +130,21 @@ The expected revision is r31; this check does not verify the negotiated
 revision. A fifth fresh Ubuntu guest runs the negative checks. No row mounts
 a host home, display, agent, socket or server.
 
-The driver writes `qualification.json` only after all five guests pass and
-the input digests match. Retain reviewed prompt captures, package
+On native Ubuntu 24.04 arm64, wrap the AArch64 tarball the same way. Fetch
+the arm64 Rex fixture and build `lab_grid` natively. There is no published
+arm64 upgrade baseline. Use `--fresh-only` instead of passing a baseline:
+
+```sh
+scripts/qualify-linux-deb.sh --fresh-only OUTPUT_DIR VERSION SHA \
+    FIXTURE_DIR EVIDENCE_ROOT
+```
+
+The arm64 check runs the two fresh install guests and the Ubuntu regression
+guest. It records each upgrade row as skipped because there is no baseline.
+On amd64, `--fresh-only` is refused.
+
+The driver writes `qualification.json` only after the required guests pass
+and the input digests match. Retain reviewed prompt captures, package
 inventories and cleanup evidence separately from the bounded qualification
 record. Do not publish the old package, pool, Rex fixture, `lab_grid`, or
 guest state.
@@ -237,6 +250,5 @@ using the local preview.25 filename. It installs and removes an inert
 fixture package and checks that the audits reject missing files, leftovers,
 altered filters, and libraries outside the app's dependencies.
 
-These package checks cover amd64 and headless X11. They do not cover
-Debian 12, an ARM64 package, native Wayland, an apt repository, or
-packaging the Rex server.
+The manual matrix checks amd64 and headless X11. It does not cover
+Debian 12, native Wayland, an apt repository, or packaging Rex Server.

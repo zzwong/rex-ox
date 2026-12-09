@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Exercise the release manifest codecs with offline handoff and verification fixtures."""
 
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
 import hashlib
 from io import StringIO
 import json
 from pathlib import Path
 import resource
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -128,7 +129,7 @@ class ReleaseManifestTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.path(X86, other).read_bytes(), expected)
 
-    def test_optional_arm_adds_only_its_own_manifest(self):
+    def test_legacy_arm_handoff_adds_only_its_tar_manifest(self):
         x86 = self.handoff(X86)
         self.assertEqual(self.generate(x86).returncode, 0)
         x86_before = self.path(X86).read_bytes()
@@ -158,9 +159,15 @@ class ReleaseManifestTests(unittest.TestCase):
                                                    digests={"tar": digest}, min_glibc="2.38.1")
         self.assertEqual(encoded, expected)
         self.assertEqual(self.path(ARM).read_bytes(), expected)
-        doc = release_manifest.parse_manifest(encoded, version=VERSION, arch="aarch64",
-                                              commit=SHA, digests={"tar": digest}, min_glibc="2.38.1")
-        self.assertEqual(doc, json.loads(expected))
+        options = dict(version=VERSION, arch="aarch64", commit=SHA, min_glibc="2.38.1")
+        self.assertEqual(release_manifest.parse_manifest(expected, **options), json.loads(expected))
+        self.assertEqual(release_manifest.parse_manifest(expected, digests={"tar": digest}, **options),
+                         json.loads(expected))
+        with self.assertRaises(ValueError):
+            release_manifest.parse_manifest(expected, require_complete=True, **options)
+        for digests in ({"tar": "f" * 64}, {"tar": digest, "rpm": "c" * 64}):
+            with self.subTest(digests=digests), self.assertRaises(ValueError):
+                release_manifest.parse_manifest(expected, digests=digests, **options)
         self.assertEqual(self.assets(), before)
         for env in (x86, arm):
             self.assertEqual(self.run_script(env, "package-cache.py", "verify-handoff").returncode, 0)
@@ -294,7 +301,30 @@ class ParseManifestTests(unittest.TestCase):
     def test_accept_document_with_expected_identity_and_values(self):
         self.assertEqual(self.validate(self.doc), self.doc)
 
-    def test_encoder_requires_complete_target_digests(self):
+    def test_complete_aarch64_manifest_requires_native_tar_and_rpm(self):
+        tar, rpm = self.doc["assets"]
+        arm_tar = tar | {"name": "rex-ox-1.2.3-linux-aarch64.tar.gz", "sha256": "d" * 64}
+        arm_rpm = rpm | {"name": "rex-ox-1.2.3-1.aarch64.rpm", "sha256": "e" * 64}
+        doc = self.doc | {"arch": "aarch64", "assets": [arm_tar, arm_rpm]}
+        options = {"arch": "aarch64", "digests": {"tar": "d" * 64, "rpm": "e" * 64}}
+        complete = release_manifest.encode_manifest(**(self.expected | options))
+        self.assertEqual(json.loads(complete), doc)
+        self.assertEqual(self.validate(doc, **options, require_complete=True), doc)
+        self.assertEqual(self.parse(complete, **(self.expected | options)), doc)
+        candidate_parse = runpy.run_path(SCRIPTS / "release/check-proofs.py")["parse"]
+        self.assertEqual(candidate_parse(complete, VERSION, SHA, "aarch64"), doc)
+        legacy = json.dumps(doc | {"assets": [arm_tar]}).encode("utf-8")
+        with self.assertRaises(ValueError):
+            candidate_parse(legacy, VERSION, SHA, "aarch64")
+        for assets in ([tar, arm_rpm], [arm_tar, rpm], [arm_rpm, arm_tar], [arm_rpm], [arm_tar],
+                       [arm_tar, arm_rpm | {"min_glibc": "2.38"}]):
+            with self.subTest(assets=assets), self.assertRaises(ValueError):
+                self.validate(doc | {"assets": assets}, arch="aarch64", digests=None, require_complete=True)
+        for digests in (self.expected["digests"], {"tar": "d" * 64}, options["digests"] | {"deb": "f" * 64}):
+            with self.subTest(digests=digests), self.assertRaises(ValueError):
+                self.validate(doc, arch="aarch64", digests=digests)
+
+    def test_x86_encoder_requires_complete_target_digests(self):
         for digests in ({"tar": "b" * 64}, self.expected["digests"] | {"deb": "d" * 64},
                         self.expected["digests"] | {"tar": "INVALID"}):
             with self.subTest(digests=digests), self.assertRaises(ValueError):
@@ -402,20 +432,38 @@ class DebManifestTests(unittest.TestCase):
         self.assertEqual(self.parse(self.data, **self.expected), self.doc)
         self.assertEqual(self.parse(self.data, version=VERSION), self.doc)
 
+    def test_arm64_canonical_bytes_and_name(self):
+        expected = self.expected | {"arch": "arm64", "tar_sha256": "e" * 64, "sha256": "f" * 64}
+        data = (self.data.replace(b"amd64", b"arm64").replace(b"b" * 64, b"e" * 64)
+                .replace(b"d" * 64, b"f" * 64))
+        self.assertEqual(release_manifest.deb_manifest_name(VERSION, arch="arm64"),
+                         "rex-ox-1.2.3-linux-arm64.deb-manifest-v1.json")
+        self.assertEqual(release_manifest.encode_deb_manifest(**expected), data)
+        self.assertEqual(self.parse(data, **expected), json.loads(data))
+        for foreign_data, options in ((data, {"version": VERSION}),
+                                      (self.data, {"version": VERSION, "arch": "arm64"}),
+                                      (data.replace(b"_arm64.deb", b"_amd64.deb"), expected),
+                                      (data, expected | {"tar_sha256": self.expected["tar_sha256"]}),
+                                      (data, expected | {"sha256": self.expected["sha256"]}),
+                                      (data, expected | {"arch": "aarch64"})):
+            with self.subTest(options=options, data=foreign_data), self.assertRaises(ValueError):
+                self.parse(foreign_data, **options)
+
     def test_reject_noncanonical_json(self):
         for data in (self.data.rstrip(b"\n"), self.data + b"\n", json.dumps(self.doc).encode("utf-8")):
             with self.subTest(data=data), self.assertRaisesRegex(ValueError, "expected JSON format"):
                 self.parse(data, version=VERSION)
 
     def test_reject_manifest_substitution_in_both_directions(self):
-        for arch, digests in (("x86_64", {"tar": "b" * 64, "rpm": "c" * 64}), ("aarch64", {"tar": "b" * 64})):
+        for arch, deb_arch in (("x86_64", "amd64"), ("aarch64", "arm64")):
             with self.subTest(arch=arch):
                 data = release_manifest.encode_manifest(version=VERSION, arch=arch, commit=SHA,
-                                                        digests=digests, min_glibc="2.39")
+                                                        digests={"tar": "b" * 64, "rpm": "c" * 64}, min_glibc="2.39")
+                deb = release_manifest.encode_deb_manifest(**self.expected, arch=deb_arch)
                 with self.assertRaises(ValueError):
-                    self.parse(data, version=VERSION)
+                    self.parse(data, version=VERSION, arch=deb_arch)
                 with self.assertRaises(ValueError):
-                    release_manifest.parse_manifest(self.data, version=VERSION, arch=arch)
+                    release_manifest.parse_manifest(deb, version=VERSION, arch=arch)
 
     def test_reject_missing_extra_and_duplicate_fields_at_both_levels(self):
         asset = self.doc["asset"]
@@ -465,12 +513,13 @@ class DebManifestTests(unittest.TestCase):
 
     def test_encoder_rejects_invalid_or_oversized_values(self):
         for overrides in ({"version": "v1.2.3"}, {"commit": SHA[:7]}, {"tar_sha256": "B" * 64},
-                          {"sha256": "d" * 63}, {"min_glibc": "2.039"}, {"min_glibc": "2." + "9" * 16_384}):
+                          {"sha256": "d" * 63}, {"arch": "aarch64"}, {"min_glibc": "2.039"},
+                          {"min_glibc": "2." + "9" * 16_384}):
             with self.subTest(field=next(iter(overrides))), self.assertRaises(ValueError):
                 release_manifest.encode_deb_manifest(**(self.expected | overrides))
 
 
-class OfflineDebVerificationTests(unittest.TestCase):
+class OfflinePackageVerificationTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.asset = self.root / "rex-ox_1.2.3-1_amd64.deb"
@@ -501,11 +550,11 @@ class OfflineDebVerificationTests(unittest.TestCase):
         }))
         self.trust_flags = ["--sigstore-policy", str(self.policy), "--trusted-root", str(self.trusted_root)]
 
-    def cli_args(self, arch="x86_64", asset=None):
-        return [str(SCRIPTS / "release_verify.py"), VERSION, arch, "deb", str(self.manifest), str(self.bundle),
+    def cli_args(self, arch="x86_64", kind="deb", asset=None):
+        return [str(SCRIPTS / "release_verify.py"), VERSION, arch, kind, str(self.manifest), str(self.bundle),
                 str(asset or self.asset)]
 
-    def run_offline(self, signed, *, asset=None, replace_manifest=False):
+    def run_offline(self, signed, *, arch="x86_64", kind="deb", asset=None, replace_manifest=False):
         # Stub only the reviewed executable. The verifier still snapshots the inputs and selects the parser.
         cosign = self.root / "cosign"
 
@@ -525,7 +574,7 @@ class OfflineDebVerificationTests(unittest.TestCase):
                 self.manifest.write_bytes(b"replaced after snapshot")
             return subprocess.CompletedProcess(command, int(command[-1].read_bytes() != signed))
 
-        with (patch.object(sys, "argv", self.cli_args(asset=asset) + self.trust_flags),
+        with (patch.object(sys, "argv", self.cli_args(arch, kind, asset) + self.trust_flags),
               patch.object(release_verify, "SNAPSHOT_BASE", self.root),
               patch.object(release_verify, "pinned_cosign", return_value=nullcontext(cosign)),
               patch.object(release_verify.subprocess, "run", side_effect=verify_blob),
@@ -559,13 +608,44 @@ class OfflineDebVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "asset digest does not match"):
             self.run_offline(self.signed)
 
-    def test_reject_openssh_and_other_architectures_before_verification(self):
-        for arch, flags in (("x86_64", ["--allowed-signers", str(self.policy)]), ("aarch64", self.trust_flags)):
+    def test_verify_arm64_deb_and_aarch64_rpm_without_accepting_x86_64(self):
+        digest = hashlib.sha256(self.package).hexdigest()
+        deb = release_manifest.encode_deb_manifest(version=VERSION, arch="arm64", commit=SHA, tar_sha256="e" * 64,
+                                                    sha256=digest, min_glibc="2.39")
+        native = release_manifest.encode_manifest(version=VERSION, arch="aarch64", commit=SHA,
+                                                   digests={"tar": "e" * 64, "rpm": digest}, min_glibc="2.39")
+        for kind, name, signed in (("deb", "rex-ox_1.2.3-1_arm64.deb", deb),
+                                   ("rpm", "rex-ox-1.2.3-1.aarch64.rpm", native)):
+            with self.subTest(kind=kind):
+                asset = self.root / name
+                asset.write_bytes(self.package)
+                self.manifest.write_bytes(signed)
+                self.assertEqual(self.run_offline(signed, arch="aarch64", kind=kind, asset=asset), f"Verified {name}\n")
+                with self.assertRaisesRegex(SystemExit, "signed release details do not match"):
+                    self.run_offline(signed, arch="x86_64", kind=kind, asset=asset)
+        legacy = release_manifest.encode_manifest(version=VERSION, arch="aarch64", commit=SHA,
+                                                   digests={"tar": digest}, min_glibc="2.39")
+        self.manifest.write_bytes(legacy)
+        archive = self.root / "rex-ox-1.2.3-linux-aarch64.tar.gz"
+        archive.write_bytes(self.package)
+        self.assertEqual(self.run_offline(legacy, arch="aarch64", kind="tar", asset=archive),
+                         f"Verified {archive.name}\n")
+        with self.assertRaisesRegex(SystemExit, "signed manifest has no rpm package"):
+            self.run_offline(legacy, arch="aarch64", kind="rpm")
+        self.manifest.write_bytes(self.signed)
+        with self.assertRaisesRegex(SystemExit, "signed release details do not match"):
+            self.run_offline(self.signed, arch="aarch64")
+
+    def test_deb_requires_sigstore_and_a_linux_architecture_before_verification(self):
+        openssh = ["--allowed-signers", str(self.policy)]
+        for arch, flags, message in (("x86_64", openssh, "supply --sigstore-policy and --trusted-root"),
+                                     ("aarch64", openssh, "supply --sigstore-policy and --trusted-root"),
+                                     ("arm64", self.trust_flags, "invalid choice")):
             with self.subTest(arch=arch):
                 result = subprocess.run([sys.executable, "-I", "-B", *self.cli_args(arch), *flags],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("use x86_64 deb and supply --sigstore-policy and --trusted-root", result.stderr)
+                self.assertIn(message, result.stderr)
 
 
 if __name__ == "__main__":

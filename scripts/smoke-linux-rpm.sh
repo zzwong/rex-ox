@@ -3,7 +3,7 @@
 set -euo pipefail
 usage() {
     echo 'Usage: smoke-linux-rpm.sh [--installed-smoke REX GRID] ARCHIVE VERSION COMMIT RPM' >&2
-    echo 'For installed smoke, use a fresh Fedora 44 x86-64 container with the checkout, a dedicated Rex fixture and lab_grid readable by nobody.' >&2
+    echo 'For installed smoke, use a fresh native Fedora 44 container with the checkout, a dedicated Rex fixture and lab_grid readable by nobody.' >&2
     exit 2
 }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -21,9 +21,15 @@ archive=$1
 version=$2
 commit=$3
 rpm=$4
-name="rex-ox-$version-linux-x86_64"
-nevra="rex-ox-$version-1.x86_64"
-[[ ${archive##*/} == "$name.tar.gz" && ${rpm##*/} == "$nevra.rpm" ]]
+arch=$(uname -m)
+case $arch in
+    x86_64|aarch64) ;;
+    *) fail 'Use a native x86-64 or AArch64 guest.' ;;
+esac
+name="rex-ox-$version-linux-$arch"
+nevra="rex-ox-$version-1.$arch"
+[[ ${archive##*/} == "$name.tar.gz" && ${rpm##*/} == "$nevra.rpm" ]] ||
+    fail "Expected $name.tar.gz and $nevra.rpm."
 check_payload_absent() {
     local path status=0
     while IFS= read -r path; do
@@ -72,8 +78,8 @@ if $installed_smoke; then
         fail 'Run installed smoke as root in a fresh Fedora container.'
     # shellcheck disable=SC1091
     . /etc/os-release
-    [[ ${ID:-}:${VERSION_ID:-}:$(uname -m) == fedora:44:x86_64 ]] ||
-        fail 'Use a Fedora 44 x86-64 container.'
+    [[ ${ID:-}:${VERSION_ID:-} == fedora:44 && $(rpm --eval '%{_arch}') == "$arch" ]] ||
+        fail 'Use a native Fedora 44 container.'
     installed=$(rpm -qa --qf '%{NAME}\n' rex rex-server rex-ox rex-linux rex-gui rex-tui) ||
         fail 'Could not inspect the guest RPM database.'
     [[ -z $installed ]] || fail 'Start with no Rex server or clients installed.'
@@ -129,15 +135,19 @@ done
 ldconfig -p > "$root/ldconfig"
 for lib in libEGL.so.1 libvulkan.so.1 libwayland-client.so.0 libwayland-egl.so.1 \
            libX11-xcb.so.1 libXcursor.so.1 libXi.so.6 libfontconfig.so.1; do
-    awk -v lib="$lib" '$1 == lib && $2 ~ /^\(libc6,x86-64/ { found=1 } END { exit !found }' "$root/ldconfig" || {
+    awk -v lib="$lib" '$1 == lib && $NF ~ /^\/(usr\/)?lib64\// { found=1 } END { exit !found }' "$root/ldconfig" || {
         printf 'Missing runtime library %s\n' "$lib" >&2
         exit 1
     }
 done
 rpm -q dejavu-sans-fonts dejavu-sans-mono-fonts hicolor-icon-theme mesa-libEGL mesa-vulkan-drivers openssh-clients xdg-utils
 if $installed_smoke; then
-    driver=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-    [[ -r $driver ]] || fail 'Missing the Mesa lavapipe driver before smoke tools.'
+    shopt -s nullglob
+    icd_dir=/usr/share/vulkan/icd.d
+    drivers=("$icd_dir"/lvp_icd*.json)
+    [[ ${#drivers[@]} == 1 && -r ${drivers[0]} ]] ||
+        fail 'Expected one Mesa lavapipe driver before smoke tools.'
+    driver=${drivers[0]}
 fi
 
 install_packages appstream desktop-file-utils diffutils python3 tar

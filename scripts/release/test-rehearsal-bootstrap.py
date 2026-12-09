@@ -40,7 +40,7 @@ def rehearsal_verifier(tag, expected_version, commit):
     manifests = {key: verify._read_bounded(MANIFESTS / name, manifest.MAX_BYTES, "manifest")
                  for key, (name, _) in documents.items()}
     # Bind the adapter to the bytes Cosign authenticated for the rehearsal ref.
-    expected = {f"{key.upper()}_MANIFEST_SHA": checker.digest(data) for key, data in manifests.items()}
+    expected = {f"{checker.output_prefix(key)}_MANIFEST_SHA": checker.digest(data) for key, data in manifests.items()}
     verified = checker.verify_set("rehearse", tag, expected_version, commit, MANIFESTS, PROOFS, expected=expected)
     snapshots = {name: (manifests[key], *verified[key][1:]) for key, (name, _) in documents.items()}
     root = checker.trusted_root()
@@ -48,7 +48,8 @@ def rehearsal_verifier(tag, expected_version, commit):
     def authenticate(data, bundle, policy, trusted_root, cosign, *, version, arch, kind):
         require(version == expected_version and root == trusted_root,
                 "The rehearsal verifier inputs do not match the installer.")
-        name = manifest.deb_manifest_name(version) if kind == "deb" else manifest.manifest_name(version, arch)
+        name = (manifest.deb_manifest_name(version, manifest.DEB_ARCH[arch]) if kind == "deb"
+                else manifest.manifest_name(version, arch))
         expected_data, expected_bundle, parsed = snapshots[name]
         require((data, bundle) == (expected_data, expected_bundle), "The input differs from the authenticated rehearsal bytes.")
         require(parsed["commit"] == commit, "The authenticated manifest has the wrong rehearsal source commit.")
@@ -138,8 +139,8 @@ def qualify(args):
     os.environ["PATH"] = f"{profile / 'bin'}:{os.environ['PATH']}"
     os.umask(0o077)
 
-    kinds = ("tar", "rpm", "deb") if args.arch == "x86_64" else ("tar",)
-    packages = {kind: manifest._deb_asset_name(args.version) if kind == "deb" else
+    kinds = ("tar", "rpm", "deb")
+    packages = {kind: manifest._deb_asset_name(args.version, manifest.DEB_ARCH[args.arch]) if kind == "deb" else
                 manifest._asset_name(kind, args.version, args.arch) for kind in kinds}
     tag = f"v{args.version}"
     rehearsal = args.mode == "rehearse"

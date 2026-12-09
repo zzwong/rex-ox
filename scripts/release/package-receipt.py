@@ -23,8 +23,12 @@ SHA = r"[0-9a-f]{40}"
 POSITIVE = r"[1-9][0-9]{0,19}"
 GLIBC = r"[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?"
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
 from deb_baseline import PROVENANCE, load_pins
+from release_manifest import DEB_ARCH
+
+ARM_UPGRADE_SKIP = "No published arm64 Debian upgrade baseline."
 
 
 # Match qualify-linux-deb.sh and fetch-linux-smoke-fixture.sh.
@@ -32,11 +36,19 @@ DEB_GUESTS = {
     "ubuntu": ("24.04", "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486"),
     "debian": ("13", "docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9"),
 }
+ARM_DEB_GUESTS = {
+    "ubuntu": ("24.04", "docker.io/library/ubuntu@sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f"),
+    "debian": ("13", "docker.io/library/debian@sha256:5f7804931eafcc35b5b18ed000c1858c88a5773ff78e1316e6bb6d10d0615fa0"),
+}
 REX_FIXTURE = {
     "rex_server_version": "1.0.1",
     "expected_api_revision": 31,
     "archive_sha256": "5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac",
     "elf_sha256": "302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f",
+}
+ARM_REX_FIXTURE = REX_FIXTURE | {
+    "archive_sha256": "8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea",
+    "elf_sha256": "cfaf772e5aeb287a3ed871efe7cdea42ef73829888110de8047df97567486535",
 }
 DEB_EVIDENCE = (
     "dpkg-config.txt", "remove-paths.txt", "base-packages.txt", "app-packages.txt", "smoke-packages.txt",
@@ -58,19 +70,24 @@ def checked(pattern, value, label):
     return value
 
 
-def identity(env):
-    source = {
-        "schema": 1,
-        "product": "rex-ox",
-        "mode": checked(r"release|rehearse", env["MODE"], "mode"),
+def build_identity(env):
+    return {
         "commit": checked(SHA, env["PACKAGE_SHA"], "source commit"),
         "version": checked(VERSION, env["VERSION"], "version"),
         "arch": checked(r"x86_64|aarch64", env["ARCH"], "architecture"),
+        "build_run": checked(POSITIVE, env["GITHUB_RUN_ID"], "build run ID"),
+        "build_attempt": checked(POSITIVE, env["GITHUB_RUN_ATTEMPT"], "build attempt"),
+    }
+
+
+def identity(env):
+    source = build_identity(env) | {
+        "schema": 1,
+        "product": "rex-ox",
+        "mode": checked(r"release|rehearse", env["MODE"], "mode"),
         "workflow_commit": checked(SHA, env["GITHUB_WORKFLOW_SHA"], "workflow commit"),
         "ci_run": checked(POSITIVE, env["CI_RUN"], "CI run ID"),
         "ci_attempt": checked(POSITIVE, env["CI_ATTEMPT"], "CI attempt"),
-        "build_run": checked(POSITIVE, env["GITHUB_RUN_ID"], "build run ID"),
-        "build_attempt": checked(POSITIVE, env["GITHUB_RUN_ATTEMPT"], "build attempt"),
     }
     if source["mode"] == "release":
         tag = "v" + source["version"]
@@ -144,13 +161,11 @@ def handoff_limits(source, *, reading):
     version, arch = source["version"], source["arch"]
     tar = f"rex-ox-{version}-linux-{arch}.tar.gz"
     pairs = {tar: "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"}
-    if arch == "x86_64":
-        for name in (f"rex-ox-{version}-1.x86_64.rpm", f"rex-ox_{version}-1_amd64.deb"):
-            pairs[name] = f"{name}.sha256"
+    for name in (f"rex-ox-{version}-1.{arch}.rpm", f"rex-ox_{version}-1_{DEB_ARCH[arch]}.deb"):
+        pairs[name] = f"{name}.sha256"
     limits = dict.fromkeys(pairs, PACKAGE_LIMIT)
     limits.update({sums: 64 + 2 + len(asset) + 1 for asset, sums in pairs.items()})
-    if arch == "x86_64":
-        limits[DEB_QUALIFICATION] = DEB_QUALIFICATION_LIMIT
+    limits[DEB_QUALIFICATION] = DEB_QUALIFICATION_LIMIT
     if reading:
         limits[RECEIPT] = RECEIPT_LIMIT
     return pairs, limits
@@ -171,10 +186,9 @@ def package_digests(directory, source, *, receipt_sha):
             if read_bounded(files[sums], limits[sums], sums) != line:
                 raise ValueError(f"{sums} does not match its package.")
             digests.update({asset: digest, sums: hashlib.sha256(line).hexdigest()})
-        if DEB_QUALIFICATION in files:
-            evidence = read_bounded(files[DEB_QUALIFICATION], DEB_QUALIFICATION_LIMIT, DEB_QUALIFICATION)
-            verify_deb_qualification(evidence, source, digests)
-            digests[DEB_QUALIFICATION] = hashlib.sha256(evidence).hexdigest()
+        evidence = read_bounded(files[DEB_QUALIFICATION], DEB_QUALIFICATION_LIMIT, DEB_QUALIFICATION)
+        verify_deb_qualification(evidence, source, digests)
+        digests[DEB_QUALIFICATION] = hashlib.sha256(evidence).hexdigest()
     return dict(sorted(digests.items())), raw
 
 
@@ -191,9 +205,9 @@ def match_fields(value, expected, label, *, extra=()):
         raise ValueError(f"Invalid {label} in the Debian qualification record.")
 
 
-def deb_assets(version, commit):
-    return {"version": version, "commit": commit, "deb": f"rex-ox_{version}-1_amd64.deb",
-            "tar": f"rex-ox-{version}-linux-x86_64.tar.gz"}
+def deb_assets(version, commit, arch="x86_64"):
+    return {"version": version, "commit": commit, "deb": f"rex-ox_{version}-1_{DEB_ARCH[arch]}.deb",
+            "tar": f"rex-ox-{version}-linux-{arch}.tar.gz"}
 
 
 def guest_inputs_sha256(candidate, fixture, pool_index, *, baseline=None):
@@ -211,10 +225,11 @@ def check_evidence(evidence, names, label):
         checked(DIGEST, digest, f"{label} evidence digest")
 
 
-def guest_context(suite, pool_index):
-    release, image = DEB_GUESTS[suite]
+def guest_context(suite, pool_index, arch="x86_64"):
+    guests, fixture = (DEB_GUESTS, REX_FIXTURE) if arch == "x86_64" else (ARM_DEB_GUESTS, ARM_REX_FIXTURE)
+    release, image = guests[suite]
     return {"suite": suite, "release": release, "image": image, "image_digest": image.split("@")[1],
-            "pool_index_sha256": pool_index, "rex_sha256": REX_FIXTURE["elf_sha256"], "status": "pass"}
+            "pool_index_sha256": pool_index, "rex_sha256": fixture["elf_sha256"], "status": "pass"}
 
 
 def verify_deb_qualification(raw, source, digests):
@@ -222,27 +237,31 @@ def verify_deb_qualification(raw, source, digests):
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
     except RecursionError as error:
         raise ValueError("The Debian qualification record is nested too deeply.") from error
-    version, commit = source["version"], source["commit"]
+    version, commit, arch = source["version"], source["commit"], source["arch"]
+    has_baseline = arch == "x86_64"
     # This tag names the candidate version, even if the workflow used a rehearsal ref.
-    match_fields(data, {"schema": 1, "purpose": "debian-package-qualification", "platform": "linux/amd64",
-                        "host_arch": "x86_64", "execution": "native", "tag": f"v{version}", "version": version,
+    match_fields(data, {"schema": 1, "purpose": "debian-package-qualification", "platform": f"linux/{DEB_ARCH[arch]}",
+                        "host_arch": arch, "execution": "native", "tag": f"v{version}", "version": version,
                         "commit": commit, "github_run_id": int(source["build_run"]),
                         "github_run_attempt": int(source["build_attempt"])}, "metadata",
                  extra=("baseline", "candidate", "fixture", "rows", "regression"))
 
-    pins = load_pins()
-    baseline_version = pins["tag"][1:]
-    if tuple(map(int, version.split("."))) <= tuple(map(int, baseline_version.split("."))) or commit == pins["commit"]:
-        raise ValueError("The Debian candidate must be newer than and distinct from the pinned baseline.")
     baseline = data["baseline"]
-    match_fields(baseline, pins | {"version": baseline_version, "provenance": PROVENANCE}, "baseline")
+    if has_baseline:
+        pins = load_pins()
+        baseline_version = pins["tag"][1:]
+        if tuple(map(int, version.split("."))) <= tuple(map(int, baseline_version.split("."))) or commit == pins["commit"]:
+            raise ValueError("The Debian candidate must be newer than and distinct from the pinned baseline.")
+        match_fields(baseline, pins | {"version": baseline_version, "provenance": PROVENANCE}, "baseline")
+    elif baseline is not None:
+        raise ValueError(ARM_UPGRADE_SKIP)
 
-    candidate = deb_assets(version, commit)
+    candidate = deb_assets(version, commit, arch)
     package_shas = {f"{kind}_sha256": digests[candidate[kind]] for kind in ("deb", "tar")}
     candidate.update(package_shas)
     match_fields(data["candidate"], candidate, "candidate packages")
     fixture = data["fixture"]
-    match_fields(fixture, REX_FIXTURE, "Rex fixture", extra=("lab_grid_sha256",))
+    match_fields(fixture, REX_FIXTURE if has_baseline else ARM_REX_FIXTURE, "Rex fixture", extra=("lab_grid_sha256",))
     grid = checked(DIGEST, fixture["lab_grid_sha256"], "lab_grid digest")
 
     rows = data["rows"]
@@ -259,11 +278,15 @@ def verify_deb_qualification(raw, source, digests):
         if (suite, mode) not in pending:
             raise ValueError(f"Duplicate {name} qualification row.")
         pending.remove((suite, mode))
+        if mode == "upgrade" and not has_baseline:
+            match_fields(row, {"suite": suite, "release": DEB_GUESTS[suite][0], "mode": mode,
+                               "status": "skipped", "reason": ARM_UPGRADE_SKIP}, f"{name} row")
+            continue
         index = checked(DIGEST, row.get("pool_index_sha256"), f"{name} pool index digest")
-        context = guest_context(suite, pool_indexes.setdefault(suite, index))
+        context = guest_context(suite, pool_indexes.setdefault(suite, index), arch)
         expected = context | package_shas | {"mode": mode, "lab_grid_sha256": grid}
         if mode == "upgrade":
-            expected["baseline_commit"] = pins["commit"]
+            expected["baseline_commit"] = baseline["commit"]
         match_fields(row, expected, f"{name} row", extra=("evidence_sha256",))
         evidence = row["evidence_sha256"]
         check_evidence(evidence, {f"{name}.log"} | {
@@ -274,18 +297,18 @@ def verify_deb_qualification(raw, source, digests):
             raise ValueError(f"The {name} guest input digest does not match the Debian qualification record.")
 
     regression = data["regression"]
-    match_fields(regression, guest_context("ubuntu", pool_indexes["ubuntu"]), "Ubuntu regression",
+    match_fields(regression, guest_context("ubuntu", pool_indexes["ubuntu"], arch), "Ubuntu regression",
                  extra=("evidence_sha256",))
     check_evidence(regression["evidence_sha256"], {"ubuntu-regression.log"}, "Ubuntu regression")
 
 
 def qualification(arch):
-    tests = ["ubuntu-24.04-tar-r31"]
+    tests = ["ubuntu-24.04-tar-r31", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
+             "debian-13-deb-fresh", "ubuntu-24.04-deb-regression"]
     if arch == "aarch64":
         tests.append("ubuntu-24.04-tar-r20")
     else:
-        tests += ["fedora-44-rpm", "ubuntu-24.04-deb-fresh", "ubuntu-24.04-deb-upgrade",
-                  "debian-13-deb-fresh", "debian-13-deb-upgrade", "ubuntu-24.04-deb-regression"]
+        tests += ["ubuntu-24.04-deb-upgrade", "debian-13-deb-upgrade"]
     return sorted(tests)
 
 
@@ -343,6 +366,8 @@ def show(data, env):
               f'Build run {data["build_run"]}, attempt {data["build_attempt"]}.\n', file=summary)
         print(f'The clients require glibc {data["glibc"]} or newer.\n', file=summary)
         print('Passed: ' + ', '.join(data["qualification"]) + '.\n', file=summary)
+        if data["arch"] == "aarch64":
+            print(f"Skipped: Ubuntu and Debian arm64 upgrades. {ARM_UPGRADE_SKIP}\n", file=summary)
         for name, digest in data["files"].items():
             print(f'- `{name}`: `{digest}`', file=summary)
         print(file=summary)
@@ -350,11 +375,16 @@ def show(data, env):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("record", "verify"))
+    parser.add_argument("command", choices=("check-qualification", "record", "verify"))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     try:
-        command = {"record": record, "verify": verify}[args.command]
-        show(command(args.directory, os.environ), os.environ)
+        if args.command == "check-qualification":
+            # A branch preview can check the same files but cannot issue a tag-bound receipt.
+            package_digests(args.directory, build_identity(os.environ), receipt_sha=None)
+            print("Verified the package checksums and Debian qualification for this build attempt.")
+        else:
+            command = {"record": record, "verify": verify}[args.command]
+            show(command(args.directory, os.environ), os.environ)
     except (KeyError, OSError, ValueError) as error:
         sys.exit(f"Package receipt: {error}")

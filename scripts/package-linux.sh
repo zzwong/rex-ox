@@ -135,7 +135,7 @@ glibc=$(printf '%s\n' "$versions" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -u
 [ -n "$glibc" ] || { echo 'package-linux: no glibc symbol versions found' >&2; exit 1; }
 echo "requires: glibc ${glibc#GLIBC_} or newer"
 
-if [ "$rpm" -eq 1 ] && [ "$arch" = x86_64 ] && command -v rpmbuild >/dev/null; then
+if [ "$rpm" -eq 1 ] && [ "$arch" = "$(uname -m)" ] && command -v rpmbuild >/dev/null; then
     if rpm -q --quiet redhat-rpm-config appstream desktop-file-utils; then
         scripts/package-rpm.sh "$out/$name.tar.gz" "$out/rpmbuild/RPMS/$arch"
     else

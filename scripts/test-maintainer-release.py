@@ -24,6 +24,10 @@ SCRIPTS = ROOT / "scripts/release"
 sys.path.insert(0, str(SCRIPTS.parent))
 from release_manifest import deb_manifest_name, encode_deb_manifest, encode_manifest, manifest_name
 
+ARM_DEB_SKIP_REASON = "No published arm64 Debian upgrade baseline."
+ARM_DEB_MANIFEST = "rex-ox-1.2.3-linux-arm64.deb-manifest-v1.json"
+RELEASE_ATTACHMENTS = 20
+
 spec = importlib.util.spec_from_file_location("receipt", SCRIPTS / "package-receipt.py")
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
@@ -214,24 +218,35 @@ class ApprovalTests(ApprovalFixture):
         self.assertIn("full history", self.dispatch("rehearse", "rehearsal-linux-007", success=False).stderr)
 
 
-def write_deb_qualification(directory, env):
-    """Stage the hosted producer's qualification shape for synthetic amd64 assets."""
+def write_deb_qualification(directory, env, arch):
+    """Stage the hosted producer's qualification shape for synthetic packages."""
     version, commit = env["VERSION"], env["PACKAGE_SHA"]
-    pins = receipt.load_pins()
-    baseline = pins | dict(version=pins["tag"][1:], provenance="published signed release")
-    candidate = dict(version=version, commit=commit, deb=f"rex-ox_{version}-1_amd64.deb",
-                     tar=f"rex-ox-{version}-linux-x86_64.tar.gz")
+    deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}[arch]
+    baseline = None
+    if deb_arch == "amd64":
+        pins = receipt.load_pins()
+        baseline = pins | dict(version=pins["tag"][1:], provenance="published signed release")
+    candidate = dict(version=version, commit=commit, deb=f"rex-ox_{version}-1_{deb_arch}.deb",
+                     tar=f"rex-ox-{version}-linux-{arch}.tar.gz")
     shas = {f"{kind}_sha256": receipt.sha256(directory / candidate[kind]) for kind in ("deb", "tar")}
     candidate.update(shas)
-    fixture = receipt.REX_FIXTURE | {"lab_grid_sha256": "3" * 64}
+    rex, revision, archive_sha, elf_sha = subprocess.check_output(
+        ["bash", SCRIPTS.parent / "fetch-linux-smoke-fixture.sh", "--pins", deb_arch], env=env, text=True
+    ).strip().split("\t")
+    fixture = dict(rex_server_version=rex, expected_api_revision=int(revision), archive_sha256=archive_sha,
+                   elf_sha256=elf_sha, lab_grid_sha256="3" * 64)
     rows = []
-    for (suite, (release, image)), index_digit in zip(receipt.DEB_GUESTS.items(), "45", strict=True):
+    guests = receipt.ARM_DEB_GUESTS if arch == "aarch64" else receipt.DEB_GUESTS
+    for (suite, (release, image)), index_digit in zip(guests.items(), "45", strict=True):
         pool = index_digit * 64
         context = dict(suite=suite, release=release, image=image, image_digest=image.split("@")[1],
                        pool_index_sha256=pool, rex_sha256=fixture["elf_sha256"], status="pass")
         if suite == "ubuntu":
             regression = context | {"evidence_sha256": {"ubuntu-regression.log": "6" * 64}}
         for mode in ("fresh", "upgrade"):
+            if mode == "upgrade" and baseline is None:
+                rows.append(dict(suite=suite, release=release, mode=mode, status="skipped", reason=ARM_DEB_SKIP_REASON))
+                continue
             label = f"{suite}-{mode}"
             names = receipt.DEB_EVIDENCE + receipt.DEB_MODE_EVIDENCE[mode]
             evidence = {f"{label}/{name}": "7" * 64 for name in names} | {f"{label}.log": "8" * 64}
@@ -248,7 +263,7 @@ def write_deb_qualification(directory, env):
             if mode == "upgrade":
                 row["baseline_commit"] = baseline["commit"]
             rows.append(row)
-    data = dict(schema=1, purpose="debian-package-qualification", platform="linux/amd64", host_arch="x86_64",
+    data = dict(schema=1, purpose="debian-package-qualification", platform=f"linux/{deb_arch}", host_arch=arch,
                 execution="native", tag=f"v{version}", version=version, commit=commit,
                 github_run_id=int(env["GITHUB_RUN_ID"]), github_run_attempt=int(env["GITHUB_RUN_ATTEMPT"]),
                 baseline=baseline, candidate=candidate, fixture=fixture, rows=rows, regression=regression)
@@ -273,10 +288,10 @@ class HandoffTest(ScratchTest):
         tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
         sums = "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"
         self.asset(directory, tar, sums, f"Synthetic {tar}\n".encode())
-        if arch == "x86_64":
-            for name in ("rex-ox-1.2.3-1.x86_64.rpm", "rex-ox_1.2.3-1_amd64.deb"):
-                self.asset(directory, name, f"{name}.sha256", f"Synthetic {name}\n".encode())
-            write_deb_qualification(directory, self.env)
+        deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}[arch]
+        for name in (f"rex-ox-1.2.3-1.{arch}.rpm", f"rex-ox_1.2.3-1_{deb_arch}.deb"):
+            self.asset(directory, name, f"{name}.sha256", f"Synthetic {name}\n".encode())
+        write_deb_qualification(directory, self.env, arch)
 
 
 class ReceiptTests(HandoffTest):
@@ -308,13 +323,34 @@ class ReceiptTests(HandoffTest):
                 self.assertEqual(result["product"], "rex-ox")
                 self.assertEqual(result["ref"], "refs/tags/v1.2.3")
                 self.assertEqual(result["ci_attempt"], "4")
-                self.assertEqual(len(result["qualification"]), 7 if arch == "x86_64" else 2)
+                checks = ["fedora-44-rpm", "ubuntu-24.04-tar-r31", "ubuntu-24.04-deb-fresh",
+                          "debian-13-deb-fresh", "ubuntu-24.04-deb-regression"]
+                checks += (["ubuntu-24.04-deb-upgrade", "debian-13-deb-upgrade"] if arch == "x86_64"
+                           else ["ubuntu-24.04-tar-r20"])
+                self.assertEqual(sorted(result["qualification"]), sorted(checks))
                 self.assertEqual(result["files"], {path.name: receipt.sha256(path) for path in self.package.iterdir()
                                                     if path.name != receipt.RECEIPT})
                 self.assertEqual(list(result["files"]), sorted(result["files"]))
                 for file in self.package.iterdir():
                     file.unlink()
                 Path(self.env["GITHUB_OUTPUT"]).unlink()
+
+    def test_branch_qualification_checks_guest_evidence_without_writing_a_receipt(self):
+        self.stage("aarch64")
+        command = [sys.executable, "-I", "-B", SCRIPTS / "package-receipt.py", "check-qualification", self.package]
+        env = {key: self.env[key] for key in ("ARCH", "VERSION", "PACKAGE_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.package / receipt.RECEIPT).exists())
+        path = self.package / receipt.DEB_QUALIFICATION
+        data = json.loads(path.read_bytes())
+        fresh = next(row for row in data["rows"] if row["mode"] == "fresh")
+        fresh["image"] = receipt.DEB_GUESTS[fresh["suite"]][1]
+        path.write_text(json.dumps(data))
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'{fresh["suite"]}-fresh row', result.stderr)
+        self.assertFalse((self.package / receipt.RECEIPT).exists())
 
     def test_wrong_run_attempt_or_source_does_not_verify(self):
         self.record("aarch64")
@@ -327,11 +363,16 @@ class ReceiptTests(HandoffTest):
                 receipt.verify(self.package, self.env | {field: value})
 
     def test_replacing_rpm_and_its_checksum_is_not_enough(self):
-        self.record("x86_64")
-        rpm = "rex-ox-1.2.3-1.x86_64.rpm"
-        self.asset(self.package, rpm, f"{rpm}.sha256", b"different rpm")
-        with self.assertRaisesRegex(ValueError, "qualified file set"):
-            receipt.verify(self.package, self.env)
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch):
+                self.record(arch)
+                rpm = f"rex-ox-1.2.3-1.{arch}.rpm"
+                self.asset(self.package, rpm, f"{rpm}.sha256", b"different rpm")
+                with self.assertRaisesRegex(ValueError, "qualified file set"):
+                    receipt.verify(self.package, self.env)
+                for file in self.package.iterdir():
+                    file.unlink()
+                Path(self.env["GITHUB_OUTPUT"]).unlink()
 
     def test_replacement_receipt_fails_even_with_matching_package_files(self):
         data = self.record("aarch64")
@@ -510,6 +551,41 @@ class ReceiptTests(HandoffTest):
         reject(json.dumps(changed).encode(), "four unique")
         reject(raw.replace(b'"status": "pass"', b'"status": "pass", "status": "pass"', 1), "Duplicate JSON key")
 
+    def test_arm_qualification_cannot_claim_unverified_checks_even_with_matching_digests(self):
+        data = self.record("aarch64")
+        evidence = self.package / receipt.DEB_QUALIFICATION
+        path = self.package / receipt.RECEIPT
+        raw = evidence.read_bytes()
+        rows = {(row["suite"], row["mode"]): i for i, row in enumerate(json.loads(raw)["rows"])}
+        ubuntu_fresh, ubuntu_upgrade, debian_upgrade = (rows[key] for key in (
+            ("ubuntu", "fresh"), ("ubuntu", "upgrade"), ("debian", "upgrade")))
+        cases = (
+            (("platform",), "linux/amd64", "metadata"),
+            (("host_arch",), "x86_64", "metadata"),
+            (("execution",), "emulated", "metadata"),
+            (("baseline",), receipt.load_pins(), "baseline"),
+            (("candidate", "deb"), "rex-ox_1.2.3-1_amd64.deb", "candidate packages"),
+            (("fixture", "elf_sha256"), receipt.REX_FIXTURE["elf_sha256"], "Rex fixture"),
+            (("rows", ubuntu_fresh, "image"), receipt.DEB_GUESTS["ubuntu"][1], "ubuntu-fresh"),
+            (("rows", ubuntu_fresh, "evidence_sha256", "ubuntu-fresh/inputs.sha256"), "b" * 64, "guest input digest"),
+            (("rows", ubuntu_upgrade, "status"), "pass", "ubuntu-upgrade"),
+            (("rows", debian_upgrade, "reason"), ARM_DEB_SKIP_REASON.rstrip("."), "debian-upgrade"),
+            (("rows", debian_upgrade, "baseline_commit"), receipt.load_pins()["commit"], "debian-upgrade"),
+            (("regression", "status"), "skipped", "Ubuntu regression"),
+        )
+        for keys, value, message in cases:
+            with self.subTest(keys=keys):
+                changed = json.loads(raw)
+                parent = changed
+                for key in keys[:-1]:
+                    parent = parent[key]
+                parent[keys[-1]] = value
+                evidence.write_text(json.dumps(changed))
+                data["files"][evidence.name] = receipt.sha256(evidence)
+                path.write_bytes(receipt.encode(data))
+                with self.assertRaisesRegex(ValueError, message):
+                    receipt.verify(self.package, self.env | {"RECEIPT_SHA": receipt.sha256(path)})
+
     def test_record_checks_qualification_before_emitting_a_receipt(self):
         self.stage("x86_64")
         path = self.package / receipt.DEB_QUALIFICATION
@@ -640,8 +716,8 @@ if os.fork() == 0:
                 self.assertIn(message, self.invoke("build-hosted.sh", "check", success=False).stderr)
                 self.assertFalse(root.exists())
         self.env = dry_run
-        for phase in ("deb-baseline", "deb", "receipt"):
-            self.assertIn("only supports", self.invoke("build-hosted.sh", phase, success=False).stderr)
+        self.assertIn("only supports", self.invoke("build-hosted.sh", "receipt", success=False).stderr)
+        self.assertIn(ARM_DEB_SKIP_REASON, self.invoke("build-hosted.sh", "deb-baseline", success=False).stderr)
         self.git("checkout", "-q", "sample-branch")
         self.assertIn("clean detached checkout", self.invoke("build-hosted.sh", "check", success=False).stderr)
         self.git("checkout", "-q", "--detach", self.env["GITHUB_SHA"])
@@ -699,7 +775,13 @@ exec "$REAL_AWK" "$@"
         cache = scripts / "build-cache.sh"
         cache.write_text('''#!/bin/bash
 set -eu
-[[ $ZIG == fixture-zig && $* == "run --ensure -- scripts/package-linux.sh --tar-only --timings" ]]
+[[ $ZIG == fixture-zig ]]
+if [[ $* == "run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid" ]]; then
+    mkdir -p target/release/examples
+    printf 'Synthetic lab_grid\\n' > target/release/examples/lab_grid
+    exit 0
+fi
+[[ $* == "run --ensure -- scripts/package-linux.sh --tar-only --timings" ]]
 for ((i=0; i<50; i++)); do
     [[ ! -s $TMPDIR/../memory-samples ]] || break
     sleep 0.02
@@ -738,6 +820,8 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
                     slow = "| `fixture-slow v1.0.0 build script` | 1.00 | 4.00 |"
                     fast = "| `fixture-fast v1.0.0` | 0.00 | 0.50 |"
                     self.assertLess(text.index(slow), text.index(fast))
+                    grid = Path(self.env["RUNNER_TEMP"]) / "rex-ox-candidate/work/fixtures/lab_grid"
+                    self.assertEqual(grid.read_text(), "Synthetic lab_grid\n")
 
     def test_wrong_arch_stops_before_build_setup(self):
         self.stub("uname", 'printf "x86_64\\n"\n')
@@ -748,7 +832,8 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
 
     def test_debian_handoff_requires_four_rows_and_regression_for_this_deb_and_attempt(self):
         scripts = self.cwd / "scripts"
-        scripts.mkdir()
+        (scripts / "release").mkdir(parents=True)
+        (scripts / "release/package-receipt.py").symlink_to(SCRIPTS / "package-receipt.py")
         (scripts / "wrap-linux-deb-candidate.py").write_text('''import hashlib
 from pathlib import Path
 import sys
@@ -756,73 +841,91 @@ import sys
 (_, source, _, sha, _, digest, _, floor, version, archive, output) = sys.argv[1:]
 assert Path(source) == Path.cwd() and sha == 'a' * 40 and floor == '2.39'
 assert version == '1.2.3' and hashlib.sha256(Path(archive).read_bytes()).hexdigest() == digest
-(Path(output) / f'rex-ox_{version}-1_amd64.deb').write_bytes(b'wrapped candidate')
+arch = Path(archive).name.split('-linux-')[1].removesuffix('.tar.gz')
+deb_arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[arch]
+(Path(output) / f'rex-ox_{version}-1_{deb_arch}.deb').write_bytes(b'wrapped candidate')
 ''')
         qualify = scripts / "qualify-linux-deb.sh"
         qualify.write_text('''#!/usr/bin/env python3
-import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 
-packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
-packages = Path(packages)
 pins = json.loads(os.environ['BASELINE_PINS'])
-assert (tag, old_sha) == (pins['tag'], pins['commit'])
-assert all((packages / pins[kind]).is_file() for kind in ('deb', 'tar'))
+upgrade = os.environ['ARCH'] == 'x86_64'
+if upgrade:
+    packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
+    assert (tag, old_sha) == (pins['tag'], pins['commit'])
+else:
+    flag, packages, version, sha, fixtures, evidence = sys.argv[1:]
+    assert flag == '--fresh-only'
+assert version == '1.2.3' and sha == 'a' * 40
+assert all((Path(packages) / pins[kind]).is_file() == upgrade for kind in ('deb', 'tar'))
 assert Path(fixtures).is_dir()
-digests = {
-    'deb_sha256': hashlib.sha256((packages / f'rex-ox_{version}-1_amd64.deb').read_bytes()).hexdigest(),
-    'tar_sha256': hashlib.sha256((packages / f'rex-ox-{version}-linux-x86_64.tar.gz').read_bytes()).hexdigest(),
-}
-case = os.environ['QUALIFICATION_CASE']
-if case == 'wrong-deb':
-    digests['deb_sha256'] = 'b' * 64
-rows = [dict(digests, suite=suite, release=release, mode=mode, status='pass')
-        for suite, release in (('debian', '13'), ('ubuntu', '24.04')) for mode in ('fresh', 'upgrade')]
-if case == 'missing-row':
-    rows.pop()
-record = dict(commit=sha, execution='native', platform='linux/amd64', github_run_id=145,
-              github_run_attempt=1 if case == 'wrong-attempt' else 2, candidate=digests, rows=rows,
-              baseline=dict(tag=tag, commit=old_sha), regression=dict(status='failure' if case == 'regression' else 'pass'))
-(Path(evidence) / 'qualification.json').write_text(json.dumps(record))
+shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualification.json')
 ''')
         qualify.chmod(0o755)
         pins = receipt.load_pins()
         self.env["BASELINE_PINS"] = json.dumps(pins)
-        for case in ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression"):
-            with self.subTest(case=case):
-                runner = self.temp / case
+        cases = ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression", "wrong-image")
+        scenarios = [(arch, case) for arch in ("x86_64", "aarch64") for case in cases] + [("aarch64", "wrong-skip")]
+        for arch, case in scenarios:
+            with self.subTest(arch=arch, case=case):
+                runner = self.temp / arch / case
                 run = runner / "rex-ox-candidate"
                 work, handoff = run / "work", run / "handoff"
                 handoff.mkdir(parents=True)
-                packages = work / "debian"
-                packages.mkdir(parents=True)
-                for kind in ("deb", "tar"):
-                    (packages / pins[kind]).write_bytes(b"upgrade baseline")
-                (work / "fixtures").mkdir()
+                (work / "fixtures").mkdir(parents=True)
+                if arch == "x86_64":
+                    packages = work / "debian"
+                    packages.mkdir()
+                    for kind in ("deb", "tar"):
+                        (packages / pins[kind]).write_bytes(b"upgrade baseline")
                 (work / "build.log.floor").write_text("2.39\n")
-                tar = handoff / "rex-ox-1.2.3-linux-x86_64.tar.gz"
-                tar.write_bytes(b"tested tarball")
-                sums = handoff / "SHA256SUMS"
-                sums.write_text(f"{receipt.sha256(tar)}  {tar.name}\n")
-                self.env |= {"ARCH": "x86_64", "VERSION": "1.2.3", "RUNNER_TEMP": str(runner),
+                tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
+                rpm = f"rex-ox-1.2.3-1.{arch}.rpm"
+                sums = "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"
+                HandoffTest.asset(handoff, tar, sums, b"tested tarball")
+                HandoffTest.asset(handoff, rpm, f"{rpm}.sha256", b"tested RPM")
+                deb_arch = "amd64" if arch == "x86_64" else "arm64"
+                deb = f"rex-ox_1.2.3-1_{deb_arch}.deb"
+                (runner / deb).write_bytes(b"wrapped candidate")
+                shutil.copyfile(handoff / tar, runner / tar)
+                self.env |= {"ARCH": arch, "VERSION": "1.2.3", "RUNNER_TEMP": str(runner),
                              "PACKAGE_SHA": "a" * 40, "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2",
-                             "QUALIFICATION_CASE": case}
+                             "HOSTED_RELEASE_DRY_RUN": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                             "GITHUB_REF_TYPE": "branch", "GITHUB_REF": "refs/heads/fixture", "GITHUB_SHA": "a" * 40,
+                             "MODE": "", "TAG": "", "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION)}
+                record = write_deb_qualification(runner, self.env, arch)
+                expected_error = {
+                    "wrong-deb": "candidate packages", "wrong-attempt": "metadata", "missing-row": "four unique",
+                    "regression": "Ubuntu regression", "wrong-skip": "debian-upgrade row", "wrong-image": "ubuntu-fresh row",
+                }
+                if case == "wrong-deb":
+                    record["candidate"]["deb_sha256"] = "b" * 64
+                elif case == "wrong-attempt":
+                    record["github_run_attempt"] = 1
+                elif case == "missing-row":
+                    record["rows"].pop()
+                elif case == "regression":
+                    record["regression"]["status"] = "failure"
+                elif case == "wrong-skip":
+                    record["rows"][-1]["status"] = "pass"
+                elif case == "wrong-image":
+                    record["rows"][0]["image"] = "docker.io/library/ubuntu@sha256:" + "0" * 64
+                (runner / receipt.DEB_QUALIFICATION).write_text(json.dumps(record))
                 result = self.invoke("build-hosted.sh", "deb", success=case == "pass")
-                evidence = work / "debian-evidence" / "qualification.json"
-                self.assertTrue(evidence.is_file())
-                files = {path.name for path in handoff.iterdir()}
-                expected = {tar.name, sums.name}
+                self.assertFalse((handoff / receipt.RECEIPT).exists())
                 if case == "pass":
-                    deb = handoff / "rex-ox_1.2.3-1_amd64.deb"
-                    expected |= {deb.name, f"{deb.name}.sha256", evidence.name}
-                    self.assertEqual((handoff / evidence.name).read_bytes(), evidence.read_bytes())
-                    self.assertEqual(deb.read_bytes(), b"wrapped candidate")
+                    _, limits = receipt.handoff_limits({"version": "1.2.3", "arch": arch}, reading=False)
+                    self.assertEqual(limits.keys(), {path.name for path in handoff.iterdir()})
+                    self.assertEqual((handoff / receipt.DEB_QUALIFICATION).read_bytes(),
+                                     (runner / receipt.DEB_QUALIFICATION).read_bytes())
+                    self.assertEqual((handoff / deb).read_bytes(), b"wrapped candidate")
                 else:
-                    self.assertIn("Expected all four Ubuntu 24.04 and Debian 13 qualification rows", result.stderr)
-                self.assertEqual(files, expected)
+                    self.assertIn(expected_error[case], result.stderr)
 
 
 class DebBaselineTests(ScratchTest):
@@ -943,23 +1046,24 @@ class PrepareManifestsTests(HandoffTest):
         if message:
             self.assertIn(message, result.stderr)
 
-    def test_all_three_manifests_bind_all_four_packages_and_keep_handoffs_unchanged(self):
+    def test_all_four_manifests_bind_all_six_packages_and_keep_handoffs_unchanged(self):
         snapshot = {path: path.read_bytes() for directory in (self.x86, self.arm) for path in directory.iterdir()}
         archives = {path: path.read_bytes() for path in (self.x86_download, self.arm_download)}
         self.prepare()
         self.assertEqual(self.manifests.stat().st_mode & 0o777, 0o700)
         x86, arm = (f"rex-ox-1.2.3-linux-{arch}.manifest-v1.json" for arch in ("x86_64", "aarch64"))
         deb = "rex-ox-1.2.3-linux-amd64.deb-manifest-v1.json"
-        names = {"x86": x86, "arm": arm, "deb": deb}
+        names = {"x86": x86, "arm": arm, "deb": deb, "arm-deb": ARM_DEB_MANIFEST}
         staged_summary = self.manifests / "summary.md"
         self.assertEqual({file.name for file in self.manifests.iterdir()}, set(names.values()) | {staged_summary.name})
         self.assertEqual({path: path.read_bytes() for directory in (self.x86, self.arm) for path in directory.iterdir()},
                          snapshot)
         self.assertEqual({path: path.read_bytes() for path in archives}, archives)
         fields = self.output.read_text().splitlines()
-        outputs = dict(line.split("=", 1) for line in fields[:3])
-        self.assertEqual(fields[3], "files<<MANIFEST_FILES")
-        self.assertEqual(set(fields[4:-1]), {str(self.manifests / name) for name in names.values()})
+        outputs = dict(line.split("=", 1) for line in fields[:4])
+        self.assertEqual(set(outputs), {f"{key}-manifest-sha" for key in names})
+        self.assertEqual(fields[4], "files<<MANIFEST_FILES")
+        self.assertCountEqual(fields[5:-1], [str(self.manifests / name) for name in names.values()])
         self.assertEqual(fields[-1], "MANIFEST_FILES")
         self.assertFalse(self.summary.exists())
         summary = staged_summary.read_text()
@@ -975,15 +1079,19 @@ class PrepareManifestsTests(HandoffTest):
             self.assertEqual(outputs[f"{key}-manifest-sha"], digest)
             self.assertIn(f"`{name}` | `{digest}`", summary)
             documents[key] = json.loads(raw)
-        x86_tar, rpm = documents["x86"]["assets"]
-        arm_tar, = documents["arm"]["assets"]
-        deb_asset = documents["deb"]["asset"]
-        for directory, record, kind, floor in ((self.x86, x86_tar, "tar", "2.38"), (self.x86, rpm, "rpm", "2.38"),
-                                                  (self.arm, arm_tar, "tar", "2.39"),
-                                                  (self.x86, deb_asset, "deb", "2.38")):
-            self.assertEqual(record["sha256"], hashlib.sha256(snapshot[directory / record["name"]]).hexdigest())
-            self.assertEqual((record["kind"], record["min_glibc"]), (kind, floor))
-        self.assertEqual(documents["deb"]["tar_sha256"], x86_tar["sha256"])
+        for directory, key, deb_key, floor, arch, deb_arch in (
+                (self.x86, "x86", "deb", "2.38", "x86_64", "amd64"),
+                (self.arm, "arm", "arm-deb", "2.39", "aarch64", "arm64")):
+            tar, rpm = documents[key]["assets"]
+            deb_document = documents[deb_key]
+            self.assertEqual((documents[key]["arch"], deb_document["arch"]), (arch, deb_arch))
+            for record, kind, name in (
+                    (tar, "tar", f"rex-ox-1.2.3-linux-{arch}.tar.gz"),
+                    (rpm, "rpm", f"rex-ox-1.2.3-1.{arch}.rpm"),
+                    (deb_document["asset"], "deb", f"rex-ox_1.2.3-1_{deb_arch}.deb")):
+                self.assertEqual((record["kind"], record["name"], record["min_glibc"]), (kind, name, floor))
+                self.assertEqual(record["sha256"], hashlib.sha256(snapshot[directory / name]).hexdigest())
+            self.assertEqual(deb_document["tar_sha256"], tar["sha256"])
         self.prepare(success=False, message="already exists")
         self.assertEqual(self.output.read_text().splitlines(), fields)
         self.assertEqual(staged_summary.read_text(), summary)
@@ -1013,14 +1121,21 @@ class PrepareManifestsTests(HandoffTest):
         x86, arm = self.x86_download.parent, self.arm_download.parent
         self.prepare(arm, x86, self.manifests, success=False)
         self.prepare(x86, self.temp / "missing", self.manifests, success=False)
-        for name in ("rex-ox-1.2.3-linux-aarch64.tar.gz", "SHA256SUMS-aarch64"):
+        for name in ("rex-ox-1.2.3-linux-aarch64.tar.gz", "SHA256SUMS-aarch64",
+                     "rex-ox-1.2.3-1.aarch64.rpm", "rex-ox-1.2.3-1.aarch64.rpm.sha256",
+                     "rex-ox_1.2.3-1_arm64.deb", "rex-ox_1.2.3-1_arm64.deb.sha256", receipt.DEB_QUALIFICATION):
             with self.subTest(name=name):
                 path = self.arm / name
                 data = path.read_bytes()
-                path.write_bytes(b"f" + data[1:])
+                message = "does not match its package"
+                if name == receipt.DEB_QUALIFICATION:
+                    path.write_bytes(data.replace(b'"execution": "native"', b'"execution": "emulated"'))
+                    message = "Invalid metadata in the Debian qualification record"
+                else:
+                    path.write_bytes(b"f" + data[1:])
                 changed = self.archive(self.arm, self.arm_download)
                 self.prepare(success=False, message="does not match the build job's artifact digest")
-                self.prepare(success=False, message="does not match its package", ARM_DIGEST=changed)
+                self.prepare(success=False, message=message, ARM_DIGEST=changed)
                 path.write_bytes(data)
         self.assertFalse(self.manifests.exists())
         self.assertFalse(self.output.exists())
@@ -1236,8 +1351,10 @@ class SigningTests(ScratchTest):
             "X86": (manifest_name("1.2.3", "x86_64"), encode_manifest(
                 **common, arch="x86_64", digests={"tar": "1" * 64, "rpm": "2" * 64})),
             "ARM": (manifest_name("1.2.3", "aarch64"), encode_manifest(
-                **common, arch="aarch64", digests={"tar": "3" * 64})),
+                **common, arch="aarch64", digests={"tar": "3" * 64, "rpm": "5" * 64})),
             "DEB": (deb_manifest_name("1.2.3"), encode_deb_manifest(**common, tar_sha256="1" * 64, sha256="4" * 64)),
+            "ARM_DEB": (ARM_DEB_MANIFEST, encode_deb_manifest(
+                **common, arch="arm64", tar_sha256="3" * 64, sha256="6" * 64)),
         }
         self.env |= {
             "RUNNER_TEMP": str(self.runner), "SIGSTORE_ID_TOKEN": "must-not-be-inherited",
@@ -1316,10 +1433,12 @@ out.chmod(0o500)
     def candidate_jobs(*jobs):
         return json.dumps({"jobs": jobs, "total_count": len(jobs)})
 
-    def make_archive(self, replacements=None, extra=None):
+    def make_archive(self, replacements=None, extra=None, omit=None):
         replacements = replacements or {}
         with ZipFile(self.zip, "w") as archive:
             for label, (name, raw) in self.docs.items():
+                if label == omit:
+                    continue
                 entry = ZipInfo(name)
                 entry.create_system = 3
                 entry.external_attr = 0o100600 << 16
@@ -1351,7 +1470,7 @@ out.chmod(0o500)
             self.assertFalse((self.scratch / "verified").exists())
         return result
 
-    def test_approved_attempt_signs_the_three_bytes_and_never_uploads_unverified_proofs(self):
+    def test_approved_attempt_signs_all_four_manifests_and_never_uploads_unverified_proofs(self):
         self.signing("preflight", success=True)
         path = Path(Path(self.env["GITHUB_OUTPUT"]).read_text().strip().split("=", 1)[1])
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
@@ -1359,8 +1478,8 @@ out.chmod(0o500)
         self.scratch = path
         self.recording = path / "signed"
         result = self.signing("sign", success=True)
-        self.assertEqual(self.recording.read_text().splitlines(),
-                         [f"{hashlib.sha256(raw).hexdigest()}  {name}" for name, raw in self.docs.values()])
+        self.assertCountEqual(self.recording.read_text().splitlines(),
+                              [f"{hashlib.sha256(raw).hexdigest()}  {name}" for name, raw in self.docs.values()])
         self.assertCountEqual(result.stdout.splitlines(),
                               [f"{name}.sigstore.json: Rekor log index: 12345." for name, _ in self.docs.values()])
         for filename in ("sigstore-signing-config.json", "sigstore-trusted-root.json"):
@@ -1373,7 +1492,8 @@ out.chmod(0o500)
                             ("MODE", "release"), ("GITHUB_REF_TYPE", "branch"), ("GITHUB_EVENT_NAME", "push"),
                             ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_REF_PROTECTED", "false"),
                             ("CLEARED_SOURCE", ""), ("SOURCE_ATTEMPT", "1"), ("GITHUB_WORKFLOW_SHA", "b" * 40),
-                            ("CI_RUN", "not-an-id"), ("MANIFEST_ID", "1/other"), ("ARM_MANIFEST_SHA", "foo")):
+                            ("CI_RUN", "not-an-id"), ("MANIFEST_ID", "1/other"), ("ARM_MANIFEST_SHA", "foo"),
+                            ("ARM_DEB_MANIFEST_SHA", ""), ("ARM_DEB_MANIFEST_SHA", "foo")):
             with self.subTest(name=name, value=value):
                 self.signing("preflight", **{name: value})
                 self.signing("sign", **{name: value})
@@ -1424,17 +1544,41 @@ out.chmod(0o500)
 
     def test_wrong_names_extra_file_and_changed_or_swapped_bytes_never_sign(self):
         approved = {key: self.env[key] for key in ("MANIFEST_DIGEST", "ARTIFACT")}
-        self.make_archive({"ARM": self.docs["ARM"][1] + b"\n"})
+        self.make_archive({"ARM_DEB": self.docs["ARM_DEB"][1] + b"\n"})
         self.signing("sign", message="artifact SHA-256", **approved)
         self.signing("sign", message="differs from the approved SHA-256")
-        self.make_archive({"X86": self.docs["ARM"][1]})
+        self.make_archive({"ARM_DEB": self.docs["DEB"][1]})
         self.signing("sign", message="differs from the approved SHA-256")
         self.make_archive(extra="extra.txt")
-        self.signing("sign", message="three approved manifest names")
-        name, raw = self.docs["DEB"]
-        self.docs["DEB"] = (f"../{name}", raw)
+        self.signing("sign", message="only the approved manifest names")
+        self.make_archive(omit="ARM_DEB")
+        self.signing("sign", message="only the approved manifest names")
+        name, raw = self.docs["ARM_DEB"]
+        self.docs["ARM_DEB"] = (f"../{name}", raw)
         self.make_archive()
-        self.signing("sign", message="three approved manifest names")
+        self.signing("sign", message="only the approved manifest names")
+
+    def test_approved_debian_manifest_must_bind_its_tarball_before_signing(self):
+        for key, arch in (("DEB", "amd64"), ("ARM_DEB", "arm64")):
+            original = json.loads(self.docs[key][1])
+            inputs = dict(version=original["version"], commit=self.sha, arch=arch, tar_sha256=original["tar_sha256"],
+                          sha256=original["asset"]["sha256"], min_glibc=original["asset"]["min_glibc"])
+            for changes in ({"tar_sha256": "7" * 64}, {"min_glibc": "2.38"}):
+                with self.subTest(arch=arch, changes=changes):
+                    raw = encode_deb_manifest(**(inputs | changes))
+                    self.make_archive({key: raw})
+                    self.signing("sign", message=f"{arch} Debian manifest does not match its tarball manifest",
+                                 **{f"{key}_MANIFEST_SHA": hashlib.sha256(raw).hexdigest()})
+
+    def test_approved_digests_do_not_allow_legacy_arm_or_swapped_debian_manifests(self):
+        legacy = json.loads(self.docs["ARM"][1])
+        legacy["assets"].pop()
+        for key, raw, message in (
+                ("ARM", json.dumps(legacy).encode(), "does not list the expected packages"),
+                ("ARM_DEB", self.docs["DEB"][1], "does not match the requested release")):
+            with self.subTest(key=key):
+                self.make_archive({key: raw})
+                self.signing("sign", message=message, **{f"{key}_MANIFEST_SHA": hashlib.sha256(raw).hexdigest()})
 
     def test_download_helper_rejects_a_substituted_executable(self):
         self.stub("curl", '''
@@ -1531,8 +1675,9 @@ PY
             proof = sign(raw, self.env) if sign else b"Synthetic fixture proof for " + hashlib.sha256(raw).digest()
             self.manifests[name] = raw
             self.proof_files[self.draft.proofs.proof_name(name)] = proof
-            self.env[f"{label.upper()}_MANIFEST_SHA"] = hashlib.sha256(raw).hexdigest()
-            self.env[f"{label.upper()}_PROOF_SHA"] = hashlib.sha256(proof).hexdigest()
+            prefix = label.upper().replace("-", "_")
+            self.env[f"{prefix}_MANIFEST_SHA"] = hashlib.sha256(raw).hexdigest()
+            self.env[f"{prefix}_PROOF_SHA"] = hashlib.sha256(proof).hexdigest()
         self.write_metadata("MANIFEST", self.manifests)
         self.write_metadata("PROOF", self.proof_files)
         self.expected |= self.manifests | self.proof_files
@@ -1578,7 +1723,7 @@ PY
         }
         jobs = [dict(name=name, run_id=145, run_attempt=2, head_sha=self.approved, status="completed", conclusion="success")
                 for name in ("approved-source", *self.inputs.PACKAGE_JOBS, self.inputs.CANDIDATE_JOB,
-                             self.inputs.SIGN_JOB, self.inputs.PROOF_JOB)]
+                             "Approve and sign the four manifests", self.inputs.PROOF_JOB)]
         self.responses[self.jobs] = {"total_count": len(jobs), "jobs": jobs}
         for identifier, digest, name in self.inputs.artifact_bindings(self.env, signed=True).values():
             self.responses[f"{actions}/artifacts/{identifier}"] = dict(id=identifier, name=name, expired=False,
@@ -1727,9 +1872,9 @@ class DraftTests(DraftFixture):
             self.write()
         self.assertIn("draft release ID 601", stdout.getvalue())
         self.assertEqual(set(self.uploads), set(self.expected))
-        self.assertEqual(len(self.requests), 43)  # 15 POSTs and 14 asset GETs with redirects.
-        self.assertEqual(len(self.uploads), 14)
-        self.assertCountEqual(self.requests[15::2], [
+        self.assertEqual(len(self.uploads), RELEASE_ATTACHMENTS)
+        self.assertEqual(len(self.requests), 1 + 3 * RELEASE_ATTACHMENTS)  # Create, then upload and read back via redirect.
+        self.assertCountEqual(self.requests[1 + RELEASE_ATTACHMENTS::2], [
             ("GET", self.api.API, f"/{self.api.RELEASES}/assets/{record['id']}") for record in self.uploads.values()
         ])
         release = self.responses[f"{self.api.RELEASES}/{self.draft_id}"]
@@ -1758,17 +1903,23 @@ class DraftTests(DraftFixture):
                      "keep the file unchanged between verification and installation",
                      "sh install-release.sh --verify-only v1.2.3 /absolute/path/to/downloads tar",
                      'sh install-release.sh --verify-only v1.2.3 "$directory" rpm &&\n'
-                     '    sudo dnf install "$directory/rex-ox-1.2.3-1.x86_64.rpm"',
+                     '    sudo dnf install "$directory/rex-ox-1.2.3-1.$(uname -m).rpm"',
                      'sh install-release.sh --verify-only v1.2.3 "$directory" deb &&\n'
-                     '    sudo apt install "$directory/rex-ox_1.2.3-1_amd64.deb"',
+                     '    sudo apt install "$directory/rex-ox_1.2.3-1_$(dpkg --print-architecture).deb"',
                      "| Package | File (`PACKAGE`) | Signed manifest (`MANIFEST`) |\n|---|---|---|\n",
                      "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `rex-ox-1.2.3-linux-x86_64.manifest-v1.json` |",
                      "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `rex-ox-1.2.3-linux-aarch64.manifest-v1.json` |",
+                     "| `rex-ox-1.2.3-1.aarch64.rpm` | `rex-ox-1.2.3-linux-aarch64.manifest-v1.json` |",
+                     f"| `rex-ox_1.2.3-1_arm64.deb` | `{ARM_DEB_MANIFEST}` |",
                      "GitHub CLI 2.102.0 or later", "gh release verify-asset v1.2.3 PACKAGE --repo zzwong/rex-ox",
                      "gh attestation verify PACKAGE --repo zzwong/rex-ox "
                      "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3",
                      "Neither replaces the signed manifest check or authenticates the installer or release notes"):
             self.assertIn(text, notes)
+        self.assertIn("| Fedora AArch64 RPM | 2.39 | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |", notes)
+        self.assertIn("| arm64 Debian package | 2.39 | Fresh install on Ubuntu 24.04 and Debian 13; "
+                      "package regression checks on Ubuntu 24.04 |", notes)
+        self.assertIn(f"The arm64 Debian upgrade checks were skipped. {ARM_DEB_SKIP_REASON}", notes)
         self.assertEqual([line for line in notes.splitlines() if line.startswith("curl ")], [
             'curl -q --proto \'=https\' --tlsv1.2 -fO '
             '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/scripts/install-release.sh"',
@@ -1778,7 +1929,7 @@ class DraftTests(DraftFixture):
                      "sigstore-policy-v1.json", "release authority", "trust record"):
             self.assertNotIn(text, notes)
         summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
-        self.assertIn("Read-back passed for all 14 attachments", summary)
+        self.assertIn(f"Read-back passed for all {RELEASE_ATTACHMENTS} attachments", summary)
         self.assertIn("After publishing, confirm `.immutable` is `true` and run `gh release verify` for the exact tag", summary)
         self.assertIn(release["html_url"], summary)
 
@@ -1885,9 +2036,13 @@ class DraftTests(DraftFixture):
         attempt = "The release workflow run, source or current attempt changed"
         proof = self.inputs.ENDPOINT + "/actions/artifacts/444"
         artifact = "The proof artifact is missing or differs from the verified run, attempt or digest"
+        jobs = self.responses[self.jobs]["jobs"]
         for route, change, message in (
             (self.runs, {"run_attempt": 1}, attempt), (self.runs, {"head_sha": "f" * 40}, attempt),
-            (self.jobs, {"jobs": self.responses[self.jobs]["jobs"][:-1], "total_count": 5},
+            (self.jobs, {"jobs": jobs[:-1], "total_count": len(jobs) - 1},
+             "All release prerequisites must pass on this attempt"),
+            (self.jobs, {"jobs": [job | {"name": "Approve and sign the three manifests"}
+                                  if job["name"] == "Approve and sign the four manifests" else job for job in jobs]},
              "All release prerequisites must pass on this attempt"),
             (self.ci, {"run_attempt": 5}, "The admitted tag CI run and attempt must still be current and successful"),
             (self.environ, {"can_admins_bypass": True}, "Check that release-draft requires one user reviewer, blocks admin bypass"),
@@ -1910,27 +2065,29 @@ class DraftTests(DraftFixture):
             self.write()
         self.assertEqual(self.requests, [])
         self.stage_handoffs()
-        location = self.scratch / "downloads/x86/files.zip"
-        with ZipFile(location, "r") as archive:
-            files = [(entry, archive.read(entry.filename)) for entry in archive.infolist() if not entry.filename.endswith(".deb")]
-        with ZipFile(location, "w") as archive:
-            for entry, raw in files:
-                archive.writestr(entry, raw)
-        self.refused("Wrong package file set", X86_DIGEST=receipt.sha256(location))
-        for variant in ("missing proof", "wrong proof", "changed manifest"):
+        location = self.scratch / "downloads/arm/files.zip"
+        with ZipFile(location) as archive:
+            files = {name: archive.read(name) for name in archive.namelist() if name != "rex-ox_1.2.3-1_arm64.deb"}
+        self.write_archive(location, files)
+        self.refused("Wrong package file set", ARM_DIGEST=receipt.sha256(location))
+        proof = self.draft.proofs.proof_name(ARM_DEB_MANIFEST)
+        for variant, message in (
+                ("missing proof", "only the approved proof names"), ("changed proof", "signing job's digest"),
+                ("rehashed proof", "fixture proof"), ("changed manifest", "regenerated manifest")):
             with self.subTest(variant=variant):
                 self.stage_handoffs()
-                proof = next(name for name in self.proof_files if "aarch64" in name)
                 if variant == "changed manifest":
-                    self.write_metadata("MANIFEST", self.manifests | {next(iter(self.manifests)): b"different"})
+                    self.write_metadata("MANIFEST", self.manifests | {ARM_DEB_MANIFEST: b"different"})
                 else:
                     new_proofs = dict(self.proof_files)
-                    del new_proofs[proof]
-                    if variant == "wrong proof":
+                    if variant == "missing proof":
+                        del new_proofs[proof]
+                    else:
                         new_proofs[proof] = b"fake proof"
-                        self.env["ARM_PROOF_SHA"] = hashlib.sha256(b"fake proof").hexdigest()
+                        if variant == "rehashed proof":
+                            self.env["ARM_DEB_PROOF_SHA"] = hashlib.sha256(b"fake proof").hexdigest()
                     self.write_metadata("PROOF", new_proofs)
-                self.refused("archive must contain|proof differs|fixture proof|regenerated manifest")
+                self.refused(message)
 
     def test_rechecks_live_tag_and_ci_before_listing_releases(self):
         self.check()
@@ -1997,7 +2154,7 @@ class DraftTests(DraftFixture):
         name = next(iter(self.uploads))
         identifier = self.uploads[name]["id"]
         self.assertIn(("GET", self.api.API, f"/{self.api.RELEASES}/assets/{identifier}"), self.requests)
-        self.assertEqual(len(self.requests), 43)
+        self.assertEqual(len(self.requests), 1 + 3 * RELEASE_ATTACHMENTS)
 
     def test_read_back_refuses_a_tag_moved_during_upload(self):
         self.check()
@@ -2009,7 +2166,7 @@ class DraftTests(DraftFixture):
         self.change_readback = move_tag
         with self.assertRaisesRegex(ValueError, "Draft 601 did not pass read-back.*live tag"):
             self.write()
-        self.assertEqual(len(self.requests), 43)
+        self.assertEqual(len(self.requests), 1 + 3 * RELEASE_ATTACHMENTS)
         self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
 
     def test_source_check_timeout_after_upload_names_draft_and_forbids_retry(self):
@@ -2025,7 +2182,7 @@ class DraftTests(DraftFixture):
                 ValueError, "Draft 601 did not pass read-back. Do not retry or publish it.*live tag") as error:
             self.write()
         self.assertNotIn("fixture-token", str(error.exception))
-        self.assertEqual(sum(method == "POST" for method, *_ in self.requests), 15)
+        self.assertEqual(sum(method == "POST" for method, *_ in self.requests), 1 + RELEASE_ATTACHMENTS)
         self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
 
     def test_initial_summary_failure_names_draft_and_stops_before_uploads(self):
@@ -2041,7 +2198,7 @@ class DraftTests(DraftFixture):
                 ValueError, "Draft 601.*Do not retry or publish it") as error:
             self.write()
         self.assertNotIn("fixture-token", str(error.exception))
-        self.assertEqual(sum(method == "POST" for method, *_ in self.requests), 15)
+        self.assertEqual(sum(method == "POST" for method, *_ in self.requests), 1 + RELEASE_ATTACHMENTS)
         self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
 
     def test_generic_cli_error_does_not_suggest_retrying_a_write_step(self):
@@ -2063,7 +2220,7 @@ class DraftTests(DraftFixture):
             self.change_readback = change
             with self.assertRaisesRegex(ValueError, message):
                 self.write()
-            self.assertEqual(len(self.requests), 15)
+            self.assertEqual(len(self.requests), 1 + RELEASE_ATTACHMENTS)
             self.assertNotIn("Read-back passed", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
 
     def test_read_back_refuses_bytes_that_differ_at_the_same_size(self):

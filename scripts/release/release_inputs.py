@@ -18,7 +18,7 @@ PACKAGES = {"X86": "linux-x86_64", "ARM": "linux-aarch64"}
 METADATA = {"MANIFEST": "linux-manifests", "PROOF": "linux-manifest-proofs"}
 PACKAGE_JOBS = ("package-x86_64", "package-aarch64")
 CANDIDATE_JOB = "Verify packages and prepare unsigned manifests"
-SIGN_JOB = "Approve and sign the three manifests"
+SIGN_JOB = "Approve and sign the four manifests"
 PROOF_JOB = "Verify signed release inventory"
 
 
@@ -63,7 +63,7 @@ def artifact_bindings(env, *, signed):
     fields(env, (f"{prefix}_DIGEST" for prefix in prefixes), DIGEST)
     fields(env, ("X86_RECEIPT", "ARM_RECEIPT"), DIGEST)
     if signed:
-        fields(env, (f"{arch}_{kind}_SHA" for arch in ("X86", "ARM", "DEB") for kind in ("MANIFEST", "PROOF")), DIGEST)
+        fields(env, (f"{arch}_{kind}_SHA" for arch in ("X86", "ARM", "DEB", "ARM_DEB") for kind in ("MANIFEST", "PROOF")), DIGEST)
     return {prefix: (int(env[f"{prefix}_ID"]), env[f"{prefix}_DIGEST"], f"{name}-{env['SOURCE_SHA']}-attempt-{attempt}")
             for prefix, name in prefixes.items()}
 

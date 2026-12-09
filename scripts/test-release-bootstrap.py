@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Check the committed installer, certificate claim selection and download policy."""
 
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from datetime import datetime, timezone
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -202,6 +203,74 @@ class BootstrapTests(unittest.TestCase):
                     patch.object(module, "check_glibc", side_effect=AssertionError("unexpected glibc check")):
                 with module.package(TAG, self.directory, kind, online=False) as (_, _, record, _, _, _):
                     self.assertEqual(record, asset)
+
+    def test_offline_arm_verification_uses_only_arm_packages_and_manifests(self):
+        module = self.load_installer()
+        version = TAG[1:]
+        scratch = self.directory / "scratch"
+        scratch.mkdir(mode=0o700)
+        proof = json.dumps({
+            "mediaType": verify.BUNDLE_TYPE, "messageSignature": {}, "verificationMaterial": {
+                "certificate": {}, "tlogEntries": [{
+                    "kindVersion": {"kind": "hashedrekord", "version": "0.0.1"},
+                    "inclusionProof": {"checkpoint": {"envelope": "fixture"}},
+                    "inclusionPromise": {"signedEntryTimestamp": "fixture"},
+                }],
+            },
+        }).encode()
+        cases = (
+            ("rpm", "aarch64", "x86_64", "rex-ox-9.0.1-linux-{}.manifest-v1.json", "rex-ox-9.0.1-1.{}.rpm"),
+            ("deb", "arm64", "amd64", "rex-ox-9.0.1-linux-{}.deb-manifest-v1.json", "rex-ox_9.0.1-1_{}.deb"),
+        )
+
+        def write_fixture(kind, arch, metadata, filename):
+            body = f"{arch} {kind} fixture".encode()
+            digest = sha256(body).hexdigest()
+            common = dict(version=version, arch=arch, commit=COMMIT, min_glibc="99.0")
+            if kind == "rpm":
+                signed = module.manifest.encode_manifest(**common, digests={"tar": "b" * 64, "rpm": digest})
+            else:
+                signed = module.manifest.encode_deb_manifest(**common, tar_sha256="b" * 64, sha256=digest)
+            (self.directory / metadata).write_bytes(signed)
+            (self.directory / (metadata + ".sigstore.json")).write_bytes(proof)
+            (self.directory / filename).write_bytes(body)
+            return signed
+
+        with (patch.object(module.platform, "machine", return_value="aarch64"),
+              patch.object(module.platform, "system", return_value="Linux"),
+              patch.object(module.verify, "datetime", ReviewWindow),
+              patch.object(module.verify, "pinned_cosign", return_value=nullcontext(scratch / "cosign")),
+              patch.object(module.verify, "production_commit", return_value=COMMIT),
+              patch.object(module.verify, "_verify_blob_signature") as authenticate,
+              patch.object(module, "download", side_effect=AssertionError("unexpected download")),
+              patch.object(module.ownership, "install_roots", side_effect=AssertionError("unexpected install roots")),
+              patch.object(module, "check_glibc", side_effect=AssertionError("unexpected glibc check"))):
+            for kind, arm, x86, metadata, filename in cases:
+                with self.subTest(kind=kind):
+                    args = ["--verify-only", TAG, str(self.directory), kind, "--snapshot-dir", str(scratch)]
+                    foreign = write_fixture(kind, x86, metadata.format(x86), filename.format(x86))
+                    authenticate.reset_mock()
+                    with self.assertRaises(FileNotFoundError) as missing:
+                        module.main(args)
+                    self.assertEqual(Path(missing.exception.filename).name, metadata.format(arm))
+                    authenticate.assert_not_called()
+
+                    name = filename.format(arm)
+                    signed = write_fixture(kind, arm, metadata.format(arm), name)
+                    with redirect_stdout(StringIO()) as output:
+                        module.main(args)
+                    self.assertEqual(output.getvalue(), f"Verified {name}\n")
+                    authenticate.assert_called_once()
+                    self.assertEqual(authenticate.call_args.args[:2], (signed, proof))
+
+                    manifest = self.directory / metadata.format(arm)
+                    manifest.write_bytes(foreign)
+                    with self.assertRaisesRegex(ValueError, "signed release details do not match"):
+                        module.main(args)
+                    manifest.write_bytes(signed)
+                    (self.directory / name).write_bytes(b"changed package bytes")
+                    with self.assertRaisesRegex(ValueError, "asset digest does not match"):
+                        module.main(args)
 
     def test_rpm_distinguishes_absent_paths_from_database_errors(self):
         name = Path("/example/bin/rex-gui")

@@ -165,13 +165,13 @@ commit SHA.
        -f mode=rehearse -f sha="$sha"
    ```
 4. Complete the [signing review](#review-the-build-and-approve-signing).
-   Check the emitted bundle format and require verification of all three
+   Check the emitted bundle format and require verification of all four
    proofs. If signing fails, check the log and, if present, the five-day
    `unverified-rehearsal-bundles-<sha>-attempt-<N>` diagnostic artifact.
    It is not a release proof. If the bundle format changes, stop and
    qualify support on both native targets before enabling release signing.
 5. Require **Verify signed release inventory** to show the proposed notes
-   and all 14 attachments. Require **Qualify the native x86-64 recipient**,
+   and all 20 attachments. Require **Qualify the native x86-64 recipient**,
    **Qualify the native AArch64 recipient**, and
    **Report complete release installer rehearsal** to pass for the same
    inventory and attempt. Both native jobs check the committed installer
@@ -185,8 +185,8 @@ commit SHA.
    source, system Python with `cryptography`, and the
    [pinned Cosign](#installing-a-binary-release). Download the unsigned
    manifest artifact and verified proof artifact. Set `manifests` to a
-   directory containing only the three manifests and `proofs` to another
-   containing only their three bundles. Set `version` from the reviewed
+   directory containing only the four manifests and `proofs` to another
+   containing only their four bundles. Set `version` from the reviewed
    workspace and use the `tag` and `sha` you dispatched:
 
    ```sh
@@ -209,27 +209,32 @@ commit SHA.
 Use this review in both modes:
 
 1. Check that `package-x86_64` and `package-aarch64` built fresh on native
-   Ubuntu 24.04 runners and finished in the same attempt. The x86-64 job
-   qualifies its tarball, Fedora 44 RPM and amd64 Debian package. The
-   AArch64 job qualifies its tarball. Both tarballs exercise Rex Server
-   1.0.1 at r31; AArch64 also tests with a
-   client cap at r20. The Debian gate requires fresh install and upgrade
-   rows on Ubuntu 24.04 and Debian 13 plus an Ubuntu regression check.
-   It binds the exact x86-64 tarball and `.deb` digests to those results.
-   The upgrade baseline is the pinned published release. The candidate's
-   verifier checks both baseline packages offline with pinned Cosign and
-   Sigstore trust. Check that `qualification.json` names the pinned tag
-   and records the pinned package digests.
+   Ubuntu 24.04 runners and finished in the same attempt. Each job tests
+   the native tarball and wraps those same clients in the RPM and `.deb`.
+   Both tarballs exercise Rex Server 1.0.1 at r31. AArch64 also tests with
+   a client cap at r20. On Fedora 44, the RPM check installs the package,
+   runs both clients against Rex Server 1.0.1 and removes the package.
+   The Debian gate requires fresh installs on Ubuntu 24.04 and Debian 13
+   plus an Ubuntu regression check on each architecture. It binds the
+   tarball and `.deb` digests to each result.
+
+   On amd64, the gate also requires upgrades on both guests. The verifier
+   checks the baseline tarball and `.deb` offline with pinned Cosign and
+   Sigstore trust. Check that the amd64 `qualification.json` names the
+   pinned tag and records both pinned package digests. There is no
+   published arm64 baseline for the first release with these packages.
+   Check that the arm64 record has no baseline and skips only the upgrade
+   on each guest, with the reason `No published arm64 Debian upgrade baseline.`
 2. Review **Verify packages and prepare unsigned manifests**. Check the
    tag, full source and workflow SHAs, tag CI and build attempts, qualifying
-   jobs, artifact IDs and the three manifest SHA-256 digests. Each package
-   handoff binds the source, attempts and file digests in a receipt. The
-   x86-64 handoff also binds `qualification.json`.
-3. Approve **Approve and sign the three manifests** only for that run
+   jobs, artifact IDs and the four manifest SHA-256 digests. Each package
+   handoff binds the source, attempts and file digests in a receipt,
+   including the digest of its `qualification.json`.
+3. Approve **Approve and sign the four manifests** only for that run
    attempt and those digests. The job rechecks the inputs, signs the
    exact manifest bytes with GitHub Actions OIDC and Sigstore's public
    transparency log, then verifies the proofs with pinned trust. It
-   attests build provenance for the four package digests from the verified
+   attests build provenance for the six package digests from the verified
    manifests. It does not download or rebuild the packages.
 
 If a job fails or an artifact expires, do not combine attempts or rerun
@@ -237,11 +242,19 @@ signing alone. Start a new dispatch and review and approve again. If tag
 CI was rerun, wait for both jobs to pass on its new current attempt before
 that dispatch. If the source changes, use a new tag; for a version tag,
 choose a new version. When `LINUX_CANDIDATE_PUBLIC_REF` matches the
-candidate, a failed x86-64 run can leave Debian failure logs in
-`linux-x86_64-debian-failure-attempt-<N>` for five days.
+candidate, a failed build can leave Debian failure logs in
+`linux-<arch>-debian-failure-attempt-<N>` for five days.
 
 If the baseline download or verification fails, the build stops. The
 workflow does not fall back to a baseline built from source.
+
+The receipts and manifests keep their v1 formats. Both candidate receipts
+now require a tarball, RPM, `.deb` and Debian qualification record. The
+arm64 `.deb` uses its own Debian manifest. The AArch64 RPM uses the
+AArch64 tarball manifest, which now lists both packages. The workflow
+checks that each Debian manifest names the SHA-256 of the matching tarball.
+The exact-tag installer can still read older, signed AArch64 manifests
+that list only the tarball.
 
 ## Publish a signed binary release
 
@@ -289,15 +302,14 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    change, stop rather than editing an unreviewed draft.
 3. Require **Qualify the native x86-64 recipient** and **Qualify the
    native AArch64 recipient** to pass for this attempt and inventory.
-   The x86-64 recipient verifies its tarball, RPM and `.deb`; AArch64
-   verifies its tarball. Both install the tarball from the local handoff
-   with networking disabled. The native jobs do not install the RPM or
-   `.deb`; the package jobs cover those installs. Approve **Approve and
+   Each recipient verifies its native tarball, RPM and `.deb`, then
+   installs the tarball from the local handoff with networking disabled.
+   The package jobs cover RPM and `.deb` installs. Approve **Approve and
    create a Linux release draft** only after both recipient jobs pass.
 4. Wait for successful read-back before opening the draft. The job
-   downloads and hashes all 14 attachments by ID. The attachment set is
-   two tarballs, one RPM, one `.deb`, four single-package checksum files,
-   three manifests and three Sigstore bundles. GitHub's source links are
+   downloads and hashes all 20 attachments by ID. The attachment set is
+   two tarballs, two RPMs, two `.deb` packages, six single-package checksum
+   files, four manifests and four Sigstore bundles. GitHub's source links are
    separate. The draft has no installer, receipts or build evidence.
 5. Check the live tag, draft state, title, notes and all assets against
    the reviewed summary. With authenticated GitHub CLI access, set
@@ -351,8 +363,8 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    download instructions. On clean x86-64 and AArch64 systems without
    GitHub credentials, download the installer from the tag and run
    `sh install-release.sh "$tag"` into empty roots. Then run
-   `sh install-release.sh --status` with the same roots. On x86-64, also
-   download the RPM and `.deb` with their manifests and bundles and run
+   `sh install-release.sh --status` with the same roots. On each architecture, also download the native RPM
+   and `.deb` with their manifests and bundles and run
    the [offline verification checks](#verify-a-sigstore-release-offline)
    without installing the packages. Hold the announcement if any check
    fails. GitHub's release attestation covers the tag and assets, not the
@@ -404,6 +416,11 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    directory with `rm -rf -- "$scratch"`. The new pin requires a new
    rehearsal on a commit with a newer workspace version.
 
+   After publishing the first arm64 `.deb`, add an arm64 baseline in the
+   same follow-up. Take its pins from the signed arm64 `.deb` and AArch64
+   tarball manifests. Verify those packages with native Cosign and require
+   upgrade checks in both arm64 guests for the next release.
+
 ### If draft creation fails
 
 An interruption can leave a draft with missing attachments. Use the
@@ -426,9 +443,11 @@ for one tag, but that does not prevent writes outside the workflow.
 
 The [README installer](../README.md#install) needs `curl` and `jq`. It
 installs the latest release, or the exact tag you pass with
-`sh -s -- --version vX.Y.Z` in place of `sh`. Pass `--tarball` the same way
-to choose a per-user install. Fedora Atomic uses a tarball by default.
-Tarball installs need the runtime libraries listed below. Run the same
+`sh -s -- --version vX.Y.Z` in place of `sh`. On Ubuntu, Debian and
+Fedora, the installer selects the native package. It falls back to a
+per-user tarball on AArch64 releases without that package. Pass `--tarball`
+the same way to choose a per-user install. Fedora Atomic uses a tarball
+by default. Tarball installs need the runtime libraries listed below. Run the same
 command with the same install roots to upgrade. If both installed clients
 already match the requested version, the installer skips the download.
 Close both clients before upgrading a tarball install. The installer
@@ -556,7 +575,9 @@ directory=/absolute/path/to/downloads
 | x86-64 tarball | `rex-ox-X.Y.Z-linux-x86_64.tar.gz` | `rex-ox-X.Y.Z-linux-x86_64.manifest-v1.json` |
 | AArch64 tarball | `rex-ox-X.Y.Z-linux-aarch64.tar.gz` | `rex-ox-X.Y.Z-linux-aarch64.manifest-v1.json` |
 | Fedora 44 x86-64 RPM | `rex-ox-X.Y.Z-1.x86_64.rpm` | `rex-ox-X.Y.Z-linux-x86_64.manifest-v1.json` |
+| Fedora 44 AArch64 RPM | `rex-ox-X.Y.Z-1.aarch64.rpm` | `rex-ox-X.Y.Z-linux-aarch64.manifest-v1.json` |
 | Ubuntu 24.04 or Debian 13 amd64 package | `rex-ox_X.Y.Z-1_amd64.deb` | `rex-ox-X.Y.Z-linux-amd64.deb-manifest-v1.json` |
+| Ubuntu 24.04 or Debian 13 arm64 package | `rex-ox_X.Y.Z-1_arm64.deb` | `rex-ox-X.Y.Z-linux-arm64.deb-manifest-v1.json` |
 
 Use the installer and prerequisites above. Use three regular files and
 an absolute directory path without symlinks or `..`. You or root must own
@@ -576,12 +597,12 @@ manager installs it:
 
 ```sh
 sh install-release.sh --verify-only "$tag" "$directory" rpm &&
-    sudo dnf install "$directory/rex-ox-${version}-1.x86_64.rpm"
+    sudo dnf install "$directory/rex-ox-${version}-1.$(uname -m).rpm"
 ```
 
 ```sh
 sh install-release.sh --verify-only "$tag" "$directory" deb &&
-    sudo apt install "$directory/rex-ox_${version}-1_amd64.deb"
+    sudo apt install "$directory/rex-ox_${version}-1_$(dpkg --print-architecture).deb"
 ```
 
 The package manager can need network access to install dependencies. It
@@ -675,7 +696,7 @@ install from known-compromised bytes.
   notes, including X11 in containers. It does not qualify Wayland,
   hardware rendering, broader distribution support or reproducible builds.
   The measured glibc floor describes the clients. The package managers
-  also enforce system dependencies. There is no AArch64 RPM or `.deb`.
+  also enforce system dependencies.
 - If a release lists the x86-64 tarball, its signed manifest, and its
   Sigstore bundle, the [local Nix recipe](../packaging/nix/README.md) can
   use them as inputs. Signed-input and signed-release desktop

@@ -142,7 +142,8 @@ verify_integrity() {
 }
 
 snapshot_app_libraries() {
-    local inventory=$1 package path digest paths
+    local inventory=$1 package path digest paths arch
+    arch=$(dpkg --print-architecture)
     while IFS= read -r package; do
         paths=$(dpkg-query -L -- "$package")
         while IFS= read -r path; do
@@ -153,7 +154,7 @@ snapshot_app_libraries() {
             [[ -f $path && ! -L $path ]] || continue
             path=$(realpath -e -- "$path")
             digest=$(sha256sum -- "$path")
-            printf '%s\t%s\t%s\n' "${package%:amd64}" "${digest%% *}" "$path"
+            printf '%s\t%s\t%s\n' "${package%:"$arch"}" "${digest%% *}" "$path"
         done <<< "$paths"
     done < <(awk -F '\t' '$3 == "install ok installed" {print $1}' "$inventory")
 }

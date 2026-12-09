@@ -7,8 +7,11 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
     fail 'Use a fresh Podman guest with --network=none.'
 # shellcheck disable=SC1091
 . /etc/os-release
-[[ $ID == ubuntu && $VERSION_ID == 24.04 && $(dpkg --print-architecture) == amd64 ]] ||
-    fail 'Use the pinned Ubuntu 24.04 amd64 guest.'
+arch=$(uname -m) deb_arch=$(dpkg --print-architecture)
+case "$ID:$VERSION_ID:$deb_arch:$arch" in
+    ubuntu:24.04:amd64:x86_64|ubuntu:24.04:arm64:aarch64) ;;
+    *) fail 'Use the pinned Ubuntu 24.04 amd64 or arm64 guest.' ;;
+esac
 [[ $# == 1 ]] || fail 'Supply the executable Rex fixture under /fixtures.'
 rex=$(realpath -e -- "$1")
 [[ $rex == /fixtures/* && -x $rex && -f $rex ]] || fail 'Supply the executable Rex fixture under /fixtures.'
@@ -57,7 +60,7 @@ override=''
 verify_dpkg_policy ubuntu "$work"
 
 pkg="$work/pkg"
-prefix='rex-ox-0.0.0-linux-x86_64'
+prefix=rex-ox-0.0.0-linux-$arch
 app=io.github.zzwong.RexOx
 archive="$work/$prefix.tar.gz"
 desktop="/usr/share/applications/$app.desktop"
@@ -85,7 +88,8 @@ tar -czf "$archive" -C "$work" "$prefix"
 { cat -- "$pkg$license"; printf '\n\n'; cat -- "$pkg$notices"; } > "$pkg$copyright"
 mkdir "$pkg/usr/share/metainfo"
 printf '<component type="desktop-application"><id>%s</id></component>\n' "$app" > "$pkg$metainfo"
-printf 'Package: rex-ox\nVersion: 0.0.0-1\nArchitecture: amd64\nMaintainer: QA <qa@localhost>\nDepends: libc6\nDescription: inert qualification test fixture\n' > "$pkg/DEBIAN/control"
+printf 'Package: rex-ox\nVersion: 0.0.0-1\nArchitecture: %s\nMaintainer: QA <qa@localhost>\nDepends: libc6\nDescription: inert qualification test fixture\n' \
+    "$deb_arch" > "$pkg/DEBIAN/control"
 # Correct dpkg checksums are not proof that the bytes match the release tarball.
 printf 'Wrong desktop\n' > "$pkg$desktop"
 (cd "$pkg"; find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
@@ -142,10 +146,10 @@ snapshot_maps() {
 snapshot_maps ''
 "${audit[@]}"
 snapshot_maps liblzma.so.5
-rejects 'outside the declared app dependency closure: /usr/lib/x86_64-linux-gnu/liblzma.so.' "${audit[@]}"
+rejects "outside the declared app dependency closure: /usr/lib/$arch-linux-gnu/liblzma.so." "${audit[@]}"
 ! grep -Fq '/libXau.so.' "$work/app-libraries.tsv" || fail 'The smoke-only fixture library was already installed.'
 snapshot_maps libXau.so.6
-rejects 'outside the declared app dependency closure: /usr/lib/x86_64-linux-gnu/libXau.so.' "${audit[@]}"
+rejects "outside the declared app dependency closure: /usr/lib/$arch-linux-gnu/libXau.so." "${audit[@]}"
 
 printf 'Left by a process\n' > /usr/share/doc/rex-ox/extra
 printf 'Left by a process\n' > /usr/share/doc/rex-ox/README.md

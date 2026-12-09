@@ -128,7 +128,7 @@ int main(void) {
                              (deb.CONTROL, b" Producing checkout.\n")):
             path = checkout / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(deb.committed_file(deb.ROOT, self.commit, name) + marker)
+            path.write_bytes((deb.ROOT / name).read_bytes() + marker)
         deb.run("git", "add", "Cargo.toml", "packaging", cwd=checkout)
         deb.run("git", "-c", "user.name=Package Fixture", "-c", "user.email=fixture@example.invalid",
                 "-c", "commit.gpgsign=false", "commit", "-qm", "Producing metadata", cwd=checkout)
@@ -271,7 +271,7 @@ int main(void) {
         with self.assertRaisesRegex(ValueError, "build-machine library paths"):
             self.stage_package()
 
-    def test_candidate_requires_noble_and_native_amd64(self):
+    def test_candidate_requires_noble_and_matching_native_architectures(self):
         args = argparse.Namespace(version=VERSION, commit="a" * 40, sha256="b" * 64, min_glibc="2.39")
         for os_release in ({"ID": "debian", "VERSION_ID": "13"}, {"ID": "ubuntu", "VERSION_ID": "22.04"}):
             with self.subTest(os_release=os_release), patch.object(platform, "freedesktop_os_release", return_value=os_release):
@@ -288,8 +288,50 @@ int main(void) {
                   patch.object(platform, "freedesktop_os_release", return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}),
                   patch.object(deb.os, "uname", return_value=argparse.Namespace(sysname="Linux", machine=machine)),
                   patch.object(deb, "run", side_effect=run)):
-                with self.assertRaisesRegex(ValueError, "native amd64"):
+                with self.assertRaisesRegex(ValueError, f"native {deb.NATIVE_ARCHES[machine][0]}"):
                     candidate.build(args)
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "needs dpkg-deb")
+    def test_candidate_wraps_arm64_payload_and_rejects_the_x86_loader(self):
+        self.archive = self.work / f"rex-ox-{VERSION}-linux-aarch64.tar.gz"
+        files = payload_tests.ReleasePayloadTests.fixture("aarch64")
+        self.write_archive(files, arch="aarch64")
+        checkout, commit = self.producing_checkout()
+        args = argparse.Namespace(source=checkout, commit=commit, version=VERSION, archive=self.archive,
+                                  sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest(),
+                                  min_glibc="2.39", output=self.output)
+        real_run = deb.run
+        interpreter = "/lib64/ld-linux-x86-64.so.2"
+
+        def run(*command, **kwargs):
+            if command == ("dpkg", "--print-architecture"):
+                return "arm64\n"
+            if command[:2] == ("readelf", "-lW"):
+                return f"[Requesting program interpreter: {interpreter}]"
+            if command[:2] == ("readelf", "-dW"):
+                return ""
+            if command[:2] == ("readelf", "--version-info"):
+                return "Name: GLIBC_2.39"
+            if command[0] == "dpkg-shlibdeps":
+                control = kwargs["cwd"] / "debian/control"
+                self.assertIn("Architecture: arm64\n", control.read_text())
+                return "shlibs:Depends=libc6 (>= 2.39)"
+            return real_run(*command, **kwargs)
+
+        with (patch.object(platform, "freedesktop_os_release", return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}),
+              patch.object(deb.os, "uname", return_value=argparse.Namespace(sysname="Linux", machine="aarch64")),
+              patch.object(deb, "run", side_effect=run)):
+            with self.assertRaisesRegex(ValueError, "unexpected ELF interpreter"):
+                candidate.build(args)
+            self.assertEqual(list(self.output.iterdir()), [])
+            interpreter = "/lib/ld-linux-aarch64.so.1"
+            package = candidate.build(args)
+
+        self.assertEqual(package.name, f"rex-ox_{VERSION}-1_arm64.deb")
+        self.assertEqual(deb.run("dpkg-deb", "-f", package, "Architecture").strip(), "arm64")
+        extracted = self.work / "extracted"
+        deb.run("dpkg-deb", "-x", package, extracted)
+        self.assert_payload(extracted, files, source=(checkout, commit))
 
     @unittest.skipUnless(NOBLE_AMD64 and shutil.which("dpkg"), "needs native Ubuntu 24.04 amd64 and dpkg")
     def test_candidate_cli_rejects_inconsistent_inputs(self):

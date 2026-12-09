@@ -15,7 +15,7 @@ from zipfile import BadZipFile, ZipFile, ZIP_STORED
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 from release_manifest import (
-    deb_manifest_name, encode_deb_manifest, encode_manifest, manifest_name, parse_deb_manifest, parse_manifest,
+    DEB_ARCH, deb_manifest_name, encode_deb_manifest, encode_manifest, manifest_name, parse_deb_manifest, parse_manifest,
 )
 
 spec = importlib.util.spec_from_file_location("package_receipt", SCRIPTS / "release/package-receipt.py")
@@ -77,14 +77,13 @@ def manifest_documents(handoffs):
         files = data["files"]
         tar_sha = files[f"rex-ox-{version}-linux-{arch}.tar.gz"]
         common = dict(version=version, commit=data["commit"], min_glibc=data["glibc"])
-        digests = {"tar": tar_sha}
-        if arch == "x86_64":
-            digests["rpm"] = files[f"rex-ox-{version}-1.x86_64.rpm"]
-            deb = dict(common, tar_sha256=tar_sha, sha256=files[f"rex-ox_{version}-1_amd64.deb"])
-            yield "deb", deb_manifest_name(version), encode_deb_manifest(**deb), parse_deb_manifest, deb
-        target = dict(common, arch=arch, digests=digests)
+        deb_arch = DEB_ARCH[arch]
+        deb = dict(common, arch=deb_arch, tar_sha256=tar_sha, sha256=files[f"rex-ox_{version}-1_{deb_arch}.deb"])
+        deb_key = "deb" if arch == "x86_64" else "arm-deb"
+        yield deb_key, deb_manifest_name(version, deb_arch), encode_deb_manifest(**deb), parse_deb_manifest, deb
+        target = dict(common, arch=arch, digests={"tar": tar_sha, "rpm": files[f"rex-ox-{version}-1.{arch}.rpm"]})
         key = "x86" if arch == "x86_64" else "arm"
-        yield key, manifest_name(version, arch), encode_manifest(**target), parse_manifest, target
+        yield key, manifest_name(version, arch), encode_manifest(**target), parse_manifest, target | {"require_complete": True}
 
 
 def prepare(x86_download, arm_download, output, env):

@@ -74,18 +74,18 @@ Replace `/absolute/path/to/downloads` with your directory path. Check a tarball 
 sh install-release.sh --verify-only {tag} /absolute/path/to/downloads tar
 ```
 
-For an RPM on Fedora x86-64 or a `.deb` on amd64 Ubuntu or Debian, run the matching block. The package manager opens the file again, so keep the file unchanged between verification and installation:
+For an RPM on Fedora or a `.deb` on Ubuntu or Debian, run the matching block for your system. The package manager opens the file again, so keep the file unchanged between verification and installation:
 
 ```sh
 directory=/absolute/path/to/downloads
 sh install-release.sh --verify-only {tag} "$directory" rpm &&
-    sudo dnf install "$directory/{rpm}"
+    sudo dnf install "$directory/rex-ox-{version}-1.$(uname -m).rpm"
 ```
 
 ```sh
 directory=/absolute/path/to/downloads
 sh install-release.sh --verify-only {tag} "$directory" deb &&
-    sudo apt install "$directory/{deb_package}"
+    sudo apt install "$directory/rex-ox_{version}-1_$(dpkg --print-architecture).deb"
 ```"""
 RECIPIENT_VERIFICATION_PLACEHOLDER = (
     "**Do not publish: recipient signature verification instructions are pending.** "
@@ -119,21 +119,24 @@ def notes(version, commit, x86_receipt, arm_receipt):
     install_checks = {
         "x86_64": ["debian-13-deb-fresh", "debian-13-deb-upgrade", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
                    "ubuntu-24.04-deb-regression", "ubuntu-24.04-deb-upgrade", "ubuntu-24.04-tar-r31"],
-        "aarch64": ["ubuntu-24.04-tar-r20", "ubuntu-24.04-tar-r31"],
+        "aarch64": ["debian-13-deb-fresh", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
+                    "ubuntu-24.04-deb-regression", "ubuntu-24.04-tar-r20", "ubuntu-24.04-tar-r31"],
     }
     for source_receipt in (x86_receipt, arm_receipt):
         if sorted(source_receipt["qualification"]) != install_checks[source_receipt["arch"]]:
             raise ValueError("The release notes install checks do not match the verified package receipts.")
     x86_glibc, arm_glibc = x86_receipt["glibc"], arm_receipt["glibc"]
     x86, arm = (proofs.documents(version)[arch][0] for arch in ("x86", "arm"))
-    deb = proofs.documents(version)["deb"][0]
+    deb, arm_deb = (proofs.documents(version)[key][0] for key in ("deb", "arm-deb"))
     x86_tar = f"rex-ox-{version}-linux-x86_64.tar.gz"
     arm_tar = f"rex-ox-{version}-linux-aarch64.tar.gz"
     rpm = f"rex-ox-{version}-1.x86_64.rpm"
+    arm_rpm = f"rex-ox-{version}-1.aarch64.rpm"
     deb_package = f"rex-ox_{version}-1_amd64.deb"
+    arm_deb_package = f"rex-ox_{version}-1_arm64.deb"
     baseline_tag = receipt.load_pins()["tag"]
     tag = f"v{version}"
-    recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag, rpm=rpm, deb_package=deb_package)
+    recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag, version=version)
                        if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
     return f"""These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
 
@@ -146,9 +149,13 @@ Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0`
 | x86-64 tarball | {x86_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 |
 | AArch64 tarball | {arm_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 and with a client cap at r20 |
 | Fedora x86-64 RPM | {x86_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
+| Fedora AArch64 RPM | {arm_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
 | amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
+| arm64 Debian package | {arm_glibc} | Fresh install on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
 
-The glibc versions describe the client binaries. The RPM and Debian package managers also check system dependencies. There is no AArch64 RPM or Debian package. The desktop checks use X11 in containers; they do not qualify Wayland or hardware rendering.
+The glibc versions describe the client binaries. The RPM and Debian package managers also check system dependencies. The desktop checks use X11 in containers; they do not qualify Wayland or hardware rendering.
+
+The arm64 Debian upgrade checks were skipped. {receipt.ARM_UPGRADE_SKIP}
 
 ## Verify before installing
 
@@ -157,7 +164,9 @@ The glibc versions describe the client binaries. The RPM and Debian package mana
 | x86-64 tarball | `{x86_tar}` | `{x86}` |
 | AArch64 tarball | `{arm_tar}` | `{arm}` |
 | Fedora x86-64 RPM | `{rpm}` | `{x86}` |
+| Fedora AArch64 RPM | `{arm_rpm}` | `{arm}` |
 | amd64 Debian package | `{deb_package}` | `{deb}` |
+| arm64 Debian package | `{arm_deb_package}` | `{arm_deb}` |
 
 {recipient_notes}
 
@@ -190,10 +199,11 @@ def assemble(scratch, env):
     for key, name, raw, _, _ in packages.manifest_documents(handoffs):
         if manifest_bytes[name] != raw:
             raise ValueError(f"The unsigned artifact differs from the regenerated manifest {name}.")
-        proofs.require_approved_digest(raw, env[f"{key.upper()}_MANIFEST_SHA"])
+        prefix = proofs.output_prefix(key)
+        proofs.require_approved_digest(raw, env[f"{prefix}_MANIFEST_SHA"])
         proof_name = proofs.proof_name(name)
         data = proof_bytes[proof_name]
-        if proofs.digest(data) != env[f"{key.upper()}_PROOF_SHA"]:
+        if proofs.digest(data) != env[f"{prefix}_PROOF_SHA"]:
             raise ValueError(f"The proof differs from the signing job's digest for {name}.")
         for path, content in ((manifests / name, raw), (bundles / proof_name, data)):
             with path.open("xb") as stream:
@@ -208,8 +218,8 @@ def assemble(scratch, env):
             path = scratch / source_receipt["arch"] / name
             # read_packages checked these exact files against the canonical receipt.
             assets.append(Attachment(path, path.stat().st_size, source_receipt["files"][name]))
-    if len(assets) != 14 or len({asset.name for asset in assets}) != 14:
-        raise ValueError("Expected exactly 14 distinct release attachments.")
+    if len(assets) != 20 or len({asset.name for asset in assets}) != 20:
+        raise ValueError("Expected exactly 20 distinct release attachments.")
     for asset in assets:
         asset.path.chmod(0o400)
     x86, arm = (handoff[0] for handoff in handoffs)
@@ -264,7 +274,7 @@ def review_digest(plan, env, environment):
 def summary(plan, env, review, *, url=None):
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
         if url:
-            print(f"## [Draft release]({url})\n\nRead-back passed for all 14 attachments. The draft is unpublished. "
+            print(f"## [Draft release]({url})\n\nRead-back passed for all {len(plan.assets)} attachments. The draft is unpublished. "
                   "Before using **Publish release**, confirm that release immutability is still enabled, review the notes, "
                   "and recheck the live tag and attachment digests. After publishing, confirm `.immutable` is `true` "
                   "and run `gh release verify` for the exact tag.\n", file=stream)

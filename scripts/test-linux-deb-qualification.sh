@@ -11,6 +11,9 @@ export SOURCE=$work/source
 export UBUNTU=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
 export DEBIAN=docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
 export OLD=0.9.2 NEW=1.1.0
+export ARCH=x86_64 DEB_ARCH=amd64
+export REAL_DPKG
+REAL_DPKG=$(command -v dpkg)
 export GITHUB_RUN_ID=67890 GITHUB_RUN_ATTEMPT=2
 worker=$SOURCE/scripts/qualify-linux-deb.sh
 cp -- "$here/qualify-linux-deb.sh" "$worker"
@@ -65,7 +68,7 @@ export FIXTURES=$work/fixtures
 tee "$SOURCE/scripts/fetch-linux-smoke-fixture.sh" >/dev/null <<'STUB'
 #!/usr/bin/env bash
 set -eu
-[[ $* == '--pins amd64' ]]
+[[ $* == "--pins $DEB_ARCH" ]]
 rex=$(sha256sum < "$FIXTURES/rex")
 archive=$(printf 'Fixture archive\n' | sha256sum)
 printf '1.0.1\t31\t%s\t%s\n' "${archive%% *}" "${rex%% *}"
@@ -83,35 +86,49 @@ scenario = env["SCENARIO"]
 images = {env["UBUNTU"]: "ubuntu", env["DEBIAN"]: "debian"}
 image = next(arg for arg in args if arg in images)
 suite = images[image]
+arch, deb_arch = env["ARCH"], env["DEB_ARCH"]
+platform = f"linux/{deb_arch}"
 if operation == "pull":
+    assert args[args.index("--platform") + 1] == platform
     sys.exit(0)
 if operation == "image":
-    print("linux/arm64" if scenario == "image-platform" else "linux/amd64")
+    print("linux/other" if scenario == "image-platform" else platform)
     if scenario != "image-pin":
         print(image)
     sys.exit(0)
 assert operation == "run"
 index = args.index(image)
+assert args[args.index("--platform") + 1] == platform
 command = args[index + 1:]
 mounts = {}
 for i, arg in enumerate(args[:index]):
     if arg == "-v":
         source, target, _mode = args[i + 1].split(":")
         mounts[target] = Path(source)
+if deb_arch == "arm64":
+    assert not any(f"rex-ox_{env['OLD']}" in target or f"rex-ox-{env['OLD']}" in target for target in mounts)
 if "/out" in mounts:
+    release = "24.04" if suite == "ubuntu" else "13"
+    versions = ([env["OLD"]] if deb_arch == "amd64" else []) + [env["NEW"]]
+    assert command[4:] == [f"{suite}:{release}", deb_arch, arch] + [
+        f"/packages/rex-ox_{version}-1_{deb_arch}.deb" for version in versions]
     (mounts["/out"] / "Packages").write_text(f"Index for {suite}\n")
     sys.exit(0)
+assert "--network=none" in args[:index] and "--rm" in args[:index]
 if any(arg.endswith("/test-smoke-linux-deb.sh") for arg in command):
+    assert suite == "ubuntu"
+    if scenario == "failed-regression":
+        sys.exit(7)
     print("PASS: all Debian smoke regression checks.")
     sys.exit(0)
 mode = "fresh" if "--fresh" in command else "upgrade"
-assert "--network=none" in args[:index] and "--rm" in args[:index]
-if scenario == "failed-row" and (suite, mode) == ("debian", "upgrade"):
+assert deb_arch == "amd64" or mode == "fresh"
+if (scenario, suite, mode) in (("failed-row", "debian", "upgrade"), ("arm-failed-row", "debian", "fresh")):
     sys.exit(7)
 evidence = mounts["/evidence"]
 arcs = []
 for version in ([env["OLD"]] if mode == "upgrade" else []) + [env["NEW"]]:
-    arcs += [f"/packages/rex-ox_{version}-1_amd64.deb", f"/packages/rex-ox-{version}-linux-x86_64.tar.gz"]
+    arcs += [f"/packages/rex-ox_{version}-1_{deb_arch}.deb", f"/packages/rex-ox-{version}-linux-{arch}.tar.gz"]
 with (evidence / "inputs.sha256").open("w") as stream:
     for name in arcs + ["/fixtures/rex", "/fixtures/lab_grid", "/pool/Packages"]:
         source = mounts["/pool"] / "Packages" if name == "/pool/Packages" else mounts[name]
@@ -136,14 +153,22 @@ STUB
 tee "$work/bin/uname" >/dev/null <<'STUB'
 #!/usr/bin/env bash
 [[ $* == '-m' ]] || exit 1
-printf '%s\n' x86_64
+printf '%s\n' "$ARCH"
 STUB
-chmod +x "$work/bin/podman" "$work/bin/uname" "$SOURCE/scripts/fetch-linux-smoke-fixture.sh"
+tee "$work/bin/dpkg" >/dev/null <<'STUB'
+#!/usr/bin/env bash
+if [[ $* == '--print-architecture' ]]; then printf '%s\n' "$DEB_ARCH"; else exec "$REAL_DPKG" "$@"; fi
+STUB
+chmod +x "$work/bin/"{podman,uname,dpkg} "$SOURCE/scripts/fetch-linux-smoke-fixture.sh"
 
 run() {
     local scenario=$1 tag=${2:-v$OLD}
+    local args=("$work/packages" "$tag" "$old_sha")
+    if [[ $DEB_ARCH == arm64 && $scenario != arm-baseline ]] || [[ $scenario == amd-fresh-only ]]; then
+        args=(--fresh-only "$work/packages")
+    fi
     mkdir "$work/$scenario"
-    SCENARIO=$scenario bash "$worker" "$work/packages" "$tag" "$old_sha" "$NEW" "$new_sha" \
+    SCENARIO=$scenario bash "$worker" "${args[@]}" "$NEW" "$new_sha" \
         "$FIXTURES" "$work/$scenario" > "$work/$scenario.log" 2>&1
 }
 rejects() {
@@ -158,8 +183,9 @@ rejects() {
     printf 'PASS: %s rejected without a qualification record\n' "$scenario"
 }
 
-run record || { grep . "$work/record.log" >&2; exit 1; }
-python3 -I -B - "$work" "$here/release/package-receipt.py" <<'PY'
+verify_record() {
+    local scenario=$1
+    SCENARIO=$scenario python3 -I -B - "$work" "$here/release/package-receipt.py" <<'PY'
 import hashlib
 import importlib.util
 import json
@@ -168,23 +194,33 @@ from pathlib import Path
 import sys
 
 root = Path(sys.argv[1])
-path = root / "record/qualification.json"
+path = root / os.environ["SCENARIO"] / "qualification.json"
 r = json.loads(path.read_bytes())
 assert path.stat().st_size < 32 * 1024 and str(root) not in path.read_text()
 assert (r["schema"], r["tag"], r["commit"]) == (1, "v" + os.environ["NEW"], os.environ["NEW_SHA"])
 assert (r["github_run_id"], r["github_run_attempt"]) == (67890, 2)
-assert (r["baseline"]["tag"], r["baseline"]["commit"]) == ("v" + os.environ["OLD"], os.environ["OLD_SHA"])
-assert r["baseline"]["provenance"] == "published signed release"
+arch, deb_arch = os.environ["ARCH"], os.environ["DEB_ARCH"]
+assert (r["execution"], r["host_arch"], r["platform"]) == ("native", arch, f"linux/{deb_arch}")
+if deb_arch == "amd64":
+    assert (r["baseline"]["tag"], r["baseline"]["commit"]) == ("v" + os.environ["OLD"], os.environ["OLD_SHA"])
+    assert r["baseline"]["provenance"] == "published signed release"
+else:
+    assert r["baseline"] is None
 assert r["fixture"]["rex_server_version"] == "1.0.1"
 assert r["fixture"]["expected_api_revision"] == 31
 candidate = r["candidate"]
 for kind in ("deb", "tar"):
-    for package in (candidate, r["baseline"]):
+    for package in (p for p in (candidate, r["baseline"]) if p is not None):
         assert package[f"{kind}_sha256"] == hashlib.sha256((root / "packages" / package[kind]).read_bytes()).hexdigest()
 assert [(row["suite"], row["mode"]) for row in r["rows"]] == [
     (suite, mode) for suite in ("ubuntu", "debian") for mode in ("fresh", "upgrade")
 ]
 for row in r["rows"]:
+    if deb_arch == "arm64" and row["mode"] == "upgrade":
+        assert row == dict(suite=row["suite"], release={"ubuntu": "24.04", "debian": "13"}[row["suite"]],
+                           mode="upgrade", status="skipped", reason="No published arm64 Debian upgrade baseline.")
+        assert not (path.parent / f"{row['suite']}-upgrade.log").exists()
+        continue
     assert row["status"] == "pass"
     assert row["image"] == os.environ[row["suite"].upper()]
     assert row["deb_sha256"] == candidate["deb_sha256"] and row["tar_sha256"] == candidate["tar_sha256"]
@@ -197,17 +233,21 @@ receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
 pins = root / "source/scripts/release/deb-baseline-v1.json"
 receipt.load_pins = lambda: json.loads(pins.read_bytes())
-receipt.REX_FIXTURE |= {
-    "archive_sha256": hashlib.sha256(b"Fixture archive\n").hexdigest(),
-    "elf_sha256": hashlib.sha256((root / "fixtures/rex").read_bytes()).hexdigest(),
-}
-source = dict(version=os.environ["NEW"], commit=os.environ["NEW_SHA"], build_run=os.environ["GITHUB_RUN_ID"],
+fixture = receipt.REX_FIXTURE if deb_arch == "amd64" else receipt.ARM_REX_FIXTURE
+fixture.update(archive_sha256=hashlib.sha256(b"Fixture archive\n").hexdigest(),
+               elf_sha256=hashlib.sha256((root / "fixtures/rex").read_bytes()).hexdigest())
+source = dict(version=os.environ["NEW"], commit=os.environ["NEW_SHA"], arch=arch, build_run=os.environ["GITHUB_RUN_ID"],
               build_attempt=os.environ["GITHUB_RUN_ATTEMPT"])
 digests = {candidate[kind]: hashlib.sha256((root / "packages" / candidate[kind]).read_bytes()).hexdigest()
            for kind in ("deb", "tar")}
 receipt.verify_deb_qualification(path.read_bytes(), source, digests)
 PY
-printf '%s\n' 'PASS: the receipt verifier accepts the produced qualification record'
+    printf 'PASS: the receipt verifier accepts the produced %s qualification record\n' "$DEB_ARCH"
+}
+
+run record || { grep . "$work/record.log" >&2; exit 1; }
+verify_record record
+rejects amd-fresh-only 'amd64 qualification requires the published baseline'
 rejects baseline-tag 'does not peel to the baseline source commit' v0.9.3
 rejects image-pin 'Pinned reference is missing from RepoDigests'
 rejects image-platform 'Unexpected platform for ubuntu'
@@ -237,3 +277,19 @@ cp -- "$work/$OLD/usr/share/metainfo/$meta" "$work/$NEW/usr/share/metainfo/$meta
 wrong_xml="rex-ox_${NEW}-1_amd64.deb"
 dpkg-deb --root-owner-group --build "$work/$NEW" "$work/packages/$wrong_xml" >/dev/null
 rejects appstream-mismatch "$wrong_xml: AppStream XML bytes differ from the producing commit"
+
+export ARCH=aarch64 DEB_ARCH=arm64
+export UBUNTU=docker.io/library/ubuntu@sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f
+export DEBIAN=docker.io/library/debian@sha256:5f7804931eafcc35b5b18ed000c1858c88a5773ff78e1316e6bb6d10d0615fa0
+# With no baseline files or pins, ARM still has to qualify the candidate and run the Ubuntu regression.
+rm -- "$work/packages/"* "$SOURCE/scripts/release/deb-baseline-v1.json"
+git -C "$SOURCE" show "$new_sha:packaging/linux/$meta" > "$work/$NEW/usr/share/metainfo/$meta"
+printf 'Package: rex-ox\nVersion: %s-1\nArchitecture: arm64\nMaintainer: QA <qa@example.invalid>\nDescription: inert fixture\n' \
+    "$NEW" > "$work/$NEW/DEBIAN/control"
+dpkg-deb --root-owner-group --build "$work/$NEW" "$work/packages/rex-ox_${NEW}-1_arm64.deb" >/dev/null
+printf 'Tarball digest fixture %s\n' "$NEW" > "$work/packages/rex-ox-$NEW-linux-aarch64.tar.gz"
+run arm-record || { grep . "$work/arm-record.log" >&2; exit 1; }
+verify_record arm-record
+rejects arm-baseline 'there is no published arm64 upgrade baseline'
+rejects arm-failed-row 'debian fresh exited with status 7'
+rejects failed-regression 'ubuntu regression exited with status 7'

@@ -93,7 +93,7 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 ```
 
-The installer needs `curl` and `jq`. It uses a system package on x86-64 Ubuntu, Debian, and Fedora. It uses a per-user tarball on Fedora Atomic, other glibc systems, and AArch64. It prints the versions of `rex-gui` and `rex-tui` after installation. Run the same command again to upgrade. See [One-line install](docs/releasing.md#one-line-install) for options and verification. You also need a Rex server.
+The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if `cosign` is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation. Run the same command again to upgrade. See [One-line install](docs/releasing.md#one-line-install) for options and verification. You also need a Rex server.
 
 ### Arch Linux
 
@@ -116,15 +116,19 @@ On Ubuntu 24.04 or Debian 13 (x86-64):
 sudo apt install ./rex-ox_X.Y.Z-1_amd64.deb
 ```
 
+On AArch64, use `rex-ox_X.Y.Z-1_arm64.deb` instead when the release provides it.
+
 On Fedora 44 (x86-64):
 
 ```sh
 sudo dnf install ./rex-ox-X.Y.Z-1.x86_64.rpm
 ```
 
+On AArch64, use `rex-ox-X.Y.Z-1.aarch64.rpm` instead when the release provides it.
+
 Replace `X.Y.Z` with the release version. To upgrade, install the newer package the same way. There is no package repository yet, so check [Releases](https://github.com/zzwong/rex-ox/releases) for new versions.
 
-On other distributions and on AArch64, install the tarball with the release installer: see [Install a fresh tarball](docs/releasing.md#install-a-fresh-tarball). To check a package's signature before installing it, see [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline). `v1.0.0` is source only.
+If your system or release has no native package, install the tarball with the release installer: see [Install a fresh tarball](docs/releasing.md#install-a-fresh-tarball). To check a package's signature before installing it, see [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline). `v1.0.0` is source only.
 
 ## Build from source
 

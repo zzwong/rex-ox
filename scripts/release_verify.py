@@ -21,7 +21,7 @@ import tempfile
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_deb_manifest, parse_manifest
+from release_manifest import COMMIT, DEB_ARCH, KINDS, MAX_BYTES, SHA256, VERSION, parse_deb_manifest, parse_manifest
 from release_payload import CHUNK_BYTES, MAX_ARCHIVE_BYTES
 
 
@@ -313,8 +313,8 @@ def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, 
 
 def verify_sigstore_bytes(data, proof, policy, trusted_root, cosign, *, version, arch, kind="tar", scratch_parent=None):
     """Verify bounded snapshots. Without a policy, use the production identity for the exact tag."""
-    if kind == "deb" and arch != "x86_64":
-        raise ValueError("For an amd64 Debian package, pass x86_64 as the architecture.")
+    if kind == "deb" and arch not in DEB_ARCH:
+        raise ValueError("Choose x86_64 or aarch64 for Debian package verification.")
     if not 0 < len(data) <= MAX_BYTES or not 0 < len(proof) <= MAX_BUNDLE_BYTES:
         raise ValueError(BUNDLE_ERROR)
     tag = f"v{version}"
@@ -344,7 +344,7 @@ def verify_sigstore_bytes(data, proof, policy, trusted_root, cosign, *, version,
         commit = authenticated
     try:
         if kind == "deb":
-            return parse_deb_manifest(data, version=version, commit=commit)
+            return parse_deb_manifest(data, version=version, arch=DEB_ARCH[arch], commit=commit)
         return parse_manifest(data, version=version, arch=arch, commit=commit)
     except ValueError:
         raise ValueError("The signed release details do not match this package. "
@@ -404,8 +404,8 @@ def main():
         parser.error("Supply --sigstore-policy and --trusted-root together.")
     if args.snapshot_dir is not None and not args.allowed_signers:
         parser.error("--snapshot-dir requires --allowed-signers.")
-    if args.kind == "deb" and (args.arch != "x86_64" or not args.sigstore_policy):
-        parser.error("To verify an amd64 Debian package, use x86_64 deb and supply --sigstore-policy and --trusted-root.")
+    if args.kind == "deb" and not args.sigstore_policy:
+        parser.error("To verify a Debian package, supply --sigstore-policy and --trusted-root.")
     try:
         if args.sigstore_policy:
             policy, root = read_sigstore_trust(args.sigstore_policy, args.trusted_root)

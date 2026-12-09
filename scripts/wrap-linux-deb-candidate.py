@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrap a same-run Linux tarball as a Debian candidate on Ubuntu 24.04 amd64."""
+"""Wrap a same-run Linux tarball as a Debian candidate on native Ubuntu 24.04."""
 
 import argparse
 import os
@@ -12,7 +12,7 @@ import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from package_deb import ARCH, committed_file, run, wrap
+from package_deb import committed_file, run, wrap
 from release_manifest import COMMIT, GLIBC, SHA256, VERSION
 
 
@@ -30,7 +30,7 @@ def build(args):
 
     os_release = platform.freedesktop_os_release()
     if (os_release.get("ID"), os_release.get("VERSION_ID")) != ("ubuntu", "24.04"):
-        raise ValueError("Use Ubuntu 24.04 on native amd64 to wrap a Debian candidate.")
+        raise ValueError("Use native Ubuntu 24.04 to wrap a Debian candidate.")
 
     source = args.source.resolve(strict=True)
     checkout = Path(run("git", "rev-parse", "--show-toplevel", cwd=source).rstrip("\n"))
@@ -44,10 +44,11 @@ def build(args):
     if version != args.version:
         raise ValueError("The version does not match the producing commit's Cargo workspace version.")
 
-    record = {"name": f"rex-ox-{args.version}-linux-{ARCH}.tar.gz", "sha256": args.sha256,
+    arch = os.uname().machine
+    record = {"name": f"rex-ox-{args.version}-linux-{arch}.tar.gz", "sha256": args.sha256,
               "min_glibc": args.min_glibc}
     return wrap(source=source, commit=args.commit, version=args.version, archive=args.archive,
-                record=record, output=args.output)
+                record=record, output=args.output, arch=arch)
 
 
 def main():
