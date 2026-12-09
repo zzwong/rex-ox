@@ -11,10 +11,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 
 def helper_call(program, image, expected=..., search_path=None, before_ack=None, *, apply=None, select=None,
-                home="/", cancel=None, restart=None):
+                home="/", cancel=None, restart=None, progress=None):
     mutation = apply is not None or select is not None
     temp = os.environ.get("TMPDIR", "/var/tmp")
     with tempfile.TemporaryFile(dir=temp) as arg, tempfile.TemporaryFile(dir=temp) as code:
@@ -35,6 +36,9 @@ def helper_call(program, image, expected=..., search_path=None, before_ack=None,
         if cancel is not None:
             args.extend(["--cancel-fd", str(cancel.fileno())])
             fds.append(cancel.fileno())
+        if progress is not None:
+            args.extend(["--progress-fd", str(progress)])
+            fds.append(progress)
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
         if home is not None:
             env["HOME"] = str(home)
@@ -80,6 +84,12 @@ class Response:
     body: bytes = b""
     headers: list = field(default_factory=list)
     gate: threading.Event | None = None
+    # Send the body in pieces of this many bytes, this many seconds apart.
+    piece: int = 0
+    pause: float = 0.0
+    # After this many body bytes, wait for stall_gate before sending the rest.
+    stall_at: int | None = None
+    stall_gate: threading.Event | None = None
 
 
 class Recorder(ThreadingHTTPServer):
@@ -181,7 +191,16 @@ class Handler(BaseHTTPRequestHandler):
             for name, value in spec.headers:
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(spec.body)
+            step = spec.piece or len(spec.body) or 1
+            stalled = spec.stall_at is None
+            for start in range(0, len(spec.body), step):
+                if not stalled and start >= spec.stall_at:
+                    stalled = True
+                    if spec.stall_gate is not None:
+                        spec.stall_gate.wait(10)
+                self.wfile.write(spec.body[start:start + step])
+                if spec.pause:
+                    time.sleep(spec.pause)
         except (BrokenPipeError, ConnectionResetError):
             pass
 

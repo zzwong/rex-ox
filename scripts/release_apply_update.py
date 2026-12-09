@@ -8,6 +8,7 @@ import io
 import os
 from pathlib import Path
 import stat
+import struct
 import tempfile
 import time
 
@@ -19,7 +20,7 @@ from release_install_status import (compare_discovered, file_id, inspect, locked
 from release_manifest import VERSION
 import release_ownership as ownership
 import release_payload as payload
-from release_update_feed import Feed, _glibc_compatible
+from release_update_feed import Feed, FeedError, _glibc_compatible
 from release_verify import verify_asset
 
 
@@ -115,14 +116,60 @@ def cancellation_point(cancelled):
         raise Stop("canceled")
 
 
+# One record per write on the --progress-fd pipe: a magic, the phase, bytes
+# done and bytes expected (0 when the server did not say). Each record is far
+# below PIPE_BUF, so the reader never sees a torn one.
+PROGRESS = struct.Struct("<4sIQQ")
+PROGRESS_MAGIC = b"RXP1"
+DOWNLOADING, VERIFYING, SWITCHING = 1, 2, 3
+PROGRESS_INTERVAL = 0.25
+
+
+class Progress:
+    """Advisory progress for the GUI. A full or closed pipe drops records; the install goes on."""
+
+    def __init__(self, fd=None):
+        self.fd = fd
+        self.phase = None
+        self.sent = 0.0
+        if fd is not None:
+            try:
+                os.set_blocking(fd, False)
+            except OSError:
+                self.fd = None
+
+    def report(self, phase, done, total):
+        now = time.monotonic()
+        if self.fd is None or phase == self.phase and now - self.sent < PROGRESS_INTERVAL:
+            return
+        try:
+            os.write(self.fd, PROGRESS.pack(PROGRESS_MAGIC, phase, done, total))
+        except TimeoutError:
+            # The download's stall timer fired during this write.
+            raise
+        except OSError:
+            return
+        self.phase, self.sent = phase, now
+
+
 class CancellableOutput:
-    def __init__(self, output, cancelled):
+    def __init__(self, output, cancelled, progress):
         self.output = output
         self.cancelled = cancelled
+        self.progress = progress
+        self.done = 0
+        self.total = 0
+
+    def expect(self, total):
+        self.total = total or 0
+        self.progress.report(DOWNLOADING, 0, self.total)
 
     def write(self, data):
         cancellation_point(self.cancelled)
-        return self.output.write(data)
+        written = self.output.write(data)
+        self.done += len(data)
+        self.progress.report(DOWNLOADING, self.done, max(self.total, self.done) if self.total else 0)
+        return written
 
 
 def reuse_snapshots(install, admitted, manifest, bundle):
@@ -138,7 +185,7 @@ def reuse_snapshots(install, admitted, manifest, bundle):
         enrollment.publish_origin_snapshots(install, admitted["object"], manifest, bundle)
 
 
-def prepare(install, expected, record, release, transport, cancelled, manifest, bundle):
+def prepare(install, expected, record, release, transport, cancelled, manifest, bundle, progress):
     version, digest, arch = release.tag[1:], release.tarball_sha256, release.arch
     floor = {"version": version, "digest": digest}
     # Production admissions keep the signed manifest and proof, as enrollment does.
@@ -151,12 +198,14 @@ def prepare(install, expected, record, release, transport, cancelled, manifest, 
             reuse_snapshots(install, admitted, manifest, bundle)
         return admitted["object"], floor
     with private_stage(install, "stage-") as staging, tempfile.TemporaryFile(dir=staging) as archive:
+        output = CancellableOutput(archive, cancelled, progress)
         try:
-            transport.archive(release, CancellableOutput(archive, cancelled))
+            transport.archive(release, output)
         except ValueError:
             cancellation_point(cancelled)
             raise
         cancellation_point(cancelled)
+        progress.report(VERIFYING, output.done, output.done)
         archive.flush()
         verify_asset(archive, release.asset_name, {"name": release.asset_name, "sha256": digest})
         stage = payload.stage_payload(archive, Path(staging), version=version, arch=arch)
@@ -171,7 +220,12 @@ def prepare(install, expected, record, release, transport, cancelled, manifest, 
     return key, floor
 
 
-def apply(fd, request, *, cancelled, retain=None, **inputs):
+# Feed failures the GUI names. Anything else from the feed is a plain failure.
+FEED_FAILURES = {"offline", "rate_limited", "timed_out", "download_failed"}
+
+
+def apply(fd, request, *, cancelled, retain=None, progress=None, **inputs):
+    progress = progress or Progress()
     committed = False
     try:
         if request.keys() != {"identity", "offer", "expires_ns"} or not inputs.get("discovery_trust"):
@@ -187,7 +241,7 @@ def apply(fd, request, *, cancelled, retain=None, **inputs):
             tag, arch = offer["tag"], expected["effective_floor"]["arch"]
             if not enrollment.matches(rf"v{VERSION}", tag) or len(tag) > 63 or arch != offer["arch"]:
                 raise Stop("changed")
-            transport = Feed(seconds=150)
+            transport = Feed()
             manifest, proof = transport.tag_metadata(tag, arch)
             require_bound(install, expected)
             with private_stage(install, "verify-") as verifier:
@@ -208,7 +262,8 @@ def apply(fd, request, *, cancelled, retain=None, **inputs):
                                   require_policy_binding(record, inputs["discovery_trust"])) != "available":
                 raise Stop("changed")
             cancellation_point(cancelled)
-            key, floor = prepare(install, expected, record, release, transport, cancelled, manifest, proof)
+            key, floor = prepare(install, expected, record, release, transport, cancelled, manifest, proof, progress)
+            progress.report(SWITCHING, 0, 0)
             target = install.reserve_update(key, floor, arch, view["object"])
             # All evidence the offline script needs is durable before the journal can exist.
             os.fsync(install.fd)
@@ -234,6 +289,12 @@ def apply(fd, request, *, cancelled, retain=None, **inputs):
             return {"kind": "installed", "status": after}
     except Stop as error:
         return {"kind": "unknown" if committed else error.kind}
+    except FeedError as error:
+        if committed:
+            return {"kind": "unknown"}
+        if cancelled():
+            return {"kind": "canceled"}
+        return error.result if error.result["kind"] in FEED_FAILURES else {"kind": "failed"}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return {"kind": "unknown" if committed else "canceled" if cancelled() else "failed"}
 

@@ -830,6 +830,7 @@ def parse_args(argv, *, embedded=False):
         mode.add_argument("--select-fd", type=int, help="inherited descriptor with expected selection and action")
         mode.add_argument("--restart-fd", type=int, help="inherited descriptor with expected restart selection")
         parser.add_argument("--cancel-fd", type=int, help="inherited install cancellation descriptor")
+        parser.add_argument("--progress-fd", type=int, help="inherited pipe for install progress records")
     args = parser.parse_args(argv)
     if args.exe_fd < 3:
         parser.error("--exe-fd must be at least 3")
@@ -839,6 +840,10 @@ def parse_args(argv, *, embedded=False):
     if embedded and args.cancel_fd is not None and (
             args.apply_fd is None or args.cancel_fd < 3 or args.cancel_fd in (args.exe_fd, args.apply_fd)):
         parser.error("The cancellation descriptor must belong to an install and be distinct and at least 3")
+    if embedded and args.progress_fd is not None and (
+            args.apply_fd is None or args.progress_fd < 3
+            or args.progress_fd in (args.exe_fd, args.apply_fd, args.cancel_fd)):
+        parser.error("The progress descriptor must belong to an install and be distinct and at least 3")
     return args
 
 
@@ -901,7 +906,7 @@ def embedded_main(argv, trusted_files):
         print(json.dumps(restart_target(fd, read_request(args.restart_fd), **inputs), sort_keys=True))
         return
     if args.apply_fd is not None or args.select_fd is not None:
-        from release_apply_update import apply, select
+        from release_apply_update import Progress, apply, select
 
         def terminate(*_):
             raise SystemExit(1)
@@ -917,9 +922,10 @@ def embedded_main(argv, trusted_files):
 
             if args.apply_fd is not None:
                 cancel = args.cancel_fd
-                if cancel is not None:
-                    os.set_inheritable(cancel, False)
-                report = apply(fd, read_request(args.apply_fd), retain=retain,
+                for inherited in (cancel, args.progress_fd):
+                    if inherited is not None:
+                        os.set_inheritable(inherited, False)
+                report = apply(fd, read_request(args.apply_fd), retain=retain, progress=Progress(args.progress_fd),
                                cancelled=lambda: cancel is not None and os.pread(cancel, 1, 0) == b"\x01", **inputs)
             else:
                 report = select(fd, read_request(args.select_fd), retain=retain, **inputs)

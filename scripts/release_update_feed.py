@@ -34,6 +34,12 @@ TRAILER = re.compile(TOKEN + rb":[\t\x20-\x7e\x80-\xff]*")
 MAX_REDIRECTS = 3
 REQUEST_SECONDS = 4
 FEED_SECONDS = 12
+# A dead connection is reported after this long without a body byte. It rides
+# out a Wi-Fi handover or TCP's first few retransmission backoffs.
+ARCHIVE_STALL_SECONDS = 30
+# The whole archive download, redirects included. It still lets a 64 MB
+# archive arrive at 10 KB/s; a trickle that only beats the stall check stops here.
+ARCHIVE_SECONDS = 2 * 60 * 60
 
 
 class FeedError(ValueError):
@@ -51,10 +57,15 @@ def _request_deadline(seconds):
     def expire(*_):
         raise TimeoutError
 
+    def rearm(seconds):
+        if seconds <= 0:
+            raise TimeoutError
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+
     previous = signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
-        yield
+        yield rearm
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
@@ -136,7 +147,7 @@ def _chunks(stream, limit):
             raise ValueError("invalid response body")
         remaining -= size
         while size:
-            chunk = stream.read(min(size, 128 * 1024))
+            chunk = stream.read1(min(size, 128 * 1024))
             if not chunk:
                 raise ValueError("truncated chunk")
             size -= len(chunk)
@@ -154,7 +165,36 @@ def _body(response, limit):
     return result.getvalue()
 
 
-def _stream(response, limit, output):
+class _LocalFailure(Exception):
+    """A failure of the caller's output, kept apart from network failures."""
+
+
+class _Sink:
+    """Deliver body bytes to the caller and restart the stall timer on each one."""
+
+    def __init__(self, output, arrived):
+        self.output = output
+        self.arrived = arrived
+
+    def expect(self, total):
+        self._deliver(self.output.expect, total)
+
+    def write(self, data):
+        self.arrived()
+        self._deliver(self.output.write, data)
+
+    @staticmethod
+    def _deliver(method, value):
+        try:
+            method(value)
+        except TimeoutError:
+            # The stall timer fired while the output was busy: still a network stall.
+            raise
+        except (OSError, ValueError) as error:
+            raise _LocalFailure from error
+
+
+def _stream(response, limit, output, expect=None):
     encoding = _one_header(response, "Content-Encoding")
     transfer = _one_header(response, "Transfer-Encoding")
     length = _one_header(response, "Content-Length")
@@ -162,13 +202,15 @@ def _stream(response, limit, output):
         raise ValueError("unexpected response encoding")
     if length is not None and (not re.fullmatch(r"[0-9]{1,12}", length) or int(length) > limit):
         raise ValueError("invalid response length")
+    if expect is not None:
+        expect(None if length is None else int(length))
     total = 0
     if response.chunked:
         for chunk in _chunks(response.fp, limit):
             total += len(chunk)
             output.write(chunk)
     else:
-        while chunk := response.read(min(128 * 1024, limit - total + 1)):
+        while chunk := response.read1(min(128 * 1024, limit - total + 1)):
             total += len(chunk)
             if total > limit:
                 raise ValueError("invalid response body")
@@ -181,17 +223,23 @@ class Feed:
     def __init__(self, seconds=None):
         self.deadline = time.monotonic() + (FEED_SECONDS if seconds is None else seconds)
 
-    def _get(self, first, limit, *, asset=False, output=None, request_seconds=None):
-        request_seconds = REQUEST_SECONDS if request_seconds is None else request_seconds
-        invalid = "verification_failed" if asset else "unavailable"
+    def _get(self, first, limit, *, asset=False, output=None, invalid=None):
+        invalid = invalid or ("verification_failed" if asset else "unavailable")
+        # An archive has its own budget: it fails when bytes stop arriving, not
+        # after a fixed time that a slow but working link cannot meet.
+        cap = None if output is None else time.monotonic() + ARCHIVE_SECONDS
         url = first
         try:
             for _ in range(MAX_REDIRECTS + 1):
                 parts = _url(url, first, asset=asset)
-                remaining = min(self.deadline - time.monotonic(), request_seconds)
+                if cap is None:
+                    remaining = min(self.deadline - time.monotonic(), REQUEST_SECONDS)
+                else:
+                    remaining = min(cap - time.monotonic(), ARCHIVE_STALL_SECONDS)
                 if remaining <= 0:
                     raise TimeoutError
-                with _request_deadline(remaining), closing(_connect(parts, remaining)) as connection:
+                # For an archive the socket timeout is the stall window for each receive.
+                with _request_deadline(remaining) as rearm, closing(_connect(parts, remaining)) as connection:
                     target = parts.path + (f"?{parts.query}" if parts.query else "")
                     connection.request("GET", target, headers={
                         "Accept": "application/octet-stream" if asset else "application/vnd.github+json",
@@ -200,7 +248,11 @@ class Feed:
                     })
                     with connection.getresponse() as reply:
                         if reply.status == 200:
-                            return _body(reply, limit) if output is None else _stream(reply, limit, output)
+                            if output is None:
+                                return _body(reply, limit)
+                            assert cap is not None  # set whenever output is
+                            sink = _Sink(output, lambda: rearm(min(cap - time.monotonic(), ARCHIVE_STALL_SECONDS)))
+                            return _stream(reply, limit, sink, expect=sink.expect)
                         if reply.status in (301, 302, 303, 307, 308):
                             location = _one_header(reply, "Location")
                             if not location or any(ord(c) < 32 or ord(c) == 127 for c in location):
@@ -214,6 +266,10 @@ class Feed:
                         raise FeedError(invalid)
         except FeedError:
             raise
+        except _LocalFailure as failure:
+            cause = failure.__cause__
+            assert cause is not None  # _Sink always chains the original error
+            raise cause from None
         except TimeoutError:
             raise FeedError("timed_out") from None
         except (http.client.RemoteDisconnected, ConnectionError):
@@ -240,7 +296,7 @@ class Feed:
         if release.asset_name != _asset_name("tar", release.tag[1:], release.arch):
             raise ValueError("invalid archive name")
         self._get(f"{DOWNLOAD}/{release.tag}/{release.asset_name}", MAX_ARCHIVE_BYTES,
-                  asset=True, output=output, request_seconds=120)
+                  asset=True, output=output, invalid="download_failed")
 
 
 def _invalid_constant(_):
