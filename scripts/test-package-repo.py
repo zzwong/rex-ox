@@ -143,7 +143,8 @@ spec.loader.exec_module(build)
 verify = build.release_verify
 verify._require_blob_proof = lambda proof: {}
 verify._verify_blob_signature = lambda *args, **kwargs: None
-verify.production_commit = lambda proof, tag: sys.argv[2]
+commit = sys.argv[2]
+verify.production_commit = lambda proof, tag: commit
 verify.check_expiry = lambda expires: None
 @contextmanager
 def pinned_cosign(**kwargs):
