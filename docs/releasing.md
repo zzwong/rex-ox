@@ -1057,6 +1057,12 @@ way as a fresh install and checks its glibc floor. Then it downloads the
 package, checks its digest and runs both clients with `--version`. It
 installs the new release beside the selected one and switches to it.
 
+Before it downloads the package, the installer checks for about twice the
+size of the selected release free on the disk that holds the bin root.
+The package and its unpacked files are both kept there until the switch.
+If there is less, `--update` stops, says how much space it needs and
+changes nothing.
+
 The installer refuses a release that is not newer than the newest release
 selected at these roots, including one you rolled back from. An
 interrupted update that you stop with `--rollback` also counts. A run
@@ -1078,6 +1084,18 @@ works after `--confirm`, until the next update. It does not restore
 settings or session state. If the disk is too full to switch back,
 `sh install-release.sh --previous-bin` prints the directory that holds the
 previous clients.
+
+`--confirm` deletes the releases the install no longer needs. It keeps
+the first release you installed, the selected release and the release
+`--rollback` switches back to. After a rollback it also keeps the release
+you rolled back from. It keeps a newer release that an interrupted update
+already downloaded, so `--update` can use that copy, and it deletes files
+left by interrupted downloads. The records of every release you installed
+stay, so `--update` still refuses those versions. A `rex-gui` still
+running from a deleted release keeps working, but its **About Rex Ox**
+cannot check the install until you reopen `rex-gui`. If `--confirm` stops
+partway, the install still works and the next `--confirm` finishes the
+cleanup.
 
 If an update stops partway, `--status` reports that an update was
 interrupted. Run `--recover` to finish it, or `--rollback` to keep the
@@ -1109,8 +1127,15 @@ release is newer than any release selected at these roots,
 downloads the package, checks its digest and installs it beside the
 running version, with the same records the installer writes.
 
+If the disk that holds the install does not have about twice the size of
+the running release free, or fills up while Rex Ox verifies or downloads
+the release, the install stops with "Not enough disk space for the
+update." Nothing is switched.
+
 After **Restart Rex Ox**, try both clients, then click
 **Keep this version** or **Use previous version**. Both work offline.
+**Keep this version** deletes the releases the install no longer needs,
+the same way as `--confirm`.
 **About Rex Ox** also lists the matching recovery commands with your
 install roots. If an update stops partway, they finish the update or keep
 the earlier release. For installs made with the `v1.1.0` and `v1.2.0`

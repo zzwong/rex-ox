@@ -350,7 +350,9 @@ library for `aarch64-unknown-linux-gnu` and the pinned Zig toolchain first.
 `python3 -I -B scripts/test-release-generations.py` covers split mounts
 when `REX_TEST_DATA_MOUNT` names an empty private directory on a second
 filesystem. Use a private tmpfs of at most 32 MiB there to also test
-rollback on a full filesystem.
+rollback on a full filesystem. With that tmpfs,
+`scripts/test-release-update.py` also checks that an update stops on a
+full disk.
 
 `scripts/package-linux.sh` links the bundled AWS-LC statically. Cargo
 refuses the build if an `[env]` entry in a Cargo `config.toml` sets
