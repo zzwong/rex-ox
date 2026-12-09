@@ -12,6 +12,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import signal
@@ -156,6 +157,16 @@ def scandir(path):
     return original_scandir(path)
 
 os.scandir = scandir
+'''
+# Name each pruning step the same way in every run, whatever names it picks.
+PRUNE_HOOKS = '''
+named_event = event
+
+def event(when, op, name):
+    name = os.fspath(name)
+    named_event(when, op, "verify" if name.startswith("verify-") else name)
+
+wrap('rmdir', lambda path: str(path))
 '''
 
 
@@ -965,14 +976,16 @@ class EnrollmentTests(unittest.TestCase):
                 managed = generations.Install(self.f.bin, self.f.data)
                 with managed.open():
                     a = managed.view(managed.current())["object"]
-                    c = self.add_fixture_admission(managed, GEN["C"], trust.approved_policy_sha256)
-                    floor = {"version": GEN["C"], "digest": c["tarball_sha256"]}
-                    unused = managed.reserve_update(c["object"], floor, ARCH, a)
                 self.journal_fixture_update(managed, GEN["B"], trust)
                 self.run_offline("--recover", "--confirm")
                 status = self.fixture_status(trust)
                 self.assertEqual(status["reason"], "fixture_discovery_ready", status)
                 self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
+                # Confirmation deletes reservations nothing names, so reserve C after it.
+                with managed.open():
+                    c = self.add_fixture_admission(managed, GEN["C"], trust.approved_policy_sha256)
+                    floor = {"version": GEN["C"], "digest": c["tarball_sha256"]}
+                    unused = managed.reserve_update(c["object"], floor, ARCH, a)
                 if phase != "idle":
                     _, target = self.journal_fixture_update(managed, GEN["D"], trust)
                     if phase == "switched":
@@ -1164,11 +1177,6 @@ class EnrollmentTests(unittest.TestCase):
         self.journal_fixture_update(managed, GEN["C"], trust)
         self.run_offline("--recover", "--status")
         self.assertEqual(self.fixture_status(trust)["reason"], "unconfirmed_generation")
-        self.run_offline("--confirm")
-        self.journal_fixture_update(managed, GEN["D"], trust)
-        self.run_offline("--status")
-        self.assertEqual(self.fixture_status(trust)["reason"], "interrupted_install")
-        self.run_offline("--recover", "--confirm")
         self.assertEqual((self.store / generations.CANCELLED).readlink(), Path(f"view-{target}"))
         client = self.store / f"object-{b['object']}" / "bin/rex-tui"
         client.parent.chmod(0o700)
@@ -1176,14 +1184,160 @@ class EnrollmentTests(unittest.TestCase):
         client.parent.chmod(0o500)
         self.run_offline("--status")
         status = self.fixture_status(trust)
-        self.assertEqual(status["selected_version"], GEN["D"], status)
-        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["D"], status)
+        self.assertEqual(status["selected_version"], GEN["C"], status)
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["C"], status)
         evidence = self.store / enrollment.floor_binding(b)[0]
         with patch.object(install_status.PackageQueries, "owner",
                           side_effect=lambda path: "pacman" if path == evidence else None):
             self.assertEqual(self.fixture_status(trust)["reason"], "mixed_ownership")
+        saved = evidence.read_bytes()
         evidence.unlink()
         self.assert_refuses_referenced_state(trust)
+        evidence.write_bytes(saved)
+        evidence.chmod(0o400)
+
+        # Confirming C drops the cancellation of B, whose floor is lower, and deletes B's files.
+        self.run_offline("--confirm")
+        self.assertFalse(os.path.lexists(self.store / generations.CANCELLED))
+        self.assertFalse(os.path.lexists(self.store / f"object-{b['object']}"))
+        self.assertEqual(evidence.read_bytes(), saved)
+        self.assertTrue((self.store / enrollment.admission_name(b["object"])).exists())
+        self.journal_fixture_update(managed, GEN["D"], trust)
+        self.run_offline("--status")
+        self.assertEqual(self.fixture_status(trust)["reason"], "interrupted_install")
+        self.run_offline("--recover", "--confirm")
+        status = self.fixture_status(trust)
+        self.assertEqual(status["selected_version"], GEN["D"], status)
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["D"], status)
+
+    def prune_fixture(self, trust):
+        """Leave C selected and unconfirmed, B cancelled, D admitted but not journaled, and stale scratch."""
+        self.install()
+        managed = generations.Install(self.f.bin, self.f.data)
+        b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--rollback")
+        c, _ = self.journal_fixture_update(managed, GEN["C"], trust)
+        self.run_offline("--recover")
+        with managed.open():
+            d = self.add_fixture_admission(managed, GEN["D"], trust.approved_policy_sha256)
+            # A copy sealed by a writer that stopped before admitting it.
+            with (self.f.release / f"rex-ox-{GEN['D']}-linux-{ARCH}.tar.gz").open("rb") as stream, \
+                    managed.staging() as staging:
+                staged = payload.stage_payload(stream, staging, version=GEN["D"], arch=ARCH)
+                orphan = managed.seal(staged, GEN["D"], d["tarball_sha256"], ARCH, d["commit"])
+        for prefix in ("stage-", "verify-"):
+            sealed = Path(tempfile.mkdtemp(prefix=prefix, dir=self.store)) / "sealed"
+            sealed.mkdir()
+            (sealed / "file").write_bytes(b"leftover")
+            (sealed / "file").chmod(0o400)
+            sealed.chmod(0o500)
+        initial = json.loads(self.record.read_bytes())["initial"]["object"]
+        return {"A": initial, "B": b["object"], "C": c["object"], "D": d["object"], "orphan": orphan}, (b, c, d)
+
+    def assert_pruned(self, keys, admitted, trust, *, selected):
+        names = os.listdir(self.store)
+        self.assertEqual({name for name in names if name.startswith("object-")},
+                         {f"object-{keys[label]}" for label in "ACD"})
+        self.assertEqual([name for name in names if name.startswith(("stage-", "verify-"))], [])
+        self.assertNotIn(generations.CANCELLED, names)
+        for record in admitted:
+            self.assertIn(enrollment.admission_name(record["object"]), names)
+            self.assertIn(enrollment.floor_binding(record)[0], names)
+        self.run_offline("--status")
+        status = self.fixture_status(trust)
+        self.assertEqual((status["reason"], status["recovery"], status["selected_version"]),
+                         ("fixture_discovery_ready", "verified", selected), status)
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["C"])
+        d = admitted[-1]
+        # The admission above the floor still names a complete release.
+        release = DiscoveredRelease(d["tag"], d["commit"], ARCH, d["manifest_sha256"], "unused", d["tarball_sha256"],
+                                    "2.17", discovery_policy_identity(trust))
+        self.assertEqual(self.fixture_status(trust, release), status["identity"])
+
+    def test_confirm_deletes_releases_the_selection_can_no_longer_reach(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        keys, admitted = self.prune_fixture(trust)
+        self.run_offline("--confirm")
+        self.assert_pruned(keys, admitted, trust, selected=GEN["C"])
+        names = os.listdir(self.store)
+        self.assertEqual(sum(name.startswith("view-") for name in names), 2)
+        self.assertEqual(sum(name.startswith("ready-") for name in names), 1)
+        # The kept copy of D installs without staging it again.
+        managed = generations.Install(self.f.bin, self.f.data)
+        d = admitted[-1]
+        with managed.open():
+            base = managed.current()
+            target = managed.reserve_update(d["object"], {"version": GEN["D"], "digest": d["tarball_sha256"]}, ARCH,
+                                            keys["C"])
+            managed.journal(target, base=base)
+        self.run_offline("--recover", "--confirm")
+        self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["D"])
+        self.assertEqual({name for name in os.listdir(self.store) if name.startswith("object-")},
+                         {f"object-{keys[label]}" for label in "ACD"})
+
+    def test_only_a_settled_selection_is_pruned(self):
+        trust, managed = self.bound_install()
+        leftover = Path(tempfile.mkdtemp(prefix="stage-", dir=self.store))
+        _, target = self.journal_fixture_update(managed, GEN["B"], trust)
+        record = json.loads(self.record.read_bytes())
+        with managed.open():
+            enrollment.prune(managed, record)
+        self.assertTrue(leftover.exists())
+        self.assertTrue((self.store / f"ready-{target}").exists())
+        # This --confirm only finishes the update, so B is not confirmed yet.
+        result = self.offline("--confirm")
+        self.assertIn("Interrupted update finished", result.stdout)
+        self.assertTrue(leftover.exists())
+        self.run_offline("--confirm")
+        self.assertFalse(leftover.exists())
+
+    def test_interrupted_pruning_leaves_a_usable_store(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        pruning = self.f.root / "pruning.sh"
+        entry = "\ntry:\n    main(sys.argv"
+        pruning.write_text(self.injected.read_text().replace(entry, PRUNE_HOOKS + entry))
+
+        def confirm(step):
+            self.events.unlink(missing_ok=True)
+            env = {"HOME": self.env["HOME"], "PATH": str(self.f.root / "offline-tools"), "TMPDIR": "/dev/null",
+                   "REX_OX_BIN": str(self.f.bin), "XDG_DATA_HOME": str(self.f.data),
+                   "REX_TEST_EVENTS": str(self.events), "REX_TEST_STEP": step, "REX_TEST_FAULT": "kill" if step else ""}
+            return SIGNED["run_install_command"](["/bin/sh", pruning, "--confirm"], cwd=self.f.root, env=env,
+                                                 timeout=self.f.installer_timeout)
+
+        self.roots("traced")
+        keys, admitted = self.prune_fixture(trust)
+        result = confirm("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_pruned(keys, admitted, trust, selected=GEN["C"])
+        events = self.events.read_text().splitlines()
+        events = events[events.index("after:replace:current:1") + 1:]
+        top = re.compile(r"(before|after):rmdir:(view|object|stage|verify):[0-9]+")
+        removed = [event for event in events if top.fullmatch(event)]
+        inside = [event for event in events if event.startswith("before:unlink:")
+                  and not event.startswith(("before:unlink:cancelled:", "before:unlink:reserved-pointer:"))]
+        links = [f"{when}:unlink:{name}:1" for name in ("cancelled", "reserved-pointer") for when in ("before", "after")]
+        steps = [*links, inside[0], removed[0], removed[1], removed[-1]]
+        self.assertTrue(set(steps) <= set(events), (steps, events))
+        for index, step in enumerate(steps):
+            with self.subTest(step=step):
+                self.roots(f"killed-{index}")
+                keys, admitted = self.prune_fixture(trust)
+                result = confirm(step)
+                self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
+                status = self.fixture_status(trust)
+                self.assertEqual((status["reason"], status["recovery"], status["selected_version"]),
+                                 ("fixture_discovery_ready", "verified", GEN["C"]), status)
+                self.run_offline("--status", "--recover")
+                previous = self.offline("--previous-bin")
+                self.assertEqual(previous.stdout.strip(), str(self.store / f"object-{keys['A']}" / "bin"))
+                self.run_offline("--rollback")
+                self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["A"])
+                # Confirming the earlier release finishes the cleanup. C stays as the floor.
+                self.run_offline("--confirm")
+                self.assert_pruned(keys, admitted, trust, selected=GEN["A"])
 
     def test_discarded_floor_payload_can_be_missing_after_rollback(self):
         trust, managed = self.bound_install()

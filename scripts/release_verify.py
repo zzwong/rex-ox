@@ -223,7 +223,12 @@ def _check_cosign(copy=None, *, search_path=None):
                 digest.update(chunk)
                 if copy is not None:
                     copy.write(chunk)
-    except (OSError, ValueError, RuntimeError):
+    except OSError as error:
+        # The private copy can fill the disk. That is not a missing verifier.
+        if copy is not None and error.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise
+        raise MissingPrerequisite("cosign_unavailable", message) from None
+    except (ValueError, RuntimeError):
         raise MissingPrerequisite("cosign_unavailable", message) from None
     if digest.hexdigest() != expected:
         raise MissingPrerequisite("cosign_unavailable", message)

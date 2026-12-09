@@ -111,6 +111,10 @@ def unexpired(deadline):
         raise Stop("expired")
 
 
+def no_space(error):
+    return isinstance(error, generations.InsufficientSpace) or getattr(error, "errno", None) in generations.NO_SPACE
+
+
 def cancellation_point(cancelled):
     if cancelled():
         raise Stop("canceled")
@@ -159,6 +163,7 @@ class CancellableOutput:
         self.progress = progress
         self.done = 0
         self.total = 0
+        self.full = False
 
     def expect(self, total):
         self.total = total or 0
@@ -166,7 +171,12 @@ class CancellableOutput:
 
     def write(self, data):
         cancellation_point(self.cancelled)
-        written = self.output.write(data)
+        try:
+            written = self.output.write(data)
+        except OSError as error:
+            # The feed reports every failed write as a lost connection.
+            self.full = error.errno in generations.NO_SPACE
+            raise
         self.done += len(data)
         self.progress.report(DOWNLOADING, self.done, max(self.total, self.done) if self.total else 0)
         return written
@@ -197,12 +207,15 @@ def prepare(install, expected, record, release, transport, cancelled, manifest, 
         if signed:
             reuse_snapshots(install, admitted, manifest, bundle)
         return admitted["object"], floor
+    install.require_space(expected["selected_object"])
     with private_stage(install, "stage-") as staging, tempfile.TemporaryFile(dir=staging) as archive:
         output = CancellableOutput(archive, cancelled, progress)
         try:
             transport.archive(release, output)
         except ValueError:
             cancellation_point(cancelled)
+            if output.full:
+                raise Stop("insufficient_space") from None
             raise
         cancellation_point(cancelled)
         progress.report(VERIFYING, output.done, output.done)
@@ -296,8 +309,9 @@ def apply(fd, request, *, cancelled, retain=None, progress=None, **inputs):
         if cancelled():
             return {"kind": "canceled"}
         return error.result if error.result["kind"] in FEED_FAILURES else {"kind": "failed"}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return {"kind": "unknown" if committed else "canceled" if cancelled() else "failed"}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        return {"kind": "unknown" if committed else "canceled" if cancelled() else
+                "insufficient_space" if no_space(error) else "failed"}
 
 
 RESTART_PROTOCOL = b"\0rex-ox-update-restart-lock-v1\0"

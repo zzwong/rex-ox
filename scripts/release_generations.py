@@ -30,6 +30,8 @@ BLOCKED = "The install files do not match. Leave them in place and choose new in
 RECOVER = "Run the signed installer with --recover or --rollback."
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 ENROLLMENT_RESERVED = ("enrollment-v1.json", "enrollment-preparation-v1.json", "recovery-v1.sh")
+NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
+MB = 1000 * 1000
 
 
 def rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd):
@@ -151,6 +153,13 @@ class PayloadChanged(ValueError):
     def __init__(self, version):
         self.version = version
         super().__init__(f"Release v{version} is missing or changed.")
+
+
+class InsufficientSpace(ValueError):
+    def __init__(self, needed, free, root):
+        super().__init__(f"Not enough disk space for the update. It needs about {-(-needed // MB)} MB free on the "
+                         f"disk that holds {root}, and {free // MB} MB are free. Free some space, then try again. "
+                         "Nothing changed.")
 
 
 def file_digest(fd, name, mode):
@@ -724,6 +733,44 @@ class Install:
         else:
             print(f"Rex Ox {installed['version']} is ready." if recovered else "No interrupted update to finish.")
 
+    def require_space(self, selected):
+        """Refuse an update the store's filesystem cannot hold before downloading it.
+
+        The signed manifest names no sizes. A new release is close to the size
+        of the selected one, and its archive is smaller than its files (36 MB
+        against 99 MB for 1.2.0). Twice the selected release therefore holds
+        the download and the unpacked copy, with room for a release that grows
+        by about half. A release that outgrows this stops when the disk fills.
+        """
+        assert self.fd is not None
+        root = self.store / f"object-{selected}"
+        size = 0
+        for name in self.object(selected, verify=False)["files"]:
+            path = root / name
+            with directory(path.parent) as fd:
+                size += os.lstat(path.name, dir_fd=fd).st_size
+        needed = min(2 * size, payload.MAX_ARCHIVE_BYTES + payload.MAX_PAYLOAD_BYTES)
+        info = os.fstatvfs(self.fd)
+        if info.f_bavail * info.f_frsize < needed:
+            raise InsufficientSpace(needed, info.f_bavail * info.f_frsize, self.bin)
+
+    def prune(self, keep):
+        """Delete every view, reservation and object not in keep, and leftover staging.
+
+        Nothing reads an entry that keep omits, so an interrupted prune leaves
+        a usable store and the next prune finishes it.
+        """
+        assert self.fd is not None
+        with os.scandir(self.fd) as entries:
+            found = {entry.name: entry.is_dir(follow_symlinks=False) for entry in entries}
+        for name, is_dir in found.items():
+            kind, _, key = name.partition("-")
+            if (kind == "ready" and valid_id(key) and f"view-{key}" not in keep
+                    or kind in ("view", "object") and valid_id(key) and name not in keep
+                    or kind in ("stage", "verify") and key):
+                remove_entry(self.fd, name, is_dir)
+        self.sync()
+
     def previous(self):
         # Read-only fallback for a filesystem that refuses even a reserved rename.
         state = self.view(self.current())
@@ -739,6 +786,23 @@ def unlink_if_present(fd: int, name: str) -> None:
         os.unlink(name, dir_fd=fd)
     except FileNotFoundError:
         pass
+
+
+def remove_entry(parent: int, name: str, is_dir: bool) -> None:
+    if not is_dir:
+        os.unlink(name, dir_fd=parent)
+        return
+    fd = os.open(name, DIR_FLAGS, dir_fd=parent)
+    try:
+        # Sealed objects are read-only. Only a directory being emptied becomes writable.
+        os.fchmod(fd, 0o700)
+        with os.scandir(fd) as entries:
+            children = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+        for child, child_is_dir in children:
+            remove_entry(fd, child, child_is_dir)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent)
 
 
 def inspect(bin_dir, data_dir):
