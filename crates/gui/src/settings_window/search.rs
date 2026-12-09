@@ -112,7 +112,8 @@ pub const ROWS: &[Row] = &[
         "Tabs above or below the panes, or a sidebar on the left side or the right side",
     ),
     row(INTERFACE, Some("Toolbar"), "Toolbar behavior", "Always show, show on hover or hidden"),
-    row(INTERFACE, Some("Toolbar"), "Customize tabs", "Tabs fill space, tab icon count, icon color, shell icon theme"),
+    row(INTERFACE, Some("Toolbar"), "Customize tabs", "Tabs fill space, tab icon count, icon color, shell icon theme")
+        .with_keywords(&["closing tabs"]),
     row(INTERFACE, Some("Closing tabs"), "Closing last tab", LAST_TAB_CLOSING_HELP)
         .with_keywords(&[LastTabClosing::CloseSession.label(), LastTabClosing::KeepSession.label()]),
     row(INTERFACE, Some("Panes"), "Pane style", "Comfortable or compact spacing"),
@@ -1031,6 +1032,12 @@ mod tests {
             assert_eq!(hit.breadcrumb(), "Interface › Closing tabs");
             assert_eq!(hit.mark, "Closing last tab");
         }
+    }
+
+    #[test]
+    fn searching_for_closing_includes_customize_tabs() {
+        let hits = results("closing", &default_shortcuts(), Some(Section::Interface));
+        assert!(hits.iter().any(|hit| hit.page == INTERFACE && hit.mark == "Customize tabs"));
     }
 
     #[test]

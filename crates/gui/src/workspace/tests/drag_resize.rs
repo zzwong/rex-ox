@@ -16,8 +16,9 @@ use tokio_tungstenite::tungstenite::Message;
 use super::{TestPeer, accept_test_peer, connect_test_peer, test_control_peer};
 use crate::{
     attachments::Attachments,
-    closing::UndoableClose,
+    closing::{ImplicitEnd, UndoableClose},
     drag_resize::{DragUpdate, Geometry, Gesture, Preview, Target},
+    settings::LastTabClosing,
     workspace::{
         Drag, FocusCompletion, FocusOrder, Msg, Ordered, Workspace,
         ordered_queue::{self, OrderedRx, OrderedTx, run_ordered},
@@ -73,7 +74,12 @@ fn ordinary(method: &str, payload: Value) -> Ordered {
 
 fn close(generation: u64) -> Ordered {
     Ordered::Close(
-        UndoableClose::new("session.close_window", json!({"session_id":SESSION, "window_id":"w"}), generation),
+        UndoableClose::new(
+            "session.close_window",
+            json!({"session_id":SESSION, "window_id":"w"}),
+            generation,
+            ImplicitEnd::new(LastTabClosing::KeepSession),
+        ),
         None,
     )
 }

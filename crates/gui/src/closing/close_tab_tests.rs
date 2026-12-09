@@ -179,7 +179,7 @@ async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target:
     let (replies, mut results) = mpsc::unbounded_channel();
     let (addressed, payload) = target.request();
     let mut policy_permit = ImplicitEnd::new(policy);
-    let close = UndoableClose::new(addressed, payload.clone(), connection).with_implicit_end(policy_permit.clone());
+    let close = UndoableClose::new(addressed, payload.clone(), connection, policy_permit.clone());
     let mut worker = tokio::spawn({
         let leases = leases.clone();
         async move { close.run(&replies, &leases).await }
@@ -432,8 +432,7 @@ async fn keep_session_does_not_retry_an_unanswered_close() {
     let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
     let (replies, mut results) = mpsc::unbounded_channel();
     let (method, payload) = CloseTarget::Tab.request();
-    let close = UndoableClose::new(method, payload, connection)
-        .with_implicit_end(ImplicitEnd::new(LastTabClosing::KeepSession));
+    let close = UndoableClose::new(method, payload, connection, ImplicitEnd::new(LastTabClosing::KeepSession));
     let worker = tokio::spawn(async move { close.run(&replies, &leases).await });
     let wait = Duration::from_secs(2);
     let attach = next_request(&mut peer, wait).await;
@@ -474,8 +473,7 @@ async fn keep_session_does_not_close_a_different_tab_when_the_target_is_missing(
     let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
     let (replies, mut results) = mpsc::unbounded_channel();
     let (method, payload) = CloseTarget::Tab.request();
-    let close = UndoableClose::new(method, payload, connection)
-        .with_implicit_end(ImplicitEnd::new(LastTabClosing::KeepSession));
+    let close = UndoableClose::new(method, payload, connection, ImplicitEnd::new(LastTabClosing::KeepSession));
     let mut worker = tokio::spawn(async move { close.run(&replies, &leases).await });
     let wait = Duration::from_secs(2);
     let attach = next_request(&mut peer, wait).await;
@@ -502,8 +500,7 @@ async fn keep_session_still_allows_an_explicit_confirmed_close() {
         let connection = ctl.connection();
         let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
         let (replies, mut results) = mpsc::unbounded_channel();
-        let close = UndoableClose::session(json!({"session_id":SESSION}), connection, confirmed)
-            .with_implicit_end(ImplicitEnd::new(LastTabClosing::KeepSession));
+        let close = UndoableClose::session(json!({"session_id":SESSION}), connection, confirmed);
         let mut worker = tokio::spawn(async move { close.run(&replies, &leases).await });
         let wait = Duration::from_secs(2);
         let attach = next_request(&mut peer, wait).await;
@@ -539,7 +536,12 @@ async fn last_close(close_target: CloseTarget, change: BetweenReads) {
     let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
     let (replies, mut results) = mpsc::unbounded_channel();
     let (close_method, close_payload) = close_target.request();
-    let close = UndoableClose::new(close_method, close_payload.clone(), connection);
+    let close = UndoableClose::new(
+        close_method,
+        close_payload.clone(),
+        connection,
+        ImplicitEnd::new(LastTabClosing::CloseSession),
+    );
     let worker = tokio::spawn(async move { close.run(&replies, &attachments).await });
     let mut shown = json!({"session_id":SESSION, "revision":5, "windows":[tab(TAB, PANE)]});
     let mut blocks = vec![json!({"block_id":PANE, "placement":"placed", "window_id":TAB})];
@@ -711,7 +713,7 @@ async fn a_detached_target_still_gets_one_undoable_pane_close() {
     let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
     let (replies, mut results) = mpsc::unbounded_channel();
     let (method, payload) = CloseTarget::Pane.request();
-    let close = UndoableClose::new(method, payload, connection);
+    let close = UndoableClose::new(method, payload, connection, ImplicitEnd::new(LastTabClosing::CloseSession));
     let mut worker = tokio::spawn(async move { close.run(&replies, &attachments).await });
 
     let attach = next_request(&mut peer, Duration::from_secs(2)).await;

@@ -292,13 +292,13 @@ impl CloseFailure {
 }
 
 impl UndoableClose {
-    pub(crate) fn new(method: &'static str, payload: Value, connection: u64) -> Self {
+    pub(crate) fn new(method: &'static str, payload: Value, connection: u64, implicit_end: ImplicitEnd) -> Self {
         Self {
             method,
             payload,
             connection,
             empty_confirmed: false,
-            implicit_end: ImplicitEnd::new(LastTabClosing::default()),
+            implicit_end,
             presenter: None,
             presenter_tab: None,
             pane_window: None,
@@ -308,12 +308,15 @@ impl UndoableClose {
 
     pub(crate) fn other(keep: CloseOthers, session: &str, target: &str, connection: u64) -> Self {
         let (method, field) = keep.address();
-        Self { keep: Some(keep), ..Self::new(method, json!({"session_id": session, (field): target}), connection) }
-    }
-
-    pub(crate) fn with_implicit_end(mut self, permit: ImplicitEnd) -> Self {
-        self.implicit_end = permit;
-        self
+        Self {
+            keep: Some(keep),
+            ..Self::new(
+                method,
+                json!({"session_id": session, (field): target}),
+                connection,
+                ImplicitEnd::new(LastTabClosing::KeepSession),
+            )
+        }
     }
 
     pub(crate) fn for_presenter(mut self, ticket: CloseTicket) -> Self {
@@ -335,7 +338,10 @@ impl UndoableClose {
     }
 
     fn session(payload: Value, connection: u64, confirmed: bool) -> Self {
-        Self { empty_confirmed: confirmed, ..Self::new("session.destroy", payload, connection) }
+        Self {
+            empty_confirmed: confirmed,
+            ..Self::new("session.destroy", payload, connection, ImplicitEnd::new(LastTabClosing::KeepSession))
+        }
     }
 
     pub(crate) fn may_change_stage_focus(&self, ws: &Workspace) -> bool {
@@ -768,7 +774,12 @@ mod tests {
     #[::core::prelude::v1::test]
     fn queued_closes_preserve_the_original_target_and_connection() {
         for (method, key) in [("block.close", "block_id"), ("session.close_window", "window_id")] {
-            let close = UndoableClose::new(method, json!({"session_id": "work", (key): "target"}), 4);
+            let close = UndoableClose::new(
+                method,
+                json!({"session_id": "work", (key): "target"}),
+                4,
+                ImplicitEnd::new(LastTabClosing::KeepSession),
+            );
             assert_eq!(close.method, method);
             assert_eq!(close.connection, 4);
             assert_eq!(close.payload, json!({"session_id": "work", (key): "target"}));

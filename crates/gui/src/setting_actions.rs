@@ -610,6 +610,10 @@ pub static DECLS: &[Decl] = &[
             "Settings",
             "tab width stretch expand full equal width horizontal tabs bar setting preference",
         ),
+    choice!(LAST_TAB_CLOSING_ACTION, "Closing Last Tab", last_tab_closing).with_search_metadata(
+        "Settings",
+        "closing last tab when the last tab closes final tab empty session keep session open close destroy end session exit setting preference",
+    ),
     change(choice!("client.setting.interface.tabs.color", "Use Color for Tab Icons", tab_icon_color), "Tab Icon Color")
         .with_search_metadata(
             "Settings",
@@ -638,10 +642,6 @@ pub static DECLS: &[Decl] = &[
     .with_search_metadata(
         "Settings",
         "show tab icons count number how many pane icons stack none hide setting preference",
-    ),
-    choice!(LAST_TAB_CLOSING_ACTION, "Last Tab Closing", last_tab_closing).with_search_metadata(
-        "Settings",
-        "closing last tab program exit close session keep session setting preference",
     ),
     options(
         choice!("client.setting.interface.panes.density", "Pane Style", pane_style),
