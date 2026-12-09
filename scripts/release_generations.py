@@ -740,7 +740,7 @@ def inspect(bin_dir, data_dir):
     install = Install(bin_dir, data_dir)
     with install.open(lock=False):
         if install.enrollment_reserved():
-            return "release store", "Use the original trusted enrollment installer to inspect this release store."
+            return "release store", "Use the trusted installer you last installed or updated with to inspect this release store."
         if install.plan() is not None:
             return "managed user tarball", f"An update was interrupted. {RECOVER}"
         key = install.current()

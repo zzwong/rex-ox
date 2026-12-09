@@ -27,8 +27,8 @@ PRODUCTION_DISCOVERY_BINDING = {
 MAX_ORIGIN_BUNDLE = 128 * 1024
 ORIGIN_MANIFEST = "origin-manifest-v1.json"
 ORIGIN_BUNDLE = "origin-manifest-v1.sigstore.json"
-BLOCKED = ("The enrollment evidence does not match. Leave the files in place and use the original "
-           "trusted installer with the original roots, or choose empty roots.")
+BLOCKED = ("The enrollment evidence does not match. Leave the files in place. Run the trusted installer you last installed or updated with "
+           "on the original roots, or choose empty roots.")
 MISSING = ("There is no validated enrollment preparation at these paths. Nothing was adopted. "
            "Leave these files in place and choose empty install roots.")
 MIGRATION_REFUSED = ("Could not authenticate this existing v1 tarball install. Leave the files in place and "
