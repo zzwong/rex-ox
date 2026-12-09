@@ -754,16 +754,14 @@ impl Workspace {
                                         if menu_open {
                                             d
                                         } else {
-                                            crate::tooltip::anchor_sidebar_tab(
+                                            self.sidebar_tab_tip(
                                                 d,
-                                                tkey.clone(),
+                                                &tkey,
                                                 crate::tab_card::Tab {
                                                     title: m.tab.name.clone().into(),
                                                     source: card_source.clone(),
                                                 },
-                                                crate::toolbar::sidebar_card_side(self.settings.toolbar_layout),
                                                 theme,
-                                                self.sidebar_hover_anchor(&tkey),
                                             )
                                         }
                                     })
@@ -946,16 +944,14 @@ impl Workspace {
                                     if menu_open || presented {
                                         d
                                     } else {
-                                        crate::tooltip::anchor_sidebar_tab(
+                                        self.sidebar_tab_tip(
                                             d,
-                                            tkey.clone(),
+                                            &tkey,
                                             crate::tab_card::Tab {
                                                 title: m.tab.name.clone().into(),
                                                 source: crate::tab_card::Source::Live { window: wid.clone().into() },
                                             },
-                                            crate::toolbar::sidebar_card_side(self.settings.toolbar_layout),
                                             theme,
-                                            self.sidebar_hover_anchor(&tkey),
                                         )
                                     }
                                 })

@@ -3,18 +3,15 @@
 use std::time::Instant;
 
 use gpui_kit::{prelude::*, *};
-use rex_core::{
-    program::{Program, reported_program, status::Status},
-    session,
-};
+use rex_core::program::{Program, reported_program, status::Status};
 
 use crate::{
-    activity::{State, TabMark, Terminal, clean_title_text},
+    activity::{State, TabMark, clean_title_text},
     chrome::progress_pie,
     dirs,
     motion::Style,
     status_motion::working_dots,
-    tab_card::{Source, Tab, pane_order},
+    tab_card::Tab,
     tab_status_tree,
     theme::{Theme, alpha, color},
     toolbar::IconFocus,
@@ -29,12 +26,6 @@ const DETAIL_H: f32 = 15.0;
 const PANE_GAP: f32 = 6.0;
 const INDENT: f32 = 14.0;
 
-struct ReportingPane<'a> {
-    terminal: &'a Terminal,
-    title: String,
-    focus: IconFocus,
-}
-
 impl Workspace {
     pub(crate) fn sidebar_status_card(
         &mut self,
@@ -45,17 +36,22 @@ impl Workspace {
         theme: &Theme,
         now: Instant,
     ) -> Option<(Bounds<Pixels>, AnyElement)> {
-        let panes = self.reporting_panes(&tab.source)?;
-        if panes.is_empty() {
+        let mut panes = self.tab_panes(&tab.source);
+        panes.retain(|pane| pane.in_tab);
+        let (reporting, plain): (Vec<_>, Vec<_>) = panes
+            .iter()
+            .map(|pane| {
+                (pane, pane.terminal.and_then(|t| tab_status_tree::pane(t, self.settings.include_idle_processes)))
+            })
+            .partition(|(_, tree)| tree.is_some());
+        if reporting.is_empty() {
             return None;
         }
         let paint = StatusPaint { theme, now, moving: self.motion != Style::Off };
         let width = tooltip::sidebar_card_bounds(hover.bounds, size(px(WIDTH), px(0.0)), stage, hover.side).size.width;
         let mut dots = false;
         let mut height = TITLE_H;
-        let groups = panes
-            .iter()
-            .zip(tab_status_tree::panes(panes.iter().map(|pane| pane.terminal), self.settings.include_idle_processes));
+        let groups = reporting.into_iter().chain(plain);
         let mut body = div().flex().flex_col();
         for (i, (pane, tree)) in groups.enumerate() {
             let mut group = div().flex().flex_col().when(i > 0, |d| d.mt(px(PANE_GAP)));
@@ -66,18 +62,21 @@ impl Workspace {
             if i > 0 {
                 height += PANE_GAP;
             }
+            let Some(tree) = tree else {
+                body = body.child(group.child(pane.line(self, theme).element(1.0, theme)));
+                height += tooltip::LIST_LINE_H;
+                continue;
+            };
             let app = tree.root.and_then(|r| r.reported_app.as_deref());
             let program = app.and_then(reported_program);
             let name = program
                 .map(Program::name)
-                .or(app)
                 .or_else(|| tree.root.and_then(|r| r.title.as_deref()))
+                .or(app)
                 .unwrap_or(&pane.title);
             let dir = pane
                 .terminal
-                .cwd
-                .as_deref()
-                .map(|cwd| dirs::abbreviate(cwd, pane.terminal.home.as_deref().unwrap_or_default()));
+                .and_then(|t| t.cwd.as_deref().map(|cwd| dirs::abbreviate(cwd, t.home.as_deref().unwrap_or_default())));
             let root = StatusRow {
                 name,
                 mark: program.map(TabMark::Known),
@@ -124,47 +123,6 @@ impl Workspace {
             .child(div().id("status-rows").flex_1().min_h_0().overflow_y_scroll().child(body.opacity(show)));
         Some((bounds, card.into_any_element()))
     }
-
-    fn reporting_panes<'a>(&'a self, source: &Source) -> Option<Vec<ReportingPane<'a>>> {
-        let panes = if let Source::Live { window } = source {
-            let w = session::windows(self.snapshot().raw()).find(|w| w["window_id"].as_str() == Some(window))?;
-            let blocks: Vec<_> = session::window_blocks(w).filter_map(|b| b["block_id"].as_str()).collect();
-            let focused = w["focused_block_id"].as_str().filter(|id| blocks.contains(id));
-            let tab_active = self.stage_tab().and_then(|tab| tab.id()) == Some(window);
-            pane_order(focused, blocks)
-                .into_iter()
-                .filter_map(|block| {
-                    let terminal = with_reports(self.activity.terminals.get(block))?;
-                    Some(ReportingPane {
-                        terminal,
-                        title: self.block_presentation(block).title,
-                        focus: IconFocus { tab_active, pane_focused: focused == Some(block) },
-                    })
-                })
-                .collect()
-        } else {
-            let (tab, activity) = source.cached(self)?;
-            let focused = tab.focused_block_id.as_deref().filter(|id| tab.blocks.iter().any(|b| b == id));
-            pane_order(focused, tab.blocks.iter().map(String::as_str))
-                .into_iter()
-                .filter_map(|block| {
-                    let terminal = with_reports(activity.terminals.get(block))?;
-                    Some(ReportingPane {
-                        terminal,
-                        title: tab
-                            .terminal_name(block, activity, self.settings.prefer_generated)
-                            .unwrap_or_else(|| "Terminal".into()),
-                        focus: IconFocus { tab_active: false, pane_focused: focused == Some(block) },
-                    })
-                })
-                .collect()
-        };
-        Some(panes)
-    }
-}
-
-fn with_reports(terminal: Option<&Terminal>) -> Option<&Terminal> {
-    terminal.filter(|pane| !pane.records.is_empty())
 }
 
 fn heading(title: impl Into<SharedString>, theme: &Theme, font: f32) -> Div {

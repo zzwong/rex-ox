@@ -463,6 +463,7 @@ impl Render for Workspace {
         let tooltip = if popup_open {
             if let Some(sidebar) = self.hover_tip.as_mut().and_then(|shown| shown.sidebar.as_mut()) {
                 sidebar.card = None;
+                sidebar.button_tip = None;
             }
             None
         } else {

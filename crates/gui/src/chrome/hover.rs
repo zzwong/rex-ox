@@ -34,6 +34,7 @@ impl Workspace {
                     shown.hover.bounds = bounds;
                     if let Some(hover) = matching {
                         hover.bounds = bounds;
+                        shown.hover = hover.clone();
                     }
                 }
                 None => {
@@ -43,14 +44,25 @@ impl Workspace {
                 }
             }
         }
-        // Keep the card when crossing the row's close button on the way to it.
+        // Keep the card on the way across the close button without taking away the button's tooltip.
         if sidebar_tabs
             && let Some(shown) = &mut self.hover_tip
-            && let Some(card) = shown.sidebar.as_ref().and_then(|sidebar| sidebar.card)
+            && let Some(sidebar) = &mut shown.sidebar
+            && let Some(card) = sidebar.card
             && crate::tooltip::sidebar_card_contains(shown.hover.bounds, card, p)
         {
-            if let Some(hover) = hover.filter(|hover| hover.key == shown.hover.key && hover.bounds.contains(&p)) {
-                shown.hover = hover;
+            let nested = hover.filter(|hover| {
+                matches!(hover.body, crate::tooltip::Body::Text { .. })
+                    && hover.bounds.contains(&p)
+                    && shown.hover.bounds.contains(&hover.bounds.center())
+            });
+            match (&mut sidebar.button_tip, nested) {
+                (Some((tip, _)), Some(hover)) if tip.key == hover.key => *tip = hover,
+                (_, Some(hover)) => {
+                    sidebar.button_tip = Some((hover, Instant::now()));
+                    wake_for_tooltip(cx);
+                }
+                (_, None) => sidebar.button_tip = None,
             }
             return;
         }
@@ -76,20 +88,29 @@ impl Workspace {
             Some(shown) if shown.hover.key == hover.key => shown.hover = hover,
             _ => {
                 let sidebar = matches!(hover.body, crate::tooltip::Body::SidebarTab(_))
-                    .then(|| crate::tooltip::SidebarTip { anchor: Default::default(), card: None });
+                    .then(|| crate::tooltip::SidebarTip { anchor: Default::default(), card: None, button_tip: None });
                 self.hover_tip = Some(crate::tooltip::Shown { hover, at: Instant::now(), sidebar });
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(crate::tooltip::DELAY).await;
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                })
-                .detach();
+                wake_for_tooltip(cx);
             }
         }
     }
 
-    pub(super) fn sidebar_hover_anchor(&self, key: &str) -> Option<crate::tooltip::MeasuredAnchor> {
-        let shown = self.hover_tip.as_ref().filter(|shown| shown.hover.key == key)?;
-        Some(shown.sidebar.as_ref()?.anchor.clone())
+    pub(super) fn sidebar_tab_tip(
+        &mut self,
+        element: impl IntoElement + 'static,
+        key: &str,
+        tab: crate::tab_card::Tab,
+        theme: &Theme,
+    ) -> Stateful<Div> {
+        let side = crate::toolbar::sidebar_card_side(self.settings.toolbar_layout);
+        let measured = self.hover_tip.as_mut().filter(|shown| shown.hover.key == key).and_then(|shown| {
+            let sidebar = shown.sidebar.as_ref()?;
+            // A title or the live/cache source can change while the pointer is still.
+            shown.hover.body = crate::tooltip::Body::SidebarTab(tab.clone());
+            shown.hover.side = side;
+            Some(sidebar.anchor.clone())
+        });
+        crate::tooltip::anchor_sidebar_tab(element, key.to_owned(), tab, side, theme, measured)
     }
 
     /// Takes a card down without the pointer moving, as a press on the tab or
@@ -135,11 +156,39 @@ impl Workspace {
                     return None;
                 }
                 let sidebar = self.hover_tip.as_mut()?.sidebar.as_mut()?;
+                if card_bounds.is_none()
+                    && let Some((hover, at)) = sidebar.button_tip.take()
+                {
+                    // The button still owns the pointer after the last report disappears.
+                    self.hover_tip = Some(crate::tooltip::Shown { hover, at, sidebar: None });
+                    return self.tooltip_overlay(&theme, now, animating, window, cx);
+                }
                 sidebar.card = card_bounds;
                 let input = sidebar_card_input(&hover, &sidebar.anchor, card_bounds, cx);
-                let card = sidebar_card
-                    .map_or_else(|| text_tooltip(tab.title, None, hover, stage, show, theme), |(_, card)| card);
-                div().size_full().child(card).child(input).into_any_element()
+                let button_tip = sidebar.button_tip.clone().and_then(|(tip, at)| {
+                    let crate::tooltip::Body::Text { label, hint } = tip.body.clone() else { return None };
+                    let rest = now.saturating_duration_since(at).as_secs_f32() - crate::tooltip::DELAY.as_secs_f32();
+                    let show = crate::tooltip::show_for(rest, self.motion)?;
+                    *animating |= show < 1.0;
+                    Some(text_tooltip(label, hint, tip, stage, show, theme.clone()))
+                });
+                let card = sidebar_card.map_or_else(
+                    || {
+                        let lines = self.tab_panes(&tab.source).iter().map(|pane| pane.line(self, &theme)).collect();
+                        crate::tooltip::list_card(
+                            tab.title,
+                            lines,
+                            hover.bounds,
+                            hover.side,
+                            stage,
+                            show,
+                            &theme,
+                            window,
+                        )
+                    },
+                    |(_, card)| card,
+                );
+                div().size_full().child(card).child(input).children(button_tip).into_any_element()
             }
             crate::tooltip::Body::Activity(row) => {
                 let lines = self.activity_card_lines(&row, &theme);
@@ -186,6 +235,14 @@ impl Workspace {
         *frame = now;
         spring
     }
+}
+
+fn wake_for_tooltip(cx: &mut Context<Workspace>) {
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(crate::tooltip::DELAY).await;
+        let _ = this.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
 }
 
 fn text_tooltip(

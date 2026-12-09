@@ -153,6 +153,7 @@ pub(crate) struct SidebarTip {
     /// The row reports its clipped bounds during prepaint, even after hover-out.
     pub anchor: MeasuredAnchor,
     pub card: Option<Bounds<Pixels>>,
+    pub button_tip: Option<(Hover, Instant)>,
 }
 
 impl Shown {
@@ -220,7 +221,11 @@ fn wrapper(
 }
 
 fn visible_anchor(children: &[Bounds<Pixels>], window: &Window) -> Option<Bounds<Pixels>> {
-    let bounds = children.first()?.intersect(&window.content_mask().bounds);
+    clipped_anchor(*children.first()?, window.content_mask().bounds)
+}
+
+fn clipped_anchor(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let bounds = bounds.intersect(&mask);
     (!bounds.is_empty()).then_some(bounds)
 }
 
@@ -239,7 +244,7 @@ pub(crate) fn anchor(
     anchor_card(element, key, body, side, theme, None)
 }
 
-/// Wraps a tab's row or chip so its card is anchored to it.
+/// Anchors a pane card to a toolbar tab.
 pub(crate) fn anchor_tab(
     element: impl IntoElement + 'static,
     key: impl Into<SharedString>,
@@ -381,7 +386,7 @@ pub(crate) struct List {
 const LIST_PAD_X: f32 = 10.0;
 const LIST_PAD_Y: f32 = 8.0;
 const LIST_TITLE_H: f32 = 19.0;
-const LIST_LINE_H: f32 = 19.0;
+pub(crate) const LIST_LINE_H: f32 = 19.0;
 pub(crate) const LIST_ICON_HEIGHT: f32 = 16.0;
 const LIST_GAP: f32 = 7.0;
 const LIST_TITLE_SIZE: f32 = 12.5;
@@ -427,7 +432,6 @@ impl List {
     /// The card itself, with its top left corner at `origin`.
     pub(crate) fn element(self, origin: Point<Pixels>, show: f32, theme: &Theme) -> AnyElement {
         let text = alpha(theme.text, show);
-        let muted = alpha(theme.muted, show);
         let title = div()
             .h(px(LIST_TITLE_H))
             .flex()
@@ -437,40 +441,45 @@ impl List {
             .text_color(text)
             .whitespace_nowrap()
             .child(self.title);
-        let lines = self.lines.into_iter().map(move |line| {
-            let ink = if line.soft { muted } else { text };
-            div()
-                .h(px(LIST_LINE_H))
-                .flex()
-                .items_center()
-                .gap(px(LIST_GAP))
-                .text_size(px(LIST_SIZE))
-                .child({
-                    let icon = crate::marks::tile_paint::dimensions(LIST_ICON_HEIGHT);
-                    div().w(icon.width).h(icon.height).flex_shrink_0().opacity(show).child(line.icon)
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(LIST_GAP))
-                        .child(div().flex_shrink_0().whitespace_nowrap().text_color(ink).child(line.text))
-                        .children(line.detail.map(|detail| div().min_w_0().truncate().text_color(muted).child(detail))),
-                )
-                .children(line.progress.map(|percent| {
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(LIST_PROGRESS_GAP))
-                        .text_color(muted)
-                        .child(format!("{percent}%"))
-                        .child(crate::chrome::progress_pie(f32::from(percent) / 100.0, color(theme.ok)))
-                }))
-        });
+        let lines = self.lines.into_iter().map(|line| line.element(show, theme));
         list_surface(origin, self.size, show, theme).child(title).children(lines).into_any_element()
+    }
+}
+
+impl Line {
+    pub(crate) fn element(self, show: f32, theme: &Theme) -> Div {
+        let muted = alpha(theme.muted, show);
+        let ink = if self.soft { muted } else { alpha(theme.text, show) };
+        div()
+            .h(px(LIST_LINE_H))
+            .flex()
+            .items_center()
+            .gap(px(LIST_GAP))
+            .text_size(px(LIST_SIZE))
+            .child({
+                let icon = crate::marks::tile_paint::dimensions(LIST_ICON_HEIGHT);
+                div().w(icon.width).h(icon.height).flex_shrink_0().opacity(show).child(self.icon)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(LIST_GAP))
+                    .child(div().flex_shrink_0().max_w_full().truncate().text_color(ink).child(self.text))
+                    .children(self.detail.map(|detail| div().min_w_0().truncate().text_color(muted).child(detail))),
+            )
+            .children(self.progress.map(|percent| {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(LIST_PROGRESS_GAP))
+                    .text_color(muted)
+                    .child(format!("{percent}%"))
+                    .child(crate::chrome::progress_pie(f32::from(percent) / 100.0, color(theme.ok)))
+            }))
     }
 }
 
@@ -530,7 +539,7 @@ pub(crate) fn show_for(rest: f32, motion: crate::motion::Style) -> Option<f32> {
 mod tests {
     use gpui_kit::{Bounds, Pixels, point, px, size};
 
-    use super::{Side, place, sidebar_card_bounds, sidebar_card_contains};
+    use super::{Side, clipped_anchor, place, sidebar_card_bounds, sidebar_card_contains};
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) }
@@ -548,6 +557,17 @@ mod tests {
             assert!(sidebar_card_contains(row, bounds, point(px(gap_x), px(20.0))));
             assert!(!sidebar_card_contains(row, bounds, point(px(gap_x), px(45.0))));
         }
+    }
+
+    #[test]
+    fn a_hover_in_an_inset_frame_hits_only_the_visible_part_of_its_anchor() {
+        let stage = b(21.0, 21.0, 460.0, 320.0);
+        let anchor = clipped_anchor(b(30.0, 23.0, 120.0, 30.0), b(21.0, 39.0, 460.0, 250.0)).unwrap();
+        assert!(anchor.contains(&point(px(70.0), px(45.0))));
+        assert!(!anchor.contains(&point(px(70.0), px(34.0))));
+        let tip = place(anchor, size(px(100.0), px(24.0)), stage, Side::Below);
+        assert_eq!(tip.origin, point(px(40.0), px(59.0)));
+        assert_eq!(tip.origin - stage.origin, point(px(19.0), px(38.0)));
     }
 
     #[test]
