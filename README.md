@@ -20,7 +20,7 @@
 
 <!-- package: omit -->
 
-![Rex Ox with a session sidebar, Neovim showing Ghostty source, a coding agent, and Rex docs in a terminal browser](docs/images/hero.png)
+![Rex Ox with project sessions and a remote build host in the sidebar, Neovim showing Rex Ox tile painting code, a coding agent, and Rex docs in a terminal browser](docs/images/hero.png)
 
 <!-- /package: omit -->
 
@@ -39,8 +39,8 @@ These features describe this version.
 
 <!-- package: omit -->
 
-![Rex Ox splits an editor pane, then switches sessions from the Command Palette](docs/images/clip-a.webp)
-*Splitting a pane and switching sessions with **Change Session…** in the **Command Palette**.*
+![Rex Ox shows a Rust service with Neovim, a test run and a coding agent, then jumps to a release build on a remote host](docs/images/clip-a.webp)
+*Jumping from a local project to a release build on a remote host with **Go to Anything…**.*
 
 <!-- /package: omit -->
 
@@ -56,7 +56,8 @@ These features describe this version.
 - Reach a remote port locally with **Forward Port…**.
 - Follow desktop light and dark appearance and Ghostty or Omarchy palettes.
 - Import Ghostty or iTerm themes, and customize fonts and shortcuts in **Settings**.
-- See program state on tabs, track active programs in **Activity**, and get notifications.
+- Tell programs apart by their colour tiles in tabs, the sidebar, and pane headers.
+- See program state on tabs, hover a sidebar tab for its programs' status, track active programs in **Activity**, and get notifications.
 - Upload or drop files, paste screenshots, and open links from terminal output.
 - Pair a mobile device with **Pair Device with QR Code…**.
 
@@ -79,9 +80,11 @@ These features describe this version.
 
 ### Gallery
 
-| Command Palette | Settings > Themes | `rex-tui` |
-| --- | --- | --- |
-| ![The Rex Ox Command Palette over Neovim, a coding agent and a terminal browser](docs/images/palette.png) | ![The Themes page in Rex Ox Settings with Tokyo Night selected](docs/images/settings.png) | ![rex-tui with its session status line and Neovim showing Ghostty source](docs/images/tui.png) |
+| Command Palette | Sidebar status popover |
+| --- | --- |
+| ![The Rex Ox Command Palette over Neovim, a test run and a coding agent](docs/images/palette.png) | ![A sidebar tab's status popover in Rex Ox listing a build's nested tasks at 64 percent](docs/images/popover.png) |
+| **Settings > Themes** | **`rex-tui`** |
+| ![The Themes page in Rex Ox Settings with TokyoNight Night selected](docs/images/settings.png) | ![rex-tui attached to a web project with Neovim on a TSX component beside a dev server's request log](docs/images/tui.png) |
 
 <!-- /package: omit -->
 
