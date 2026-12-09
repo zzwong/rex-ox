@@ -832,7 +832,8 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
 
     def test_debian_handoff_requires_four_rows_and_regression_for_this_deb_and_attempt(self):
         scripts = self.cwd / "scripts"
-        scripts.mkdir()
+        (scripts / "release").mkdir(parents=True)
+        (scripts / "release/package-receipt.py").symlink_to(SCRIPTS / "package-receipt.py")
         (scripts / "wrap-linux-deb-candidate.py").write_text('''import hashlib
 from pathlib import Path
 import sys
@@ -846,51 +847,24 @@ deb_arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[arch]
 ''')
         qualify = scripts / "qualify-linux-deb.sh"
         qualify.write_text('''#!/usr/bin/env python3
-import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 
-arch = os.environ['ARCH']
-deb_arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[arch]
-if arch == 'aarch64':
+pins = json.loads(os.environ['BASELINE_PINS'])
+upgrade = os.environ['ARCH'] == 'x86_64'
+if upgrade:
+    packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
+    assert (tag, old_sha) == (pins['tag'], pins['commit'])
+else:
     flag, packages, version, sha, fixtures, evidence = sys.argv[1:]
     assert flag == '--fresh-only'
-    baseline = None
-else:
-    packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
-    baseline = dict(tag=tag, commit=old_sha)
-packages = Path(packages)
-pins = json.loads(os.environ['BASELINE_PINS'])
-if baseline:
-    assert (tag, old_sha) == (pins['tag'], pins['commit'])
-assert all((packages / pins[kind]).is_file() == bool(baseline) for kind in ('deb', 'tar'))
+assert version == '1.2.3' and sha == 'a' * 40
+assert all((Path(packages) / pins[kind]).is_file() == upgrade for kind in ('deb', 'tar'))
 assert Path(fixtures).is_dir()
-digests = {
-    'deb_sha256': hashlib.sha256((packages / f'rex-ox_{version}-1_{deb_arch}.deb').read_bytes()).hexdigest(),
-    'tar_sha256': hashlib.sha256((packages / f'rex-ox-{version}-linux-{arch}.tar.gz').read_bytes()).hexdigest(),
-}
-case = os.environ['QUALIFICATION_CASE']
-if case == 'wrong-deb':
-    digests['deb_sha256'] = 'b' * 64
-rows = []
-for suite, release in (('debian', '13'), ('ubuntu', '24.04')):
-    for mode in ('fresh', 'upgrade'):
-        row = dict(suite=suite, release=release, mode=mode)
-        if baseline is None and mode == 'upgrade':
-            row.update(status='skipped', reason='No published arm64 Debian upgrade baseline.')
-        else:
-            row.update(digests, status='pass')
-        rows.append(row)
-if case == 'missing-row':
-    rows.pop()
-if case == 'wrong-skip':
-    rows[-1]['status'] = 'pass'
-record = dict(commit=sha, execution='native', platform=f'linux/{deb_arch}', host_arch=arch, github_run_id=145,
-              github_run_attempt=1 if case == 'wrong-attempt' else 2, candidate=digests, rows=rows,
-              baseline=baseline, regression=dict(status='failure' if case == 'regression' else 'pass'))
-(Path(evidence) / 'qualification.json').write_text(json.dumps(record))
+shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualification.json')
 ''')
         qualify.chmod(0o755)
         pins = receipt.load_pins()
@@ -910,27 +884,44 @@ record = dict(commit=sha, execution='native', platform=f'linux/{deb_arch}', host
                     for kind in ("deb", "tar"):
                         (packages / pins[kind]).write_bytes(b"upgrade baseline")
                 (work / "build.log.floor").write_text("2.39\n")
-                tar = handoff / f"rex-ox-1.2.3-linux-{arch}.tar.gz"
-                tar.write_bytes(b"tested tarball")
-                sums = handoff / ("SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64")
-                sums.write_text(f"{receipt.sha256(tar)}  {tar.name}\n")
+                tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
+                rpm = f"rex-ox-1.2.3-1.{arch}.rpm"
+                sums = "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"
+                HandoffTest.asset(handoff, tar, sums, b"tested tarball")
+                HandoffTest.asset(handoff, rpm, f"{rpm}.sha256", b"tested RPM")
+                deb_arch = "amd64" if arch == "x86_64" else "arm64"
+                deb = f"rex-ox_1.2.3-1_{deb_arch}.deb"
+                (runner / deb).write_bytes(b"wrapped candidate")
+                shutil.copyfile(handoff / tar, runner / tar)
                 self.env |= {"ARCH": arch, "VERSION": "1.2.3", "RUNNER_TEMP": str(runner),
                              "PACKAGE_SHA": "a" * 40, "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2",
-                             "QUALIFICATION_CASE": case}
+                             "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION)}
+                record = write_deb_qualification(runner, self.env, arch)
+                expected_error = {
+                    "wrong-deb": "candidate packages", "wrong-attempt": "metadata", "missing-row": "four unique",
+                    "regression": "Ubuntu regression", "wrong-skip": "debian-upgrade row",
+                }
+                if case == "wrong-deb":
+                    record["candidate"]["deb_sha256"] = "b" * 64
+                elif case == "wrong-attempt":
+                    record["github_run_attempt"] = 1
+                elif case == "missing-row":
+                    record["rows"].pop()
+                elif case == "regression":
+                    record["regression"]["status"] = "failure"
+                elif case == "wrong-skip":
+                    record["rows"][-1]["status"] = "pass"
+                (runner / receipt.DEB_QUALIFICATION).write_text(json.dumps(record))
                 result = self.invoke("build-hosted.sh", "deb", success=case == "pass")
-                evidence = work / "debian-evidence" / "qualification.json"
-                self.assertTrue(evidence.is_file())
-                files = {path.name for path in handoff.iterdir()}
-                expected = {tar.name, sums.name}
+                self.assertFalse((handoff / receipt.RECEIPT).exists())
                 if case == "pass":
-                    deb_arch = "amd64" if arch == "x86_64" else "arm64"
-                    deb = handoff / f"rex-ox_1.2.3-1_{deb_arch}.deb"
-                    expected |= {deb.name, f"{deb.name}.sha256", evidence.name}
-                    self.assertEqual((handoff / evidence.name).read_bytes(), evidence.read_bytes())
-                    self.assertEqual(deb.read_bytes(), b"wrapped candidate")
+                    _, limits = receipt.handoff_limits({"version": "1.2.3", "arch": arch}, reading=False)
+                    self.assertEqual(limits.keys(), {path.name for path in handoff.iterdir()})
+                    self.assertEqual((handoff / receipt.DEB_QUALIFICATION).read_bytes(),
+                                     (runner / receipt.DEB_QUALIFICATION).read_bytes())
+                    self.assertEqual((handoff / deb).read_bytes(), b"wrapped candidate")
                 else:
-                    self.assertIn("The Debian qualification record does not match the expected rows", result.stderr)
-                self.assertEqual(files, expected)
+                    self.assertIn(expected_error[case], result.stderr)
 
 
 class DebBaselineTests(ScratchTest):
