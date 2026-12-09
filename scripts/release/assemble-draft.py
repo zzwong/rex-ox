@@ -16,6 +16,7 @@ from zipfile import BadZipFile
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 from release_verify import open_regular
+from release_changelog import release_changes
 from release_inputs import (
     DIGEST, POSITIVE, REPO, SCRIPTS, WORKFLOW, artifact_bindings, check_artifacts, check_ci, check_source, current_attempt,
     draft_environment, fields,
@@ -112,75 +113,6 @@ class Draft:
     title: str
     notes: str
     assets: tuple[Attachment, ...]
-
-
-def changelog_sections(changelog):
-    # Split on top-level ATX headings without rewriting the Markdown in each section.
-    lines = changelog.split("\n")
-    title = None
-    fence = ""
-    comment = False
-    block_column = 0
-    list_columns = []
-    for index, raw_line in enumerate(lines):
-        line = raw_line.expandtabs(4)
-        indent = len(line) - len(line.lstrip(" "))
-        if line.strip():
-            while list_columns and indent < list_columns[-1]:
-                list_columns.pop()
-            if indent < block_column:
-                # Dedenting out of a list also ends blocks within that list.
-                fence, comment = "", False
-        if comment:
-            comment = "-->" not in line
-            continue
-        if fence:
-            marker = re.fullmatch(r" {0,3}(`{3,}|~{3,}) *", line[block_column:])
-            if marker and marker[1].startswith(fence):
-                fence = ""
-            continue
-        column = list_columns[-1] if list_columns else 0
-        while item := re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?:( {1,4})(?=\S)| *$)", line[column:]):
-            # A marker without text uses one column of padding.
-            column += item.end() if item[1] else len(item[0].rstrip()) + 1
-            list_columns.append(column)
-        content = line[column:]
-        if (marker := re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", content)) and (
-            marker[1][0] == "~" or "`" not in marker[2]
-        ):
-            fence, block_column = marker[1], column
-        elif opener := re.match(r" {0,3}<!--", content):
-            comment, block_column = "-->" not in content[opener.end():], column
-        elif column == 0 and (heading := re.fullmatch(r" {0,3}##(?: +(.*))?", content)):
-            if title is not None:
-                yield title, "\n".join(lines[body_start:index]), True
-            title = re.sub(r"(?:^| +)#+ *$", "", heading[1] or "").rstrip()
-            body_start = index + 1
-    if title is not None:
-        yield title, "\n".join(lines[body_start:]), not (fence or comment)
-
-
-def release_changes(version, commit, env):
-    # Read the admitted commit rather than the index or working tree.
-    try:
-        changelog = subprocess.check_output(
-            ["git", "cat-file", "blob", f"{commit}:CHANGELOG.md"], encoding="utf-8", stderr=subprocess.PIPE,
-            env=env | {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}, timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        raise ValueError("Could not read CHANGELOG.md at the approved source commit.") from None
-
-    heading = rf"\[{re.escape(version)}\](?:[ \t]+-[ \t]+[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})?"
-    entries = [(body, closed) for title, body, closed in changelog_sections(changelog) if re.fullmatch(heading, title)]
-    if len(entries) != 1:
-        raise ValueError(f"CHANGELOG.md must contain exactly one section for {version}.")
-    body, closed = entries[0]
-    if not closed:
-        raise ValueError(f"The CHANGELOG.md section for {version} has an unclosed code fence or comment.")
-    text = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
-    if not re.sub(r"^ {0,3}#{1,6}(?:[ \t]+.*)?$", "", text, flags=re.MULTILINE).strip():
-        raise ValueError(f"The CHANGELOG.md section for {version} is empty.")
-    return body.strip("\n")
 
 
 def notes(version, commit, x86_receipt, arm_receipt, changes):

@@ -138,8 +138,15 @@ protected `rehearsal-linux-<digits>` tag, where the suffix has 1 to 64
 digits. Set `tag` to that tag and `sha` to the reviewed full lowercase
 commit SHA.
 
-1. Review the installer and its inputs before tagging. From the reviewed
-   checkout, set `output` to a new path in a private directory and run:
+1. Check `CHANGELOG.md` before tagging. Include a nonempty `## [X.Y.Z]`
+   section for the workspace version. Source admission checks this
+   section before the workflow builds or signs packages. Use only
+   `### Added`, `### Changed`, `### Fixed`, `### Removed`,
+   `### Deprecated` or `### Security` as subheadings. Use Markdown
+   instead of raw HTML. HTML comments are allowed.
+
+   Review the installer and its inputs. From the reviewed checkout, set
+   `output` to a new path in a private directory and run:
 
    ```sh
    python3 -I -B scripts/make-release-installer.py --production "$output"
@@ -226,7 +233,8 @@ Use this review in both modes:
    pinned tag and records both pinned package digests. There is no
    published arm64 baseline for the first release with these packages.
    Check that the arm64 record has no baseline and skips only the upgrade
-   on each guest, with the reason `No published arm64 Debian upgrade baseline.`
+   on each guest. The reason is
+   `No published arm64 Debian upgrade baseline.`
 2. Review **Verify packages and prepare unsigned manifests**. Check the
    tag, full source and workflow SHAs, tag CI and build attempts, qualifying
    jobs, artifact IDs and the four manifest SHA-256 digests. Each package
@@ -311,8 +319,9 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
 4. Wait for successful read-back before opening the draft. The job
    downloads and hashes all 20 attachments by ID. The attachment set is
    two tarballs, two RPMs, two `.deb` packages, six single-package checksum
-   files, four manifests and four Sigstore bundles. GitHub's source links are
-   separate. The draft has no installer, receipts or build evidence.
+   files, four manifests and four Sigstore bundles. GitHub's source
+   links are separate. The draft has no installer, receipts or build
+   evidence.
 5. Check the live tag, draft state, title, notes and all assets against
    the reviewed summary. With authenticated GitHub CLI access, set
    `release_id` to the draft ID from the summary:
@@ -365,8 +374,9 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    download instructions. On clean x86-64 and AArch64 systems without
    GitHub credentials, download the installer from the tag and run
    `sh install-release.sh "$tag"` into empty roots. Then run
-   `sh install-release.sh --status` with the same roots. On each architecture, also download the native RPM
-   and `.deb` with their manifests and bundles and run
+   `sh install-release.sh --status` with the same roots. On each
+   architecture, also download the native RPM and `.deb` with their
+   manifests and bundles and run
    the [offline verification checks](#verify-a-sigstore-release-offline)
    without installing the packages. Hold the announcement if any check
    fails. GitHub's release attestation covers the tag and assets, not the
@@ -531,8 +541,8 @@ the exact tag over HTTPS. Replace `vX.Y.Z` with the tag of your release:
 
 ```sh
 tag=vX.Y.Z
-curl -q --proto '=https' --tlsv1.2 -fO \
-    "https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/$tag/scripts/install-release.sh"
+source=https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags
+curl -q --proto '=https' --tlsv1.2 -fO "$source/$tag/scripts/install-release.sh"
 ```
 
 Stop if the download fails. Do not follow redirects or pipe this exact-tag
@@ -567,9 +577,10 @@ libraries: Fontconfig, X11 and XCB, xkbcommon, Wayland, EGL and the Vulkan
 loader. The installer runs both clients with `--version` before selecting
 an install. It needs direct HTTPS access and does not use proxy variables.
 On systems with an RPM database, the ownership check needs working
-Bubblewrap (`bwrap`). If you already installed Rex Ox as a system
-package, use the package manager to upgrade it. Otherwise, use bin and
-data roots with no existing Rex Ox install, and run as your user:
+Bubblewrap (`bwrap`). The installer stops if a system package owns
+`rex-gui` or `rex-tui`. Check that package in your package manager. For
+a fresh tarball, use bin and data roots with no existing Rex Ox install,
+and run as your user:
 
 ```sh
 sh install-release.sh "$tag"
@@ -637,8 +648,9 @@ sh install-release.sh --verify-only "$tag" "$directory" rpm &&
 ```
 
 ```sh
+deb_arch=$(dpkg --print-architecture)
 sh install-release.sh --verify-only "$tag" "$directory" deb &&
-    sudo apt install "$directory/rex-ox_${version}-1_$(dpkg --print-architecture).deb"
+    sudo apt install "$directory/rex-ox_${version}-1_$deb_arch.deb"
 ```
 
 The package manager can need network access to install dependencies. It

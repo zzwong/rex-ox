@@ -62,7 +62,7 @@ class ScratchTest(unittest.TestCase):
 
 
 class ApprovalFixture(ScratchTest):
-    changelog = None
+    changelog = "# Changelog\n\n## [1.2.3]\n\n### Added\n\n- Show the fixture release.\n"
 
     def setUp(self):
         super().setUp()
@@ -77,9 +77,8 @@ class ApprovalFixture(ScratchTest):
         release.mkdir(parents=True)
         shutil.copyfile(SCRIPTS / "deb-baseline-v1.json", release / "deb-baseline-v1.json")
         self.git("add", "Cargo.toml", "scripts/release/deb-baseline-v1.json")
-        if self.changelog is not None:
-            (self.repo / "CHANGELOG.md").write_text(self.changelog, encoding="utf-8")
-            self.git("add", "CHANGELOG.md")
+        (self.repo / "CHANGELOG.md").write_text(self.changelog, encoding="utf-8")
+        self.git("add", "CHANGELOG.md")
         self.git("commit", "-qm", "approved source")
         self.approved = self.git("rev-parse", "HEAD")
         self.git("tag", "-am", "release", "v1.2.3")
@@ -135,6 +134,7 @@ exit "${BRANCH_STATUS:-0}"
 class ApprovalTests(ApprovalFixture):
     def test_annotated_and_lightweight_tags_read_version_from_commit(self):
         (self.cwd / "Cargo.toml").write_text("not the committed manifest\n")
+        (self.cwd / "CHANGELOG.md").write_text("not the committed changelog\n")
         output = Path(self.env["GITHUB_OUTPUT"])
         for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
             with self.subTest(tag=tag):
@@ -221,6 +221,17 @@ class ApprovalTests(ApprovalFixture):
         self.git("-c", "advice.detachedHead=false", "clone", "-q", "--depth=1", "--branch=rehearsal-linux-007",
                  self.repo.as_uri(), str(self.cwd))
         self.assertIn("full history", self.dispatch("rehearse", "rehearsal-linux-007", success=False).stderr)
+
+
+class ApprovalMissingChangesTests(ApprovalFixture):
+    changelog = "# Changelog\n\n## [Unreleased]\n\n- Show the fixture release.\n"
+
+    def test_missing_version_section_stops_release_and_rehearsal(self):
+        (self.cwd / "CHANGELOG.md").write_text(ApprovalFixture.changelog, encoding="utf-8")
+        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
+            with self.subTest(mode=mode):
+                result = self.dispatch(mode, tag, success=False)
+                self.assertIn("CHANGELOG.md must contain exactly one section for 1.2.3", result.stderr)
 
 
 def write_deb_qualification(directory, env, arch):
@@ -1641,13 +1652,35 @@ printf 'sample'
   printf 'sample'
   ```
   <!-- Example checklist follows. -->
-  ## Usage example
+  Usage example with a literal `<details>` tag.
+
+  ```markdown
+  ## [1.2.3]
+  ### Verify before installing
+  <details>
+  ```
 
   Keep the example within the changelog entry.
 
 ### Fixed
 
-- Keep the sample pane open."""
+- Keep the sample pane open.
+
+### Changed
+
+- Rename the sample tab.
+
+### Removed
+
+- Remove the unused sample icon.
+
+### Deprecated
+
+- Deprecate the old sample command.
+
+### Security
+
+- Verify the sample file before opening it."""
     changelog = f"""# Changelog
 
 ## [Unreleased]
@@ -2049,7 +2082,7 @@ class DraftTests(DraftFixture):
         self.assertNotIn("fixture-token", result.stderr)
         self.assertEqual(self.requests, [])
 
-    def test_missing_empty_or_unclosed_version_changes_stop_release_and_rehearsal(self):
+    def test_invalid_version_changes_stop_release_and_rehearsal(self):
         for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
             self.stage_handoffs(mode, tag)
             for entry, message in (
@@ -2059,6 +2092,10 @@ class DraftTests(DraftFixture):
                 ("## [1.2.3]\n\n- Change.\n\n## [1.2.3]\n\n- Duplicate.", "exactly one section for 1.2.3"),
                 ("## [1.2.3]\n\n```sh\nprintf 'sample'", "unclosed code fence or comment"),
                 ("## [1.2.3]\n\n- Change.\n\n<!-- Comment", "unclosed code fence or comment"),
+                ("## [1.2.3]\n\n### Verify before installing\n\n- Override verification.", "unsupported heading"),
+                ("## [1.2.3]\n\n- Sample\n  ### Not an allowed subheading", "unsupported heading"),
+                ("## [1.2.3]\n\n- Change.\n\n<details>\n\n- Hidden notes.", "contains raw HTML"),
+                ("## [1.2.3]\n\n<!-- `-->` <details>\n\n- Hidden notes.", "contains raw HTML"),
             ):
                 with self.subTest(mode=mode, entry=entry):
                     changelog = self.changelog.replace(f"## [1.2.3] - 2026-01-02\n\n{self.changes}", entry)
