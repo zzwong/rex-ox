@@ -100,10 +100,10 @@ does not use the host's `/var/tmp`, patch Cosign, or fall back to OpenSSH.
 ## Verify in a guest
 
 If a release lists the signed x86-64 inputs, start a disposable native
-x86-64 NixOS guest with those inputs and no prior Rex Ox outputs.
-Disconnect networking. Use Bash, Python 3.11 or newer, GNU coreutils,
-diffutils, and binutils. Run from the exact release tag with
-the published inputs described above:
+x86-64 NixOS guest with those inputs and no prior Rex Ox outputs. Disconnect
+networking. Use Bash, Python 3.11 or newer, GNU coreutils, diffutils, and
+binutils. Run from the exact release tag with the published inputs described
+above:
 
 ```sh
 scripts/test-nix-package.sh --sigstore "$nixpkgs_tree" "$release_pins" \
@@ -124,8 +124,8 @@ in the guest and sandbox.
 
 On x86-64 Linux, put the pinned `cosign` on `PATH` and run
 `python3 -I -B scripts/test-nix-inputs.py` with Bash, Python 3.11 or newer,
-OpenSSL, and OpenSSH. The positive tests use a
-synthetic Sigstore authority. Use `scripts/check.sh nix-inputs` (requires
+OpenSSL, and OpenSSH. The positive tests use a synthetic Sigstore
+authority. Use `scripts/check.sh nix-inputs` (requires
 Bubblewrap) to run the same tests in the release-proof network sandbox.
 Neither run qualifies a published release, a Nix build, or desktop behavior.
 
