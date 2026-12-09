@@ -369,14 +369,16 @@ jobs:
         timeout-minutes: 25
         run: scripts/ci.sh wait packages
 
-      # The signed install tests run ssh-keygen, and the native cache test
-      # links a small crate with the C toolchain.
-      - name: Start native cache and signed install tests
+      # The signed install tests run ssh-keygen, the native cache test links
+      # a small crate with the C toolchain, and the package repository test
+      # builds RPMs and DNF metadata.
+      - name: Start native cache, signed install and package repository tests
         id: start-package-tests
         if: steps.scope.outputs.scope == 'full'
         run: |
           scripts/ci.sh start native-cache-test scripts/check.sh native-cache-test
           scripts/ci.sh start signed-install scripts/check.sh signed-install
+          scripts/ci.sh start package-repo-test scripts/check.sh package-repo-test
 
       - name: Test release proofs without network access
         if: steps.scope.outputs.scope == 'full'
@@ -460,7 +462,7 @@ jobs:
       - name: Release script tests
         if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}
         timeout-minutes: 15
-        run: scripts/ci.sh wait release-script-test native-cache-test
+        run: scripts/ci.sh wait release-script-test native-cache-test package-repo-test
 
       - name: Wait for release script tests
         if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}
