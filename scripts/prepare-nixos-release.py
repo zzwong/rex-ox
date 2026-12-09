@@ -17,6 +17,23 @@ REPOSITORY = "https://github.com/zzwong/rex-ox"
 ARCH = "x86_64"
 
 
+def source_git_env():
+    # Do not let a local repository override or URL rewrite select the unsigned verifier.
+    return {"PATH": os.environ["PATH"], "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
+
+
+def checkout_tag(source, tag):
+    git = ["git", "-C", source, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+           "-c", "http.sslVerify=true", "-c", "http.followRedirects=false"]
+    env = source_git_env()
+    subprocess.run([*git, "init", "--quiet", "--template="], env=env, check=True)
+    subprocess.run([*git, "fetch", "--quiet", "--no-tags", "--depth=1",
+                    f"{REPOSITORY}.git", f"refs/tags/{tag}"], env=env, check=True)
+    subprocess.run([*git, "checkout", "--quiet", "--detach", "FETCH_HEAD"], env=env, check=True)
+    return subprocess.check_output([*git, "rev-parse", "HEAD^{commit}"], env=env, text=True).strip()
+
+
 def prepare(tag, work):
     if not re.fullmatch(f"v{VERSION}", tag):
         raise ValueError("Use a published release tag in the form vX.Y.Z.")
@@ -26,11 +43,7 @@ def prepare(tag, work):
     source, inputs = work / "release-source", work / "inputs"
     source.mkdir(mode=0o700)
     inputs.mkdir(mode=0o700)
-    git = ["git", "-C", source]
-    subprocess.run([*git, "init", "--quiet"], check=True)
-    subprocess.run([*git, "fetch", "--quiet", "--depth=1", f"{REPOSITORY}.git", f"refs/tags/{tag}"], check=True)
-    subprocess.run([*git, "checkout", "--quiet", "--detach", "FETCH_HEAD"], check=True)
-    commit = subprocess.check_output([*git, "rev-parse", "HEAD^{commit}"], text=True).strip()
+    commit = checkout_tag(source, tag)
 
     version = tag[1:]
     archive = f"rex-ox-{version}-linux-{ARCH}.tar.gz"

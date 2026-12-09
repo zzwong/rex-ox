@@ -326,8 +326,9 @@ exit "$TREE_STATUS"
     def test_manual_package_qualification_selectors_and_permissions(self):
         text = PREVIEW.read_text()
         triggers, jobs = text.split("\njobs:\n", 1)
-        self.assertEqual(re.findall(r"^      (\w+):$", triggers, re.M), ["qualification"])
+        self.assertEqual(re.findall(r"^      (\w+):$", triggers, re.M), ["qualification", "release_tag"])
         self.assertIn("        type: choice\n        default: preview\n", triggers)
+        self.assertRegex(triggers, r"(?m)^      release_tag:\n        description: .+\n        type: string\n        required: false$")
         self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M),
                          ["preview", "native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop", "release-build"])
         self.assertIn("\npermissions:\n  contents: read\n  actions: read\n", triggers)
@@ -364,7 +365,12 @@ exit "$TREE_STATUS"
         self.assertIn("          persist-credentials: false\n", nixos)
         self.assertNotRegex(nixos, r"restore-keys|cache: true|id-token:|: write|\bneeds:")
         self.assertLess(nixos.index("scripts/qualify-nixos.sh --preflight"), nixos.index("scripts/package-linux.sh"))
-        self.assertIn('scripts/qualify-nixos.sh --archive "$archive" | tee "$scratch/qualification.log"', nixos)
+        self.assertEqual(nixos.count("if: inputs.release_tag == ''"), 2)
+        self.assertEqual({name for name, job in jobs.items() if "inputs.release_tag" in job}, {"nixos-desktop"})
+        self.assertIn("RELEASE_TAG: ${{ inputs.release_tag }}", nixos)
+        self.assertIn('args=(--release-tag "$RELEASE_TAG")', nixos)
+        self.assertIn('args=(--archive "$archive")', nixos)
+        self.assertIn('scripts/qualify-nixos.sh "${args[@]}" | tee "$scratch/qualification.log"', nixos)
         self.assertEqual(nixos.count("sudo setfacl"), 1)
         self.assertIn('>> "$GITHUB_STEP_SUMMARY"', nixos)
         arm = jobs["native-arm"]
