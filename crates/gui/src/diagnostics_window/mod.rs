@@ -552,7 +552,7 @@ impl DiagnosticsWindow {
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|diag, _, _, _| diag.title_press = false))
                     .on_mouse_down(MouseButton::Right, |ev, window, _| window_menu(window, ev))
-                    .children(buttons.render(theme, window))
+                    .children(buttons.render(true, theme, window))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -600,7 +600,7 @@ impl DiagnosticsWindow {
                     .text_color(color(theme.text))
                     .child(self.page.label()),
             )
-            .children(buttons.render(theme, window))
+            .children(buttons.render(false, theme, window))
     }
 
     fn render_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

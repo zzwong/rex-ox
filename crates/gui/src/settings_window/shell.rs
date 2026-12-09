@@ -552,7 +552,7 @@ impl SettingsWindow {
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|sw, _, _, _| sw.title_press = false))
                     .on_mouse_down(MouseButton::Right, |ev, window, _| crate::chrome::window_menu(window, ev))
-                    .children(buttons.render(theme, window))
+                    .children(buttons.render(true, theme, window))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -904,7 +904,7 @@ fn render_header(
                 .text_color(color(theme.text)),
         )
         .children(action)
-        .children(buttons.render(theme, window))
+        .children(buttons.render(false, theme, window))
 }
 
 fn settings_window_frame(

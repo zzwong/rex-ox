@@ -101,7 +101,10 @@ def run(args, lab):
         if not wayland and csd:
             advertise_csd(display)
 
+        current = {}
+
         def launch(side, value, *, session="buttons", **settings):
+            current.update(layout=side, folds=settings.get("toolbar_behavior", "always") != "always")
             lab.stop("gui")
             lab.preference(value)
             gui_start(lab, str(args.gui), session, False, json.dumps({"toolbar_layout": side,
@@ -125,8 +128,17 @@ def run(args, lab):
                 return actual == (left, right) and rows
             rows = bounds.wait(f"buttons {left}:{right}", matches)
             if aligned:
-                centre = bounds.wait_for("toggle-sidebar").center[1]
-                assert all(abs(rows[name].center[1] - centre) <= 1 for name in left + right), rows
+                # A group in the sidebar's top row, or folding with it, is
+                # centred on that row with the toggle. One over the stage
+                # shares the pane header's row when the header is drawn.
+                toggle = bounds.wait_for("toggle-sidebar").center[1]
+                panes = [r for name, r in rows.items() if name.startswith("pane-close:")]
+                header = min(panes, key=lambda r: r.y).center[1] if panes else toggle
+                sidebar = "sidebar-new-session" in rows
+                for names, side in ((left, "left"), (right, "right")):
+                    in_row = current["folds"] or (sidebar and current["layout"] == side)
+                    centre = toggle if in_row else header
+                    assert all(abs(rows[name].center[1] - centre) <= 1 for name in names), (side, centre, rows)
             print("PASS", left, right, "aligned" if aligned else "", flush=True)
             return rows
 

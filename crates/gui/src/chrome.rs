@@ -20,7 +20,11 @@ pub use find_bar::{FIND_BAR_H, FIND_INSET};
 #[cfg(test)]
 pub(crate) use frame::inset_frame;
 pub(crate) use frame::window_frame_on_resize;
-pub(crate) use frame::{ButtonGroup, WINDOW_BORDER, WINDOW_SHADOW, watch_window_buttons, window_buttons, window_menu};
+pub(crate) use frame::{
+    ButtonGroup, WINDOW_BORDER, WINDOW_SHADOW, stage_edges, watch_window_buttons, window_buttons, window_menu,
+};
+#[cfg(test)]
+pub(crate) use frame::{GROUP_GAP, TestButtonLayout};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
 pub(crate) use frame::{frame_content_radii, frame_resize_clearance, visible_frame};
 pub use hover::hover_tracker;
@@ -28,7 +32,7 @@ pub use hover::hover_tracker;
 pub(crate) use hover::tip_text;
 pub(crate) use hover::{command_tip, hint_tip, plain_tip};
 pub use title_strip::TITLE_H;
-pub(crate) use title_strip::presenter_title_strip;
+pub(crate) use title_strip::{PresenterStrip, presenter_title_strip};
 
 use std::time::{Duration, Instant};
 
@@ -213,7 +217,9 @@ impl Render for Workspace {
             && (presented.is_some() || self.settings.pane_headers != crate::settings::HeaderMode::Always)
             && overlay_groups.iter().any(|group| group.width() > 0.0);
         self.toolbar.chrome_title_strip = title_strip;
-        let (top, height, shown) = if sidebar_shown {
+        // A group that folds with the sidebar's top row stays on that row.
+        // Otherwise it shares the row of the pane header beside it.
+        let (top, height, shown) = if transient_buttons {
             (0.0, TITLE_H, reveal)
         } else if title_strip {
             (0.0, TITLE_H, 1.0)
@@ -221,20 +227,25 @@ impl Render for Workspace {
             (stage::pane_area_insets(layout, self.settings.pane_style).top, crate::header::HEADER, 1.0)
         };
         self.toolbar.header_buttons = [None; 2];
+        let edges = frame::stage_edges(self.settings.pane_style);
+        let content = frame::content_frame(window);
         let mut overlays = Vec::new();
         for (side, group) in overlay_groups.into_iter().enumerate().filter(|_| shown > 0.001) {
             let toggle = (title_strip && !sidebar_shown && side == usize::from(layout.is_right()))
                 .then(|| self.sidebar_control(crate::toolbar::SidebarControl::Toggle, false, &interface, window, cx));
-            let buttons = group.render(&interface, window);
+            let buttons = group.render(side == 0, &interface, window);
             if buttons.is_none() && toggle.is_none() {
                 continue;
             }
-            let (pad, width) = (px(crate::toolbar::PAD_X), px(group.width()));
-            let x = if side == 0 { pad } else { viewport.width - pad - width };
+            let pad = px(if buttons.is_some() { edges[side] } else { crate::toolbar::PAD_X });
             if !title_strip && buttons.is_some() {
+                // The pane header gives up the group's span, less its own
+                // inset, so its buttons stop GROUP_GAP short of the group.
+                let reach = pad + px(group.width() - crate::header::BTN_INSET);
+                let x = if side == 0 { content.left() } else { content.right() - reach };
                 self.toolbar.header_buttons[side] = Some(Bounds {
-                    origin: frame_origin + point(x - px(1.0), px(top)),
-                    size: size(width + px(2.0), px(height * shown) + px(1.0)),
+                    origin: point(x, frame_origin.y + px(top)),
+                    size: size(reach, px(height * shown) + px(1.0)),
                 });
             }
             let clip = div().absolute().top(px(top)).h(px(height * shown)).overflow_hidden();
@@ -392,7 +403,7 @@ impl Render for Workspace {
                 crate::toolbar::sidebar_eye_left(layout, sidebar_w),
             )
         } else {
-            (crate::toolbar::eye_right_inset(right.width(), layout), None)
+            (crate::toolbar::eye_right_inset(self.bar_pads()[1] + right.width(), layout), None)
         };
         let root = root.children(self.activity_overlay(
             &interface,
@@ -413,13 +424,18 @@ impl Render for Workspace {
         let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, cx));
         let floating_question =
             self.palette.is_some() || self.popover_has_keys() || (layout.has_sidebar() && !self.sidebar_open);
-        let mut occupied = self.toolbar.window_buttons.map(ButtonGroup::width);
+        // How far the window controls, and a toggle beside them, reach in
+        // from each edge; the chip keeps a little clear of them.
+        let mut occupied = [0, 1].map(|side| {
+            let group = self.toolbar.window_buttons[side];
+            if group.count() > 0 { edges[side] + group.width() } else { crate::toolbar::PAD_X }
+        });
         if title_strip && !sidebar_shown {
             occupied[usize::from(layout.is_right())] += crate::toolbar::TOGGLE_W;
         }
-        let [leading, trailing] = occupied;
-        let question_right = 12.0 + trailing;
-        let question_width = (viewport.width.as_f32() - question_right - 12.0 - leading).clamp(0.0, 250.0);
+        let [leading, trailing] = occupied.map(|reach| reach + 4.0);
+        let question_right = trailing;
+        let question_width = (viewport.width.as_f32() - trailing - leading).clamp(0.0, 250.0);
         let question =
             floating_question.then(|| self.question_chip(&interface, question_width, cx)).flatten().map(|chip| {
                 div()

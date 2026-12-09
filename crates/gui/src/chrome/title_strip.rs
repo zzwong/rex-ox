@@ -8,6 +8,7 @@ use super::{
     frame_viewport, icon_button,
 };
 use crate::{
+    header::{BTN, BTN_RADIUS},
     icons::{IconName, compact, icon},
     settings::ToolbarBehavior,
     theme::{Theme, alpha, color},
@@ -19,20 +20,35 @@ use crate::{
 /// the Above layout's toolbar as it grows out of it.
 pub const TITLE_H: f32 = 36.0;
 
+/// How a tab or pane window's title strip lays out its controls.
+#[derive(Clone, Copy)]
+pub(crate) struct PresenterStrip {
+    /// A pane window shows Restore as an icon, a tab window as a label.
+    pub compact_restore: bool,
+    /// The owner's `stage_edges`, which the window controls keep to.
+    pub edges: [f32; 2],
+}
+
 pub(crate) fn presenter_title_strip(
     title: SharedString,
     theme: &Theme,
     window: &Window,
     cx: &App,
-    compact_restore: bool,
+    PresenterStrip { compact_restore, edges }: PresenterStrip,
     on_resize: WindowSizeIntent,
     restore: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let groups = super::window_buttons(window, cx, false);
-    let tight =
-        tight_pane_controls(frame_viewport(window).width - px(2.0 * super::WINDOW_BORDER), compact_restore, groups);
+    let pads = row_pads(groups, edges);
+    let tight = tight_pane_controls(
+        frame_viewport(window).width - px(2.0 * super::WINDOW_BORDER),
+        compact_restore,
+        groups,
+        pads,
+    );
     let prefix = format!("presenter:{}", window.window_handle().window_id().as_u64());
-    let buttons = groups.map(|group| group.render_named(theme, window, Some(&prefix), tight, Some(on_resize)));
+    let buttons =
+        [0, 1].map(|side| groups[side].render_named(side == 0, theme, window, Some(&prefix), tight, Some(on_resize)));
     let button = presenter_restore_button(theme, compact_restore, tight).on_click(restore);
     presenter_title_row(
         title,
@@ -40,20 +56,26 @@ pub(crate) fn presenter_title_strip(
         window,
         crate::bounds::watching(button, format!("{prefix}:restore")),
         buttons,
-        tight.is_some(),
+        tight.is_none().then_some(pads),
         on_resize,
     )
 }
 
-fn tight_pane_controls(width: Pixels, pane: bool, groups: [super::ButtonGroup; 2]) -> Option<Pixels> {
+/// The strip's padding at each end: the stage's button column where window
+/// controls sit, so they line up with the pane header buttons below.
+fn row_pads(groups: [super::ButtonGroup; 2], edges: [f32; 2]) -> [f32; 2] {
+    [0, 1].map(|side| if groups[side].count() > 0 { edges[side] } else { crate::toolbar::PAD_X })
+}
+
+fn tight_pane_controls(width: Pixels, pane: bool, groups: [super::ButtonGroup; 2], pads: [f32; 2]) -> Option<Pixels> {
     let group_width: f32 = groups.iter().map(|group| group.width()).sum();
     let gaps = 1 + groups.iter().filter(|group| group.count() > 0).count();
-    let regular_width = 16.0 + 26.0 + group_width + gaps as f32 * 6.0;
+    let regular_width = pads[0] + pads[1] + BTN + group_width + gaps as f32 * 6.0;
     // Other clients can supply narrower bounds than the local float resize grip permits.
     // Share the available width rather than adding columns to that pane's opening grid.
     (pane && width < px(regular_width)).then(|| {
         let buttons = 1 + groups.iter().map(|group| group.count()).sum::<usize>();
-        px(((width.as_f32() - 8.0).max(0.0) / buttons as f32).floor().min(26.0))
+        px(((width.as_f32() - 8.0).max(0.0) / buttons as f32).floor().min(BTN))
     })
 }
 
@@ -70,8 +92,9 @@ fn presenter_restore_button(theme: &Theme, compact: bool, tight: Option<Pixels>)
         // Match the native button hit area rather than widening the terminal to fit a label.
         button
             .aria_label(crate::commands::RESTORE_TAB_WINDOW)
-            .w(tight.unwrap_or(px(26.0)))
-            .h(px(26.0))
+            .w(tight.unwrap_or(px(BTN)))
+            .h(px(BTN))
+            .rounded(px(BTN_RADIUS))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -89,7 +112,7 @@ fn presenter_title_row(
     window: &Window,
     restore: Stateful<Div>,
     [left, right]: [Option<Div>; 2],
-    tight: bool,
+    pads: Option<[f32; 2]>,
     on_resize: WindowSizeIntent,
 ) -> Stateful<Div> {
     // The strip paints its own background, outside the frame's rectangular content mask.
@@ -100,7 +123,10 @@ fn presenter_title_row(
         .flex_shrink_0()
         .items_center()
         .h(px(TITLE_H))
-        .map(|d| if tight { d.px(px(4.0)) } else { d.px(px(8.0)).gap(px(6.0)) })
+        .map(|d| match pads {
+            Some([left, right]) => d.pl(px(left)).pr(px(right)).gap(px(6.0)),
+            None => d.px(px(4.0)),
+        })
         .rounded_tl(radii.top_left)
         .rounded_tr(radii.top_right)
         .bg(color(theme.chrome))
@@ -197,6 +223,7 @@ impl Workspace {
             let width = viewport.width.as_f32();
             return bar.child(self.above_bar(theme, now, animating, fade, width, window, cx));
         }
+        let [pad_left, pad_right] = self.bar_pads();
         let tab = self.stage_tab_entry().map(|(i, tab)| self.window_name(tab.raw(), i)).unwrap_or_default();
         let link = self.link_indicator(theme, now, animating);
         let link_max =
@@ -288,9 +315,10 @@ impl Workspace {
                 .flex()
                 .flex_row()
                 .items_center()
-                .px(px(crate::toolbar::PAD_X))
+                .pl(px(pad_left))
+                .pr(px(pad_right))
                 .opacity(((0.5 - layout_t) * 2.0).clamp(0.0, 1.0))
-                .children(left.render(theme, window))
+                .children(left.render(true, theme, window))
                 .children(lead)
                 .child(chip)
                 .children(remote_tab)
@@ -298,7 +326,7 @@ impl Workspace {
                 .children(link.map(|l| div().min_w_0().max_w(px(link_max)).mr(px(6.0)).child(l)))
                 .child(self.toolbar_actions(theme, true, false, cx))
                 .children(trail)
-                .children(right.render(theme, window)),
+                .children(right.render(false, theme, window)),
         )
     }
 

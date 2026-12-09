@@ -27,6 +27,7 @@ struct StripBounds {
 struct StripFixture {
     width: f32,
     compact: bool,
+    style: PaneStyle,
     left: bool,
     title: &'static str,
     bounds: Rc<RefCell<StripBounds>>,
@@ -41,19 +42,27 @@ impl Render for StripFixture {
         let group = crate::chrome::frame::ButtonGroup::FALLBACK;
         let empty = Default::default();
         let groups = if self.left { [group, empty] } else { [empty, group] };
-        let tight = super::tight_pane_controls(px(self.width), self.compact, groups);
+        let pads = super::row_pads(groups, crate::chrome::stage_edges(self.style));
+        let tight = super::tight_pane_controls(px(self.width), self.compact, groups, pads);
         let restore = super::presenter_restore_button(&theme, self.compact, tight)
             .on_prepaint(move |rect, _, _| bounds.borrow_mut().restore = Some(rect))
             .on_click(move |_, _, _| restores.set(restores.get() + 1));
         let bounds = self.bounds.clone();
         let controls = group
-            .render_named(&theme, window, None, tight, None)
+            .render_named(self.left, &theme, window, None, tight, None)
             .map(|group| group.on_prepaint(move |rect, _, _| bounds.borrow_mut().controls = Some(rect)));
         let buttons = if self.left { [controls, None] } else { [None, controls] };
         let bounds = self.bounds.clone();
-        let row =
-            super::presenter_title_row(self.title.into(), &theme, window, restore, buttons, tight.is_some(), |_, _| {})
-                .on_prepaint(move |rect, _, _| bounds.borrow_mut().row = Some(rect));
+        let row = super::presenter_title_row(
+            self.title.into(),
+            &theme,
+            window,
+            restore,
+            buttons,
+            tight.is_none().then_some(pads),
+            |_, _| {},
+        )
+        .on_prepaint(move |rect, _, _| bounds.borrow_mut().row = Some(rect));
         let bounds = self.bounds.clone();
         div().w(px(self.width)).h(px(100.0)).flex().flex_col().child(row).child(
             div().flex_1().min_h_0().w_full().on_prepaint(move |rect, _, _| bounds.borrow_mut().stage = Some(rect)),
@@ -79,6 +88,7 @@ fn pane_restore_and_three_window_controls_fit_the_smallest_float_on_either_side(
                                 cx.new(|_| StripFixture {
                                     width,
                                     compact: true,
+                                    style: PaneStyle::Comfortable,
                                     left,
                                     title,
                                     bounds: bounds.clone(),
@@ -99,9 +109,9 @@ fn pane_restore_and_three_window_controls_fit_the_smallest_float_on_either_side(
                             };
                             assert_eq!(row.size, size(px(width), px(super::TITLE_H)));
                             let (button_width, group_width, padding) =
-                                if width == 80.0 { (18.0, 54.0, 4.0) } else { (26.0, 90.0, 8.0) };
-                            assert_eq!(restore.size, size(px(button_width), px(26.0)));
-                            assert_eq!(controls.size, size(px(group_width), px(26.0)));
+                                if width == 80.0 { (18.0, 54.0, 4.0) } else { (22.0, 70.0, 8.0) };
+                            assert_eq!(restore.size, size(px(button_width), px(22.0)));
+                            assert_eq!(controls.size, size(px(group_width), px(22.0)));
                             for control in [restore, controls] {
                                 assert!(control.left() >= row.left() + px(padding));
                                 assert!(control.right() <= row.right() - px(padding));
@@ -142,6 +152,7 @@ fn tab_presenter_keeps_its_text_restore_button() {
                     cx.new(|_| StripFixture {
                         width: 530.0,
                         compact: false,
+                        style: PaneStyle::Comfortable,
                         left,
                         title: "Synthetic tab",
                         bounds: bounds.clone(),
@@ -157,6 +168,49 @@ fn tab_presenter_keeps_its_text_restore_button() {
                 window.remove_window();
             })
             .unwrap();
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn strip_window_controls_keep_the_pane_button_edge() {
+    with_test_workspace(module_path!(), "strip_window_controls_keep_the_pane_button_edge", |_, cx| {
+        // The pane area inset plus the header's button inset.
+        for (style, edge) in [(PaneStyle::Comfortable, 12.0), (PaneStyle::Compact, 6.0)] {
+            for compact in [false, true] {
+                for left in [false, true] {
+                    let bounds = Rc::new(RefCell::new(StripBounds::default()));
+                    let fixture = cx
+                        .open_window_sync(Default::default(), |window, cx| {
+                            window.set_rem_size(px(14.0));
+                            cx.new(|_| StripFixture {
+                                width: 530.0,
+                                compact,
+                                style,
+                                left,
+                                title: "Synthetic tab",
+                                bounds: bounds.clone(),
+                                restores: Rc::new(Cell::new(0)),
+                            })
+                        })
+                        .unwrap();
+                    cx.update_window(fixture.into(), |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        let (row, controls) = {
+                            let bounds = bounds.borrow();
+                            (bounds.row.unwrap(), bounds.controls.unwrap())
+                        };
+                        let what = format!("{style:?}, compact={compact}, left={left}");
+                        if left {
+                            assert_eq!(controls.left() - row.left(), px(edge), "{what}");
+                        } else {
+                            assert_eq!(row.right() - controls.right(), px(edge), "{what}");
+                        }
+                        window.remove_window();
+                    })
+                    .unwrap();
+                }
+            }
         }
     });
 }
