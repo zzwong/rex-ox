@@ -56,7 +56,7 @@ import sys
 
 root = Path(sys.argv[1])
 old = os.environ["OLD"]
-pins = dict(tag=f"v{old}", commit=os.environ["OLD_SHA"])
+pins = dict(tag=f"v{old}", commit=os.environ["OLD_SHA"], installer_sha256="0" * 64)
 for deb_arch, arch in (("amd64", "x86_64"), ("arm64", "aarch64")):
     assets = dict(deb=f"rex-ox_{old}-1_{deb_arch}.deb", tar=f"rex-ox-{old}-linux-{arch}.tar.gz")
     for kind in ("deb", "tar"):
