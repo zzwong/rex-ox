@@ -378,7 +378,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      # A deploy-only retry reuses the source and artifact from the stage job.
+      # A deploy-only retry reuses the source from stage and the artifact assemble
+      # uploaded under the name stage chose.
       - name: Check that the staged source is still current
         id: latest
         shell: bash
