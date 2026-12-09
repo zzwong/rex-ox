@@ -132,11 +132,11 @@ run with another release writer active for the same tag.
 
 Keep production signing and drafts disabled until this rehearsal passes.
 Use a reviewed commit on protected `main` with a workspace version newer
-than the Debian upgrade baseline in `scripts/release/deb-baseline-v1.json`.
-Source admission refuses versions at or below this pin. Use a new
-protected `rehearsal-linux-<digits>` tag, where the suffix has 1 to 64
-digits. Set `tag` to that tag and `sha` to the reviewed full lowercase
-commit SHA.
+than the shared Debian upgrade baseline in
+`scripts/release/deb-baseline-v2.json`. Source admission refuses versions
+at or below this pin. Use a new protected `rehearsal-linux-<digits>` tag
+with a suffix of 1 to 64 digits. Set `tag` to that tag and `sha` to the
+reviewed full lowercase commit SHA.
 
 1. Check `CHANGELOG.md` before tagging. Include a nonempty `## [X.Y.Z]`
    section for the workspace version. Source admission checks this
@@ -223,18 +223,18 @@ Use this review in both modes:
    Both tarballs exercise Rex Server 1.0.1 at r31. AArch64 also tests with
    a client cap at r20. On Fedora 44, the RPM check installs the package,
    runs both clients against Rex Server 1.0.1 and removes the package.
-   The Debian gate requires fresh installs on Ubuntu 24.04 and Debian 13
-   plus an Ubuntu regression check on each architecture. It binds the
-   tarball and `.deb` digests to each result.
+   On each architecture, the Debian gate requires a fresh install and an
+   upgrade on Ubuntu 24.04 and Debian 13, plus an Ubuntu regression check.
+   Each package job fetches its baseline tarball and `.deb` and verifies
+   their signed manifests and bundles offline with pinned native Cosign
+   and Sigstore trust.
 
-   On amd64, the gate also requires upgrades on both guests. The verifier
-   checks the baseline tarball and `.deb` offline with pinned Cosign and
-   Sigstore trust. Check that the amd64 `qualification.json` names the
-   pinned tag and records both pinned package digests. There is no
-   published arm64 baseline for the first release with these packages.
-   Check that the arm64 record has no baseline and skips only the upgrade
-   on each guest. The reason is
-   `No published arm64 Debian upgrade baseline.`
+   Check both `qualification.json` records against
+   `scripts/release/deb-baseline-v2.json`. Require the same pinned tag and
+   full commit in both baselines and the pinned `.deb` and tarball names
+   and digests for each architecture. Require all four rows and the
+   Ubuntu regression to pass in each record. The records bind the
+   candidate tarball and `.deb` digests to the install and upgrade rows.
 2. Review **Verify packages and prepare unsigned manifests**. Check the
    tag, full source and workflow SHAs, tag CI and build attempts, qualifying
    jobs, artifact IDs and the four manifest SHA-256 digests. Each package
@@ -388,50 +388,72 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    gh variable delete ENABLE_BINARY_DRAFTS --repo zzwong/rex-ox
    gh variable delete LINUX_CANDIDATE_PUBLIC_REF --repo zzwong/rex-ox
    ```
-9. Move the Debian upgrade baseline to the published release in a
-   separate pull request. Work on a branch whose workspace version is
-   already newer than the release. Set `tag` to the published `vX.Y.Z`
-   tag as above. Read the full commit and the two asset pins:
+9. Move the amd64 and arm64 Debian upgrade baselines to the same
+   published release in a separate pull request. Work on a branch whose
+   workspace version is already newer than the release. Set `tag` to the
+   published `vX.Y.Z` tag as above. Peel the tag to its full commit SHA.
+   Stop if any command fails.
 
    ```sh
-   git fetch origin tag "$tag"
-   git rev-parse "$tag^{commit}"
-   version=${tag#v}
-   scratch=$(mktemp -d /var/tmp/rex-deb-pin.XXXXXX)
-   deb_manifest="rex-ox-$version-linux-amd64.deb-manifest-v1.json"
-   tar_manifest="rex-ox-$version-linux-x86_64.manifest-v1.json"
-   gh release download "$tag" --repo zzwong/rex-ox --dir "$scratch" \
-       --pattern "$deb_manifest" --pattern "$tar_manifest"
-   jq -er '.asset | [.name, .sha256] | @tsv' "$scratch/$deb_manifest"
-   jq -er '.assets[] | select(.kind == "tar") | [.name, .sha256] | @tsv' \
-       "$scratch/$tar_manifest"
+   git fetch origin tag "$tag" &&
+       git --no-replace-objects rev-parse --verify "refs/tags/$tag^{commit}"
    ```
 
-   Update `scripts/release/deb-baseline-v1.json`. Set `tag` and `commit`
-   from the tag and the peeled SHA. Set `deb` and `deb_sha256` from the
-   Debian manifest's `asset.name` and `asset.sha256`. Set `tar` and
-   `tar_sha256` from `name` and `sha256` on the `kind: tar` entry in the
-   x86-64 manifest's `assets` list. `SHA256SUMS` and `*.deb.sha256`
-   check integrity only. Take the pins from the signed manifests.
+   Download the manifests from that tag and print the names and digests:
 
-   After editing the pin file, fetch and verify both packages with the
-   new workspace version and an empty private directory:
+   ```sh
+   scratch=$(mktemp -d /var/tmp/rex-deb-pin.XXXXXX)
+   (
+       set -eu
+       prefix="rex-ox-${tag#v}-linux"
+       for deb_arch in amd64 arm64; do
+           case "$deb_arch" in
+               amd64) arch=x86_64 ;;
+               arm64) arch=aarch64 ;;
+           esac
+           deb_manifest="$prefix-$deb_arch.deb-manifest-v1.json"
+           tar_manifest="$prefix-$arch.manifest-v1.json"
+           gh release download "$tag" --repo zzwong/rex-ox \
+               --dir "$scratch" --pattern "$deb_manifest" \
+               --pattern "$tar_manifest"
+           printf '%s (Debian package, then tarball):\n' "$deb_arch"
+           jq -er '.asset | [.name, .sha256] | @tsv' \
+               "$scratch/$deb_manifest"
+           jq -er '.assets[] | select(.kind == "tar")
+               | [.name, .sha256] | @tsv' "$scratch/$tar_manifest"
+       done
+   )
+   ```
+
+   Update `scripts/release/deb-baseline-v2.json`. Set the top-level `tag`
+   and `commit` from the tag and the peeled SHA. In each of `amd64` and
+   `arm64`, set `deb` and `deb_sha256` from the Debian manifest's
+   `asset.name` and `asset.sha256`. Set `tar` and `tar_sha256` from `name`
+   and `sha256` on the matching tarball manifest's `kind: tar` entry in
+   `assets`. Do not use the checksum files as pin sources.
+
+   From the updated checkout, verify both sets of pins with the new
+   workspace version. Use an x86-64 or AArch64 host with system Python
+   and `cryptography`. The fetch command uses pinned Cosign for the host
+   architecture to verify either package architecture. It checks the
+   signed manifests, their bundles, the archive bytes and the peeled tag.
 
    ```sh
    next_version=$(scripts/package-linux.sh --version)
-   mkdir -m 700 "$scratch/verified"
-   /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch \
-       "$next_version" "$scratch/verified"
+   (
+       set -eu
+       for deb_arch in amd64 arm64; do
+           mkdir -m 700 "$scratch/$deb_arch"
+           /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch \
+               --arch "$deb_arch" "$next_version" "$scratch/$deb_arch"
+       done
+   )
    ```
 
-   Stop if any command fails. After verification, remove the scratch
-   directory with `rm -rf -- "$scratch"`. The new pin requires a new
-   rehearsal on a commit with a newer workspace version.
-
-   After publishing the first arm64 `.deb`, add an arm64 baseline in the
-   same follow-up. Take its pins from the signed arm64 `.deb` and AArch64
-   tarball manifests. Verify those packages with native Cosign and require
-   upgrade checks in both arm64 guests for the next release.
+   After both checks pass, remove the scratch directory with
+   `rm -rf -- "$scratch"`. Run a new release rehearsal from a commit
+   with the updated pins, a newer workspace version and the required
+   `CHANGELOG.md` section for that version.
 
 ### If draft creation fails
 
@@ -726,10 +748,10 @@ sync:
 - `scripts/release/assemble-draft.py`: update the expiry date in the notes
   template.
 
-Check that the renewed verifier still verifies the pinned Debian
-upgrade baseline. If it cannot, first move the pin to a published release
-that the renewed verifier can verify. Baseline verification stops at
-`PRODUCTION_EXPIRES`.
+Check that the renewed verifier still verifies the pinned Debian upgrade
+baseline for both architectures. If it cannot, move both sets of pins to
+a published release that the renewed verifier can verify.
+Baseline verification stops at `PRODUCTION_EXPIRES`.
 
 Run a full signed rehearsal on both native targets and qualify the
 renewed installer on a new release tag. Publish before the cutoff.

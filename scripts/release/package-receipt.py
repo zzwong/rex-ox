@@ -28,9 +28,6 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 from deb_baseline import PROVENANCE, load_pins
 from release_manifest import DEB_ARCH
 
-ARM_UPGRADE_SKIP = "No published arm64 Debian upgrade baseline."
-
-
 # Match qualify-linux-deb.sh and fetch-linux-smoke-fixture.sh.
 DEB_GUESTS = {
     "ubuntu": ("24.04", "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486"),
@@ -238,7 +235,6 @@ def verify_deb_qualification(raw, source, digests):
     except RecursionError as error:
         raise ValueError("The Debian qualification record is nested too deeply.") from error
     version, commit, arch = source["version"], source["commit"], source["arch"]
-    has_baseline = arch == "x86_64"
     # This tag names the candidate version, even if the workflow used a rehearsal ref.
     match_fields(data, {"schema": 1, "purpose": "debian-package-qualification", "platform": f"linux/{DEB_ARCH[arch]}",
                         "host_arch": arch, "execution": "native", "tag": f"v{version}", "version": version,
@@ -247,21 +243,18 @@ def verify_deb_qualification(raw, source, digests):
                  extra=("baseline", "candidate", "fixture", "rows", "regression"))
 
     baseline = data["baseline"]
-    if has_baseline:
-        pins = load_pins()
-        baseline_version = pins["tag"][1:]
-        if tuple(map(int, version.split("."))) <= tuple(map(int, baseline_version.split("."))) or commit == pins["commit"]:
-            raise ValueError("The Debian candidate must be newer than and distinct from the pinned baseline.")
-        match_fields(baseline, pins | {"version": baseline_version, "provenance": PROVENANCE}, "baseline")
-    elif baseline is not None:
-        raise ValueError(ARM_UPGRADE_SKIP)
+    pins = load_pins(DEB_ARCH[arch])
+    baseline_version = pins["tag"][1:]
+    if tuple(map(int, version.split("."))) <= tuple(map(int, baseline_version.split("."))) or commit == pins["commit"]:
+        raise ValueError("The Debian candidate must be newer than and distinct from the pinned baseline.")
+    match_fields(baseline, pins | {"version": baseline_version, "provenance": PROVENANCE}, "baseline")
 
     candidate = deb_assets(version, commit, arch)
     package_shas = {f"{kind}_sha256": digests[candidate[kind]] for kind in ("deb", "tar")}
     candidate.update(package_shas)
     match_fields(data["candidate"], candidate, "candidate packages")
     fixture = data["fixture"]
-    match_fields(fixture, REX_FIXTURE if has_baseline else ARM_REX_FIXTURE, "Rex fixture", extra=("lab_grid_sha256",))
+    match_fields(fixture, REX_FIXTURE if arch == "x86_64" else ARM_REX_FIXTURE, "Rex fixture", extra=("lab_grid_sha256",))
     grid = checked(DIGEST, fixture["lab_grid_sha256"], "lab_grid digest")
 
     rows = data["rows"]
@@ -278,10 +271,6 @@ def verify_deb_qualification(raw, source, digests):
         if (suite, mode) not in pending:
             raise ValueError(f"Duplicate {name} qualification row.")
         pending.remove((suite, mode))
-        if mode == "upgrade" and not has_baseline:
-            match_fields(row, {"suite": suite, "release": DEB_GUESTS[suite][0], "mode": mode,
-                               "status": "skipped", "reason": ARM_UPGRADE_SKIP}, f"{name} row")
-            continue
         index = checked(DIGEST, row.get("pool_index_sha256"), f"{name} pool index digest")
         context = guest_context(suite, pool_indexes.setdefault(suite, index), arch)
         expected = context | package_shas | {"mode": mode, "lab_grid_sha256": grid}
@@ -304,11 +293,9 @@ def verify_deb_qualification(raw, source, digests):
 
 def qualification(arch):
     tests = ["ubuntu-24.04-tar-r31", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
-             "debian-13-deb-fresh", "ubuntu-24.04-deb-regression"]
+             "debian-13-deb-fresh", "ubuntu-24.04-deb-regression", "ubuntu-24.04-deb-upgrade", "debian-13-deb-upgrade"]
     if arch == "aarch64":
         tests.append("ubuntu-24.04-tar-r20")
-    else:
-        tests += ["ubuntu-24.04-deb-upgrade", "debian-13-deb-upgrade"]
     return sorted(tests)
 
 
@@ -366,8 +353,6 @@ def show(data, env):
               f'Build run {data["build_run"]}, attempt {data["build_attempt"]}.\n', file=summary)
         print(f'The clients require glibc {data["glibc"]} or newer.\n', file=summary)
         print('Passed: ' + ', '.join(data["qualification"]) + '.\n', file=summary)
-        if data["arch"] == "aarch64":
-            print(f"Skipped: Ubuntu and Debian arm64 upgrades. {ARM_UPGRADE_SKIP}\n", file=summary)
         for name, digest in data["files"].items():
             print(f'- `{name}`: `{digest}`', file=summary)
         print(file=summary)

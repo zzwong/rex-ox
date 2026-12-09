@@ -7,48 +7,31 @@ umask 077
 fail() { printf 'qualify-linux-deb: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Usage: qualify-linux-deb.sh PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
-        '   or: qualify-linux-deb.sh --fresh-only PACKAGES_DIR NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
-        'On amd64, supply the verified baseline tarball and .deb and fetch the baseline tag locally.' \
-        'On arm64, use --fresh-only; there is no published arm64 upgrade baseline.' \
+        'Supply the verified baseline tarball and .deb for the native architecture and fetch the baseline tag locally.' \
         'Put the candidate tarball and .deb in PACKAGES_DIR, and the pinned native Rex and candidate lab_grid in FIXTURE_DIR.' \
         'Keep the inputs under your exclusive control. EVIDENCE_ROOT must already exist and be empty.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
-baseline_tag='' old_sha=''
-fresh_only=false
-if [[ ${1:-} == --fresh-only ]]; then
-    fresh_only=true
-    shift
-else
-    [[ $# == 7 ]] || { usage >&2; exit 2; }
-    baseline_tag=$2 old_sha=$3
-    set -- "$1" "${@:4}"
-fi
-[[ $# == 5 ]] || { usage >&2; exit 2; }
+[[ $# == 7 ]] || { usage >&2; exit 2; }
+baseline_tag=$2 old_sha=$3 new=$4 new_sha=$5
 
 host_arch=$(uname -m) deb_arch=$(dpkg --print-architecture)
 case "$host_arch:$deb_arch" in
     x86_64:amd64)
-        ! $fresh_only || fail 'amd64 qualification requires the published baseline.'
         ubuntu=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
         debian=docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9 ;;
     aarch64:arm64)
-        $fresh_only || fail 'Use --fresh-only; there is no published arm64 upgrade baseline.'
         ubuntu=docker.io/library/ubuntu@sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f
         debian=docker.io/library/debian@sha256:5f7804931eafcc35b5b18ed000c1858c88a5773ff78e1316e6bb6d10d0615fa0 ;;
     *) fail 'Use a native amd64 or arm64 Debian-family host.' ;;
 esac
-new=$2 new_sha=$3
 version_pattern='(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})'
 [[ $new =~ ^${version_pattern}$ && $new_sha =~ ^[0-9a-f]{40}$ && $new_sha != "$old_sha" ]] ||
     fail 'Give the numeric candidate version and a full candidate commit distinct from the baseline.'
-old=
-if ! $fresh_only; then
-    [[ $baseline_tag =~ ^v${version_pattern}$ && $old_sha =~ ^[0-9a-f]{40}$ ]] ||
-        fail 'Give a vX.Y.Z baseline tag and its full source commit.'
-    old=${baseline_tag#v}
-    dpkg --compare-versions "$old" lt "$new" || fail 'The candidate must sort after the baseline.'
-fi
+[[ $baseline_tag =~ ^v${version_pattern}$ && $old_sha =~ ^[0-9a-f]{40}$ ]] ||
+    fail 'Give a vX.Y.Z baseline tag and its full source commit.'
+old=${baseline_tag#v}
+dpkg --compare-versions "$old" lt "$new" || fail 'The candidate must sort after the baseline.'
 run_id=${GITHUB_RUN_ID-} run_attempt=${GITHUB_RUN_ATTEMPT-}
 if [[ ${GITHUB_RUN_ID+x}${GITHUB_RUN_ATTEMPT+x} ]]; then
     [[ $run_id =~ ^[1-9][0-9]{0,19}$ && $run_attempt =~ ^[1-9][0-9]{0,19}$ ]] ||
@@ -63,14 +46,12 @@ resolve_dir() {
 }
 src=$(resolve_dir "$(dirname -- "${BASH_SOURCE[0]}")/..")
 packages=$(resolve_dir "$1")
-fixtures=$(resolve_dir "$4")
-evidence=$(resolve_dir "$5")
+fixtures=$(resolve_dir "$6")
+evidence=$(resolve_dir "$7")
 existing=$(ls -A -- "$evidence")
 [[ -z $existing && -w $evidence ]] || fail 'Use an empty writable evidence root.'
-if ! $fresh_only; then
-    [[ $(git -C "$src" --no-replace-objects rev-parse --verify "refs/tags/$baseline_tag^{commit}" 2>/dev/null) == "$old_sha" ]] ||
-        fail "The local $baseline_tag tag does not peel to the baseline source commit."
-fi
+[[ $(git -C "$src" --no-replace-objects rev-parse --verify "refs/tags/$baseline_tag^{commit}" 2>/dev/null) == "$old_sha" ]] ||
+    fail "The local $baseline_tag tag does not peel to the baseline source commit."
 [[ $(git -C "$src" rev-parse HEAD) == "$new_sha" ]] || fail 'The checkout does not match the candidate commit.'
 
 pins=$("$src/scripts/fetch-linux-smoke-fixture.sh" --pins "$deb_arch")
@@ -91,41 +72,32 @@ rex_input_sha=$(digest_input "$fixtures/rex")
 grid_sha=$(digest_input "$fixtures/lab_grid")
 [[ $rex_input_sha == "$rex_sha" && -x $fixtures/rex && -x $fixtures/lab_grid ]] ||
     fail 'Supply the pinned stable Rex ELF and an executable lab_grid.'
-old_deb='' old_tar='' old_deb_sha='' old_tar_sha=''
-old_mount=() old_pool_args=() old_identity=() old_appstream=()
-if ! $fresh_only; then
-    old_deb=rex-ox_${old}-1_$deb_arch.deb old_tar=rex-ox-$old-linux-$host_arch.tar.gz
-    old_deb_sha=$(digest_input "$packages/$old_deb")
-    old_tar_sha=$(digest_input "$packages/$old_tar")
-    python3 -I -B - "$src" "$baseline_tag" "$old_sha" "$old_deb" "$old_deb_sha" "$old_tar" "$old_tar_sha" <<'PY'
+old_deb=rex-ox_${old}-1_$deb_arch.deb old_tar=rex-ox-$old-linux-$host_arch.tar.gz
+old_deb_sha=$(digest_input "$packages/$old_deb")
+old_tar_sha=$(digest_input "$packages/$old_tar")
+python3 -I -B - "$src" "$deb_arch" "$baseline_tag" "$old_sha" "$old_deb" "$old_deb_sha" "$old_tar" "$old_tar_sha" <<'PY'
 from pathlib import Path
 import sys
 
-src, tag, commit, deb, deb_sha, tar, tar_sha = sys.argv[1:]
+src, arch, tag, commit, deb, deb_sha, tar, tar_sha = sys.argv[1:]
 sys.path.insert(0, str(Path(src) / "scripts/release"))
 from deb_baseline import load_pins
 
 try:
-    if load_pins() != dict(tag=tag, commit=commit, deb=deb, deb_sha256=deb_sha, tar=tar, tar_sha256=tar_sha):
+    if load_pins(arch) != dict(tag=tag, commit=commit, deb=deb, deb_sha256=deb_sha, tar=tar, tar_sha256=tar_sha):
         raise ValueError("The baseline inputs do not match the published release pins.")
 except (OSError, ValueError) as error:
     sys.exit(f"qualify-linux-deb: {error}")
 PY
 
-    old_mount=(-v "$packages/$old_deb:/packages/$old_deb:ro")
-    old_pool_args=("/packages/$old_deb")
-    old_identity=("$old:$old_deb")
-    old_appstream=("$old_sha" "$packages/$old_deb")
-fi
-
-for pair in "${old_identity[@]}" "$new:$new_deb"; do
+for pair in "$old:$old_deb" "$new:$new_deb"; do
     file=$packages/${pair#*:}
     [[ $(dpkg-deb -f "$file" Package) == rex-ox && $(dpkg-deb -f "$file" Architecture) == "$deb_arch" &&
        $(dpkg-deb -f "$file" Version) == "${pair%%:*}-1" ]] || fail "Unexpected package identity: ${pair#*:}."
 done
 
 # The guests compare tarball files; AppStream XML is only in the .deb, so check it against Git here.
-python3 -I -B - "$src" "${old_appstream[@]}" "$new_sha" "$packages/$new_deb" <<'PY'
+python3 -I -B - "$src" "$old_sha" "$packages/$old_deb" "$new_sha" "$packages/$new_deb" <<'PY'
 from pathlib import Path
 import subprocess
 import sys
@@ -184,6 +156,7 @@ trap 'exit 143' TERM
 platform=linux/$deb_arch
 common=(--rm --pull=never --http-proxy=false --platform "$platform")
 offline=(--network=none --cpus=2 --memory=2g --pids-limit=512 --timeout=180)
+old_mount=(-v "$packages/$old_deb:/packages/$old_deb:ro")
 new_mount=(-v "$packages/$new_deb:/packages/$new_deb:ro")
 # Avoid relabeling the checkout or artifacts when running on an enforcing host.
 if command -v selinuxenabled >/dev/null && selinuxenabled; then common+=(--security-opt label=disable); fi
@@ -233,7 +206,7 @@ prepare_pool() {
             install -m 644 -- ./*.deb /out/
             dpkg-scanpackages --multiversion . > /out/Packages
             chmod 644 /out/Packages
-        ' bash "$release" "$deb_arch" "$host_arch" "${old_pool_args[@]}" "/packages/$new_deb"
+        ' bash "$release" "$deb_arch" "$host_arch" "/packages/$old_deb" "/packages/$new_deb"
 }
 
 run_row() {
@@ -255,11 +228,9 @@ for suite in ubuntu debian; do
     pool_indexes[$suite]=$(digest_input "$work/$suite/Packages")
     command=(/src/scripts/smoke-linux-deb.sh --fresh "${new_args[@]}")
     run_row "$suite" fresh "$image" "${new_mount[@]}" "${new_tar_mount[@]}"
-    if ! $fresh_only; then
-        command=(/src/scripts/smoke-linux-deb.sh "/packages/$old_deb" "/packages/$old_tar" "$old_sha" "${new_args[@]}")
-        run_row "$suite" upgrade "$image" "${old_mount[@]}" -v "$packages/$old_tar:/packages/$old_tar:ro" \
-            "${new_mount[@]}" "${new_tar_mount[@]}"
-    fi
+    command=(/src/scripts/smoke-linux-deb.sh "/packages/$old_deb" "/packages/$old_tar" "$old_sha" "${new_args[@]}")
+    run_row "$suite" upgrade "$image" "${old_mount[@]}" -v "$packages/$old_tar:/packages/$old_tar:ro" \
+        "${new_mount[@]}" "${new_tar_mount[@]}"
 done
 command=(bash /src/scripts/test-smoke-linux-deb.sh /fixtures/rex)
 run_row ubuntu regression "$ubuntu"
@@ -315,10 +286,8 @@ def assets(version, commit, deb, deb_sha, tar, tar_sha):
 
 
 try:
-    baseline = None
-    if baseline_tag:
-        baseline = assets(old, old_sha, old_deb, old_deb_sha, old_tar, old_tar_sha)
-        baseline.update(tag=baseline_tag, provenance="published signed release")
+    baseline = assets(old, old_sha, old_deb, old_deb_sha, old_tar, old_tar_sha)
+    baseline.update(tag=baseline_tag, provenance="published signed release")
     fixture = {"rex_server_version": rex_server_version, "expected_api_revision": int(api_revision),
                "archive_sha256": rex_archive_sha, "elf_sha256": rex_sha, "lab_grid_sha256": grid_sha}
     rows = []
@@ -327,10 +296,6 @@ try:
         context = {"suite": suite, "release": release, "image": image, "image_digest": image.split("@")[1],
                    "pool_index_sha256": index, "rex_sha256": rex_sha}
         for mode in "fresh", "upgrade":
-            if mode == "upgrade" and baseline is None:
-                rows.append(dict(suite=suite, release=release, mode=mode, status="skipped",
-                                 reason="No published arm64 Debian upgrade baseline."))
-                continue
             name = f"{suite}-{mode}"
             required = ["dpkg-config.txt", "remove-paths.txt", "base-packages.txt", "app-packages.txt",
                         "smoke-packages.txt", "new-paths.txt", "new-owners.txt", "new-payload-sha256.txt",
@@ -378,8 +343,4 @@ work=
 mv -nT -- "$record_tmp" "$evidence/qualification.json" && [[ ! -e $record_tmp ]] ||
     fail 'Could not write qualification.json without overwriting an existing file.'
 record_tmp=
-if $fresh_only; then
-    printf '%s\n' 'PASS: Both fresh installs and the Ubuntu regression passed. No published arm64 Debian upgrade baseline. See qualification.json.'
-else
-    printf 'PASS: Four Debian package rows and the Ubuntu regression passed with baseline %s. See qualification.json.\n' "$baseline_tag"
-fi
+printf 'PASS: Four Debian package rows and the Ubuntu regression passed with baseline %s. See qualification.json.\n' "$baseline_tag"

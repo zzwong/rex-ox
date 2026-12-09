@@ -424,19 +424,22 @@ exit "$TREE_STATUS"
         self.assertEqual(re.findall(r"scripts/release/build-hosted\.sh (\S+)", steps),
                          ["check", "setup", "deb-baseline", "tar", "rpm", "deb", "notices"])
         self.assertIn("id: baseline\n", baseline)
-        self.assertIn("if: matrix.arch == 'x86_64'\n", baseline)
-        self.assertIn("if: matrix.arch == 'aarch64' || steps.baseline.outputs.ready == 'true'\n", deb)
+        self.assertNotRegex(baseline, r"(?m)^ {8}if:")
+        self.assertIn('deb_baseline.py pins --arch "$(dpkg --print-architecture)"', baseline)
+        self.assertEqual(re.findall(r"(?m)^ {8}if: (.+)$", deb), ["steps.baseline.outputs.ready == 'true'"])
+        self.assertIn(r'\(.mode): \(.status)"', deb)
+        self.assertNotIn(".reason", deb)
         self.assertIn('Ubuntu regression: \\(.regression.status)', deb)
         self.assertIn('>> "$GITHUB_STEP_SUMMARY"', deb)
         self.assertNotRegex(checkout + check + mise + setup + tar + rpm + notices, r"(?m)^ {8}if:")
         self.assertNotIn("HOSTED_RELEASE_DRY_RUN", DISPATCH.read_text() + BUILD.read_text())
 
     @unittest.skipUnless(shutil.which("dpkg"), "Debian preview version comparison needs dpkg")
-    def test_release_build_skips_amd64_debian_until_the_baseline_is_older(self):
+    def test_release_build_requires_a_verified_baseline_for_newer_candidates_on_both_arches(self):
         dry_run = PREVIEW.read_text().split("\n  release-build:\n", 1)[1].split("\n  native-arm:\n", 1)[0]
         baseline = next(step for step in re.split(r"(?m)^      - ", dry_run) if "id: baseline\n" in step)
         script = textwrap.dedent(baseline.split("        run: |\n", 1)[1])
-        version = json.loads(GATES.with_name("deb-baseline-v1.json").read_text())["tag"][1:]
+        version = json.loads(GATES.with_name("deb-baseline-v2.json").read_text())["tag"][1:]
         major, minor, patch_version = map(int, version.split("."))
         next_version = f"{major}.{minor}.{patch_version + 1}"
         with tempfile.TemporaryDirectory() as temp:
@@ -444,30 +447,43 @@ exit "$TREE_STATUS"
             bash = root / "bash"
             bash.write_text('''#!/bin/sh
 [ "$#" = 2 ] && [ "$1" = scripts/release/build-hosted.sh ] && [ "$2" = deb-baseline ] || exit 99
-printf '%s\\n' "$VERSION" > "$BASELINE_FETCH_LOG"
+printf '%s %s\\n' "$ARCH" "$VERSION" > "$BASELINE_FETCH_LOG"
 exit "$FETCH_STATUS"
 ''')
             bash.chmod(0o755)
+            dpkg = root / "dpkg"
+            dpkg.write_text('''#!/bin/sh
+if [ "$*" = --print-architecture ]; then
+    printf '%s\\n' "$DEB_ARCH"
+else
+    exec "$REAL_DPKG" "$@"
+fi
+''')
+            dpkg.chmod(0o755)
             output, summary, fetch_log = (root / name for name in ("output", "summary", "fetch"))
-            for candidate, status, ready in ((version, 0, False), (next_version, 0, True), (next_version, 3, False)):
-                with self.subTest(candidate=candidate, fetch_status=status):
-                    for path in (output, summary, fetch_log):
-                        path.unlink(missing_ok=True)
-                    result = subprocess.run(["/bin/bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
-                                            capture_output=True, text=True, timeout=5, env={
-                                                "PATH": f"{root}:{os.environ['PATH']}", "VERSION": candidate,
-                                                "BASELINE_FETCH_LOG": str(fetch_log), "FETCH_STATUS": str(status),
-                                                "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
-                                            })
-                    self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertEqual(output.exists(), ready)
-                    if ready:
-                        self.assertEqual(output.read_text(), "ready=true\n")
-                    if candidate == version:
-                        self.assertFalse(fetch_log.exists())
-                        self.assertIn("Skipped the amd64 Debian preview", summary.read_text())
-                    else:
-                        self.assertEqual(fetch_log.read_text(), f"{candidate}\n")
+            cases = (("1.1.0", 0, False), (version, 0, False), (next_version, 0, True), (next_version, 3, False))
+            for arch, deb_arch in (("x86_64", "amd64"), ("aarch64", "arm64")):
+                for candidate, status, ready in cases:
+                    with self.subTest(arch=arch, candidate=candidate, fetch_status=status):
+                        for path in (output, summary, fetch_log):
+                            path.unlink(missing_ok=True)
+                        result = subprocess.run(["/bin/bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
+                                                capture_output=True, text=True, timeout=5, env={
+                                                    "PATH": f"{root}:{os.environ['PATH']}", "VERSION": candidate,
+                                                    "ARCH": arch, "DEB_ARCH": deb_arch, "REAL_DPKG": shutil.which("dpkg"),
+                                                    "BASELINE_FETCH_LOG": str(fetch_log), "FETCH_STATUS": str(status),
+                                                    "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                                                })
+                        self.assertEqual(result.returncode, status, result.stderr)
+                        self.assertEqual(output.exists(), ready)
+                        if ready:
+                            self.assertEqual(output.read_text(), "ready=true\n")
+                        if candidate != next_version:
+                            self.assertFalse(fetch_log.exists())
+                            self.assertIn(f"Skipped the Debian preview: the workspace version {candidate} "
+                                          f"must sort after the signed baseline v{version}.", summary.read_text())
+                        else:
+                            self.assertEqual(fetch_log.read_text(), f"{arch} {candidate}\n")
 
     def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
         job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1], maxsplit=1)[0]
@@ -476,7 +492,10 @@ exit "$FETCH_STATUS"
         steps = re.split(r"(?m)^      - ", job)[1:]
         rehearsal = next(step for step in steps if "id: rehearsal" in step)
         commands = re.findall(r"scripts/([\w-]+\.(?:sh|py))", rehearsal)
-        self.assertLess(rehearsal.index("scripts/release/deb_baseline.py fetch"),
+        self.assertIn("runs-on: ubuntu-24.04\n", job)
+        self.assertEqual(re.findall(r"deb_baseline\.py (fetch|pins) --arch (\w+)", rehearsal),
+                         [("fetch", "amd64"), ("pins", "amd64")])
+        self.assertLess(rehearsal.index("scripts/release/deb_baseline.py fetch --arch amd64"),
                         rehearsal.index("scripts/package-linux.sh --tar-only"))
         stages = ["package-linux.sh", "wrap-linux-deb-candidate.py", "qualify-linux-deb.sh",
                   "stage-deb-rehearsal-evidence.py"]
@@ -919,9 +938,9 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         )]
         self.assertEqual(steps, sorted(steps))
         baseline, tar, rpm, deb, notices, _, clearance, upload = steps
-        self.assertIn("if: inputs.arch == 'x86_64'", action[baseline:tar])
+        self.assertIn("ARCH: ${{ inputs.arch }}", action[baseline:tar])
         self.assertIn("bash scripts/release/build-hosted.sh deb-baseline", action[baseline:tar])
-        self.assertNotRegex(action[tar:notices], r"(?m)^ +if:")
+        self.assertNotRegex(action[baseline:notices], r"(?m)^ +(if|continue-on-error):")
         self.assertIn("bash scripts/release/build-hosted.sh rpm", action[rpm:deb])
         self.assertIn("bash scripts/release/build-hosted.sh deb\n", action[deb:notices])
         self.assertIn('"$GITHUB_REF@$PACKAGE_SHA"', action[clearance:upload])

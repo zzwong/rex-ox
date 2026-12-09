@@ -11,29 +11,41 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from release_manifest import deb_manifest_name, manifest_name
+from release_manifest import DEB_ARCH, deb_manifest_name, manifest_name
 import release_verify as verify
 
 
-PIN_FILE = HERE / "deb-baseline-v1.json"
+PIN_FILE = HERE / "deb-baseline-v2.json"
+TAR_ARCH = {deb: tar for tar, deb in DEB_ARCH.items()}
 PROVENANCE = "published signed release"
 VERSION = r"(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})"
 
 
-def load_pins():
+def load_baseline(raw):
     invalid = "Invalid Debian upgrade baseline pins."
-    pins = verify._json_object(PIN_FILE.read_bytes(), invalid)
-    if pins.keys() != {"tag", "commit", "deb", "deb_sha256", "tar", "tar_sha256"}:
+    baseline = verify._json_object(raw, invalid)
+
+    def matches(pattern, value):
+        return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+    if (baseline.keys() != {"tag", "commit", *TAR_ARCH}
+            or not matches(rf"v{VERSION}", baseline["tag"])
+            or not matches(r"[0-9a-f]{40}", baseline["commit"])):
         raise ValueError(invalid)
-    if (not all(isinstance(value, str) for value in pins.values())
-            or not re.fullmatch(rf"v{VERSION}", pins["tag"])
-            or not re.fullmatch(r"[0-9a-f]{40}", pins["commit"])
-            or not all(re.fullmatch(r"[0-9a-f]{64}", pins[f"{kind}_sha256"]) for kind in ("deb", "tar"))):
-        raise ValueError(invalid)
-    version = pins["tag"][1:]
-    if pins["deb"] != f"rex-ox_{version}-1_amd64.deb" or pins["tar"] != f"rex-ox-{version}-linux-x86_64.tar.gz":
-        raise ValueError("The Debian upgrade baseline asset names must match its tag.")
-    return pins
+    version = baseline["tag"][1:]
+    for deb_arch, tar_arch in TAR_ARCH.items():
+        pins = baseline[deb_arch]
+        if (not isinstance(pins, dict) or pins.keys() != {"deb", "deb_sha256", "tar", "tar_sha256"}
+                or not all(matches(r"[0-9a-f]{64}", pins[f"{kind}_sha256"]) for kind in ("deb", "tar"))):
+            raise ValueError(invalid)
+        if pins["deb"] != f"rex-ox_{version}-1_{deb_arch}.deb" or pins["tar"] != f"rex-ox-{version}-linux-{tar_arch}.tar.gz":
+            raise ValueError("The Debian upgrade baseline asset names must match its tag and architecture.")
+    return baseline
+
+
+def load_pins(arch):
+    baseline = load_baseline(PIN_FILE.read_bytes())
+    return {"tag": baseline["tag"], "commit": baseline["commit"], **baseline[arch]}
 
 
 def download(name, url, output, limit):
@@ -58,13 +70,14 @@ def fetch_tag(pins):
         raise ValueError("The source tag does not match the pinned commit.")
 
 
-def fetch(pins, output):
+def fetch(pins, output, arch):
     tag, commit = pins["tag"], pins["commit"]
+    tar_arch = TAR_ARCH[arch]
     version = tag[1:]
     url = f"https://github.com/zzwong/rex-ox/releases/download/{tag}"
     with tempfile.TemporaryDirectory(prefix="deb-baseline-", dir=output) as directory:
         scratch = Path(directory)
-        documents = {"deb": deb_manifest_name(version), "tar": manifest_name(version, "x86_64")}
+        documents = {"deb": deb_manifest_name(version, arch), "tar": manifest_name(version, tar_arch)}
         for kind in documents:
             name = pins[kind]
             download(name, url, scratch / name, verify.MAX_ARCHIVE_BYTES)
@@ -83,7 +96,7 @@ def fetch(pins, output):
                 manifest = verify.verify_sigstore_bytes(
                     verify._read_bounded(scratch / name, verify.MAX_BYTES, "manifest"),
                     verify._read_bounded(scratch / f"{name}.sigstore.json", verify.MAX_BUNDLE_BYTES, "proof"),
-                    policy, root, cosign, version=version, arch="x86_64", kind=kind, scratch_parent=scratch,
+                    policy, root, cosign, version=version, arch=tar_arch, kind=kind, scratch_parent=scratch,
                 )
                 if manifest["commit"] != commit:
                     raise ValueError("The signed manifest does not match the pinned commit.")
@@ -95,26 +108,28 @@ def fetch(pins, output):
         fetch_tag(pins)
         for kind in documents:
             (output / pins[kind]).hardlink_to(scratch / pins[kind])
-    print(f"Verified the Debian upgrade baseline {tag} at {commit}.")
+    print(f"Verified the {arch} Debian upgrade baseline {tag} at {commit}.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
-    subcommands.add_parser("pins", help="print the baseline tag and commit as TSV")
+    pins_parser = subcommands.add_parser("pins", help="print the baseline tag and commit as TSV")
     fetch_parser = subcommands.add_parser("fetch", help="fetch into an existing private directory")
+    for command in (pins_parser, fetch_parser):
+        command.add_argument("--arch", required=True, choices=TAR_ARCH)
     fetch_parser.add_argument("version", help="candidate workspace version")
     fetch_parser.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
-        pins = load_pins()
+        pins = load_pins(args.arch)
         if args.command == "pins":
             print(pins["tag"], pins["commit"], sep="\t")
         else:
             if (not re.fullmatch(VERSION, args.version)
                     or tuple(map(int, args.version.split("."))) <= tuple(map(int, pins["tag"][1:].split(".")))):
                 raise ValueError(f'The candidate version must sort after the pinned Debian upgrade baseline ({pins["tag"]}).')
-            fetch(pins, args.output)
+            fetch(pins, args.output, args.arch)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Debian upgrade baseline: {error}")
 

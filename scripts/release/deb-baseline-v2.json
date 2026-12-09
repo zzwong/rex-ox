@@ -1,0 +1,16 @@
+{
+  "tag": "v1.2.0",
+  "commit": "767389215d757dc9a7ad7b90f809ca8655383c02",
+  "amd64": {
+    "deb": "rex-ox_1.2.0-1_amd64.deb",
+    "deb_sha256": "3a6be17b57696fa6fbce22b78646dccc665daf9d54445bb30f28427635e935ef",
+    "tar": "rex-ox-1.2.0-linux-x86_64.tar.gz",
+    "tar_sha256": "5237307e5333406796e42a8f042e0aff6309875880ec896da5a33323170b2fd3"
+  },
+  "arm64": {
+    "deb": "rex-ox_1.2.0-1_arm64.deb",
+    "deb_sha256": "9257b9b6d97b9a3e1f1b902fc9c232bb829acf9029d6550e4ec32ed512ff3da0",
+    "tar": "rex-ox-1.2.0-linux-aarch64.tar.gz",
+    "tar_sha256": "3d1feecf1989bf97e15ca00612d8faaf8f27e679231e1dab5971079f934103de"
+  }
+}

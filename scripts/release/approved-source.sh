@@ -70,11 +70,18 @@ if not isinstance(version, str) or not re.fullmatch(rf"{number}\.{number}\.{numb
 print(version)
 ') || refuse 'The selected commit has no canonical workspace version in Cargo.toml.'
 [[ $mode == rehearse || $tag == "v$version" ]] || refuse 'The workspace version does not match the release tag.'
-baseline=$(git show "$sha:scripts/release/deb-baseline-v1.json" | jq -er --arg pattern "^v$number\.$number\.$number$" '
-    .tag | select(type == "string" and test($pattern))
-') || refuse 'The selected commit has no valid Debian upgrade baseline tag.'
+source_dir=$(dirname -- "${BASH_SOURCE[0]}")
+baseline=$(git show "$sha:scripts/release/deb-baseline-v2.json" | python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from deb_baseline import load_baseline
+
+try:
+    print(load_baseline(sys.stdin.buffer.read())["tag"])
+except ValueError as error:
+    sys.exit(str(error))
+' "$source_dir") || refuse 'The selected commit has no valid Debian upgrade baseline pins.'
 dpkg --compare-versions "$version" gt "${baseline#v}" ||
     refuse "The candidate version must sort after the pinned Debian upgrade baseline ($baseline)."
-source_dir=$(dirname -- "${BASH_SOURCE[0]}")
 python3 -I -B "$source_dir/release_changelog.py" "$version" "$sha"
 printf 'tag=%s\nversion=%s\nsha=%s\n' "$tag" "$version" "$sha" >> "$GITHUB_OUTPUT"

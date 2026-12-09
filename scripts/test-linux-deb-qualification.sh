@@ -28,14 +28,17 @@ for version in "$OLD" "$NEW"; do
     git -C "$SOURCE" -c user.name=Qualification -c user.email=fixture@example.invalid \
         -c commit.gpgsign=false commit -qm "Fixture $version"
     if [[ $version == "$OLD" ]]; then git -C "$SOURCE" tag --no-sign "v$OLD"; fi
-    pkg=$work/$version
-    mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/metainfo"
-    chmod 755 "$pkg/DEBIAN"
-    printf 'Package: rex-ox\nVersion: %s-1\nArchitecture: amd64\nMaintainer: QA <qa@example.invalid>\nDescription: inert fixture\n' \
-        "$version" > "$pkg/DEBIAN/control"
-    cp -- "$xml" "$pkg/usr/share/metainfo/$meta"
-    dpkg-deb --root-owner-group --build "$pkg" "$work/packages/rex-ox_${version}-1_amd64.deb" >/dev/null
-    printf 'Tarball digest fixture %s\n' "$version" > "$work/packages/rex-ox-$version-linux-x86_64.tar.gz"
+    for platform in amd64:x86_64 arm64:aarch64; do
+        deb_arch=${platform%:*} arch=${platform#*:}
+        pkg=$work/$version-$deb_arch
+        mkdir -p "$pkg/DEBIAN" "$pkg/usr/share/metainfo"
+        chmod 755 "$pkg/DEBIAN"
+        printf 'Package: rex-ox\nVersion: %s-1\nArchitecture: %s\nMaintainer: QA <qa@example.invalid>\nDescription: inert fixture\n' \
+            "$version" "$deb_arch" > "$pkg/DEBIAN/control"
+        cp -- "$xml" "$pkg/usr/share/metainfo/$meta"
+        dpkg-deb --root-owner-group --build "$pkg" "$work/packages/rex-ox_${version}-1_$deb_arch.deb" >/dev/null
+        printf 'Tarball digest fixture %s %s\n' "$version" "$arch" > "$work/packages/rex-ox-$version-linux-$arch.tar.gz"
+    done
 done
 old_sha=$(git -C "$SOURCE" rev-parse "refs/tags/v$OLD^{commit}")
 new_sha=$(git -C "$SOURCE" rev-parse HEAD)
@@ -53,11 +56,13 @@ import sys
 
 root = Path(sys.argv[1])
 old = os.environ["OLD"]
-pins = dict(tag=f"v{old}", commit=os.environ["OLD_SHA"],
-            deb=f"rex-ox_{old}-1_amd64.deb", tar=f"rex-ox-{old}-linux-x86_64.tar.gz")
-for kind in ("deb", "tar"):
-    pins[f"{kind}_sha256"] = hashlib.sha256((root / "packages" / pins[kind]).read_bytes()).hexdigest()
-(root / "source/scripts/release/deb-baseline-v1.json").write_text(json.dumps(pins))
+pins = dict(tag=f"v{old}", commit=os.environ["OLD_SHA"])
+for deb_arch, arch in (("amd64", "x86_64"), ("arm64", "aarch64")):
+    assets = dict(deb=f"rex-ox_{old}-1_{deb_arch}.deb", tar=f"rex-ox-{old}-linux-{arch}.tar.gz")
+    for kind in ("deb", "tar"):
+        assets[f"{kind}_sha256"] = hashlib.sha256((root / "packages" / assets[kind]).read_bytes()).hexdigest()
+    pins[deb_arch] = assets
+(root / "source/scripts/release/deb-baseline-v2.json").write_text(json.dumps(pins))
 PY
 
 for name in rex lab_grid; do
@@ -105,30 +110,31 @@ for i, arg in enumerate(args[:index]):
     if arg == "-v":
         source, target, _mode = args[i + 1].split(":")
         mounts[target] = Path(source)
-if deb_arch == "arm64":
-    assert not any(f"rex-ox_{env['OLD']}" in target or f"rex-ox-{env['OLD']}" in target for target in mounts)
+old_deb, new_deb = (f"/packages/rex-ox_{env[key]}-1_{deb_arch}.deb" for key in ("OLD", "NEW"))
+old_tar, new_tar = (f"/packages/rex-ox-{env[key]}-linux-{arch}.tar.gz" for key in ("OLD", "NEW"))
+package_mounts = {target for target in mounts if target.startswith("/packages/")}
 if "/out" in mounts:
     release = "24.04" if suite == "ubuntu" else "13"
-    versions = ([env["OLD"]] if deb_arch == "amd64" else []) + [env["NEW"]]
-    assert command[4:] == [f"{suite}:{release}", deb_arch, arch] + [
-        f"/packages/rex-ox_{version}-1_{deb_arch}.deb" for version in versions]
+    assert command[4:] == [f"{suite}:{release}", deb_arch, arch, old_deb, new_deb]
+    assert package_mounts == {old_deb, new_deb}
     (mounts["/out"] / "Packages").write_text(f"Index for {suite}\n")
     sys.exit(0)
 assert "--network=none" in args[:index] and "--rm" in args[:index]
 if any(arg.endswith("/test-smoke-linux-deb.sh") for arg in command):
-    assert suite == "ubuntu"
+    assert suite == "ubuntu" and not package_mounts
     if scenario == "failed-regression":
         sys.exit(7)
     print("PASS: all Debian smoke regression checks.")
     sys.exit(0)
 mode = "fresh" if "--fresh" in command else "upgrade"
-assert deb_arch == "amd64" or mode == "fresh"
+baseline_args = [old_deb, old_tar, env["OLD_SHA"]] if mode == "upgrade" else ["--fresh"]
+assert command == ["/src/scripts/smoke-linux-deb.sh", *baseline_args, new_deb, new_tar, env["NEW_SHA"],
+                   "/fixtures/rex", "/fixtures/lab_grid", "/evidence"]
+arcs = ([old_deb, old_tar] if mode == "upgrade" else []) + [new_deb, new_tar]
+assert package_mounts == set(arcs)
 if (scenario, suite, mode) in (("failed-row", "debian", "upgrade"), ("arm-failed-row", "debian", "fresh")):
     sys.exit(7)
 evidence = mounts["/evidence"]
-arcs = []
-for version in ([env["OLD"]] if mode == "upgrade" else []) + [env["NEW"]]:
-    arcs += [f"/packages/rex-ox_{version}-1_{deb_arch}.deb", f"/packages/rex-ox-{version}-linux-{arch}.tar.gz"]
 with (evidence / "inputs.sha256").open("w") as stream:
     for name in arcs + ["/fixtures/rex", "/fixtures/lab_grid", "/pool/Packages"]:
         source = mounts["/pool"] / "Packages" if name == "/pool/Packages" else mounts[name]
@@ -162,13 +168,11 @@ STUB
 chmod +x "$work/bin/"{podman,uname,dpkg} "$SOURCE/scripts/fetch-linux-smoke-fixture.sh"
 
 run() {
-    local scenario=$1 tag=${2:-v$OLD}
-    local args=("$work/packages" "$tag" "$old_sha")
-    if [[ $DEB_ARCH == arm64 && $scenario != arm-baseline ]] || [[ $scenario == amd-fresh-only ]]; then
-        args=(--fresh-only "$work/packages")
-    fi
+    local scenario=$1
+    shift
+    if (( $# == 0 )); then set -- "$work/packages" "v$OLD" "$old_sha"; fi
     mkdir "$work/$scenario"
-    SCENARIO=$scenario bash "$worker" "${args[@]}" "$NEW" "$new_sha" \
+    SCENARIO=$scenario bash "$worker" "$@" "$NEW" "$new_sha" \
         "$FIXTURES" "$work/$scenario" > "$work/$scenario.log" 2>&1
 }
 rejects() {
@@ -201,27 +205,21 @@ assert (r["schema"], r["tag"], r["commit"]) == (1, "v" + os.environ["NEW"], os.e
 assert (r["github_run_id"], r["github_run_attempt"]) == (67890, 2)
 arch, deb_arch = os.environ["ARCH"], os.environ["DEB_ARCH"]
 assert (r["execution"], r["host_arch"], r["platform"]) == ("native", arch, f"linux/{deb_arch}")
-if deb_arch == "amd64":
-    assert (r["baseline"]["tag"], r["baseline"]["commit"]) == ("v" + os.environ["OLD"], os.environ["OLD_SHA"])
-    assert r["baseline"]["provenance"] == "published signed release"
-else:
-    assert r["baseline"] is None
+assert (r["baseline"]["tag"], r["baseline"]["commit"]) == ("v" + os.environ["OLD"], os.environ["OLD_SHA"])
+assert r["baseline"]["provenance"] == "published signed release"
 assert r["fixture"]["rex_server_version"] == "1.0.1"
 assert r["fixture"]["expected_api_revision"] == 31
 candidate = r["candidate"]
 for kind in ("deb", "tar"):
-    for package in (p for p in (candidate, r["baseline"]) if p is not None):
+    for package in (candidate, r["baseline"]):
         assert package[f"{kind}_sha256"] == hashlib.sha256((root / "packages" / package[kind]).read_bytes()).hexdigest()
 assert [(row["suite"], row["mode"]) for row in r["rows"]] == [
     (suite, mode) for suite in ("ubuntu", "debian") for mode in ("fresh", "upgrade")
 ]
 for row in r["rows"]:
-    if deb_arch == "arm64" and row["mode"] == "upgrade":
-        assert row == dict(suite=row["suite"], release={"ubuntu": "24.04", "debian": "13"}[row["suite"]],
-                           mode="upgrade", status="skipped", reason="No published arm64 Debian upgrade baseline.")
-        assert not (path.parent / f"{row['suite']}-upgrade.log").exists()
-        continue
     assert row["status"] == "pass"
+    if row["mode"] == "upgrade":
+        assert row["baseline_commit"] == os.environ["OLD_SHA"]
     assert row["image"] == os.environ[row["suite"].upper()]
     assert row["deb_sha256"] == candidate["deb_sha256"] and row["tar_sha256"] == candidate["tar_sha256"]
 assert r["regression"]["status"] == "pass"
@@ -231,8 +229,9 @@ assert r["regression"]["status"] == "pass"
 spec = importlib.util.spec_from_file_location("package_receipt", sys.argv[2])
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
-pins = root / "source/scripts/release/deb-baseline-v1.json"
-receipt.load_pins = lambda: json.loads(pins.read_bytes())
+import deb_baseline
+
+deb_baseline.PIN_FILE = root / "source/scripts/release/deb-baseline-v2.json"
 fixture = receipt.REX_FIXTURE if deb_arch == "amd64" else receipt.ARM_REX_FIXTURE
 fixture.update(archive_sha256=hashlib.sha256(b"Fixture archive\n").hexdigest(),
                elf_sha256=hashlib.sha256((root / "fixtures/rex").read_bytes()).hexdigest())
@@ -247,8 +246,8 @@ PY
 
 run record || { grep . "$work/record.log" >&2; exit 1; }
 verify_record record
-rejects amd-fresh-only 'amd64 qualification requires the published baseline'
-rejects baseline-tag 'does not peel to the baseline source commit' v0.9.3
+rejects amd-fresh-only 'Usage: qualify-linux-deb.sh' --fresh-only "$work/packages"
+rejects baseline-tag 'does not peel to the baseline source commit' "$work/packages" v0.9.3 "$old_sha"
 rejects image-pin 'Pinned reference is missing from RepoDigests'
 rejects image-platform 'Unexpected platform for ubuntu'
 rejects failed-row 'debian upgrade exited with status 7'
@@ -273,23 +272,23 @@ fi
 mv -- "$work/original-baseline-deb" "$old_deb"
 
 # Keep the candidate package identity but substitute the baseline XML.
-cp -- "$work/$OLD/usr/share/metainfo/$meta" "$work/$NEW/usr/share/metainfo/$meta"
+cp -- "$work/$OLD-amd64/usr/share/metainfo/$meta" "$work/$NEW-amd64/usr/share/metainfo/$meta"
 wrong_xml="rex-ox_${NEW}-1_amd64.deb"
-dpkg-deb --root-owner-group --build "$work/$NEW" "$work/packages/$wrong_xml" >/dev/null
+dpkg-deb --root-owner-group --build "$work/$NEW-amd64" "$work/packages/$wrong_xml" >/dev/null
 rejects appstream-mismatch "$wrong_xml: AppStream XML bytes differ from the producing commit"
 
 export ARCH=aarch64 DEB_ARCH=arm64
 export UBUNTU=docker.io/library/ubuntu@sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f
 export DEBIAN=docker.io/library/debian@sha256:5f7804931eafcc35b5b18ed000c1858c88a5773ff78e1316e6bb6d10d0615fa0
-# With no baseline files or pins, ARM still has to qualify the candidate and run the Ubuntu regression.
-rm -- "$work/packages/"* "$SOURCE/scripts/release/deb-baseline-v1.json"
-git -C "$SOURCE" show "$new_sha:packaging/linux/$meta" > "$work/$NEW/usr/share/metainfo/$meta"
-printf 'Package: rex-ox\nVersion: %s-1\nArchitecture: arm64\nMaintainer: QA <qa@example.invalid>\nDescription: inert fixture\n' \
-    "$NEW" > "$work/$NEW/DEBIAN/control"
-dpkg-deb --root-owner-group --build "$work/$NEW" "$work/packages/rex-ox_${NEW}-1_arm64.deb" >/dev/null
-printf 'Tarball digest fixture %s\n' "$NEW" > "$work/packages/rex-ox-$NEW-linux-aarch64.tar.gz"
 run arm-record || { grep . "$work/arm-record.log" >&2; exit 1; }
 verify_record arm-record
-rejects arm-baseline 'there is no published arm64 upgrade baseline'
+rejects arm-fresh-only 'Usage: qualify-linux-deb.sh' --fresh-only "$work/packages"
 rejects arm-failed-row 'debian fresh exited with status 7'
 rejects failed-regression 'ubuntu regression exited with status 7'
+
+# The amd64 baseline cannot stand in for a missing or substituted arm64 package.
+arm_deb="$work/packages/rex-ox_${OLD}-1_arm64.deb"
+rm -- "$arm_deb"
+rejects arm-baseline-missing "Missing nonempty regular input: ${arm_deb##*/}."
+cp -- "$old_deb" "$arm_deb"
+rejects arm-baseline-wrong 'The baseline inputs do not match the published release pins.'

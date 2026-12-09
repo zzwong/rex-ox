@@ -24,13 +24,41 @@ SCRIPTS = ROOT / "scripts/release"
 sys.path.insert(0, str(SCRIPTS.parent))
 from release_manifest import deb_manifest_name, encode_deb_manifest, encode_manifest, manifest_name
 
-ARM_DEB_SKIP_REASON = "No published arm64 Debian upgrade baseline."
+BASELINE_FILE = Path("scripts/release/deb-baseline-v2.json")
+DEB_ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
+# Keep the fixed 1.2.3 handoffs and source tags newer than their fixture baseline.
+SYNTHETIC_BASELINE = {
+    "tag": "v1.2.2",
+    "commit": "c" * 40,
+    "amd64": dict(deb="rex-ox_1.2.2-1_amd64.deb", deb_sha256="0" * 64,
+                  tar="rex-ox-1.2.2-linux-x86_64.tar.gz", tar_sha256="1" * 64),
+    "arm64": dict(deb="rex-ox_1.2.2-1_arm64.deb", deb_sha256="2" * 64,
+                  tar="rex-ox-1.2.2-linux-aarch64.tar.gz", tar_sha256="3" * 64),
+}
+SYNTHETIC_BASELINE_JSON = json.dumps(SYNTHETIC_BASELINE)
 ARM_DEB_MANIFEST = "rex-ox-1.2.3-linux-arm64.deb-manifest-v1.json"
 RELEASE_ATTACHMENTS = 20
 
 spec = importlib.util.spec_from_file_location("receipt", SCRIPTS / "package-receipt.py")
 receipt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receipt)
+
+
+def baseline_pins(arch, *, baseline=SYNTHETIC_BASELINE):
+    return {"tag": baseline["tag"], "commit": baseline["commit"]} | baseline[arch]
+
+
+def upgrade_baseline(arch):
+    pins = baseline_pins(arch)
+    return pins | dict(version=pins["tag"][1:], provenance="published signed release")
+
+
+def stage_baseline_scripts(root):
+    # Isolated CLI processes resolve the pin next to the script, not via the test's patch.
+    shutil.copytree(SCRIPTS.parent, root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    pin_file = root / BASELINE_FILE
+    pin_file.write_text(SYNTHETIC_BASELINE_JSON)
+    return pin_file.parent
 
 
 class ScratchTest(unittest.TestCase):
@@ -73,10 +101,9 @@ class ApprovalFixture(ScratchTest):
         self.git("config", "user.name", "Release Fixture")
         self.git("config", "user.email", "release@example.invalid")
         (self.repo / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"\n')
-        release = self.repo / "scripts/release"
-        release.mkdir(parents=True)
-        shutil.copyfile(SCRIPTS / "deb-baseline-v1.json", release / "deb-baseline-v1.json")
-        self.git("add", "Cargo.toml", "scripts/release/deb-baseline-v1.json")
+        (self.repo / BASELINE_FILE.parent).mkdir(parents=True)
+        (self.repo / BASELINE_FILE).write_text(SYNTHETIC_BASELINE_JSON)
+        self.git("add", "Cargo.toml", str(BASELINE_FILE))
         (self.repo / "CHANGELOG.md").write_text(self.changelog, encoding="utf-8")
         self.git("add", "CHANGELOG.md")
         self.git("commit", "-qm", "approved source")
@@ -135,6 +162,7 @@ class ApprovalTests(ApprovalFixture):
     def test_annotated_and_lightweight_tags_read_version_from_commit(self):
         (self.cwd / "Cargo.toml").write_text("not the committed manifest\n")
         (self.cwd / "CHANGELOG.md").write_text("not the committed changelog\n")
+        (self.cwd / BASELINE_FILE).write_text("not the committed baseline pins\n")
         output = Path(self.env["GITHUB_OUTPUT"])
         for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
             with self.subTest(tag=tag):
@@ -186,7 +214,7 @@ class ApprovalTests(ApprovalFixture):
 
     def test_refuses_rehearsal_at_the_baseline_version(self):
         self.git("switch", "-q", "main")
-        version = receipt.load_pins()["tag"][1:]
+        version = baseline_pins("amd64")["tag"][1:]
         (self.repo / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
         self.git("commit", "-qam", "equal to baseline")
         equal = self.git("rev-parse", "HEAD")
@@ -196,6 +224,23 @@ class ApprovalTests(ApprovalFixture):
         self.env["BRANCH_RESPONSE"] = json.dumps(self.branch | {"commit": {"sha": equal}})
         result = self.dispatch("rehearse", "rehearsal-linux-10", equal, success=False)
         self.assertIn("must sort after the pinned Debian upgrade baseline", result.stderr)
+
+    def test_rejects_invalid_committed_arm64_pins_even_with_valid_worktree_pins(self):
+        self.git("switch", "-q", "main")
+        (self.repo / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"\n')
+        path = self.repo / BASELINE_FILE
+        pins = json.loads(path.read_bytes())
+        pins["arm64"]["deb"] = pins["amd64"]["deb"]
+        path.write_text(json.dumps(pins))
+        self.git("commit", "-qam", "wrong architecture in baseline pins")
+        invalid = self.git("rev-parse", "HEAD")
+        self.git("tag", "rehearsal-linux-10")
+        self.git("fetch", "-q", "origin", "main", "refs/tags/rehearsal-linux-10", root=self.cwd)
+        self.git("checkout", "-q", "--detach", invalid, root=self.cwd)
+        (self.cwd / BASELINE_FILE).write_text(SYNTHETIC_BASELINE_JSON)
+        self.env["BRANCH_RESPONSE"] = json.dumps(self.branch | {"commit": {"sha": invalid}})
+        result = self.dispatch("rehearse", "rehearsal-linux-10", invalid, success=False)
+        self.assertIn("selected commit has no valid Debian upgrade baseline pins", result.stderr)
 
     def test_requires_exact_protected_live_main_metadata(self):
         for change in ({"name": "other"}, {"protected": False}, {"protected": "true"},
@@ -237,11 +282,8 @@ class ApprovalMissingChangesTests(ApprovalFixture):
 def write_deb_qualification(directory, env, arch):
     """Stage the hosted producer's qualification shape for synthetic packages."""
     version, commit = env["VERSION"], env["PACKAGE_SHA"]
-    deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}[arch]
-    baseline = None
-    if deb_arch == "amd64":
-        pins = receipt.load_pins()
-        baseline = pins | dict(version=pins["tag"][1:], provenance="published signed release")
+    deb_arch = DEB_ARCHES[arch]
+    baseline = upgrade_baseline(deb_arch)
     candidate = dict(version=version, commit=commit, deb=f"rex-ox_{version}-1_{deb_arch}.deb",
                      tar=f"rex-ox-{version}-linux-{arch}.tar.gz")
     shas = {f"{kind}_sha256": receipt.sha256(directory / candidate[kind]) for kind in ("deb", "tar")}
@@ -260,9 +302,6 @@ def write_deb_qualification(directory, env, arch):
         if suite == "ubuntu":
             regression = context | {"evidence_sha256": {"ubuntu-regression.log": "6" * 64}}
         for mode in ("fresh", "upgrade"):
-            if mode == "upgrade" and baseline is None:
-                rows.append(dict(suite=suite, release=release, mode=mode, status="skipped", reason=ARM_DEB_SKIP_REASON))
-                continue
             label = f"{suite}-{mode}"
             names = receipt.DEB_EVIDENCE + receipt.DEB_MODE_EVIDENCE[mode]
             evidence = {f"{label}/{name}": "7" * 64 for name in names} | {f"{label}.log": "8" * 64}
@@ -289,7 +328,12 @@ def write_deb_qualification(directory, env, arch):
 
 class HandoffTest(ScratchTest):
     def setUp(self):
+        import deb_baseline
+
         super().setUp()
+        pin_file = self.temp / "baseline.json"
+        pin_file.write_text(SYNTHETIC_BASELINE_JSON)
+        self.enterContext(patch.object(deb_baseline, "PIN_FILE", pin_file))
         self.env |= {"PACKAGE_SHA": "a" * 40, "GITHUB_SHA": "a" * 40, "GITHUB_WORKFLOW_SHA": "a" * 40,
                      "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2", "VERSION": "1.2.3", "GLIBC": "2.39",
                      "CI_RUN": "123", "CI_ATTEMPT": "4", "MODE": "release", "TAG": "v1.2.3",
@@ -304,7 +348,7 @@ class HandoffTest(ScratchTest):
         tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
         sums = "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"
         self.asset(directory, tar, sums, f"Synthetic {tar}\n".encode())
-        deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}[arch]
+        deb_arch = DEB_ARCHES[arch]
         for name in (f"rex-ox-1.2.3-1.{arch}.rpm", f"rex-ox_1.2.3-1_{deb_arch}.deb"):
             self.asset(directory, name, f"{name}.sha256", f"Synthetic {name}\n".encode())
         write_deb_qualification(directory, self.env, arch)
@@ -340,9 +384,10 @@ class ReceiptTests(HandoffTest):
                 self.assertEqual(result["ref"], "refs/tags/v1.2.3")
                 self.assertEqual(result["ci_attempt"], "4")
                 checks = ["fedora-44-rpm", "ubuntu-24.04-tar-r31", "ubuntu-24.04-deb-fresh",
-                          "debian-13-deb-fresh", "ubuntu-24.04-deb-regression"]
-                checks += (["ubuntu-24.04-deb-upgrade", "debian-13-deb-upgrade"] if arch == "x86_64"
-                           else ["ubuntu-24.04-tar-r20"])
+                          "debian-13-deb-fresh", "ubuntu-24.04-deb-regression", "ubuntu-24.04-deb-upgrade",
+                          "debian-13-deb-upgrade"]
+                if arch == "aarch64":
+                    checks.append("ubuntu-24.04-tar-r20")
                 self.assertEqual(sorted(result["qualification"]), sorted(checks))
                 self.assertEqual(result["files"], {path.name: receipt.sha256(path) for path in self.package.iterdir()
                                                     if path.name != receipt.RECEIPT})
@@ -353,7 +398,8 @@ class ReceiptTests(HandoffTest):
 
     def test_branch_qualification_checks_guest_evidence_without_writing_a_receipt(self):
         self.stage("aarch64")
-        command = [sys.executable, "-I", "-B", SCRIPTS / "package-receipt.py", "check-qualification", self.package]
+        scripts = stage_baseline_scripts(self.temp)
+        command = [sys.executable, "-I", "-B", scripts / "package-receipt.py", "check-qualification", self.package]
         env = {key: self.env[key] for key in ("ARCH", "VERSION", "PACKAGE_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
         result = subprocess.run(command, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -464,7 +510,7 @@ class ReceiptTests(HandoffTest):
         deb.write_bytes(content)
         for kind in ("deb", "tar"):
             with self.subTest(kind=kind):
-                baseline = self.package / receipt.load_pins()[kind]
+                baseline = self.package / baseline_pins("amd64")[kind]
                 baseline.write_bytes(b"upgrade test input")
                 with self.assertRaisesRegex(ValueError, "file set"):
                     receipt.record(self.package, self.env)
@@ -534,7 +580,7 @@ class ReceiptTests(HandoffTest):
             (("rows", 0, "rex_sha256"), "e" * 64, "ubuntu-fresh row"),
             (("rows", 0, "lab_grid_sha256"), "f" * 64, "ubuntu-fresh row"),
             (("rows", 0, "tar_sha256"), "c" * 64, "ubuntu-fresh row"),
-            (("rows", 0, "baseline_commit"), receipt.load_pins()["commit"], "ubuntu-fresh row"),
+            (("rows", 0, "baseline_commit"), baseline_pins("amd64")["commit"], "ubuntu-fresh row"),
             (("rows", 1, "pool_index_sha256"), "c" * 64, "ubuntu-upgrade row"),
             (("rows", 1, "baseline_commit"), "a" * 40, "ubuntu-upgrade row"),
             (("rows", 2, "evidence_sha256", "debian-fresh/inputs.sha256"), "c" * 64, "guest input digest"),
@@ -572,21 +618,33 @@ class ReceiptTests(HandoffTest):
         evidence = self.package / receipt.DEB_QUALIFICATION
         path = self.package / receipt.RECEIPT
         raw = evidence.read_bytes()
-        rows = {(row["suite"], row["mode"]): i for i, row in enumerate(json.loads(raw)["rows"])}
+        qualification = json.loads(raw)
+        rows = {(row["suite"], row["mode"]): i for i, row in enumerate(qualification["rows"])}
         ubuntu_fresh, ubuntu_upgrade, debian_upgrade = (rows[key] for key in (
             ("ubuntu", "fresh"), ("ubuntu", "upgrade"), ("debian", "upgrade")))
+        row = qualification["rows"][debian_upgrade]
+        amd64_baseline = upgrade_baseline("amd64")
+        amd64_proof = receipt.guest_inputs_sha256(
+            qualification["candidate"], qualification["fixture"], row["pool_index_sha256"], baseline=amd64_baseline)
+        legacy_skip = {key: row[key] for key in ("suite", "release", "mode")}
+        legacy_skip |= {"status": "skipped", "reason": "No published arm64 Debian upgrade baseline."}
         cases = (
             (("platform",), "linux/amd64", "metadata"),
             (("host_arch",), "x86_64", "metadata"),
             (("execution",), "emulated", "metadata"),
-            (("baseline",), receipt.load_pins(), "baseline"),
+            (("baseline",), None, "baseline"),
+            (("baseline",), amd64_baseline, "baseline"),
+            (("baseline", "tag"), "v1.1.0", "baseline"),
+            (("baseline", "tar_sha256"), amd64_baseline["tar_sha256"], "baseline"),
             (("candidate", "deb"), "rex-ox_1.2.3-1_amd64.deb", "candidate packages"),
             (("fixture", "elf_sha256"), receipt.REX_FIXTURE["elf_sha256"], "Rex fixture"),
             (("rows", ubuntu_fresh, "image"), receipt.DEB_GUESTS["ubuntu"][1], "ubuntu-fresh"),
             (("rows", ubuntu_fresh, "evidence_sha256", "ubuntu-fresh/inputs.sha256"), "b" * 64, "guest input digest"),
-            (("rows", ubuntu_upgrade, "status"), "pass", "ubuntu-upgrade"),
-            (("rows", debian_upgrade, "reason"), ARM_DEB_SKIP_REASON.rstrip("."), "debian-upgrade"),
-            (("rows", debian_upgrade, "baseline_commit"), receipt.load_pins()["commit"], "debian-upgrade"),
+            (("rows", ubuntu_upgrade, "status"), "skipped", "ubuntu-upgrade"),
+            (("rows", debian_upgrade), legacy_skip, "debian-upgrade"),
+            (("rows", debian_upgrade, "baseline_commit"), "f" * 40, "debian-upgrade"),
+            (("rows", debian_upgrade, "evidence_sha256", "debian-upgrade/inputs.sha256"),
+             amd64_proof, "guest input digest"),
             (("regression", "status"), "skipped", "Ubuntu regression"),
         )
         for keys, value, message in cases:
@@ -733,7 +791,6 @@ if os.fork() == 0:
                 self.assertFalse(root.exists())
         self.env = dry_run
         self.assertIn("only supports", self.invoke("build-hosted.sh", "receipt", success=False).stderr)
-        self.assertIn(ARM_DEB_SKIP_REASON, self.invoke("build-hosted.sh", "deb-baseline", success=False).stderr)
         self.git("checkout", "-q", "sample-branch")
         self.assertIn("clean detached checkout", self.invoke("build-hosted.sh", "check", success=False).stderr)
         self.git("checkout", "-q", "--detach", self.env["GITHUB_SHA"])
@@ -847,9 +904,30 @@ printf 'release build seconds: 42\\nrequires: glibc 2.39 or newer\\n'
         self.assertFalse((self.temp / "rex-ox-candidate").exists())
 
     def test_debian_handoff_requires_four_rows_and_regression_for_this_deb_and_attempt(self):
-        scripts = self.cwd / "scripts"
-        (scripts / "release").mkdir(parents=True)
-        (scripts / "release/package-receipt.py").symlink_to(SCRIPTS / "package-receipt.py")
+        scripts = stage_baseline_scripts(self.cwd).parent
+        # Keep the hosted fetch stub separate from the receipt CLI's real pin loader.
+        hosted = self.temp / "hosted/release/build-hosted.sh"
+        hosted.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPTS / hosted.name, hosted)
+        hosted.with_name("deb_baseline.py").write_text('''import json
+import os
+from pathlib import Path
+import sys
+
+command, flag, arch, *args = sys.argv[1:]
+assert (flag, arch) == ('--arch', os.environ['EXPECTED_DEB_ARCH'])
+pins = json.loads(os.environ['BASELINE_PINS'])
+if command == 'fetch':
+    version, output = args
+    assert version == '1.2.3'
+    packages = Path(os.environ['RUNNER_TEMP']) / 'rex-ox-candidate/work/debian'
+    assert Path(output) == packages
+    for kind in ('deb', 'tar'):
+        (packages / pins[kind]).write_text(f'Synthetic {arch} {kind}')
+else:
+    assert command == 'pins' and not args
+    print(pins['tag'], pins['commit'], sep='\\t')
+''')
         (scripts / "wrap-linux-deb-candidate.py").write_text('''import hashlib
 from pathlib import Path
 import sys
@@ -870,23 +948,18 @@ import shutil
 import sys
 
 pins = json.loads(os.environ['BASELINE_PINS'])
-upgrade = os.environ['ARCH'] == 'x86_64'
-if upgrade:
-    packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
-    assert (tag, old_sha) == (pins['tag'], pins['commit'])
-else:
-    flag, packages, version, sha, fixtures, evidence = sys.argv[1:]
-    assert flag == '--fresh-only'
+arch = os.environ['EXPECTED_DEB_ARCH']
+packages, tag, old_sha, version, sha, fixtures, evidence = sys.argv[1:]
+assert (tag, old_sha) == (pins['tag'], pins['commit'])
 assert version == '1.2.3' and sha == 'a' * 40
-assert all((Path(packages) / pins[kind]).is_file() == upgrade for kind in ('deb', 'tar'))
+for kind in ('deb', 'tar'):
+    assert (Path(packages) / pins[kind]).read_text() == f'Synthetic {arch} {kind}'
 assert Path(fixtures).is_dir()
 shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualification.json')
 ''')
         qualify.chmod(0o755)
-        pins = receipt.load_pins()
-        self.env["BASELINE_PINS"] = json.dumps(pins)
-        cases = ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression", "wrong-image")
-        scenarios = [(arch, case) for arch in ("x86_64", "aarch64") for case in cases] + [("aarch64", "wrong-skip")]
+        cases = ("pass", "wrong-deb", "wrong-attempt", "missing-row", "regression", "wrong-image", "skipped-upgrade")
+        scenarios = [(arch, case) for arch in DEB_ARCHES for case in cases]
         for arch, case in scenarios:
             with self.subTest(arch=arch, case=case):
                 runner = self.temp / arch / case
@@ -894,18 +967,13 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                 work, handoff = run / "work", run / "handoff"
                 handoff.mkdir(parents=True)
                 (work / "fixtures").mkdir(parents=True)
-                if arch == "x86_64":
-                    packages = work / "debian"
-                    packages.mkdir()
-                    for kind in ("deb", "tar"):
-                        (packages / pins[kind]).write_bytes(b"upgrade baseline")
                 (work / "build.log.floor").write_text("2.39\n")
                 tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
                 rpm = f"rex-ox-1.2.3-1.{arch}.rpm"
                 sums = "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"
                 HandoffTest.asset(handoff, tar, sums, b"tested tarball")
                 HandoffTest.asset(handoff, rpm, f"{rpm}.sha256", b"tested RPM")
-                deb_arch = "amd64" if arch == "x86_64" else "arm64"
+                deb_arch = DEB_ARCHES[arch]
                 deb = f"rex-ox_1.2.3-1_{deb_arch}.deb"
                 (runner / deb).write_bytes(b"wrapped candidate")
                 shutil.copyfile(handoff / tar, runner / tar)
@@ -913,11 +981,14 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                              "PACKAGE_SHA": "a" * 40, "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2",
                              "HOSTED_RELEASE_DRY_RUN": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
                              "GITHUB_REF_TYPE": "branch", "GITHUB_REF": "refs/heads/fixture", "GITHUB_SHA": "a" * 40,
-                             "MODE": "", "TAG": "", "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION)}
+                             "MODE": "", "TAG": "", "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION),
+                             "EXPECTED_DEB_ARCH": deb_arch, "BASELINE_PINS": json.dumps(baseline_pins(deb_arch))}
+                self.invoke(str(hosted), "deb-baseline")
                 record = write_deb_qualification(runner, self.env, arch)
                 expected_error = {
                     "wrong-deb": "candidate packages", "wrong-attempt": "metadata", "missing-row": "four unique",
-                    "regression": "Ubuntu regression", "wrong-skip": "debian-upgrade row", "wrong-image": "ubuntu-fresh row",
+                    "regression": "Ubuntu regression", "skipped-upgrade": "debian-upgrade row",
+                    "wrong-image": "ubuntu-fresh row",
                 }
                 if case == "wrong-deb":
                     record["candidate"]["deb_sha256"] = "b" * 64
@@ -927,12 +998,12 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                     record["rows"].pop()
                 elif case == "regression":
                     record["regression"]["status"] = "failure"
-                elif case == "wrong-skip":
-                    record["rows"][-1]["status"] = "pass"
+                elif case == "skipped-upgrade":
+                    record["rows"][-1]["status"] = "skipped"
                 elif case == "wrong-image":
                     record["rows"][0]["image"] = "docker.io/library/ubuntu@sha256:" + "0" * 64
                 (runner / receipt.DEB_QUALIFICATION).write_text(json.dumps(record))
-                result = self.invoke("build-hosted.sh", "deb", success=case == "pass")
+                result = self.invoke(str(hosted), "deb", success=case == "pass")
                 self.assertFalse((handoff / receipt.RECEIPT).exists())
                 if case == "pass":
                     _, limits = receipt.handoff_limits({"version": "1.2.3", "arch": arch}, reading=False)
@@ -945,26 +1016,86 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
 
 
 class DebBaselineTests(ScratchTest):
-    def test_baseline_pins_reject_duplicate_keys(self):
+    def setUp(self):
+        super().setUp()
+        self.raw_baseline = (ROOT / BASELINE_FILE).read_bytes()
+        self.live_baseline = json.loads(self.raw_baseline)
+
+    def test_baseline_pins_select_the_exact_native_assets(self):
         import deb_baseline
 
-        pins = deb_baseline.load_pins()
+        for host, arch in DEB_ARCHES.items():
+            with self.subTest(arch=arch):
+                pins = deb_baseline.load_pins(arch)
+                self.assertEqual(pins, baseline_pins(arch, baseline=self.live_baseline))
+                version = pins["tag"][1:]
+                self.assertRegex(pins["commit"], r"\A[0-9a-f]{40}\Z")
+                self.assertEqual(pins["deb"], f"rex-ox_{version}-1_{arch}.deb")
+                self.assertEqual(pins["tar"], f"rex-ox-{version}-linux-{host}.tar.gz")
+
+    def test_baseline_pins_validate_both_arches_before_selecting_one(self):
+        import deb_baseline
+
+        baseline = self.live_baseline
+        self.assertEqual(deb_baseline.load_baseline(self.raw_baseline), baseline)
+        raw = json.dumps(baseline).encode()
+        amd64, arm64 = baseline["amd64"], baseline["arm64"]
+        invalid = {
+            "duplicate tag": b'{"tag": "v9.9.9", ' + raw[1:],
+            "duplicate nested digest": raw.replace(b'"arm64": {', b'"arm64": {"tar_sha256": "bad",', 1),
+            "missing arm64": json.dumps({key: value for key, value in baseline.items() if key != "arm64"}).encode(),
+            "short commit": json.dumps(baseline | {"commit": baseline["commit"][:12]}).encode(),
+        }
+        for field, value in (("deb", amd64["deb"]), ("tar", amd64["tar"]), ("deb_sha256", "bad")):
+            invalid[f"wrong arm64 {field}"] = json.dumps(baseline | {"arm64": arm64 | {field: value}}).encode()
         pin_file = self.temp / "baseline.json"
-        pin_file.write_text('{"tag": "v9.9.9", ' + json.dumps(pins)[1:])
         with patch.object(deb_baseline, "PIN_FILE", pin_file):
-            with self.assertRaisesRegex(ValueError, "Invalid Debian upgrade baseline pins"):
-                deb_baseline.load_pins()
+            for case, data in invalid.items():
+                with self.subTest(case=case):
+                    pin_file.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, "Debian upgrade baseline"):
+                        deb_baseline.load_pins("amd64")
+
+    def test_baseline_cli_requires_a_debian_arch_for_pins_and_fetch(self):
+        import deb_baseline
+
+        major, minor, patch_level = self.live_baseline["tag"][1:].split(".")
+        fetch_args = [f"{major}.{minor}.{int(patch_level) + 1}", str(self.temp)]
+        for command, args in (("pins", []), ("fetch", fetch_args)):
+            for arch_args in ([], ["--arch", "aarch64"], ["--arch", "x86_64"]):
+                with (self.subTest(command=command, arch_args=arch_args),
+                      patch.object(sys, "argv", ["deb_baseline.py", command, *arch_args, *args]),
+                      patch.object(deb_baseline, "fetch") as fetch, patch("sys.stderr", new_callable=StringIO) as stderr,
+                      self.assertRaises(SystemExit) as error):
+                    deb_baseline.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("--arch", stderr.getvalue())
+                fetch.assert_not_called()
+        for arch in DEB_ARCHES.values():
+            pins = baseline_pins(arch, baseline=self.live_baseline)
+            with (self.subTest(command="pins", arch=arch), redirect_stdout(StringIO()) as stdout,
+                  patch.object(sys, "argv", ["deb_baseline.py", "pins", "--arch", arch])):
+                deb_baseline.main()
+                self.assertEqual(stdout.getvalue(), f'{pins["tag"]}\t{pins["commit"]}\n')
+            with (self.subTest(command="fetch", arch=arch), patch.object(deb_baseline, "fetch") as fetch,
+                  patch.object(sys, "argv", ["deb_baseline.py", "fetch", "--arch", arch, *fetch_args])):
+                deb_baseline.main()
+                fetch.assert_called_once_with(pins, self.temp, arch)
 
     def test_only_verified_baseline_assets_leave_staging(self):
-        sys.path.insert(0, str(SCRIPTS))
-        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        for host, arch in DEB_ARCHES.items():
+            with self.subTest(arch=arch):
+                self.check_verified_baseline_assets(host, arch)
+
+    def check_verified_baseline_assets(self, host, arch):
         import deb_baseline
         import release_verify as verify
 
-        pins = deb_baseline.load_pins()
+        pins = baseline_pins(arch, baseline=self.live_baseline)
+        other_deb = self.live_baseline["arm64" if arch == "amd64" else "amd64"]["deb"]
         version = pins["tag"][1:]
-        deb_manifest = deb_manifest_name(version)
-        tar_manifest = manifest_name(version, "x86_64")
+        deb_manifest = deb_manifest_name(version, arch)
+        tar_manifest = manifest_name(version, host)
         published = {name: name.encode() for name in (
             pins["deb"], pins["tar"], deb_manifest, tar_manifest,
             f"{deb_manifest}.sigstore.json", f"{tar_manifest}.sigstore.json",
@@ -979,14 +1110,15 @@ class DebBaselineTests(ScratchTest):
             output.write_bytes(b"wrong bytes" if case == "wrong digest" and name == pins["deb"] else published[name])
 
         def authenticate(data, proof, policy, _root, _cosign, *, version, arch, kind, scratch_parent):
-            self.assertEqual((version, arch), (pins["tag"][1:], "x86_64"))
+            self.assertEqual((version, arch), (pins["tag"][1:], host))
             self.assertEqual(policy["tags"], {pins["tag"]: pins["commit"]})
             name = deb_manifest if kind == "deb" else tar_manifest
             self.assertEqual((data, proof), (published[name], published[f"{name}.sigstore.json"]))
             if case == "failed verification" and kind == "tar":
                 raise ValueError(verify.BUNDLE_ERROR)
             commit = "f" * 40 if case == "wrong commit" and kind == "tar" else pins["commit"]
-            asset = dict(kind=kind, name=pins[kind], sha256=pins[f"{kind}_sha256"])
+            asset_name = other_deb if case == "wrong signed asset" and kind == "deb" else pins[kind]
+            asset = dict(kind=kind, name=asset_name, sha256=pins[f"{kind}_sha256"])
             if kind == "deb":
                 tar_digest = "f" * 64 if case == "wrong signed tar digest" else pins["tar_sha256"]
                 return dict(commit=commit, purpose="debian-package", asset=asset, tar_sha256=tar_digest)
@@ -999,22 +1131,22 @@ class DebBaselineTests(ScratchTest):
         for case, message in (("wrong digest", "SHA-256"), ("missing bundle", "Could not download"),
                               ("wrong commit", "pinned commit"), ("failed verification", verify.BUNDLE_ERROR),
                               ("wrong signed tar digest", "The signed Debian manifest does not match the pinned tarball"),
-                              ("pass", None)):
+                              ("wrong signed asset", "does not match the signed package record"), ("pass", None)):
             with self.subTest(case=case):
-                output = self.temp / case
-                output.mkdir()
+                output = self.temp / arch / case
+                output.mkdir(parents=True)
                 with (patch.object(deb_baseline, "download", side_effect=download),
                       patch.object(deb_baseline, "fetch_cosign"), patch.object(verify, "pinned_cosign", cosign),
                       patch.object(verify, "verify_sigstore_bytes", side_effect=authenticate),
                       patch.object(deb_baseline, "fetch_tag") as fetch_tag):
                     if message:
                         with self.assertRaises(ValueError) as error:
-                            deb_baseline.fetch(pins, output)
+                            deb_baseline.fetch(pins, output, arch)
                         self.assertIn(message, str(error.exception))
                         self.assertEqual(list(output.iterdir()), [])
                         fetch_tag.assert_not_called()
                     else:
-                        deb_baseline.fetch(pins, output)
+                        deb_baseline.fetch(pins, output, arch)
                         fetch_tag.assert_called_once_with(pins)
                         self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()},
                                          {pins[kind]: published[pins[kind]] for kind in ("deb", "tar")})
@@ -1028,6 +1160,7 @@ class PrepareManifestsTests(HandoffTest):
         self.x86_download = self.temp / "candidate-downloads/x86_64/artifact"
         self.arm_download = self.temp / "candidate-downloads/aarch64/artifact"
         self.manifests = self.temp / "candidate-manifests"
+        self.scripts = stage_baseline_scripts(self.temp)
         self.output = Path(self.env["GITHUB_OUTPUT"])
         self.summary = Path(self.env["GITHUB_STEP_SUMMARY"])
         self.env |= {"RUNNER_TEMP": str(self.temp), "X86_ID": "100", "ARM_ID": "101"}
@@ -1052,12 +1185,12 @@ class PrepareManifestsTests(HandoffTest):
 
     def prepare(self, *paths, success=True, message=None, **changes):
         if paths:
-            command = [sys.executable, "-I", "-B", SCRIPTS / "prepare-manifests.py", *paths]
+            command = [sys.executable, "-I", "-B", self.scripts / "prepare-manifests.py", *paths]
         else:
             action = (ROOT / ".github/actions/verify-release/action.yml").read_text()
             step = action.split("      id: manifests\n", 1)[1].split("\n    - ", 1)[0]
             command = ["bash", "-eo", "pipefail", "-c", textwrap.dedent(step.split("      run: |\n", 1)[1])]
-        result = subprocess.run(command, env=self.env | changes, cwd=ROOT, text=True, capture_output=True)
+        result = subprocess.run(command, env=self.env | changes, cwd=self.temp, text=True, capture_output=True)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         if message:
             self.assertIn(message, result.stderr)
@@ -2043,9 +2176,12 @@ class DraftTests(DraftFixture):
                      "Neither replaces the signed manifest check or authenticates the installer or release notes"):
             self.assertIn(text, notes)
         self.assertIn("| Fedora AArch64 RPM | 2.39 | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |", checks)
-        self.assertIn("| arm64 Debian package | 2.39 | Fresh install on Ubuntu 24.04 and Debian 13; "
-                      "package regression checks on Ubuntu 24.04 |", checks)
-        self.assertIn(f"The arm64 Debian upgrade checks were skipped. {ARM_DEB_SKIP_REASON}", checks)
+        for arch, glibc in (("amd64", "2.38"), ("arm64", "2.39")):
+            with self.subTest(arch=arch):
+                tag = baseline_pins(arch)["tag"]
+                self.assertIn(f"| {arch} Debian package | {glibc} | Fresh install and upgrade from the signed `{tag}` "
+                              "release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |", checks)
+        self.assertNotIn("skipped", checks.lower())
         self.assertEqual([line for line in verify.splitlines() if line.startswith("curl ")], [
             'curl -q --proto \'=https\' --tlsv1.2 -fO '
             '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/scripts/install-release.sh"',

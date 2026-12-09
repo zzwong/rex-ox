@@ -107,29 +107,22 @@ wrap_deb() {
 
 build_deb_baseline() {
     mkdir -m700 -- "$packages"
-    # Use the published signed release now that users have a verified package to upgrade from.
-    /usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" fetch "$VERSION" "$packages"
+    /usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" fetch --arch "$guest" "$VERSION" "$packages"
 }
 
 build_deb() {
     (cd "$handoff" && sha256sum --strict -c "$manifest")
     local tar_digest baseline_pins baseline_tag old_sha
-    local qualify_args
-    if [[ $guest == amd64 ]]; then
-        baseline_pins=$(/usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" pins)
-        IFS=$'\t' read -r baseline_tag old_sha <<< "$baseline_pins"
-        qualify_args=("$packages" "$baseline_tag" "$old_sha")
-    else
-        mkdir -m700 -- "$packages"
-        qualify_args=(--fresh-only "$packages")
-    fi
+    baseline_pins=$(/usr/bin/python3 -I -B "$scripts_dir/release/deb_baseline.py" pins --arch "$guest")
+    IFS=$'\t' read -r baseline_tag old_sha <<< "$baseline_pins"
     read -r tar_digest _ < "$handoff/$manifest"
     install -m644 -- "$tarball" "$packages/$asset"
     wrap_deb "$PWD" "$PACKAGE_SHA" "$tar_digest" "$(<"$work/build.log.floor")" "$VERSION" "$packages/$asset" "$packages"
     (cd "$packages" && sha256sum -- "$deb" > "$work/deb.sha256")
 
     mkdir -m700 -- "$evidence"
-    scripts/qualify-linux-deb.sh "${qualify_args[@]}" "$VERSION" "$PACKAGE_SHA" "$work/fixtures" "$evidence"
+    scripts/qualify-linux-deb.sh "$packages" "$baseline_tag" "$old_sha" \
+        "$VERSION" "$PACKAGE_SHA" "$work/fixtures" "$evidence"
     install -m644 -- "$packages/$deb" "$handoff/$deb"
     install -m644 -- "$work/deb.sha256" "$handoff/$deb.sha256"
     install -m644 -- "$evidence/qualification.json" "$handoff/qualification.json"
@@ -222,7 +215,6 @@ case ${1:-} in
             /fixtures/rex /fixtures/lab_grid "/in/$asset" "$VERSION" "$(<"$work/short-commit")" "/in/$rpm"
         ;;
     deb-baseline)
-        [[ $guest == amd64 ]] || fail 'No published arm64 Debian upgrade baseline.'
         build_deb_baseline
         ;;
     deb)
