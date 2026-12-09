@@ -58,7 +58,7 @@ impl CachedTab {
         (self.is_terminal(block) && self.label.as_deref().is_none_or(|label| label.trim().is_empty())).then_some(block)
     }
 
-    fn terminal_name(&self, block: &str, activity: &Activity, prefer_generated: bool) -> Option<String> {
+    pub(crate) fn terminal_name(&self, block: &str, activity: &Activity, prefer_generated: bool) -> Option<String> {
         let titles = activity.titles(block);
         block_view::terminal_title(prefer_generated, self.labels.get(block).map(String::as_str), titles, || {
             titles.and_then(|t| t.mirror.clone()).or_else(|| self.titles.get(block).cloned())

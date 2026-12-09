@@ -1297,7 +1297,7 @@ impl SettingsWindow {
         status_rows.push(
             self.row(
                 "Include idle processes in activity",
-                Some("Also list idle processes inside the Activity popover."),
+                Some("Also list idle processes in Activity and idle tasks in sidebar tab status."),
                 self.toggle_switch(
                     "notif-include-idle",
                     "Include idle processes in activity",

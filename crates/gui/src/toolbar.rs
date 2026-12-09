@@ -1710,10 +1710,8 @@ impl Workspace {
             crate::tooltip::anchor_tab(
                 contents,
                 format!("tab-card:{id}"),
-                crate::tab_card::Tab {
-                    title: p.title.clone().into(),
-                    source: crate::tab_card::Source::Live { window: id.clone().into() },
-                },
+                p.title.clone().into(),
+                id.clone().into(),
                 chip_card_side(self.settings.toolbar_layout),
                 theme,
             )

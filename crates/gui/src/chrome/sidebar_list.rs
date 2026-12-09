@@ -754,7 +754,7 @@ impl Workspace {
                                         if menu_open {
                                             d
                                         } else {
-                                            crate::tooltip::anchor_tab(
+                                            crate::tooltip::anchor_sidebar_tab(
                                                 d,
                                                 tkey.clone(),
                                                 crate::tab_card::Tab {
@@ -763,6 +763,7 @@ impl Workspace {
                                                 },
                                                 crate::toolbar::sidebar_card_side(self.settings.toolbar_layout),
                                                 theme,
+                                                self.sidebar_hover_anchor(&tkey),
                                             )
                                         }
                                     })
@@ -945,7 +946,7 @@ impl Workspace {
                                     if menu_open || presented {
                                         d
                                     } else {
-                                        crate::tooltip::anchor_tab(
+                                        crate::tooltip::anchor_sidebar_tab(
                                             d,
                                             tkey.clone(),
                                             crate::tab_card::Tab {
@@ -954,6 +955,7 @@ impl Workspace {
                                             },
                                             crate::toolbar::sidebar_card_side(self.settings.toolbar_layout),
                                             theme,
+                                            self.sidebar_hover_anchor(&tkey),
                                         )
                                     }
                                 })

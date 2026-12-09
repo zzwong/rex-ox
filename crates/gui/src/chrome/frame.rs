@@ -256,6 +256,22 @@ pub(crate) fn visible_frame(window: &Window) -> Bounds<Pixels> {
     inset_frame(window.viewport_size(), client_frame_insets(window.window_decorations()))
 }
 
+/// The workspace's absolute children start inside the client frame's rim.
+pub(super) fn content_frame(window: &Window) -> Bounds<Pixels> {
+    let decorations = window.window_decorations();
+    let mut insets = client_frame_insets(decorations);
+    if let Decorations::Client { tiling } = decorations {
+        let scale = window.scale_factor();
+        // Match GPUI's layout for positive border widths: at least one device pixel.
+        let rim = px((WINDOW_BORDER * scale - 0.5).ceil().max(1.0) / scale);
+        insets.top += if tiling.top { px(0.0) } else { rim };
+        insets.bottom += if tiling.bottom { px(0.0) } else { rim };
+        insets.left += if tiling.left { px(0.0) } else { rim };
+        insets.right += if tiling.right { px(0.0) } else { rim };
+    }
+    inset_frame(window.viewport_size(), insets)
+}
+
 pub(crate) fn inset_frame(vp: Size<Pixels>, insets: Edges<Pixels>) -> Bounds<Pixels> {
     Bounds {
         origin: point(insets.left, insets.top),

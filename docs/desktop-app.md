@@ -258,6 +258,11 @@ session. The bottom-left filter button and **Focus Tab Filter** open the tab
 filter; Esc or clearing the field dismisses it. Drag the sidebar's inner
 edge to set its width. Both side layouts use the same saved width.
 
+Hover over a sidebar tab to see what its programs report. The popover lists
+reported tasks beneath each program and updates as their status changes. The
+program row shows the most urgent state in its pane. If no program has
+reported status, the tooltip shows only the tab title.
+
 Swipe sideways with two fingers over a terminal pane to show or hide the
 sidebar. Swipe toward its edge to hide it and away from the edge to show it.
 In **Settings > Interface > Window**, **Use a gesture to toggle the sidebar**
@@ -602,7 +607,7 @@ Activity by Priority** in the palette group it either way.
 
 ### Notifications
 
-The sidebar tab's tooltip can show the exact percentage. **Customize panes**
+The sidebar tab's status popover can show the exact percentage. **Customize panes**
 can also draw a bar along the top of its pane. When a program in another tab
 finishes or needs you, a note rises at the bottom of the window, and
 clicking it goes there; with the window in the background it becomes a

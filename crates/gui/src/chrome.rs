@@ -97,6 +97,9 @@ impl Render for Workspace {
         }
         let now = Instant::now();
         self.sync_hover_tip(window, cx);
+        if let Some(sidebar) = self.hover_tip.as_ref().and_then(|shown| shown.sidebar.as_ref()) {
+            sidebar.anchor.set(None);
+        }
         let mut animating = false;
         let interface = self.interface_theme();
         let decorations = window.window_decorations();
@@ -457,8 +460,14 @@ impl Render for Workspace {
             || self.palette.is_some()
             || self.tab_menu.as_ref().is_some_and(|m| !m.reveal.closing)
             || (self.popover_has_keys() && !activity_card);
-        let tooltip =
-            if popup_open { None } else { self.tooltip_overlay(&interface, now, viewport, &mut animating, window) };
+        let tooltip = if popup_open {
+            if let Some(sidebar) = self.hover_tip.as_mut().and_then(|shown| shown.sidebar.as_mut()) {
+                sidebar.card = None;
+            }
+            None
+        } else {
+            self.tooltip_overlay(&interface, now, &mut animating, window, cx)
+        };
         let root = root
             .children(tooltip)
             .child(tab_drag::input(cx))
