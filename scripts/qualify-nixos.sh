@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Rehearse an unsigned Linux preview in a fresh NixOS desktop VM.
+# Check a Linux package in a fresh NixOS desktop VM.
 set -euo pipefail
 umask 077
 export LC_ALL=C
 
 usage() {
     printf '%s\n' \
-        'Usage: scripts/qualify-nixos.sh [--disposable-host] --archive /abs/tarball [--nixpkgs /abs/tree] [--rex /abs/fixture]' \
+        'Usage: scripts/qualify-nixos.sh [--disposable-host] (--archive /abs/tarball | --release-tag vX.Y.Z) [--nixpkgs /abs/tree] [--rex /abs/fixture]' \
         '       scripts/qualify-nixos.sh [--disposable-host] --preflight' \
         'The full rehearsal needs a disposable Ubuntu 24.04 x86-64 host with no existing /nix.' \
         'Use --disposable-host only on a disposable local machine set up like the hosted runner.' \
@@ -16,7 +16,7 @@ usage() {
 fail() { printf 'qualify-nixos: %s\n' "$*" >&2; exit 1; }
 blocked() { fail "Blocked: $*"; }
 
-archive='' tree='' rex='' preflight=false provision=false
+archive='' release_tag='' tree='' rex='' preflight=false provision=false
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     [[ $# == 1 ]] || fail 'Use --help by itself.'
     usage
@@ -27,19 +27,21 @@ while (($#)); do
         --disposable-host) provision=true; shift; continue ;;
         --preflight) preflight=true; shift; continue ;;
         --archive|--nixpkgs|--rex) [[ ${2:-} == /* ]] || fail "$1 needs an absolute path." ;;
+        --release-tag) [[ ${2:-} =~ ^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$ ]] || fail '--release-tag needs a tag in the form vX.Y.Z.' ;;
         *) fail "Unknown option: $1. See --help." ;;
     esac
     case $1 in
         --archive) [[ -z $archive ]] || fail 'Supply one archive.'; archive=$2 ;;
+        --release-tag) [[ -z $release_tag ]] || fail 'Supply one release tag.'; release_tag=$2 ;;
         --nixpkgs) [[ -z $tree ]] || fail 'Supply one Nixpkgs tree.'; tree=$2 ;;
         --rex) [[ -z $rex ]] || fail 'Supply one Rex fixture.'; rex=$2 ;;
     esac
     shift 2
 done
 if $preflight; then
-    [[ -z $archive && -z $tree && -z $rex ]] || fail 'Use --preflight without archive or fixture inputs.'
-else
-    [[ -n $archive ]] || fail 'Supply --archive or --preflight. See --help.'
+    [[ -z $archive && -z $release_tag && -z $tree && -z $rex ]] || fail 'Use --preflight without package or fixture inputs.'
+elif [[ -n $archive && -n $release_tag || -z $archive && -z $release_tag ]]; then
+    fail 'Supply either --archive or --release-tag. See --help.'
 fi
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || blocked 'use a Linux x86-64 host.'
@@ -128,10 +130,16 @@ check_tools curl git readelf ssh-keygen tar sha256sum unshare mount
 repo=$(git -C "$(dirname -- "$0")/.." rev-parse --show-toplevel)
 desktop=$repo/packaging/nix/tests/desktop.nix
 [[ -f $desktop ]] || fail 'The NixOS desktop test is missing.'
-status=$(git -C "$repo" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
-[[ -z $status ]] || fail 'Build the preview from a clean checkout before signing it.'
-commit=$(git -C "$repo" rev-parse --verify 'HEAD^{commit}')
-version=$("$repo/scripts/package-linux.sh" --version)
+release_source=''
+recipe_repo=$repo
+if [[ -n $release_tag ]]; then
+    /usr/bin/python3 -I -B "$repo/scripts/prepare-nixos-release.py" "$release_tag" "$scratch"
+    release_source=$scratch/release-source
+    recipe_repo=$release_source
+else
+    status=$(git -C "$repo" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
+    [[ -z $status ]] || fail 'Build the preview from a clean checkout before signing it.'
+fi
 
 fetch() {
     curl --disable --fail --silent --show-error --location --proto =https --proto-redir =https \
@@ -144,7 +152,7 @@ check_sha() {
 }
 
 if [[ -z $tree ]]; then
-    rev=$(awk -F '"' '/^[[:space:]]*rev = / {print $2}' "$repo/packaging/nix/pins.nix")
+    rev=$(awk -F '"' '/^[[:space:]]*rev = / {print $2}' "$recipe_repo/packaging/nix/pins.nix")
     [[ $rev =~ ^[0-9a-f]{40}$ ]] || fail 'The Nixpkgs revision pin is invalid.'
     mkdir "$scratch/nixpkgs"
     fetch "https://codeload.github.com/NixOS/nixpkgs/tar.gz/$rev" "$scratch/nixpkgs.tar.gz" ||
@@ -164,9 +172,12 @@ if [[ -n $rex ]]; then
 else
     "$repo/scripts/fetch-linux-smoke-fixture.sh" amd64 "$scratch/rex"
 fi
-inputs=$scratch/inputs
-mkdir "$inputs" "$scratch/staged"
-python3 -I -B - "$repo/scripts" "$archive" "$inputs" "$scratch/staged" "$version" "$commit" <<'PY'
+prepare_preview() {
+    local inputs=$scratch/inputs commit version keydir
+    commit=$(git -C "$repo" rev-parse --verify 'HEAD^{commit}')
+    version=$("$repo/scripts/package-linux.sh" --version)
+    mkdir "$inputs" "$scratch/staged"
+    python3 -I -B - "$repo/scripts" "$archive" "$inputs" "$scratch/staged" "$version" "$commit" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -220,15 +231,19 @@ try:
 except (OSError, ValueError, subprocess.CalledProcessError) as exc:
     sys.exit(f"qualify-nixos: {exc}")
 PY
-rm -rf -- "$scratch/staged"
-keydir=$(mktemp -d -- "$scratch/signer.XXXXXXXX")
-ssh-keygen -q -t ed25519 -N '' -C '' -f "$keydir/test"
-printf 'rex-ox-release namespaces="rex-ox-release-v1" %s\n' "$(<"$keydir/test.pub")" >"$inputs/allowed-signers"
-ssh-keygen -Y sign -f "$keydir/test" -n rex-ox-release-v1 "$inputs/manifest.json" 2>"$keydir/sign.log" ||
-    fail 'Could not sign the preview manifest.'
-rm -rf -- "$keydir"
-ssh-keygen -Y verify -f "$inputs/allowed-signers" -I rex-ox-release -n rex-ox-release-v1 \
-    -s "$inputs/manifest.json.sig" <"$inputs/manifest.json" >/dev/null
+    rm -rf -- "$scratch/staged"
+    keydir=$(mktemp -d -- "$scratch/signer.XXXXXXXX")
+    ssh-keygen -q -t ed25519 -N '' -C '' -f "$keydir/test"
+    printf 'rex-ox-release namespaces="rex-ox-release-v1" %s\n' "$(<"$keydir/test.pub")" >"$inputs/allowed-signers"
+    ssh-keygen -Y sign -f "$keydir/test" -n rex-ox-release-v1 "$inputs/manifest.json" 2>"$keydir/sign.log" ||
+        fail 'Could not sign the preview manifest.'
+    rm -rf -- "$keydir"
+    ssh-keygen -Y verify -f "$inputs/allowed-signers" -I rex-ox-release -n rex-ox-release-v1 \
+        -s "$inputs/manifest.json.sig" <"$inputs/manifest.json" >/dev/null
+}
+if [[ -z $release_tag ]]; then
+    prepare_preview
+fi
 rehearsal_id=$(python3 -I -B -c 'import secrets; print(secrets.token_hex(16))')
 
 # The upstream cache signs this exact binary distribution as
@@ -271,10 +286,10 @@ build_budget=50m
 if ! sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
     /usr/bin/timeout --kill-after=20s "$build_budget" /usr/bin/unshare --mount --propagation private \
     --pid --fork --kill-child --mount-proc /bin/bash -s -- \
-    "$scratch" "$nix_bundle" "$nix_version" "$runner" "$desktop" "$tree" "$rehearsal_id" "$builder" "$kvm_probe" <<'BASH'
+    "$scratch" "$nix_bundle" "$nix_version" "$runner" "$desktop" "$tree" "$rehearsal_id" "$builder" "$kvm_probe" "$release_source" <<'BASH'
 set -euo pipefail
 umask 022
-scratch=$1 bundle=$2 version=$3 runner=$4 desktop=$5 tree=$6 nonce=$7 builder=$8 kvm_probe=$9
+scratch=$1 bundle=$2 version=$3 runner=$4 desktop=$5 tree=$6 nonce=$7 builder=$8 kvm_probe=$9 release_source=${10}
 mkdir -m 0700 -- "$scratch/root-home"
 export TMPDIR=$scratch HOME=$scratch/root-home XDG_CACHE_HOME=$scratch/root-home/.cache
 export NIX_CONF_DIR=$scratch/conf NIX_USER_CONF_FILES=/dev/null
@@ -311,9 +326,9 @@ sudo -n -u "$runner" -- /usr/bin/env -i PATH="$bin:$PATH" LC_ALL=C HOME="$scratc
     NIX_CONF_DIR="$NIX_CONF_DIR" NIX_USER_CONF_FILES=/dev/null NIX_SSL_CERT_FILE="$NIX_SSL_CERT_FILE" NIX_REMOTE=daemon \
     "$bin/nix-build" "$desktop" --no-out-link \
     --argstr nixpkgsPath "$tree" --argstr inputsDir "$scratch/inputs" \
-    --argstr rexFixture "$scratch/rex" --argstr rehearsalId "$nonce"
+    --argstr rexFixture "$scratch/rex" --argstr rehearsalId "$nonce" --argstr releaseSource "$release_source"
 BASH
 then
     fail "The sandboxed NixOS desktop build failed or exceeded its $build_budget budget."
 fi
-printf 'NixOS desktop rehearsal passed for the unsigned preview.\n'
+printf 'NixOS desktop qualification passed for %s.\n' "${release_tag:-the unsigned preview}"
