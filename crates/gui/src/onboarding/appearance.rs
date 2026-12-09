@@ -416,8 +416,11 @@ mod tests {
                     sample(cx);
                     let initial_top = strip.bounds().top();
                     wheel(cx, page_header, -1000.0);
-                    let thumb = sample(cx);
+                    sample(cx);
                     let scrolled = strip.bounds();
+                    let edge = point(scrolled.center().x, scrolled.bottom() - px(2.0));
+                    cx.simulate_mouse_move(edge, None, Default::default());
+                    let thumb = sample(cx);
                     assert!(scrolled.top() < initial_top, "the vertical page scroll must have room to move");
                     let overflowing = count > 1;
                     assert_eq!(strip.max_offset().x > px(0.0), overflowing);
@@ -495,6 +498,9 @@ mod tests {
                 delta: ScrollDelta::Pixels(point(px(0.0), px(-1000.0))),
                 ..Default::default()
             });
+            draw(cx);
+            let scrolled = strip.bounds();
+            cx.simulate_mouse_move(point(scrolled.center().x, scrolled.bottom() - px(2.0)), None, Default::default());
             let thumb = cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 let scale = window.scale_factor();

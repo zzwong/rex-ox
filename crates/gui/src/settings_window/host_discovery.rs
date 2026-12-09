@@ -45,7 +45,7 @@ pub(super) struct HostDiscovery {
     load: Option<TailnetRequest>,
     picked: Option<TailnetPeer>,
     pub(super) cursor: Option<usize>,
-    scroll: UniformListScrollHandle,
+    pub(super) scroll: UniformListScrollHandle,
     pub(super) fields_scroll: ScrollHandle,
     focus: Option<FocusHandle>,
 }

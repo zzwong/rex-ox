@@ -638,6 +638,9 @@ impl SettingsWindow {
                         Some(&self.primary_focus("Animation style", "if-animation-style", cx)),
                         cx.listener(|sw, &idx, _, cx| {
                             sw.data.animation_style = AnimationStyle::ALL[idx];
+                            // Workspaces apply this when they adopt the saved
+                            // settings; a Settings-only launch has none.
+                            crate::scrollbars::follow_motion(sw.search_motion(), cx);
                             sw.save_and_notify(cx);
                         }),
                     ),

@@ -445,6 +445,7 @@ impl Workspace {
             std::env::var("REX_GUI_MOTION").ok().as_deref(),
             self.settings.animation_style,
         );
+        crate::scrollbars::follow_motion(self.motion, cx);
         crate::settings_window::kit::set_icon_style(self.settings.icon_style, cx);
         self.keys = crate::keybind::Keymap::new(&self.settings.shortcuts);
         self.fetch_keymap();

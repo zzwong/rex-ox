@@ -1638,6 +1638,7 @@ pub(crate) fn open_test_workspace(rt: &Handle, cx: &mut App) -> WindowHandle<Wor
 
 pub(crate) fn open_test_workspace_at(rt: &Handle, endpoint: &str, cx: &mut App) -> WindowHandle<Workspace> {
     gpui_kit::init(cx);
+    crate::scrollbars::install(cx);
     cx.open_window_sync(WindowOptions::default(), |window, cx| {
         cx.new(|cx| test_workspace_root_at(rt, endpoint, window, cx))
     })

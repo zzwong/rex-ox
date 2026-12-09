@@ -1365,6 +1365,11 @@ mod tests {
                             .map(|quad| quad.bounds.center().map(|p| px(p.0 / window.scale_factor())))
                     })
                 };
+                assert!(thumb(&mut window).is_none(), "the bar hides at rest");
+                let edge = |scroll: &ScrollHandle| point(scroll.bounds().right() - px(2.0), scroll.bounds().center().y);
+                window.simulate_mouse_move(edge(&scroll), None, Default::default());
+                // Off the bar again it holds, in its resting colour.
+                window.simulate_mouse_move(scroll.bounds().center(), None, Default::default());
                 let grab = thumb(&mut window).expect("overflowing API content needs a thumb");
                 assert!(scroll.max_offset().y > px(0.0));
                 cx.update(|_, cx| {
@@ -1398,6 +1403,9 @@ mod tests {
                         })
                         .unwrap()
                 });
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                window.simulate_mouse_move(edge(&target_scroll), None, Default::default());
+                window.simulate_mouse_move(target_scroll.bounds().center(), None, Default::default());
                 let grab = thumb(&mut window).expect("an overflowing target menu needs its own thumb");
                 window.update(|window, _| {
                     let scale = window.scale_factor();

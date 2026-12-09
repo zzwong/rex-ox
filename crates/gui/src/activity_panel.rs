@@ -1121,6 +1121,12 @@ mod tests {
             .unwrap()
     }
 
+    /// Moves the pointer onto the list's right edge, which reveals its bar.
+    fn reveal(scroll: &ScrollHandle, cx: &mut VisualTestContext) {
+        let bounds = scroll.bounds();
+        cx.simulate_mouse_move(point(bounds.right() - px(2.0), bounds.center().y), None, Default::default());
+    }
+
     fn popover_thumb(cx: &mut VisualTestContext, theme: &Theme) -> Option<Bounds<Pixels>> {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -1141,6 +1147,8 @@ mod tests {
         let name = "activity_popover_shows_a_scrollbar_only_for_overflow";
         with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
             let (scroll, theme) = open_popover(workspace, cx);
+            assert!(popover_thumb(cx, &theme).is_none(), "the bar hides at rest");
+            reveal(&scroll, cx);
             assert!(popover_thumb(cx, &theme).is_some());
             assert!(scroll.max_offset().y > px(0.0));
             workspace
@@ -1175,6 +1183,9 @@ mod tests {
                     .map(|p| px(p.0 / scale))
             });
             let edge = point(highlight.right() - px(1.0), highlight.center().y);
+            // A pointer on the track would reveal the bar, which then takes the press.
+            cx.simulate_mouse_move(edge, None, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.simulate_mouse_down(edge, MouseButton::Left, Default::default());
             cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
             assert!(
@@ -1189,6 +1200,7 @@ mod tests {
                     ws.activity_panel.as_ref().unwrap().scroll.clone()
                 })
                 .unwrap();
+            reveal(&scroll, cx);
             let thumb = popover_thumb(cx, &theme).expect("overflowing Activity needs a thumb");
             assert!(highlight.right() <= scroll.bounds().right() - crate::scrollbars::TRACK_WIDTH);
             let from = thumb.center();

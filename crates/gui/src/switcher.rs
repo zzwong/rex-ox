@@ -74,6 +74,10 @@ pub struct Switcher {
     scroll_y: f32,
     view_h: f32,
     content_h: f32,
+    /// The thumb shows while `scroll_y` moves, and `thumb_y` is the offset it
+    /// last showed for.
+    thumb: crate::scrollbar_style::Reveal,
+    thumb_y: f32,
     keyboard_pointer: Option<Point<Pixels>>,
     auto_probe_hosts: bool,
     _input_subscription: Subscription,
@@ -145,6 +149,8 @@ impl Workspace {
             scroll_y: 0.0,
             view_h: MAX_LIST_H,
             content_h: 0.0,
+            thumb: Default::default(),
+            thumb_y: 0.0,
             keyboard_pointer: Some(window.mouse_position()),
             auto_probe_hosts,
             _input_subscription: input_subscription,

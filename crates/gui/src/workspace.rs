@@ -1164,6 +1164,7 @@ impl Workspace {
             std::env::var("REX_GUI_MOTION").ok().as_deref(),
             settings.animation_style,
         );
+        crate::scrollbars::follow_motion(motion, cx);
         match settings.host_name(&server) {
             None => window.set_window_title(crate::DESKTOP_APP_NAME),
             Some(name) => window.set_window_title(&format!("{} — {name}", crate::DESKTOP_APP_NAME)),

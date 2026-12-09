@@ -241,6 +241,18 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 assert!(scroll.max_offset().y > px(0.0));
                 let sidebar_width = workspace.update(cx, |ws, _, _| ws.sidebar.value()).unwrap();
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    assert!(
+                        !window.painted_quads().into_iter().any(|q| {
+                            q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
+                                && q.background.as_solid() == Some(ink)
+                        }),
+                        "the sidebar hides its bar at rest"
+                    );
+                });
+                let edge = point(scroll.bounds().right() - px(2.0), scroll.bounds().center().y);
+                cx.simulate_mouse_move(edge, None, Default::default());
                 let grab = cx.update(|window, cx| {
                     window.draw(cx).clear(cx);
                     let viewport = scroll.bounds();
@@ -251,7 +263,7 @@ fn sidebar_thumb_drags_clear_of_rows_and_resize_edges_in_both_layouts() {
                             q.bounds.size.width == crate::scrollbar_style::WIDTH.scale(window.scale_factor())
                                 && q.background.as_solid() == Some(ink)
                         })
-                        .expect("the overflowing sidebar paints a thumb");
+                        .expect("the pointer at the edge reveals the sidebar's thumb");
                     let grab = thumb.bounds.center().map(|p| px(p.0 / window.scale_factor()));
                     let first_row = tab_slot(&scroll, 0);
                     assert!(grab.x > first_row.right(), "the thumb must not cover row actions");

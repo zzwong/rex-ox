@@ -268,6 +268,11 @@ impl Workspace {
 
         s.shortcuts.note_drawn(bindings);
         let thumb = thumb_geometry(content_h, scroll_y, view_h);
+        if s.thumb_y != scroll_y {
+            s.thumb_y = scroll_y;
+            s.thumb.moved(now);
+        }
+        let thumb_opacity = s.thumb.step(now, style == crate::motion::Style::Off, animating, cx);
         let input = s.input.clone();
         Some(
             hang.inset(overlap)
@@ -353,7 +358,7 @@ impl Workspace {
                                         .map(|i| popover::highlight(theme, tops[i] - scroll_y, entries[i].height())),
                                 )
                                 .child(div().absolute().top(px(-scroll_y)).left_0().right_0().children(list))
-                                .children(thumb.map(|(ty, th)| {
+                                .children(thumb.filter(|_| thumb_opacity > 0.0).map(|(ty, th)| {
                                     div()
                                         .absolute()
                                         .top(px(ty))
@@ -362,6 +367,7 @@ impl Workspace {
                                         .h(px(th))
                                         .rounded(scrollbar_style::RADIUS)
                                         .bg(scrollbar_style::thumb_color(theme))
+                                        .opacity(thumb_opacity)
                                 })),
                         )
                         .children(surface.map(|_| s.speech.status())),

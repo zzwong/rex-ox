@@ -1584,7 +1584,10 @@ mod tests {
             }
         }
         let mut cx = ::gpui::TestAppContext::single();
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            scrollbars::install(cx);
+        });
         let window = cx.add_window(|_, _| Fixture { height: px(400.0) });
         let sample = |cx: &mut ::gpui::TestAppContext| {
             cx.update_window(window.into(), |_, window, cx| {
@@ -1601,8 +1604,14 @@ mod tests {
             })
             .unwrap()
         };
+        assert!(sample(&mut cx).0.is_none(), "the bar hides at rest");
+        ::gpui::VisualTestContext::from_window(window.into(), &cx).simulate_mouse_move(
+            point(px(294.0), px(100.0)),
+            None,
+            Default::default(),
+        );
         let (thumb, footer, scale) = sample(&mut cx);
-        let thumb = thumb.expect("a short pane needs a scrollbar");
+        let thumb = thumb.expect("the pointer at the edge reveals the bar");
         assert_eq!(thumb.top(), px(25.0).scale(scale));
         assert_eq!(thumb.right(), px(295.0).scale(scale));
         assert!(thumb.bottom() <= px(164.0).scale(scale));

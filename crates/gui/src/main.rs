@@ -293,6 +293,7 @@ fn main() -> Result<ExitCode> {
     let in_app_restart = restart.clone();
     application.with_assets(icons::AppIcons).run(move |cx| {
         gpui_kit::init(cx);
+        scrollbars::install(cx);
         in_app_restart.install(repeatable, cx);
         desktop_theme.install(cx);
         desktop_text::install_motion(&handle, cx);
@@ -306,6 +307,11 @@ fn main() -> Result<ExitCode> {
         }
         let initial_settings = settings::Settings::load();
         if let Some(section) = settings_section {
+            let env = std::env::var("REX_GUI_MOTION").ok();
+            scrollbars::follow_motion(
+                motion::chosen(motion::Style::system(), env.as_deref(), initial_settings.animation_style),
+                cx,
+            );
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

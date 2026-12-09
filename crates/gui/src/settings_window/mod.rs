@@ -1088,7 +1088,11 @@ impl SettingsWindow {
             || self.data.effective_dark(self.system_dark) != next.effective_dark(self.system_dark);
         let theme_names_changed = self.data.theme_dark != next.theme_dark || self.data.theme_light != next.theme_light;
         let font_changed = next.font_family != self.data.font_family;
+        let motion_changed = next.animation_style != self.data.animation_style;
         let prev_hosts = std::mem::replace(&mut self.data, next).remote_hosts;
+        if motion_changed {
+            crate::scrollbars::follow_motion(self.search_motion(), cx);
+        }
         self.theme = next_theme;
         if component_theme_changed {
             self.defer_component_theme_sync(cx);
