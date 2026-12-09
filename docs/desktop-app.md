@@ -68,39 +68,41 @@ size to fit. **Settings** and **About Rex Ox** do not change the saved size.
 
 ## Update notices
 
-Rex Ox can show a notice when a newer release is available. The notice uses
+Rex Ox shows a notice when a newer release is available. The notice uses
 your **Notification position**. Choose **What's new** to open the release
-notes or **Later** to dismiss the notice. The notice does not install
-updates.
+notes or **Later** to hide the notice until a newer release. The notice
+does not install updates.
 
 **Copy update command** is available only for:
 
-- One-line installer tarballs using the bin and data roots selected at install
-  time.
+- One-line installer tarballs using the bin and data roots selected at
+  install time.
 - `rex-ox` Debian packages on Ubuntu or Debian.
 - Native `rex-ox` RPM packages on non-Atomic Fedora.
 
-Close Rex Ox before running the command in a terminal. If you used custom
-install roots, use the same `REX_OX_BIN` and `XDG_DATA_HOME` there. The
-installer checks the files before updating them. On all other copies that
-check automatically, the notice says "Update it the same way you installed
-it." That includes exact-tag tarballs, other package installs such as Arch
-packages, and copies whose install type is unknown.
+Close Rex Ox before you run the command in a terminal. If you used custom
+install roots, use the same `REX_OX_BIN` and `XDG_DATA_HOME` in that
+terminal. The installer checks the files before updating them.
 
-Source installs, Nix and Flatpak do not check automatically. Rex Ox needs
-system `python3` to look up its install status. If that lookup fails or
-`python3` is missing, Rex Ox does not check for a release.
+On all other copies that check automatically, the notice says "Update Rex Ox
+the same way you installed it." That includes exact-tag tarballs, other
+package installs such as Arch packages, and copies whose install type is
+unknown.
+
+Source installs, Nix, and Flatpak do not check automatically. Rex Ox needs
+system `python3` to look up its install status. If `python3` is missing or
+that lookup fails, Rex Ox skips the release check.
 
 Rex Ox checks about 30 seconds after you open it if no check completed in
-the past day. It then checks once a day while it runs and remembers the
-last check across restarts. It makes one HTTPS request to `api.github.com`
-for public release metadata. The request sends no user, account or machine
-data beyond what a normal HTTPS request exposes. The check does not download
-or install updates.
+the past day. It then checks once a day while it runs and remembers the last
+check across restarts. Each check makes one HTTPS request to
+`api.github.com` for public release metadata. The request sends no user,
+account, or machine data beyond what a normal HTTPS request exposes. The
+check does not download or install updates.
 
-To stop automatic checks, go to **Settings > General > App Version** and
-turn off **Check for updates automatically**. Rex Ox saves this setting,
-which is on by default. It does not affect the separate manual flow in
+Automatic checks are on by default. To turn them off, go to **Settings >
+General > App Version** and turn off **Check for updates automatically**.
+Rex Ox saves this setting. It does not affect the separate manual flow in
 **About Rex Ox**. See
 [how to update the copy you opened](building.md#check-the-copy-you-opened).
 

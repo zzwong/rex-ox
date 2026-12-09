@@ -168,7 +168,7 @@ pub(crate) fn card(window: AnyWindowHandle, cx: &App) -> Option<Card> {
         version: offer.release.version.clone(),
         detail: match offer.method {
             NoticeMethod::InstallerCommand => "Close Rex Ox, then run the update command in a terminal.",
-            NoticeMethod::OriginalMethod => "Update it the same way you installed it.",
+            NoticeMethod::OriginalMethod => "Update Rex Ox the same way you installed it.",
         },
         actions: offer.actions(),
         focus: notice.focus.clone(),
