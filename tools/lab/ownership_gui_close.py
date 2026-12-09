@@ -9,27 +9,58 @@ from lab import shot
 from ownership_audit import identity_tag
 from ownership_close import block_locations, observation
 from ownership_faults import Gate
-from ownership_gui import TwoGui, emit, shown
-from ownership_probe import View, direct_attachments, require, unique_ids
+from ownership_gui import PANE, TIMEOUT, TwoGui, emit, shown
+from ownership_probe import View, block_method, direct_attachments, require, unique_ids
+
+CLOSE_REQUESTS = frozenset((*CLOSE, "block.close", "session.close", "session.close_layer"))
+CLOSE_REPLIES = tuple(f"reply {method} " for method in CLOSE)
 
 
-def close_preflight(replies, session, other_session, tab, original):
-    """Name the Close Tab preflight A reports, using the revision in its own attach reply.
-
-    Window A can apply its resize after the observer records the starting view, so the
-    observer's revision can be older than the one the preflight reads.
-    """
+def close_attach(replies, session, tab, original):
+    # A can resize after the observer's read. The held snapshot is what the close reads.
     tabs = f"{identity_tag(tab)}:{identity_tag(original)}"
     prefix = f"reply session.attach session={identity_tag(session)} revision="
     require(replies and replies[0].startswith(prefix), "the captured reply did not identify the Close Tab attach")
     revision, separator, layout = replies[0][len(prefix):].partition(" tabs=")
     require(separator and layout == tabs, "the captured attach reply showed a different tab or pane")
     require(revision.isdigit(), "the captured attach reply did not report a view revision")
-    view = f"session={identity_tag(session)} revision={revision} tabs={tabs}"
+    return int(revision), f"session={identity_tag(session)} revision={revision} tabs={tabs}"
+
+
+def close_preflight(replies, session, other_session, tab, original):
+    revision, view = close_attach(replies, session, tab, original)
     sessions = " ".join(sorted(map(identity_tag, (session, other_session))))
     lines = [f"reply session.attach {view}", f"reply session.list sessions={sessions}",
              f"reply session.list_blocks blocks={identity_tag(original)}:{identity_tag(tab)}"]
-    return int(revision), view, lines
+    return revision, view, lines
+
+
+def close_requests(lines):
+    for line in lines:
+        _, sep, request = line.partition(" control up request ")
+        if sep and request.split(" ", 1)[0] in CLOSE_REQUESTS:
+            yield request
+
+
+def close_result(notes, preflight, tab, *, target_only):
+    require(len(notes) == len(preflight) + 2 and notes[:-2] == preflight,
+            "the Close Tab preflight changed before the close")
+    request, reply = notes[-2:]
+    method = next((m for m in CLOSE if reply in (f"reply {m} accepted", f"reply {m} rejected")), None)
+    require(method is not None, "expected a reply to the actual GUI close")
+    window = identity_tag(tab) if method == "session.close_window" else "-"
+    require(request == f"request {method} undoable=True tab={window}",
+            "expected one undoable close of the original target")
+    accepted = reply.endswith(" accepted")
+    if target_only:
+        require(accepted and method == "session.close_window", "Keep session did not accept an addressed tab close")
+    return method, accepted
+
+
+def input_increased(before, after):
+    expected = (before[0] + 1, *before[1:])
+    require(after in (before, expected), "unexpected or duplicate input in peer pane Q")
+    return after == expected
 
 
 class CloseGate(Gate):
@@ -37,23 +68,42 @@ class CloseGate(Gate):
         prefix = f"conn {self.actor.conn} close-preflight "
         return [line.split(prefix, 1)[1] for line in self.lines() if prefix in line]
 
-    def closes(self, session):
-        requests = {f"{method} session={identity_tag(session)}" for method in (*CLOSE, "block.close")}
-        return [request for request in self.actor.requests() if request in requests]
+    def check_release_order(self):
+        marker = f"conn {self.actor.conn} reply-gate release"
+        before_release = []
+        for line in self.lines():
+            if line.endswith(marker):
+                break
+            before_release.append(line)
+        else:
+            require(False, "the relay did not record release")
+        require(not list(close_requests(before_release)), "A sent a close before the relay released the reply")
 
 
 class GuiClose(TwoGui):
     def screenshot(self, phase):
         if self.args.shots is not None:
-            name = f"{self.args.backend}-r{self.args.revision}-{self.args.case}-{phase}"
+            name = f"{self.lab.name}-{phase}"
             out = self.args.shots / f"{name}.png"
             with shot(self.lab, name).open("rb") as source, out.open("xb") as stream:
                 shutil.copyfileobj(source, stream)
+            emit("screenshot-candidate", checkpoint=phase, file=out.name)
 
-    def verify_paint(self, pane, actors):
+    def closes(self):
+        # Include both actor relays and any replacement socket, not just A's gated connection.
+        return [request for actor in (self.a, self.b)
+                for request in close_requests(actor.audit.read_text().splitlines())]
+
+    def read_pty(self, pane, *, paint=False):
+        return self.fixtures[pane].sample(time.monotonic() + TIMEOUT, self.lab.check_interrupt,
+                                          action="paint" if paint else None)
+
+    def verify_paint(self, pane, actors, *, counts=(0, 0, 0)):
         block = self.blocks[pane]
         start = time.monotonic_ns()
-        grid = self.sample(pane, paint=True)
+        sample = self.read_pty(pane, paint=True)
+        require(sample.counts == counts, "unexpected terminal input at paint checkpoint")
+        grid = sample.grid
         token = self.fixtures[pane].paint_token
         for actor in actors:
             actor.wait(lambda: shown(actor.bounds.read(), [block], block)
@@ -97,42 +147,123 @@ class GuiClose(TwoGui):
         emit("peer-create", actor="peer", method="session.new_block", blocks={"P": "T", "Q": None},
              revision=view.revision, pty=self.sample("Q"))
 
+    def settle_target(self, s, tab, pane):
+        last, since = None, 0
+        block = self.blocks[pane]
+
+        def settled():
+            nonlocal last, since
+            view = View.read(self.peer, s)
+            require(view.panes == {tab: {block}}, "expected one tab with the addressed pane")
+            grid = self.sample(pane)
+            owner = next((actor for actor in (self.a, self.b) if actor.identity == view.owners[block]), None)
+            current = (view, grid) if owner and owner.requested(block) == grid else None
+            now = time.monotonic()
+            if current != last:
+                last, since = current, now
+            return current and now - since >= 0.35
+
+        self.lab.wait(settled, TIMEOUT, "stable target view and PTY at the owning GUI's requested size")
+
+    def verify_input(self, s, new_tab):
+        before = self.read_pty("Q").counts
+        require(before == (0, 0, 0), "unexpected input in Q before the fresh key")
+        if new_tab is None:
+            block_method(self.peer, s, self.blocks["Q"], "write", data="j")
+            self.peer.finish_request()
+        else:
+            self.b.key("j")
+        self.b.wait(lambda: input_increased(before, self.read_pty("Q").counts), "fresh input in peer pane Q")
+        if new_tab is not None:
+            self.verify_paint("Q", (self.a, self.b), counts=(1, 0, 0))
+        until = time.monotonic() + 0.25
+        while time.monotonic() < until:
+            require(input_increased(before, self.read_pty("Q").counts), "Q did not retain the fresh key")
+        emit("peer-input", pane="Q", actor="peer" if new_tab is None else "B", j=1,
+             painted=[] if new_tab is None else ["A", "B"])
+
+    def verify_preserved(self, s, u, clients, new_tab):
+        peer = self.peer
+        q = self.blocks["Q"]
+        sessions = unique_ids(row["session_id"] for row in peer.call("session.list")["sessions"])
+        require(sessions == {s, u}, "Keep session did not preserve both sessions")
+        require(block_locations(peer.call("session.list_blocks", session_id=s)) == {q: new_tab},
+                "Keep session did not remove P and preserve Q at its original placement")
+        rows = peer.call("session.list_clients", session_id=s)["clients"]
+        require(direct_attachments(rows, clients) == clients, "the clients did not stay attached to S")
+        require(not peer.call("session.list_clients", session_id=u)["clients"], "a client moved to standby")
+        if new_tab is not None:
+            view = View.read(peer, s)
+            require(view.panes == {new_tab: {q}} and view.active == new_tab, "B's new tab is not the only live tab")
+            self.b.wait(lambda: shown(self.b.bounds.read(), [q], q), "Q shown for fresh input")
+        else:
+            result = peer.call("session.view", session_id=s)
+            view = result.get("view", result)
+            require(view["session_id"] == s and view.get("windows") in ([], None)
+                    and view.get("active_window_id") is None, "S did not become a zero-tab session")
+            for actor in (self.a, self.b):
+                def empty_workspace():
+                    bounds = actor.bounds.read()
+                    # The bounds report drops controls that are absent after a frame.
+                    return ({"empty-session-new-tab", "empty-session-close"} <= bounds.keys()
+                            and "palette" not in bounds and not any(key.startswith(PANE) for key in bounds))
+
+                actor.wait(empty_workspace, "fresh empty stage with New Tab and Close Session")
+            emit("empty-workspace", session="S", windows=0, panes_drawn={"A": 0, "B": 0})
+        self.verify_input(s, new_tab)
+
     def run(self):
         a, b, peer = self.a, self.b, self.peer
         late_tab = self.args.case == "close-late-tab"
         self.setup()
         s, u = self.sessions["S"], self.sessions["U"]
         tab, original, standby = self.tabs["S"], self.blocks["P"], self.blocks["U"]
-        a.start(peer, s)
+        target_only = self.args.target_only
+        attach_peer = target_only and not late_tab
+        if attach_peer:
+            peer.call("session.attach", session_id=s)
+        settings = {"last_tab_closing": "keep_session"} if target_only else None
+        pin = self.args.revision != 31
+        a.start(peer, s, settings_override=settings, pin=pin)
         command = self.fixtures["Q"].layout(self.lab.home)["block"]["options"]["command"]
-        b.start(peer, s, startup_command=shlex.join(command) if late_tab else None)
+        b.start(peer, s, startup_command=shlex.join(command) if late_tab else None,
+                settings_override=settings, pin=pin)
         a.resize(740, 560)
         b.resize(740, 560)
-        clients = unique_ids((a.identity, b.identity))
+        attached = ["A", "B"] + (["peer"] if attach_peer else [])
+        clients = unique_ids([a.identity, b.identity] + ([peer.client_id] if attach_peer else []))
         rows = peer.call("session.list_clients", session_id=s)["clients"]
-        require(direct_attachments(rows, clients) == clients, "both GUIs must be directly attached")
+        require(direct_attachments(rows, clients) == clients, "expected each client to be directly attached")
         before = View.read(peer, s)
         require(before.panes == {tab: {original}}, "expected the sole target tab")
         require(block_locations(peer.call("session.list_blocks", session_id=s)) == {original: tab},
                 "unexpected preflight inventory")
+        self.settle_target(s, tab, "P")
         emit("before", backend=self.args.backend, revision=self.args.revision, case=self.args.case,
+             policy="keep_session" if target_only else "close_session", gui_cap=self.args.revision if pin else None,
              welcomed={"A": self.args.revision, "B": self.args.revision}, view_revision=before.revision,
-             attached=["A", "B"], ptys={"P": self.verify_paint("P", (a, b)), "U": self.sample("U")})
+             attached=attached, ptys={"P": self.verify_paint("P", (a, b)), "U": self.sample("U")})
         self.screenshot("before")
         a.key("ctrl+shift+p")
         a.bounds.wait_for("palette")
         a.display.run(["text:close tab"])
-        selector = "close-tab/final-view" if late_tab else "close-tab/inventory"
+        selector = "close-tab/attach" if target_only else ("close-tab/final-view" if late_tab else "close-tab/inventory")
         gate = CloseGate(a, 1, selector, session=s)
         a.display.run(["Return"])
         gate.wait("captured")
-        revision, view, preflight = close_preflight(gate.preflight(), s, u, tab, original)
-        final_view = f"reply session.view {view}"
-        if late_tab:
-            preflight.append(final_view)
-        require(gate.preflight() == preflight, "the captured reply did not identify the Close Tab preflight")
-        emit("held-preflight", checks=["attach", "sessions", "inventory"] + (["final-view"] if late_tab else []),
-             sessions=["S", "U"], blocks={"P": "T"}, revision=revision, recorded_revision=before.revision)
+        notes = gate.preflight()
+        if target_only:
+            revision, view = close_attach(notes, s, tab, original)
+            preflight, checks = [f"reply session.attach {view}"], ["attach"]
+        else:
+            revision, view, preflight = close_preflight(notes, s, u, tab, original)
+            checks = ["attach", "sessions", "inventory"]
+            if late_tab:
+                checks.append("final-view")
+                preflight.append(f"reply session.view {view}")
+        require(notes == preflight, "the captured reply did not identify the Close Tab preflight")
+        emit("held-preflight", checks=checks, sessions=["S", "U"], blocks={"P": "T"}, revision=revision,
+             recorded_revision=before.revision)
 
         if late_tab:
             new_tab = self.peer_tab(s, tab, revision)
@@ -140,43 +271,54 @@ class GuiClose(TwoGui):
             self.detached_block(s, tab, revision)
             new_tab = None
         unique_ids(self.blocks.values())
-        self.screenshot("peer-created")
-        require(not gate.closes(s), "A sent a close while its preflight reply was still held")
+        if not target_only:
+            self.screenshot("peer-created")
+        require(not self.closes(), "a client sent a close while the reply was still held")
         gate.release()
-        if not late_tab:
-            preflight.append(final_view)
-        a.wait(lambda: len(gate.preflight()) > len(preflight) + 1, "Close Tab mutation and reply")
-        *prefix, request, reply = gate.preflight()
-        require(prefix == preflight, "the Close Tab preflight changed before the close")
-        method = next((method for method in CLOSE if reply in (f"reply {method} accepted", f"reply {method} rejected")), None)
-        require(method is not None, "expected a reply to the actual GUI close")
-        window = identity_tag(tab) if method == "session.close_window" else "-"
-        require(request == f"request {method} undoable=True tab={window}"
-                and gate.closes(s) == [f"{method} session={identity_tag(s)}"],
-                "expected exactly one undoable close of the original target")
-        if not late_tab:
+        gate.check_release_order()
+        if not late_tab and not target_only:
+            preflight.append(f"reply session.view {view}")
+        a.wait(lambda: any(note.startswith(CLOSE_REPLIES) for note in gate.preflight()),
+               "Close Tab mutation and reply")
+        method, accepted = close_result(gate.preflight(), preflight, tab, target_only=target_only)
+        expected_close = [f"{method} session={identity_tag(s)}"]
+        require(self.closes() == expected_close, "expected exactly one close of the original target")
+        if not late_tab and not target_only:
             emit("final-view", actor="A", tree={"T": ["P"]}, revision=revision)
-        accepted = reply.endswith(" accepted")
         emit("close", actor="A", method=method, accepted=accepted, undoable=True)
 
+        if target_only:
+            self.verify_preserved(s, u, clients, new_tab)
+            result = dict(status="PRESERVED", sessions=["S", "U"], target_blocks=["Q"],
+                          peer_placement="detached" if new_tab is None else "V")
+        else:
+            result = self.verify_reproduction(s, u, clients, method, accepted, tab, original, new_tab)
+        require(View.read(peer, u).panes == {self.tabs["U"]: {standby}}, "standby tree changed")
+        require(block_locations(peer.call("session.list_blocks", session_id=u)) == {standby: self.tabs["U"]},
+                "standby inventory changed")
+        self.screenshot("after")
+        require(self.closes() == expected_close, "a client sent another close after the original close")
+        emit("result", **result)
+
+    def verify_reproduction(self, s, u, clients, method, accepted, tab, original, new_tab):
+        a, b, peer = self.a, self.b, self.peer
         sessions = unique_ids(row["session_id"] for row in peer.call("session.list")["sessions"])
         require(sessions in ({u}, {s, u}), "unexpected session after Close Tab")
         inventory, error = observation(peer, "session.list_blocks", session_id=s)
         if sessions == {u}:
             require(error == "session_not_found" and method == "session.destroy" and accepted,
                     "target disappeared without an accepted destroy")
-            emit("result", status="REPRODUCED", sessions=["U"], target_inventory="session_not_found")
-            emit("standby-paint", pty=self.verify_paint("U", (a, b)), painted=["A", "B"])
+            standby = self.blocks["U"]
+            for actor in (a, b):
+                actor.wait(lambda: shown(actor.bounds.read(), [standby], standby), "standby pane after handover")
             rows = peer.call("session.list_clients", session_id=u)["clients"]
             require(direct_attachments(rows, clients) == clients, "the two workspaces did not attach to standby")
-        else:
-            require(error is None, "could not inspect the retained session inventory")
-            locations = block_locations(inventory)
-            require(locations.items() <= {original: tab, self.blocks["Q"]: new_tab}.items(),
-                    "unexpected block or tab after Close Tab")
-            emit("result", status="CHANGED", sessions=["S", "U"],
-                 target_blocks=[p for p in ("P", "Q") if self.blocks[p] in locations])
-        require(View.read(peer, u).panes == {self.tabs["U"]: {standby}}, "standby tree changed")
-        require(block_locations(peer.call("session.list_blocks", session_id=u)) == {standby: self.tabs["U"]},
-                "standby inventory changed")
-        self.screenshot("after")
+            self.settle_target(u, self.tabs["U"], "U")
+            emit("standby-paint", pty=self.verify_paint("U", (a, b)), painted=["A", "B"])
+            return dict(status="REPRODUCED", sessions=["U"], target_inventory="session_not_found")
+        require(error is None, "could not inspect the retained session inventory")
+        locations = block_locations(inventory)
+        require(locations.items() <= {original: tab, self.blocks["Q"]: new_tab}.items(),
+                "unexpected block or tab after Close Tab")
+        return dict(status="CHANGED", sessions=["S", "U"],
+                    target_blocks=[p for p in ("P", "Q") if self.blocks[p] in locations])

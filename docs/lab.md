@@ -569,34 +569,62 @@ tools/lab/ownership_gui.py close-gui-block-r24 --bin target/debug/rex-gui \
 ```
 
 Use both display backends (`x11` and `gnome`) and the same four API pins
-as the headless probe. Pass `--shots DIR` to save both windows at three
-checkpoints into an existing evidence directory outside the lab.
+as the headless probe. Also run against stable Rex Server 1.0.1 with
+`--revision 31`. The driver leaves both GUIs uncapped for r31 and checks
+the revision in each workspace's WELCOME. Lower revisions are pinned.
 
 Two independent GUI processes directly attach to the sole-tab session.
 The driver matches their PIDs and WELCOME revisions to the server's
-attachment list, then runs **Close Tab** from A's command palette. The
-one-shot relay gate follows A's successful attach, session list, block
-inventory and final view on its workspace socket. It correlates replies
-by request ID, so a sidebar refresh or a bare `session.view` cannot arm
-the hold. The expected revision comes from A's own attach reply, because
-window A can apply its resize after the observer records the starting
-view. The log records tagged IDs and structural metadata.
+attachment list, then runs **Close Tab** from A's command palette.
+The default lab uses **Close session**. The one-shot relay gate follows
+A's successful attach, session list, block inventory and final view on
+its workspace socket. It correlates replies by request ID, so a sidebar
+refresh or a bare `session.view` cannot arm the hold. The expected
+revision comes from A's own attach reply, because window A can apply its
+resize after the observer records the starting view. The log records
+tagged IDs and structural metadata.
 
 - In `close-late-tab`, the relay buffers A's final view reply. B invokes
   **New Tab**. The driver confirms the newer tree and fresh paint from
   the new tab in both windows before releasing A's old reply.
-- In `close-detached-block`, the relay buffers A's inventory reply. A
-  separate direct control connection creates a detached block because the
-  GUI's New Tab action creates a visible tab. The driver checks the
-  block's inventory entry and fresh PTY sample. It releases A's old
+- In `close-detached-block`, the relay buffers A's inventory reply. The
+  observer creates a detached block over the lab control socket because
+  the GUI's **New Tab** action creates a visible tab. The driver checks
+  the block's inventory entry and fresh PTY sample. It releases A's old
   inventory and checks the subsequent view reply's unchanged revision
   and tree.
 
 Both cases check that A sends no close before release, then record its
 actual close request, Rex's reply, and the live inventory. If Rex removes
 the session, the probe also requires a fresh paint of the original
-standby pane and a direct attachment from both windows. The lab and
-disposable sessions are removed on exit.
+standby pane and a direct attachment from both windows. For reproduction,
+require `REPRODUCED`. `CHANGED` also exits zero and is not a reproduction.
+
+To verify **Keep session**, use a GUI built with the setting and add
+`--target-only`. It sets `last_tab_closing` in both private GUI profiles.
+The gate holds A's **Close Tab** attach reply for the sole target tab in
+each case. The driver creates the same peer work before releasing that
+snapshot. In the detached case, it first attaches the observer directly
+to the target session and checks that creating the pane did not advance
+the held view's revision.
+
+Require `PRESERVED` and a clean `teardown`. The driver requires one
+successful undoable close of the original tab and no destroy request. It
+checks that both sessions, both GUI attachments and the peer pane survive
+and that the original tab and pane are gone. It sends `j` through B for
+the visible tab, or as an addressed write from the attached observer for
+the detached pane. A fresh PTY sample must count one new `j`. The visible
+case checks fresh paint in both GUIs. The detached case checks a zero-tab
+server view and a fresh empty stage with **New Tab** and **Close Session**
+in each GUI.
+
+Pass `--shots DIR` to save screenshots of the private display to an
+existing directory outside the lab. Both modes save `before` and `after`
+screenshots named after the lab. The default mode also saves `peer-created`
+during the hold. In the detached **Keep session** case, review the `after`
+screenshot for the empty stage with **New Tab** and **Close Session**.
+Review the full screenshot before sharing it. The lab and disposable
+sessions are removed on exit.
 
 ### Run the two-GUI handoff
 

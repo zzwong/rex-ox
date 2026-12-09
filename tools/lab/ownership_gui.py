@@ -403,8 +403,12 @@ def main():
     p.add_argument("--revision", type=int, choices=range(API_MIN_REVISION, API_MAX_REVISION + 1), required=True)
     p.add_argument("--backend", choices=("x11", "gnome"), required=True)
     p.add_argument("--case", choices=("handoff", "late", "close-late-tab", "close-detached-block"), required=True)
-    p.add_argument("--shots", type=Path, help="save Close Tab screenshots to this existing directory")
+    p.add_argument("--target-only", action="store_true",
+                   help="verify that Keep session preserves peer work in a Close Tab case")
+    p.add_argument("--shots", type=Path, help="save Close Tab screenshot candidates to this existing directory")
     args = p.parse_args()
+    if args.target_only and not args.case.startswith("close-"):
+        p.error("--target-only requires a Close Tab case")
     if not args.bin.is_file():
         p.error("--bin requires an existing rex-gui binary")
     lab = GuiLab(args.name)
