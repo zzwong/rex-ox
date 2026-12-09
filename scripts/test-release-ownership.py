@@ -450,6 +450,55 @@ class RunningInstallTests(unittest.TestCase):
                 stub.unlink()
                 self.database(manager).unlink()
 
+    def test_empty_or_unrelated_dpkg_database_does_not_mask_rpm_ownership(self):
+        import release_install_status as status
+
+        self.write(self.exe, b"package executable", 0o755)
+        self.stub("dpkg", self.root / "unrelated")
+        self.stub("rpm", self.exe)
+        with patch.object(status, "PACKAGE_TOOL_PATH", str(self.tools)), \
+                patch.object(status, "PACKAGE_DATABASES", self.databases):
+            for contents, entry in ((b"", None), (b"", "format"),
+                                    (b"Package: unrelated\nStatus: install ok installed\n", "unrelated.list")):
+                with self.subTest(contents=contents, entry=entry):
+                    self.write(self.database("dpkg"), contents)
+                    if entry:
+                        self.write(self.active_db["dpkg"] / "info" / entry, b"fixture\n")
+                    queries = status.PackageQueries()
+                    self.assertEqual(queries.owner(self.exe), "rpm")
+                    self.assertIsNone(queries.owner(self.root / "unowned"))
+
+    def test_empty_dpkg_status_refuses_inconsistent_or_unreadable_info(self):
+        import release_install_status as status
+
+        self.stub("dpkg", self.root / "unrelated")
+        self.write(self.database("dpkg"), b"")
+        info = self.active_db["dpkg"] / "info"
+        with (patch.object(status, "PACKAGE_TOOL_PATH", str(self.tools)),
+              patch.object(status, "PACKAGE_DATABASES", self.databases),
+              patch.object(status, "run_tool", side_effect=AssertionError("queried inconsistent dpkg database"))):
+            def assert_unavailable():
+                with self.assertRaises(status.Refusal) as refused:
+                    status.PackageQueries()
+                self.assertEqual(refused.exception.reason, "package_database_unavailable")
+
+            # An empty or dangling list entry is still evidence against an empty database.
+            listing = info / "fixture.list"
+            self.write(listing, b"")
+            assert_unavailable()
+            listing.unlink()
+            listing.symlink_to(info / "missing")
+            assert_unavailable()
+            listing.unlink()
+            with patch.object(status.os, "scandir", side_effect=PermissionError):
+                assert_unavailable()
+            info.rmdir()
+            self.write(info, b"not a directory")
+            assert_unavailable()
+            info.unlink()
+            info.symlink_to(self.root / "missing")
+            assert_unavailable()
+
     def test_rpm_status_does_not_query_without_read_only_mounts(self):
         self.write(self.exe, b"package executable", 0o755)
         self.stub("rpm", self.exe)

@@ -75,4 +75,6 @@ baseline=$(git show "$sha:scripts/release/deb-baseline-v1.json" | jq -er --arg p
 ') || refuse 'The selected commit has no valid Debian upgrade baseline tag.'
 dpkg --compare-versions "$version" gt "${baseline#v}" ||
     refuse "The candidate version must sort after the pinned Debian upgrade baseline ($baseline)."
+source_dir=$(dirname -- "${BASH_SOURCE[0]}")
+python3 -I -B "$source_dir/release_changelog.py" "$version" "$sha"
 printf 'tag=%s\nversion=%s\nsha=%s\n' "$tag" "$version" "$sha" >> "$GITHUB_OUTPUT"

@@ -272,6 +272,60 @@ class BootstrapTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "asset digest does not match"):
                         module.main(args)
 
+    def test_strict_install_refuses_package_owned_native_paths(self):
+        module = self.load_installer()
+        status = module.status
+        managed = module.generations.Install(self.directory / "bin", self.directory / "data")
+        dpkg, rpm = self.directory / "dpkg", self.directory / "rpm"
+        (dpkg / "info").mkdir(parents=True)
+        rpm.mkdir()
+        (rpm / "rpmdb.sqlite").write_bytes(b"synthetic database\n")
+        dpkg_list = dpkg / "info/lab-file-owner.list"
+        tools = {name: str(self.directory / "tools" / name) for name in ("dpkg-query", "rpm", "bwrap")}
+        dpkg_query = (tools["dpkg-query"], "--admindir", dpkg, "-S", "--")
+        rpm_query = (tools["bwrap"], "--die-with-parent", "--ro-bind", "/", "/", "--unshare-net", "--",
+                     tools["rpm"], "--noplugins")
+
+        def query(*args, tool_path):
+            path = args[-1]
+            if args == (*rpm_query, "--eval", "%{_dbpath}\n%{_db_backend}"):
+                return subprocess.CompletedProcess(args, 0, os.fsencode(rpm) + b"\nsqlite\n", b"")
+            if args[:-1] == dpkg_query:
+                if manager == "dpkg" and path == owned:
+                    return subprocess.CompletedProcess(args, 0, f"lab-file-owner: {path}\n".encode(), b"")
+                diagnostic = f"dpkg-query: no path found matching pattern {path}"
+            else:
+                self.assertEqual(args[:-1], (*rpm_query, "--dbpath", rpm, "-qf", "--"))
+                if manager == "rpm" and path == owned:
+                    return subprocess.CompletedProcess(args, 0, b"lab-file-owner-1.0-1.noarch\n", b"")
+                diagnostic = f"file {path} is not owned by any package"
+            return subprocess.CompletedProcess(args, 1, b"", f"{diagnostic}\n".encode())
+
+        with (patch.object(status.shutil, "which", side_effect=lambda name, **_: tools.get(name)),
+              patch.object(status, "PACKAGE_DATABASES", {"dpkg": (dpkg,), "rpm": (rpm,)}),
+              patch.object(status, "run_tool", side_effect=query),
+              patch.object(module.Path, "samefile", autospec=True, return_value=True) as alias):
+            for manager, path in (("dpkg", "/usr/bin/rex-gui"), ("dpkg", "/usr/bin/rex-tui"),
+                                  ("rpm", "/usr/bin/rex-gui"), ("dpkg", "/bin/rex-gui")):
+                with self.subTest(manager=manager, path=path):
+                    owned = Path(path)
+                    if manager == "dpkg":
+                        (dpkg / "status").write_bytes(b"Package: lab-file-owner\nStatus: install ok installed\n")
+                        dpkg_list.write_text(f"{owned}\n")
+                    else:
+                        (dpkg / "status").write_bytes(b"")
+                        dpkg_list.unlink(missing_ok=True)
+                    with self.assertRaises(ValueError) as refused:
+                        module.require_empty(managed)
+                    self.assertEqual(str(refused.exception), f"A system package owns {owned}. "
+                                     "Check that package in your package manager before installing.")
+            alias.assert_called_with(Path("/bin"), Path("/usr/bin"))
+            alias.return_value = False
+            module.require_empty(managed)
+            owned = None
+            alias.return_value = True
+            module.require_empty(managed)
+
     def test_rpm_distinguishes_absent_paths_from_database_errors(self):
         name = Path("/example/bin/rex-gui")
         absent = b"error: file /example/bin/rex-gui: No such file or directory\n"

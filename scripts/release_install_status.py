@@ -184,6 +184,17 @@ def database_present(path):
     return True
 
 
+def dpkg_has_file_lists(root):
+    directory = root / "info"
+    try:
+        directory.lstat()
+    except FileNotFoundError:
+        return False
+    # Unlike glob, scandir reports unreadable metadata and dangling info symlinks.
+    with os.scandir(directory) as entries:
+        return any(entry.name.endswith(".list") for entry in entries)
+
+
 def database_options(manager, command, roots, pacman_conf):
     if manager == "dpkg":
         root = roots[0]
@@ -204,9 +215,11 @@ def database_options(manager, command, roots, pacman_conf):
         option, name = "--dbpath", "local/ALPM_DB_VERSION"
     if not root.is_absolute():
         raise Refusal("package_database_unavailable")
-    # Some ownership tools can initialize a database. Require existing data in the active location first.
+    # Some ownership tools can initialize a database. Require the active database to exist.
+    # An empty dpkg status is valid only without installed-file lists.
     info = (root / name).stat()
-    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+    if (not stat.S_ISREG(info.st_mode)
+            or (not info.st_size and (manager != "dpkg" or dpkg_has_file_lists(root)))):
         raise Refusal("package_database_unavailable")
     return option, root
 

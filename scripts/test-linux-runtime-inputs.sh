@@ -18,6 +18,7 @@ import unittest
 SCRIPTS = Path(sys.argv.pop(1)).resolve()
 VERSION, COMMIT = "0.0.0", "abcdef0"
 ARCHES = {"amd64": ("x86_64", 62), "arm64": ("aarch64", 183)}
+RPM_ABIS = {"amd64": "libc6,x86-64", "arm64": "libc6,AArch64"}
 BASES = {
     "amd64": "docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a",
     "arm64": "docker.io/library/ubuntu@sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f",
@@ -168,7 +169,7 @@ elif cmd in ("dnf", "rpm", "ldconfig", "install"):
     elif cmd == "ldconfig":
         assert args == ["-p"], args
         for lib in env["STUB_LIBRARIES"].split():
-            print(f"{lib} (libc6) => /lib64/{lib}")
+            print(f"{lib} ({env['STUB_LIBRARY_ABI']}) => /lib64/{lib}")
     else:
         if "-o" in args:
             i = args.index("-o")
@@ -580,7 +581,7 @@ wait() {
         fixture = self.write("approved", elf(deb_arch), True)
         grid = self.write("lab_grid", b"Synthetic grid\n", True)
         self.env.update(STUB_EUID="0", STUB_LEGAL=" ".join(LEGAL), STUB_NEVRA=nevra,
-                        STUB_LIBRARIES=LIBRARIES, STUB_UNAME=arch)
+                        STUB_LIBRARIES=LIBRARIES, STUB_LIBRARY_ABI=RPM_ABIS[deb_arch], STUB_UNAME=arch)
         return script, "--installed-smoke", fixture, grid, archive, VERSION, COMMIT, rpm
 
     def test_fedora_aarch64_installed_smoke_uses_native_rpm_and_driver(self):
@@ -595,6 +596,19 @@ wait() {
         self.assert_rpm_cleanup_order(args[2])
         self.assertFalse((self.root / "rpm-installed").exists())
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_fedora_rejects_wrong_runtime_abi_even_under_lib64(self):
+        for arch, foreign in (("amd64", "arm64"), ("arm64", "amd64")):
+            args = self.rpm_inputs(arch)
+            for abi in ("libc6", RPM_ABIS[foreign]):
+                with self.subTest(arch=arch, abi=abi):
+                    self.invoke(*args, status=1, message="Missing runtime library libEGL.so.1",
+                                STUB_LIBRARY_ABI=abi, STUB_PROMPT_STATUS="0")
+                    install, remove = self.calls_for("dnf")
+                    self.assertEqual(install[-2:], ["install", str(args[-1])])
+                    self.assertEqual(remove[-3:], ["remove", "--noautoremove", "rex-ox"])
+                    self.no_calls("runuser")
+                    self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_fedora_installed_prompt_failure_still_removes_and_residual_fails(self):
         args = self.rpm_inputs()

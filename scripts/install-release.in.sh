@@ -217,7 +217,20 @@ def require_empty(managed):
     if existing is not None or any(os.path.lexists(path) for path in receipts):
         raise ValueError("These roots already contain Rex Ox files. Choose empty install roots.")
     try:
-        status.PackageQueries().require_unowned((managed.bin, managed.data, managed.store, *managed.paths.values(), *receipts))
+        queries = status.PackageQueries()
+        native_dirs = [Path("/usr/bin")]
+        # dpkg records literal paths, including the short spelling on merged /usr.
+        try:
+            if Path("/bin").samefile(native_dirs[0]):
+                native_dirs.append(Path("/bin"))
+        except FileNotFoundError:
+            pass
+        for directory in native_dirs:
+            for name in ownership.CLIENTS:
+                path = directory / name
+                if queries.owner(path):
+                    raise ValueError(f"A system package owns {path}. Check that package in your package manager before installing.")
+        queries.require_unowned((managed.bin, managed.data, managed.store, *managed.paths.values(), *receipts))
     except status.Refusal as error:
         raise ValueError(status.GUIDANCE[error.reason]) from error
 

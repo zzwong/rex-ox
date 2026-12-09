@@ -23,6 +23,7 @@ import release_verify
 
 
 VERSION = "1.2.3"
+LEGACY_ARM_VERSION = "1.1.0"
 SHA = "a" * 40
 X86 = "linux-x86_64"
 ARM = "linux-aarch64"
@@ -34,22 +35,22 @@ class ReleaseManifestTests(unittest.TestCase):
         self.output = self.root / "manifests"
         self.output.mkdir()
 
-    def handoff(self, target, *, glibc="2.39"):
+    def handoff(self, target, *, version=VERSION, glibc="2.39"):
         directory = self.root / "target" / "release-assets" / target
         directory.mkdir(parents=True)
         key = f"rex-ox-release-456-1-package-{SHA}-{target}"
         env = {
-            "VERSION": VERSION, "PACKAGE_TARGET": target, "PACKAGE_SHA": SHA,
-            "GITHUB_EVENT_NAME": "push", "GITHUB_REF": f"refs/tags/v{VERSION}",
+            "VERSION": version, "PACKAGE_TARGET": target, "PACKAGE_SHA": SHA,
+            "GITHUB_EVENT_NAME": "push", "GITHUB_REF": f"refs/tags/v{version}",
             "GITHUB_RUN_ID": "456", "GITHUB_RUN_ATTEMPT": "2", "HANDOFF_KEY": key,
             "MATCHED_KEY": key, "CACHE_HIT": "true", "REQUIRES": f"glibc {glibc} or newer",
             "PRODUCER_RUN": "123", "PRODUCER_ATTEMPT": "3",
         }
-        archive = f"rex-ox-{VERSION}-{target}.tar.gz"
+        archive = f"rex-ox-{version}-{target}.tar.gz"
         sidecar = "SHA256SUMS" if target == X86 else "SHA256SUMS-aarch64"
         env["CHECKSUM"] = self.write_asset(directory, archive, sidecar, f"{target} tar fixture".encode("ascii"))
         if target == X86:
-            rpm = f"rex-ox-{VERSION}-1.x86_64.rpm"
+            rpm = f"rex-ox-{version}-1.x86_64.rpm"
             env["RPM_CHECKSUM"] = self.write_asset(directory, rpm, rpm + ".sha256", b"rpm fixture")
         return env
 
@@ -67,8 +68,8 @@ class ReleaseManifestTests(unittest.TestCase):
     def generate(self, env, output=None):
         return self.run_script(env, "release_manifest.py", output or self.output)
 
-    def path(self, target, output=None):
-        return (output or self.output) / f"rex-ox-{VERSION}-{target}.manifest-v1.json"
+    def path(self, target, output=None, *, version=VERSION):
+        return (output or self.output) / f"rex-ox-{version}-{target}.manifest-v1.json"
 
     def assets(self):
         return {path.relative_to(self.root): path.read_bytes()
@@ -133,10 +134,12 @@ class ReleaseManifestTests(unittest.TestCase):
         x86 = self.handoff(X86)
         self.assertEqual(self.generate(x86).returncode, 0)
         x86_before = self.path(X86).read_bytes()
-        arm = self.handoff(ARM, glibc="2.38.1")
+        arm = self.handoff(ARM, version=LEGACY_ARM_VERSION, glibc="2.38.1")
         before = self.assets()
-        self.assertEqual(self.generate(arm).returncode, 0)
-        self.assertEqual(set(self.output.iterdir()), {self.path(X86), self.path(ARM)})
+        result = self.generate(arm)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        arm_path = self.path(ARM, version=LEGACY_ARM_VERSION)
+        self.assertEqual(set(self.output.iterdir()), {self.path(X86), arm_path})
         self.assertEqual(self.path(X86).read_bytes(), x86_before)
         digest = arm["CHECKSUM"][:64]
         expected = f'''{{
@@ -145,21 +148,20 @@ class ReleaseManifestTests(unittest.TestCase):
     {{
       "kind": "tar",
       "min_glibc": "2.38.1",
-      "name": "rex-ox-1.2.3-linux-aarch64.tar.gz",
+      "name": "rex-ox-{LEGACY_ARM_VERSION}-linux-aarch64.tar.gz",
       "sha256": "{digest}"
     }}
   ],
   "commit": "{SHA}",
   "product": "rex-ox",
   "schema": 1,
-  "version": "1.2.3"
+  "version": "{LEGACY_ARM_VERSION}"
 }}
 '''.encode("utf-8")
-        encoded = release_manifest.encode_manifest(version=VERSION, arch="aarch64", commit=SHA,
-                                                   digests={"tar": digest}, min_glibc="2.38.1")
+        options = dict(version=LEGACY_ARM_VERSION, arch="aarch64", commit=SHA, min_glibc="2.38.1")
+        encoded = release_manifest.encode_manifest(digests={"tar": digest}, **options)
         self.assertEqual(encoded, expected)
-        self.assertEqual(self.path(ARM).read_bytes(), expected)
-        options = dict(version=VERSION, arch="aarch64", commit=SHA, min_glibc="2.38.1")
+        self.assertEqual(arm_path.read_bytes(), expected)
         self.assertEqual(release_manifest.parse_manifest(expected, **options), json.loads(expected))
         self.assertEqual(release_manifest.parse_manifest(expected, digests={"tar": digest}, **options),
                          json.loads(expected))
@@ -171,6 +173,9 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assertEqual(self.assets(), before)
         for env in (x86, arm):
             self.assertEqual(self.run_script(env, "package-cache.py", "verify-handoff").returncode, 0)
+
+    def test_new_arm_handoff_cannot_produce_tar_only_manifest(self):
+        self.assert_rejected(self.handoff(ARM, version="1.1.1"), "Supply a checksum for each expected package.")
 
     def assert_rejected(self, env, message):
         result = self.generate(env)
@@ -323,6 +328,23 @@ class ParseManifestTests(unittest.TestCase):
         for digests in (self.expected["digests"], {"tar": "d" * 64}, options["digests"] | {"deb": "f" * 64}):
             with self.subTest(digests=digests), self.assertRaises(ValueError):
                 self.validate(doc, arch="aarch64", digests=digests)
+
+    def test_tar_only_aarch64_manifest_cutoff_is_inclusive_and_numeric(self):
+        digest = "b" * 64
+        for version, allowed in (("0.99.99", True), ("1.0.10", True), (LEGACY_ARM_VERSION, True),
+                                 ("1.1.1", False), ("1.10.0", False), ("2.0.0", False)):
+            with self.subTest(version=version):
+                options = self.expected | {"version": version, "arch": "aarch64", "digests": {"tar": digest}}
+                tar = self.doc["assets"][0] | {"name": f"rex-ox-{version}-linux-aarch64.tar.gz"}
+                doc = self.doc | {"version": version, "arch": "aarch64", "assets": [tar]}
+                if allowed:
+                    self.assertEqual(self.validate(doc, **options), doc)
+                    self.assertEqual(json.loads(release_manifest.encode_manifest(**options)), doc)
+                else:
+                    with self.assertRaisesRegex(ValueError, "does not list the expected packages"):
+                        self.validate(doc, **(options | {"digests": None}))
+                    with self.assertRaisesRegex(ValueError, "Supply a checksum for each expected package"):
+                        release_manifest.encode_manifest(**options)
 
     def test_x86_encoder_requires_complete_target_digests(self):
         for digests in ({"tar": "b" * 64}, self.expected["digests"] | {"deb": "d" * 64},
@@ -545,16 +567,17 @@ class OfflinePackageVerificationTests(unittest.TestCase):
         self.policy = self.root / "policy.json"
         self.policy.write_text(json.dumps({
             "schema": 1, "profile": "test", "expires": "9999-12-31", "repository": "release-fixture/rex-ox",
-            "workflows": [".github/workflows/release-linux.yml"], "tags": {f"v{VERSION}": SHA},
+            "workflows": [".github/workflows/release-linux.yml"],
+            "tags": {f"v{version}": SHA for version in (VERSION, LEGACY_ARM_VERSION)},
             "trusted_root_sha256": hashlib.sha256(self.trusted_root.read_bytes()).hexdigest(),
         }))
         self.trust_flags = ["--sigstore-policy", str(self.policy), "--trusted-root", str(self.trusted_root)]
 
-    def cli_args(self, arch="x86_64", kind="deb", asset=None):
-        return [str(SCRIPTS / "release_verify.py"), VERSION, arch, kind, str(self.manifest), str(self.bundle),
+    def cli_args(self, arch="x86_64", kind="deb", asset=None, *, version=VERSION):
+        return [str(SCRIPTS / "release_verify.py"), version, arch, kind, str(self.manifest), str(self.bundle),
                 str(asset or self.asset)]
 
-    def run_offline(self, signed, *, arch="x86_64", kind="deb", asset=None, replace_manifest=False):
+    def run_offline(self, signed, *, arch="x86_64", kind="deb", asset=None, replace_manifest=False, version=VERSION):
         # Stub only the reviewed executable. The verifier still snapshots the inputs and selects the parser.
         cosign = self.root / "cosign"
 
@@ -562,9 +585,9 @@ class OfflinePackageVerificationTests(unittest.TestCase):
             self.assertEqual(command[:3], [cosign, "verify-blob", "--new-bundle-format=true"])
             self.assertEqual(command[7:-2], [
                 "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
-                "--certificate-identity", f"https://github.com/release-fixture/rex-ox/.github/workflows/release-linux.yml@refs/tags/v{VERSION}",
+                "--certificate-identity", f"https://github.com/release-fixture/rex-ox/.github/workflows/release-linux.yml@refs/tags/v{version}",
                 "--certificate-github-workflow-repository", "release-fixture/rex-ox",
-                "--certificate-github-workflow-ref", f"refs/tags/v{VERSION}",
+                "--certificate-github-workflow-ref", f"refs/tags/v{version}",
                 "--certificate-github-workflow-sha", SHA,
             ])
             self.assertEqual(command[4].read_bytes(), self.trusted_root.read_bytes())
@@ -574,7 +597,7 @@ class OfflinePackageVerificationTests(unittest.TestCase):
                 self.manifest.write_bytes(b"replaced after snapshot")
             return subprocess.CompletedProcess(command, int(command[-1].read_bytes() != signed))
 
-        with (patch.object(sys, "argv", self.cli_args(arch, kind, asset) + self.trust_flags),
+        with (patch.object(sys, "argv", self.cli_args(arch, kind, asset, version=version) + self.trust_flags),
               patch.object(release_verify, "SNAPSHOT_BASE", self.root),
               patch.object(release_verify, "pinned_cosign", return_value=nullcontext(cosign)),
               patch.object(release_verify.subprocess, "run", side_effect=verify_blob),
@@ -623,18 +646,26 @@ class OfflinePackageVerificationTests(unittest.TestCase):
                 self.assertEqual(self.run_offline(signed, arch="aarch64", kind=kind, asset=asset), f"Verified {name}\n")
                 with self.assertRaisesRegex(SystemExit, "signed release details do not match"):
                     self.run_offline(signed, arch="x86_64", kind=kind, asset=asset)
-        legacy = release_manifest.encode_manifest(version=VERSION, arch="aarch64", commit=SHA,
-                                                   digests={"tar": digest}, min_glibc="2.39")
-        self.manifest.write_bytes(legacy)
-        archive = self.root / "rex-ox-1.2.3-linux-aarch64.tar.gz"
-        archive.write_bytes(self.package)
-        self.assertEqual(self.run_offline(legacy, arch="aarch64", kind="tar", asset=archive),
-                         f"Verified {archive.name}\n")
-        with self.assertRaisesRegex(SystemExit, "signed manifest has no rpm package"):
-            self.run_offline(legacy, arch="aarch64", kind="rpm")
         self.manifest.write_bytes(self.signed)
         with self.assertRaisesRegex(SystemExit, "signed release details do not match"):
             self.run_offline(self.signed, arch="aarch64")
+
+    def test_offline_aarch64_tar_only_requires_legacy_release(self):
+        digest = hashlib.sha256(self.package).hexdigest()
+        legacy = release_manifest.encode_manifest(version=LEGACY_ARM_VERSION, arch="aarch64", commit=SHA,
+                                                   digests={"tar": digest}, min_glibc="2.39")
+        self.manifest.write_bytes(legacy)
+        archive = self.root / f"rex-ox-{LEGACY_ARM_VERSION}-linux-aarch64.tar.gz"
+        archive.write_bytes(self.package)
+        options = {"version": LEGACY_ARM_VERSION, "arch": "aarch64"}
+        self.assertEqual(self.run_offline(legacy, kind="tar", asset=archive, **options), f"Verified {archive.name}\n")
+        with self.assertRaisesRegex(SystemExit, "signed manifest has no rpm package"):
+            self.run_offline(legacy, kind="rpm", **options)
+        newer = legacy.replace(LEGACY_ARM_VERSION.encode("ascii"), VERSION.encode("ascii"))
+        self.manifest.write_bytes(newer)
+        archive = archive.rename(archive.with_name(archive.name.replace(LEGACY_ARM_VERSION, VERSION)))
+        with self.assertRaisesRegex(SystemExit, "signed release details do not match"):
+            self.run_offline(newer, arch="aarch64", kind="tar", asset=archive)
 
     def test_deb_requires_sigstore_and_a_linux_architecture_before_verification(self):
         openssh = ["--allowed-signers", str(self.policy)]

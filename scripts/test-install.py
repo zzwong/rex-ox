@@ -17,7 +17,7 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
 REPO = "https://github.com/zzwong/rex-ox"
-TAG, NEW_TAG = "v9.0.1", "v9.0.2"
+LEGACY_TAG, TAG, NEW_TAG = "v1.1.0", "v9.0.1", "v9.0.2"
 APP = "io.github.zzwong.RexOx"
 DESKTOP = f"share/applications/{APP}.desktop"
 PAYLOAD = (
@@ -30,6 +30,9 @@ import json
 import os
 from pathlib import Path
 import sys
+
+import signal
+import subprocess
 
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -74,15 +77,37 @@ elif name == "mv":
     current = Path(os.environ["CURRENT"])
     if args[-1] == str(current):
         log(args, os.readlink(current) if current.is_symlink() else None)
+        if os.environ["LATE_COLLISION"] == "switch":
+            sys.exit("Synthetic selector rename failure")
+        if os.environ["LATE_COLLISION"] == "after-switch":
+            subprocess.run([os.environ["MV"], *args], check=True)
+            os.kill(os.getppid(), signal.SIGTERM)
+            sys.exit(0)
     os.execv(os.environ["MV"], [name, *args])
+elif name == "rm":
+    if args[-1] == os.environ["REFUSE_REMOVE"]:
+        sys.exit("Synthetic prune failure")
+    os.execv(os.environ["RM"], [name, *args])
 elif name == "sudo":
     assert args[0] in ("apt", "dnf")
     log(args)
     os.execv(Path(sys.argv[0]).with_name(args[0]), args)
+elif name in ("dpkg-query", "rpm"):
+    installed = Path(os.environ["NATIVE_BIN"]) / "version"
+    if not installed.is_file():
+        sys.exit(1)
+    if name == "dpkg-query":
+        assert args == ["-W", r"-f=${db:Status-Status}\\n${Version}", "--", "rex-ox"]
+        print(os.environ["DEB_STATE"])
+    else:
+        assert args == ["-q", "--qf", r"%{VERSION}\\n", "--", "rex-ox"]
+    print(installed.read_text() + ("-1" if name == "dpkg-query" else ""))
 elif name in ("apt", "dnf"):
     log(args)
-    assert args[:2] == ["install", "-y"] and len(args) == 3
-    assert Path(args[2]).read_bytes() == b"Synthetic native package\\n"
+    upgrade = ["install", "--only-upgrade", "-y"] if name == "apt" else ["upgrade", "-y"]
+    assert args[:-1] in (["install", "-y"], upgrade)
+    assert Path(args[-1]).read_bytes() == b"Synthetic native package\\n"
+    (Path(os.environ["NATIVE_BIN"]) / "version").write_text(os.environ["VERSION"])
     for client in ("rex-gui", "rex-tui"):
         path = Path(os.environ["NATIVE_BIN"]) / client
         path.write_text("#!/bin/sh\\n[ \\"$1\\" = --version ] || exit 99\\necho " + client + " " + os.environ["VERSION"] + "\\n")
@@ -113,10 +138,10 @@ class InstallTests(unittest.TestCase):
         self.mock = self.work / "command"
         self.mock.write_text(f"#!{sys.executable}\n" + MOCK)
         self.mock.chmod(0o755)
-        for name in "curl uname getconf id awk ln mv apt dnf sudo rex-server".split():
+        for name in "curl uname getconf id awk ln mv rm apt dnf dpkg-query rpm sudo rex-server".split():
             (self.tools / name).symlink_to(self.mock)
         # Only approved utilities are reachable on PATH, not a real cosign or client.
-        utilities = "cat flock grep gzip head install jq mkdir mktemp readlink realpath rm sha256sum stat tar"
+        utilities = "cat flock grep gzip head install jq mkdir mktemp readlink realpath sha256sum stat tar"
         for name in utilities.split():
             (self.tools / name).symlink_to(self.tool(name))
         self.installer = (SCRIPTS / "install.sh").read_bytes()
@@ -175,9 +200,11 @@ class InstallTests(unittest.TestCase):
         if kind == "deb":
             entries = {"asset": record}
         elif kind == "rpm":
-            entries = {"assets": [*json.loads(manifest_path.read_text())["assets"], record]}
+            entries = {"assets": [json.loads(manifest_path.read_text())["assets"][0], record]}
         else:
             entries = {"assets": [record]}
+            if arch == "aarch64" and tuple(map(int, version.split("."))) > (1, 1, 0):
+                entries["assets"].append(dict(record, kind="rpm", name=f"rex-ox-{version}-1.aarch64.rpm"))
         manifest_path.write_text(json.dumps(dict(schema=1, product="rex-ox", version=version,
                                                  arch=manifest_arch, **entries)))
         bundle = manifest + ".sigstore.json"
@@ -188,7 +215,7 @@ class InstallTests(unittest.TestCase):
 
     def run_installer(self, *args, tag=TAG, os_id="generic", arch="x86_64", libc="glibc 2.40",
                       cosign_status=0, late_collision="", umask=0o022, force_sudo=False,
-                      default_roots=False, data_override=None, error=None):
+                      default_roots=False, data_override=None, deb_state="installed", refuse_remove="", error=None):
         routes, events, os_release = (self.work / name for name in ("routes", "events", "os-release"))
         routes.write_text(json.dumps(self.routes))
         events.write_text("")
@@ -199,7 +226,9 @@ class InstallTests(unittest.TestCase):
                    ROUTES=str(routes), EVENTS=str(events), OS_RELEASE=str(os_release),
                    ARCH=arch, LIBC=libc, AWK=self.tool("awk"), LN=self.tool("ln"), MV=self.tool("mv"),
                    COSIGN_STATUS=str(cosign_status), LATE_COLLISION=late_collision,
-                   NATIVE_BIN=str(self.native_bin), VERSION=(tag or TAG)[1:], FORCE_SUDO="1" if force_sudo else "")
+                   RM=self.tool("rm"), REFUSE_REMOVE=str(refuse_remove),
+                   NATIVE_BIN=str(self.native_bin), VERSION=(tag or TAG)[1:], DEB_STATE=deb_state,
+                   FORCE_SUDO="1" if force_sudo else "")
         if default_roots:
             del env["REX_OX_BIN"], env["XDG_DATA_HOME"]
         if data_override is not None:
@@ -229,10 +258,12 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.bin / "rex-tui"))
         self.assertEqual(self.renames, [])
 
-    def assert_selected(self, result, tag):
+    def assert_selected(self, result, tag, *, previous=None):
         self.assertEqual(result.stdout.decode(), f"rex-gui {tag[1:]}\nrex-tui {tag[1:]}\n")
         target = os.readlink(self.current)
-        self.assertEqual(list(self.store.glob("release.*")), [self.store / target])
+        releases = [self.store / name for name in (target, previous) if name]
+        self.assertCountEqual(self.store.glob("release.*"), releases)
+        self.assertEqual(list(self.store.glob(".switch.*")), [])
         for name in PAYLOAD:
             root, relative = name.split("/", 1)
             link = (self.bin if root == "bin" else self.data) / relative
@@ -264,22 +295,29 @@ class InstallTests(unittest.TestCase):
     def test_arm_deb_falls_back_when_the_release_has_no_deb_manifest(self):
         (self.tools / "apt").unlink()
         (self.tools / "sudo").unlink()
-        names = self.publish(arch="aarch64")
-        deb_manifest = "rex-ox-9.0.1-linux-arm64.deb-manifest-v1.json"
-        result = self.run_installer(os_id="ubuntu", arch="aarch64", force_sudo=True)
-        self.assertIn(b"does not provide rex-ox_9.0.1-1_arm64.deb", result.stderr)
-        self.assert_selected(result, TAG)
-        self.assertEqual(self.requests, [asset_url(TAG, name) for name in (deb_manifest, *names)])
+        names = self.publish(LEGACY_TAG, arch="aarch64")
+        deb_manifest = "rex-ox-1.1.0-linux-arm64.deb-manifest-v1.json"
+        result = self.run_installer(tag=LEGACY_TAG, os_id="ubuntu", arch="aarch64", force_sudo=True)
+        self.assertIn(b"does not provide rex-ox_1.1.0-1_arm64.deb", result.stderr)
+        self.assert_selected(result, LEGACY_TAG)
+        self.assertEqual(self.requests, [asset_url(LEGACY_TAG, name) for name in (deb_manifest, *names)])
+
+    def test_new_arm_deb_does_not_fall_back_when_manifest_is_missing(self):
+        self.publish(arch="aarch64")
+        manifest = "rex-ox-9.0.1-linux-arm64.deb-manifest-v1.json"
+        self.run_installer(os_id="ubuntu", arch="aarch64", error=f"Could not download {manifest}")
+        self.assertEqual(self.requests, [asset_url(TAG, manifest)])
+        self.assert_no_install()
 
     def test_arm_rpm_falls_back_to_the_tarball_in_the_verified_manifest(self):
         (self.tools / "dnf").unlink()
         (self.tools / "sudo").unlink()
         (self.tools / "cosign").symlink_to(self.mock)
-        manifest, sums, package = self.publish(arch="aarch64")
-        result = self.run_installer(os_id="fedora", arch="aarch64", force_sudo=True)
-        self.assertIn(b"does not provide rex-ox-9.0.1-1.aarch64.rpm", result.stderr)
-        self.assert_selected(result, TAG)
-        self.assertEqual(self.requests, [asset_url(TAG, name) for name in
+        manifest, sums, package = self.publish(LEGACY_TAG, arch="aarch64")
+        result = self.run_installer(tag=LEGACY_TAG, os_id="fedora", arch="aarch64", force_sudo=True)
+        self.assertIn(b"does not provide rex-ox-1.1.0-1.aarch64.rpm", result.stderr)
+        self.assert_selected(result, LEGACY_TAG)
+        self.assertEqual(self.requests, [asset_url(LEGACY_TAG, name) for name in
                                          (manifest, manifest + ".sigstore.json", sums, package)])
         self.assertEqual([event[0] for event in self.events], ["curl", "curl", "cosign", "curl", "curl", "mv"])
 
@@ -289,6 +327,32 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.requests, [asset_url(NEW_TAG, name) for name in
                                          (manifest, manifest + ".sigstore.json", sums,
                                           "rex-ox-9.0.2-linux-aarch64.tar.gz")])
+
+    def test_arm_update_never_falls_back_from_native_to_tarball(self):
+        old_tag = "v1.0.1"
+        manifest, _, _ = self.publish(LEGACY_TAG, arch="aarch64")
+        for os_id, kind, candidate in (("debian", "deb", "rex-ox-1.1.0-linux-arm64.deb-manifest-v1.json"),
+                                       ("fedora", "rpm", manifest)):
+            with self.subTest(manager=kind):
+                self.publish(old_tag, arch="aarch64", kind=kind)
+                self.run_installer(tag=old_tag, os_id=os_id, arch="aarch64")
+                self.run_installer("--update", tag=LEGACY_TAG, os_id=os_id, arch="aarch64",
+                                   error="Choose a release with a native package")
+                self.assertEqual(self.events, [["curl", asset_url(LEGACY_TAG, candidate)]])
+                self.assertEqual((self.native_bin / "version").read_text(), old_tag[1:])
+                self.assert_no_install()
+
+    def test_new_arm_release_rejects_tar_only_manifest(self):
+        manifest, _, _ = self.publish(arch="aarch64")
+        path = self.work / TAG / manifest
+        data = json.loads(path.read_text())
+        data["assets"] = data["assets"][:1]
+        path.write_text(json.dumps(data))
+        for flags in ((), ("--tarball",)):
+            with self.subTest(flags=flags):
+                self.run_installer(*flags, arch="aarch64", os_id="fedora", error="manifest does not match")
+                self.assertEqual(self.requests, [asset_url(TAG, manifest)])
+                self.assert_no_install()
 
     def test_arm_native_discovery_errors_do_not_fall_back(self):
         deb_manifest = "rex-ox-9.0.1-linux-arm64.deb-manifest-v1.json"
@@ -360,6 +424,67 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual(self.events, [])
         self.assertEqual(shadow.read_text(), "#!/bin/sh\nexit 99\n")
         self.assertFalse(self.current.exists())
+
+    def test_native_rerun_does_not_skip_older_client_binaries(self):
+        self.publish(arch="aarch64", kind="deb")
+        self.publish(NEW_TAG, arch="aarch64", kind="deb")
+        self.run_installer(os_id="debian", arch="aarch64")
+        # Even the expected package version cannot substitute for checking the clients.
+        (self.native_bin / "version").write_text(NEW_TAG[1:])
+        result = self.run_installer(tag=NEW_TAG, os_id="debian", arch="aarch64")
+        self.assertNotIn(b"already up to date", result.stderr)
+        self.assertEqual(self.events[-1][0], "apt")
+        self.assertEqual(result.stdout.decode(), "rex-gui 9.0.2\nrex-tui 9.0.2\n")
+
+    def test_same_version_rerun_removes_abandoned_switch_directory(self):
+        self.publish()
+        selected = self.assert_selected(self.run_installer(), TAG)
+        abandoned = self.store / ".switch.A1a2B3b4"
+        abandoned.mkdir()
+        (abandoned / "next").symlink_to(self.store / selected)
+        result = self.run_installer()
+        self.assertIn(b"already up to date", result.stderr)
+        self.assertEqual(self.assert_selected(result, TAG), selected)
+        self.assertEqual(self.events, [])
+
+    def test_native_update_only_upgrades_an_installed_package(self):
+        for os_id, manager, kind, operation in (
+            ("ubuntu", "apt", "deb", ["install", "--only-upgrade", "-y"]),
+            ("fedora", "dnf", "rpm", ["upgrade", "-y"]),
+        ):
+            with self.subTest(manager=manager):
+                for file in self.native_bin.iterdir():
+                    file.unlink()
+                self.run_installer("--update", os_id=os_id, tag=None, error="No installed Rex Ox package")
+                self.assertEqual(self.events, [])
+                self.publish(kind=kind)
+                self.run_installer(os_id=os_id)
+                self.publish(NEW_TAG, kind=kind)
+                result = self.run_installer("--update", os_id=os_id, tag=NEW_TAG, force_sudo=True)
+                self.assertEqual(self.events[-1][0], manager)
+                self.assertEqual(self.events[-1][1][:-1], operation)
+                self.assertIn(f"Use {manager} to roll back".encode(), result.stderr)
+                self.assertEqual(result.stdout.decode(), "rex-gui 9.0.2\nrex-tui 9.0.2\n")
+                self.run_installer("--update", os_id=os_id, error="not newer")
+                self.assertEqual(self.events, [])
+                self.run_installer("--rollback", tag=None, os_id=os_id, error="your package manager")
+                self.assertEqual(self.events, [])
+
+    def test_unpacked_deb_is_not_reported_as_up_to_date(self):
+        self.publish(kind="deb")
+        self.run_installer(os_id="debian")
+        self.run_installer("--update", tag=None, os_id="debian", deb_state="unpacked",
+                           error="not fully configured")
+        self.assertEqual(self.events, [])
+        self.run_installer(os_id="debian", deb_state="unpacked")
+        self.assertEqual(self.events[-1][0], "apt")
+
+    def test_native_install_does_not_need_an_existing_home(self):
+        self.home = self.work / "missing home"
+        self.publish(kind="rpm")
+        self.run_installer(os_id="fedora", default_roots=True)
+        self.assertEqual(self.events[-1][0], "dnf")
+        self.assertFalse(self.home.exists())
 
     def test_missing_dependency_is_reported_before_latest_lookup(self):
         (self.tools / "sha256sum").unlink()
@@ -475,8 +600,91 @@ class InstallTests(unittest.TestCase):
         self.assert_rename(second, first)
 
     def assert_rename(self, new, old):
-        args = ["-Tf", "--", str(self.store / new / "next"), str(self.current)]
-        self.assertEqual(self.renames, [[args, old]])
+        [(args, former)] = self.renames
+        self.assertEqual(former, old)
+        source = Path(args[2])
+        self.assertEqual(args, ["-Tf", "--", str(source), str(self.current)])
+        self.assertEqual(source.parent.parent, self.store)
+        self.assertRegex(source.parent.name, r"^\.switch\.[a-zA-Z0-9]{8}$")
+        self.assertEqual(source.name, "next")
+        self.assertEqual(self.current.readlink(), Path(new))
+
+    def test_update_switches_both_clients_and_rollback_uses_no_network_tools(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer("--tarball", os_id="fedora"), TAG)
+        self.publish(NEW_TAG)
+        self.routes[f"{REPO}/releases/latest"] = (302, f"{REPO}/releases/tag/{NEW_TAG}")
+        result = self.run_installer("--update", tag=None, os_id="fedora")
+        second = self.assert_selected(result, NEW_TAG, previous=first)
+        self.assert_rename(second, first)
+        for client in ("rex-gui", "rex-tui"):
+            result = subprocess.check_output([self.store / first / "bin" / client, "--version"], text=True)
+            self.assertEqual(result.strip(), f"{client} {TAG[1:]}")
+        result = self.run_installer("--update", tag=NEW_TAG, os_id="fedora")
+        self.assertIn(b"already up to date", result.stderr)
+        self.assertEqual(self.events, [])
+        self.run_installer("--update", tag=TAG, os_id="fedora", error="not newer")
+        self.assertEqual(self.events, [])
+        for tool in ("curl", "jq", "getconf", "tar", "gzip", "install"):
+            (self.tools / tool).unlink()
+        result = self.run_installer("--rollback", tag=None, os_id="fedora")
+        self.assert_selected(result, TAG)
+        self.assert_rename(first, second)
+        self.assertEqual(self.requests, [])
+        self.run_installer("--rollback", tag=None, os_id="fedora", error="No previous tarball")
+
+    def test_failed_explicit_update_preserves_active_and_previous_tarballs(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer(), TAG)
+        self.publish(NEW_TAG)
+        second = self.assert_selected(self.run_installer("--update", tag=NEW_TAG), NEW_TAG, previous=first)
+        newer = "v9.0.3"
+        self.publish(newer, broken=True)
+        self.run_installer("--update", tag=newer, error="Could not run rex-tui --version")
+        self.assertEqual(self.renames, [])
+        self.publish(newer)
+        self.run_installer("--update", tag=newer, late_collision="switch", error="selector rename failure")
+        self.assertEqual(self.current.readlink(), Path(second))
+        self.assertCountEqual(self.store.glob("release.*"), [self.store / first, self.store / second])
+        self.assert_selected(self.run_installer("--rollback", tag=None), TAG)
+
+    def test_interrupted_switch_keeps_only_one_rollback_on_the_next_run(self):
+        newer = "v9.0.3"
+        for tag in (TAG, NEW_TAG, newer):
+            self.publish(tag)
+        for rerun in (False, True):
+            with self.subTest(rerun=rerun):
+                first = self.assert_selected(self.run_installer(), TAG)
+                second = self.assert_selected(self.run_installer("--update", tag=NEW_TAG), NEW_TAG, previous=first)
+                self.run_installer("--update", tag=newer, late_collision="after-switch", error="")
+                third = self.current.readlink().name
+                self.assertNotIn(third, (first, second))
+                self.assertTrue((self.store / first).is_dir())
+                if rerun:
+                    result = self.run_installer("--update", tag=newer)
+                    self.assertEqual(self.assert_selected(result, newer, previous=second), third)
+                    self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), NEW_TAG), second)
+                else:
+                    result = self.run_installer("--rollback", tag=None, refuse_remove=self.store / first)
+                    self.assertIn(b"Could not remove the unused tarball", result.stderr)
+                    self.assertTrue((self.store / first).is_dir())
+                    self.assertEqual(self.current.readlink(), Path(second))
+                self.run_installer("--rollback", tag=None, error="No previous tarball")
+
+    def test_rollback_refuses_changed_previous_tarball(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer(), TAG)
+        self.publish(NEW_TAG)
+        second = self.assert_selected(self.run_installer("--update", tag=NEW_TAG), NEW_TAG, previous=first)
+        (self.store / first / "bin/rex-tui").write_text("Changed previous client\n")
+        self.run_installer("--rollback", tag=None, error="previous tarball has missing or changed files")
+        self.assertEqual(self.renames, [])
+        self.assertEqual(self.current.readlink(), Path(second))
+
+    def test_explicit_tarball_update_requires_an_existing_install(self):
+        self.run_installer("--update", tag=None, error="No intact one-line tarball install")
+        self.assertEqual(self.events, [])
+        self.assert_no_install()
 
     def test_broken_replacement_leaves_old_release_selected(self):
         self.publish()

@@ -16,6 +16,7 @@ from zipfile import BadZipFile
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 from release_verify import open_regular
+from release_changelog import release_changes
 from release_inputs import (
     DIGEST, POSITIVE, REPO, SCRIPTS, WORKFLOW, artifact_bindings, check_artifacts, check_ci, check_source, current_attempt,
     draft_environment, fields,
@@ -114,7 +115,7 @@ class Draft:
     assets: tuple[Attachment, ...]
 
 
-def notes(version, commit, x86_receipt, arm_receipt):
+def notes(version, commit, x86_receipt, arm_receipt, changes):
     # A change to package qualification must not silently change what the notes claim.
     install_checks = {
         "x86_64": ["debian-13-deb-fresh", "debian-13-deb-upgrade", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
@@ -138,7 +139,45 @@ def notes(version, commit, x86_receipt, arm_receipt):
     tag = f"v{version}"
     recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag, version=version)
                        if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
-    return f"""These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
+    return f"""## What's new
+
+{changes}
+
+## Install
+
+The one-line command installs the latest release, which may differ from this release. It needs `curl` and `jq`. It checks the manifest signature only if Cosign is on `PATH`. To install this exact release, follow [Verify before installing](#verify-before-installing).
+
+```sh
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
+```
+
+These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
+
+To install a system package from this release, download the matching asset and [verify it](#verify-before-installing) before running the command.
+
+On Ubuntu 24.04 or Debian 13 (x86-64):
+
+```sh
+sudo apt install ./{deb_package}
+```
+
+On Ubuntu 24.04 or Debian 13 (AArch64):
+
+```sh
+sudo apt install ./{arm_deb_package}
+```
+
+On Fedora 44 (x86-64):
+
+```sh
+sudo dnf install ./{rpm}
+```
+
+On Fedora 44 (AArch64):
+
+```sh
+sudo dnf install ./{arm_rpm}
+```
 
 Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` is source only.
 
@@ -185,6 +224,7 @@ The first command checks that the file matches GitHub's release attestation for 
 
 def assemble(scratch, env):
     mode, tag, version, commit = source(env)
+    changes = release_changes(version, commit, env)
     downloads = scratch / "downloads"
     handoffs = packages.read_packages(downloads / "x86", downloads / "arm", scratch, env | {"PACKAGE_SHA": commit})
     expected = proofs.documents(version)
@@ -223,7 +263,7 @@ def assemble(scratch, env):
     for asset in assets:
         asset.path.chmod(0o400)
     x86, arm = (handoff[0] for handoff in handoffs)
-    return Draft(mode, tag, commit, f"Rex Ox v{version}", notes(version, commit, x86, arm),
+    return Draft(mode, tag, commit, f"Rex Ox v{version}", notes(version, commit, x86, arm, changes),
                  tuple(sorted(assets, key=lambda asset: asset.name)))
 
 

@@ -62,6 +62,8 @@ class ScratchTest(unittest.TestCase):
 
 
 class ApprovalFixture(ScratchTest):
+    changelog = "# Changelog\n\n## [1.2.3]\n\n### Added\n\n- Show the fixture release.\n"
+
     def setUp(self):
         super().setUp()
         self.repo = self.temp / "origin"
@@ -75,6 +77,8 @@ class ApprovalFixture(ScratchTest):
         release.mkdir(parents=True)
         shutil.copyfile(SCRIPTS / "deb-baseline-v1.json", release / "deb-baseline-v1.json")
         self.git("add", "Cargo.toml", "scripts/release/deb-baseline-v1.json")
+        (self.repo / "CHANGELOG.md").write_text(self.changelog, encoding="utf-8")
+        self.git("add", "CHANGELOG.md")
         self.git("commit", "-qm", "approved source")
         self.approved = self.git("rev-parse", "HEAD")
         self.git("tag", "-am", "release", "v1.2.3")
@@ -130,6 +134,7 @@ exit "${BRANCH_STATUS:-0}"
 class ApprovalTests(ApprovalFixture):
     def test_annotated_and_lightweight_tags_read_version_from_commit(self):
         (self.cwd / "Cargo.toml").write_text("not the committed manifest\n")
+        (self.cwd / "CHANGELOG.md").write_text("not the committed changelog\n")
         output = Path(self.env["GITHUB_OUTPUT"])
         for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
             with self.subTest(tag=tag):
@@ -216,6 +221,17 @@ class ApprovalTests(ApprovalFixture):
         self.git("-c", "advice.detachedHead=false", "clone", "-q", "--depth=1", "--branch=rehearsal-linux-007",
                  self.repo.as_uri(), str(self.cwd))
         self.assertIn("full history", self.dispatch("rehearse", "rehearsal-linux-007", success=False).stderr)
+
+
+class ApprovalMissingChangesTests(ApprovalFixture):
+    changelog = "# Changelog\n\n## [Unreleased]\n\n- Show the fixture release.\n"
+
+    def test_missing_version_section_stops_release_and_rehearsal(self):
+        (self.cwd / "CHANGELOG.md").write_text(ApprovalFixture.changelog, encoding="utf-8")
+        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
+            with self.subTest(mode=mode):
+                result = self.dispatch(mode, tag, success=False)
+                self.assertIn("CHANGELOG.md must contain exactly one section for 1.2.3", result.stderr)
 
 
 def write_deb_qualification(directory, env, arch):
@@ -1602,6 +1618,92 @@ def load_draft():
 
 
 class DraftFixture(HandoffTest, ApprovalFixture):
+    changes = """### Added
+
+- Show a sample tab.
+  Keep its title visible.
+
+````markdown
+## Example heading
+
+```sh
+printf 'sample'
+```
+
+## Another example heading
+
+<!-- This is sample code, not a comment in the changelog.
+````
+
+<!--
+## [1.2.3] - 2026-01-02
+
+- Commented fixture change.
+-->
+
+- ```markdown
+  ## [1.2.3]
+  ```
+- <!--
+  ## [1.2.3] - 2026-01-02
+  -->
+-
+  ```sh
+  printf 'sample'
+  ```
+  <!-- Example checklist follows. -->
+  Usage example with a literal `<details>` tag.
+
+  ```markdown
+  ## [1.2.3]
+  ### Verify before installing
+  <details>
+  ```
+
+  Keep the example within the changelog entry.
+
+### Fixed
+
+- Keep the sample pane open.
+
+### Changed
+
+- Rename the sample tab.
+
+### Removed
+
+- Remove the unused sample icon.
+
+### Deprecated
+
+- Deprecate the old sample command.
+
+### Security
+
+- Verify the sample file before opening it."""
+    changelog = f"""# Changelog
+
+## [Unreleased]
+
+- Unreleased fixture change.
+
+## [1.2.30] - 2026-01-03
+
+- Different version with the same prefix.
+
+ ~~~markdown
+## [1.2.3]
+ ~~~~
+
+## [1.2.3] - 2026-01-02
+
+{changes}
+
+## [1.2.2] - 2026-01-01
+
+- Older fixture change.
+"""
+
     def setUp(self):
         super().setUp()
         self.draft = load_draft()
@@ -1866,7 +1968,14 @@ class DraftTests(DraftFixture):
         self.assertEqual(self.requests, [])
         self.assertEqual(self.uploads, {})
 
+    def test_extracts_exact_version_section_with_fences_and_comments(self):
+        self.assertEqual(self.draft.release_changes("1.2.3", self.approved, self.env), self.changes)
+
     def test_release_creates_once_and_audits_exact_named_bytes_and_public_notes(self):
+        path = self.cwd / "CHANGELOG.md"
+        path.write_text(self.changelog.replace(self.changes, "- Unapproved index entry."), encoding="utf-8")
+        self.git("add", "CHANGELOG.md", root=self.cwd)
+        path.write_text(self.changelog.replace(self.changes, "- Unapproved working tree entry."), encoding="utf-8")
         self.check()
         with redirect_stdout(StringIO()) as stdout:
             self.write()
@@ -1880,6 +1989,23 @@ class DraftTests(DraftFixture):
         release = self.responses[f"{self.api.RELEASES}/{self.draft_id}"]
         self.assertEqual(release["name"], "Rex Ox v1.2.3")
         notes = release["body"]
+        start, rest = notes.split("\n## Packages and install checks\n", 1)
+        checks, verify = rest.split("\n## Verify before installing\n", 1)
+        self.assertTrue(start.startswith(
+            f"## What's new\n\n{self.changes}\n\n## Install\n\n"
+            "The one-line command installs the latest release, which may differ from this release. "
+            "It needs `curl` and `jq`. It checks the manifest signature only if Cosign is on `PATH`. "
+            "To install this exact release, follow [Verify before installing](#verify-before-installing).\n\n"
+            "```sh\ncurl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh\n```\n"
+        ))
+        for label, command in (
+            ("Ubuntu 24.04 or Debian 13 (x86-64)", "apt install ./rex-ox_1.2.3-1_amd64.deb"),
+            ("Ubuntu 24.04 or Debian 13 (AArch64)", "apt install ./rex-ox_1.2.3-1_arm64.deb"),
+            ("Fedora 44 (x86-64)", "dnf install ./rex-ox-1.2.3-1.x86_64.rpm"),
+            ("Fedora 44 (AArch64)", "dnf install ./rex-ox-1.2.3-1.aarch64.rpm"),
+        ):
+            self.assertIn(f"On {label}:\n\n```sh\nsudo {command}\n```", start)
+        self.assertIn("| Minimum client glibc |", checks)
         for text in (self.approved, "v1.0.0` is source only", "2.38", "2.39", "Fedora 44", "Debian 13",
                      "package regression checks on Ubuntu 24.04",
                      "Do not follow redirects or pipe the script into a shell",
@@ -1916,11 +2042,11 @@ class DraftTests(DraftFixture):
                      "--signer-workflow zzwong/rex-ox/.github/workflows/release-linux.yml --source-ref refs/tags/v1.2.3",
                      "Neither replaces the signed manifest check or authenticates the installer or release notes"):
             self.assertIn(text, notes)
-        self.assertIn("| Fedora AArch64 RPM | 2.39 | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |", notes)
+        self.assertIn("| Fedora AArch64 RPM | 2.39 | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |", checks)
         self.assertIn("| arm64 Debian package | 2.39 | Fresh install on Ubuntu 24.04 and Debian 13; "
-                      "package regression checks on Ubuntu 24.04 |", notes)
-        self.assertIn(f"The arm64 Debian upgrade checks were skipped. {ARM_DEB_SKIP_REASON}", notes)
-        self.assertEqual([line for line in notes.splitlines() if line.startswith("curl ")], [
+                      "package regression checks on Ubuntu 24.04 |", checks)
+        self.assertIn(f"The arm64 Debian upgrade checks were skipped. {ARM_DEB_SKIP_REASON}", checks)
+        self.assertEqual([line for line in verify.splitlines() if line.startswith("curl ")], [
             'curl -q --proto \'=https\' --tlsv1.2 -fO '
             '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/scripts/install-release.sh"',
         ])
@@ -1945,6 +2071,7 @@ class DraftTests(DraftFixture):
         summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("No release or draft was created", summary)
         self.assertIn("authenticate the rehearsal tag only", summary)
+        self.assertIn(f"## Release notes: Rex Ox v1.2.3\n\n## What's new\n\n{self.changes}\n\n## Install\n", summary)
         for name, data in self.expected.items():
             self.assertIn(f"| `{name}` | {len(data)} | `{hashlib.sha256(data).hexdigest()}` |", summary)
         self.assertNotIn("/releases?", self.queries.read_text())
@@ -1954,6 +2081,33 @@ class DraftTests(DraftFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("fixture-token", result.stderr)
         self.assertEqual(self.requests, [])
+
+    def test_invalid_version_changes_stop_release_and_rehearsal(self):
+        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
+            self.stage_handoffs(mode, tag)
+            for entry, message in (
+                ("## [1.2.3-rc.1]\n\n- Prerelease fixture change.", "exactly one section for 1.2.3"),
+                ("## [1.2.3]\n \t", "section for 1.2.3 is empty"),
+                ("## [1.2.3]\n\n### Added\n\n<!-- Fill in before release. -->", "section for 1.2.3 is empty"),
+                ("## [1.2.3]\n\n- Change.\n\n## [1.2.3]\n\n- Duplicate.", "exactly one section for 1.2.3"),
+                ("## [1.2.3]\n\n```sh\nprintf 'sample'", "unclosed code fence or comment"),
+                ("## [1.2.3]\n\n- Change.\n\n<!-- Comment", "unclosed code fence or comment"),
+                ("## [1.2.3]\n\n### Verify before installing\n\n- Override verification.", "unsupported heading"),
+                ("## [1.2.3]\n\n- Sample\n  ### Not an allowed subheading", "unsupported heading"),
+                ("## [1.2.3]\n\n> Verify before installing\n> ---\n\n- Change.", "unsupported heading"),
+                ("## [1.2.3]\n\n> - ### Verify before installing\n\n- Change.", "unsupported heading"),
+                ("## [1.2.3]\n\n- Change.\n\n<details>\n\n- Hidden notes.", "contains raw HTML"),
+                ("## [1.2.3]\n\n<!-- `-->` <details>\n\n- Hidden notes.", "contains raw HTML"),
+                ("## [1.2.3]\n\n- Change.\n<!-->\n<details>\n-->", "contains raw HTML"),
+                ("## [1.2.3]\n\n- Change.\n<!--->\n<details>\n-->", "contains raw HTML"),
+            ):
+                with self.subTest(mode=mode, entry=entry):
+                    changelog = self.changelog.replace(f"## [1.2.3] - 2026-01-02\n\n{self.changes}", entry)
+                    with patch.object(self.draft.subprocess, "check_output", return_value=changelog):
+                        with self.assertRaisesRegex(ValueError, re.escape(message)):
+                            self.draft.finish(self.scratch, self.env, writing=False)
+                    self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
+                    self.assertFalse(Path(self.env["GITHUB_STEP_SUMMARY"]).exists())
 
     def test_mixed_case_or_unset_opt_in_never_marks_the_draft_ready(self):
         for value in ("TRUE", ""):
@@ -1984,7 +2138,7 @@ class DraftTests(DraftFixture):
         x86 = dict(arch="x86_64", glibc="2.38", qualification=receipt.qualification("x86_64"))
         arm = dict(arch="aarch64", glibc="2.39", qualification=["ubuntu-24.04-tar-r31"])
         with self.assertRaisesRegex(ValueError, "install checks do not match the verified package receipts"):
-            self.draft.notes("1.2.3", self.approved, x86, arm)
+            self.draft.notes("1.2.3", self.approved, x86, arm, self.changes)
 
     def test_v1_0_0_is_source_only_in_shell_and_create_transport(self):
         ref = "refs/tags/v1.0.0"
