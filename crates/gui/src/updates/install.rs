@@ -21,6 +21,8 @@ use rustix::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
+mod notice_method;
+
 const PYTHON: &str = "/usr/bin/python3";
 const NIX_PYTHON: &str = "/run/current-system/sw/bin/python3";
 const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/install-status.py"));
@@ -392,11 +394,13 @@ pub(super) enum NoticeMethod {
 }
 
 impl Kind {
-    fn notice_method(&self) -> Option<NoticeMethod> {
+    fn notice_method(&self, has_command: impl FnOnce(&Self) -> bool) -> Option<NoticeMethod> {
         match self {
-            Self::Dpkg | Self::Rpm | Self::TarballV1 | Self::Generation => Some(NoticeMethod::InstallerCommand),
-            Self::Pacman | Self::Unknown | Self::Unmanaged => Some(NoticeMethod::OriginalMethod),
+            Self::Dpkg | Self::Rpm | Self::Unknown | Self::Unmanaged => {
+                Some(if has_command(self) { NoticeMethod::InstallerCommand } else { NoticeMethod::OriginalMethod })
+            }
             Self::Source | Self::Nix | Self::Flatpak => None,
+            _ => Some(NoticeMethod::OriginalMethod),
         }
     }
 }
@@ -873,7 +877,7 @@ impl Status {
         if self.reason == Reason::SandboxIdentityUnknown {
             return None;
         }
-        self.kind.notice_method()
+        self.kind.notice_method(notice_method::has_command)
     }
 
     pub(crate) fn can_check(&self) -> bool {
@@ -1029,14 +1033,15 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
     fn informational_checks_follow_the_install_kind() {
         use Kind::*;
         use NoticeMethod::*;
-        for kind in [Dpkg, Rpm, TarballV1, Generation] {
-            assert_eq!(kind.notice_method(), Some(InstallerCommand));
+        for kind in [Dpkg, Rpm, Unknown, Unmanaged] {
+            assert_eq!(kind.notice_method(|_| true), Some(InstallerCommand));
+            assert_eq!(kind.notice_method(|_| false), Some(OriginalMethod));
         }
-        for kind in [Pacman, Unknown, Unmanaged] {
-            assert_eq!(kind.notice_method(), Some(OriginalMethod));
+        for kind in [Pacman, TarballV1, Generation] {
+            assert_eq!(kind.notice_method(|_| unreachable!()), Some(OriginalMethod));
         }
         for kind in [Source, Nix, Flatpak] {
-            assert_eq!(kind.notice_method(), None);
+            assert_eq!(kind.notice_method(|_| unreachable!()), None);
         }
         let mut report = report();
         report["kind"] = json!("unknown");

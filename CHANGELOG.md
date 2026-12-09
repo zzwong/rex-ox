@@ -15,7 +15,7 @@ launch is source only; older entries describe development before that launch.
 - Linux release notes start with changes for that version and show the one-line install and package manager commands.
 - Tabs and panes use distinct shell icons for common commands such as `man`, `top` and `wget`.
 - In **Settings > Interface > Closing tabs**, choose **Keep session** under **Closing last tab** to leave the session open when you close its last tab or its program exits. **Close session** remains the default.
-- Rex Ox tells you when a newer release is available. Choose **What's new** to open the release notes. Debian, RPM and tarball copies also offer **Copy update command**. Turn off automatic checks with **Check for updates automatically** in **Settings > General**.
+- Rex Ox tells you when a newer release is available. Choose **What's new** to open the release notes. **Copy update command** is available only for one-line installer tarballs using their original bin and data roots, `rex-ox` Debian packages on Ubuntu or Debian, and native `rex-ox` RPM packages on non-Atomic Fedora. Other eligible copies, including exact-tag tarballs, other package installs such as Arch packages, and copies whose install type is unknown, show "Update it the same way you installed it." Rex Ox needs system `python3` to look up the install status. If the lookup fails, it skips the release check. To stop automatic checks, turn off **Check for updates automatically** in **Settings > General > App Version**.
 
 ### Fixed
 

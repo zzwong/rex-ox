@@ -70,13 +70,26 @@ size to fit. **Settings** and **About Rex Ox** do not change the saved size.
 
 Rex Ox can show a notice when a newer release is available. The notice uses
 your **Notification position**. Choose **What's new** to open the release
-notes or **Later** to dismiss the notice. On Debian packages, RPM packages
-and tarball installs, **Copy update command** copies a command you can run
-in a terminal. The notice does not install updates.
+notes or **Later** to dismiss the notice. The notice does not install
+updates.
 
-Automatic checks run on Debian packages, RPM packages, all tarball installs,
-Arch packages and copies whose install type is unknown. Source installs,
-Nix and Flatpak do not check automatically.
+**Copy update command** is available only for:
+
+- One-line installer tarballs using the bin and data roots selected at install
+  time.
+- `rex-ox` Debian packages on Ubuntu or Debian.
+- Native `rex-ox` RPM packages on non-Atomic Fedora.
+
+Close Rex Ox before running the command in a terminal. If you used custom
+install roots, use the same `REX_OX_BIN` and `XDG_DATA_HOME` there. The
+installer checks the files before updating them. On all other copies that
+check automatically, the notice says "Update it the same way you installed
+it." That includes exact-tag tarballs, other package installs such as Arch
+packages, and copies whose install type is unknown.
+
+Source installs, Nix and Flatpak do not check automatically. Rex Ox needs
+system `python3` to look up its install status. If that lookup fails or
+`python3` is missing, Rex Ox does not check for a release.
 
 Rex Ox checks about 30 seconds after you open it if no check completed in
 the past day. It then checks once a day while it runs and remembers the

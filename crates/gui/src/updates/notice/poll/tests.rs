@@ -1,3 +1,8 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use super::*;
 
 fn private_profile(name: &str) -> bool {
@@ -35,6 +40,31 @@ fn only_one_check_can_hold_the_ticket_and_even_a_failure_consumes_the_interval()
         .await;
         assert!(throttled.next > INTERVAL - Duration::from_secs(5) && throttled.next <= INTERVAL);
     });
+}
+
+#[test]
+fn opt_out_before_prepare_skips_lock_and_request() {
+    if !private_profile("opt_out_before_prepare_skips_lock_and_request") {
+        return;
+    }
+    Settings::update_committed(|settings| settings.check_for_updates_automatically = false).unwrap();
+    assert!(!Settings::read_committed().unwrap().check_for_updates_automatically);
+
+    let lock_visited = Arc::new(AtomicBool::new(false));
+    let lock_visited_in_prepare = Arc::clone(&lock_visited);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(run(
+        move || {
+            lock_visited_in_prepare.store(true, Ordering::Relaxed);
+            lock()
+        },
+        || Some(NoticeMethod::OriginalMethod),
+        async { panic!("a saved opt-out must prevent the request") },
+    ));
+
+    assert!(!lock_visited.load(Ordering::Relaxed), "a saved opt-out must skip the release check lock");
+    let stamp = last_session::state_dir().unwrap().join(STAMP);
+    assert!(!stamp.try_exists().unwrap());
 }
 
 #[test]
