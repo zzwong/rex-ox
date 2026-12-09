@@ -344,3 +344,101 @@ class ContractTests(unittest.TestCase):
             libc.return_value.inotify_add_watch.return_value = 1
             with contract.watch_socket(self.lab.sock) as events:
                 self.assertEqual(events(), ['create', 'delete', 'create'])
+
+
+class PlaceholderGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.root = self.enterContext(socket_directory('server.sock', 'content'))
+        self.path = self.root / 'server.sock'
+        self.marker = self.root / 'launched'
+        self.launch = ['/bin/sh', '-c', f'touch "{self.marker}"']
+
+    def guard(self, argv=None):
+        return contract.placeholder_start(self.path, argv or self.launch, dict(os.environ), timeout=5)
+
+    def assert_refused_intact(self, identity):
+        result = self.guard()
+        self.assertTrue(result['refused'], result)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(identity(), identity.before)
+        return result
+
+    def test_unowned_path_launches_once_and_cleans_up_only_its_own_placeholder(self):
+        result = self.guard()
+        self.assertEqual((result['refused'], result['launcher_exit'], result['cleanup']), (False, 0, 'unlinked'))
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(os.path.lexists(self.path))
+
+    def test_launcher_sees_a_non_listening_socket_and_may_replace_it(self):
+        replace = ('import socket, sys, os, stat; p = sys.argv[1]; '
+                   'assert stat.S_ISSOCK(os.lstat(p).st_mode); s = socket.socket(socket.AF_UNIX)\n'
+                   'try:\n  s.connect(p)\nexcept ConnectionRefusedError:\n  pass\nelse:\n  sys.exit(3)\n'
+                   'os.unlink(p); open(p, "w").close()')
+        result = self.guard([sys.executable, '-I', '-B', '-c', replace, str(self.path)])
+        self.assertEqual((result['launcher_exit'], result['cleanup']), (0, 'replaced'))
+        self.assertTrue(self.path.is_file())
+        self.assertNotEqual(self.path.lstat().st_ino, result['placeholder_inode'])
+
+    def test_every_existing_pathname_refuses_and_stays_intact(self):
+        content = self.root / 'content'
+        content.write_bytes(b'sentinel')
+
+        def identity():
+            info = self.path.lstat()
+            data = os.readlink(self.path) if self.path.is_symlink() else (
+                self.path.read_bytes() if self.path.is_file() else None)
+            return info.st_ino, info.st_mode, data
+
+        def check(name):
+            with self.subTest(name):
+                identity.before = identity()
+                self.assertEqual(self.assert_refused_intact(identity)['error'], 'EADDRINUSE')
+
+        self.path.write_bytes(b'sentinel')
+        check('regular file')
+        self.path.unlink()
+        self.path.symlink_to(content)
+        check('symlink')
+        self.path.unlink()
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(self.path))
+        check('stale socket file')
+        self.path.unlink()
+        with socket.socket(socket.AF_UNIX) as bound:
+            bound.bind(str(self.path))
+            check('bound, not listening')
+            bound.listen()
+            check('live listener')
+        self.assertEqual(content.read_bytes(), b'sentinel')
+
+    def test_unlinked_live_listener_refuses_before_launch(self):
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(self.path))
+            server.listen()
+            self.path.unlink()
+            result = self.guard()
+        self.assertEqual((result['refused'], result['error'], result['cleanup']),
+                         (True, 'unlinked listener', 'unlinked'))
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(os.path.lexists(self.path))
+
+    def test_guarded_report_from_a_separate_process(self):
+        report = self.root / 'report.json'
+        run = subprocess.run([sys.executable, '-I', '-B', '-c', contract.GUARD_ENTRY, str(LAB_TOOLS), str(report),
+                              str(self.path), *self.launch], timeout=10)
+        self.assertEqual(run.returncode, 0)
+        self.assertEqual(json.loads(report.read_text())['cleanup'], 'unlinked')
+        self.assertTrue(self.marker.exists())
+
+    def test_guarded_matrix_needs_stop_start(self):
+        passed = {'passed': True, 'teardown': True}
+        self.assertEqual(contract.outcome({'guard': 'placeholder', 'cases': dict.fromkeys(contract.CASES, passed)}),
+                         ('incomplete', 1))
+        self.assertEqual(contract.outcome({'guard': 'placeholder',
+                                           'cases': dict.fromkeys(contract.GUARD_CASES, passed)}), ('passed', 0))
+        with (patch.object(sys, 'argv', ['server_start_contract.py', 'guard', '--rex', '/fixture', '--build', 'b',
+                                         '--revision', '31', '--sha256', '0' * 64, '--kernel', '/k',
+                                         '--case', 'stop-start']),
+              patch('sys.stderr'), self.assertRaises(SystemExit) as error):
+            contract.main()
+        self.assertEqual(error.exception.code, 2)

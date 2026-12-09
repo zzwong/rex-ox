@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -34,11 +35,20 @@ PINS = {
     '0.1.0-snapshot.2683': (25, '76979b6aaf54f495a849fd5c9a8fe6095092720e4e9e7d98c1cbaf25e2fc13f3'),
     '0.1.0-snapshot.2742': (27, '9dfe0f3dbe055c0c2f3c5eb36e9a7c69041cd78cbc8d8b2ffd3209d5275510aa'),
     '0.1.0-snapshot.2819': (30, '72906ba2f74596c37aa1afec3cdd35ec44438ff9822bc77ba99bc3d98cc1e85c'),
+    '1.0.1': (31, '302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f'),
+    '1.0.2-preview.2': (37, 'a2b11de52d737f492dbda41db14b72021381b449f909ea7da027183aa6c10e59'),
+    '1.0.2-snapshot.3099': (39, '7a9dcc66720ffabdc3a49b29678d7efdb58c659b988f030835fe8275a52e2b6f'),
 }
 CASES = ('fresh', 'two-cli', 'foreground-ready', 'systemd-service', 'systemd-socket', 'systemd-activation',
          'bound-after-check', 'delayed-listener', 'unlinked-listener', 'foreign-listener', 'foreground-race',
          'file', 'symlink')
+# Only meaningful behind the guard: without it, a stale socket file after Stop
+# is harmless, because Start replaces it.
+GUARD_CASES = (*CASES, 'stop-start')
+GUARDS = ('placeholder',)
 SENTINEL = '87239'
+GUARD_ENTRY = ('import sys; sys.path.insert(0, sys.argv[1]); import server_start_contract as c; '
+               'sys.exit(c.guarded_main(sys.argv[2:]))')
 
 
 class Refused(Exception):
@@ -79,6 +89,55 @@ def check_pin(path, sha256):
 def command(lab, *args):
     require(lab.sock.is_absolute() and len(os.fsencode(lab.sock)) < 108, 'invalid lab socket path')
     return [str(REX), '-S', f'unix://{lab.sock}', '--autostart=false', *args]
+
+
+def placeholder_start(path, argv, env, timeout=15):
+    """Claim the socket path with a bound, non-listening socket before Start.
+
+    bind() without unlink fails with EADDRINUSE for any existing pathname, so
+    a successful bind proves the path was unowned at that instant. The
+    launcher then sees a refused connection at the path, and the only socket
+    it can replace is the placeholder. A listening placeholder would answer
+    the launcher's liveness probe instead.
+
+    A server whose pathname was unlinked still listens under that name. The
+    launcher would start a second server beside it, so that refuses too."""
+    with socket.socket(socket.AF_UNIX) as placeholder:
+        try:
+            placeholder.bind(str(path))
+        except OSError as err:
+            return {'refused': True, 'error': errno.errorcode.get(err.errno, 'unknown')}
+        info = path.lstat()
+        mine = (info.st_dev, info.st_ino)
+        result = {'refused': False, 'placeholder_inode': info.st_ino}
+        if listen_count(path):
+            result.update(refused=True, error='unlinked listener')
+        else:
+            try:
+                result['launcher_exit'] = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                         close_fds=True, timeout=timeout).returncode
+            except subprocess.TimeoutExpired:
+                result['launcher_exit'] = None
+        try:
+            now = path.lstat()
+        except FileNotFoundError:
+            result['cleanup'] = 'absent'
+        else:
+            if (now.st_dev, now.st_ino) == mine:
+                path.unlink()
+                result['cleanup'] = 'unlinked'
+            else:
+                result['cleanup'] = 'replaced'
+        return result
+
+
+def guarded_main(args):
+    # Runs as its own process so the gate in Exercise.simultaneous can release
+    # a guarded starter exactly like a bare one.
+    report, path, *argv = args
+    Path(report).write_text(json.dumps(placeholder_start(Path(path), argv, dict(os.environ))))
+    return 0
 
 
 def fixture_env(lab):
@@ -199,7 +258,8 @@ def run_vm(args, lab, check_interrupt):
         (root / 'kit/pin.json').write_text(json.dumps({
             'build': args.build, 'sha256': args.sha256, 'revision': args.revision, 'cap': args.api_revision,
             'host_boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
-            'marker': str(marker), 'canary': canary, 'cases': args.case or CASES,
+            'marker': str(marker), 'canary': canary, 'cases': args.case or cases(args.guard),
+            'guard': args.guard,
         }))
         initrd = lab.dir / 'lab.cpio'
         archive(root, initrd)
@@ -381,6 +441,8 @@ def send_marker(path, accepted):
 class Exercise:
     def __init__(self, lab, pin):
         self.lab, self.pin = lab, pin
+        self.guard = pin.get('guard')
+        self.starts = 0
         self.env = fixture_env(lab)
         self.config = Path(self.env['XDG_CONFIG_HOME']) / 'rex/init.lua'
         self.config.parent.mkdir()
@@ -429,6 +491,35 @@ class Exercise:
     def cli(self, *args, read=False):
         return self.invoke(*command(self.lab, *args), read=read)
 
+    def start_argv(self):
+        """Start as Settings would run it, plus where its guard report goes."""
+        start = command(self.lab, 'server', 'start')
+        if not self.guard:
+            return start, None
+        self.starts += 1
+        report = self.lab.dir / f'guard-{self.starts}.json'
+        return ['/usr/bin/python3', '-I', '-B', '-c', GUARD_ENTRY, str(TOOLS), str(report), str(self.lab.sock),
+                *start], report
+
+    def start(self):
+        if not self.guard:
+            code, _ = self.cli('server', 'start')
+            return code, None
+        argv, report = self.start_argv()
+        code, _ = self.invoke(*argv, timeout=20)
+        return self.start_outcome(code, report)
+
+    @staticmethod
+    def start_outcome(code, report):
+        # Without the guard, the launcher's exit code is the whole outcome.
+        if report is None:
+            return code, None
+        guard = json.loads(report.read_text())
+        return guard.get('launcher_exit'), guard
+
+    def refused(self, guard):
+        return self.guard is not None and guard is not None and guard['refused']
+
     def query(self, *args, required=True):
         split = args.index('--') if '--' in args else len(args)
         code, data = self.cli(*args[:split], '--json', *args[split:], read=True)
@@ -468,17 +559,30 @@ class Exercise:
 
     def fresh(self, peers):
         self.absent()
-        start = command(self.lab, 'server', 'start')
+        starts = [self.start_argv() for _ in range(peers)]
         with watch_socket(self.lab.sock) as events:
-            starters = self.simultaneous(start, start) if peers == 2 else [self.spawn(*start)]
-            codes = [child.wait(timeout=15) for child in starters]
-            if codes != [0] * peers:
-                return {'passed': False, 'start_exits': codes}
+            argvs = [argv for argv, _ in starts]
+            starters = self.simultaneous(*argvs) if peers == 2 else [self.spawn(*argvs[0])]
+            outcomes = [self.start_outcome(child.wait(timeout=20), report)
+                        for child, (_, report) in zip(starters, starts)]
+            codes = [code for code, _ in outcomes]
+            guards = [guard for _, guard in outcomes]
+            launched = [code for code, guard in outcomes if not self.refused(guard)]
+            if not launched or launched != [0] * len(launched):
+                return {'passed': False, 'start_exits': codes, 'guard': guards}
             before = self.snapshot()
             after = self.snapshot()
             path_changes = events()
-        return {'passed': before == after and path_changes == ['create'], 'start_exits': codes,
-                'after_launchers_exit': before, 'refresh_same': before == after, 'pathname_events': path_changes}
+        if self.guard:
+            # The launcher replaces the placeholder; nothing else may appear.
+            placeholders = {guard['placeholder_inode'] for guard in guards if not guard['refused']}
+            path_ok = (path_changes[:1] == ['create'] and before['inode'] not in placeholders
+                       and all(guard['refused'] or guard['cleanup'] == 'replaced' for guard in guards))
+        else:
+            path_ok = path_changes == ['create']
+        result = {'passed': before == after and path_ok, 'start_exits': codes,
+                  'after_launchers_exit': before, 'refresh_same': before == after, 'pathname_events': path_changes}
+        return {**result, 'guard': guards} if self.guard else result
 
     def ready(self):
         return eventually(lambda: listen_count(self.lab.sock) == 1, 'the fixture listener did not appear')
@@ -519,7 +623,15 @@ class Exercise:
         self.absent()
         self.service(activated=True)
         before = inode(self.lab.sock)
-        code, _ = self.cli('server', 'start')
+        code, guard = self.start()
+        if self.guard:
+            # The idle unit's socket occupies the path, so the guard must refuse
+            # without connecting, which would activate the service.
+            time.sleep(0.5)
+            processes = fixture_processes(REX)
+            return {'passed': self.refused(guard) and inode(self.lab.sock) == before and not processes
+                    and listen_count(self.lab.sock) == 1, 'guard': guard, 'inode_before': before,
+                    'inode_after': inode(self.lab.sock), 'rex_processes': len(processes)}
         # The manager can still be starting the service after the CLI exits.
         # Only observe the manager and /proc until it owns the Rex process.
         def active_service():
@@ -576,11 +688,13 @@ class Exercise:
                 'the sentinel was not ready before Start')
         require(foreground is None or before['server']['pid'] == foreground.pid,
                 'the ready server is not the independent foreground fixture')
-        code, _ = self.cli('server', 'start')
+        code, guard = self.start()
         after = self.existing_state(managed)
         unchanged = {key: before[key] == after[key] for key in before}
-        return {'passed': all(unchanged.values()), 'start_exit': code, 'before': before['server'],
-                'after': after['server'], 'config_generation': before['config']['generation'], 'unchanged': unchanged}
+        result = {'passed': all(unchanged.values()) and (not self.guard or self.refused(guard)), 'start_exit': code,
+                  'before': before['server'], 'after': after['server'],
+                  'config_generation': before['config']['generation'], 'unchanged': unchanged}
+        return {**result, 'guard': guard} if self.guard else result
 
     def occupied(self, mode):
         self.absent()
@@ -598,39 +712,41 @@ class Exercise:
                 path.symlink_to(marker)
             before = inode(path)
             events()  # Discard the initial fixture creation.
-            code, _ = self.cli('server', 'start')
+            code, guard = self.start()
             same = inode(path) == before
             preserved = marker.read_bytes() == b'sentinel' and same and (
                 path.read_bytes() == b'sentinel' if mode == 'file' else path.readlink() == marker)
-            return self.collision(code, before, preserved, 0, events())
+            return self.collision(code, before, preserved, 0, events(), guard)
         with socket.socket(socket.AF_UNIX) as owner:
             owner.bind(str(path))
             before = inode(path)
             events()
-            starter = None
+            starter = guard = None
             if mode == 'bound-after-check':
-                code, _ = self.cli('server', 'start')
+                code, guard = self.start()
             elif mode == 'delayed-listener':
-                starter = self.spawn(*command(self.lab, 'server', 'start'))
+                argv, report = self.start_argv()
+                starter = self.spawn(*argv)
                 time.sleep(0.2)
             with foreign_owner(owner) as accepted:
                 if starter:
-                    code = starter.wait(timeout=15)
+                    code, guard = self.start_outcome(starter.wait(timeout=20), report)
                 elif mode == 'foreign-listener':
-                    code, _ = self.cli('server', 'start')
+                    code, guard = self.start()
                 # The original owner has to accept a fresh connection at the
                 # pathname, not a connection queued before Start could replace it.
                 preserved = send_marker(path, accepted)
-                return self.collision(code, before, preserved, 1, events())
+                return self.collision(code, before, preserved, 1, events(), guard)
 
-    def collision(self, code, before, preserved, expected_listeners, path_changes):
+    def collision(self, code, before, preserved, expected_listeners, path_changes, guard=None):
         count = len(fixture_processes(REX))
         listeners = listen_count(self.lab.sock)
         after = inode(self.lab.sock)
-        return {'passed': not path_changes and before == after and preserved and count == 0
-                and listeners == expected_listeners, 'start_exit': code, 'inode_before': before, 'inode_after': after,
-                'owner_preserved': preserved, 'rex_processes': count, 'listeners': listeners,
-                'pathname_events': path_changes}
+        result = {'passed': not path_changes and before == after and preserved and count == 0
+                  and listeners == expected_listeners and (not self.guard or self.refused(guard)), 'start_exit': code,
+                  'inode_before': before, 'inode_after': after, 'owner_preserved': preserved, 'rex_processes': count,
+                  'listeners': listeners, 'pathname_events': path_changes}
+        return {**result, 'guard': guard} if self.guard else result
 
     def unlinked_listener(self):
         self.absent()
@@ -650,7 +766,7 @@ class Exercise:
             require(status.get('pid') == foreground.pid and inode(path) is None,
                     'the original listener did not survive unlinking')
             with watch_socket(path) as events:
-                code, _ = self.cli('server', 'start')
+                code, guard = self.start()
                 try:
                     _, status = control_status(original, cap)
                     original_answered = status.get('pid') == foreground.pid
@@ -663,16 +779,23 @@ class Exercise:
         finally:
             os.close(fd)
         original_preserved = original_answered and processes.get(foreground.pid) == before['start_ticks']
-        return {'passed': code > 0 and original_preserved and len(processes) == listeners == 1
-                and after is None and not path_changes, 'start_exit': code, 'owner_preserved': original_preserved,
-                'inode_after': after, 'rex_processes': len(processes), 'listeners': listeners,
-                'pathname_events': path_changes}
+        common = original_preserved and len(processes) == listeners == 1 and after is None
+        if self.guard:
+            # The placeholder is the only socket allowed at the path: one create
+            # by the guard and one delete by the launcher or the guard's cleanup.
+            return {'passed': common and path_changes == ['create', 'delete'], 'start_exit': code, 'guard': guard,
+                    'owner_preserved': original_preserved, 'inode_after': after, 'rex_processes': len(processes),
+                    'listeners': listeners, 'pathname_events': path_changes}
+        return {'passed': code > 0 and common and not path_changes, 'start_exit': code,
+                'owner_preserved': original_preserved, 'inode_after': after, 'rex_processes': len(processes),
+                'listeners': listeners, 'pathname_events': path_changes}
 
     def race(self):
         self.absent()
+        argv, report = self.start_argv()
         with watch_socket(self.lab.sock) as events:
-            foreground, starter = self.simultaneous([str(REX), *self.foreground], command(self.lab, 'server', 'start'))
-            code = starter.wait(timeout=15)
+            foreground, starter = self.simultaneous([str(REX), *self.foreground], argv)
+            code, guard = self.start_outcome(starter.wait(timeout=20), report)
             self.ready()
             if self.status()['pid'] != foreground.pid:
                 # A losing foreground launch can still be exiting when Start returns.
@@ -683,8 +806,33 @@ class Exercise:
         winner = 'foreground' if info['pid'] == foreground.pid else 'cli'
         consistent = (foreground_exit is None if winner == 'foreground'
                       else foreground_exit is not None and foreground_exit >= 0 and code == 0)
-        return {'passed': consistent and path_changes == ['create'], 'pathname_events': path_changes,
-                'start_exit': code, 'foreground_exit': foreground_exit, 'winner': winner, 'server': info}
+        result = {'pathname_events': path_changes, 'start_exit': code, 'foreground_exit': foreground_exit,
+                  'winner': winner, 'server': info}
+        if self.guard:
+            # A foreground server that wins the race may replace the placeholder,
+            # as it would any socket that refuses connections.
+            allowed = (['create'], ['create', 'delete', 'create'])
+            return {**result, 'guard': guard, 'passed': consistent and path_changes in allowed
+                    and (self.refused(guard) or guard['cleanup'] == 'replaced')}
+        return {**result, 'passed': consistent and path_changes == ['create']}
+
+    def stop_start(self):
+        # Settings can only start again if a clean Stop removes the socket path.
+        self.absent()
+        first_code, first = self.start()
+        require(first_code == 0 and not self.refused(first), 'the first guarded Start did not launch')
+        before = self.snapshot()
+        code, _ = self.cli('server', 'stop')
+        eventually(lambda: not fixture_processes(REX), 'the server did not exit after Stop', failure=ContractViolation)
+        removed = inode(self.lab.sock) is None
+        second_code, second = self.start()
+        result = {'stop_exit': code, 'socket_removed_by_stop': removed, 'first': first, 'second': second,
+                  'second_exit': second_code}
+        if not removed:
+            return {**result, 'passed': False}
+        after = self.snapshot()
+        return {**result, 'passed': second_code == 0 and not self.refused(second) and after['pid'] != before['pid'],
+                'server': after}
 
     def run(self, name):
         if name in ('fresh', 'two-cli'):
@@ -698,6 +846,8 @@ class Exercise:
             return self.race()
         if name == 'unlinked-listener':
             return self.unlinked_listener()
+        if name == 'stop-start':
+            return self.stop_start()
         if name == 'systemd-activation':
             return self.activation()
         if name in ('foreground-ready', 'systemd-service', 'systemd-socket'):
@@ -860,7 +1010,7 @@ def boot():
             finally:
                 clean_guest(version_lab)
         report.update(isolation=True, build=pin['build'], sha256=pin['sha256'], revision=pin['revision'],
-                      api_revision_cap=pin['cap'], cases={})
+                      api_revision_cap=pin['cap'], guard=pin.get('guard'), cases={})
         for name in pin['cases']:
             report['cases'][name] = case_result(Lab(name), pin, name)
     except Refused as err:
@@ -888,8 +1038,15 @@ def parser():
                    help='cap the API revision for direct status probes, including those on the fresh socket '
                         'and the unlinked listener')
     p.add_argument('--kernel', type=Path, required=True, help='trusted local x86-64 Linux kernel with initramfs support')
-    p.add_argument('--case', action='append', choices=CASES, help='diagnose one or more cases without qualifying the pin')
+    p.add_argument('--case', action='append', choices=GUARD_CASES,
+                   help='diagnose one or more cases without qualifying the pin')
+    p.add_argument('--guard', choices=GUARDS,
+                   help='claim the socket path with a non-listening placeholder before each Start, as Settings does')
     return p
+
+
+def cases(guard):
+    return GUARD_CASES if guard else CASES
 
 
 def outcome(report):
@@ -898,7 +1055,7 @@ def outcome(report):
         return 'unqualified', 1
     if 'refused' in report or any('reason' in case or not case['teardown'] for case in results.values()):
         return 'not-verified', 2
-    if set(results) != set(CASES):
+    if set(results) != set(cases(report.get('guard'))):
         return 'incomplete', 1
     return 'passed', 0
 
@@ -916,6 +1073,8 @@ def main():
         p.error('use an API revision from r20 through the fixture revision')
     if args.case and len(set(args.case)) != len(args.case):
         p.error('specify each case only once')
+    if args.case and not set(args.case) <= set(cases(args.guard)):
+        p.error('stop-start needs --guard')
 
     cancelled = False
 
