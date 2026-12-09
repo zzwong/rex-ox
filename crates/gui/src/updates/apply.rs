@@ -25,6 +25,7 @@ enum Reply {
     RateLimited { retry_at: u64 },
     TimedOut,
     DownloadFailed,
+    InsufficientSpace,
     Unknown,
 }
 
@@ -91,6 +92,7 @@ fn outcome(reply: Option<Reply>, status: Option<Status>, success: &'static str) 
                     | Reply::RateLimited { .. }
                     | Reply::TimedOut
                     | Reply::DownloadFailed
+                    | Reply::InsufficientSpace
             )
         );
     let message = if status.is_some() {
@@ -107,6 +109,9 @@ fn outcome(reply: Option<Reply>, status: Option<Status>, success: &'static str) 
             }
             Some(Reply::TimedOut) => "The download stopped. Nothing was switched. Check your connection and try again.",
             Some(Reply::DownloadFailed) => "Couldn't download the update. Nothing was switched. Check again later.",
+            Some(Reply::InsufficientSpace) => {
+                "Not enough disk space for the update. Nothing was switched. Free some space, then check again."
+            }
             _ => {
                 "Couldn't confirm whether the update finished. Reopen About Rex Ox to check. Don't try the install again yet."
             }
@@ -220,5 +225,14 @@ mod tests {
             assert!(serde_json::from_str::<Reply>(bad).is_err(), "{bad}");
         }
         assert!(outcome(Some(Reply::Unknown), None, "").refresh_required);
+    }
+
+    #[test]
+    fn insufficient_space_is_its_own_failure_and_needs_no_refresh() {
+        let reply: Reply = serde_json::from_str(r#"{"kind":"insufficient_space"}"#).expect("reply");
+        let result = outcome(Some(reply), None, "");
+        assert!(result.message.starts_with("Not enough disk space"), "{}", result.message);
+        assert!(!result.refresh_required);
+        assert!(result.status.is_none());
     }
 }
