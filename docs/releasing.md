@@ -77,7 +77,9 @@ explicitly on the tag to build a candidate. It never publishes a release.
 - In **Settings > Actions > General**, check that Actions can run the
   pinned actions used by the workflow. The signing job needs GitHub Actions
   OIDC and build provenance attestations. The draft uses its job token.
-  There is no signing key or release secret to install.
+  The release workflow has no signing key or release secret. The package
+  repositories have one, set up in
+  [Package repositories](#package-repositories).
 - Before any `release` dispatch, turn on **Enable release immutability**
   under **Settings > General > Releases** in the repository. With
   authenticated GitHub CLI access, require this read-only check to return
@@ -359,9 +361,11 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
 
    Require `true`. Only the maintainer chooses **Publish release**. The
    Pages workflow deploys the one-line installer from the published tag
-   when that release is the latest. To deploy manually, run **Publish
-   installer to GitHub Pages** from `main`. It uses the latest release's
-   tag, or `main` if that tag has no installer.
+   and the package repositories when that release is the latest. To
+   deploy manually, run **Publish installer to GitHub Pages** from `main`.
+   It uses the latest release's tag, or `main` if that tag has no
+   installer. Each run waits for you to
+   [approve the deployment](#approve-a-pages-deployment).
 7. Check the published release by tag:
 
    ```sh
@@ -470,6 +474,404 @@ Do not retry a write with an unknown outcome. Do not rerun against the
 draft, replace assets, delete it or publish it. Hold the draft for
 investigation. Use a new version if needed. The workflow serializes runs
 for one tag, but that does not prevent writes outside the workflow.
+
+## Package repositories
+
+**Publish installer to GitHub Pages** deploys the one-line installer and
+the signed APT and DNF repositories together to
+`https://zzwong.github.io/rex-ox`. It runs when you publish a release that
+is the latest release, or when you dispatch it on `main`. Every run waits
+for your approval before anything is deployed, including a run that only
+redeploys the installer.
+
+The workflow has four jobs:
+
+1. `stage` has no secrets. It checks that the archive certificate matches
+   `scripts/repo/config.json` and that `repo-sign` is an approval gate.
+   It selects the newest three releases at or above `floor` in
+   `config.json`, skipping withdrawn releases and any release newer than
+   the one GitHub marks as latest. It downloads their packages, manifests
+   and bundles, verifies each with pinned Cosign and builds the unsigned
+   `apt/` and `rpm/` trees. Its job summary lists everything you approve.
+2. **Approve and sign the repository indexes** (`sign-repo`) runs in the
+   `repo-sign` environment. It downloads only `Release` and the two
+   `repomd.xml` files, by artifact ID and digest. It rechecks their SHA-256
+   against the summary, signs them with the `REPO_SIGNING_SUBKEY` secret
+   and verifies the signatures against the committed certificate.
+3. **Add the signatures to the site** (`assemble`) has no secrets. It adds
+   `InRelease`, `Release.gpg` and both `repomd.xml.asc` files, verifies
+   them again and uploads the Pages artifact.
+4. `deploy` checks that the staged release is still the latest and
+   deploys.
+
+`stage` takes `scripts/repo/`, `config.json` and the certificate from the
+workflow's own commit, and the installer from the latest release's tag. A
+`main` dispatch can therefore publish a repository change before a tag
+carries it. Packages are the release assets byte for byte. RPMs are not
+signed; `repomd.xml.asc` covers their SHA-256 digests, so the `.repo`
+file sets `repo_gpgcheck=1` and `gpgcheck=0`.
+
+The repository never serves a release newer than GitHub's latest release.
+Marking a release as latest later does not start the workflow. Dispatch
+it on `main` to add that release.
+
+Until `packaging/repo/rex-ox-archive-key.asc` and its fingerprint in
+`config.json` are committed, every run stops in `stage` and the live site
+stays as it is.
+
+Once the repositories are live, tag every release on a commit that
+carries this workflow. A release runs `pages.yml` as it is at the tag's
+commit. Older versions of the workflow deploy only the installer, with no
+approval, and that deployment removes `apt/` and `rpm/` from the site.
+
+### Set up the repo-sign environment
+
+Create the environment before the key ceremony, because the subkey secret
+is stored in it. With authenticated GitHub CLI access as the maintainer,
+run:
+
+```sh
+reviewer=$(gh api user --jq .id)
+gh api --method PUT repos/zzwong/rex-ox/environments/repo-sign \
+    --input - <<EOF
+{"wait_timer": 0, "prevent_self_review": false,
+ "reviewers": [{"type": "User", "id": $reviewer}],
+ "can_admins_bypass": false,
+ "deployment_branch_policy":
+   {"protected_branches": false, "custom_branch_policies": true}}
+EOF
+gh api --method POST \
+    repos/zzwong/rex-ox/environments/repo-sign/deployment-branch-policies \
+    -f name=main -f type=branch
+gh api --method POST \
+    repos/zzwong/rex-ox/environments/repo-sign/deployment-branch-policies \
+    -f name='v*' -f type=tag
+```
+
+This gives `repo-sign` one required reviewer, no administrator bypass and
+two deployment refs: the branch `main` and tags matching `v*`. Check the
+result with the same test the workflow runs:
+
+```sh
+GH_TOKEN=$(gh auth token) bash scripts/repo/check-environment.sh
+```
+
+It must report that `repo-sign` requires approval from one reviewer. If
+it refuses, fix the rule it names under **Settings > Environments**.
+GitHub's published schema for the `PUT` request does not list
+`can_admins_bypass`. If the check asks for no administrator bypass, open
+`repo-sign` there, turn off **Allow administrators to bypass configured
+protection rules** and run the check again.
+
+Leave **Prevent self-review** off so you can dispatch and approve. Do not
+add `REPO_SIGNING_SUBKEY` anywhere else. Repository and organization
+secrets would reach jobs that skip the approval.
+
+### Create the archive key
+
+The archive key is an OpenPGP v4 key with an Ed25519 primary key that only
+certifies and one Ed25519 signing subkey. Neither expires: no package
+script refreshes the key on enrolled machines, so an expiry date would
+break `apt update` and `dnf` on all of them at once. The primary key stays
+offline. Only the subkey, without a passphrase, goes to GitHub.
+
+You need a trusted Linux machine with GnuPG 2.4 and Python 3, a clone of
+`zzwong/rex-ox` at `main`, two encrypted USB drives and a new password
+manager entry for the key's passphrase. Run every command from the root of
+the clone, in one shell. Disconnect the machine from the network before
+step 1 and keep it offline until step 6.
+
+1. Make a private working directory in RAM with its own GnuPG home:
+
+   ```sh
+   umask 077
+   ceremony=$(mktemp -d /dev/shm/rex-ox-archive-key.XXXXXX)
+   export GNUPGHOME="$ceremony/gnupg"
+   mkdir -- "$GNUPGHOME"
+   ```
+
+2. Create the primary key and the signing subkey. They have no passphrase
+   until step 4 and exist only in RAM until then.
+
+   ```sh
+   gpg --batch --pinentry-mode loopback --passphrase '' \
+       --quick-gen-key 'Rex Ox Archive Signing Key' ed25519 cert never
+   fpr=$(gpg --with-colons --list-keys |
+       awk -F: '$1 == "fpr" { print $10; exit }')
+   gpg --batch --pinentry-mode loopback --passphrase '' \
+       --quick-add-key "$fpr" ed25519 sign never
+   gpg --list-keys --with-subkey-fingerprints "$fpr"
+   ```
+
+   The listing must show one `pub ed25519` line ending in `[C]` and one
+   `sub ed25519` line ending in `[S]`, and neither may show `expires`.
+   Write down the 40-character fingerprint under `pub`. It is `$fpr`.
+
+3. Export the public certificate and the signing subkey that is not
+   revoked, then check both:
+
+   ```sh
+   sub=$(gpg --with-colons --list-keys "$fpr" |
+       awk -F: '$1 == "sub" { valid = $2 != "r" && $12 ~ /s/ }
+           $1 == "fpr" && valid { print $10; valid = 0 }')
+   gpg --armor --export "$fpr" > "$ceremony/rex-ox-archive-key.asc"
+   gpg --armor --export-secret-subkeys "$sub!" \
+       > "$ceremony/subkey-secret.asc"
+   gpg --list-packets "$ceremony/rex-ox-archive-key.asc" |
+       grep -c 'version 4, algo 22,'
+   gpg --list-packets "$ceremony/subkey-secret.asc" |
+       grep -c '^:secret sub key packet:'
+   check="$ceremony/check"
+   for index in apt/dists/stable/Release \
+       rpm/x86_64/repodata/repomd.xml rpm/aarch64/repodata/repomd.xml; do
+       mkdir -p -- "$check/$(dirname -- "$index")"
+       printf 'Rex Ox archive key check\n' > "$check/$index"
+   done
+   python3 -I -B scripts/repo/sign-repo.py digests "$check" \
+       > "$ceremony/check.sha256"
+   TMPDIR=$ceremony python3 -I -B scripts/repo/sign-repo.py sign \
+       --test-key --certificate "$ceremony/rex-ox-archive-key.asc" \
+       --fingerprint "$fpr" --secret-key "$ceremony/subkey-secret.asc" \
+       --expect "$ceremony/check.sha256" "$check"
+   ```
+
+   The first `grep` count is the number of keys in the certificate: `2`
+   for a new key and one more for each subkey rotation. Every key must be
+   a version 4 Ed25519 key. The second count must be `1`: the export
+   holds only the current signing subkey. The last command must print
+   `Signed and verified` with the three index paths. It runs the checks
+   the signing job runs: the export holds no primary secret key, needs no
+   passphrase and signs as the certificate's key.
+
+4. Protect the key with a passphrase and export the full secret key for
+   the backups:
+
+   ```sh
+   gpg --pinentry-mode loopback --passwd "$fpr"
+   gpg --pinentry-mode loopback --armor --export-secret-keys "$fpr" \
+       > "$ceremony/archive-key-secret.asc"
+   ```
+
+   `--passwd` asks for the new passphrase once for each key. Type the same
+   passphrase each time and save it in the password manager entry. The
+   export asks for it again. If the export refuses the passphrase, `gpg`
+   prints `error receiving key from agent: Bad passphrase - skipped` and
+   `nothing exported`. Remove `$ceremony` and start again at step 1.
+
+   For each of the two drives, mount it and set `backup` to a path on it
+   that does not exist yet, then run:
+
+   ```sh
+   mkdir -- "$backup"
+   cp -- "$ceremony/archive-key-secret.asc" \
+       "$GNUPGHOME/openpgp-revocs.d/$fpr.rev" \
+       "$ceremony/rex-ox-archive-key.asc" "$backup/"
+   printf '%s\n' "$fpr" > "$backup/fingerprint.txt"
+   ```
+
+   Unmount the drive before you mount the next one. `$fpr.rev` is the
+   revocation certificate GnuPG made in step 2. Keep a third copy of it
+   apart from the drives, for example on paper, so you can revoke the key
+   even if both drives are lost.
+
+5. Remove the primary key from the machine:
+
+   ```sh
+   gpgconf --kill gpg-agent
+   rm -rf -- "$GNUPGHOME" "$check" "$ceremony/archive-key-secret.asc" \
+       "$ceremony/check.sha256"
+   ```
+
+   Only `rex-ox-archive-key.asc` and `subkey-secret.asc` remain.
+
+6. Reconnect the machine. Store the subkey as the environment secret, copy
+   the certificate into the clone and remove the working directory:
+
+   ```sh
+   gh secret set REPO_SIGNING_SUBKEY --env repo-sign --repo zzwong/rex-ox \
+       < "$ceremony/subkey-secret.asc"
+   mkdir -p packaging/repo
+   cp -- "$ceremony/rex-ox-archive-key.asc" packaging/repo/
+   rm -rf -- "$ceremony"
+   unset GNUPGHOME
+   ```
+
+None of these commands print secret key material. The passphrase prompts
+come from `gpg` itself.
+
+### Commit the archive certificate
+
+In the same clone and shell, pin the fingerprint and run the checks on a
+new branch. If you start a new shell, set `fpr` to the fingerprint you
+wrote down.
+
+```sh
+git switch -c pin-archive-key
+pin="\"archive_key_fingerprint\": \"$fpr\""
+sed -i "s/\"archive_key_fingerprint\": null/$pin/" scripts/repo/config.json
+python3 -I -B scripts/repo/sign-repo.py fingerprint
+python3 -I -B scripts/test-package-repo.py
+git add packaging/repo/rex-ox-archive-key.asc scripts/repo/config.json
+git commit -m 'Pin the package repository archive key'
+```
+
+`sign-repo.py fingerprint` must print the fingerprint you wrote down, and
+the tests must pass. Open a pull request with the commit. After it merges,
+dispatch the workflow on `main` and approve it as described below:
+
+```sh
+gh workflow run pages.yml --repo zzwong/rex-ox --ref main
+```
+
+### Approve a Pages deployment
+
+Every run pauses at **Approve and sign the repository indexes**. Open the
+run's summary for the pending attempt and check the
+**Pages deployment for review** section of the `stage` job:
+
+- The run is a **Publish installer to GitHub Pages** run that you started,
+  by publishing the release you expect or by dispatching on `main`. The
+  run's ref is that release's tag or `main`. Reject any other run.
+- **Installer** names where `scripts/install.sh` came from. A release run
+  shows the commit the release tag points to. A dispatch shows
+  `refs/tags/` and the latest release's tag, or the `main` commit if that
+  tag has no `scripts/install.sh`. Set `ref` to the value shown. The
+  SHA-256 must match `git show "$ref:scripts/install.sh" | sha256sum`.
+- **Latest release** is the release you expect. **Repository tree for**
+  lists the releases you expect to serve, and no withdrawn release.
+- **Archive key fingerprint** matches `fingerprint.txt` on the backup
+  drives.
+- **Release Date and DNF revision** is not earlier than the `Date` line
+  the live site serves. apt keeps its old index without an error when
+  `Date` moves back. The first publication has no live value. Check it
+  with:
+
+  ```sh
+  curl -fsSL https://zzwong.github.io/rex-ox/apt/dists/stable/Release |
+      grep '^Date:'
+  ```
+
+- The file table holds only `apt/` and `rpm/` paths. Each `.deb` in
+  `apt/pool/` has the SHA-256 that its release lists for it. With `tag`
+  set to that release, print the release's digests:
+
+  ```sh
+  gh api "repos/zzwong/rex-ox/releases/tags/$tag" \
+      --jq '.assets[] | [.name, .digest] | @tsv'
+  ```
+
+The site also gets `install.sh`, `index.html`, the archive certificate and
+the `rex-ox.sources` and `rex-ox.repo` setup files from
+`packaging/repo/` in the workflow's commit.
+
+To approve, open **Review deployments**, select `repo-sign` and choose
+**Approve and deploy**. If anything differs, reject the deployment.
+Nothing is deployed and the live site stays as it is. Approve within seven
+days: the staged artifacts expire after that, and the run must be started
+again. Reject a run you will not approve instead of leaving it waiting.
+A waiting run holds the `github-pages` concurrency group for up to 30
+days, and later runs queue behind it.
+
+### Archive key custody and revocation
+
+- The primary secret key exists only on the two backup drives, protected
+  by the passphrase in the password manager. Never copy it to a machine
+  with network access.
+- The signing subkey exists only as `REPO_SIGNING_SUBKEY` in `repo-sign`.
+  GitHub never shows it again. Anyone who holds it and can also change
+  what Pages serves can serve any package to repository users.
+- The revocation certificate is on both drives and in the third copy.
+
+Enrolled machines keep the certificate they were given and never refresh
+it, so revoking a key does not reach them. Revocation stops new trust in
+the key. Replacing the key on enrolled machines needs the user to rerun
+the installer or the manual setup commands.
+
+If the subkey leaks, or you lose the secret:
+
+1. Delete the secret so no further run can sign:
+
+   ```sh
+   gh secret delete REPO_SIGNING_SUBKEY --env repo-sign \
+       --repo zzwong/rex-ox
+   ```
+
+2. On the offline machine, repeat step 1 of
+   [Create the archive key](#create-the-archive-key). Set `backup` to the
+   backup directory on one drive. Import the backup and its revocation
+   certificate, remove the passphrase and list the keys:
+
+   ```sh
+   gpg --pinentry-mode loopback --import "$backup/archive-key-secret.asc"
+   fpr=$(cat -- "$backup/fingerprint.txt")
+   mkdir -- "$GNUPGHOME/openpgp-revocs.d"
+   cp -- "$backup/$fpr.rev" "$GNUPGHOME/openpgp-revocs.d/"
+   gpg --pinentry-mode loopback --passwd "$fpr"
+   gpg --list-keys --with-subkey-fingerprints "$fpr"
+   ```
+
+   The import asks for the passphrase. `--passwd` asks for it again, then
+   for a new passphrase once for each key: press Enter at each of those
+   prompts to leave the keys without one. Set `old` to the fingerprint
+   under the `sub` line, then revoke that subkey and add a new one:
+
+   ```sh
+   gpg --edit-key "$fpr" "key $old" revkey save
+   gpg --batch --pinentry-mode loopback --passphrase '' \
+       --quick-add-key "$fpr" ed25519 sign never
+   ```
+
+   Answer `y` to revoke, choose reason `1` (key has been compromised) or
+   `3` (key is no longer used), press Enter at the description prompt and
+   answer `y` again. Then continue from step 3 of
+   [Create the archive key](#create-the-archive-key) to the end, with new
+   `backup` paths. The new backups replace the old ones.
+3. The primary fingerprint stays the same. In the pull request that
+   commits the new certificate, `config.json` does not change. Dispatch
+   the workflow on `main` and approve it.
+4. Publish the advisory below. Machines enrolled before the change fail
+   to verify the repository until the user follows it.
+
+If the primary key leaks, or both drives and the passphrase are lost, the
+fingerprint changes. Delete the secret, run the full key ceremony and
+commit the new certificate and fingerprint. Update every copy of the
+certificate that the installer embeds. To attach the revoked old
+certificate to the advisory, set `backup` to the old backup directory and
+run:
+
+```sh
+export GNUPGHOME="$(mktemp -d)"
+fpr=$(cat -- "$backup/fingerprint.txt")
+gpg --import "$backup/rex-ox-archive-key.asc"
+sed 's/^:-----BEGIN/-----BEGIN/' "$backup/$fpr.rev" | gpg --import
+gpg --armor --export "$fpr" > revoked-archive-key.asc
+gpgconf --kill gpg-agent
+rm -rf -- "$GNUPGHOME"
+unset GNUPGHOME
+```
+
+Advisory text, with the date, the reason and the key's current fingerprint
+filled in. Its update steps assume that `install.sh --update` and the
+README's manual setup install the archive key. Check that both do before
+you publish it, and change the steps if they do not.
+
+> **Rex Ox package repository key replaced.** On DATE we replaced the key
+> that signs the Rex Ox APT and DNF repositories because REASON. Until you
+> update the key, `apt update` and `dnf` report a signature error for the
+> Rex Ox repository and stop installing Rex Ox updates from it.
+> `apt update` can still exit with status 0, and `dnf` skips the
+> repository. Rex Ox already installed keeps working.
+>
+> To update the key, rerun the installer:
+>
+> ```sh
+> curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
+>     sh install.sh --update
+> ```
+>
+> If you set up the repository by hand, repeat the manual setup commands
+> from the README. The key's fingerprint is FINGERPRINT. Check it with
+> `gpg --show-keys --with-fingerprint` on the downloaded key.
 
 ## Installing a binary release
 
@@ -812,6 +1214,15 @@ Check that the renewed verifier still verifies the pinned Debian upgrade
 baseline for both architectures. If it cannot, move both sets of pins to
 a published release that the renewed verifier can verify.
 Baseline verification stops at `PRODUCTION_EXPIRES`.
+
+The Pages workflow verifies every release the package repositories serve
+with the same pins, and `scripts/repo/build-repo.py` stops at
+`PRODUCTION_EXPIRES`. Check that the renewed verifier still verifies the
+three releases the repositories serve, then dispatch the Pages workflow on
+`main` and approve it. If renewal is missed, every Pages run stops in
+`stage`. The live repositories stay as they are and enrolled machines
+keep working, but no new release or installer reaches the site. The
+archive key does not expire.
 
 Run a full signed rehearsal on both native targets and qualify the
 renewed installer on a new release tag. Publish before the cutoff.

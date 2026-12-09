@@ -10,6 +10,9 @@
       certificate and write them under DIR.
   sign-repo.py verify DIR
       Verify the signatures under DIR against the archive certificate.
+  sign-repo.py fingerprint
+      Check the committed archive certificate against config.json and print
+      its primary fingerprint.
 
 The archive certificate is packaging/repo/rex-ox-archive-key.asc, pinned by
 archive_key_fingerprint in config.json. --test-key with --certificate and
@@ -227,6 +230,13 @@ def sign_tree(directory, secret_key, certificate, fingerprint, *, expect):
         partial.replace(target)
 
 
+def committed_fingerprint():
+    """Check the committed archive certificate against config.json and return its fingerprint."""
+    certificate, fingerprint = pinned_key()
+    with keyring(certificate, fingerprint):
+        return fingerprint
+
+
 def verify_tree(directory, certificate, fingerprint):
     """Check every signature under directory against the certificate."""
     signatures = {path: read_file(directory, path, MAX_INDEX_BYTES)
@@ -239,6 +249,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     show = commands.add_parser("digests", help="print the digests of the files to sign")
     show.add_argument("directory", type=Path)
+    commands.add_parser("fingerprint", help="check the committed archive certificate and print its fingerprint")
     for name in ("sign", "verify"):
         command = commands.add_parser(name)
         command.add_argument("--test-key", action="store_true",
@@ -253,6 +264,9 @@ def main():
     try:
         if args.command == "digests":
             sys.stdout.write(digests(read_indexes(args.directory)))
+            return
+        if args.command == "fingerprint":
+            print(committed_fingerprint())
             return
         certificate, fingerprint = pinned_key(args.certificate, args.fingerprint, test_key=args.test_key)
         if args.command == "sign":

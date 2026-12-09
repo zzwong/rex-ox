@@ -1,0 +1,8 @@
+[rex-ox]
+name=Rex Ox
+baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch
+enabled=1
+repo_gpgcheck=1
+gpgcheck=0
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rex-ox
+auto_import_local_keys=1
