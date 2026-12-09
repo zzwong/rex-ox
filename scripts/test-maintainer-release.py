@@ -31,6 +31,7 @@ DEB_ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
 SYNTHETIC_BASELINE = {
     "tag": "v1.2.2",
     "commit": "c" * 40,
+    "installer_sha256": "4" * 64,
     "amd64": dict(deb="rex-ox_1.2.2-1_amd64.deb", deb_sha256="0" * 64,
                   tar="rex-ox-1.2.2-linux-x86_64.tar.gz", tar_sha256="1" * 64),
     "arm64": dict(deb="rex-ox_1.2.2-1_arm64.deb", deb_sha256="2" * 64,
@@ -1093,6 +1094,9 @@ class DebBaselineTests(ScratchTest):
             "not an object": b"[]",
             "extra key": baseline | {"note": "unreviewed"},
             "missing commit": without(baseline, "commit"),
+            "missing installer digest": without(baseline, "installer_sha256"),
+            "short installer digest": baseline | {"installer_sha256": baseline["installer_sha256"][:-1]},
+            "uppercase installer digest": baseline | {"installer_sha256": baseline["installer_sha256"].upper()},
             "tag without v": baseline | {"tag": baseline["tag"][1:]},
             "tag moved without its assets": baseline | {"tag": "v9.9.9"},
             "uppercase commit": baseline | {"commit": baseline["commit"].upper()},
@@ -1113,16 +1117,17 @@ class DebBaselineTests(ScratchTest):
 
         major, minor, patch_level = self.live_baseline["tag"][1:].split(".")
         fetch_args = [f"{major}.{minor}.{int(patch_level) + 1}", str(self.temp)]
-        for command, args in (("pins", []), ("fetch", fetch_args)):
+        for command, args in (("pins", []), ("fetch", fetch_args), ("fetch-tarball", fetch_args)):
             for arch_args in ([], ["--arch", "aarch64"], ["--arch", "x86_64"]):
                 with (self.subTest(command=command, arch_args=arch_args),
                       patch.object(sys, "argv", ["deb_baseline.py", command, *arch_args, *args]),
-                      patch.object(deb_baseline, "fetch") as fetch, patch("sys.stderr", new_callable=StringIO) as stderr,
-                      self.assertRaises(SystemExit) as error):
+                      patch.object(deb_baseline, "fetch") as fetch, patch.object(deb_baseline, "fetch_tarball") as tarball,
+                      patch("sys.stderr", new_callable=StringIO) as stderr, self.assertRaises(SystemExit) as error):
                     deb_baseline.main()
                 self.assertEqual(error.exception.code, 2)
                 self.assertIn("--arch", stderr.getvalue())
                 fetch.assert_not_called()
+                tarball.assert_not_called()
         for arch in DEB_ARCHES.values():
             pins = baseline_pins(arch, baseline=self.live_baseline)
             with (self.subTest(command="pins", arch=arch), redirect_stdout(StringIO()) as stdout,
@@ -1133,6 +1138,17 @@ class DebBaselineTests(ScratchTest):
                   patch.object(sys, "argv", ["deb_baseline.py", "fetch", "--arch", arch, *fetch_args])):
                 deb_baseline.main()
                 fetch.assert_called_once_with(pins, self.temp, arch)
+            with (self.subTest(command="fetch-tarball", arch=arch), patch.object(deb_baseline, "fetch_tarball") as fetch,
+                  patch.object(sys, "argv", ["deb_baseline.py", "fetch-tarball", "--arch", arch, *fetch_args])):
+                deb_baseline.main()
+                fetch.assert_called_once_with(pins, self.live_baseline["installer_sha256"], self.temp, arch)
+        with (patch.object(deb_baseline, "fetch_tarball") as fetch,
+              patch.object(sys, "argv", ["deb_baseline.py", "fetch-tarball", "--arch", "amd64",
+                                         self.live_baseline["tag"][1:], str(self.temp)]),
+              self.assertRaises(SystemExit) as error):
+            deb_baseline.main()
+        self.assertIn("must sort after the pinned Debian upgrade baseline", str(error.exception.code))
+        fetch.assert_not_called()
 
     def test_only_verified_baseline_assets_leave_staging(self):
         for host, arch in DEB_ARCHES.items():
@@ -1202,6 +1218,53 @@ class DebBaselineTests(ScratchTest):
                         fetch_tag.assert_called_once_with(pins)
                         self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()},
                                          {pins[kind]: published[pins[kind]] for kind in ("deb", "tar")})
+
+    def test_tarball_baseline_keeps_its_signed_inputs_and_pinned_installer(self):
+        import deb_baseline
+        import release_verify as verify
+
+        for host, arch in DEB_ARCHES.items():
+            pins = baseline_pins(arch, baseline=self.live_baseline)
+            tar_manifest = manifest_name(pins["tag"][1:], host)
+            published = {name: name.encode() for name in (pins["tar"], tar_manifest, f"{tar_manifest}.sigstore.json")}
+            pins["tar_sha256"] = hashlib.sha256(published[pins["tar"]]).hexdigest()
+            installer = b"#!/bin/sh\n# Baseline installer fixture.\n"
+            installer_sha = hashlib.sha256(installer).hexdigest()
+
+            def download(name, url, output, limit):
+                self.assertNotIn(name, (pins["deb"], deb_manifest_name(pins["tag"][1:], arch)))
+                output.write_bytes(published[name])
+
+            def authenticate(data, proof, policy, _root, _cosign, *, version, arch, kind, scratch_parent):
+                self.assertEqual((kind, data, proof), ("tar", published[tar_manifest],
+                                                       published[f"{tar_manifest}.sigstore.json"]))
+                return dict(commit=pins["commit"], assets=[dict(kind="tar", name=pins["tar"], sha256=pins["tar_sha256"])])
+
+            @contextmanager
+            def cosign(**_kwargs):
+                yield "fixture-cosign"
+
+            for case, expected in (("pass", installer_sha), ("wrong installer", "f" * 64)):
+                with self.subTest(arch=arch, case=case):
+                    output = self.temp / f"tarball-{arch}-{case}"
+                    output.mkdir()
+                    with (patch.object(deb_baseline, "download", side_effect=download),
+                          patch.object(deb_baseline, "fetch_cosign"), patch.object(verify, "pinned_cosign", cosign),
+                          patch.object(verify, "verify_sigstore_bytes", side_effect=authenticate),
+                          patch.object(deb_baseline, "fetch_tag") as fetch_tag,
+                          patch.object(deb_baseline.subprocess, "check_output", return_value=installer) as show,
+                          redirect_stdout(StringIO())):
+                        if case == "pass":
+                            deb_baseline.fetch_tarball(pins, expected, output, arch)
+                            self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()},
+                                             published | {"install-release.sh": installer})
+                        else:
+                            with self.assertRaisesRegex(ValueError, "install-release.sh SHA-256 does not match the pin"):
+                                deb_baseline.fetch_tarball(pins, expected, output, arch)
+                            self.assertEqual(list(output.iterdir()), [])
+                    fetch_tag.assert_called_once_with(pins)
+                    show.assert_called_once_with(["git", "--no-replace-objects", "cat-file", "blob",
+                                                  f'{pins["commit"]}:scripts/install-release.sh'])
 
 
 class PrepareManifestsTests(HandoffTest):

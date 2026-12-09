@@ -706,6 +706,12 @@ class ProductionUpdateTests(ProductionStore):
                 self.assertEqual(self.requested(), [])
                 self.assertEqual(self.tree(), before)
 
+    def test_release_workflow_updates_from_a_supported_installer(self):
+        # The release workflow installs this baseline with its own installer, then updates it.
+        pins = json.loads((SCRIPTS / "release/deb-baseline-v2.json").read_bytes())
+        self.assertIn(pins["tag"], LEGACY)
+        self.assertEqual(sha256(legacy_installer(pins["tag"])).hexdigest(), pins["installer_sha256"])
+
     def test_fixtures_match_the_release_tags(self):
         for tag in LEGACY:
             with self.subTest(tag=tag):

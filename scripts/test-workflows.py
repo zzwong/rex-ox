@@ -1965,13 +1965,22 @@ esac
             self.assertIn("candidate, sign, proof-check]", job)
             self.assertIn("if: success() && needs.proof-check.outputs.attempt == github.run_attempt", job)
             self.assertNotRegex(job, r"(?:download|upload)-artifact|docker run|qemu|continue-on-error")
-            checks = ("sudo apt-get remove -y rpm", "uses: ./.github/actions/restore-release",
+            checks = ("bubblewrap curl python3-cryptography", "sudo apt-get remove -y rpm",
+                      "uses: ./.github/actions/restore-release",
+                      "- name: Fetch and verify the published baseline tarball and its installer\n",
+                      'mkdir -m700 -- "$SCRATCH/baseline"', "scripts/release/deb_baseline.py fetch-tarball",
+                      '--arch "$(dpkg --print-architecture)" "$VERSION" "$SCRATCH/baseline"',
+                      "- name: Verify, install and update the approved local bytes without networking\n",
                       'scripts/make-release-installer.py --production "$SCRATCH/install-release.sh"',
                       'cmp -- "$SCRATCH/install-release.sh" scripts/install-release.sh',
                       "digest=$(sha256sum scripts/install-release.sh)", '>> "$GITHUB_STEP_SUMMARY"',
                       'scripts/release/recipient-gates.py qualify "$SCRATCH"')
             indices = [job.index(check) for check in checks]
             self.assertEqual(indices, sorted(indices))
+            # The baseline fetch is the only networked step after the handoff, and it always runs.
+            fetch = job.split("      - name: Fetch and verify the published baseline", 1)[1].split("      - name:", 1)[0]
+            self.assertIn("SCRATCH: ${{ steps.restore.outputs.scratch }}", fetch)
+            self.assertNotRegex(fetch, r"(?m)^ +(?:if|continue-on-error|GH_TOKEN):")
             self.assertIn(f"{label}_RECIPIENT_RESULT: ${{{{ {dependency}.result }}}}", rehearsal)
             self.assertIn(f"{label}_RECIPIENT_ATTEMPT: ${{{{ {dependency}.outputs.attempt }}}}", rehearsal)
             self.assertIn(f"{label}_QUALIFICATION_SHA: ${{{{ {dependency}.outputs.qualification-sha }}}}", rehearsal)
@@ -1984,8 +1993,15 @@ esac
         self.assertIn('"--unshare-net", "--unshare-pid"', gate)
         self.assertIn('"--clearenv", "--setenv", "PATH"', gate)
         self.assertIn('"--ro-bind", INSTALLER, "/release/install-release.sh"', gate)
+        self.assertIn('"--ro-bind", baseline, "/baseline"', gate)
+        self.assertIn('(("test-rehearsal-bootstrap.py", 600), ("test-baseline-update.py", 900))', gate)
         harness = GATES.with_name("test-rehearsal-bootstrap.py").read_text()
         self.assertIn('INSTALLER = Path("/release/install-release.sh")', harness)
+        update = GATES.with_name("test-baseline-update.py").read_text()
+        self.assertIn('BASELINE = Path("/baseline")', update)
+        self.assertIn('OFFLINE_PATH = "/usr/bin:/bin"', update)
+        self.assertIn("installer_path, source, argv = bootstrap.INSTALLER, bootstrap.ASSETS, [\"--update\", tag]", update)
+        self.assertIn("bootstrap.rehearsal_verifier(rehearsal_tag, version, commit)", update)
 
     def load_recipient_gates(self):
         spec = importlib.util.spec_from_file_location("recipient_gates", GATES)

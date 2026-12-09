@@ -29,6 +29,7 @@ def load(name):
 
 
 inventory = load("assemble-draft")
+import deb_baseline
 from release_verify import COSIGN_SHA256, COSIGN_VERSION, PRODUCTION_EXPIRES, _read_bounded
 
 
@@ -74,6 +75,9 @@ def record(env, filename, text):
 
 def sandbox(scratch, arch, version, plan):
     asset_dir, x86_only, writable = (scratch / name for name in ("assets", "x86-only", "recipient"))
+    baseline = scratch / "baseline"
+    if baseline.is_symlink() or not baseline.is_dir():
+        raise ValueError("Fetch the published baseline tarball and its installer before qualifying.")
     for path in (asset_dir, x86_only, writable):
         path.mkdir(mode=0o700)
     x86_manifest = inventory.proofs.documents(version)["x86"][0]
@@ -99,7 +103,7 @@ def sandbox(scratch, arch, version, plan):
                  "--clear-groups", "--", *bwrap]
         if not works(bwrap):
             raise ValueError("Bubblewrap could not establish network isolation as the runner user.")
-    subprocess.run([
+    isolated = [
         *bwrap, "--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent", "--tmpfs", "/",
         "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--ro-bind", "/var/lib/dpkg", "/var/lib/dpkg",
         "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
@@ -107,11 +111,16 @@ def sandbox(scratch, arch, version, plan):
         "--ro-bind", SCRIPTS.parent, "/scripts", "--ro-bind", scratch / "cosign", "/tools/cosign",
         "--ro-bind", INSTALLER, "/release/install-release.sh", "--ro-bind", scratch / "manifests", "/manifests",
         "--ro-bind", scratch / "proofs", "/proofs", "--ro-bind", asset_dir, "/assets",
-        "--ro-bind", x86_only, "/x86-only", "--bind", writable, "/var/tmp",
+        "--ro-bind", x86_only, "/x86-only", "--ro-bind", baseline, "/baseline",
+        "--bind", writable, "/var/tmp",
         "--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin", "--setenv", "LC_ALL", "C",
-        "--chdir", "/var/tmp", "--", "/usr/bin/python3", "-I", "-B", "/scripts/release/test-rehearsal-bootstrap.py",
-        plan.mode, plan.tag, version, plan.commit, arch, str(uid),
-    ], check=True, env=bare, stdin=subprocess.DEVNULL, timeout=600)
+        "--chdir", "/var/tmp", "--", "/usr/bin/python3", "-I", "-B",
+    ]
+    # Install the candidate, then update the published baseline to it. Each
+    # run uses its own install roots under the same private /var/tmp.
+    for script, timeout in (("test-rehearsal-bootstrap.py", 600), ("test-baseline-update.py", 900)):
+        subprocess.run([*isolated, f"/scripts/release/{script}", plan.mode, plan.tag, version, plan.commit, arch,
+                        str(uid)], check=True, env=bare, stdin=subprocess.DEVNULL, timeout=timeout)
 
 
 def qualify(scratch, env):
@@ -123,12 +132,15 @@ def qualify(scratch, env):
         raise ValueError("Qualification must run on the matching native architecture.")
     plan = recheck(scratch, env)
     sandbox(scratch, arch, version, plan)
+    baseline_tag = deb_baseline.load_pins(deb_baseline.DEB_ARCH[arch])["tag"]
     result = qualification_digest(binding, arch)
     glibc = os.confstr("CS_GNU_LIBC_VERSION")
     record(env, "GITHUB_STEP_SUMMARY", f"## Native recipient: {arch}\n\n"
            f"Ubuntu 24.04, `{glibc}`, Cosign `{COSIGN_VERSION}` "
            f"SHA-256 `{COSIGN_SHA256[arch]}`, Sigstore root SHA-256 `{inventory.proofs.ROOT_SHA256}`.\n\n"
            f"Verified local signed packages and installed both native tarball clients without network access. "
+           f"Installed the published `{baseline_tag}` tarball with its own installer, updated it to this candidate, "
+           "rolled back offline, refused the rolled-back version, and confirmed a second update. "
            f"{'The production installer rejected the rehearsal proof. ' if mode == 'rehearse' else ''}"
            f"Source: `{tag}` at `{commit}`. Run {env['GITHUB_RUN_ID']}, attempt {env['GITHUB_RUN_ATTEMPT']}. "
            f"Qualification SHA-256: `{result}`.\n")
@@ -146,6 +158,8 @@ def confirm(env):
         record(env, "GITHUB_STEP_SUMMARY", "## Release installer rehearsal passed\n\n"
                "Both native recipients verified the signed rehearsal packages without networking, installed the native "
                "tarball from the local handoff, and confirmed the production installer rejects rehearsal proofs. "
+               "Each also updated an install of the published baseline tarball to the candidate, rolled it back, "
+               "and confirmed a second update. "
                "The rehearsal did not create a release or draft.\n")
 
 

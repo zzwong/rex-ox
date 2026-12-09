@@ -420,14 +420,23 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap curl \
+          # The baseline tag's installer reads certificate claims with python3-cryptography.
+          sudo apt-get install -y --no-install-recommends bubblewrap curl python3-cryptography \
             libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
             libegl1 libvulkan1 libwayland-client0
           # This Ubuntu recipient has a dpkg database only. Offline RPM verification does not need rpm.
           sudo apt-get remove -y rpm
       - uses: ./.github/actions/restore-release
         id: restore
-      - name: Verify and install the approved local bytes without networking
+      - name: Fetch and verify the published baseline tarball and its installer
+        shell: bash
+        env:
+          SCRATCH: ${{ steps.restore.outputs.scratch }}
+        run: |
+          mkdir -m700 -- "$SCRATCH/baseline"
+          /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch-tarball \
+            --arch "$(dpkg --print-architecture)" "$VERSION" "$SCRATCH/baseline"
+      - name: Verify, install and update the approved local bytes without networking
         id: qualify
         shell: bash
         env:
@@ -497,14 +506,23 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap curl \
+          # The baseline tag's installer reads certificate claims with python3-cryptography.
+          sudo apt-get install -y --no-install-recommends bubblewrap curl python3-cryptography \
             libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
             libegl1 libvulkan1 libwayland-client0
           # This Ubuntu recipient has a dpkg database only. Offline RPM verification does not need rpm.
           sudo apt-get remove -y rpm
       - uses: ./.github/actions/restore-release
         id: restore
-      - name: Verify and install the approved local bytes without networking
+      - name: Fetch and verify the published baseline tarball and its installer
+        shell: bash
+        env:
+          SCRATCH: ${{ steps.restore.outputs.scratch }}
+        run: |
+          mkdir -m700 -- "$SCRATCH/baseline"
+          /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch-tarball \
+            --arch "$(dpkg --print-architecture)" "$VERSION" "$SCRATCH/baseline"
+      - name: Verify, install and update the approved local bytes without networking
         id: qualify
         shell: bash
         env:

@@ -188,6 +188,11 @@ reviewed full lowercase commit SHA.
    inventory and attempt. Both native jobs check the committed installer
    against a fresh render. They verify local packages and install the
    native tarball with no external network, using a local download stand-in.
+   Each job also installs the published baseline tarball pinned in
+   `scripts/release/deb-baseline-v2.json` with that tag's own installer,
+   updates it to the candidate with `--update`, rolls back offline,
+   checks that the rolled-back version is refused, and confirms a second
+   update in new install roots.
    The rehearsal uses a test adapter for its signatures and checks that
    the unmodified production verification rejects them. It cannot
    authenticate a version tag and does not create a release or a draft.
@@ -316,6 +321,9 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    native AArch64 recipient** to pass for this attempt and inventory.
    Each recipient verifies its native tarball, RPM and `.deb`, then
    installs the tarball from the local handoff with networking disabled.
+   It then updates an install of the pinned baseline tarball to the
+   candidate, verified with unmodified production trust, rolls back
+   offline and confirms a second update. Nothing is published.
    The package jobs cover RPM and `.deb` installs. Approve **Approve and
    create a Linux release draft** only after both recipient jobs pass.
 4. Wait for successful read-back before opening the draft. The job
@@ -430,7 +438,16 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    ```
 
    Update `scripts/release/deb-baseline-v2.json`. Set the top-level `tag`
-   and `commit` from the tag and the peeled SHA. In each of `amd64` and
+   and `commit` from the tag and the peeled SHA. Set `installer_sha256`
+   to the SHA-256 of that tag's installer, which the recipient jobs use to
+   install the baseline before testing an update:
+
+   ```sh
+   git --no-replace-objects cat-file blob "$tag:scripts/install-release.sh" |
+       sha256sum
+   ```
+
+   In each of `amd64` and
    `arm64`, set `deb` and `deb_sha256` from the Debian manifest's
    `asset.name` and `asset.sha256`. Set `tar` and `tar_sha256` from `name`
    and `sha256` on the matching tarball manifest's `kind: tar` entry in
@@ -440,7 +457,8 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    workspace version. Use an x86-64 or AArch64 host with system Python.
    The fetch command uses pinned Cosign for the host architecture to
    verify either package architecture. It checks the signed manifests,
-   their bundles, the archive bytes and the peeled tag.
+   their bundles, the archive bytes and the peeled tag. `fetch-tarball`
+   also checks the tag's installer against `installer_sha256`.
 
    ```sh
    next_version=$(scripts/package-linux.sh --version)
@@ -450,6 +468,10 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
            mkdir -m 700 "$scratch/$deb_arch"
            /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch \
                --arch "$deb_arch" "$next_version" "$scratch/$deb_arch"
+           mkdir -m 700 "$scratch/$deb_arch-tarball"
+           /usr/bin/python3 -I -B scripts/release/deb_baseline.py \
+               fetch-tarball --arch "$deb_arch" "$next_version" \
+               "$scratch/$deb_arch-tarball"
        done
    )
    ```

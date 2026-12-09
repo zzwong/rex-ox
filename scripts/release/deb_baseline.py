@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the pinned signed Debian upgrade inputs for an offline guest."""
+"""Fetch the pinned signed baseline release inputs for offline upgrade and update tests."""
 
 import argparse
 import hashlib
@@ -16,6 +16,7 @@ import release_verify as verify
 
 
 PIN_FILE = HERE / "deb-baseline-v2.json"
+INSTALLER = "install-release.sh"
 TAR_ARCH = {deb: tar for tar, deb in DEB_ARCH.items()}
 PROVENANCE = "published signed release"
 VERSION = r"(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})"
@@ -28,9 +29,10 @@ def load_baseline(raw):
     def matches(pattern, value):
         return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
-    if (baseline.keys() != {"tag", "commit", *TAR_ARCH}
+    if (baseline.keys() != {"tag", "commit", "installer_sha256", *TAR_ARCH}
             or not matches(rf"v{VERSION}", baseline["tag"])
-            or not matches(r"[0-9a-f]{40}", baseline["commit"])):
+            or not matches(r"[0-9a-f]{40}", baseline["commit"])
+            or not matches(r"[0-9a-f]{64}", baseline["installer_sha256"])):
         raise ValueError(invalid)
     version = baseline["tag"][1:]
     for deb_arch, tar_arch in TAR_ARCH.items():
@@ -46,6 +48,10 @@ def load_baseline(raw):
 def load_pins(arch):
     baseline = load_baseline(PIN_FILE.read_bytes())
     return {"tag": baseline["tag"], "commit": baseline["commit"], **baseline[arch]}
+
+
+def load_installer_pin():
+    return load_baseline(PIN_FILE.read_bytes())["installer_sha256"]
 
 
 def download(name, url, output, limit):
@@ -70,45 +76,68 @@ def fetch_tag(pins):
         raise ValueError("The source tag does not match the pinned commit.")
 
 
-def fetch(pins, output, arch):
+def verify_assets(pins, scratch, arch, kinds):
+    """Download the pinned assets, their manifests and proofs into scratch, and verify them."""
     tag, commit = pins["tag"], pins["commit"]
     tar_arch = TAR_ARCH[arch]
     version = tag[1:]
     url = f"https://github.com/zzwong/rex-ox/releases/download/{tag}"
+    documents = {kind: deb_manifest_name(version, arch) if kind == "deb" else manifest_name(version, tar_arch)
+                 for kind in kinds}
+    for kind in documents:
+        name = pins[kind]
+        download(name, url, scratch / name, verify.MAX_ARCHIVE_BYTES)
+        with verify.open_regular(scratch / name) as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != pins[f"{kind}_sha256"]:
+                raise ValueError(f"{name} SHA-256 does not match the pin.")
+    for name in documents.values():
+        download(name, url, scratch / name, verify.MAX_BYTES)
+        bundle = f"{name}.sigstore.json"
+        download(bundle, url, scratch / bundle, verify.MAX_BUNDLE_BYTES)
+    fetch_cosign(scratch / "cosign")
+    root = verify._read_bounded(HERE / "sigstore-trusted-root.json", verify.MAX_TRUSTED_ROOT_BYTES, "trusted root")
+    policy = verify.sigstore_policy(verify.production_policy(tag, commit), root)
+    with verify.pinned_cosign(search_path=str(scratch), scratch_parent=scratch) as cosign:
+        for kind, name in documents.items():
+            manifest = verify.verify_sigstore_bytes(
+                verify._read_bounded(scratch / name, verify.MAX_BYTES, "manifest"),
+                verify._read_bounded(scratch / f"{name}.sigstore.json", verify.MAX_BUNDLE_BYTES, "proof"),
+                policy, root, cosign, version=version, arch=tar_arch, kind=kind, scratch_parent=scratch,
+            )
+            if manifest["commit"] != commit:
+                raise ValueError("The signed manifest does not match the pinned commit.")
+            if kind == "deb" and manifest["tar_sha256"] != pins["tar_sha256"]:
+                raise ValueError("The signed Debian manifest does not match the pinned tarball SHA-256.")
+            with verify.open_regular(scratch / pins[kind]) as stream:
+                verify.verify_asset(stream, pins[kind], verify.asset_record(manifest, kind))
+    return documents
+
+
+def fetch(pins, output, arch):
     with tempfile.TemporaryDirectory(prefix="deb-baseline-", dir=output) as directory:
         scratch = Path(directory)
-        documents = {"deb": deb_manifest_name(version, arch), "tar": manifest_name(version, tar_arch)}
-        for kind in documents:
-            name = pins[kind]
-            download(name, url, scratch / name, verify.MAX_ARCHIVE_BYTES)
-            with verify.open_regular(scratch / name) as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != pins[f"{kind}_sha256"]:
-                    raise ValueError(f"{name} SHA-256 does not match the pin.")
-        for name in documents.values():
-            download(name, url, scratch / name, verify.MAX_BYTES)
-            bundle = f"{name}.sigstore.json"
-            download(bundle, url, scratch / bundle, verify.MAX_BUNDLE_BYTES)
-        fetch_cosign(scratch / "cosign")
-        root = verify._read_bounded(HERE / "sigstore-trusted-root.json", verify.MAX_TRUSTED_ROOT_BYTES, "trusted root")
-        policy = verify.sigstore_policy(verify.production_policy(tag, commit), root)
-        with verify.pinned_cosign(search_path=str(scratch), scratch_parent=scratch) as cosign:
-            for kind, name in documents.items():
-                manifest = verify.verify_sigstore_bytes(
-                    verify._read_bounded(scratch / name, verify.MAX_BYTES, "manifest"),
-                    verify._read_bounded(scratch / f"{name}.sigstore.json", verify.MAX_BUNDLE_BYTES, "proof"),
-                    policy, root, cosign, version=version, arch=tar_arch, kind=kind, scratch_parent=scratch,
-                )
-                if manifest["commit"] != commit:
-                    raise ValueError("The signed manifest does not match the pinned commit.")
-                if kind == "deb" and manifest["tar_sha256"] != pins["tar_sha256"]:
-                    raise ValueError("The signed Debian manifest does not match the pinned tarball SHA-256.")
-                with verify.open_regular(scratch / pins[kind]) as stream:
-                    verify.verify_asset(stream, pins[kind], verify.asset_record(manifest, kind))
+        verify_assets(pins, scratch, arch, ("deb", "tar"))
         # Qualification compares the installed AppStream XML with the producing commit.
         fetch_tag(pins)
-        for kind in documents:
+        for kind in ("deb", "tar"):
             (output / pins[kind]).hardlink_to(scratch / pins[kind])
-    print(f"Verified the {arch} Debian upgrade baseline {tag} at {commit}.")
+    print(f"Verified the {arch} Debian upgrade baseline {pins['tag']} at {pins['commit']}.")
+
+
+def fetch_tarball(pins, installer_sha256, output, arch):
+    """Keep the tarball with its signed manifest and proof, and the baseline tag's own installer."""
+    with tempfile.TemporaryDirectory(prefix="tar-baseline-", dir=output) as directory:
+        scratch = Path(directory)
+        manifest = verify_assets(pins, scratch, arch, ("tar",))["tar"]
+        fetch_tag(pins)
+        installer = subprocess.check_output(["git", "--no-replace-objects", "cat-file", "blob",
+                                             f'{pins["commit"]}:scripts/{INSTALLER}'])
+        if hashlib.sha256(installer).hexdigest() != installer_sha256:
+            raise ValueError(f"The {pins['tag']} {INSTALLER} SHA-256 does not match the pin.")
+        (scratch / INSTALLER).write_bytes(installer)
+        for name in (pins["tar"], manifest, f"{manifest}.sigstore.json", INSTALLER):
+            (output / name).hardlink_to(scratch / name)
+    print(f"Verified the {arch} tarball baseline {pins['tag']} at {pins['commit']} and its installer.")
 
 
 def main():
@@ -116,10 +145,14 @@ def main():
     subcommands = parser.add_subparsers(dest="command", required=True)
     pins_parser = subcommands.add_parser("pins", help="print the baseline tag and commit as TSV")
     fetch_parser = subcommands.add_parser("fetch", help="fetch into an existing private directory")
-    for command in (pins_parser, fetch_parser):
+    tarball_parser = subcommands.add_parser(
+        "fetch-tarball",
+        help="fetch the tarball, its signed manifest and the tag's installer into an existing private directory")
+    for command in (pins_parser, fetch_parser, tarball_parser):
         command.add_argument("--arch", required=True, choices=TAR_ARCH)
-    fetch_parser.add_argument("version", help="candidate workspace version")
-    fetch_parser.add_argument("output", type=Path)
+    for command in (fetch_parser, tarball_parser):
+        command.add_argument("version", help="candidate workspace version")
+        command.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
         pins = load_pins(args.arch)
@@ -129,7 +162,10 @@ def main():
             if (not re.fullmatch(VERSION, args.version)
                     or tuple(map(int, args.version.split("."))) <= tuple(map(int, pins["tag"][1:].split(".")))):
                 raise ValueError(f'The candidate version must sort after the pinned Debian upgrade baseline ({pins["tag"]}).')
-            fetch(pins, args.output, args.arch)
+            if args.command == "fetch":
+                fetch(pins, args.output, args.arch)
+            else:
+                fetch_tarball(pins, load_installer_pin(), args.output, args.arch)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Debian upgrade baseline: {error}")
 

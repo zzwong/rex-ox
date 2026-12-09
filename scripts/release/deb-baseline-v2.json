@@ -1,6 +1,7 @@
 {
   "tag": "v1.2.0",
   "commit": "767389215d757dc9a7ad7b90f809ca8655383c02",
+  "installer_sha256": "d44e890adc636f0aacb9761ecab7b84cd330ef7ac153c553e3a68b14e3b46d82",
   "amd64": {
     "deb": "rex-ox_1.2.0-1_amd64.deb",
     "deb_sha256": "3a6be17b57696fa6fbce22b78646dccc665daf9d54445bb30f28427635e935ef",
