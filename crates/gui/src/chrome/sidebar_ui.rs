@@ -369,7 +369,7 @@ impl Workspace {
             .rounded_full()
             .opacity(hover)
             .text_color(color(theme.muted))
-            .hover(|d| d.bg(alpha(theme.text, 0.12)).text_color(color(theme.text)))
+            .hover(|d| d.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger)))
             .when(armed, |d| {
                 d.bg(alpha(theme.danger, 0.16)).text_color(color(theme.danger)).text_size(px(11.0)).child("Close?")
             })

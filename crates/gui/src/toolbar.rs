@@ -1597,7 +1597,7 @@ impl Workspace {
             .when(p.armed, |d| d.bg(alpha(theme.danger, 0.16)).text_color(color(theme.danger)).text_size(px(11.0)))
             .when(!p.armed, |d| {
                 d.text_color(color(theme.muted)).text_size(px(13.0)).hover(|s| {
-                    s.bg(alpha(theme.text, if theme.dark { 0.10 } else { 0.08 })).text_color(color(theme.text))
+                    s.bg(alpha(theme.danger, crate::header::CLOSE_HOVER_WASH)).text_color(color(theme.danger))
                 })
             })
             .when(p.armed, |d| d.child("Close?"))
@@ -3195,3 +3195,6 @@ mod tests {
         assert_eq!(select_tab_icons([Some(ClaudeCode), Some(Pi), Some(Codex)], 2), vec![Some(ClaudeCode), Some(Pi)]);
     }
 }
+
+#[cfg(test)]
+mod close_hover;
