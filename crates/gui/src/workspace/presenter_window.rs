@@ -623,6 +623,7 @@ impl Workspace {
             }
         }
         let focus = close.may_change_stage_focus(self).then(|| self.expect_compound_focus()).flatten();
+        let close = close.with_implicit_end(self.implicit_end.clone());
         let queued = tx.send(super::Ordered::Close(close, focus)).is_ok();
         if queued && let Some((ticket, attachment, block)) = pending {
             self.presenter_closes.track_pane(ticket, attachment, block);

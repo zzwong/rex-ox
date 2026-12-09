@@ -435,6 +435,7 @@ impl Workspace {
                 t.clear_resize_preview();
             }
         }
+        self.implicit_end.update(next.last_tab_closing);
         self.settings = next;
         self.refresh_question_permission(cx);
         use_ssh_agent(&self.settings);

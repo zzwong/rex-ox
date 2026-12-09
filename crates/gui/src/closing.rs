@@ -1,6 +1,9 @@
 //! Close a session explicitly, or when this window removes its last tab.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{prelude::*, *};
 use rex_core::{control, session};
@@ -9,6 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     attachments::Socket,
+    settings::LastTabClosing,
     theme::{Theme, alpha, color},
     workspace::{CloseTicket, Command, Msg, SurfaceTarget, Workspace},
 };
@@ -73,7 +77,17 @@ impl Ends {
     }
 
     /// Only check an empty revision once, even if cleanup cannot proceed.
-    pub fn cleanup_revision(&mut self, session: &str, view: &Value, previous: &Value, now: Instant) -> Option<u64> {
+    pub fn cleanup_revision(
+        &mut self,
+        permit: &ImplicitEnd,
+        session: &str,
+        view: &Value,
+        previous: &Value,
+        now: Instant,
+    ) -> Option<u64> {
+        if !permit.allowed() {
+            return None;
+        }
         let revision = empty_revision(view, session)?;
         if self.checked == Some(revision) || !self.exited_here(previous, session, revision, now) {
             return None;
@@ -132,28 +146,66 @@ impl Socket {
     }
 }
 
+/// Switching to Keep session revokes permission already given to queued work.
+/// Switching back grants it only to new work.
+#[derive(Clone)]
+pub(crate) struct ImplicitEnd(Arc<Mutex<bool>>);
+
+impl ImplicitEnd {
+    pub(crate) fn new(setting: LastTabClosing) -> Self {
+        Self(Arc::new(Mutex::new(setting == LastTabClosing::CloseSession)))
+    }
+
+    pub(crate) fn update(&mut self, setting: LastTabClosing) {
+        if setting == LastTabClosing::KeepSession {
+            *self.0.lock().unwrap() = false;
+        } else if !self.allowed() {
+            *self = Self::new(setting);
+        }
+    }
+
+    fn allowed(&self) -> bool {
+        *self.0.lock().unwrap()
+    }
+
+    fn submit<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
+        // Keep revocation and enqueueing ordered without holding the lock for a reply.
+        let allowed = self.0.lock().unwrap();
+        allowed.then(send)
+    }
+}
+
 /// A locally attributed empty view, not a standing instruction to destroy
 /// this session the next time it happens to be empty.
 pub(crate) struct EmptyCleanup {
     revision: u64,
     replies: mpsc::UnboundedSender<Msg>,
+    permit: ImplicitEnd,
 }
 
 impl EmptyCleanup {
-    pub(crate) fn new(revision: u64, replies: mpsc::UnboundedSender<Msg>) -> Self {
-        Self { revision, replies }
+    pub(crate) fn new(revision: u64, replies: mpsc::UnboundedSender<Msg>, permit: ImplicitEnd) -> Self {
+        Self { revision, replies, permit }
     }
 
     pub(crate) async fn run(self, socket: &Socket, session: &str, connection: u64) {
         let payload = json!({"session_id": session});
-        if socket.has_other_session(session).await
+        if self.permit.allowed()
+            && socket.has_other_session(session).await
             // A detached program has no tab and doesn't advance the view
             // revision. A plain destroy would permanently kill it, too.
             && socket.call("session.list_blocks", payload.clone()).await.is_ok_and(|v| no_live_blocks(&v))
             && socket.still_empty_at(session, self.revision).await
         {
-            let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
-            if let Err(e) = socket.call("session.destroy", payload).await {
+            // No Rex API revision from r20 to r31 offers an atomic check-and-end.
+            // A new tab or detached pane can appear between the last read and destroy.
+            let answer = self.permit.submit(|| {
+                let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
+                socket.request("session.destroy", payload)
+            });
+            if let Some(answer) = answer
+                && let Err(e) = answer.await
+            {
                 let _ = self.replies.send(Msg::Status(format!("session.destroy: {e:#}")));
                 let _ = self.replies.send(Msg::SessionKept { connection, session: session.to_owned() });
             }
@@ -214,6 +266,7 @@ pub(crate) struct UndoableClose {
     payload: Value,
     connection: u64,
     empty_confirmed: bool,
+    implicit_end: ImplicitEnd,
     presenter: Option<CloseTicket>,
     presenter_tab: Option<String>,
     pane_window: Option<SurfaceTarget>,
@@ -245,6 +298,7 @@ impl UndoableClose {
             payload,
             connection,
             empty_confirmed: false,
+            implicit_end: ImplicitEnd::new(LastTabClosing::default()),
             presenter: None,
             presenter_tab: None,
             pane_window: None,
@@ -255,6 +309,11 @@ impl UndoableClose {
     pub(crate) fn other(keep: CloseOthers, session: &str, target: &str, connection: u64) -> Self {
         let (method, field) = keep.address();
         Self { keep: Some(keep), ..Self::new(method, json!({"session_id": session, (field): target}), connection) }
+    }
+
+    pub(crate) fn with_implicit_end(mut self, permit: ImplicitEnd) -> Self {
+        self.implicit_end = permit;
+        self
     }
 
     pub(crate) fn for_presenter(mut self, ticket: CloseTicket) -> Self {
@@ -380,7 +439,8 @@ impl UndoableClose {
                 .map(|_| true)
                 .map_err(CloseFailure::from_close);
         }
-        let target = sole_target_tab(&view, self.method, &self.payload);
+        let end_session = self.implicit_end.allowed();
+        let target = end_session.then(|| sole_target_tab(&view, self.method, &self.payload)).flatten();
         let fresh = if let Some(tab) = target
             && attach.socket.has_other_session(session).await
             && attach.socket.only_close_targets(session, tab, self.payload["block_id"].as_str()).await
@@ -399,27 +459,31 @@ impl UndoableClose {
             attach.release_idle(session).await;
             return Ok(false);
         }
-        // Destroy has no revision guard, so keep the final view read next to submission.
+        // No Rex API revision from r20 to r31 offers an atomic check-and-end.
+        // Keep the final read next to submission to limit the remaining race.
         let before = view["revision"].as_u64();
-        let may_clean_up = target.is_none();
+        let may_clean_up = end_session && target.is_none();
         let destroy = target.zip(fresh.as_ref()).is_some_and(|(tab, fresh)| {
             sole_target_tab(fresh, self.method, &self.payload) == Some(tab)
                 && before.is_some_and(|r| fresh["revision"].as_u64() == Some(r))
         });
-        let (method, payload) = if destroy {
-            ("session.destroy", attach.socket.undoable(json!({"session_id": session}))?)
-        } else {
-            (self.method, self.payload)
-        };
+        let destroy_payload =
+            if destroy { Some(attach.socket.undoable(json!({"session_id": session}))?) } else { None };
         let connection = self.connection;
         let socket = attach.socket.clone();
         let notices = replies.clone();
         let session_id = session.to_owned();
+        let implicit_end = self.implicit_end.clone();
         let submit = move || {
-            if destroy {
-                let _ = notices.send(Msg::SessionEnding { connection, session: session_id });
+            if let Some(payload) = destroy_payload
+                && let Some(answer) = implicit_end.submit(|| {
+                    let _ = notices.send(Msg::SessionEnding { connection, session: session_id });
+                    socket.request("session.destroy", payload)
+                })
+            {
+                return ("session.destroy", answer);
             }
-            socket.request(method, payload)
+            (self.method, socket.request(self.method, self.payload))
         };
         let answer = if let Some(origin) = self.pane_window {
             let current = fresh.unwrap_or(view);
@@ -431,12 +495,12 @@ impl UndoableClose {
         } else {
             Some(submit())
         };
-        let Some(answer) = answer else {
+        let Some((method, answer)) = answer else {
             attach.release_idle(session).await;
             return Ok(false);
         };
         let result = attach.finish_close(method, session, answer.await).await;
-        if destroy && result.is_err() {
+        if method == "session.destroy" && result.is_err() {
             let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned() });
         }
         let reply = result.map_err(CloseFailure::from_close)?;
@@ -444,12 +508,13 @@ impl UndoableClose {
         // turn into a deferred destroy. For other closes, a peer may have
         // removed the other tab after our preflight; use only our close's revision.
         if may_clean_up
+            && self.implicit_end.allowed()
             && let Some(revision) = reply["revision"].as_u64()
             && let Some(before) = before
             && revision > before.saturating_add(1)
             && attach.socket.still_empty_at(session, revision).await
         {
-            attach.cleanup_after_hold(session, EmptyCleanup::new(revision, replies.clone())).await;
+            attach.cleanup_after_hold(session, EmptyCleanup::new(revision, replies.clone(), self.implicit_end)).await;
         }
         Ok(true)
     }
@@ -503,11 +568,14 @@ impl Workspace {
     /// A newer empty view can be the result of a transfer rather than this
     /// close. Keep the session if the revisions differ or if it's the only one.
     pub(crate) fn close_if_emptied(&mut self, session: String, EmptyAfter::Shown(revision): EmptyAfter) {
+        if !self.implicit_end.allowed() {
+            return;
+        }
         let (Some(connection), Some(attachments)) = (self.close_connection(), self.attachments.clone()) else { return };
         if !self.sessions.entries.iter().any(|entry| entry.id != session) {
             return;
         }
-        let cleanup = EmptyCleanup::new(revision, self.msg_tx.clone());
+        let cleanup = EmptyCleanup::new(revision, self.msg_tx.clone(), self.implicit_end.clone());
         self.rt.spawn(async move {
             if let Ok(mut tx) = attachments.begin(connection).await {
                 tx.cleanup_after_hold(&session, cleanup).await;
@@ -562,15 +630,18 @@ impl Workspace {
         let on_accent = theme.on_accent();
         let hover_bg = alpha(theme.text, if theme.dark { 0.12 } else { 0.10 });
         let button = |id: &'static str| {
-            div()
-                .id(id)
-                .h(px(30.0))
-                .px(px(14.0))
-                .rounded(px(7.0))
-                .text_size(px(12.5))
-                .flex()
-                .items_center()
-                .cursor_pointer()
+            crate::bounds::watching(
+                div()
+                    .id(id)
+                    .h(px(30.0))
+                    .px(px(14.0))
+                    .rounded(px(7.0))
+                    .text_size(px(12.5))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer(),
+                id,
+            )
         };
         div()
             .id("empty-session")
@@ -636,24 +707,27 @@ mod tests {
     #[::core::prelude::v1::test]
     fn only_an_adjacent_exit_of_the_sole_block_can_explain_an_empty_view() {
         let now = Instant::now();
+        let permit = ImplicitEnd::new(LastTabClosing::CloseSession);
+        let keep = ImplicitEnd::new(LastTabClosing::KeepSession);
         let single = view(10, vec![tab("tab-a", &["pane-a"])]);
         let empty = view(11, vec![]);
         let mut ends = Ends::default();
         ends.typed("pane-a", now);
-        assert_eq!(ends.cleanup_revision("work", &empty, &single, now), None, "a transfer isn't an exit");
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now), None, "a transfer isn't an exit");
         ends.child_exited("pane-b");
-        assert_eq!(ends.cleanup_revision("work", &empty, &single, now), None);
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now), None);
         ends.child_exited("pane-a");
 
         let two_tabs = view(9, vec![tab("tab-a", &["pane-a"]), tab("tab-b", &["pane-b"])]);
-        assert_eq!(ends.cleanup_revision("work", &empty, &two_tabs, now), None, "exit and transfer coalesced");
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &two_tabs, now), None, "exit and transfer coalesced");
         let jumped = view(12, vec![]);
-        assert_eq!(ends.cleanup_revision("work", &jumped, &single, now), None, "a revision gap is ambiguous");
+        assert_eq!(ends.cleanup_revision(&permit, "work", &jumped, &single, now), None, "a revision gap is ambiguous");
         let two_panes = view(10, vec![tab("tab-a", &["pane-a", "pane-b"])]);
-        assert_eq!(ends.cleanup_revision("work", &empty, &two_panes, now), None);
-        assert_eq!(ends.cleanup_revision("work", &empty, &single, now + TYPED_WAIT), None);
-        assert_eq!(ends.cleanup_revision("work", &empty, &single, now), Some(11));
-        assert_eq!(ends.cleanup_revision("work", &empty, &single, now), None, "matched once");
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &two_panes, now), None);
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now + TYPED_WAIT), None);
+        assert_eq!(ends.cleanup_revision(&keep, "work", &empty, &single, now), None);
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now), Some(11));
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now), None, "matched once");
     }
 
     #[::core::prelude::v1::test]

@@ -536,6 +536,42 @@ pub(crate) fn destroy_test_shown(ws: &mut Workspace, window: &mut Window, cx: &m
 }
 
 #[::core::prelude::v1::test]
+fn keep_session_shows_the_empty_stage_after_the_last_program_exits() {
+    with_test_workspace(
+        module_path!(),
+        "keep_session_shows_the_empty_stage_after_the_last_program_exits",
+        |ws, app| {
+            ws.update(app, |ws, window, cx| {
+                let original_permit = ws.implicit_end.clone();
+                let mut settings = ws.settings.clone();
+                settings.last_tab_closing = crate::settings::LastTabClosing::KeepSession;
+                ws.apply_settings_from_window(settings, window, cx);
+                bootstrap_test_display(ws, "lab", 0);
+                show_test_snapshot(
+                    ws,
+                    json!({
+                        "session_id":"lab", "revision":5, "windows":[{"window_id":"tab", "layers":[
+                            {"blocks":[{"block_id":"pane"}]}
+                        ]}]
+                    }),
+                );
+                let now = Instant::now();
+                ws.ends.typed("pane", now);
+                ws.on_block_event(1, &json!({"name":"child_exited", "block_id":"pane"}), (0, now, window), cx);
+                // Rex can omit `windows` when the session has no tabs.
+                let empty = json!({"session_id":"lab", "revision":6});
+                let previous = ws.snapshot().raw().clone();
+                assert_eq!(ws.ends.cleanup_revision(&original_permit, "lab", &empty, &previous, now), None);
+                assert!(ws.apply_view(empty));
+                assert!(ws.shows_empty_session());
+                assert!(ws.needs_session_close_confirmation("lab"));
+            })
+            .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_shell_command_exit_invalidates_the_open_anything_picker() {
     use crate::{activity::TabMark, palette::Mode, shell_roles::ShellRole};
 

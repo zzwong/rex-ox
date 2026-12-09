@@ -5,18 +5,21 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{CloseOthers, UndoableClose};
+use super::{CloseOthers, ImplicitEnd, UndoableClose};
 use crate::{
     attachments::Attachments,
+    settings::LastTabClosing,
     workspace::{
         Msg,
-        tests::{TestPeer, connect_test_peer},
+        tests::{TestPeer, accept_test_peer, accept_test_peer_with_revision, connect_test_peer},
     },
 };
 
 const SESSION: &str = "work";
 const TAB: &str = "original";
 const PANE: &str = "shell";
+const PEER_TAB: &str = "peer-tab";
+const PEER_PANE: &str = "peer-pane";
 
 #[derive(Clone, Copy)]
 enum CloseTarget {
@@ -94,6 +97,432 @@ async fn bulk_close_rechecks_the_keeper_on_the_ordered_worker() {
         timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
         assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("no longer in place")));
         assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no close or destroy can be sent");
+        ctl.close();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerChange {
+    None,
+    LateTab,
+    LateDetachedPane,
+    OtherTabCloses,
+    KeepSessionSelected,
+}
+
+struct LiveSession {
+    live: bool,
+    original: bool,
+    peer_tab: bool,
+    detached: bool,
+    revision: u64,
+}
+
+impl LiveSession {
+    fn view(&self) -> Value {
+        assert!(self.live);
+        let mut windows = Vec::new();
+        if self.original {
+            windows.push(tab(TAB, PANE));
+        }
+        if self.peer_tab {
+            windows.push(tab(PEER_TAB, PEER_PANE));
+        }
+        json!({"session_id": SESSION, "revision": self.revision, "windows": windows})
+    }
+
+    fn inventory(&self) -> Value {
+        assert!(self.live);
+        let mut blocks = Vec::new();
+        if self.original {
+            blocks.push(json!({"window_id": TAB, "block_id": PANE}));
+        }
+        if self.peer_tab {
+            blocks.push(json!({"window_id": PEER_TAB, "block_id": PEER_PANE}));
+        }
+        if self.detached {
+            blocks.push(json!({"block_id": PEER_PANE, "placement": "detached"}));
+        }
+        json!({"blocks": blocks})
+    }
+
+    fn change(&mut self, change: PeerChange) {
+        match change {
+            PeerChange::None | PeerChange::KeepSessionSelected => (),
+            PeerChange::LateDetachedPane => self.detached = true,
+            PeerChange::LateTab => {
+                self.peer_tab = true;
+                self.revision = 6;
+            }
+            PeerChange::OtherTabCloses => {
+                self.peer_tab = false;
+                self.revision = 6;
+            }
+        }
+    }
+}
+
+async fn respond(peer: &mut TestPeer, call: &Value, payload: Value) {
+    peer.send(Message::text(json!({"type":"response", "id":call["id"], "payload":payload}).to_string())).await.unwrap();
+}
+
+async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target: CloseTarget, change: PeerChange) {
+    use rex_core::{control::Control, session::close};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (control, mut peer) =
+        tokio::join!(Control::connect(&endpoint), accept_test_peer_with_revision(&listener, false, revision));
+    let (ctl, _events) = control.unwrap();
+    assert_eq!(ctl.connection_info().unwrap().revision, revision);
+    let connection = ctl.connection();
+    let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let (addressed, payload) = target.request();
+    let mut policy_permit = ImplicitEnd::new(policy);
+    let close = UndoableClose::new(addressed, payload.clone(), connection).with_implicit_end(policy_permit.clone());
+    let mut worker = tokio::spawn({
+        let leases = leases.clone();
+        async move { close.run(&replies, &leases).await }
+    });
+    let wait = Duration::from_secs(5);
+    let mut live = LiveSession {
+        live: true,
+        original: true,
+        peer_tab: change == PeerChange::OtherTabCloses,
+        detached: false,
+        revision: 5,
+    };
+    let mut pending = change;
+    let mut methods = Vec::new();
+    let mut closed = false;
+    loop {
+        let call = tokio::select! {
+            result = &mut worker => {
+                assert!(!result.unwrap());
+                break;
+            }
+            call = next_request(&mut peer, wait) => call,
+        };
+        let method = call["method"].as_str().unwrap();
+        methods.push(method.to_owned());
+        let reply = match method {
+            "session.attach" => json!({"view": live.view()}),
+            "session.list" => json!({"sessions": [{"session_id": SESSION}, {"session_id": "standby"}]}),
+            "session.list_blocks" => {
+                let inventory = live.inventory();
+                if pending == PeerChange::LateDetachedPane {
+                    let view = live.view();
+                    live.change(pending);
+                    assert_eq!(live.view(), view, "detached work does not change the view revision");
+                    pending = PeerChange::None;
+                }
+                inventory
+            }
+            "session.view" => {
+                let view = live.view();
+                if pending == PeerChange::LateTab {
+                    live.change(pending);
+                    pending = PeerChange::None;
+                } else if pending == PeerChange::KeepSessionSelected {
+                    policy_permit.update(LastTabClosing::KeepSession);
+                    policy_permit.update(LastTabClosing::CloseSession);
+                }
+                view
+            }
+            "session.destroy" | "session.close_window" | "block.close" => {
+                assert!(!closed, "more than one close was sent: {methods:?}");
+                live.change(pending);
+                pending = PeerChange::None;
+                assert_eq!(live.peer_tab, change == PeerChange::LateTab);
+                assert_eq!(live.detached, change == PeerChange::LateDetachedPane);
+                let mut expected = payload.clone();
+                if method == "session.destroy" {
+                    live.live = false;
+                    live.peer_tab = false;
+                    live.detached = false;
+                    expected = json!({"session_id": SESSION});
+                } else {
+                    assert_eq!(method, addressed);
+                }
+                expected["undoable"] = json!(true);
+                assert_eq!(call["payload"], expected);
+                live.original = false;
+                live.revision += 1;
+                closed = true;
+                json!({"revision": live.revision})
+            }
+            _ => panic!("unexpected request: {call}"),
+        };
+        respond(&mut peer, &call, reply).await;
+    }
+    assert!(closed && !live.original);
+    if policy == LastTabClosing::CloseSession && change != PeerChange::KeepSessionSelected {
+        assert_eq!(
+            methods,
+            ["session.attach", "session.list", "session.list_blocks", "session.view", "session.destroy"]
+        );
+        assert!(matches!(results.try_recv(), Ok(Msg::SessionEnding { session, .. }) if session == SESSION));
+        assert!(!live.live && !live.peer_tab && !live.detached, "destroy removes peer work from live inventory");
+        ctl.close();
+        return;
+    }
+    if change == PeerChange::KeepSessionSelected {
+        assert_eq!(methods, ["session.attach", "session.list", "session.list_blocks", "session.view", addressed]);
+    } else {
+        assert_eq!(methods, ["session.attach", addressed]);
+    }
+    assert!(results.try_recv().is_err(), "addressed close must not mark the session as ending");
+    assert!(live.live);
+    assert_eq!(live.peer_tab, change == PeerChange::LateTab);
+    assert_eq!(live.detached, change == PeerChange::LateDetachedPane);
+    assert_eq!(live.view()["windows"].as_array().unwrap().len(), usize::from(live.peer_tab));
+
+    if change == PeerChange::OtherTabCloses {
+        // Release through the same path as the expiry timer without waiting out the hold.
+        let run = async {
+            leases.begin(connection).await.unwrap().clear_history().await;
+            ctl.call_on_connection(connection, "session.view", json!({"session_id":SESSION})).await
+        };
+        let peer_read = async {
+            let call = next_request(&mut peer, wait).await;
+            assert_eq!(call["method"], "session.view", "releasing the hold must not schedule cleanup");
+            respond(&mut peer, &call, live.view()).await;
+        };
+        let (read, ()) = tokio::join!(run, peer_read);
+        assert_eq!(read.unwrap()["windows"], json!([]));
+        ctl.close();
+        return;
+    }
+
+    let undo = tokio::spawn({
+        let ctl = ctl.clone();
+        async move {
+            let mut tx = leases.begin(connection).await.unwrap();
+            tx.shown("standby").await;
+            ctl.call_on_connection(connection, close::UNDO_METHOD, json!({})).await
+        }
+    });
+    let switch = next_request(&mut peer, wait).await;
+    assert_eq!(switch["method"], "session.disown_block", "switching away must preserve the Undo attachment");
+    assert_eq!(switch["payload"], json!({"session_id":SESSION}));
+    respond(&mut peer, &switch, json!({})).await;
+    let call = next_request(&mut peer, wait).await;
+    assert_eq!(call["method"], close::UNDO_METHOD);
+    live.original = true;
+    let mut restored = json!({"session_id": SESSION, "window_id": TAB});
+    if matches!(target, CloseTarget::Pane) {
+        restored["block_id"] = json!(PANE);
+    }
+    respond(&mut peer, &call, restored).await;
+    let receipt = close::restored(timeout(wait, undo).await.unwrap().unwrap()).unwrap().unwrap();
+    assert_eq!(receipt.session, SESSION);
+    assert_eq!(receipt.window.as_deref(), Some(TAB));
+    assert_eq!(receipt.block.as_deref(), matches!(target, CloseTarget::Pane).then_some(PANE));
+    assert_eq!(live.view()["windows"][0]["window_id"], TAB);
+    assert_eq!(live.inventory()["blocks"][0]["block_id"], PANE);
+    assert_eq!(live.peer_tab, change == PeerChange::LateTab);
+    assert_eq!(live.detached, change == PeerChange::LateDetachedPane);
+    ctl.close();
+}
+
+#[tokio::test]
+async fn keep_session_preserves_late_peer_work_that_close_session_can_remove() {
+    for revision in [20, 31] {
+        for change in [PeerChange::LateTab, PeerChange::LateDetachedPane] {
+            for policy in [LastTabClosing::KeepSession, LastTabClosing::CloseSession] {
+                close_across_peer_change(revision, policy, CloseTarget::Tab, change).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn keep_session_leaves_an_empty_session_after_tab_and_pane_closes() {
+    for revision in [20, 31] {
+        for target in [CloseTarget::Tab, CloseTarget::Pane] {
+            close_across_peer_change(revision, LastTabClosing::KeepSession, target, PeerChange::None).await;
+        }
+        close_across_peer_change(revision, LastTabClosing::KeepSession, CloseTarget::Tab, PeerChange::OtherTabCloses)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn keep_session_does_not_enqueue_cleanup_for_an_empty_view_after_exit() {
+    use std::time::Instant;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let permit = ImplicitEnd::new(LastTabClosing::KeepSession);
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let since = Instant::now();
+    let worker = async {
+        let mut ends = super::Ends::default();
+        ends.typed(PANE, since);
+        let previous = json!({"session_id":SESSION, "revision":5, "windows":[tab(TAB, PANE)]});
+        ends.child_exited(PANE);
+        let mut tx = leases.begin(connection).await.unwrap();
+        let empty = tx.socket.call("session.view", json!({"session_id":SESSION})).await.unwrap();
+        assert_eq!(super::empty_revision(&empty, SESSION), Some(6));
+        if let Some(revision) = ends.cleanup_revision(&permit, SESSION, &empty, &previous, since) {
+            tx.cleanup_after_hold(SESSION, super::EmptyCleanup::new(revision, replies, permit)).await;
+            panic!("Keep session must not enqueue exit cleanup");
+        }
+    };
+    let server = async {
+        let read = next_request(&mut peer, Duration::from_secs(2)).await;
+        assert_eq!(read["method"], "session.view");
+        respond(&mut peer, &read, json!({"session_id":SESSION,"revision":6})).await;
+    };
+    timeout(Duration::from_secs(2), async { tokio::join!(worker, server) }).await.unwrap();
+    assert!(results.try_recv().is_err());
+    ctl.close();
+}
+
+#[tokio::test]
+async fn enabling_keep_session_revokes_an_in_flight_check_for_implicit_destroy() {
+    close_across_peer_change(31, LastTabClosing::CloseSession, CloseTarget::Tab, PeerChange::KeepSessionSelected).await;
+}
+
+#[tokio::test]
+async fn enabling_keep_session_revokes_cleanup_waiting_for_the_undo_hold() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let mut permit = ImplicitEnd::new(LastTabClosing::CloseSession);
+    let wait = Duration::from_secs(2);
+    let arm = async {
+        let mut tx = leases.begin(connection).await.unwrap();
+        tx.finish_close("session.close_window", SESSION, Ok(json!({"revision":5}))).await.unwrap();
+        tx.cleanup_after_hold(SESSION, super::EmptyCleanup::new(6, replies, permit.clone())).await;
+    };
+    let standby = async {
+        let call = next_request(&mut peer, wait).await;
+        assert_eq!(call["method"], "session.list");
+        respond(&mut peer, &call, json!({"sessions":[{"session_id":SESSION},{"session_id":"standby"}]})).await;
+    };
+    tokio::join!(arm, standby);
+
+    permit.update(LastTabClosing::KeepSession);
+    let release = async {
+        leases.begin(connection).await.unwrap().clear_history().await;
+        ctl.call_on_connection(connection, "session.view", json!({"session_id":SESSION})).await
+    };
+    let view_read = async {
+        let call = next_request(&mut peer, wait).await;
+        assert_eq!(call["method"], "session.view", "revoked cleanup must not send another preflight or destroy");
+        respond(&mut peer, &call, json!({"session_id":SESSION,"revision":6,"windows":[]})).await;
+    };
+    let (view, ()) = tokio::join!(release, view_read);
+    assert_eq!(view.unwrap()["windows"], json!([]));
+    assert!(results.try_recv().is_err());
+    ctl.close();
+}
+
+#[tokio::test]
+async fn keep_session_does_not_retry_an_unanswered_close() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let ctl = ctl.with_short_reply_deadline();
+    let connection = ctl.connection();
+    let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let (method, payload) = CloseTarget::Tab.request();
+    let close = UndoableClose::new(method, payload, connection)
+        .with_implicit_end(ImplicitEnd::new(LastTabClosing::KeepSession));
+    let worker = tokio::spawn(async move { close.run(&replies, &leases).await });
+    let wait = Duration::from_secs(2);
+    let attach = next_request(&mut peer, wait).await;
+    assert_eq!(attach["method"], "session.attach");
+    respond(&mut peer, &attach, json!({"view":{"session_id":SESSION, "revision":5, "windows":[tab(TAB, PANE)]}})).await;
+    let close = next_request(&mut peer, wait).await;
+    assert_eq!(close["method"], "session.close_window");
+    assert_eq!(close["payload"], json!({"session_id":SESSION,"window_id":TAB,"undoable":true}));
+    assert!(timeout(wait, worker).await.unwrap().unwrap(), "a missing close reply has an unknown outcome");
+    assert!(matches!(results.try_recv(), Ok(Msg::Status(_))));
+    assert!(results.try_recv().is_err());
+
+    // A read on the same socket follows the timed-out mutation without replaying it.
+    let view = ctl.request_on_connection(connection, "session.view", json!({"session_id":SESSION}));
+    let call = next_request(&mut peer, wait).await;
+    assert_eq!(call["method"], "session.view");
+    respond(&mut peer, &call, json!({"session_id":SESSION, "revision":6, "windows":[]})).await;
+    assert_eq!(view.await.unwrap()["windows"], json!([]));
+
+    drop(peer);
+    let mut replacement = accept_test_peer(&listener, true).await;
+    timeout(wait, ctl.wait_up()).await.unwrap();
+    let reconnected = ctl.connection();
+    assert_ne!(reconnected, connection);
+    let view = ctl.request_on_connection(reconnected, "session.view", json!({"session_id":SESSION}));
+    let call = next_request(&mut replacement, wait).await;
+    assert_eq!(call["method"], "session.view");
+    respond(&mut replacement, &call, json!({"session_id":SESSION, "revision":6, "windows":[]})).await;
+    assert_eq!(view.await.unwrap()["windows"], json!([]));
+    ctl.close();
+}
+
+#[tokio::test]
+async fn keep_session_does_not_close_a_different_tab_when_the_target_is_missing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let (method, payload) = CloseTarget::Tab.request();
+    let close = UndoableClose::new(method, payload, connection)
+        .with_implicit_end(ImplicitEnd::new(LastTabClosing::KeepSession));
+    let mut worker = tokio::spawn(async move { close.run(&replies, &leases).await });
+    let wait = Duration::from_secs(2);
+    let attach = next_request(&mut peer, wait).await;
+    assert_eq!(attach["method"], "session.attach");
+    respond(
+        &mut peer,
+        &attach,
+        json!({"view":{"session_id":SESSION, "revision":6, "windows":[tab(PEER_TAB, PEER_PANE)]}}),
+    )
+    .await;
+    tokio::select! {
+        result = &mut worker => assert!(!result.unwrap()),
+        call = next_request(&mut peer, wait) => panic!("missing tab should not send a close: {call}"),
+    }
+    assert!(results.try_recv().is_err());
+    ctl.close();
+}
+
+#[tokio::test]
+async fn keep_session_still_allows_an_explicit_confirmed_close() {
+    for confirmed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+        let connection = ctl.connection();
+        let leases = Attachments::new(ctl.clone(), connection, SESSION.into());
+        let (replies, mut results) = mpsc::unbounded_channel();
+        let close = UndoableClose::session(json!({"session_id":SESSION}), connection, confirmed)
+            .with_implicit_end(ImplicitEnd::new(LastTabClosing::KeepSession));
+        let mut worker = tokio::spawn(async move { close.run(&replies, &leases).await });
+        let wait = Duration::from_secs(2);
+        let attach = next_request(&mut peer, wait).await;
+        assert_eq!(attach["method"], "session.attach");
+        respond(&mut peer, &attach, json!({"view":{"session_id":SESSION, "revision":6, "windows":[]}})).await;
+        if confirmed {
+            let destroy = next_request(&mut peer, wait).await;
+            assert_eq!(destroy["method"], "session.destroy");
+            assert_eq!(destroy["payload"], json!({"session_id":SESSION,"undoable":true}));
+            respond(&mut peer, &destroy, json!({})).await;
+            assert!(!timeout(wait, worker).await.unwrap().unwrap());
+            assert!(results.try_recv().is_err());
+        } else {
+            tokio::select! {
+                result = &mut worker => assert!(!result.unwrap()),
+                call = next_request(&mut peer, wait) => panic!("empty session requires confirmation: {call}"),
+            }
+            assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("again to confirm")));
+        }
         ctl.close();
     }
 }

@@ -35,6 +35,7 @@ pub use apply::{AgentStep, agent_step};
 pub use picker::{DEVELOPER_ONLY_FIELDS, row_asks, row_shown};
 pub use schema::parse_font_fallbacks;
 
+pub const LAST_TAB_CLOSING_ACTION: &str = "client.setting.interface.tab_closing.last_tab";
 pub const STARTUP_COMMAND_ACTION: &str = "client.setting.terminal.shell.command";
 /// Font style, which also takes a face the terminal font installs.
 pub const FONT_STYLE_ACTION: &str = "client.setting.terminal.typography.style";
@@ -637,6 +638,10 @@ pub static DECLS: &[Decl] = &[
     .with_search_metadata(
         "Settings",
         "show tab icons count number how many pane icons stack none hide setting preference",
+    ),
+    choice!(LAST_TAB_CLOSING_ACTION, "Last Tab Closing", last_tab_closing).with_search_metadata(
+        "Settings",
+        "closing last tab program exit close session keep session setting preference",
     ),
     options(
         choice!("client.setting.interface.panes.density", "Pane Style", pane_style),

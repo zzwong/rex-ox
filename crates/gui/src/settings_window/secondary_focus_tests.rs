@@ -201,11 +201,14 @@ fn open_at(page: Page, settings: Settings, cx: &mut App) -> WindowHandle<Setting
     .unwrap()
 }
 
-/// Activates a focused Settings control the way a keyboard does.
 fn press_enter(settings: &WindowHandle<SettingsWindow>, cx: &mut App) {
+    press_key(settings, "enter", cx);
+}
+
+fn press_key(settings: &WindowHandle<SettingsWindow>, key: &'static str, cx: &mut App) {
     use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput};
-    let keystroke = Keystroke::parse("enter").unwrap();
-    // The activation redraws the window, so it must not hold the view's lease.
+    let keystroke = Keystroke::parse(key).unwrap();
+    // The key may redraw the window, so it must not hold the view's lease.
     cx.update_window(**settings, |_, window, cx| {
         window.dispatch_event(
             PlatformInput::KeyDown(KeyDownEvent {
@@ -255,6 +258,30 @@ fn tab_to(
         found = handle;
     });
     found.unwrap_or_else(|| panic!("{what} is not a Tab stop"))
+}
+
+#[::core::prelude::v1::test]
+fn closing_last_tab_choices_can_be_set_from_the_keyboard() {
+    use crate::settings::LastTabClosing::{CloseSession, KeepSession};
+
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "closing_last_tab_choices_can_be_set_from_the_keyboard",
+        |_, app| {
+            let settings = app.update(|cx| open_at(Page::Section(Section::Interface), Settings::default(), cx));
+            app.update(|cx| settings.update(cx, |_, window, _| window.activate_window()).unwrap());
+            app.update(|cx| draw(&settings, cx));
+            tab_to(&settings, app, |sw, cx| sw.control_focus("if-last-tab-closing", cx), "Closing last tab");
+            for (key, expected) in [("right", KeepSession), ("left", CloseSession)] {
+                app.update(|cx| press_key(&settings, key, cx));
+                app.update(|cx| draw(&settings, cx));
+                app.update(|cx| {
+                    settings.update(cx, |view, _, _| assert_eq!(view.data.last_tab_closing, expected)).unwrap();
+                });
+                assert_eq!(Settings::load().last_tab_closing, expected);
+            }
+        },
+    );
 }
 
 #[::core::prelude::v1::test]

@@ -329,20 +329,31 @@ any session of the host, shown or not. **Undo Close** reopens the last pane,
 tab or session closed from this window, with its terminal contents. Use
 Ctrl+Alt+Shift+T, or Super+Shift+T (the Mac chord) if your desktop passes it
 through. Repeat to reopen an earlier close. Rex holds closed items for about
-a minute. Closing a populated session needs no confirmation. Closing the
-last tab normally closes the session with it. Only the tab closes if the
-session is the host's only one, if a program is still running in the session
-outside that tab, if the layout changed during the close, or if Rex can't
-confirm either. Closing the only pane of the last tab also closes the
-session, unless it is the host's only session. One **Undo Close** restores
-what you closed, including the running programs. Typing `exit` in the last
-shell also removes the emptied session (with the same only-session exception),
-but doesn't put anything on the undo stack. If Rex may still hold an earlier
-close from this window in that session, cleanup waits for the hold to expire
-and checks again. A detached program is still running even if it has no tab;
-`exit` in the last visible shell leaves that program and its session alone.
-Explicitly closing an empty session asks first: Rex cannot restore it or the
-panes it still holds.
+a minute. Closing a populated session needs no confirmation. Explicitly
+closing an empty session asks first: Rex cannot restore it or the panes it
+still holds.
+
+In **Settings > Interface > Closing tabs**, use **Closing last tab** to
+choose what happens when you close the last tab, close its only pane, or its
+program exits:
+
+- **Close session** (default) normally closes the session too. The app keeps
+  the session if it is the host's only one or the checks find other work,
+  such as a detached pane. Another client can still add work after the last
+  check. When you type `exit` in the last shell, cleanup can wait for an
+  earlier **Undo Close** hold to expire.
+- **Keep session** closes only the selected tab or pane. Work outside that
+  target stays live. If no tabs remain, the session shows **New Tab** and
+  **Close Session**. The same empty stage appears when the last program
+  exits. Switching to **Keep session** also cancels pending automatic
+  session closes that the app has not submitted.
+
+**Undo Close** restores what you closed, including its running programs.
+A program exiting on its own does not add an undo entry.
+
+The `client.setting.interface.tab_closing.last_tab` action takes
+`close_session` or `keep_session` as its `value`. Omit `value` to switch to
+the other choice.
 
 ### Move Tab to New Window
 

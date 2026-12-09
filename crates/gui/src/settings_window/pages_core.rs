@@ -30,9 +30,9 @@ use crate::{
     settings::{
         CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, FONT_SIZE_STEP, FONT_SIZES, FontFace,
         FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor, IconStyle,
-        LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, OPACITY, PaneProgress, ShellIconTheme, SidebarTextSize, TAB_ICON_LIMIT,
-        TabIconColor, TerminalAnchoring, ToolbarBehavior, ToolbarLayout, pane_fade_at_stop, pane_fade_stop,
-        pane_fade_stops,
+        LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, LastTabClosing, OPACITY, PaneProgress, ShellIconTheme, SidebarTextSize,
+        TAB_ICON_LIMIT, TabIconColor, TerminalAnchoring, ToolbarBehavior, ToolbarLayout, pane_fade_at_stop,
+        pane_fade_stop, pane_fade_stops,
     },
     settings::{MinimizedFloatCorner, RenderBoldItalic, Settings, SidebarSwipeMode, TerminalFontWeight},
     shell_command::parse_startup_command,
@@ -436,6 +436,31 @@ impl SettingsWindow {
             .into_any_element(),
         ];
         col = col.child(kit::section_heading("Toolbar", true, theme)).child(kit::card(theme, toolbar_rows));
+
+        let last_tab_opts: Vec<(&str, bool)> =
+            LastTabClosing::ALL.iter().map(|&s| (s.label(), s == self.data.last_tab_closing)).collect();
+        col = col.child(kit::section_heading("Closing tabs", true, theme)).child(kit::card(
+            theme,
+            vec![
+                self.row(
+                    "Closing last tab",
+                    Some(super::search::LAST_TAB_CLOSING_HELP),
+                    kit::segmented(
+                        "if-last-tab-closing",
+                        "Closing last tab",
+                        &last_tab_opts,
+                        theme,
+                        Some(&self.primary_focus("Closing last tab", "if-last-tab-closing", cx)),
+                        cx.listener(|sw, &idx, _, cx| {
+                            sw.data.last_tab_closing = LastTabClosing::ALL[idx];
+                            sw.save_and_notify(cx);
+                        }),
+                    ),
+                    theme,
+                )
+                .into_any_element(),
+            ],
+        ));
 
         // Panes section
         let ph_open = self.menu_is_open("if-pane-headers");

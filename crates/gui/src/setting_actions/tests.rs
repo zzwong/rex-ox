@@ -203,6 +203,7 @@ fn empty_arguments_cycle_through_distinct_choices_and_wrap() {
             keys.extend(match d.name {
                 "client.setting.interface.appearance.icon_style" => &["glass", "flat", "monochrome"][..],
                 "client.setting.interface.panes.progress" => &["off", "percentage", "always"],
+                LAST_TAB_CLOSING_ACTION => &["close_session", "keep_session"],
                 MINIMIZED_FLOAT_CORNER_ACTION => &["top_left", "top_right", "bottom_left", "bottom_right"],
                 "client.setting.terminal.links.handling" => &["ctrl_click", "click", "off"],
                 _ => &[],
@@ -284,6 +285,7 @@ const MAC: &[(&str, &str)] = &[
     ("client.setting.interface.tabs.color", "Use Color for Tab Icons"),
     ("client.setting.interface.tabs.shell_icon_theme", "Shell Icon Theme"),
     ("client.setting.interface.tabs.count", "Tab Icon Count"),
+    ("client.setting.interface.tab_closing.last_tab", "Last Tab Closing"),
     ("client.setting.interface.panes.density", "Pane Style"),
     ("client.setting.interface.panes.headers", "Pane Header Behavior"),
     ("client.setting.interface.window.sidebar_text_size", "Sidebar Text Size"),
@@ -1103,6 +1105,41 @@ fn a_small_choice_is_a_row_per_value_with_the_current_one_ticked() {
         assert_eq!(keys, values, "{}", d.name);
         let ticked = d.rows(&Keymap::default(), &Settings::default()).iter().filter(|i| i.current).count();
         assert_eq!(ticked, 1, "{}", d.name);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn last_tab_closing_action_offers_both_behaviors() {
+    use crate::settings::LastTabClosing::{CloseSession, KeepSession};
+
+    let name = LAST_TAB_CLOSING_ACTION;
+    let actions = crate::actions::ClientActions::new();
+    assert_eq!(actions.entry(name).unwrap().scope, Scope::App);
+    let d = find(name).unwrap();
+    assert_eq!(d.schema()["properties"]["value"]["enum"], json!(["close_session", "keep_session"]));
+    let mut s = Settings::default();
+    for (key, expected) in [("keep_session", KeepSession), ("close_session", CloseSession)] {
+        let value = json!(key);
+        assert_eq!(
+            actions.command(name, Some(&json!({"value": key}))),
+            Some(Command::Setting(name, Some(value.clone())))
+        );
+        d.apply(&mut s, Some(&value)).unwrap();
+        assert_eq!(s.last_tab_closing, expected);
+        let picks: Vec<_> = d.values(&s).into_iter().map(|i| (i.title, i.current)).collect();
+        assert_eq!(
+            picks,
+            [
+                ("Close session".to_owned(), expected == CloseSession),
+                ("Keep session".to_owned(), expected == KeepSession)
+            ]
+        );
+    }
+    assert_eq!(actions.command(name, Some(&json!({"value": "unknown"}))), None);
+    assert_eq!(actions.command(name, None), Some(Command::Setting(name, None)));
+    for expected in [KeepSession, CloseSession] {
+        d.apply(&mut s, None).unwrap();
+        assert_eq!(s.last_tab_closing, expected);
     }
 }
 
