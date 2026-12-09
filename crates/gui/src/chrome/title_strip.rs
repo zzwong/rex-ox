@@ -20,6 +20,7 @@ use crate::{
 /// the Above layout's toolbar as it grows out of it.
 pub const TITLE_H: f32 = 36.0;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn presenter_title_strip(
     title: SharedString,
     theme: &Theme,
