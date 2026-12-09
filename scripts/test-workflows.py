@@ -691,6 +691,10 @@ fi
         self.assertIn("steps.scope.outputs.scope != 'full'", text)
         self.assertIn("steps.scope.outputs.deps == 'false'", text)
 
+    # With eight or more CPUs, two CI steps run locally as two jobs each.
+    SPLIT = {"release-script-test": ["release-script-test:core", "release-script-test:install"],
+             "release-generations": ["release-generations:generations", "release-generations:enrollment"]}
+
     def test_local_and_ci_use_the_same_checks(self):
         checks = CI.read_text()
         foreground = re.findall(r'^        run: scripts/check\.sh (\S+)(?: "\$CHECK_SCOPE")?$', checks, re.M)
@@ -700,9 +704,14 @@ fi
             "native-cache-test", "signed-install", "package-repo-test", "release-generations", "linux-notices", "clippy",
             "atlas", "test",
         ])
+        split = [part for step in foreground + background for part in self.SPLIT.get(step, [step])]
+        for cpus, steps in ((4, foreground + background), (8, split), (32, split)):
+            with self.subTest(cpus=cpus):
+                result, _ = self.run_local_checks(cpus=cpus)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), steps)
         result, cargo = self.run_local_checks()
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), foreground + background)
         self.assertIn("clippy:fixture-target/clippy:fixture-target/clippy", cargo)
         self.assertIn("nextest:fixture-target:fixture-build", cargo)
         self.assertIn("scripts/check.sh", (ROOT / "AGENTS.md").read_text())
@@ -719,6 +728,26 @@ fi
                 else:
                     # A failure must not prevent collecting the offline test logs.
                     self.assertIn("==> release-generations", result.stdout)
+
+    def test_split_local_steps_run_every_program_once_and_report_failures(self):
+        for name, script in (("release-script-test:install", "scripts/test-install.py"),
+                             ("release-generations:generations", "scripts/test-release-generations.py"),
+                             ("release-generations:enrollment", "scripts/test-release-enrollment.py")):
+            with self.subTest(step=name):
+                result, _ = self.run_local_checks(cpus=32, fail_python=script)
+                self.assertEqual(result.returncode, 24, result.stdout)
+                self.assertIn(f"Check failed: {name} (exit 24).", result.stdout)
+        check = (ROOT / "scripts/check.sh").read_text()
+        steps = check.split("\nrun_step() {\n", 1)[1].split("\nstart_check() {\n", 1)[0]
+        def body(name):
+            return re.search(rf"(?ms)^        {re.escape(name)}\)\n?(.*?);;\n", steps).group(1)
+        together = body("release-script-test|release-script-test:core")
+        self.assertIn("if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi", together)
+        self.assertEqual(together.count("scripts/test-install.py"), 1)
+        self.assertIn("python3 -I -B scripts/test-install.py", body("release-script-test:install"))
+        both = body("release-generations")
+        self.assertIn(body("release-generations:generations").strip(), both)
+        self.assertIn(body("release-generations:enrollment").strip(), both)
 
     def test_scoped_local_checks_use_the_ci_steps(self):
         for scope, steps, commands in (
@@ -760,7 +789,7 @@ fi
                          "        if: steps.scope.outputs.replay == 'true'\n"
                          "        run: sh scripts/verify-vendor-replay.sh --fetch\n")
 
-    def run_local_checks(self, fail="", args=()):
+    def run_local_checks(self, fail="", args=(), cpus=4, fail_python=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             mock_bin = root / "bin"
@@ -771,9 +800,13 @@ fi
             python = mock_bin / "python3"
             python.write_text('''#!/bin/sh
 if [ "$3" = scripts/make-release-installer.py ]; then exec "$REAL_PYTHON" "$@"; fi
+if [ -n "$FAIL_PYTHON" ] && [ "$3" = "$FAIL_PYTHON" ]; then exit 24; fi
 exit 0
 ''')
             python.chmod(0o755)
+            nproc = mock_bin / "nproc"
+            nproc.write_text(f"#!/bin/sh\necho {cpus}\n")
+            nproc.chmod(0o755)
             bash = mock_bin / "bash"
             bash.write_text('''#!/bin/sh
 case "$1" in scripts/test-linux-runtime-inputs.sh|scripts/test-linux-deb-qualification.sh) exit 0 ;; esac
@@ -796,7 +829,8 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
             cargo.chmod(0o755)
             log = root / "cargo.log"
             env = {
-                "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log), "FAIL_CARGO": fail, "TREE": str(tree),
+                "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log), "FAIL_CARGO": fail,
+                "FAIL_PYTHON": fail_python, "TREE": str(tree),
                 "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build", "REAL_PYTHON": sys.executable,
             }
             result = run([str(ROOT / "scripts/check.sh"), *args], env, inherit=True, cwd=root, text=True,

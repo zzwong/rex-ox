@@ -44,7 +44,7 @@ run_step() {
         scope-inputs) python3 -I -B scripts/test-ci-inputs.py ;;
         build-cache-test) sh scripts/test-build-cache.sh ;;
         ci-script-test) sh scripts/test-ci.sh ;;
-        release-script-test)
+        release-script-test|release-script-test:core)
             for script in scripts/release/*.sh; do bash -n "$script"; done
             python3 -I -B scripts/test-package-cache.py
             python3 -I -B scripts/test-release-manifest.py
@@ -66,11 +66,12 @@ run_step() {
             python3 -I -B scripts/test-nixos-release.py
             check_release_installer
             sh scripts/test-install-release.sh
-            python3 -I -B scripts/test-install.py
+            if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi
             python3 -I -B scripts/test-release-bootstrap.py
             python3 -I -B scripts/test-workflows.py
             python3 -I -B scripts/test-maintainer-release.py
             ;;
+        release-script-test:install) python3 -I -B scripts/test-install.py ;;
         package-repo-test) python3 -I -B scripts/test-package-repo.py ;;
         release-installer-drift) check_release_installer ;;
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
@@ -82,6 +83,11 @@ run_step() {
             python3 -I -B scripts/test-release-enrollment.py
             python3 -I -B scripts/test-release-update.py
             ;;
+        release-generations:generations)
+            python3 -I -B scripts/test-release-generations.py
+            python3 -I -B scripts/test-release-update.py
+            ;;
+        release-generations:enrollment) python3 -I -B scripts/test-release-enrollment.py ;;
         linux-notices) python3 -I -B scripts/test-linux-notices.py ;;
         clippy) cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings ;;
         atlas) cargo test "${test_args[@]}" -p rex-gui --features terminal-bench-atlas --test atlas_stats ;;
@@ -151,8 +157,16 @@ run_local() {
     pids=() names=()
     CARGO_TARGET_DIR="$clippy_target" CARGO_BUILD_BUILD_DIR="$clippy_target" start_check clippy "$scope"
     if [[ $scope == full ]]; then
-        for step in lab-tests build-cache-test ci-script-test release-script-test native-cache-test \
-            signed-install package-repo-test release-generations linux-notices; do
+        # The installer tests and the enrollment suite are the two longest
+        # script programs. With spare CPUs, each runs as its own job instead
+        # of after the programs it shares a CI step with.
+        local -a release_steps=(release-script-test release-generations)
+        if (($(nproc) >= 8)); then
+            release_steps=(release-script-test:core release-script-test:install
+                release-generations:generations release-generations:enrollment)
+        fi
+        for step in lab-tests build-cache-test ci-script-test "${release_steps[@]}" native-cache-test \
+            signed-install package-repo-test linux-notices; do
             start_check "$step"
         done
     fi

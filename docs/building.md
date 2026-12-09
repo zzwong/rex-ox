@@ -140,9 +140,13 @@ The script runs the CI build checks, including formatting, the lab and
 release script tests, clippy, the atlas test, and the workspace tests. It
 uses Cargo's incremental builds. Clippy runs beside the tests in
 `target/clippy/` (about 2 GiB); with `CARGO_TARGET_DIR` set, it uses a
-`clippy/` subdirectory there instead. Use `CARGO_BUILD_JOBS` to limit jobs
-per build on a shared or low-memory machine. To use the optional caches for
-one run:
+`clippy/` subdirectory there instead. The script tests run beside both.
+With eight or more CPUs (as `nproc` reports), the installer tests, the
+generation tests and the enrollment tests each run as their own job, and
+their logs appear as `release-script-test:install`,
+`release-generations:generations` and `release-generations:enrollment`.
+Use `CARGO_BUILD_JOBS` to limit jobs per build on a shared or low-memory
+machine. To use the optional caches for one run:
 
 ```sh
 scripts/build-cache.sh run --ensure --kache -- scripts/check.sh
