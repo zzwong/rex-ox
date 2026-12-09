@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Sidebar tab hover cards show live program status and nested tasks by pane. Panes without reports still show the program and working directory.
 - Install or upgrade both clients with the one-line installer in the README.
 - The one-line installer uses native packages on AArch64 Ubuntu, Debian, and Fedora. Fedora Atomic and older AArch64 releases without a native package still use a per-user tarball.
 - Program icons use wide, rounded tiles in tabs, the sidebar, pane headers and **Go to Anything**. **Use color for tab icons** gives each program its own gradient and switches to a neutral tile when color is off. Rex Ox recognizes 126 more terminal programs.
@@ -17,6 +18,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Toolbar tab cards and the Activity card no longer open offset from their tab or row in unmaximized windows.
 - The exact-tag installer can install a fresh tarball on Fedora beside an empty dpkg database. It refuses to install if a system package owns `rex-gui` or `rex-tui`.
 
 ## [1.1.0] - 2026-12-08

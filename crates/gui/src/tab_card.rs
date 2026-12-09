@@ -1,14 +1,13 @@
-//! The card a tab shows under the pointer: its title, then a line for each of
-//! its panes, in the order its icons take. A line says what the pane runs and
-//! where, from what the window already knows: the pane's foreground process
-//! and the directory its shell is in. Nothing here reads from the server.
+//! The pane lines of a tab's hover card follow its icon order. They use the
+//! foreground process and working directory the window already knows.
 
 use gpui_kit::SharedString;
 use gpui_kit::{prelude::*, *};
-use rex_core::session;
+use rex_core::{block_view::View, session};
 
 use crate::{
     activity::{Activity, Record, TabMark, Terminal},
+    block_view::{Presentation, presentation},
     dirs,
     sidebar::{CachedTab, SessionTabsState},
     theme::Theme,
@@ -33,6 +32,42 @@ pub(crate) enum Source {
     Session { session: SharedString, window: SharedString },
     /// A tab on another host: only what that host's snapshot holds.
     Host { host: SharedString, session: SharedString, window: SharedString },
+}
+
+impl Source {
+    fn cached<'a>(&self, ws: &'a Workspace) -> Option<(&'a CachedTab, &'a Activity)> {
+        match self {
+            Self::Live { .. } => None,
+            Self::Session { session, window } => {
+                let SessionTabsState::Loaded { tabs, .. } = ws.sidebar_state.tabs_of(session)? else { return None };
+                Some((tabs.iter().find(|t| t.id == window.as_ref())?, &ws.activity))
+            }
+            Self::Host { host, session, window } => ws.observed_tab(host, session, window),
+        }
+    }
+}
+
+pub(crate) struct Pane<'a> {
+    pub terminal: Option<&'a Terminal>,
+    pub title: String,
+    pub focus: IconFocus,
+    /// False for a stale focused pane, which the pane card lists ahead of the tab's panes.
+    pub in_tab: bool,
+    view: View,
+    mark: Option<TabMark>,
+}
+
+impl Pane<'_> {
+    pub(crate) fn line(&self, ws: &Workspace, theme: &Theme) -> tooltip::Line {
+        let (text, dir) = pane_text(self.terminal, (self.view != View::Terminal).then(|| self.title.clone()));
+        tooltip::Line {
+            icon: ws.tab_card_icon(self.mark.as_ref(), self.focus, theme),
+            text: text.into(),
+            detail: dir.map(Into::into),
+            progress: None,
+            soft: false,
+        }
+    }
 }
 
 /// An Activity row as its card names it: the tab's name, the program's
@@ -87,27 +122,6 @@ pub(crate) fn pane_text(terminal: Option<&Terminal>, pane_name: Option<String>) 
 }
 
 impl Workspace {
-    /// The lines of a tab's card, read from what the window knows when the
-    /// card is about to draw.
-    pub(crate) fn tab_card_lines(&self, tab: &Tab, theme: &Theme) -> Vec<tooltip::Line> {
-        match &tab.source {
-            Source::Live { window } => self.live_tab_lines(window, theme),
-            Source::Session { session, window } => self
-                .sidebar_state
-                .tabs_of(session)
-                .and_then(|state| match state {
-                    SessionTabsState::Loaded { tabs, .. } => tabs.iter().find(|t| t.id == window.as_ref()),
-                    _ => None,
-                })
-                .map(|cached| self.cached_tab_lines(cached, &self.activity, theme))
-                .unwrap_or_default(),
-            Source::Host { host, session, window } => self
-                .observed_tab(host, session, window)
-                .map(|(cached, activity)| self.cached_tab_lines(cached, activity, theme))
-                .unwrap_or_default(),
-        }
-    }
-
     /// The lines of an Activity row's card: the process with its progress,
     /// the message and the directory, sharing the tab card's look.
     pub(crate) fn activity_card_lines(&self, row: &ActivityRow, theme: &Theme) -> Vec<tooltip::Line> {
@@ -154,8 +168,46 @@ impl Workspace {
         IconFocus { tab_active: false, pane_focused }
     }
 
-    /// The panes of a tab of the session on screen, from the view's blocks.
-    fn live_tab_lines(&self, window: &str, theme: &Theme) -> Vec<tooltip::Line> {
+    pub(crate) fn toolbar_tab_lines(&self, window: &str, theme: &Theme) -> Vec<tooltip::Line> {
+        self.live_tab_panes(window).iter().map(|pane| pane.line(self, theme)).collect()
+    }
+
+    /// A tab may belong to the live view or to a different session or host.
+    pub(crate) fn tab_panes(&self, source: &Source) -> Vec<Pane<'_>> {
+        if let Source::Live { window } = source {
+            return self.live_tab_panes(window);
+        }
+        let Some((tab, activity)) = source.cached(self) else { return Vec::new() };
+        let focused = tab.focused_block_id.as_deref();
+        let ids: Vec<&str> = tab.blocks.iter().map(String::as_str).collect();
+        let live_focus = focused.filter(|id| ids.contains(id));
+        pane_order(focused, ids.iter().copied())
+            .into_iter()
+            .map(|block| {
+                let kind = tab.flavors.get(block).map(String::as_str);
+                let Presentation { view, mut title, .. } =
+                    presentation(kind, tab.labels.get(block).map(String::as_str));
+                let terminal = activity.terminals.get(block);
+                let mark = match view {
+                    View::Terminal => {
+                        title = tab.terminal_name(block, activity, self.settings.prefer_generated).unwrap_or(title);
+                        terminal.and_then(|_| activity.tab_mark(block))
+                    }
+                    view => Some(TabMark::Block(view)),
+                };
+                Pane {
+                    mark,
+                    title,
+                    view,
+                    terminal,
+                    focus: IconFocus { tab_active: false, pane_focused: Some(block) == live_focus },
+                    in_tab: ids.contains(&block),
+                }
+            })
+            .collect()
+    }
+
+    fn live_tab_panes(&self, window: &str) -> Vec<Pane<'_>> {
         let Some(w) = session::windows(self.snapshot().raw()).find(|w| w["window_id"].as_str() == Some(window)) else {
             return Vec::new();
         };
@@ -163,59 +215,20 @@ impl Workspace {
         let tab_active = self.stage_tab().and_then(|tab| tab.id()) == Some(window);
         let blocks: Vec<&str> = session::window_blocks(w).filter_map(|b| b["block_id"].as_str()).collect();
         let live_focus = focused.filter(|id| !id.is_empty() && blocks.contains(id));
-        pane_order(focused, blocks)
+        pane_order(focused, blocks.iter().copied())
             .into_iter()
             .map(|block| {
-                let presentation = self.block_presentation(block);
-                let pane_name =
-                    (presentation.view != rex_core::block_view::View::Terminal).then_some(presentation.title);
-                let (text, dir) = pane_text(self.activity.terminals.get(block), pane_name);
-                let focus = IconFocus { tab_active, pane_focused: Some(block) == live_focus };
-                self.card_line(self.pane_tab_mark(block), text, dir, focus, theme)
+                let Presentation { view, title, .. } = self.block_presentation(block);
+                Pane {
+                    mark: self.pane_tab_mark(block),
+                    title,
+                    view,
+                    terminal: self.activity.terminals.get(block),
+                    focus: IconFocus { tab_active, pane_focused: Some(block) == live_focus },
+                    in_tab: blocks.contains(&block),
+                }
             })
             .collect()
-    }
-
-    /// The panes of a tab the sidebar holds for another session or host.
-    fn cached_tab_lines(&self, tab: &CachedTab, activity: &Activity, theme: &Theme) -> Vec<tooltip::Line> {
-        let ids: Vec<&str> = tab.blocks.iter().map(String::as_str).collect();
-        let focused = tab.focused_block_id.as_deref().filter(|id| ids.contains(id));
-        pane_order(tab.focused_block_id.as_deref(), ids)
-            .into_iter()
-            .map(|block| {
-                let presentation = rex_core::block_view::presentation(
-                    tab.flavors.get(block).map(String::as_str),
-                    tab.labels.get(block).map(String::as_str),
-                );
-                let terminal = activity.terminals.get(block);
-                let mark = match presentation.view {
-                    rex_core::block_view::View::Terminal => terminal.and_then(|_| activity.tab_mark(block)),
-                    view => Some(TabMark::Block(view)),
-                };
-                let pane_name =
-                    (presentation.view != rex_core::block_view::View::Terminal).then_some(presentation.title);
-                let (text, dir) = pane_text(terminal, pane_name);
-                let focus = IconFocus { tab_active: false, pane_focused: Some(block) == focused };
-                self.card_line(mark, text, dir, focus, theme)
-            })
-            .collect()
-    }
-
-    fn card_line(
-        &self,
-        mark: Option<TabMark>,
-        text: String,
-        dir: Option<String>,
-        focus: IconFocus,
-        theme: &Theme,
-    ) -> tooltip::Line {
-        tooltip::Line {
-            icon: self.tab_card_icon(mark.as_ref(), focus, theme),
-            text: text.into(),
-            detail: dir.map(Into::into),
-            progress: None,
-            soft: false,
-        }
     }
 }
 
@@ -244,6 +257,7 @@ mod tests {
             kind: None,
             progress,
             app: None,
+            reported_app: None,
             title: None,
             msg: msg.map(str::to_owned),
             owner: None,

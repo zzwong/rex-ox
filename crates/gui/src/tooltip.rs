@@ -78,6 +78,35 @@ pub(crate) fn place(anchor: Bounds<Pixels>, size: Size<Pixels>, stage: Bounds<Pi
     Placement { origin, side }
 }
 
+/// Places an interactive sidebar card beside its row, aligned at the top.
+pub(crate) fn sidebar_card_bounds(
+    anchor: Bounds<Pixels>,
+    preferred: Size<Pixels>,
+    stage: Bounds<Pixels>,
+    side: Side,
+) -> Bounds<Pixels> {
+    let room = (stage.right() - anchor.right()).max(anchor.left() - stage.left()) - px(EDGE + GAP);
+    let width = preferred.width.min(room.max(px(180.0))).min((stage.size.width - px(2.0 * EDGE)).max(px(0.0)));
+    let height = preferred.height.min((stage.size.height - px(2.0 * EDGE)).max(px(0.0)));
+    let size = size(width, height);
+    let origin = place(anchor, size, stage, side).origin;
+    let y =
+        anchor.top().clamp(stage.top() + px(EDGE), (stage.bottom() - height - px(EDGE)).max(stage.top() + px(EDGE)));
+    Bounds { origin: point(origin.x, y), size }
+}
+
+/// The short gap is passable only where the row and card face one another.
+pub(crate) fn sidebar_card_contains(anchor: Bounds<Pixels>, card: Bounds<Pixels>, p: Point<Pixels>) -> bool {
+    if anchor.contains(&p) || card.contains(&p) {
+        return true;
+    }
+    let (left, right) = if anchor.left() < card.left() { (anchor, card) } else { (card, anchor) };
+    p.x >= left.right()
+        && p.x <= right.left()
+        && p.y >= left.top().max(right.top())
+        && p.y < left.bottom().min(right.bottom())
+}
+
 /// The colours a tooltip draws its ground and edge in.
 #[derive(Clone, Copy)]
 pub(crate) struct Colors {
@@ -96,7 +125,8 @@ impl Colors {
 #[derive(Clone)]
 pub(crate) enum Body {
     Text { label: SharedString, hint: Option<SharedString> },
-    Tab(crate::tab_card::Tab),
+    ToolbarTab { title: SharedString, window: SharedString },
+    SidebarTab(crate::tab_card::Tab),
     Activity(crate::tab_card::ActivityRow),
 }
 
@@ -114,12 +144,22 @@ pub(crate) struct Hover {
 pub(crate) struct Shown {
     pub hover: Hover,
     pub at: Instant,
+    pub sidebar: Option<SidebarTip>,
+}
+
+pub(crate) type MeasuredAnchor = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+pub(crate) struct SidebarTip {
+    /// The row reports its clipped bounds during prepaint, even after hover-out.
+    pub anchor: MeasuredAnchor,
+    pub card: Option<Bounds<Pixels>>,
+    pub button_tip: Option<(Hover, Instant)>,
 }
 
 impl Shown {
     /// Whether this is a tab's card rather than a one-line tooltip.
     pub(crate) fn is_card(&self) -> bool {
-        matches!(self.hover.body, Body::Tab(_) | Body::Activity(_))
+        matches!(self.hover.body, Body::ToolbarTab { .. } | Body::SidebarTab(_) | Body::Activity(_))
     }
 }
 
@@ -155,16 +195,15 @@ pub(crate) fn hovered() -> Option<Hover> {
 fn wrapper(
     element: impl IntoElement + 'static,
     key: SharedString,
+    measure: Option<MeasuredAnchor>,
     hovered_with: impl Fn(Bounds<Pixels>, bool) + 'static,
 ) -> Stateful<Div> {
-    let bounds = Rc::new(Cell::new(None));
+    let bounds = measure.unwrap_or_default();
     let measured = bounds.clone();
     div()
         .flex_shrink_0()
-        .on_children_prepainted(move |children, _, _| {
-            if let Some(b) = children.first() {
-                measured.set(Some(*b));
-            }
+        .on_children_prepainted(move |children, window, _| {
+            measured.set(visible_anchor(&children, window));
         })
         .child(element)
         .id(SharedString::from(format!("tip:{key}")))
@@ -181,6 +220,15 @@ fn wrapper(
         })
 }
 
+fn visible_anchor(children: &[Bounds<Pixels>], window: &Window) -> Option<Bounds<Pixels>> {
+    clipped_anchor(*children.first()?, window.content_mask().bounds)
+}
+
+fn clipped_anchor(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let bounds = bounds.intersect(&mask);
+    (!bounds.is_empty()).then_some(bounds)
+}
+
 /// Wraps `element` so its tooltip is anchored to it: `label` with the keys
 /// that do the same, on `side` of the control.
 pub(crate) fn anchor(
@@ -193,27 +241,31 @@ pub(crate) fn anchor(
 ) -> Stateful<Div> {
     let key: SharedString = key.into();
     let body = Body::Text { label: label.into(), hint: hint.map(Into::into) };
-    let colors = Colors::of(theme);
-    let on_hover_key = key.clone();
-    let tooltip_key = key.clone();
-    wrapper(element, key, move |bounds, is_hovered| {
-        if is_hovered {
-            set_hovered(Hover { key: tooltip_key.to_string(), bounds, body: body.clone(), side, colors });
-        } else {
-            forget(&on_hover_key);
-        }
-    })
+    anchor_card(element, key, body, side, theme, None)
 }
 
-/// Wraps a tab's row or chip so its card is anchored to it.
+/// Anchors a pane card to a toolbar tab.
 pub(crate) fn anchor_tab(
+    element: impl IntoElement + 'static,
+    key: impl Into<SharedString>,
+    title: SharedString,
+    window: SharedString,
+    side: Side,
+    theme: &Theme,
+) -> Stateful<Div> {
+    anchor_card(element, key, Body::ToolbarTab { title, window }, side, theme, None)
+}
+
+/// Wraps a sidebar row that can show a pane's live program reports.
+pub(crate) fn anchor_sidebar_tab(
     element: impl IntoElement + 'static,
     key: impl Into<SharedString>,
     tab: crate::tab_card::Tab,
     side: Side,
     theme: &Theme,
+    measured: Option<MeasuredAnchor>,
 ) -> Stateful<Div> {
-    anchor_card(element, key, Body::Tab(tab), side, theme)
+    anchor_card(element, key, Body::SidebarTab(tab), side, theme, measured)
 }
 
 /// Wraps an Activity row so its card is anchored to it, with the same delay
@@ -225,7 +277,7 @@ pub(crate) fn anchor_activity(
     side: Side,
     theme: &Theme,
 ) -> Stateful<Div> {
-    anchor_card(element, key, Body::Activity(row), side, theme)
+    anchor_card(element, key, Body::Activity(row), side, theme, None)
 }
 
 fn anchor_card(
@@ -234,12 +286,13 @@ fn anchor_card(
     body: Body,
     side: Side,
     theme: &Theme,
+    measure: Option<MeasuredAnchor>,
 ) -> Stateful<Div> {
     let key: SharedString = key.into();
     let colors = Colors::of(theme);
     let on_hover_key = key.clone();
     let tooltip_key = key.clone();
-    wrapper(element, key, move |bounds, is_hovered| {
+    wrapper(element, key, measure, move |bounds, is_hovered| {
         if is_hovered {
             set_hovered(Hover { key: tooltip_key.to_string(), bounds, body: body.clone(), side, colors });
         } else {
@@ -333,7 +386,7 @@ pub(crate) struct List {
 const LIST_PAD_X: f32 = 10.0;
 const LIST_PAD_Y: f32 = 8.0;
 const LIST_TITLE_H: f32 = 19.0;
-const LIST_LINE_H: f32 = 19.0;
+pub(crate) const LIST_LINE_H: f32 = 19.0;
 pub(crate) const LIST_ICON_HEIGHT: f32 = 16.0;
 const LIST_GAP: f32 = 7.0;
 const LIST_TITLE_SIZE: f32 = 12.5;
@@ -345,6 +398,7 @@ const LIST_PIE: f32 = 14.0;
 /// Room for a shaped width and the box that draws it to differ by a hair.
 const LIST_SLACK: f32 = 2.0;
 const LIST_BORDER: f32 = 1.0;
+pub(crate) const LIST_VERTICAL_INSET: Pixels = px(2.0 * (LIST_PAD_Y + LIST_BORDER));
 
 impl List {
     pub(crate) fn new(title: SharedString, lines: Vec<Line>, show: f32, theme: &Theme, window: &mut Window) -> Self {
@@ -370,15 +424,14 @@ impl List {
             }
             widest = widest.max(w);
         }
-        let h = 2.0 * (LIST_PAD_Y + LIST_BORDER) + LIST_TITLE_H + lines.len() as f32 * LIST_LINE_H;
+        let h = LIST_VERTICAL_INSET + px(LIST_TITLE_H + lines.len() as f32 * LIST_LINE_H);
         let w = 2.0 * (LIST_PAD_X + LIST_BORDER) + widest + LIST_SLACK;
-        Self { title, lines, size: size(px(w), px(h)) }
+        Self { title, lines, size: size(px(w), h) }
     }
 
     /// The card itself, with its top left corner at `origin`.
     pub(crate) fn element(self, origin: Point<Pixels>, show: f32, theme: &Theme) -> AnyElement {
         let text = alpha(theme.text, show);
-        let muted = alpha(theme.muted, show);
         let title = div()
             .h(px(LIST_TITLE_H))
             .flex()
@@ -388,40 +441,45 @@ impl List {
             .text_color(text)
             .whitespace_nowrap()
             .child(self.title);
-        let lines = self.lines.into_iter().map(move |line| {
-            let ink = if line.soft { muted } else { text };
-            div()
-                .h(px(LIST_LINE_H))
-                .flex()
-                .items_center()
-                .gap(px(LIST_GAP))
-                .text_size(px(LIST_SIZE))
-                .child({
-                    let icon = crate::marks::tile_paint::dimensions(LIST_ICON_HEIGHT);
-                    div().w(icon.width).h(icon.height).flex_shrink_0().opacity(show).child(line.icon)
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(LIST_GAP))
-                        .child(div().flex_shrink_0().whitespace_nowrap().text_color(ink).child(line.text))
-                        .children(line.detail.map(|detail| div().min_w_0().truncate().text_color(muted).child(detail))),
-                )
-                .children(line.progress.map(|percent| {
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(LIST_PROGRESS_GAP))
-                        .text_color(muted)
-                        .child(format!("{percent}%"))
-                        .child(crate::chrome::progress_pie(f32::from(percent) / 100.0, color(theme.ok)))
-                }))
-        });
+        let lines = self.lines.into_iter().map(|line| line.element(show, theme));
         list_surface(origin, self.size, show, theme).child(title).children(lines).into_any_element()
+    }
+}
+
+impl Line {
+    pub(crate) fn element(self, show: f32, theme: &Theme) -> Div {
+        let muted = alpha(theme.muted, show);
+        let ink = if self.soft { muted } else { alpha(theme.text, show) };
+        div()
+            .h(px(LIST_LINE_H))
+            .flex()
+            .items_center()
+            .gap(px(LIST_GAP))
+            .text_size(px(LIST_SIZE))
+            .child({
+                let icon = crate::marks::tile_paint::dimensions(LIST_ICON_HEIGHT);
+                div().w(icon.width).h(icon.height).flex_shrink_0().opacity(show).child(self.icon)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(LIST_GAP))
+                    .child(div().flex_shrink_0().max_w_full().truncate().text_color(ink).child(self.text))
+                    .children(self.detail.map(|detail| div().min_w_0().truncate().text_color(muted).child(detail))),
+            )
+            .children(self.progress.map(|percent| {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(LIST_PROGRESS_GAP))
+                    .text_color(muted)
+                    .child(format!("{percent}%"))
+                    .child(crate::chrome::progress_pie(f32::from(percent) / 100.0, color(theme.ok)))
+            }))
     }
 }
 
@@ -466,7 +524,7 @@ pub(crate) fn list_card(
 ) -> AnyElement {
     let card = List::new(title.into(), lines, show, theme, window);
     let placed = place(anchor, card.size, stage, side);
-    card.element(placed.origin, show, theme)
+    card.element(placed.origin - stage.origin, show, theme)
 }
 
 /// Fades a tooltip in over its first moment.
@@ -481,10 +539,45 @@ pub(crate) fn show_for(rest: f32, motion: crate::motion::Style) -> Option<f32> {
 mod tests {
     use gpui_kit::{Bounds, Pixels, point, px, size};
 
-    use super::{Side, place};
+    use super::{Side, clipped_anchor, place, sidebar_card_bounds, sidebar_card_contains};
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) }
+    }
+
+    #[test]
+    fn a_sidebar_card_stays_inside_the_window_and_bridges_the_gap_on_either_side() {
+        let stage = b(0.0, 0.0, 460.0, 320.0);
+        for (row, side, gap_x) in
+            [(b(8.0, 10.0, 180.0, 28.0), Side::Right, 190.0), (b(272.0, 10.0, 180.0, 28.0), Side::Left, 270.0)]
+        {
+            let bounds = sidebar_card_bounds(row, size(px(300.0), px(380.0)), stage, side);
+            assert!(stage.contains(&bounds.origin));
+            assert!(bounds.right() < stage.right() && bounds.bottom() < stage.bottom());
+            assert!(sidebar_card_contains(row, bounds, point(px(gap_x), px(20.0))));
+            assert!(!sidebar_card_contains(row, bounds, point(px(gap_x), px(45.0))));
+        }
+    }
+
+    #[test]
+    fn a_hover_in_an_inset_frame_hits_only_the_visible_part_of_its_anchor() {
+        let stage = b(21.0, 21.0, 460.0, 320.0);
+        let anchor = clipped_anchor(b(30.0, 23.0, 120.0, 30.0), b(21.0, 39.0, 460.0, 250.0)).unwrap();
+        assert!(anchor.contains(&point(px(70.0), px(45.0))));
+        assert!(!anchor.contains(&point(px(70.0), px(34.0))));
+        let tip = place(anchor, size(px(100.0), px(24.0)), stage, Side::Below);
+        assert_eq!(tip.origin, point(px(40.0), px(59.0)));
+        assert_eq!(tip.origin - stage.origin, point(px(19.0), px(38.0)));
+    }
+
+    #[test]
+    fn a_sidebar_card_tracks_a_row_in_an_inset_frame() {
+        let stage = b(20.0, 20.0, 460.0, 320.0);
+        let row = b(28.0, 30.0, 180.0, 28.0);
+        let card = sidebar_card_bounds(row, size(px(232.0), px(160.0)), stage, Side::Right);
+        assert_eq!(card.origin - stage.origin, point(px(194.0), px(10.0)));
+        assert!(sidebar_card_contains(row, card, point(px(210.0), px(40.0))));
+        assert!(sidebar_card_contains(row, card, point(px(220.0), px(70.0))));
     }
 
     #[test]

@@ -763,6 +763,7 @@ mod tests {
             kind: None,
             progress: None,
             app: None,
+            reported_app: None,
             title: None,
             msg: None,
             owner: None,

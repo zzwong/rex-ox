@@ -396,7 +396,7 @@ pub fn identify<'a>(front: &[Process], reports: impl IntoIterator<Item = Report<
 
 /// The program an `app` report names: the app IDs a program opts into
 /// first, then the original process and package names.
-fn reported_program(app: &str) -> Option<Program> {
+pub fn reported_program(app: &str) -> Option<Program> {
     Program::app_id(app).or_else(|| Program::named(app))
 }
 

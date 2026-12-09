@@ -87,6 +87,8 @@ mod switcher;
 mod tab_card;
 mod tab_menu;
 mod tab_status;
+mod tab_status_card;
+mod tab_status_tree;
 mod tailnet;
 mod term;
 #[cfg(feature = "terminal-bench")]

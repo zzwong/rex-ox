@@ -38,6 +38,8 @@ pub struct Record {
     pub kind: Option<String>,
     pub progress: Option<u8>,
     pub app: Option<String>,
+    /// Keep the reported ID so a tree can resolve inheritance from current ancestors.
+    pub(crate) reported_app: Option<String>,
     pub title: Option<String>,
     pub msg: Option<String>,
     /// The foreground process when the report arrived.
@@ -67,6 +69,7 @@ impl Record {
             kind: text("kind"),
             progress,
             app: text("effective_app").or_else(|| text("app")),
+            reported_app: text("app"),
             title: text("title"),
             msg: text("msg"),
             owner: Owner::parse(&v["owner"]),
