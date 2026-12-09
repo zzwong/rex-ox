@@ -617,9 +617,11 @@ It puts the launcher, icons and legal files under `~/.local/share` (or
 installer. Choose different roots, or back up and move that install
 first. See [Check install ownership](building.md#check-install-ownership).
 
-Keep the installer from the exact tag you installed or tried to install.
-Use the original bin and data roots. Check status first. Run recovery only
-if the first install stopped after preparation:
+Keep the installer you installed with, even if the install stopped
+partway, and use the original bin and data roots. After an update, use
+the installer you updated with instead, as described in
+[Update an exact-tag install](#update-an-exact-tag-install). Check status
+first. Run recovery only if the first install stopped after preparation:
 
 ```sh
 sh install-release.sh --status
@@ -646,13 +648,17 @@ sh install-release.sh --update
 Without a tag, `--update` reads the latest release from the GitHub API.
 To choose a release, pass its tag: `--update vX.Y.Z`. The installer checks
 for Cosign and `cryptography` before it downloads anything. It verifies
-the new manifest the same way as a fresh install, then checks the package
-digest, the glibc floor and both clients' `--version` output. It installs
-the new release beside the selected one and then switches to it.
+the new manifest the same way as a fresh install and checks its glibc
+floor. Then it downloads the package, checks its digest and runs both
+clients with `--version`. It installs the new release beside the selected
+one and then switches to it.
 
 The installer refuses a release that is not newer than the newest release
-this install has verified, including one you rolled back from. If the
-release is already selected, nothing changes.
+selected at these roots, including one you rolled back from. An
+interrupted update that you stop with `--rollback` also counts. A run
+that stops before it starts switching does not: it has only downloaded
+and checked the release, and `--update` can use that copy. If the release
+is already selected, nothing changes.
 
 Close and reopen both clients to try the new release. Then keep it or
 switch back to the previous release:
@@ -662,6 +668,7 @@ sh install-release.sh --confirm
 sh install-release.sh --rollback
 ```
 
+Until you run one of them, `--update` refuses to start another update.
 Neither command needs Cosign or a network connection. `--rollback` also
 works after `--confirm`, until the next update. It does not restore
 settings or session state. If the disk is too full to switch back,
@@ -673,10 +680,13 @@ interrupted. Run `--recover` to finish it, or `--rollback` to keep the
 earlier release. `--update` does not start another update until you do.
 
 Each install keeps the recovery script its first installer wrote in
-`.rex-ox-releases-v1`. The scripts from the `v1.1.0` and `v1.2.0`
-installers cannot read an install after an update. They stop without
-changing it. Use the newer installer for `--status`, `--confirm`,
-`--rollback` and `--recover`.
+`.rex-ox-releases-v1`. The `v1.1.0` and `v1.2.0` installers, and the
+recovery scripts they wrote, cannot read an install after an update, even
+after `--rollback` to their own release. They stop without changing it.
+Use the installer you updated with for `--status`, `--confirm`,
+`--rollback` and `--recover`. After a rollback to 1.1.0 or 1.2.0,
+**About Rex Ox** in that version reports that it could not verify the
+install records.
 
 ### Verify a Sigstore release offline
 

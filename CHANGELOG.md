@@ -7,7 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
-- The exact-tag installer can update a tarball install in place: `sh install-release.sh --update` installs the latest release, or the tag you name, beside the current one. Then `--confirm` keeps it and `--rollback` switches back, both offline. Installs made with the `v1.1.0` and `v1.2.0` installers can update too. The installer needs Cosign v3.1.6 and Python `cryptography` to update, and refuses any release that is not newer than one the install has already verified.
+- The exact-tag installer can update a tarball install in place: `sh install-release.sh --update` installs the latest release, or the tag you name, beside the current one. Then `--confirm` keeps it and `--rollback` switches back, both offline. Installs made with the `v1.1.0` and `v1.2.0` installers can update too. The installer needs Cosign v3.1.6 and Python `cryptography` to update, and refuses any release that is not newer than one already selected at those roots.
 - **Start Server** in **Settings > Server** starts a stopped Rex server for This Computer after you confirm. It is offered only at the default socket after **Refresh** reports **No listener**, and only with a Rex build qualified for it (1.0.1, 1.0.2-preview.2 or 1.0.2-snapshot.3099). It never replaces anything already at the socket path.
 
 ### Changed

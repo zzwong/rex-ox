@@ -438,7 +438,8 @@ and receipts are still in place.
 Open **About Rex Ox** and look under **How to update**. The app checks the
 copy you opened, even if your shell finds a different copy first. Opening
 this window does not start a release check or change the install. If the
-app cannot identify the copy, use the original installer or package manager.
+app cannot identify the copy, use the installer you last installed or
+updated with, or your package manager.
 Automatic checks run separately and do not install releases. See
 [Update notices](desktop-app.md#update-notices) for details.
 
@@ -483,6 +484,9 @@ for comparison. It does not grant permission to change the install.
 script against its build inputs. The public build offers guidance only. If
 its first install stops after preparation, use the original installer with
 `--recover` and the same roots. There is no previous release to roll back to.
+After `install-release.sh --update`, the guidance names the installer
+command to confirm, roll back or finish the update. Run it with the
+installer you updated with.
 
 In a fixture build, `capabilities.recover` is true only when there is also
 an interrupted operation the verified script can finish with `--recover`.
