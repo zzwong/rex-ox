@@ -54,8 +54,13 @@ class FeedError(ValueError):
 def _request_deadline(seconds):
     # Socket timeouts alone allow slow DNS, headers or trickled body bytes to
     # consume the entire operation. The helper owns this timer on its main thread.
+    armed = True
+
     def expire(*_):
-        raise TimeoutError
+        # An alarm already pending when the request finished must not turn a
+        # completed download into a timeout.
+        if armed:
+            raise TimeoutError
 
     def rearm(seconds):
         if seconds <= 0:
@@ -67,6 +72,7 @@ def _request_deadline(seconds):
     try:
         yield rearm
     finally:
+        armed = False
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
 
@@ -229,6 +235,7 @@ class Feed:
         # after a fixed time that a slow but working link cannot meet.
         cap = None if output is None else time.monotonic() + ARCHIVE_SECONDS
         url = first
+        receiving = False
         try:
             for _ in range(MAX_REDIRECTS + 1):
                 parts = _url(url, first, asset=asset)
@@ -251,6 +258,7 @@ class Feed:
                             if output is None:
                                 return _body(reply, limit)
                             assert cap is not None  # set whenever output is
+                            receiving = True
                             sink = _Sink(output, lambda: rearm(min(cap - time.monotonic(), ARCHIVE_STALL_SECONDS)))
                             return _stream(reply, limit, sink, expect=sink.expect)
                         if reply.status in (301, 302, 303, 307, 308):
@@ -273,7 +281,8 @@ class Feed:
         except TimeoutError:
             raise FeedError("timed_out") from None
         except (http.client.RemoteDisconnected, ConnectionError):
-            raise FeedError("offline") from None
+            # The server was reachable; it dropped an archive it had started sending.
+            raise FeedError(invalid if receiving else "offline") from None
         except (ssl.SSLError, http.client.HTTPException, ValueError):
             raise FeedError(invalid) from None
         except OSError:

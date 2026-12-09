@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -151,17 +151,19 @@ const FAILED: &str = "Couldn't verify this release. Nothing was installed.";
 const TIMED_OUT: &str = "The check took too long. Try again.";
 
 /// Hold the next check until the feed's retry time, as a limited check would.
+/// A check holds this lock for at most its own deadline, so waiting is short.
 pub(super) fn defer_checks(retry_at: u64) {
-    if let Ok(mut retry_until) = RETRY_UNTIL.try_lock() {
-        *retry_until = Instant::now().checked_add(retry_delay(retry_at));
-    }
+    let mut retry_until = RETRY_UNTIL.lock().unwrap_or_else(PoisonError::into_inner);
+    let until = Instant::now().checked_add(retry_delay(retry_at));
+    *retry_until = (*retry_until).max(until);
 }
+
+/// A longer hold than this means a bad clock or reply; GitHub's own limits reset hourly.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60 * 60);
 
 fn retry_delay(retry_at: u64) -> Duration {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    // The feed can withhold releases, but a bad clock or malformed rate
-    // limit must not overflow a monotonic deadline.
-    Duration::from_secs(retry_at.saturating_sub(now).max(1))
+    Duration::from_secs(retry_at.saturating_sub(now).max(1)).min(MAX_RETRY_DELAY)
 }
 
 fn wait_message(delay: Duration) -> Outcome {
@@ -340,6 +342,16 @@ fn fixture_release() -> serde_json::Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn retry_hold_is_at_least_a_second_and_at_most_an_hour() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(retry_delay(0), Duration::from_secs(1));
+        assert_eq!(retry_delay(u64::MAX), MAX_RETRY_DELAY);
+        assert_eq!(retry_delay(now + 10 * 24 * 60 * 60), MAX_RETRY_DELAY);
+        let soon = retry_delay(now + 120);
+        assert!((Duration::from_secs(118)..=Duration::from_secs(120)).contains(&soon), "{soon:?}");
+    }
     use std::{
         fs,
         io::{Read, Write},

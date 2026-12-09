@@ -81,6 +81,22 @@ pub struct AboutWindow {
 
 type MutationDelivery = Box<dyn FnOnce(updates::apply::Result) + Send>;
 
+/// Runs one install or selection on its own thread. An install waits on the
+/// helper for as long as its download makes progress, which must not hold
+/// one of GPUI's few background executor threads.
+fn spawn_writer(
+    run: impl FnOnce(MutationDelivery) + Send + 'static,
+) -> futures::channel::oneshot::Receiver<updates::apply::Result> {
+    let (send, receive) = futures::channel::oneshot::channel();
+    // A failed spawn drops `send`, which the receiver reports as lost.
+    let _ = std::thread::Builder::new().name("rex-update-writer".into()).spawn(move || {
+        run(Box::new(move |result| {
+            let _ = send.send(result);
+        }));
+    });
+    receive
+}
+
 struct CheckTask {
     cancel: updates::Cancellation,
     _task: Task<()>,
@@ -268,17 +284,10 @@ impl AboutWindow {
         run: impl FnOnce(MutationDelivery) + Send + 'static,
     ) {
         self.mutation_message = message;
-        // Closing About does not kill a writer that may already have switched versions.
-        let (send, receive) = futures::channel::oneshot::channel();
-        cx.background_executor()
-            .spawn(async move {
-                run(Box::new(move |result| {
-                    let _ = send.send(result);
-                }));
-            })
-            .detach();
+        let receive = spawn_writer(run);
         self.mutation = Some(cx.spawn_in(window, async move |this, cx| {
-            let Ok(result) = receive.await else { return };
+            // A writer that panicked or never started may still have changed the install.
+            let result = receive.await.unwrap_or_else(|_| updates::apply::Result::lost());
             let _ = this.update_in(cx, |about, window, cx| {
                 about.mutation = None;
                 about.cancel_install = None;
@@ -709,6 +718,16 @@ impl AboutWindow {
             .child(CHANGELOG_LABEL)
             .child(sized(IconName::ArrowUpRight, 12.0).text_color(color(theme.accent)))
             .into_any_element()
+    }
+}
+
+impl Drop for AboutWindow {
+    /// A closed About cannot show the outcome, so stop a download it started.
+    /// The helper ignores this once it has begun switching versions.
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel_install {
+            cancel.cancel();
+        }
     }
 }
 
@@ -1322,6 +1341,38 @@ mod tests {
                 assert_eq!(about.install_progress_message(), None);
             })
             .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn writers_run_on_their_own_thread_and_a_lost_writer_reports_lost() {
+        let (name, ran) = std::sync::mpsc::channel();
+        let receive = spawn_writer(move |deliver| {
+            let _ = name.send(std::thread::current().name().map(str::to_owned));
+            deliver(updates::apply::Result::lost());
+        });
+        assert_eq!(ran.recv().unwrap().as_deref(), Some("rex-update-writer"));
+        assert!(futures::executor::block_on(receive).is_ok());
+        let dropped = spawn_writer(drop);
+        assert!(futures::executor::block_on(dropped).is_err());
+        let panicked = spawn_writer(|_| panic!("synthetic writer failure"));
+        assert!(futures::executor::block_on(panicked).is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn closing_about_cancels_its_download() {
+        let mut app = TestAppContext::single();
+        let cancel = updates::apply::CancelInstall::new().unwrap();
+        let handle = app.add_window(|window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            let mut about = AboutWindow::new(report, Theme::kiln(), window, cx);
+            about.cancel_install = Some(cancel.clone());
+            about
+        });
+        app.run_until_parked();
+        assert!(!cancel.canceled());
+        app.update_window(handle.into(), |_, window, _| window.remove_window()).unwrap();
+        app.run_until_parked();
+        assert!(cancel.canceled());
     }
 
     #[::core::prelude::v1::test]

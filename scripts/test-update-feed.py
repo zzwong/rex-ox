@@ -13,6 +13,8 @@ from pathlib import Path
 import runpy
 import shlex
 import shutil
+import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -409,6 +411,30 @@ class ArchiveDownloadTests(unittest.TestCase):
         with patch.object(feed, "_connect", side_effect=ConnectionRefusedError):
             self.reject("offline")
 
+    def test_a_dropped_archive_is_a_download_failure(self):
+        self.server.routes[self.key] = Response(body=self.BODY, piece=1024, pause=0.05, reset_at=4096)
+        self.reject("download_failed")
+        self.server.routes[self.key] = Response(body=self.BODY)
+        with patch.object(feed, "_stream", side_effect=ssl.SSLEOFError):
+            self.reject("download_failed")
+
+    def test_an_alarm_pending_at_teardown_is_not_a_timeout(self):
+        clear = feed.signal.setitimer
+        before = signal.getsignal(signal.SIGALRM)
+
+        def late_alarm(which, seconds, *rest):
+            if seconds == 0:
+                os.kill(os.getpid(), signal.SIGALRM)
+            return clear(which, seconds, *rest)
+
+        with patch.object(feed.signal, "setitimer", late_alarm):
+            with feed._request_deadline(5):
+                pass
+            # Give a pending handler every chance to run.
+            for _ in range(1000):
+                pass
+        self.assertEqual(signal.getsignal(signal.SIGALRM), before)
+
     def test_local_output_errors_are_not_network_errors(self):
         self.server.routes[self.key] = Response(body=self.BODY)
         for error in (OSError(errno.ENOSPC, "synthetic full disk"), writer.Stop("canceled")):
@@ -418,6 +444,26 @@ class ArchiveDownloadTests(unittest.TestCase):
                 with self.assertRaises(type(error)) as raised:
                     self.download(output)
                 self.assertIs(raised.exception, error)
+
+
+class HelperArgumentTests(unittest.TestCase):
+    def parse(self, *argv):
+        from release_install_status import parse_args
+
+        with patch("sys.stderr"):
+            return parse_args(["--exe-fd", "3", *argv], embedded=True)
+
+    def test_install_descriptors_belong_to_an_install_and_are_distinct(self):
+        args = self.parse("--apply-fd", "4", "--cancel-fd", "5", "--progress-fd", "6")
+        self.assertEqual((args.apply_fd, args.cancel_fd, args.progress_fd), (4, 5, 6))
+        for option in ("--cancel-fd", "--progress-fd"):
+            for argv in ((option, "5"), ("--select-fd", "4", option, "5"), ("--check-fd", "4", option, "5"),
+                         ("--apply-fd", "4", option, "2"), ("--apply-fd", "4", option, "3"),
+                         ("--apply-fd", "4", option, "4")):
+                with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                    self.parse(*argv)
+        with self.assertRaises(SystemExit):
+            self.parse("--apply-fd", "4", "--cancel-fd", "5", "--progress-fd", "5")
 
 
 class ProgressRecordTests(unittest.TestCase):
@@ -1051,6 +1097,29 @@ _writer.apply = delay_reply
         self.assertEqual(self.exact_tree(), before)
         self.assertEqual(self.call()['identity'], self.before)
         self.assert_public_clients(A)
+
+    def test_cancel_during_the_metadata_request_is_canceled(self):
+        request, keys, _ = self.offered_install()
+        before = self.exact_tree()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.server.routes[keys[0]] = Response(status=404, gate=gate)
+        self.server.requests.clear()
+        with tempfile.TemporaryFile() as cancel:
+            def cancel_when_requested():
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline and not any(r[:2] == keys[0] for r in self.server.requests):
+                    time.sleep(0.02)
+                os.pwrite(cancel.fileno(), b"\x01", 0)
+                gate.set()
+            worker = threading.Thread(target=cancel_when_requested)
+            worker.start()
+            try:
+                self.assertEqual(self.apply(request, cancel=cancel), {"kind": "canceled"})
+            finally:
+                worker.join()
+        self.assertEqual([r[:2] for r in self.server.requests], [keys[0]])
+        self.assertEqual(self.exact_tree(), before)
 
     def test_apply_refuses_changed_expired_and_busy_before_download(self):
         request, keys, _ = self.offered_install()

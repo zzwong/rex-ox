@@ -241,7 +241,8 @@ def apply(fd, request, *, cancelled, retain=None, progress=None, **inputs):
             tag, arch = offer["tag"], expected["effective_floor"]["arch"]
             if not enrollment.matches(rf"v{VERSION}", tag) or len(tag) > 63 or arch != offer["arch"]:
                 raise Stop("changed")
-            transport = Feed()
+            # The manifest and its proof, redirects included, share this budget.
+            transport = Feed(seconds=150)
             manifest, proof = transport.tag_metadata(tag, arch)
             require_bound(install, expected)
             with private_stage(install, "verify-") as verifier:

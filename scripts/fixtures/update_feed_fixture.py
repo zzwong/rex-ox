@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,8 @@ class Response:
     # After this many body bytes, wait for stall_gate before sending the rest.
     stall_at: int | None = None
     stall_gate: threading.Event | None = None
+    # After this many body bytes, reset the connection.
+    reset_at: int | None = None
 
 
 class Recorder(ThreadingHTTPServer):
@@ -194,6 +197,10 @@ class Handler(BaseHTTPRequestHandler):
             step = spec.piece or len(spec.body) or 1
             stalled = spec.stall_at is None
             for start in range(0, len(spec.body), step):
+                if spec.reset_at is not None and start >= spec.reset_at:
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    self.connection.close()
+                    return
                 if not stalled and start >= spec.stall_at:
                     stalled = True
                     if spec.stall_gate is not None:
