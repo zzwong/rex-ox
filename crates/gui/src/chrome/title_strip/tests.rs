@@ -41,19 +41,27 @@ impl Render for StripFixture {
         let group = crate::chrome::frame::ButtonGroup::FALLBACK;
         let empty = Default::default();
         let groups = if self.left { [group, empty] } else { [empty, group] };
-        let tight = super::tight_pane_controls(px(self.width), self.compact, groups);
+        let pads = super::row_pads(groups, [12.0; 2]);
+        let tight = super::tight_pane_controls(px(self.width), self.compact, groups, pads);
         let restore = super::presenter_restore_button(&theme, self.compact, tight)
             .on_prepaint(move |rect, _, _| bounds.borrow_mut().restore = Some(rect))
             .on_click(move |_, _, _| restores.set(restores.get() + 1));
         let bounds = self.bounds.clone();
         let controls = group
-            .render_named(&theme, window, None, tight, None)
+            .render_named(self.left, &theme, window, None, tight, None)
             .map(|group| group.on_prepaint(move |rect, _, _| bounds.borrow_mut().controls = Some(rect)));
         let buttons = if self.left { [controls, None] } else { [None, controls] };
         let bounds = self.bounds.clone();
-        let row =
-            super::presenter_title_row(self.title.into(), &theme, window, restore, buttons, tight.is_some(), |_, _| {})
-                .on_prepaint(move |rect, _, _| bounds.borrow_mut().row = Some(rect));
+        let row = super::presenter_title_row(
+            self.title.into(),
+            &theme,
+            window,
+            restore,
+            buttons,
+            tight.is_none().then_some(pads),
+            |_, _| {},
+        )
+        .on_prepaint(move |rect, _, _| bounds.borrow_mut().row = Some(rect));
         let bounds = self.bounds.clone();
         div().w(px(self.width)).h(px(100.0)).flex().flex_col().child(row).child(
             div().flex_1().min_h_0().w_full().on_prepaint(move |rect, _, _| bounds.borrow_mut().stage = Some(rect)),
@@ -99,9 +107,9 @@ fn pane_restore_and_three_window_controls_fit_the_smallest_float_on_either_side(
                             };
                             assert_eq!(row.size, size(px(width), px(super::TITLE_H)));
                             let (button_width, group_width, padding) =
-                                if width == 80.0 { (18.0, 54.0, 4.0) } else { (26.0, 90.0, 8.0) };
-                            assert_eq!(restore.size, size(px(button_width), px(26.0)));
-                            assert_eq!(controls.size, size(px(group_width), px(26.0)));
+                                if width == 80.0 { (18.0, 54.0, 4.0) } else { (22.0, 70.0, 8.0) };
+                            assert_eq!(restore.size, size(px(button_width), px(22.0)));
+                            assert_eq!(controls.size, size(px(group_width), px(22.0)));
                             for control in [restore, controls] {
                                 assert!(control.left() >= row.left() + px(padding));
                                 assert!(control.right() <= row.right() - px(padding));

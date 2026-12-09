@@ -444,12 +444,13 @@ pub fn text_width(window: &mut Window, text: &str, size: f32, weight: FontWeight
     window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width.as_f32()
 }
 
-/// How far in from the right edge the Activity button's right side is. The
-/// Right layout's sidebar toggle sits between the buttons and the window
-/// controls, over the sidebar.
-pub fn eye_right_inset(right_buttons: f32, layout: ToolbarLayout) -> f32 {
+/// How far in from the right edge the Activity button's right side is, past
+/// `end`: the row's end padding and the window controls in it. The Right
+/// layout's sidebar toggle sits between the buttons and the window controls,
+/// over the sidebar.
+pub fn eye_right_inset(end: f32, layout: ToolbarLayout) -> f32 {
     let toggle = if layout.is_right() { TOGGLE_W + TOGGLE_GAP } else { 0.0 };
-    PAD_X + right_buttons + toggle + 2.0 * (BUTTON_W + BUTTON_GAP)
+    end + toggle + 2.0 * (BUTTON_W + BUTTON_GAP)
 }
 
 /// Where the session chip starts, from the left edge, which is where the
@@ -813,10 +814,13 @@ impl Workspace {
             None
         };
         let link_w = if startup_failed { STARTUP_LINK_W } else { LINK_W };
+        let [pad_left, pad_right] = self.bar_pads();
         let fixed_w = ACTIONS_W
             + if question.is_some() { question_w + 6.0 } else { 0.0 }
             + left.width()
             + right.width()
+            + (pad_left - PAD_X)
+            + (pad_right - PAD_X)
             + if link.is_some() { link_w } else { 0.0 }
             + if nav.is_some() { NAV_W + NAV_GAP } else { 0.0 };
         let (chip_w, avail) = toolbar_widths(width, fixed_w, chip_natural_width(label_w, host_w));
@@ -1201,10 +1205,10 @@ impl Workspace {
             .flex_row()
             .items_center()
             .size_full()
-            .pl(px(PAD_X))
-            .pr(px(PAD_X))
+            .pl(px(pad_left))
+            .pr(px(pad_right))
             .opacity(fade)
-            .children(left.render(theme, window))
+            .children(left.render(true, theme, window))
             .children(nav.map(|n| n.mr(px(NAV_GAP))))
             .child(chip)
             .child(div().w(px(8.0)).flex_shrink_0())
@@ -1212,7 +1216,7 @@ impl Workspace {
             .children(question.map(|chip| chip.w(px(question_w)).ml(px(6.0))))
             .children(link.map(|l| div().flex_shrink_0().max_w(px(link_w - 6.0)).mr(px(6.0)).child(l)))
             .child(self.toolbar_actions(theme, false, false, cx))
-            .children(right.render(theme, window))
+            .children(right.render(false, theme, window))
             .when(fade > 0.0 && (self.pane_drag_captures_pointer() || self.new_tab_drop_pending()), |d| {
                 d.child(pane_drop::preview(theme.accent, cx))
             })
@@ -1314,6 +1318,14 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// The toolbar row's padding at each end. Window controls at an end keep
+    /// their outer button on the column of the outer pane header buttons.
+    pub(crate) fn bar_pads(&self) -> [f32; 2] {
+        let edges = chrome::stage_edges(self.settings.toolbar_layout, self.settings.pane_style);
+        let groups = self.toolbar.window_buttons;
+        [0, 1].map(|side| if groups[side].count() > 0 { edges[side] } else { PAD_X })
+    }
+
     /// One control of the sidebar's top row, as it draws there.
     pub fn sidebar_control(
         &mut self,
@@ -1324,11 +1336,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match control {
-            SidebarControl::WindowControls => self.toolbar.window_buttons
-                [usize::from(self.settings.toolbar_layout.is_right())]
-            .render(theme, window)
-            .unwrap_or_else(div)
-            .into_any_element(),
+            SidebarControl::WindowControls => {
+                let right = self.settings.toolbar_layout.is_right();
+                self.toolbar.window_buttons[usize::from(right)]
+                    .render(!right, theme, window)
+                    .unwrap_or_else(div)
+                    .into_any_element()
+            }
             SidebarControl::Toggle => {
                 let glyph = match (self.settings.toolbar_layout.is_right(), open) {
                     (false, true) => IconName::PanelLeftClose,
@@ -2198,8 +2212,9 @@ fn eye_glyph(theme: &Theme, open: bool, summary: Option<SummaryMark>) -> impl In
         )
 }
 
+/// The room three window buttons take in a row.
 #[cfg(test)]
-pub const CONTROLS_W: f32 = 96.0;
+pub const CONTROLS_W: f32 = 78.0;
 
 #[cfg(test)]
 mod tests {
@@ -2925,14 +2940,14 @@ mod tests {
             at(180.0, false, true),
             SidebarTopRow { leading: vec![Toggle], trailing: vec![Activity, Commands, NewTab] }
         );
-        // At 232 with the window's buttons, Back and Forward go first, then
+        // At 214 with the window's buttons, Back and Forward go first, then
         // New Tab; the command key stays.
         assert_eq!(
-            at(232.0, true, true),
+            at(214.0, true, true),
             SidebarTopRow { leading: vec![WindowControls, Toggle], trailing: vec![Activity, Commands] }
         );
         assert_eq!(
-            at(232.0, true, false),
+            at(214.0, true, false),
             SidebarTopRow { leading: vec![WindowControls, Toggle], trailing: vec![Activity, Commands] }
         );
         // The Right layout mirrors the same choices.
@@ -2940,7 +2955,7 @@ mod tests {
             fit_sidebar_top_row(sidebar_top_row(Right, true, true, true), 180.0, CONTROLS_W),
             SidebarTopRow { leading: vec![Activity], trailing: vec![Toggle, WindowControls] }
         );
-        for width in [180.0, 232.0, 420.0] {
+        for width in [180.0, 214.0, 420.0] {
             for layout in [Left, Right] {
                 for client_side in [false, true] {
                     for back_forward in [false, true] {
@@ -3024,7 +3039,7 @@ mod tests {
         // The Activity button keeps its place except in the Right layout's
         // title row, where the sidebar toggle comes after it.
         for layout in [Above, Below, Left] {
-            assert_eq!(eye_right_inset(CONTROLS_W, layout), PAD_X + CONTROLS_W + 2.0 * (BUTTON_W + BUTTON_GAP));
+            assert_eq!(eye_right_inset(PAD_X + CONTROLS_W, layout), PAD_X + CONTROLS_W + 2.0 * (BUTTON_W + BUTTON_GAP));
         }
         assert_eq!(eye_right_inset(0.0, Right), eye_right_inset(0.0, Left) + TOGGLE_W + TOGGLE_GAP);
         // The session list starts at the chip: after the Left layout's toggle,
@@ -3060,7 +3075,7 @@ mod tests {
     fn tabs_that_dont_fit_all_shrink_alike_before_the_strip_scrolls() {
         // Twelve tabs in a 1306 px window with drawn window controls, beside
         // a chip for a short session on This Computer.
-        let (_, avail) = toolbar_widths(1306.0, ACTIONS_W + CONTROLS_W, chip_natural_width(20.0, 72.0));
+        let (_, avail) = toolbar_widths(1288.0, ACTIONS_W + CONTROLS_W, chip_natural_width(20.0, 72.0));
         let room = avail - 2.0 * TRACK_INSET;
         let (w, overflow) = fit_pills(&[PILL_IDEAL; 12], &[PILL_MIN; 12], room, PILL_GAP);
         assert!(!overflow, "{room}");
@@ -3079,7 +3094,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn arming_a_tab_at_the_floor_borrows_room_instead_of_scrolling() {
-        let (_, avail) = toolbar_widths(1306.0, ACTIONS_W + CONTROLS_W, chip_natural_width(20.0, 72.0));
+        let (_, avail) = toolbar_widths(1288.0, ACTIONS_W + CONTROLS_W, chip_natural_width(20.0, 72.0));
         let room = avail - 2.0 * TRACK_INSET;
         let natural = [PILL_IDEAL; 12];
         let (rest, overflow) = fit_pills(&natural, &[PILL_MIN; 12], room, PILL_GAP);

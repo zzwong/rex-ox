@@ -983,6 +983,7 @@ impl Workspace {
             title,
             theme: self.theme.clone(),
             compact_restore: matches!(scope, Scope::Layer { .. }),
+            edges: chrome::stage_edges(self.settings.toolbar_layout, self.settings.pane_style),
         };
         let had_presenter = self.has_presenter_windows();
         let already_pinned = self.presenters.keeps_main_tab();
@@ -1605,6 +1606,7 @@ struct PresenterAppearance {
     title: SharedString,
     theme: Theme,
     compact_restore: bool,
+    edges: [f32; 2],
 }
 
 pub(super) struct PresenterWindow {
@@ -1613,6 +1615,9 @@ pub(super) struct PresenterWindow {
     title: SharedString,
     theme: Theme,
     compact_restore: bool,
+    /// Where the title strip's window controls sit, from the owner's pane
+    /// style; kept from its last frame while the owner can't be read.
+    edges: [f32; 2],
     focus: FocusHandle,
     suspended: bool,
     stage: Option<SurfaceKey>,
@@ -1647,7 +1652,7 @@ impl PresenterWindow {
         placement: Option<InitialPlacement>,
         cx: &mut App,
     ) -> anyhow::Result<WindowHandle<Self>> {
-        let PresenterAppearance { title, theme, compact_restore } = appearance;
+        let PresenterAppearance { title, theme, compact_restore, edges } = appearance;
         let shadow = if cx.compositor_name() == "X11" { px(2.0 * chrome::WINDOW_SHADOW) } else { px(0.0) };
         let bounds =
             match placement.unwrap_or_else(|| InitialPlacement::Size(size(px(530.0) + shadow, px(180.0) + shadow))) {
@@ -1743,6 +1748,7 @@ impl PresenterWindow {
                     title,
                     theme,
                     compact_restore,
+                    edges,
                     focus,
                     suspended: false,
                     stage: None,
@@ -1880,28 +1886,32 @@ impl PresenterWindow {
 
 impl Render for PresenterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = &self.theme;
         let decorations = window.window_decorations();
         let radii = chrome::frame_corner_radii(decorations);
+        let mut stage = div().relative().flex_1().w_full().min_h_0();
+        if !self.suspended
+            && let Some(key) = self.stage
+            && let Some(owner) = self.owner.upgrade()
+        {
+            let (overlays, edges) = owner.update(cx, |ws, cx| {
+                let edges = chrome::stage_edges(ws.settings.toolbar_layout, ws.settings.pane_style);
+                let overlays = ws.with_surface_in(key, window, |ws, window| ws.presenter_overlays(window, cx));
+                (overlays.unwrap_or_default(), edges)
+            });
+            self.edges = edges;
+            stage = stage.child(crate::stage::stage_for_surface(owner, key, false)).children(overlays);
+        }
+        let theme = &self.theme;
         let bar = chrome::presenter_title_strip(
             self.label(),
             theme,
             window,
             cx,
             self.compact_restore,
+            self.edges,
             Self::window_size_intent,
             cx.listener(|this, _, window, cx| this.restore(window, cx)),
         );
-        let mut stage = div().relative().flex_1().w_full().min_h_0();
-        if !self.suspended
-            && let Some(key) = self.stage
-            && let Some(owner) = self.owner.upgrade()
-        {
-            let overlays = owner
-                .update(cx, |ws, cx| ws.with_surface_in(key, window, |ws, window| ws.presenter_overlays(window, cx)))
-                .unwrap_or_default();
-            stage = stage.child(crate::stage::stage_for_surface(owner, key, false)).children(overlays);
-        }
         let content = div()
             .id("presenter")
             .track_focus(&self.focus)

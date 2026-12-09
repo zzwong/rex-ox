@@ -482,7 +482,10 @@ fn a_question_during_a_tiled_drag_waits_through_the_swap_until_the_chip_is_click
             assert!(!ws.read(cx).unwrap().pane_drag_captures_pointer());
             assert_question_waiting(ws, cx);
 
-            let right = ws.read(cx).unwrap().toolbar.window_buttons[1].width();
+            let right = {
+                let ws = ws.read(cx).unwrap();
+                ws.bar_pads()[1] + ws.toolbar.window_buttons[1].width()
+            };
             let chip = cx
                 .update_window(ws.into(), |_, w, _| {
                     let frame = crate::chrome::client_frame_insets(w.window_decorations());

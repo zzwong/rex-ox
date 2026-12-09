@@ -209,6 +209,7 @@ impl Workspace {
                 _ => None,
             })
             .collect();
+        let toolbar_lead = self.bar_pads()[0] - PAD_X + self.toolbar.window_buttons[0].width();
         let s = self.switcher.as_mut()?;
         let open = s.reveal.step(style, now, animating);
         if s.reveal.gone() {
@@ -240,7 +241,7 @@ impl Workspace {
         let card_w = (viewport.width.as_f32() - 2.0 * PAD_X).clamp(MIN_WIDTH, WIDTH);
         let layout = self.settings.toolbar_layout;
         let left_anchor = crate::toolbar::chip_left(layout, self.settings.show_back_forward_buttons)
-            + if layout.has_sidebar() { 0.0 } else { self.toolbar.window_buttons[0].width() };
+            + if layout.has_sidebar() { 0.0 } else { toolbar_lead };
         let card_left = left_anchor.min((viewport.width.as_f32() - card_w - PAD_X).max(PAD_X));
         // The toolbar's chip is taller than the title row's, so the card
         // tucks further under it.

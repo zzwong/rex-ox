@@ -20,9 +20,13 @@ use crate::{
 
 /// Height of the bar, on tiled panes and floating cards alike.
 pub const HEADER: f32 = 28.0;
-const BTN: f32 = 22.0;
-const BTN_PITCH: f32 = 24.0;
-const BTN_INSET: f32 = 4.0;
+/// The bar's button grid, which the window controls share so that the two
+/// line up wherever they meet.
+pub(crate) const BTN: f32 = 22.0;
+pub(crate) const BTN_PITCH: f32 = 24.0;
+pub(crate) const BTN_INSET: f32 = 4.0;
+/// Corner radius of a button on that grid.
+pub(crate) const BTN_RADIUS: f32 = 6.0;
 /// The bar is slimmer than the toolbar, so its icons are a size down from
 /// the toolbar's.
 const ICON: f32 = crate::icons::COMPACT;
@@ -55,6 +59,8 @@ pub enum HeaderBtn {
 
 mod accessibility;
 pub(crate) use accessibility::{HeaderAction, HeaderNode};
+#[cfg(test)]
+mod window_controls_tests;
 
 use HeaderBtn::{Close, Dock, Float as FloatButton, Minimize, SplitDown, SplitRight, Zoom};
 
@@ -371,14 +377,14 @@ fn paint_button(
     if look.on {
         let strength = if look.enabled { 1.0 } else { 0.35 };
         let wash = 0.18 * strength;
-        window.paint_quad(fill(b, alpha(theme.accent, wash * look.fade)).corner_radii(px(6.0)));
+        window.paint_quad(fill(b, alpha(theme.accent, wash * look.fade)).corner_radii(px(BTN_RADIUS)));
         ground = ground.map(|bg| bg.with_wash(theme.accent, wash));
         ink = alpha(theme.accent, strength);
     }
     if look.hover > 0.001 || look.pressed {
         let strength = if look.pressed { 0.22 } else { HOVER_WASH * look.hover };
         let (tone, strength) = if danger { (theme.danger, strength * DANGER_BOOST) } else { (theme.text, strength) };
-        window.paint_quad(fill(b, alpha(tone, strength * look.fade)).corner_radii(px(6.0)));
+        window.paint_quad(fill(b, alpha(tone, strength * look.fade)).corner_radii(px(BTN_RADIUS)));
         ground = ground.map(|bg| bg.with_wash(tone, strength));
     }
     if look.enabled {

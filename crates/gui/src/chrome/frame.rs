@@ -1,7 +1,9 @@
 use gpui_kit::{prelude::*, *};
 
 use crate::{
+    header::{BTN, BTN_INSET, BTN_PITCH, BTN_RADIUS},
     icons::{IconName, compact},
+    settings::{PaneStyle, ToolbarLayout},
     theme::{Theme, alpha, color},
     workspace::Workspace,
 };
@@ -47,6 +49,17 @@ pub(crate) fn watch_window_buttons(window: &Window) {
 
 pub(super) type WindowSizeIntent = fn(&mut Window, &mut App);
 
+/// Space between a group of window buttons and the controls beside it.
+pub(crate) const GROUP_GAP: f32 = 8.0;
+
+/// How far in from the window's left and right edges a group of window
+/// buttons over the stage, or in a row across it, keeps its outer button:
+/// on the column of the outer button of the pane header beside it.
+pub(crate) fn stage_edges(layout: ToolbarLayout, style: PaneStyle) -> [f32; 2] {
+    let insets = crate::stage::pane_area_insets(layout, style);
+    [insets.left + BTN_INSET, insets.right + BTN_INSET]
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ButtonGroup([Option<WindowButton>; MAX_BUTTONS_PER_SIDE]);
 
@@ -58,16 +71,29 @@ impl ButtonGroup {
         self.0.iter().flatten().count()
     }
 
-    pub fn width(self) -> f32 {
-        self.count() as f32 * 32.0
+    /// How wide the buttons draw, on the pane header's button grid.
+    pub(crate) fn extent(self) -> f32 {
+        match self.count() {
+            0 => 0.0,
+            n => BTN + (n - 1) as f32 * BTN_PITCH,
+        }
     }
 
-    pub fn render(self, theme: &Theme, window: &Window) -> Option<Div> {
-        self.render_named(theme, window, None, None, None)
+    /// The room the group takes in a row: its buttons and the gap on their
+    /// inner side.
+    pub fn width(self) -> f32 {
+        if self.count() == 0 { 0.0 } else { self.extent() + GROUP_GAP }
+    }
+
+    /// The group at the `leading` or trailing end of a row, with its gap
+    /// toward the row's other controls.
+    pub fn render(self, leading: bool, theme: &Theme, window: &Window) -> Option<Div> {
+        self.render_named(leading, theme, window, None, None, None)
     }
 
     pub(crate) fn render_named(
         self,
+        leading: bool,
         theme: &Theme,
         window: &Window,
         prefix: Option<&str>,
@@ -75,18 +101,24 @@ impl ButtonGroup {
         on_resize: Option<WindowSizeIntent>,
     ) -> Option<Div> {
         (self.count() > 0).then(|| {
-            div().flex().flex_shrink_0().when(tight_width.is_none(), |d| d.gap(px(6.0)).ml(px(6.0))).children(
-                self.0.into_iter().flatten().map(|button| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .when(tight_width.is_none(), |d| {
+                    let d = d.gap(px(BTN_PITCH - BTN));
+                    if leading { d.mr(px(GROUP_GAP)) } else { d.ml(px(GROUP_GAP)) }
+                })
+                .children(self.0.into_iter().flatten().map(|button| {
                     window_button(
                         button,
                         theme,
                         window.is_maximized(),
                         prefix,
-                        tight_width.unwrap_or(px(26.0)),
+                        tight_width.unwrap_or(px(BTN)),
                         on_resize,
                     )
-                }),
-            )
+                }))
         })
     }
 }
@@ -97,7 +129,7 @@ pub(crate) fn window_buttons(window: &Window, cx: &App, fallback_left: bool) -> 
     }
     let mut groups = [ButtonGroup::default(); 2];
     groups[usize::from(!fallback_left)] = ButtonGroup::FALLBACK;
-    if let Some(layout) = cx.button_layout() {
+    if let Some(layout) = desktop_button_layout(cx) {
         groups = [ButtonGroup(layout.left), ButtonGroup(layout.right)];
     }
     let controls = window.window_controls();
@@ -111,6 +143,23 @@ pub(crate) fn window_buttons(window: &Window, cx: &App, fallback_left: bool) -> 
             })
         }))
     })
+}
+
+#[cfg(not(test))]
+fn desktop_button_layout(cx: &App) -> Option<WindowButtonLayout> {
+    cx.button_layout()
+}
+
+/// The test platform reports no desktop layout, so tests set one here.
+#[cfg(test)]
+fn desktop_button_layout(cx: &App) -> Option<WindowButtonLayout> {
+    TEST_BUTTON_LAYOUT.with(std::cell::Cell::get).or_else(|| cx.button_layout())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_BUTTON_LAYOUT: std::cell::Cell<Option<WindowButtonLayout>> =
+        const { std::cell::Cell::new(None) };
 }
 
 pub(crate) fn window_menu(window: &Window, ev: &MouseDownEvent) {
@@ -128,8 +177,11 @@ fn window_button(
     on_resize: Option<WindowSizeIntent>,
 ) -> Stateful<Div> {
     let button = |id: &'static str, area: WindowControlArea, glyph: IconName, danger: bool| {
-        let hover = if danger { theme.danger } else { theme.raised };
-        let text = theme.text;
+        let (wash, ink) = if danger {
+            (alpha(theme.danger, crate::header::CLOSE_HOVER_WASH), theme.danger)
+        } else {
+            (color(theme.raised), theme.text)
+        };
         div()
             .id(id)
             .role(Role::Button)
@@ -140,19 +192,20 @@ fn window_button(
                 WindowControlArea::Drag => unreachable!("a drag area is not a window button"),
             })
             .when(area == WindowControlArea::Max, |d| d.aria_toggled(maximized.into()))
+            .debug_selector(move || format!("window-button:{id}"))
             .w(width)
-            .h(px(26.0))
+            .h(px(BTN))
             .flex_shrink_0()
             .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .rounded(px(BTN_RADIUS))
             .text_color(color(theme.muted))
             .occlude()
             .window_control_area(area)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .hover(move |s| s.bg(color(hover)).text_color(color(if danger { 0xffffff } else { text })))
+            .hover(move |s| s.bg(wash).text_color(color(ink)))
             .child(compact(glyph))
             .map(|d| match prefix {
                 Some(prefix) if crate::bounds::enabled() => crate::bounds::watching(d, format!("{prefix}:{id}")),
