@@ -163,7 +163,7 @@ case ${1:-} in
         scripts/native-release-cache.sh packages
         # Ubuntu 24.04 ships rpm2archive in rpm2cpio.
         sudo apt-get install -y --no-install-recommends rpm rpm2cpio podman uidmap slirp4netns \
-            binutils dpkg-dev desktop-file-utils appstream openssh-client python3-cryptography zlib1g-dev
+            binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
         command -v rpm2archive >/dev/null || fail 'Install rpm2archive before checking the Fedora package.'
         ;;
     tar)

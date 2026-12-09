@@ -395,9 +395,9 @@ jobs:
         run: |
           scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
-          if ! command -v bwrap >/dev/null || ! /usr/bin/python3 -I -B -c 'from cryptography import x509'; then
+          if ! command -v bwrap >/dev/null; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends bubblewrap python3-cryptography
+            sudo apt-get install -y --no-install-recommends bubblewrap
           fi
           export PATH="$scratch:$PATH"
           uid=$(id -u)

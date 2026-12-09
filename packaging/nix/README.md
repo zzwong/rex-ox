@@ -60,7 +60,7 @@ or world-writable, and on an absolute path without symlinks or `..`. Set
 `downloads` to that directory's absolute path and `cosign` to the absolute
 path of the pinned executable named `cosign`. Run this check from the tagged
 checkout before selecting an output, even if Nix has already built it. Use
-Python 3.11 or newer with `cryptography` on the machine running the check.
+Python 3.11 or newer on the machine running the check.
 
 ```sh
 PATH="$(dirname "$cosign"):$PATH" sh scripts/install-release.sh \
@@ -101,8 +101,8 @@ does not use the host's `/var/tmp`, patch Cosign, or fall back to OpenSSH.
 
 If a release lists the signed x86-64 inputs, start a disposable native
 x86-64 NixOS guest with those inputs and no prior Rex Ox outputs.
-Disconnect networking. Use Bash, Python 3.11 or newer with `cryptography`,
-GNU coreutils, diffutils, and binutils. Run from the exact release tag with
+Disconnect networking. Use Bash, Python 3.11 or newer, GNU coreutils,
+diffutils, and binutils. Run from the exact release tag with
 the published inputs described above:
 
 ```sh
@@ -123,8 +123,8 @@ supply an FHS loader, so the pinned x86-64 Cosign binary must run unchanged
 in the guest and sandbox.
 
 On x86-64 Linux, put the pinned `cosign` on `PATH` and run
-`python3 -I -B scripts/test-nix-inputs.py` with Bash, Python 3.11 or newer
-with `cryptography`, OpenSSL, and OpenSSH. The positive tests use a
+`python3 -I -B scripts/test-nix-inputs.py` with Bash, Python 3.11 or newer,
+OpenSSL, and OpenSSH. The positive tests use a
 synthetic Sigstore authority. Use `scripts/check.sh nix-inputs` (requires
 Bubblewrap) to run the same tests in the release-proof network sandbox.
 Neither run qualifies a published release, a Nix build, or desktop behavior.
@@ -152,8 +152,8 @@ nix-build packaging/nix/default.nix \
     --argstr signature "$signature" --argstr allowedSigners "$trusted_signers"
 ```
 
-To check this mode in a guest, install OpenSSH (Cosign and Python
-`cryptography` are not required) and use the six-argument invocation:
+To check this mode in a guest, install OpenSSH (Cosign is not required)
+and use the six-argument invocation:
 
 ```sh
 scripts/test-nix-package.sh "$nixpkgs_tree" "$release_pins" \
@@ -184,8 +184,9 @@ checkout and uses the tagged recipe, verifier and Nixpkgs pin in the guest.
 
 To run either mode locally, use a disposable Ubuntu 24.04 x86-64 machine
 with no `/nix`, passwordless `sudo`, working KVM, 18 GiB free in
-`/var/tmp` and 6 GiB of available memory. For signed mode, install
-`python3-cryptography`. Create the dedicated builder and check the release:
+`/var/tmp` and 6 GiB of available memory. For signed mode with a tag
+before `v1.3.0`, install `python3-cryptography`; those tagged installers
+need it. Create the dedicated builder and check the release:
 
 ```sh
 sudo groupadd --system rex-nix-build

@@ -361,9 +361,9 @@ to a plain string instead of a table. Remove those entries before packaging.
 
 Run `scripts/check.sh release-proof` from a public checkout on x86-64 Linux.
 You need Bubblewrap (`bwrap`), working user and network namespaces,
-OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), `dpkg-deb`, the system
-Python `cryptography` package, and the
-[pinned Cosign](releasing.md#installing-a-binary-release) on `PATH`.
+OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), `dpkg-deb`, system
+Python, and the [pinned Cosign](releasing.md#installing-a-binary-release)
+on `PATH`.
 The suite checks bootstrap, discovery, generation changes, Debian package
 verification, and refusal cases with synthetic releases. Bubblewrap blocks
 external networking. The suite uses a clean home, disposable certificates,

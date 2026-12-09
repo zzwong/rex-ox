@@ -193,7 +193,7 @@ reviewed full lowercase commit SHA.
    authenticate a version tag and does not create a release or a draft.
 6. Before enabling production signing, check the proofs offline on clean
    x86-64 and AArch64 systems with networking disabled. Use the reviewed
-   source, system Python with `cryptography`, and the
+   source, system Python, and the
    [pinned Cosign](#installing-a-binary-release). Download the unsigned
    manifest artifact and verified proof artifact. Set `manifests` to a
    directory containing only the four manifests and `proofs` to another
@@ -437,8 +437,8 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    `assets`. Do not use the checksum files as pin sources.
 
    From the updated checkout, verify both sets of pins with the new
-   workspace version. Use an x86-64 or AArch64 host with system Python
-   and `cryptography`. The fetch command uses pinned Cosign for the host
+   workspace version. Use an x86-64 or AArch64 host with system Python.
+   The fetch command uses pinned Cosign for the host
    architecture to verify either package architecture. It checks the
    signed manifests, their bundles, the archive bytes and the peeled tag.
 
@@ -980,7 +980,7 @@ Follow the tagged source above if the notes differ. Starting on
 verification. Use a newer release or
 [build from source](building.md#building).
 
-Use system Python 3.11 or later with `cryptography`. The verifier needs
+Use system Python 3.11 or later. The verifier needs
 writable scratch space under `/var/tmp` that allows executables to run.
 Install [Cosign v3.1.6][cosign] on `PATH` as `cosign`: use
 `cosign-linux-amd64` on x86-64 and `cosign-linux-arm64` on AArch64. The
@@ -1039,8 +1039,8 @@ You can update an exact-tag install to a newer release in the same roots.
 This includes installs made with the `v1.1.0` and `v1.2.0` installers.
 Download `install-release.sh` as described above from a release whose
 `sh install-release.sh --help` lists `--update`. It needs the same
-prerequisites as a fresh install, including Python with `cryptography`,
-`curl`, and Cosign v3.1.6 on `PATH`. Use the same `REX_OX_BIN` and
+prerequisites as a fresh install, including Python, `curl`, and Cosign
+v3.1.6 on `PATH`. Use the same `REX_OX_BIN` and
 `XDG_DATA_HOME` as the first install:
 
 ```sh
@@ -1049,7 +1049,7 @@ sh install-release.sh --update
 
 Without a tag, `--update` reads the latest release from the GitHub API.
 To choose a release, pass its tag: `--update vX.Y.Z`. The installer checks
-for Cosign and `cryptography` before it downloads anything. It verifies
+for Cosign before it downloads anything. It verifies
 the new manifest the same way as a fresh install and checks its glibc
 floor. Then it downloads the package, checks its digest and runs both
 clients with `--version`. It installs the new release beside the selected

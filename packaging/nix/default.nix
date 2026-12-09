@@ -107,7 +107,7 @@ pkgs.stdenv.mkDerivation {
     makeWrapper
   ] ++ lib.optionals sigstore [
     bash
-    (python3.withPackages (ps: [ ps.cryptography ]))
+    python3
   ] ++ lib.optionals openSsh [
     openssh
     python3
