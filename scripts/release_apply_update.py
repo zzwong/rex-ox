@@ -349,7 +349,10 @@ def restart_target(fd, expected, **inputs):
         install = generations.Install(bin_dir, data_dir)
         with locked_roots(bin_dir, data_dir) as roots, install.open(lock=False):
             status = require_expected(fd, expected, (bin_dir, data_dir, roots), **inputs)
-            if status["reason"] != "stale_running_generation" or status["recovery"] != "verified":
+            # After a failed restart is rolled back, the selection is settled on
+            # the running release, and the earlier client reopens from it.
+            restartable = status["reason"] == "stale_running_generation" or status["pending"] == "none"
+            if status["recovery"] != "verified" or not restartable:
                 raise Stop("changed")
             member = "bin/rex-gui"
             object_key = expected["selected_object"]

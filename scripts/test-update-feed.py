@@ -939,6 +939,28 @@ _writer.apply = delay_reply
                     self.assertEqual(reply, {'kind': 'manual'})
         self.assert_public_clients(A)
 
+    def test_restart_verifies_the_running_release_once_it_is_selected_again(self):
+        def supports_restart(files):
+            mode, image = files['bin/rex-gui']
+            files['bin/rex-gui'] = mode, image + b'\0rex-ox-update-restart-lock-v1\0'
+        request, _, _ = self.offered_install(change_payload=supports_restart)
+        installed = self.apply(request)['status']
+        home = self.env['HOME']
+        with (self.f.bin / 'rex-gui').open('rb') as incoming:
+            # The update is running but unconfirmed, so there is nothing to restart into.
+            seen = helper_call(self.program, incoming, search_path=str(self.f.tools))
+            self.assertEqual((seen['reason'], seen['pending']), ('unconfirmed_generation', 'unconfirmed'))
+            self.assertEqual(helper_call(self.program, incoming, home=home, restart=seen['identity']), {})
+        # A failed restart leaves the earlier client to roll back and reopen itself.
+        rolled_back = self.select(self.image, installed['identity'], '--rollback')['status']
+        self.assertEqual((rolled_back['reason'], rolled_back['pending']), ('fixture_discovery_ready', 'none'))
+        self.assertEqual(rolled_back['identity']['object'], rolled_back['identity']['selected_object'])
+        # The earlier fixture image lacks the restart marker that a real earlier client carries.
+        self.assertEqual(helper_call(self.program, self.image, home=home, restart=rolled_back['identity']),
+                         {'kind': 'manual'})
+        self.assertEqual(helper_call(self.program, self.image, home=home, restart=installed['identity']), {})
+        self.assert_public_clients(A)
+
     def test_install_consumes_the_checked_offer(self):
         request, keys, tar_key = self.offered_install()
         self.server.routes[LATEST] = listing(A, assets(A))
