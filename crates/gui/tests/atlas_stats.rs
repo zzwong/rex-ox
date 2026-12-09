@@ -1,6 +1,10 @@
 #![cfg(all(target_os = "linux", feature = "terminal-bench-atlas"))]
 
-use std::{borrow::Cow, cell::Cell, sync::Arc};
+use std::{
+    borrow::Cow,
+    cell::Cell,
+    sync::{Arc, OnceLock},
+};
 
 use gpui_kit::{
     AtlasKey, DevicePixels, FontId, FontRun, GlyphId, ImageId, PlatformAtlas, PlatformTextSystem, RenderGlyphParams,
@@ -10,24 +14,47 @@ use gpui_wgpu::{
     AtlasFrameStats, AtlasLookupCounts, CosmicTextSystem, WgpuAtlas, atlas_workload, glyph_atlas_paint_scope, wgpu,
 };
 
-fn test_atlas() -> anyhow::Result<WgpuAtlas> {
-    block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            flags: wgpu::InstanceFlags::default(),
-            backend_options: wgpu::BackendOptions::default(),
-            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            display: None,
-        });
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-                ..Default::default()
-            })
-            .await?;
-        Ok(WgpuAtlas::new(Arc::new(device), Arc::new(queue), wgpu::TextureFormat::Bgra8Unorm))
+/// One loader instance, adapter and device for every test in this binary.
+///
+/// The tests run on parallel threads, and a device per test crashed the Vulkan
+/// loader: `loader_get_icd_and_device` while another thread was in
+/// `vkEnumeratePhysicalDevices`. Creating the device once keeps every loader
+/// entry on one thread.
+struct Gpu {
+    // Held so the loader instance outlives every adapter and device made from it.
+    _instance: wgpu::Instance,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+}
+
+static GPU: OnceLock<Gpu> = OnceLock::new();
+
+fn gpu() -> &'static Gpu {
+    GPU.get_or_init(|| {
+        block_on(async {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::all(),
+                flags: wgpu::InstanceFlags::default(),
+                backend_options: wgpu::BackendOptions::default(),
+                memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                display: None,
+            });
+            let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await?;
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                    ..Default::default()
+                })
+                .await?;
+            anyhow::Ok(Gpu { _instance: instance, device: Arc::new(device), queue: Arc::new(queue) })
+        })
+        .expect("a Vulkan device for the atlas tests")
     })
+}
+
+fn test_atlas() -> WgpuAtlas {
+    let gpu = gpu();
+    WgpuAtlas::new(gpu.device.clone(), gpu.queue.clone(), wgpu::TextureFormat::Bgra8Unorm)
 }
 
 fn glyph_params(glyph_id: u32) -> RenderGlyphParams {
@@ -45,7 +72,7 @@ fn glyph_params(glyph_id: u32) -> RenderGlyphParams {
 
 #[test]
 fn frame_stats_distinguish_lookups_from_queue_writes() -> anyhow::Result<()> {
-    let atlas = test_atlas()?;
+    let atlas = test_atlas();
     assert!(atlas.take_frame_stats().is_none());
     atlas.enable_frame_stats();
 
@@ -88,7 +115,7 @@ fn frame_stats_distinguish_lookups_from_queue_writes() -> anyhow::Result<()> {
 
 #[test]
 fn scoped_glyphs_reuse_tiles_only_for_the_same_params_and_epoch() -> anyhow::Result<()> {
-    let atlas = test_atlas()?;
+    let atlas = test_atlas();
     atlas.enable_frame_stats();
     let normal = AtlasKey::Glyph(glyph_params(1));
     let variant = AtlasKey::Glyph(RenderGlyphParams { subpixel_variant: point(1, 0), ..glyph_params(1) });
@@ -144,7 +171,7 @@ fn color_glyphs_upload_once_per_scale() -> anyhow::Result<()> {
     let run = &row.runs[0];
     let glyph = &run.glyphs[0];
     assert!(glyph.is_emoji);
-    let atlas = test_atlas()?;
+    let atlas = test_atlas();
     atlas.enable_frame_stats();
     let mut byte_count = 0;
     let mut tiles = Vec::new();
@@ -167,7 +194,7 @@ fn color_glyphs_upload_once_per_scale() -> anyhow::Result<()> {
             .unwrap();
         let _scope = glyph_atlas_paint_scope();
         for _ in 0..2 {
-            assert_eq!(atlas.get_or_insert_with(key.clone(), &mut || panic!("warm color tile"))?, Some(tile.clone()));
+            assert_eq!(atlas.get_or_insert_with(key.clone(), &mut || panic!("warm color tile"))?, Some(tile));
         }
         tiles.push(tile);
     }
@@ -180,8 +207,8 @@ fn color_glyphs_upload_once_per_scale() -> anyhow::Result<()> {
 
 #[test]
 fn a_paint_can_switch_atlases_and_reuse_glyphs_with_colliding_indices() -> anyhow::Result<()> {
-    let a = test_atlas()?;
-    let b = test_atlas()?;
+    let a = test_atlas();
+    let b = test_atlas();
     let lookup = |atlas: &WgpuAtlas, glyph, width| {
         atlas.get_or_insert_with(AtlasKey::Glyph(glyph_params(glyph)), &mut || {
             Ok(Some((size(DevicePixels(width), DevicePixels(1)), Cow::Owned(vec![0; width as usize]))))

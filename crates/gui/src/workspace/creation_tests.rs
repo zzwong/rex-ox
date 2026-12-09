@@ -72,7 +72,29 @@ fn switch_input_survives_a_lost_attach_reply_without_resending_unanswered_input(
             ws.on_msg(msg, cx);
         }
         assert_eq!(received, ["j", "paste"]);
-        assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+        assert!(ws.switches.reconnect_input.is_none(), "the waiting input is still held");
+        assert!(!ws.switch_input_waiting());
+        // Activity hydration reads the session again on its own lane after a
+        // reconnect, so the connection is not silent once the paste is answered.
+        // Watch it for a repeat of the input or the attach, which is what the
+        // switch must not do.
+        rt.block_on(async {
+            let _ = timeout(Duration::from_millis(150), async {
+                loop {
+                    let rpc = request(&mut peer).await;
+                    let payload = &rpc["payload"];
+                    assert_ne!(rpc["method"], "session.attach", "repeated the switch attach: {rpc}");
+                    match rpc["method"].as_str().unwrap() {
+                        "client.key" => panic!("sent the waiting input again: {rpc}"),
+                        "block.method" if payload["method"] == "write" => {
+                            panic!("wrote the waiting paste again: {rpc}")
+                        }
+                        _ => answer(&mut peer, &rpc, json!({"payload": {}})).await,
+                    }
+                }
+            })
+            .await;
+        });
     });
 }
 
