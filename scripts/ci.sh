@@ -223,9 +223,11 @@ fetch_packages() {
     return "$status"
 }
 
-# The script suites need OpenSSH for the release verifier tests and a C
-# toolchain for the native cache test's Cargo build, not the GPUI libraries.
-script_packages="build-essential openssh-client"
+# The script suites need OpenSSH for the release verifier tests, a C
+# toolchain for the native cache test's Cargo build, and rpmbuild,
+# createrepo_c and GnuPG for the package repository test, not the GPUI
+# libraries.
+script_packages="build-essential openssh-client rpm createrepo-c gpg gpg-agent"
 
 cmd_packages() {
     case ${1:-} in

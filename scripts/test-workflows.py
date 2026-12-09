@@ -697,7 +697,8 @@ fi
         background = re.findall(r"^ +(?:run: )?scripts/ci\.sh start (\S+) scripts/check\.sh \1$", checks, re.M)
         self.assertCountEqual(foreground + background, [
             "lab-tests", "vendored", "scope-inputs", "fmt", "build-cache-test", "ci-script-test", "release-script-test",
-            "native-cache-test", "signed-install", "release-generations", "linux-notices", "clippy", "atlas", "test",
+            "native-cache-test", "signed-install", "package-repo-test", "release-generations", "linux-notices", "clippy",
+            "atlas", "test",
         ])
         result, cargo = self.run_local_checks()
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -742,7 +743,7 @@ fi
         self.assertIn(f"if: {lab}\n", scripts["Start lab unit tests"])
         self.assertIn(f"if: ${{{{ !cancelled() && ({lab}) }}}}\n", scripts["lab unit tests"])
         for name in ("Start offline script tests", "Start package setup", "Script test packages",
-                     "Start native cache and signed install tests", "Start release script tests"):
+                     "Start native cache, signed install and package repository tests", "Start release script tests"):
             self.assertIn("if: steps.scope.outputs.scope == 'full'\n", scripts[name])
         for name in ("build-cache script", "CI script tests", "Release script tests"):
             self.assertIn("if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}\n", scripts[name])
@@ -839,7 +840,8 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         _, text = self.ci_jobs()
         start = text.split("- name: Start release script tests\n", 1)[1].split("\n\n", 1)[0]
         wait = text.split("- name: Wait for release script tests\n", 1)[1].split("\n\n", 1)[0]
-        packaged = text.split("- name: Start native cache and signed install tests\n", 1)[1].split("\n\n", 1)[0]
+        packaged = text.split("- name: Start native cache, signed install and package repository tests\n", 1)[1]
+        packaged = packaged.split("\n\n", 1)[0]
         setup = "run: scripts/ci.sh start packages scripts/ci.sh packages scripts"
         self.assertLess(text.index(setup), text.index("scripts/ci.sh rust"))
         self.assertLess(text.index("scripts/ci.sh rust"), text.index(start))
@@ -849,7 +851,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertLess(text.index("cargo deny --locked check"), text.index(wait))
         self.assertLess(text.index(wait), text.index("      - name: Summarize script tests\n"))
         self.assertIn("id: start-package-tests", packaged)
-        for name in ("native-cache-test", "signed-install"):
+        for name in ("native-cache-test", "signed-install", "package-repo-test"):
             self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", packaged)
             self.assertNotIn(name, start)
         self.assertIn("id: start-release-tests", start)
@@ -933,7 +935,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
     def test_script_suites_run_beside_the_rust_checks(self):
         checks, dependencies = self.ci_jobs()
         suites = {"lab-tests", "build-cache-test", "ci-script-test", "release-script-test", "native-cache-test",
-                  "signed-install", "release-generations", "linux-notices"}
+                  "signed-install", "package-repo-test", "release-generations", "linux-notices"}
         started = set(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh \1$", dependencies, re.M))
         self.assertEqual(started, suites)
         self.assertEqual(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh", checks), [])

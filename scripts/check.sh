@@ -71,6 +71,7 @@ run_step() {
             python3 -I -B scripts/test-workflows.py
             python3 -I -B scripts/test-maintainer-release.py
             ;;
+        package-repo-test) python3 -I -B scripts/test-package-repo.py ;;
         release-installer-drift) check_release_installer ;;
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
         signed-install) sh scripts/test-signed-install.sh ;;
@@ -150,7 +151,7 @@ run_local() {
     CARGO_TARGET_DIR="$clippy_target" CARGO_BUILD_BUILD_DIR="$clippy_target" start_check clippy "$scope"
     if [[ $scope == full ]]; then
         for step in lab-tests build-cache-test ci-script-test release-script-test native-cache-test \
-            signed-install release-generations linux-notices; do
+            signed-install package-repo-test release-generations linux-notices; do
             start_check "$step"
         done
     fi
