@@ -24,6 +24,7 @@ PREVIEW = PUBLIC / "release.yml"
 PACKAGE = PUBLIC / "package-linux.yml"
 DISPATCH = PUBLIC / "release-linux.yml"
 PAGES = PUBLIC / "pages.yml"
+REPLAY = PUBLIC / "vendor-replay.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
@@ -36,10 +37,11 @@ class WorkflowTests(unittest.TestCase):
     # not these workflows, decides which repositories may use their own runners.
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
-        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH, PAGES})
+        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH, PAGES, REPLAY})
         for path, runners in ((CI, [runner] * 2),
                               (PREVIEW, ["ubuntu-24.04", "${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3),
-                              (PACKAGE, [runner])):
+                              (PACKAGE, [runner]),
+                              (REPLAY, [runner])):
             text = path.read_text()
             with self.subTest(workflow=path.name):
                 self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
@@ -48,7 +50,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|id-token:|:[ \t]*write\b")
 
     def test_public_workflows_do_not_name_the_runner_pool(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES):
+        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES, REPLAY):
             with self.subTest(workflow=path.name):
                 text = path.read_text()
                 self.assertNotRegex(text, r"(?m)^ +runs-on:[ \t]*\[")

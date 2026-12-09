@@ -1,161 +1,176 @@
 # Vendor patches
 
-## Verify all four trees offline
+## Verify all four trees
 
-From the repository root, pass local copies of the published crate archives
-and a local Git repository containing the renderer revision listed below:
+From the repository root, pass local copies of the four published crate
+archives:
 
 ```sh
-scripts/verify-vendor-replay.sh /path/to/gpui-pre-linux-0.3.14.crate /path/to/gpui-pre-wgpu /path/to/accesskit_atspi_common-0.19.1.crate /path/to/gpui-pre-0.3.14.crate
+scripts/verify-vendor-replay.sh /path/to/gpui-pre-linux-0.3.16.crate /path/to/gpui-pre-wgpu-0.3.16.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-pre-0.3.16.crate
 ```
 
-The inputs can come from Cargo's `registry/cache/` and `git/db/` directories
-if those caches already have them. The renderer input can also be a local
-clone; its checked-out branch and working files are not used. The verifier
-checks the archives' SHA-256 sums, exports the pinned renderer files, omits
-selected example files, the borrowed text-wrapping sample and the old sRGB
-implementation, and applies [`series`](series) in order with `patch -p3 --fuzz=0`.
+The archives can come from Cargo's `registry/cache/` directory if it already
+has them. Or run `scripts/verify-vendor-replay.sh --fetch` to download the
+pinned archives from `static.crates.io` over HTTPS. The **vendor replay** CI
+workflow runs that command for changes to `vendor/`, `patches/` or the replay
+scripts. The verifier checks each archive's SHA-256 sum against the value in
+the script before unpacking it. It omits selected example files, the borrowed
+text-wrapping sample and the old sRGB implementation, and applies
+[`series`](series) in order with `patch -p3 --fuzz=0`.
 It works in a temporary directory. If the text-wrapping example does not
 match, the verifier stops with one line and prints no file contents. Check
 the example and its patch, then rerun the verifier to see any other drift.
 Otherwise, the verifier prints a diff against the checkout's `vendor/`,
-including uncommitted changes. It never fetches; Cargo and CI builds still
-use the vendored files directly. Add new patches to `series` in replay order
-and describe them below.
+including uncommitted changes. Cargo and CI builds use the vendored files
+directly. Add new patches to `series` in replay order and describe them below.
 
 To exercise the verifier's success and failure paths with the same inputs:
 
 ```sh
-sh scripts/test-vendor-replay.sh /path/to/gpui-pre-linux-0.3.14.crate /path/to/gpui-pre-wgpu /path/to/accesskit_atspi_common-0.19.1.crate /path/to/gpui-pre-0.3.14.crate
+sh scripts/test-vendor-replay.sh /path/to/gpui-pre-linux-0.3.16.crate /path/to/gpui-pre-wgpu-0.3.16.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-pre-0.3.16.crate
 ```
 
 ## Source licences and modifications
 
 See [Source licence and credits](../docs/source-licences.md) for the terms,
 additional licences, and example and test dispositions. The GPUI core
-replay omits five media files and their seven dependent examples. The
-`*-source-notices.patch` entries add source notices and licence texts. The
-core patch also removes the corresponding Cargo targets and README entries.
+replay omits five media files, the eight examples that need them and the
+example helper that embeds them. The `*-source-notices.patch` entries add
+source notices and licence texts. The core patch also removes the
+corresponding Cargo targets and README entries.
 When changing another upstream file, add the modification notice in the file
 and record it in the patch that first changes it.
 
 ## AT-SPI bridge
 
-`vendor/accesskit_atspi_common` starts from the published 0.19.1 archive
-(SHA-256 `023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636`).
+`vendor/accesskit_atspi_common` starts from the published 0.21.2 archive
+(SHA-256 `49d8189d4f4ea662799d2ecfc5274643d6c00ae0537f3b117e59cb71674ebb0a`).
 Exclude the standalone `Cargo.lock` and Cargo's `.cargo-ok` cache marker.
-This backports `6ee0558`; run `cargo test --locked -p accesskit_atspi_common`.
-Remove this backport when the locked AccessKit family includes that change
-and the same checks pass. Leave the separate GPUI patches in place.
+This release includes the disabled-state handling from AccessKit `6ee0558`.
+Run `cargo test --locked -p accesskit_atspi_common@0.21.2`.
 
-`accesskit_atspi_common-0.19.1-expanded.patch` reports an explicitly set
+`accesskit_atspi_common-0.21.2-expanded.patch` reports an explicitly set
 expanded property as Expandable and either Expanded or Collapsed, including
 for non-tree disclosures. Keep it until independently verified redundant.
 Its unit tests cover both tree items and buttons with all three property values.
 
 ## GPUI core
 
-`vendor/gpui-pre` starts from the published 0.3.14 crate without its standalone
+`vendor/gpui-pre` starts from the published 0.3.16 crate without its standalone
 `Cargo.lock`. The core patches are:
 
-1. `gpui-pre-0.3.14-finger-scroll-dispatch.patch` consumes the native
+1. `gpui-pre-0.3.16-finger-scroll-dispatch.patch` consumes the native
    finger marker before opening the app update and scopes it to that window
    input dispatch, before GPUI flushes deferred effects. It does not change the
    scroll event type. `cargo test --locked -p rex-gui stage::pointer::tests::finger_provenance`
    runs real GPUI listeners, including nested dispatch and deferred redispatch.
    Remove the core patch and path override when the locked GPUI delivers equivalent
    provenance without leaking it into either case.
-2. `gpui-pre-0.3.14-window-close-capability.patch` adds an optional platform
+2. `gpui-pre-0.3.16-window-close-capability.patch` adds an optional platform
    capability for a client-drawn Close button without changing `WindowControls`
    or the application's close action. Remove it with the corresponding Linux
    patch when the locked GPUI reports that capability.
-3. `gpui-pre-0.3.14-source-notices.patch` adds modification notices and
+3. `gpui-pre-0.3.16-source-notices.patch` adds modification notices and
    licence texts, and removes the Cargo targets and README entries for the
    omitted examples.
-4. `gpui-pre-0.3.14-file-drop-release.patch` exposes native file drop release
+4. `gpui-pre-0.3.16-file-drop-release.patch` exposes native file drop release
    and cleanup to element listeners without translating them to mouse motion.
    It exposes the release identity during the existing drop callback and adds
    modification notices to `src/interactive.rs` and `src/elements/div.rs`.
    Remove it with the matching Linux patch.
-5. `gpui-pre-0.3.14-original-text-example.patch` adds a modification notice
+5. `gpui-pre-0.3.16-original-text-example.patch` adds a modification notice
    and a replacement wrapping sample. Replay removes the old literal from
    the checksum-verified crate before applying the patch so the patch does
    not redistribute the borrowed prose. The new English prose is original
    rex-ox work under MIT; the surrounding example remains under Apache-2.0.
    The sample still exercises a long word, Chinese and Japanese text, and a
    plain-text URL. Apply after GPUI core entries 1–4.
-6. `gpui-pre-0.3.14-emoji-sprite-bounds.patch` draws emoji at their device
+6. `gpui-pre-0.3.16-emoji-sprite-bounds.patch` draws emoji at their device
    bounds even when the atlas stores fewer pixels. Apply with the renderer's
    COLR patch. The `color_emoji` tests check both texture and sprite bounds.
+7. `gpui-pre-0.3.16-sync-open-window.patch` makes `App::open_window_sync`
+   public and adds a modification notice to `src/app.rs`. `App::open_window`
+   creates the window in a spawned task. `rex-gui` opens windows inside
+   platform scopes such as the X11 activation timestamp, so it needs the
+   window created before the call returns. Remove the patch when `rex-gui`
+   opens windows asynchronously and keeps the activation checks passing.
 
 ## Linux platform
 
 Cargo builds the tracked `vendor/gpui-pre-linux` sources through
-`[patch.crates-io]`. The baseline is the published 0.3.14 crate without its
+`[patch.crates-io]`. The baseline is the published 0.3.16 crate without its
 standalone `Cargo.lock`. The patch series is:
 
-1. `gpui-pre-linux-0.3.14-activation.patch`: Wayland startup activation.
-2. `gpui-pre-linux-0.3.14-keycode.patch`: physical key data and repeat tracking.
-3. `gpui-pre-linux-0.3.14-x11-demand.patch`: wake X11 rendering on demand.
-4. `gpui-pre-linux-0.3.14-startup-token.patch`: accept a Wayland startup token captured by the caller.
-5. `gpui-pre-linux-0.3.14-x11-activation.patch`: carry an X11 input timestamp across an asynchronous window open and request focus once the window manager can show it, unless newer input supersedes it.
-6. `gpui-pre-linux-0.3.14-atlas-stats.patch`: report per-window atlas counters on X11 and Wayland with the optional `atlas-stats` feature.
-7. `gpui-pre-linux-0.3.14-glyph-paint-cache.patch`: expose the renderer's glyph tile reuse scope.
-8. `gpui-pre-linux-0.3.14-x11-file-drop.patch`: use the XDND event position and a complete URI list for file drops, and dispatch drag motion only after GPUI has the file payload.
-9. `gpui-pre-linux-0.3.14-wayland-file-drop.patch`: accept URI offers with the drag's enter serial and keep coordinates current while reading the paths.
+1. `gpui-pre-linux-0.3.16-activation.patch`: Wayland startup activation.
+2. `gpui-pre-linux-0.3.16-keycode.patch`: physical key data and repeat tracking.
+3. `gpui-pre-linux-0.3.16-x11-demand.patch`: wake X11 rendering on demand.
+4. `gpui-pre-linux-0.3.16-startup-token.patch`: accept a Wayland startup token captured by the caller.
+5. `gpui-pre-linux-0.3.16-x11-activation.patch`: carry an X11 input timestamp across an asynchronous window open and request focus once the window manager can show it, unless newer input supersedes it.
+6. `gpui-pre-linux-0.3.16-atlas-stats.patch`: report per-window atlas counters on X11 and Wayland with the optional `atlas-stats` feature.
+7. `gpui-pre-linux-0.3.16-glyph-paint-cache.patch`: expose the renderer's glyph tile reuse scope.
+8. `gpui-pre-linux-0.3.16-x11-file-drop.patch`: use the XDND event position and a complete URI list for file drops, and dispatch drag motion only after GPUI has the file payload.
+9. `gpui-pre-linux-0.3.16-wayland-file-drop.patch`: accept URI offers with the drag's enter serial and keep coordinates current while reading the paths.
    The included `uri_read_uses_the_latest_drag_position` unit test is not run
    by `cargo test --workspace` because `gpui-pre-linux` is not a workspace member.
-10. `gpui-pre-linux-0.3.14-notification-activation.patch`: activate an existing Wayland window with a token from an external user gesture.
-11. `gpui-pre-linux-0.3.14-altgr.patch`: report XKB LevelThree in key-down metadata on X11 and Wayland, and preserve the text it selects when Ctrl is held.
+10. `gpui-pre-linux-0.3.16-notification-activation.patch`: activate an existing Wayland window with a token from an external user gesture.
+11. `gpui-pre-linux-0.3.16-altgr.patch`: report XKB LevelThree in key-down metadata on X11 and Wayland, and preserve the text it selects when Ctrl is held.
     The new unit tests in `src/linux/x11/client.rs` are not run by
     `cargo test --workspace` because `gpui-pre-linux` is not a workspace member.
-12. `gpui-pre-linux-0.3.14-x11-min-size.patch`: convert logical window minimums to device pixels using the fixed scale of the X11 connection, without exceeding the GPU size limit.
-13. `gpui-pre-linux-0.3.14-late-file-drop.patch`: retain released file drops until the URI list arrives, and reject stalled transfers on X11 and Wayland.
+12. `gpui-pre-linux-0.3.16-x11-min-size.patch`: convert logical window minimums to device pixels using the fixed scale of the X11 connection, without exceeding the GPU size limit.
+13. `gpui-pre-linux-0.3.16-late-file-drop.patch`: retain released file drops until the URI list arrives, and reject stalled transfers on X11 and Wayland.
     The new Wayland unit tests in `src/linux/wayland/client.rs` are not run by
     `cargo test --workspace` because `gpui-pre-linux` is not a workspace member.
-14. `gpui-pre-linux-0.3.14-x11-key-release.patch`: request XKB detectable auto-repeat so the server reports only real releases; preserve consecutive releases in the fallback for servers that do not support it.
-15. `gpui-pre-linux-0.3.14-key-held.patch`: expose the current key-down's repeat flag to GPUI actions and keystroke interceptors, which get no raw key-down event.
-16. `gpui-pre-linux-0.3.14-key-up-code.patch`: expose the XKB keycode and raw modifiers during nonmodifier release dispatch on X11 and Wayland without replacing key-down metadata.
-17. `gpui-pre-linux-0.3.14-wayland-pane-clipboard.patch`: prefer supported images for pane paste on Wayland, request bytes only when the paste starts, bound the background read by size and time, and reject replaced selections. Ordinary clipboard and PRIMARY reads and X11 paste keep their existing behavior.
-18. `gpui-pre-linux-0.3.14-x11-pane-clipboard.patch`: negotiate and read pane paste data off the X11 event thread, page image data within the size and time limits without staging a second copy of the tail, and discard reads from replaced owners.
+14. `gpui-pre-linux-0.3.16-x11-key-release.patch`: request XKB detectable auto-repeat so the server reports only real releases; preserve consecutive releases in the fallback for servers that do not support it.
+15. `gpui-pre-linux-0.3.16-key-held.patch`: expose the current key-down's repeat flag to GPUI actions and keystroke interceptors, which get no raw key-down event.
+16. `gpui-pre-linux-0.3.16-key-up-code.patch`: expose the XKB keycode and raw modifiers during nonmodifier release dispatch on X11 and Wayland without replacing key-down metadata.
+17. `gpui-pre-linux-0.3.16-wayland-pane-clipboard.patch`: prefer supported images for pane paste on Wayland, request bytes only when the paste starts, bound the background read by size and time, and reject replaced selections. Ordinary clipboard and PRIMARY reads and X11 paste keep their existing behavior.
+18. `gpui-pre-linux-0.3.16-x11-pane-clipboard.patch`: negotiate and read pane paste data off the X11 event thread, page image data within the size and time limits without staging a second copy of the tail, and discard reads from replaced owners.
     For the X11 integration tests, set `REX_TEST_PANE_X11_DISPLAY` and `XAUTHORITY` to a private lab's Xvfb display and authority file, then run `cargo test --locked -p gpui-pre-linux --lib pane_clipboard::tests::x11_ -- --ignored --nocapture` from the workspace root.
-19. `gpui-pre-linux-0.3.14-reveal-result.patch`: let callers opt into receiving the result of a folder reveal on X11 and Wayland without changing the existing `reveal_path` behavior.
-20. `gpui-pre-linux-0.3.14-pane-clipboard-properties.patch`: run Wayland's `read_bounded` loop with a scripted read closure and X11's `PropertyTransfer` loop with scripted property I/O. The fd adapter still polls and enforces its deadline; the X11 adapter still observes owner changes and takes the server grab for short tails. The tests use the repository's shared seed helper, so run them from the workspace root: `cargo test --locked -p gpui-pre-linux --lib pane_clipboard`.
-21. `gpui-pre-linux-0.3.14-finger-scroll.patch`: expose Wayland finger provenance to synchronous `ScrollSource::Pointer` listeners and send one zero-delta end when the last raw axis stops. The patch starts from the Linux tree with entries 1–20 applied. `cargo test --locked -p gpui-pre-linux --lib` covers frame assembly and axis stops. Remove it when the locked GPUI reports equivalent finger provenance and lifecycle boundaries without changing wheel or pixel deltas, and the same checks pass.
-22. `gpui-pre-linux-0.3.14-finger-scroll-boundaries.patch`: ignore zero-axis packets when deciding whether a finger stream is still active, and reset the stream when the pointer target is blocked by a modal or loses keyboard focus. Remember the blocked frame's source for wheel unit conversion without delivering its movement or advancing the gesture. Run `cargo test --locked -p gpui-pre-linux --lib wayland::scroll`. Remove this with the finger-scroll patch when the replacement passes the same boundary tests.
-23. `gpui-pre-linux-0.3.14-finger-scroll-dispatch.patch`: mark native finger input for the GPUI core dispatch patch rather than keeping it set across the platform callback. Apply after the core patch and Linux entries 1–22. Remove it with the matching core patch.
-24. `gpui-pre-linux-0.3.14-keyboard-preview.patch`: expose the focused window's Ctrl+Shift key-down candidates from the active XKB state. Apply after the finger-scroll dispatch patch. The preview excludes LevelThree and Compose-owned keys without changing live input state. Run `cargo test --locked -p gpui-pre-linux --lib keyboard_preview` to check layout mapping and Compose isolation.
-25. `gpui-pre-linux-0.3.14-x11-finger-scroll.patch`: mark smooth scroll from X11 slave pointers that advertise at least two gesture or dependent-touch contacts. Devices with scroll axes alone and button-emulated motion keep ordinary pointer scrolling. Button-emulated scrolling interrupts a pending finger burst even on the same device. End a burst after 120 ms without scroll movement; this is an idle threshold, not a finger-lift signal. Track each XI2 master pointer's hovered window, reseed its scroll axes when a grab sends a leave, and read its paired modifiers at idle. Button-free motion confirms delivery when a grab ends over its own window without an enter. Preserve the deadline across restacks that do not change geometry. Apply after the core patch and Linux entries 1–24. Run `cargo test --locked -p gpui-pre-linux --lib` for the classifier, fractional deltas, idle deadline, emulated motion, ungrab and geometry checks. Remove this patch when the locked GPUI supplies equivalent provenance and boundaries without changing wheel deltas, and the same checks pass.
-26. `gpui-pre-linux-0.3.14-bounded-text-pane-clipboard.patch`: bind text-only pane pastes to the original selection without requesting images. On X11, cap text before reading property data and after Latin-1 conversion. Wayland keeps its bounded pipe read. Ordinary clipboard and PRIMARY reads are unchanged. Run the `pane_clipboard` tests and the private Xvfb tests described in entry 18.
-27. `gpui-pre-linux-0.3.14-x11-primary-text.patch`: request only text targets for X11 PRIMARY, retaining UTF-8 and Latin-1 `STRING` decoding. CLIPBOARD keeps its image priority. Apply after Linux entries 1–26. With the private Xvfb environment from entry 18, run `cargo test --locked -p gpui-pre-linux --lib x11_primary_requests_only_text -- --ignored`. Remove this patch when the locked GPUI can read PRIMARY text without requesting images and passes the same checks.
-28. `gpui-pre-linux-0.3.14-remove-kde-blur.patch`: remove the legacy KDE Blur fallback so the release does not link bindings generated from the LGPL protocol XML. Keep Wayland's `ext-background-effect` support and leave opacity unchanged. Check both Linux release dependency graphs with `python3 -I -B scripts/test-linux-notices.py` and check the release GUI ELFs for `org_kde_kwin_blur` with `strings`. Apply after Linux entries 1–27. Drop when the locked GPUI no longer binds KDE Blur.
-29. `gpui-pre-linux-0.3.14-focused-compose.patch`: let local XKB Compose affect input only when the current focus accepts text, on X11 and Wayland. On X11, a rejected press's repeats stay out of Compose until release. The server's keymap snapshot on focus return retains held keys and forgets releases outside the window. Apply after Linux entries 1–28. Run `cargo test --locked -p gpui-pre-linux --lib` for the native Compose tests. This does not change XIM or Wayland text-input protocol handling.
-30. `gpui-pre-linux-0.3.14-open-uri-result.patch`: let callers receive the desktop URI handoff result on X11 and Wayland without changing the GPUI trait. Portal cancellation does not report failure. Apply after Linux entries 1–29. Remove when GPUI exposes an equivalent result and preserves Wayland activation.
-31. `gpui-pre-linux-0.3.14-button-layout.patch`: report `None` when the desktop portal supplies no valid layout, so the app can keep its own fallback. Keep explicit empty and right-hand layouts distinct. Apply after Linux entries 1–30. Verify startup and live updates with a private settings portal on Wayland and X11. Remove this patch when the locked GPUI preserves the same distinction.
-32. `gpui-pre-linux-0.3.14-live-window-buttons.patch`: subscribe before reading the portal layout so a change during startup is not lost. Add the modification notice to `src/linux/xdg_desktop_portal.rs`. A supplied layout with only unsupported names remains empty. On X11, track minimize, maximize and fullscreen in the window manager's allowed-actions property, including updates and removal. Apply after Linux entries 1–31. The private `tools/lab/titlebar_buttons.py` check covers these paths. Remove this patch when the locked GPUI passes the same checks.
-33. `gpui-pre-linux-0.3.14-window-button-restrictions.patch`: honor the X11 allowed-actions hint for Close, without intercepting a window-manager close request. Interpret a single-field GNOME layout as leading and keep listening after malformed portal updates. Apply after Linux entries 1–32 and the core Close capability patch. `tools/lab/titlebar_buttons.py` covers each case. Remove these changes when the locked GPUI passes those checks.
-34. `gpui-pre-linux-0.3.14-portal-layout-owner.patch`: subscribe before reading each settings portal owner's button layout and discard obsolete replies and signals. Keep the last layout while the portal has no owner. Report no preference when a new owner has no layout. Apply after Linux entries 1–33. Run `tools/lab/titlebar_followups.py --case restart` on X11 and Wayland. Remove this patch when the locked GPUI follows portal ownership and passes the same checks.
-35. `gpui-pre-linux-0.3.14-x11-compose-held-key.patch`: remember when the focus rejects Compose on the initial press, even if its keysym does not start a sequence. A modifier change can give the same held key a Compose keysym. Apply after Linux entries 1–34. Remove when the locked GPUI passes the X11 `tools/lab/tab_menu_compose.py` check.
-36. `gpui-pre-linux-0.3.14-file-drop-release.patch`: report the release position and identity before a delayed URI list arrives on X11 and Wayland. Keep the existing enter, motion, submit and exit events in order. Apply after Linux entries 1–35 and the matching GPUI core patch. Run `cargo test --locked -p gpui-pre-linux --lib`, `cargo test --locked -p rex-gui --bin rex-gui insert_file::`, and `tools/lab/file_drop.py` on X11 and native GNOME Wayland. Remove when GPUI exposes equivalent release and cancellation boundaries and passes those checks.
+19. `gpui-pre-linux-0.3.16-reveal-result.patch`: let callers opt into receiving the result of a folder reveal on X11 and Wayland without changing the existing `reveal_path` behavior.
+20. `gpui-pre-linux-0.3.16-pane-clipboard-properties.patch`: run Wayland's `read_bounded` loop with a scripted read closure and X11's `PropertyTransfer` loop with scripted property I/O. The fd adapter still polls and enforces its deadline; the X11 adapter still observes owner changes and takes the server grab for short tails. The tests use the repository's shared seed helper, so run them from the workspace root: `cargo test --locked -p gpui-pre-linux --lib pane_clipboard`.
+21. `gpui-pre-linux-0.3.16-finger-scroll.patch`: expose Wayland finger provenance to synchronous `ScrollSource::Pointer` listeners and send one zero-delta end when the last raw axis stops. The patch starts from the Linux tree with entries 1–20 applied. `cargo test --locked -p gpui-pre-linux --lib` covers frame assembly and axis stops. Remove it when the locked GPUI reports equivalent finger provenance and lifecycle boundaries without changing wheel or pixel deltas, and the same checks pass.
+22. `gpui-pre-linux-0.3.16-finger-scroll-boundaries.patch`: ignore zero-axis packets when deciding whether a finger stream is still active, and reset the stream when the pointer target is blocked by a modal or loses keyboard focus. Remember the blocked frame's source for wheel unit conversion without delivering its movement or advancing the gesture. Run `cargo test --locked -p gpui-pre-linux --lib wayland::scroll`. Remove this with the finger-scroll patch when the replacement passes the same boundary tests.
+23. `gpui-pre-linux-0.3.16-finger-scroll-dispatch.patch`: mark native finger input for the GPUI core dispatch patch rather than keeping it set across the platform callback. Apply after the core patch and Linux entries 1–22. Remove it with the matching core patch.
+24. `gpui-pre-linux-0.3.16-keyboard-preview.patch`: expose the focused window's Ctrl+Shift key-down candidates from the active XKB state. Apply after the finger-scroll dispatch patch. The preview excludes LevelThree and Compose-owned keys without changing live input state. Run `cargo test --locked -p gpui-pre-linux --lib keyboard_preview` to check layout mapping and Compose isolation.
+25. `gpui-pre-linux-0.3.16-x11-finger-scroll.patch`: mark smooth scroll from X11 slave pointers that advertise at least two gesture or dependent-touch contacts. Devices with scroll axes alone and button-emulated motion keep ordinary pointer scrolling. Button-emulated scrolling interrupts a pending finger burst even on the same device. End a burst after 120 ms without scroll movement; this is an idle threshold, not a finger-lift signal. Track each XI2 master pointer's hovered window, reseed its scroll axes when a grab sends a leave, and read its paired modifiers at idle. Button-free motion confirms delivery when a grab ends over its own window without an enter. Preserve the deadline across restacks that do not change geometry. Apply after the core patch and Linux entries 1–24. Run `cargo test --locked -p gpui-pre-linux --lib` for the classifier, fractional deltas, idle deadline, emulated motion, ungrab and geometry checks. Remove this patch when the locked GPUI supplies equivalent provenance and boundaries without changing wheel deltas, and the same checks pass.
+26. `gpui-pre-linux-0.3.16-bounded-text-pane-clipboard.patch`: bind text-only pane pastes to the original selection without requesting images. On X11, cap text before reading property data and after Latin-1 conversion. Wayland keeps its bounded pipe read. Ordinary clipboard and PRIMARY reads are unchanged. Run the `pane_clipboard` tests and the private Xvfb tests described in entry 18.
+27. `gpui-pre-linux-0.3.16-x11-primary-text.patch`: request only text targets for X11 PRIMARY, retaining UTF-8 and Latin-1 `STRING` decoding. CLIPBOARD keeps its image priority. Apply after Linux entries 1–26. With the private Xvfb environment from entry 18, run `cargo test --locked -p gpui-pre-linux --lib x11_primary_requests_only_text -- --ignored`. Remove this patch when the locked GPUI can read PRIMARY text without requesting images and passes the same checks.
+28. `gpui-pre-linux-0.3.16-remove-kde-blur.patch`: remove the legacy KDE Blur fallback so the release does not link bindings generated from the LGPL protocol XML. Keep Wayland's `ext-background-effect` support and leave opacity unchanged. Check both Linux release dependency graphs with `python3 -I -B scripts/test-linux-notices.py` and check the release GUI ELFs for `org_kde_kwin_blur` with `strings`. Apply after Linux entries 1–27. Drop when the locked GPUI no longer binds KDE Blur.
+29. `gpui-pre-linux-0.3.16-focused-compose.patch`: let local XKB Compose affect input only when the current focus accepts text, on X11 and Wayland. On X11, a rejected press's repeats stay out of Compose until release. The server's keymap snapshot on focus return retains held keys and forgets releases outside the window. Apply after Linux entries 1–28. Run `cargo test --locked -p gpui-pre-linux --lib` for the native Compose tests. This does not change XIM or Wayland text-input protocol handling.
+30. `gpui-pre-linux-0.3.16-open-uri-result.patch`: let callers receive the desktop URI handoff result on X11 and Wayland without changing the GPUI trait. Portal cancellation does not report failure. Apply after Linux entries 1–29. Remove when GPUI exposes an equivalent result and preserves Wayland activation.
+31. `gpui-pre-linux-0.3.16-button-layout.patch`: report `None` when the desktop portal supplies no valid layout, so the app can keep its own fallback. Keep explicit empty and right-hand layouts distinct. Apply after Linux entries 1–30. Verify startup and live updates with a private settings portal on Wayland and X11. Remove this patch when the locked GPUI preserves the same distinction.
+32. `gpui-pre-linux-0.3.16-live-window-buttons.patch`: subscribe before reading the portal layout so a change during startup is not lost. Add the modification notice to `src/linux/xdg_desktop_portal.rs`. A supplied layout with only unsupported names remains empty. On X11, track minimize, maximize and fullscreen in the window manager's allowed-actions property, including updates and removal. Apply after Linux entries 1–31. The private `tools/lab/titlebar_buttons.py` check covers these paths. Remove this patch when the locked GPUI passes the same checks.
+33. `gpui-pre-linux-0.3.16-window-button-restrictions.patch`: honor the X11 allowed-actions hint for Close, without intercepting a window-manager close request. Interpret a single-field GNOME layout as leading and keep listening after malformed portal updates. Apply after Linux entries 1–32 and the core Close capability patch. `tools/lab/titlebar_buttons.py` covers each case. Remove these changes when the locked GPUI passes those checks.
+34. `gpui-pre-linux-0.3.16-portal-layout-owner.patch`: subscribe before reading each settings portal owner's button layout and discard obsolete replies and signals. Keep the last layout while the portal has no owner. Report no preference when a new owner has no layout. Apply after Linux entries 1–33. Run `tools/lab/titlebar_followups.py --case restart` on X11 and Wayland. Remove this patch when the locked GPUI follows portal ownership and passes the same checks.
+35. `gpui-pre-linux-0.3.16-x11-compose-held-key.patch`: remember when the focus rejects Compose on the initial press, even if its keysym does not start a sequence. A modifier change can give the same held key a Compose keysym. Apply after Linux entries 1–34. Remove when the locked GPUI passes the X11 `tools/lab/tab_menu_compose.py` check.
+36. `gpui-pre-linux-0.3.16-file-drop-release.patch`: report the release position and identity before a delayed URI list arrives on X11 and Wayland. Keep the existing enter, motion, submit and exit events in order. Apply after Linux entries 1–35 and the matching GPUI core patch. Run `cargo test --locked -p gpui-pre-linux --lib`, `cargo test --locked -p rex-gui --bin rex-gui insert_file::`, and `tools/lab/file_drop.py` on X11 and native GNOME Wayland. Remove when GPUI exposes equivalent release and cancellation boundaries and passes those checks.
 
 ## Renderer
 
 Cargo also builds `vendor/gpui-pre-wgpu` through `[patch.crates-io]`. Its
-baseline is [renderer revision `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5`](https://github.com/zzwong/gpui-pre-wgpu/tree/6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5).
-Use a local clone of that repository for argument 2 of the replay command.
-This revision includes Vulkan-first adapter
-selection, variable font weight, and a 1 MiB initial instance buffer.
-Only `Cargo.toml`, `LICENSE-APACHE`, `src/`, and `benches/` from that revision
-are vendored. The patch series is:
+baseline is the published 0.3.16 crate without its standalone `Cargo.lock`.
+The first three patches carry the changes from the
+[renderer fork](https://github.com/zzwong/gpui-pre-wgpu/tree/6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5),
+which has no 0.3.16 revision. The patch series is:
 
-1. `gpui-pre-wgpu-0.3.14-atlas-stats.patch`: count atlas lookups and actual
+1. `gpui-pre-wgpu-0.3.16-vulkan-first.patch`: create the first GPU context
+   with Vulkan alone on Linux and the BSDs, and initialise GL only when no
+   Vulkan adapter can drive the surface. A hardware GL adapter still wins
+   over a CPU Vulkan adapter.
+2. `gpui-pre-wgpu-0.3.16-variable-font-weight.patch`: shape and draw Linux
+   text at the requested weight on a variable font's `wght` axis, with a
+   separate font ID for each instanced weight.
+3. `gpui-pre-wgpu-0.3.16-instance-buffer.patch`: start the instance buffer at
+   1 MiB instead of 2 MiB so a window-sized depth texture fits in the
+   allocator's first block.
+4. `gpui-pre-wgpu-0.3.16-atlas-stats.patch`: count atlas lookups and actual
    queue writes, which aren't visible through `PlatformAtlas`.
-2. `gpui-pre-wgpu-0.3.14-glyph-paint-cache.patch`: reuse resolved glyph tiles
+5. `gpui-pre-wgpu-0.3.16-glyph-paint-cache.patch`: reuse resolved glyph tiles
    within a paint scope, keyed by the complete `RenderGlyphParams` and
    invalidated when glyphs can be removed or the atlas is reset. This patch
    also changes the `atlas-stats` workload guard from a boolean to a depth
    counter so nested guards can drop in any order.
-3. `gpui-pre-wgpu-0.3.14-lazy-pipelines.patch`: prepare underline, color sprite,
+6. `gpui-pre-wgpu-0.3.16-lazy-pipelines.patch`: prepare underline, color sprite,
    and subpixel sprite pipelines only for a frame that will use them. Keep path
    tiles eager and remove the unused WGPU surface pipeline. The renderer tests
    count builds and binds and read back pixels on Linux. To run them, add
@@ -165,64 +180,64 @@ are vendored. The patch series is:
    crate's text tests also need these Zed fixtures in the workspace's `assets/fonts/`:
    `lilex/Lilex-Regular.ttf`, `lilex/Lilex-Bold.ttf`, and
    `ibm-plex-sans/IBMPlexSans-Regular.ttf`.
-4. `gpui-pre-wgpu-0.3.14-concurrent-startup-pipelines.patch`: build the five
+7. `gpui-pre-wgpu-0.3.16-concurrent-startup-pipelines.patch`: build the five
    required pipelines in three scoped lanes for the first qualifying Linux
    window on Vulkan RADV with at least four available logical CPUs. Leave
    later windows, pipeline rebuilds, device recovery, and headless rendering
    serial. The policy and grouped-builder tests run with the vendored renderer
    tests above.
-5. `gpui-pre-wgpu-0.3.14-ui-font-fallback.patch`: keep IBM Plex Sans when
+8. `gpui-pre-wgpu-0.3.16-ui-font-fallback.patch`: keep IBM Plex Sans when
    installed. Otherwise, resolve the Linux UI alias to a sans-serif family
    from Fontconfig's `sans-serif` order that can draw weight 400 for regular
    text and a heavier face for semibold and bold. Check both static faces
    and variable weight axes. Explicit font requests and per-glyph fallback
-   are unchanged. Apply after renderer entries 1–4. Run
+   are unchanged. Apply after renderer entries 1–7. Run
    `cargo test --locked -p rex-gui --test ui_font_fallback` with `fc-match`
    and `fc-pattern` on `PATH`. The tests swap the alias order and skip both
    regular-only and thin-and-bold families. Remove the patch when GPUI
    preserves UI weights without Plex and passes the same checks.
-6. `gpui-pre-wgpu-0.3.14-srgb-transfer.patch`: replace the omitted shader
+9. `gpui-pre-wgpu-0.3.16-srgb-transfer.patch`: replace the omitted shader
    implementation with the IEC 61966-2-1 transfer equations; retain the Oklab
    reference implementation under MIT with its notice. Run the `srgb_transfer`
    renderer test in a scratch workspace as above. It dispatches the real
    shader on a headless GPU and compares scalar and RGB results with the
    baseline equations, including at and around both breakpoints.
-7. `gpui-pre-wgpu-0.3.14-ui-bold-weight.patch`: prefer a sans-serif fallback
-   that resolves Bold to weight 700 over an earlier family that only offers
-   another heavy weight. Rank with `fc-match --all`, but consider only families
-   in the `fc-pattern -c` sans-serif expansion or the built-in list, ignoring
-   case and whitespace when comparing family names. Keep the first qualifying
-   sans-serif if none can draw Bold. Restore the preferred UI family when GPUI
-   registers it; previous layouts keep their font IDs. Apply after renderer
-   entries 1–6. The `ui_font_fallback` tests cover lowercase spaced aliases and
-   check that serif and monospace Bold do not displace a semibold-only sans-serif.
-   Remove this patch when the locked renderer passes those tests without it.
-8. `gpui-pre-wgpu-0.3.14-shared-pipelines.patch`: reuse explicit layouts and
-   drawing pipelines across compatible targets on the same device generation.
-   Surfaces, texture and buffer bindings, and atlas contents stay with each
-   renderer. Weak cache entries let the last compatible renderer release the
-   set. Optional pipelines are built on first use, and first-window RADV
-   construction keeps its existing policy. Apply after renderer entries 1–7.
-   Run the renderer tests serially as above. Remove the patch when the renderer
-   shares compatible pipelines without extending their lifetime or reusing them
-   after device recovery.
-9. `gpui-pre-wgpu-0.3.14-fallback-weight.patch`: draw Linux fallback glyphs at
-   the weight used to shape them. Try faces that cover the cluster in the
-   listed families before using system fallback. Clamp the requested weight
-   to the selected variable face's range, or use the nominal weight for a
-   static face. Keep nearby primary glyphs unchanged. Apply after renderer
-   entries 1–8. Run
-   `cargo test --locked -p rex-gui --test variable_font`. Remove this patch
-   when the locked renderer passes the same checks for listed and automatic
-   fallbacks without it.
-10. `gpui-pre-wgpu-0.3.14-colrv1-emoji.patch`: draw supported COLR and bitmap
+10. `gpui-pre-wgpu-0.3.16-ui-bold-weight.patch`: prefer a sans-serif fallback
+    that resolves Bold to weight 700 over an earlier family that only offers
+    another heavy weight. Rank with `fc-match --all`, but consider only families
+    in the `fc-pattern -c` sans-serif expansion or the built-in list, ignoring
+    case and whitespace when comparing family names. Keep the first qualifying
+    sans-serif if none can draw Bold. Restore the preferred UI family when GPUI
+    registers it; previous layouts keep their font IDs. Apply after renderer
+    entries 1–9. The `ui_font_fallback` tests cover lowercase spaced aliases and
+    check that serif and monospace Bold do not displace a semibold-only sans-serif.
+    Remove this patch when the locked renderer passes those tests without it.
+11. `gpui-pre-wgpu-0.3.16-shared-pipelines.patch`: reuse explicit layouts and
+    drawing pipelines across compatible targets on the same device generation.
+    Surfaces, texture and buffer bindings, and atlas contents stay with each
+    renderer. Weak cache entries let the last compatible renderer release the
+    set. Optional pipelines are built on first use, and first-window RADV
+    construction keeps its existing policy. Apply after renderer entries 1–10.
+    Run the renderer tests serially as above. Remove the patch when the renderer
+    shares compatible pipelines without extending their lifetime or reusing them
+    after device recovery.
+12. `gpui-pre-wgpu-0.3.16-fallback-weight.patch`: draw Linux fallback glyphs at
+    the weight used to shape them. Try faces that cover the cluster in the
+    listed families before using system fallback. Clamp the requested weight
+    to the selected variable face's range, or use the nominal weight for a
+    static face. Keep nearby primary glyphs unchanged. Apply after renderer
+    entries 1–11. Run
+    `cargo test --locked -p rex-gui --test variable_font`. Remove this patch
+    when the locked renderer passes the same checks for listed and automatic
+    fallbacks without it.
+13. `gpui-pre-wgpu-0.3.16-colrv1-emoji.patch`: draw supported COLR and bitmap
     glyphs into the existing color atlas on Linux. Bound the paint graph,
     outlines, bitmap decoder and tile size before rendering. Use a bounded
     texture without shrinking the sprite if device-scale paint exceeds the
     budget. Keep monochrome PostScript text on the Swash outline path, even
     when its face has color tables. Keep the listed family order and shape
     each candidate in its exact face and weight.
-    Apply after `gpui-pre-wgpu-0.3.14-fallback-weight.patch`. Run
+    Apply after `gpui-pre-wgpu-0.3.16-fallback-weight.patch`. Run
     `cargo test --locked -p rex-gui --test color_emoji --test variable_font`
     with the original font fixtures and `scripts/check.sh atlas` for the
     color atlas check. Check the same rows on X11 and Wayland, including a
