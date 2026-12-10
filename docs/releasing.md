@@ -228,10 +228,8 @@ second copy that checks while an install runs, **Restart Rex Ox** and
 signed manifest, a full disk, a candidate whose `rex-gui` never opens, and
 **Use previous version** in the **Rex Ox update** window. At each switch it
 records the running `rex-gui` from `/proc/PID/exe` and the server, session
-and shell PIDs with their start times. It fails if any of them change. The
-install's bin root is a small ext4 image mounted with `fuse2fs`, so the
-check can fill the disk. A loopback stand-in serves the release listing
-and downloads.
+and shell PIDs with their start times. It fails if any of them change. A
+loopback stand-in serves the release listing and downloads.
 
 Each candidate's status helper decides which signatures it accepts.
 `tools/lab/about_update_candidates.py prepare` renders the helper. Build it
@@ -290,7 +288,10 @@ third with `add --broken`, and pass all three tags to `--tags`. All three
 are signed by the disposable authority.
 
 These checks don't use the shipped binary for the first candidate, and
-they don't cover Wayland.
+they don't cover Wayland. The full disk is reported, not real: while the
+check runs that step, the helper reads the install's free space from a
+file the check writes. An unprivileged lab can't mount a small filesystem
+that supports the installer's atomic renames.
 
 ### Review the build and approve signing
 

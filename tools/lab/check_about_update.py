@@ -7,12 +7,11 @@ A and B are working candidates with different workspace versions. C's
 clients report their version but never open. Without C, the check ends
 after the restart into B, then confirms B with the store's recovery script:
 use that for a B the release workflow built, whose helper only changes
-production installs. For the full disk, the
-candidates' helper reads the install's free space from a file the check
-writes; an unprivileged lab cannot mount a small filesystem that the
-installer's atomic renames work on. A loopback
-stand-in serves the release listing and downloads on the port the
-candidates' status helper was built with.
+production installs. For the full disk, the candidates' helper reads the
+install's free space from a file the check writes, because an unprivileged
+lab cannot mount a small filesystem that supports the installer's atomic
+renames. A loopback stand-in serves the release listing and downloads on
+the port the candidates' status helper was built with.
 
 The steps: install A with the fixture installer, then from About check,
 install and cancel mid-download, check again from a second instance during
