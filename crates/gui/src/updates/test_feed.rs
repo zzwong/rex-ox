@@ -31,10 +31,6 @@ pub(crate) struct Recorder {
 
 impl Recorder {
     pub(crate) fn start() -> Self {
-        Self::with_status(install::tests::report())
-    }
-
-    pub(crate) fn with_status(mut status: serde_json::Value) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
         let mut child = Command::new("/usr/bin/python3")
@@ -46,6 +42,7 @@ impl Recorder {
             .unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut recorder = Self { child, stdout, scratch };
+        let mut status = install::tests::report();
         let image = fs::metadata("/proc/self/exe").unwrap();
         status["identity"]["running"] = json!({"device": image.dev(), "inode": image.ino()});
         writeln!(recorder.child.stdin.as_mut().unwrap(), "{status}").unwrap();

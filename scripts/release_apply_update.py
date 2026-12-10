@@ -351,7 +351,8 @@ def restart_target(fd, expected, **inputs):
             status = require_expected(fd, expected, (bin_dir, data_dir, roots), **inputs)
             # After a failed restart is rolled back, the selection is settled on
             # the running release, and the earlier client reopens from it.
-            restartable = status["reason"] == "stale_running_generation" or status["pending"] == "none"
+            settled = status["pending"] == "none" and expected["object"] == expected["selected_object"]
+            restartable = status["reason"] == "stale_running_generation" or settled
             if status["recovery"] != "verified" or not restartable:
                 raise Stop("changed")
             member = "bin/rex-gui"
