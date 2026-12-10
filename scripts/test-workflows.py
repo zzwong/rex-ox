@@ -1060,7 +1060,7 @@ fi
                          "        if: steps.scope.outputs.replay == 'true'\n"
                          "        run: sh scripts/verify-vendor-replay.sh --fetch\n")
 
-    def run_local_checks(self, fail="", args=(), cpus=4, fail_python=""):
+    def run_local_checks(self, cpus=4, fail_python=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             mock_bin = root / "bin"
@@ -1094,7 +1094,6 @@ exec /bin/bash "$@"
 if [ "$2" = --version ]; then exit 0; fi
 if [ "$1" = tree ]; then exec cat "$TREE"; fi
 printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO_LOG"
-if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
 ''')
             cargo.chmod(0o755)
             for name in ("uv", "uvx"):
@@ -1102,11 +1101,11 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
                 (mock_bin / name).chmod(0o755)
             log = root / "cargo.log"
             env = {
-                "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log), "FAIL_CARGO": fail,
+                "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log),
                 "FAIL_PYTHON": fail_python, "TREE": str(tree),
                 "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build",
             }
-            result = run([str(ROOT / "scripts/check.sh"), *args], env, inherit=True, cwd=root, text=True,
+            result = run([str(ROOT / "scripts/check.sh")], env, inherit=True, cwd=root, text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
             return result, log.read_text().splitlines() if log.exists() else []
 
