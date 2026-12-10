@@ -37,7 +37,7 @@ fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
     };
     let copy = classify(&gui, &gui, &system);
     assert_eq!(copy, RunningCopy::SelectedTarball(tarball.clone()));
-    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::InApp), "About passes the install's own roots");
+    assert_eq!(copy.unsandboxed_notice_method(), Some(NoticeMethod::InApp), "About passes the install's own roots");
     assert_eq!(Tarball::at(&data).unwrap().reread(), Some(tarball.clone()));
 
     // install.sh --update records the release it replaced inside the new one.
@@ -58,7 +58,7 @@ fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
     let earlier = classify(&gui, &gui, &system);
     let switched = Tarball { selected: "release.01234567".into(), previous: false, ..tarball };
     assert_eq!(earlier, RunningCopy::EarlierTarball(switched));
-    assert_eq!(earlier.notice_method_at(Some(&(bin.clone(), data.clone()))), None);
+    assert_eq!(earlier.unsandboxed_notice_method(), None);
 
     let refused = |change: &dyn Fn(), undo: &dyn Fn(), why: &str| {
         change();
@@ -119,24 +119,24 @@ fn a_system_copy_follows_the_distribution() {
     };
     let copy = package("ID=ubuntu\n", false);
     assert_eq!(copy, RunningCopy::SystemPackage { manager: Some(Manager::Apt), installer: true });
-    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::InstallerCommand));
+    assert_eq!(copy.unsandboxed_notice_method(), Some(NoticeMethod::InstallerCommand));
     assert_eq!(
         package("ID=fedora\n", false),
         RunningCopy::SystemPackage { manager: Some(Manager::Dnf), installer: true }
     );
     let copy = package("ID=fedora\n", true);
     assert_eq!(copy, RunningCopy::SystemPackage { manager: None, installer: false });
-    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod));
+    assert_eq!(copy.unsandboxed_notice_method(), Some(NoticeMethod::OriginalMethod));
     fs::create_dir_all(defaults.1.join(STORE)).unwrap();
     symlink("possibly-missing", defaults.1.join(STORE).join("current")).unwrap();
     let copy = package("ID=ubuntu\n", false);
     let selector = RunningCopy::SystemPackage { manager: Some(Manager::Apt), installer: false };
     assert_eq!(copy, selector, "a tarball selector wins");
-    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod));
+    assert_eq!(copy.unsandboxed_notice_method(), Some(NoticeMethod::OriginalMethod));
 }
 
 #[test]
-fn nix_source_and_exact_tag_copies_are_told_apart_by_path() {
+fn nix_and_source_copies_are_told_apart_by_path() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().canonicalize().unwrap();
     let system = system(None, "ID=ubuntu\n");
@@ -144,20 +144,6 @@ fn nix_source_and_exact_tag_copies_are_told_apart_by_path() {
     assert_eq!(classify(nix, nix, &system), RunningCopy::Nix);
     let build = home.join("rex-ox/target/release/rex-gui");
     assert_eq!(classify(&build, &build, &system), RunningCopy::Source);
-    let legacy = home.join(".local/bin/.rex-ox-releases-v1/object-0123/bin/rex-gui");
-    let copy = classify(&legacy, &legacy, &system);
-    assert_eq!(copy, RunningCopy::LegacyTarball { bin: home.join(".local/bin") });
-    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod));
-    let defaults = (home.join(".local/bin"), home.join(".local/share"));
-    assert_eq!(copy.notice_method_at(Some(&defaults)), Some(NoticeMethod::OriginalMethod), "no marker, no adoption");
-    let marker = |data: &Path| {
-        serde_json::json!({ "schema": 2, "kind": "tarball", "bin": defaults.0, "data": data }).to_string()
-    };
-    fs::create_dir_all(&defaults.0).unwrap();
-    fs::write(defaults.0.join(RECEIPT), marker(&home.join("Lab Alpha data"))).unwrap();
-    assert_eq!(copy.notice_method_at(Some(&defaults)), Some(NoticeMethod::OriginalMethod), "other data root");
-    fs::write(defaults.0.join(RECEIPT), marker(&defaults.1)).unwrap();
-    assert_eq!(copy.notice_method_at(Some(&defaults)), Some(NoticeMethod::InstallerCommand), "the command adopts it");
     let local = home.join("opt/bin");
     fs::create_dir_all(&local).unwrap();
     let gui = local.join("rex-gui");
@@ -167,7 +153,7 @@ fn nix_source_and_exact_tag_copies_are_told_apart_by_path() {
     fs::write(local.join(RECEIPT), r#"{"schema": 1, "kind": "source"}"#).unwrap();
     let copy = classify(&gui, &gui, &system);
     assert_eq!(copy, RunningCopy::Source);
-    assert_eq!(copy.notice_method_at(None), None);
+    assert_eq!(copy.unsandboxed_notice_method(), None);
 }
 
 #[test]
