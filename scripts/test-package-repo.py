@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Exercise the APT and DNF repository generator and its signing wrapper offline.
 
-Tests that build packages or repository metadata need dpkg-deb, rpmbuild,
-createrepo_c or GnuPG. Without them they skip, except under GitHub Actions,
-where `scripts/ci.sh packages scripts` installs them for the dependencies job.
+On Debian or Ubuntu, install apt-utils, rpm, createrepo-c, gzip, gpg,
+gpg-agent and gpgv. The tests also use dpkg-deb and may need zstd with
+createrepo_c 1.x.
+Tests skip if a required tool is missing, except under GitHub Actions.
 """
 
 from email.utils import parsedate_to_datetime
@@ -383,15 +384,6 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(build.rfc2822(NEWEST_EPOCH), NEWEST_DATE)
         self.assertEqual(build.rfc2822(build.timestamp_epoch(PUBLISHED["v1.2.0"])), "Wed, 09 Dec 2026 07:14:58 UTC")
 
-    def test_stored_gzip_round_trips_without_a_timestamp(self):
-        for size in (0, 17, 0xFFFF, 0xFFFF + 1, 200_000):
-            data = bytes(index % 251 for index in range(size))
-            packed = build.gzip_stored(data)
-            with self.subTest(size=size):
-                self.assertEqual(gzip.decompress(packed), data)
-                self.assertEqual(packed[4:8], b"\0\0\0\0")
-                self.assertLess(len(packed) - len(data), 40 + 5 * (size // 0xFFFF))
-
 
 class ConfigTests(unittest.TestCase):
     def test_committed_config_matches_the_retention_policy(self):
@@ -627,60 +619,64 @@ class VerifyStageTests(Fixture):
 class AptTests(Fixture):
     def setUp(self):
         super().setUp()
-        require(self, "dpkg-deb")
-        self.plan = select(FULL_LISTING, CONFIG)
+        require(self, "dpkg-deb", "apt-ftparchive", "gzip")
+        self.plan = build.select_releases(FULL_LISTING, CONFIG, latest="v1.11.0", now=NOW)
         self.staged = self.stage(self.plan, real=("deb",))
         self.out = self.root / "out"
         build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, self.out)
         self.dist = self.out / "apt/dists/stable"
 
-    def expected_packages(self, deb_arch, releases):
-        stanzas = []
-        for tag in sorted(releases, key=build.version_key):
-            name = release_manifest._deb_asset_name(tag[1:], deb_arch)
-            data = (self.staged / tag / name).read_bytes()
-            stanzas.append(
-                f"Package: rex-ox\nVersion: {tag[1:]}-1\nArchitecture: {deb_arch}\n"
-                "Maintainer: Lab Alpha <lab-alpha@example.invalid>\nInstalled-Size: 1\nSection: x11\n"
-                "Priority: optional\nDescription: Synthetic terminal client\n"
-                " Fixture package for the repository tests.\n .\n Second paragraph.\n"
-                f"Filename: pool/main/r/rex-ox/{name}\nSize: {len(data)}\nSHA256: {sha256(data)}\n")
-        return "\n".join(stanzas).encode()
+    def check_packages(self, body, arch, versions, *, apt, staged):
+        seen = []
+        for stanza in body.decode().strip().split("\n\n"):
+            fields = dict(line.split(":", 1) for line in stanza.splitlines() if not line.startswith((" ", "\t")))
+            self.assertEqual(fields["Package"].strip(), "rex-ox")
+            self.assertEqual(fields["Architecture"].strip(), arch)
+            version = fields["Version"].strip()
+            seen.append(version)
+            filename = Path(fields["Filename"].strip())
+            self.assertEqual(filename, Path(f"pool/main/r/rex-ox/{arch}/rex-ox_{version}_{arch}.deb"))
+            data = (apt / filename).read_bytes()
+            self.assertEqual(len(data), int(fields["Size"]))
+            self.assertEqual(sha256(data), fields["SHA256"].strip())
+            self.assertEqual(data, (staged / f"v{version.removesuffix('-1')}" / filename.name).read_bytes())
+        self.assertCountEqual(seen, versions)
 
-    def test_packages_and_release_match_the_expected_text(self):
-        lines = []
-        for deb_arch in ("amd64", "arm64"):
-            body = self.expected_packages(deb_arch, ["v1.9.0", "v1.10.0", "v1.11.0"])
-            directory = self.dist / f"main/binary-{deb_arch}"
-            self.assertEqual((directory / "Packages").read_text(), body.decode())
-            self.assertEqual(gzip.decompress((directory / "Packages.gz").read_bytes()), body)
-            for name in ("Packages", "Packages.gz"):
-                data = (directory / name).read_bytes()
-                lines.append(f" {sha256(data)} {len(data):>16} main/binary-{deb_arch}/{name}")
-        self.assertEqual((self.dist / "Release").read_text(), "\n".join([
-            "Origin: Rex Ox", "Label: Rex Ox", "Suite: stable", "Codename: stable", f"Date: {NEWEST_DATE}",
-            "Architectures: amd64 arm64", "Components: main", "Acquire-By-Hash: yes", "SHA256:", *lines]) + "\n")
-        self.assertNotIn("Valid-Until", (self.dist / "Release").read_text())
+    def check_by_hash(self, release, versions, *, served, staged, epoch):
+        dist = served / "apt/dists/stable"
+        headers, digests = release.read_text().split("\nSHA256:\n")
+        fields = dict(line.split(": ", 1) for line in headers.splitlines())
+        self.assertEqual(parsedate_to_datetime(fields.pop("Date")).timestamp(), epoch)
+        self.assertEqual(fields, {"Origin": "Rex Ox", "Label": "Rex Ox", "Suite": "stable", "Codename": "stable",
+                                  "Architectures": "amd64 arm64", "Components": "main", "Acquire-By-Hash": "yes"})
+        indexes = {}
+        for row in digests.splitlines():
+            digest, size, name = row.split()
+            data = (dist / Path(name).parent / "by-hash" / "SHA256" / digest).read_bytes()
+            self.assertEqual((sha256(data), len(data)), (digest, int(size)))
+            self.assertEqual(data, (release.parent / name).read_bytes())
+            self.assertNotIn(name, indexes)
+            indexes[name] = data
+        self.assertEqual(set(indexes), {f"main/binary-{arch}/{name}"
+                                       for arch in ("amd64", "arm64") for name in ("Packages", "Packages.gz")})
+        for arch in ("amd64", "arm64"):
+            prefix = f"main/binary-{arch}/Packages"
+            self.assertEqual(gzip.decompress(indexes[prefix + ".gz"]), indexes[prefix])
+            self.check_packages(indexes[prefix], arch, versions, apt=served / "apt", staged=staged)
 
-    def test_by_hash_holds_both_generations(self):
-        for deb_arch in ("amd64", "arm64"):
-            expected = set()
-            for releases in (["v1.9.0", "v1.10.0", "v1.11.0"], ["v1.2.0", "v1.9.0", "v1.10.0"]):
-                body = self.expected_packages(deb_arch, releases)
-                expected |= {sha256(body), sha256(build.gzip_stored(body))}
-            by_hash = self.dist / f"main/binary-{deb_arch}/by-hash/SHA256"
-            self.assertEqual({path.name for path in by_hash.iterdir()}, expected)
-            for path in by_hash.iterdir():
-                self.assertEqual(sha256(path.read_bytes()), path.name)
+    def test_current_indexes_resolve_to_verified_packages_for_each_architecture(self):
+        self.check_by_hash(self.dist / "Release", ["1.9.0-1", "1.10.0-1", "1.11.0-1"],
+                           served=self.out, staged=self.staged, epoch=NEWEST_EPOCH)
 
-    def test_pool_serves_the_release_bytes_of_current_releases_only(self):
-        pool = self.out / "apt/pool/main/r/rex-ox"
-        self.assertEqual(sorted(path.name for path in pool.iterdir()), sorted(
-            release_manifest._deb_asset_name(version, deb_arch)
-            for version in ("1.9.0", "1.10.0", "1.11.0") for deb_arch in ("amd64", "arm64")))
-        for path in pool.iterdir():
-            tag = "v" + path.name.split("_")[1].removesuffix("-1")
-            self.assertEqual(path.read_bytes(), (self.staged / tag / path.name).read_bytes())
+    def test_previous_release_hashes_and_packages_still_resolve(self):
+        listing_before = [entry for entry in FULL_LISTING if entry["tag_name"] != "v1.11.0"]
+        earlier = build.select_releases(listing_before, CONFIG, latest="v1.10.0", now=NOW)
+        earlier_out = self.root / "earlier"
+        staged = self.stage(earlier, real=("deb",), name="stage-earlier")
+        build.build_apt(self.verified(staged, earlier), earlier, CONFIG, earlier_out)
+        # v1.2.0 fell out of the current selection, but clients using the earlier Release still need it.
+        self.check_by_hash(earlier_out / "apt/dists/stable/Release", ["1.2.0-1", "1.9.0-1", "1.10.0-1"],
+                           served=self.out, staged=staged, epoch=build.timestamp_epoch(PUBLISHED["v1.10.0"]))
 
     def test_indexes_the_verified_copy_after_the_stage_changes(self):
         packages = self.verified(self.staged, self.plan)
@@ -689,15 +685,7 @@ class AptTests(Fixture):
         shutil.copyfile(self.packages.deb("1.10.0", "amd64"), self.staged / "v1.11.0" / name)
         again = self.root / "again"
         build.build_apt(packages, self.plan, CONFIG, again)
-        self.assertEqual((again / "apt/pool/main/r/rex-ox" / name).read_bytes(), original)
-        self.assertEqual(self.tree(again), self.tree(self.out))
-
-    def test_same_inputs_give_identical_bytes(self):
-        for path in self.staged.rglob("*"):
-            os.utime(path, (1, 1))
-        again = self.root / "again"
-        build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, again)
-        self.assertEqual(self.tree(again), self.tree(self.out))
+        self.assertEqual((again / "apt/pool/main/r/rex-ox/amd64" / name).read_bytes(), original)
 
     def test_withdrawing_the_newest_release_moves_date_forward(self):
         config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-10T00:00:00Z"}]}
@@ -705,13 +693,13 @@ class AptTests(Fixture):
         out = self.root / "withdrawn"
         build.build_apt(self.verified(self.stage(plan, real=("deb",), name="stage-withdrawn"), plan), plan, config, out)
         self.assertIn("\nDate: Wed, 10 Mar 2027 00:00:00 UTC\n", (out / "apt/dists/stable/Release").read_text())
-        self.assertFalse((out / "apt/pool/main/r/rex-ox/rex-ox_1.11.0-1_amd64.deb").exists())
+        self.assertFalse((out / "apt/pool/main/r/rex-ox/amd64/rex-ox_1.11.0-1_amd64.deb").exists())
 
     def test_rejects_a_package_whose_control_file_disagrees(self):
         name = "rex-ox_1.10.0-1_arm64.deb"
         shutil.copyfile(self.packages.deb("1.10.0", "arm64", control_version="1.10.1"), self.staged / "v1.10.0" / name)
         self.write_manifests(self.staged, "v1.10.0", ("deb", "rpm"))
-        with self.assertRaisesRegex(ValueError, f"{name} has Version '1.10.1-1', not '1.10.0-1'"):
+        with self.assertRaisesRegex(ValueError, "arm64 Packages index does not list exactly the verified packages"):
             build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, self.root / "rejected")
 
     def test_rejects_a_missing_package(self):
@@ -725,7 +713,7 @@ class TreeTests(Fixture):
 
     def setUp(self):
         super().setUp()
-        require(self, "dpkg-deb", "rpmbuild", "createrepo_c")
+        require(self, "dpkg-deb", "apt-ftparchive", "gzip", "rpmbuild", "createrepo_c")
         # createrepo_c 1.x writes zstd metadata, which Python reads only from 3.14.
         if (re.match(r"Version: [1-9]", build.createrepo_version())
                 and importlib.util.find_spec("compression") is None):
@@ -810,8 +798,9 @@ class TreeTests(Fixture):
         self.assertEqual(self.summary["signed"]["apt/dists/stable/Release"],
                          sha256((self.out / "apt/dists/stable/Release").read_bytes()))
         released = {item["path"]: item["release"] for item in self.summary["files"] if "release" in item}
-        self.assertEqual(released["apt/pool/main/r/rex-ox/rex-ox_1.11.0-1_arm64.deb"], "v1.11.0")
-        self.assertEqual(len(released), 6)
+        self.assertEqual(released["apt/pool/main/r/rex-ox/arm64/rex-ox_1.11.0-1_arm64.deb"], "v1.11.0")
+        self.assertEqual(released["apt/pool/main/r/rex-ox/arm64/rex-ox_1.2.0-1_arm64.deb"], "v1.2.0")
+        self.assertEqual(len(released), 8)
         self.assertTrue(self.summary["createrepo_c"])
         self.assertEqual(self.summary["date"], NEWEST_DATE)
 

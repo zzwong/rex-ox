@@ -11,8 +11,8 @@
       tree for STAGE/plan.json to OUT, which must not exist. Needs no network.
 
 STAGE holds plan.json and one directory per tag with the assets the plan
-lists under "downloads". The tree depends only on those files and
-config.json, so the same inputs give the same bytes.
+lists under "downloads". The build uses those files and config.json.
+Package indexes are generated with apt-ftparchive, gzip and createrepo_c.
 """
 
 import argparse
@@ -26,14 +26,12 @@ import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 from typing import NamedTuple
 import xml.etree.ElementTree as ElementTree
-import zlib
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -61,7 +59,7 @@ APT_COMPONENT = "main"
 APT_POOL = f"pool/{APT_COMPONENT}/r/{PRODUCT}"
 # The files sign-repo.py signs; its SIGNED table must name the same paths.
 SIGNED_INDEXES = (f"{APT_DIST}/Release", *(f"rpm/{arch}/repodata/repomd.xml" for arch, _ in TARGETS))
-CONTROL_FIELDS_ADDED = {"Filename", "Size", "MD5sum", "SHA1", "SHA256", "SHA512"}
+INDEX_FIELDS = re.compile(r"^(Architecture|Filename|Package|SHA256|Size|Version):([^\n]*)", re.I | re.M)
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 REPO_NS = {"repo": "http://linux.duke.edu/metadata/repo", "common": "http://linux.duke.edu/metadata/common"}
@@ -119,9 +117,9 @@ def plan_from_eligible(releases, config, latest_publication):
     release in the listing, eligible or not.
 
     "current" is the newest `keep` releases by version, newest first.
-    "previous" is the set the repository served before the latest
-    publication among all eligible releases, which need not be the highest
-    version.
+    "previous" drops the most recently published eligible release before
+    applying `keep`. This estimates the prior selection from publication
+    order, without a record of which tag GitHub marked as latest then.
     """
     ordered = sorted(releases, key=version_key, reverse=True)
     if not ordered:
@@ -283,60 +281,37 @@ def verify_stage(stage, plan, private):
     return packages
 
 
-def gzip_stored(data):
-    """Gzip with stored deflate blocks.
-
-    zlib and zlib-ng compress the same input to different bytes, so a
-    compressed Packages.gz would make Release depend on the build host.
-    Packages is a few kilobytes, so storing it costs nothing that matters.
-    """
-    header = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
-    blocks = []
-    for start in range(0, max(len(data), 1), 0xFFFF):
-        chunk = data[start:start + 0xFFFF]
-        final = start + 0xFFFF >= len(data)
-        blocks.append(struct.pack("<BHH", final, len(chunk), len(chunk) ^ 0xFFFF) + chunk)
-    return header + b"".join(blocks) + struct.pack("<II", zlib.crc32(data), len(data) & 0xFFFFFFFF)
-
-
-def control_fields(text):
-    fields = {}
-    for line in text.splitlines():
-        if line and not line[0].isspace():
-            name, separator, value = line.partition(":")
-            if not separator or name in fields:
-                raise ValueError(f"Unreadable control field line: {line!r}.")
-            fields[name] = value.strip()
-    return fields
-
-
-def deb_stanza(package, name, *, version, deb_arch, dpkg_deb):
-    result = subprocess.run([dpkg_deb, "-f", str(package.path)], capture_output=True, stdin=subprocess.DEVNULL,
-                            env={"LC_ALL": "C", "PATH": os.environ.get("PATH", os.defpath)})
+def index_command(*args, cwd=None, data=None):
+    env = {"LC_ALL": "C", "TZ": "UTC", "PATH": os.environ.get("PATH", os.defpath)}
+    result = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True,
+                            stdin=None if data is not None else subprocess.DEVNULL)
     if result.returncode:
-        raise ValueError(f"dpkg-deb could not read {name}: {result.stderr.decode(errors='replace').strip()}")
-    control = result.stdout.decode("utf-8").rstrip("\n")
-    fields = control_fields(control)
-    expected = {"Package": PRODUCT, "Version": f"{version}-1", "Architecture": deb_arch}
-    for field, value in expected.items():
-        if fields.get(field) != value:
-            raise ValueError(f"{name} has {field} {fields.get(field)!r}, not {value!r}.")
-    if fields.keys() & CONTROL_FIELDS_ADDED:
-        raise ValueError(f"{name} has archive fields in its control file.")
-    return f"{control}\nFilename: {APT_POOL}/{name}\nSize: {package.size}\nSHA256: {package.sha256}\n"
+        raise ValueError(f"{args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
 
 
-def packages_indexes(packages, tags, *, dpkg_deb):
-    """Return {Debian architecture: Packages bytes} with releases oldest first."""
-    indexes = {}
-    for _, deb_arch in TARGETS:
-        stanzas = []
-        for tag in sorted(tags, key=version_key):
-            name = _deb_asset_name(tag[1:], deb_arch)
-            stanzas.append(deb_stanza(packages[tag, name], name, version=tag[1:], deb_arch=deb_arch,
-                                      dpkg_deb=dpkg_deb))
-        indexes[deb_arch] = "\n".join(stanzas).encode("utf-8")
-    return indexes
+def apt_indexes(apt, served, packages, tags, *, apt_ftparchive):
+    for _, arch in TARGETS:
+        pool = Path(APT_POOL) / arch
+        (apt / pool).mkdir(parents=True)
+        expected = []
+        for tag in tags:
+            name = _deb_asset_name(tag[1:], arch)
+            filename = pool / name
+            package = packages[tag, name]
+            target = served / filename
+            if not target.exists():
+                shutil.copyfile(package.path, target)
+            if apt != served:
+                os.link(target, apt / filename)
+            expected.append([("architecture", arch), ("filename", filename.as_posix()), ("package", PRODUCT),
+                             ("sha256", package.sha256), ("size", str(package.size)), ("version", f"{tag[1:]}-1")])
+        body = index_command(apt_ftparchive, "-a", arch, "packages", pool.as_posix(), cwd=apt)
+        actual = [sorted((name.lower(), value.strip()) for name, value in INDEX_FIELDS.findall(stanza))
+                  for stanza in body.decode("utf-8").strip().split("\n\n")]
+        if sorted(actual) != sorted(expected):
+            raise ValueError(f"The {arch} Packages index does not list exactly the verified packages for {', '.join(tags)}.")
+        yield arch, (("Packages", body), ("Packages.gz", index_command("gzip", "-n", "-c", data=body)))
 
 
 def write_file(path, data):
@@ -345,39 +320,45 @@ def write_file(path, data):
         stream.write(data)
 
 
-def build_apt(packages, plan, config, out, *, dpkg_deb="dpkg-deb"):
-    """Write apt/ under out: Packages for the current releases, by-hash copies for both generations."""
+def write_by_hash(directory, data):
+    digest = hashlib.sha256(data).hexdigest()
+    target = directory / "by-hash" / "SHA256" / digest
+    if not target.exists():
+        write_file(target, data)
+
+
+def build_apt(packages, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
+    """Write current indexes and rebuild by-hash indexes and pool files for both selections."""
+    apt = Path(out) / "apt"
+    dist = Path(out) / APT_DIST
+    dist.mkdir(parents=True)
     current = [entry["tag"] for entry in plan["current"]]
     previous = [entry["tag"] for entry in plan["previous"]]
-    dist = Path(out) / APT_DIST
-    listed = []
-    for generation, tags in (("current", current), ("previous", previous)):
-        if not tags:
-            continue
-        for deb_arch, body in packages_indexes(packages, tags, dpkg_deb=dpkg_deb).items():
-            directory = dist / APT_COMPONENT / f"binary-{deb_arch}"
-            for name, data in (("Packages", body), ("Packages.gz", gzip_stored(body))):
-                digest = hashlib.sha256(data).hexdigest()
-                by_hash = directory / "by-hash" / "SHA256" / digest
-                if not by_hash.exists():
-                    write_file(by_hash, data)
-                if generation == "current":
-                    write_file(directory / name, data)
-                    listed.append((f"{APT_COMPONENT}/binary-{deb_arch}/{name}", digest, len(data)))
-    for tag in current:
-        for _, deb_arch in TARGETS:
-            name = _deb_asset_name(tag[1:], deb_arch)
-            target = Path(out) / "apt" / APT_POOL / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(packages[tag, name].path, target)
-    lines = [f"{name}: {value}" for name, value in APT_RELEASE]
-    lines += [f"Date: {rfc2822(newest_epoch(plan, config))}",
-              f"Architectures: {' '.join(deb_arch for _, deb_arch in TARGETS)}",
-              f"Components: {APT_COMPONENT}",
-              "Acquire-By-Hash: yes",
-              "SHA256:"]
-    lines += [f" {digest} {size:>16} {path}" for path, digest, size in sorted(listed)]
-    write_file(dist / "Release", ("\n".join(lines) + "\n").encode("ascii"))
+    for arch, variants in apt_indexes(apt, apt, packages, current, apt_ftparchive=apt_ftparchive):
+        directory = dist / APT_COMPONENT / f"binary-{arch}"
+        for name, data in variants:
+            write_file(directory / name, data)
+
+    # Scan before writing Release and by-hash files so the digest list covers only the current indexes.
+    settings = (*APT_RELEASE, ("Date", rfc2822(newest_epoch(plan, config))),
+                ("Architectures", " ".join(arch for _, arch in TARGETS)),
+                ("Components", APT_COMPONENT), ("Acquire-By-Hash", "yes"),
+                # Advertise only the hash algorithm the by-hash directories serve.
+                ("MD5", "false"), ("SHA1", "false"), ("SHA512", "false"), ("SHA256", "true"))
+    options = [arg for key, value in settings for arg in ("-o", f"APT::FTPArchive::Release::{key}={value}")]
+    release = index_command(apt_ftparchive, *options, "release", dist.relative_to(apt).as_posix(), cwd=apt)
+    write_file(dist / "Release", release)
+    for _, arch in TARGETS:
+        directory = dist / APT_COMPONENT / f"binary-{arch}"
+        for name in ("Packages", "Packages.gz"):
+            write_by_hash(directory, (directory / name).read_bytes())
+
+    if previous:
+        # The older selection needs its own scan tree, but its URLs must still point into the served pool.
+        with tempfile.TemporaryDirectory(dir=apt) as older:
+            for arch, variants in apt_indexes(Path(older), apt, packages, previous, apt_ftparchive=apt_ftparchive):
+                for _, data in variants:
+                    write_by_hash(dist / APT_COMPONENT / f"binary-{arch}", data)
 
 
 def createrepo_version(createrepo_c="createrepo_c"):
@@ -433,6 +414,15 @@ def primary_locations(repodata):
     return locations
 
 
+def generate_rpm_metadata(packages_dir, destination, *, epoch, baseurl=None, createrepo_c="createrepo_c"):
+    """Write repodata/ under destination for the RPMs in packages_dir."""
+    destination.mkdir(parents=True, exist_ok=True)
+    # createrepo_c 0.x defaults to writing sqlite databases with build-time content.
+    options = ["--baseurl", baseurl] if baseurl is not None else []
+    index_command(createrepo_c, "--quiet", "--no-database", "--revision", str(epoch), "--set-timestamp-to-revision",
+                  "--outputdir", str(destination), *options, str(packages_dir))
+
+
 def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_c"):
     """Write rpm/<arch>/repodata/ under out, pointing each package at its release download.
 
@@ -441,7 +431,6 @@ def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_
     The private copies get the tree's Date instead.
     """
     epoch = newest_epoch(plan, config)
-    env = {"LC_ALL": "C", "TZ": "UTC", "PATH": os.environ.get("PATH", os.defpath)}
     for arch, _ in TARGETS:
         # Each release downloads from its own tag directory, and xml:base is
         # one value per repository, so the tag is part of the href.
@@ -452,20 +441,13 @@ def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_
             package = packages[entry["tag"], name]
             os.utime(package.path, (epoch, epoch))
             expected.add((RPM_BASEURL, f"{entry['tag']}/{name}", package.sha256))
-        # No sqlite databases: 1.x omits them by default and 0.x writes them
-        # with build-time content.
-        result = subprocess.run(
-            [createrepo_c, "--quiet", "--no-database", "--revision", str(epoch), "--set-timestamp-to-revision",
-             "--baseurl", RPM_BASEURL, str(work)],
-            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
-        if result.returncode:
-            raise ValueError(f"createrepo_c failed for {arch}: {result.stderr.strip()}")
-        if sorted(primary_locations(work / "repodata")) != sorted(expected):
+        destination = Path(out) / "rpm" / arch
+        generate_rpm_metadata(work, destination, epoch=epoch, baseurl=RPM_BASEURL, createrepo_c=createrepo_c)
+        if sorted(primary_locations(destination / "repodata")) != sorted(expected):
             raise ValueError(f"The {arch} primary.xml does not list exactly the verified packages.")
-        shutil.copytree(work / "repodata", Path(out) / "rpm" / arch / "repodata")
 
 
-def build_tree(stage, plan, config, out, *, dpkg_deb="dpkg-deb", createrepo_c="createrepo_c"):
+def build_tree(stage, plan, config, out, *, apt_ftparchive="apt-ftparchive", createrepo_c="createrepo_c"):
     """Verify the staged packages, write the unsigned tree to out, which must not exist, and return its summary."""
     check_plan(plan, config)
     out = Path(out)
@@ -477,7 +459,7 @@ def build_tree(stage, plan, config, out, *, dpkg_deb="dpkg-deb", createrepo_c="c
         packages = verify_stage(stage, plan, private)
         partial = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
         cleanup.callback(shutil.rmtree, partial, ignore_errors=True)
-        build_apt(packages, plan, config, partial, dpkg_deb=dpkg_deb)
+        build_apt(packages, plan, config, partial, apt_ftparchive=apt_ftparchive)
         build_rpm(packages, plan, config, partial, private, createrepo_c=createrepo_c)
         partial.chmod(0o755)
         partial.rename(out)
@@ -499,9 +481,9 @@ def sha256_file(path):
 
 def summarize(out, plan, config, tool):
     pool = {}
-    for entry in plan["current"]:
+    for entry in plan["current"] + plan["previous"]:
         for _, deb_arch in TARGETS:
-            pool[f"apt/{APT_POOL}/{_deb_asset_name(entry['tag'][1:], deb_arch)}"] = entry["tag"]
+            pool[f"apt/{APT_POOL}/{deb_arch}/{_deb_asset_name(entry['tag'][1:], deb_arch)}"] = entry["tag"]
     files = [{"path": path, "size": (Path(out) / path).stat().st_size, "sha256": sha256_file(Path(out) / path),
               **({"release": pool[path]} if path in pool else {})} for path in tree_files(out)]
     by_path = {item["path"]: item["sha256"] for item in files}

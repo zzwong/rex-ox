@@ -224,9 +224,9 @@ fetch_packages() {
 }
 
 # The script suites need OpenSSH for the release verifier tests, a C
-# toolchain for the release fixtures, and rpmbuild, createrepo_c and GnuPG
-# for the package repository test, not the GPUI libraries.
-script_packages="build-essential openssh-client rpm createrepo-c gpg gpg-agent"
+# toolchain for the release fixtures, and rpmbuild, apt-ftparchive,
+# createrepo_c and GnuPG for the package repository test, not the GPUI libraries.
+script_packages="build-essential openssh-client rpm apt-utils createrepo-c gpg gpg-agent"
 
 cmd_packages() {
     case ${1:-} in
