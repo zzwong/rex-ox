@@ -70,6 +70,9 @@ pub struct AboutWindow {
     expiry: Option<Task<()>>,
     mutation: Option<Task<()>>,
     cancel_install: Option<updates::apply::CancelInstall>,
+    /// The version being installed and the helper's latest progress record.
+    install_progress: Option<(String, Option<updates::progress::Progress>)>,
+    _progress_task: Option<Task<()>>,
     mutation_message: &'static str,
     refresh_required: bool,
     confirm_restart: bool,
@@ -77,6 +80,33 @@ pub struct AboutWindow {
 }
 
 type MutationDelivery = Box<dyn FnOnce(updates::apply::Result) + Send>;
+
+/// Runs one install or selection on its own thread. An install waits on the
+/// helper for as long as its download makes progress, which must not hold
+/// one of GPUI's few background executor threads.
+fn spawn_writer(
+    run: impl FnOnce(MutationDelivery) + Send + 'static,
+) -> std::io::Result<futures::channel::oneshot::Receiver<updates::apply::Result>> {
+    #[cfg(test)]
+    if REFUSE_WRITER.get() {
+        return Err(std::io::ErrorKind::OutOfMemory.into());
+    }
+    let (send, receive) = futures::channel::oneshot::channel();
+    std::thread::Builder::new().name("rex-update-writer".into()).spawn(move || {
+        run(Box::new(move |result| {
+            let _ = send.send(result);
+        }));
+    })?;
+    Ok(receive)
+}
+
+#[cfg(test)]
+thread_local! {
+    static REFUSE_WRITER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Shown while a download runs, because closing About cancels it.
+const CLOSING_CANCELS: &str = "Closing this window cancels the download.";
 
 struct CheckTask {
     cancel: updates::Cancellation,
@@ -119,6 +149,8 @@ impl AboutWindow {
             expiry: None,
             mutation: None,
             cancel_install: None,
+            install_progress: None,
+            _progress_task: None,
             mutation_message: "",
             refresh_required: false,
             confirm_restart: false,
@@ -201,10 +233,10 @@ impl AboutWindow {
             return;
         }
         let Some(updates::Outcome::Available(offer)) = self.outcome.take() else { return };
-        if offer.version(status, Instant::now()).is_none() {
+        let Some(version) = offer.version(status, Instant::now()).map(str::to_owned) else {
             self.set_outcome(updates::Outcome::expired(), cx);
             return;
-        }
+        };
         self.expiry = None;
         let Ok(cancel) = updates::apply::CancelInstall::new() else {
             self.mutation_message = "Couldn't start the install. Check again and try again.";
@@ -212,9 +244,42 @@ impl AboutWindow {
             return;
         };
         self.cancel_install = Some(cancel.clone());
-        self.run_mutation("Installing update…", window, cx, move |deliver| {
-            updates::apply::apply(offer, cancel, deliver)
+        // The helper thread only queues records; this task applies them between frames.
+        let (progress, mut records) = futures::channel::mpsc::unbounded();
+        self.install_progress = Some((version, None));
+        self._progress_task = Some(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(record) = records.next().await {
+                let updated = this.update(cx, |about, cx| {
+                    if let Some((_, latest)) = &mut about.install_progress {
+                        *latest = Some(record);
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        }));
+        self.run_mutation("Installing update…", "Couldn't start the install.", window, cx, move |deliver| {
+            updates::apply::apply(offer, cancel, move |record| drop(progress.unbounded_send(record)), deliver)
         });
+    }
+
+    /// The download line while the helper reports a known size.
+    fn install_progress_message(&self) -> Option<String> {
+        if self.cancel_install.as_ref()?.canceled() {
+            return None;
+        }
+        let (version, Some(progress)) = self.install_progress.as_ref()? else { return None };
+        let (done, total) = progress.download_megabytes()?;
+        Some(format!("Downloading version {version}… {done} of {total} MB"))
+    }
+
+    /// The download is running and closing About would cancel it.
+    fn downloading(&self) -> bool {
+        self.cancel_install.as_ref().is_some_and(|cancel| !cancel.canceled())
+            && matches!(&self.install_progress, Some((_, Some(progress))) if progress.phase == updates::progress::Phase::Downloading)
     }
 
     fn select_release(&mut self, selection: updates::apply::Select, window: &mut Window, cx: &mut Context<Self>) {
@@ -223,33 +288,43 @@ impl AboutWindow {
             return;
         }
         let expected = status.clone();
-        self.run_mutation("Changing the installed version…", window, cx, move |deliver| {
-            updates::apply::select(expected, selection, deliver);
-        });
+        self.run_mutation(
+            "Changing the installed version…",
+            "Couldn't change the installed version.",
+            window,
+            cx,
+            move |deliver| {
+                updates::apply::select(expected, selection, deliver);
+            },
+        );
     }
 
     fn run_mutation(
         &mut self,
         message: &'static str,
+        unstarted: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
         run: impl FnOnce(MutationDelivery) + Send + 'static,
     ) {
+        let Ok(receive) = spawn_writer(run) else {
+            // Nothing ran, so the install is as the last status showed it.
+            self.cancel_install = None;
+            self.install_progress = None;
+            self._progress_task = None;
+            self.mutation_message = unstarted;
+            cx.notify();
+            return;
+        };
         self.mutation_message = message;
-        // Closing About does not kill a writer that may already have switched versions.
-        let (send, receive) = futures::channel::oneshot::channel();
-        cx.background_executor()
-            .spawn(async move {
-                run(Box::new(move |result| {
-                    let _ = send.send(result);
-                }));
-            })
-            .detach();
         self.mutation = Some(cx.spawn_in(window, async move |this, cx| {
-            let Ok(result) = receive.await else { return };
+            // A writer that panicked may already have changed the install.
+            let result = receive.await.unwrap_or_else(|_| updates::apply::Result::lost());
             let _ = this.update_in(cx, |about, window, cx| {
                 about.mutation = None;
                 about.cancel_install = None;
+                about.install_progress = None;
+                about._progress_task = None;
                 let mut previous = None;
                 if !result.publish(|result| {
                     about.mutation_message = result.message;
@@ -373,7 +448,11 @@ impl AboutWindow {
             self.cancel_restart(window, cx);
             cx.stop_propagation();
         } else if escape || close {
-            window.remove_window();
+            // A stray key must not throw away a long download. The title bar's
+            // close button stays the explicit way out.
+            if self.cancel_install.is_none() {
+                window.remove_window();
+            }
             cx.stop_propagation();
         } else if crate::a11y::dialog_tab(ev, &self.focus, window, cx) {
             cx.notify();
@@ -436,7 +515,9 @@ impl AboutWindow {
         let InstallGuidance::Ready(status) = &self.install else { return None };
         let restart = status.needs_restart() && !self.refresh_required && !self.manual_restart;
         let blocked = restart.then(|| updates::restart::blocked(cx)).flatten();
-        let message = if !self.mutation_message.is_empty() {
+        let message = if let Some(progress) = self.install_progress_message() {
+            progress
+        } else if !self.mutation_message.is_empty() {
             self.mutation_message.to_owned()
         } else if let Some(version) = status.selected_version().filter(|_| restart) {
             format!("Version {version} is installed. {RESTART_REX_OX} to use it. Your sessions keep running.")
@@ -563,6 +644,10 @@ impl AboutWindow {
                         .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
                         .child(message),
                 )
+                .children(
+                    self.downloading()
+                        .then(|| div().debug_selector(|| "about-closing-cancels".into()).child(CLOSING_CANCELS)),
+                )
                 .children(blocked.map(|reason| div().child(reason)))
                 .children(self.confirm_restart.then(|| {
                     // Keep both confirmation buttons below the opener's hit area.
@@ -673,6 +758,16 @@ impl AboutWindow {
             .child(CHANGELOG_LABEL)
             .child(sized(IconName::ArrowUpRight, 12.0).text_color(color(theme.accent)))
             .into_any_element()
+    }
+}
+
+impl Drop for AboutWindow {
+    /// A closed About cannot show the outcome, so stop a download it started.
+    /// The helper ignores this once it has written the switch to its journal.
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel_install {
+            cancel.cancel();
+        }
     }
 }
 
@@ -1256,6 +1351,167 @@ mod tests {
         handle.update(&mut app, |about, _, _| {
             assert!(matches!(about.outcome.as_ref(), Some(updates::Outcome::Message(message)) if message.contains("expired")));
         }).unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn install_progress_shows_downloaded_megabytes_until_canceled() {
+        use updates::progress::{Phase, Progress};
+        let mut app = TestAppContext::single();
+        let handle = app.add_window(|window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            AboutWindow::new(report, Theme::kiln(), window, cx)
+        });
+        handle
+            .update(&mut app, |about, _, _| {
+                let cancel = updates::apply::CancelInstall::new().unwrap();
+                about.cancel_install = Some(cancel.clone());
+                about.install_progress = Some(("1.2.5".into(), None));
+                assert_eq!(about.install_progress_message(), None);
+                let downloading = Progress { phase: Phase::Downloading, done: 2_600_000, total: Some(48_200_000) };
+                about.install_progress = Some(("1.2.5".into(), Some(downloading)));
+                assert_eq!(about.install_progress_message().as_deref(), Some("Downloading version 1.2.5… 3 of 48 MB"));
+                for other in
+                    [Progress { total: None, ..downloading }, Progress { phase: Phase::Verifying, ..downloading }]
+                {
+                    about.install_progress = Some(("1.2.5".into(), Some(other)));
+                    assert_eq!(about.install_progress_message(), None);
+                }
+                about.install_progress = Some(("1.2.5".into(), Some(downloading)));
+                cancel.cancel();
+                assert_eq!(about.install_progress_message(), None);
+            })
+            .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn writers_run_on_their_own_thread_and_a_lost_writer_reports_lost() {
+        let (name, ran) = std::sync::mpsc::channel();
+        let receive = spawn_writer(move |deliver| {
+            let _ = name.send(std::thread::current().name().map(str::to_owned));
+            deliver(updates::apply::Result::lost());
+        })
+        .unwrap();
+        assert_eq!(ran.recv().unwrap().as_deref(), Some("rex-update-writer"));
+        assert!(futures::executor::block_on(receive).is_ok());
+        let dropped = spawn_writer(drop).unwrap();
+        assert!(futures::executor::block_on(dropped).is_err());
+        let panicked = spawn_writer(|_| panic!("synthetic writer failure")).unwrap();
+        assert!(futures::executor::block_on(panicked).is_err());
+    }
+
+    fn downloading_about(app: &mut TestAppContext) -> (WindowHandle<AboutWindow>, updates::apply::CancelInstall) {
+        use updates::progress::{Phase, Progress};
+        let cancel = updates::apply::CancelInstall::new().unwrap();
+        let handle = app.open_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            let mut about = AboutWindow::new(report, Theme::kiln(), window, cx);
+            about.install = InstallGuidance::Ready(Arc::new(updates::fixture_status()));
+            about.cancel_install = Some(cancel.clone());
+            let progress = Progress { phase: Phase::Downloading, done: 1_000_000, total: Some(9_000_000) };
+            about.install_progress = Some(("1.2.5".into(), Some(progress)));
+            about.mutation_message = "Installing update…";
+            about
+        });
+        app.run_until_parked();
+        (handle, cancel)
+    }
+
+    #[::core::prelude::v1::test]
+    fn escape_and_ctrl_w_keep_a_download_running() {
+        let mut app = TestAppContext::single();
+        let (handle, cancel) = downloading_about(&mut app);
+        for key in ["escape", "ctrl-w"] {
+            app.update_window(handle.into(), |_, window, cx| press(window, cx, key)).unwrap();
+            app.run_until_parked();
+            assert_eq!(app.windows().len(), 1, "{key} must not close About during a download");
+            assert!(!cancel.canceled(), "{key} must not cancel the download");
+        }
+        handle.update(&mut app, |about, _, _| about.cancel_install = None).unwrap();
+        app.update_window(handle.into(), |_, window, cx| press(window, cx, "escape")).unwrap();
+        app.run_until_parked();
+        assert!(app.windows().is_empty(), "Escape closes About once nothing is downloading");
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_download_says_closing_cancels_it() {
+        let mut app = TestAppContext::single();
+        let (handle, cancel) = downloading_about(&mut app);
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.debug_bounds("about-closing-cancels").is_some());
+        cancel.cancel();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.debug_bounds("about-closing-cancels").is_none(), "a canceled download has nothing to lose");
+        handle
+            .update(&mut view, |about, _, _| {
+                about.install_progress.as_mut().unwrap().1.as_mut().unwrap().phase =
+                    updates::progress::Phase::Switching;
+                about.cancel_install = Some(updates::apply::CancelInstall::new().unwrap());
+                assert!(!about.downloading());
+            })
+            .unwrap();
+    }
+
+    fn settle(app: &mut TestAppContext, handle: WindowHandle<AboutWindow>) {
+        // The writer replies from its own thread.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while handle.update(app, |about, _, _| about.mutation.is_some()).unwrap() && Instant::now() < deadline {
+            app.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_unstarted_writer_changed_nothing_and_a_lost_one_is_unknown() {
+        let mut app = TestAppContext::single();
+        let handle = app.add_window(|window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            let mut about = AboutWindow::new(report, Theme::kiln(), window, cx);
+            about.install = InstallGuidance::Ready(Arc::new(updates::fixture_status()));
+            about
+        });
+        REFUSE_WRITER.set(true);
+        handle
+            .update(&mut app, |about, window, cx| {
+                about.cancel_install = Some(updates::apply::CancelInstall::new().unwrap());
+                about.run_mutation("Installing update…", "Couldn't start the install.", window, cx, |_| {
+                    unreachable!("the writer never starts")
+                });
+                assert!(about.mutation.is_none() && about.cancel_install.is_none());
+                assert_eq!((about.mutation_message, about.refresh_required), ("Couldn't start the install.", false));
+            })
+            .unwrap();
+        REFUSE_WRITER.set(false);
+        handle
+            .update(&mut app, |about, window, cx| {
+                about.run_mutation("Installing update…", "Couldn't start the install.", window, cx, drop);
+            })
+            .unwrap();
+        settle(&mut app, handle);
+        handle
+            .update(&mut app, |about, _, _| {
+                assert!(about.mutation.is_none());
+                assert_eq!(about.mutation_message, updates::apply::Result::lost().message);
+                assert!(about.refresh_required);
+            })
+            .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn closing_about_cancels_its_download() {
+        let mut app = TestAppContext::single();
+        let cancel = updates::apply::CancelInstall::new().unwrap();
+        let handle = app.add_window(|window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            let mut about = AboutWindow::new(report, Theme::kiln(), window, cx);
+            about.cancel_install = Some(cancel.clone());
+            about
+        });
+        app.run_until_parked();
+        assert!(!cancel.canceled());
+        app.update_window(handle.into(), |_, window, _| window.remove_window()).unwrap();
+        app.run_until_parked();
+        assert!(cancel.canceled());
     }
 
     #[::core::prelude::v1::test]

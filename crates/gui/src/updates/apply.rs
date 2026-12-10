@@ -7,8 +7,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{
-    check::Offer,
+    check::{self, Offer},
     install::{self, Action, Publication, Status},
+    progress::Progress,
 };
 
 #[derive(Deserialize)]
@@ -20,6 +21,10 @@ enum Reply {
     Expired,
     Canceled,
     Failed,
+    Offline,
+    RateLimited { retry_at: u64 },
+    TimedOut,
+    DownloadFailed,
     Unknown,
 }
 
@@ -74,7 +79,20 @@ impl Result {
 }
 
 fn outcome(reply: Option<Reply>, status: Option<Status>, success: &'static str) -> Result {
-    let refresh_required = status.is_none() && !matches!(reply, Some(Reply::Expired | Reply::Failed | Reply::Canceled));
+    // These replies come only from writers that stopped before the journal.
+    let refresh_required = status.is_none()
+        && !matches!(
+            reply,
+            Some(
+                Reply::Expired
+                    | Reply::Failed
+                    | Reply::Canceled
+                    | Reply::Offline
+                    | Reply::RateLimited { .. }
+                    | Reply::TimedOut
+                    | Reply::DownloadFailed
+            )
+        );
     let message = if status.is_some() {
         success
     } else {
@@ -83,6 +101,12 @@ fn outcome(reply: Option<Reply>, status: Option<Status>, success: &'static str) 
             Some(Reply::Expired) => "This check expired. Check again before installing.",
             Some(Reply::Canceled) => "Install canceled. Rex Ox didn't switch versions.",
             Some(Reply::Failed) => "Couldn't finish the update. Nothing was switched. Check again when you're ready.",
+            Some(Reply::Offline) => "Couldn't reach GitHub. Nothing was switched. Check your connection and try again.",
+            Some(Reply::RateLimited { .. }) => {
+                "GitHub is limiting downloads. Nothing was switched. Wait a few minutes, then check again."
+            }
+            Some(Reply::TimedOut) => "The download stopped. Nothing was switched. Check your connection and try again.",
+            Some(Reply::DownloadFailed) => "Couldn't download the update. Nothing was switched. Check again later.",
             _ => {
                 "Couldn't confirm whether the update finished. Reopen About Rex Ox to check. Don't try the install again yet."
             }
@@ -115,7 +139,13 @@ fn deliver_fenced(
     helper.finish(None);
 }
 
-pub(crate) fn apply(offer: Offer, cancel: CancelInstall, deliver: impl FnOnce(Result)) {
+/// Runs on a background thread. `report` gets each progress record the helper sends.
+pub(crate) fn apply(
+    offer: Offer,
+    cancel: CancelInstall,
+    mut report: impl FnMut(Progress),
+    deliver: impl FnOnce(Result),
+) {
     let Some(expected) = offer.install.check_identity() else {
         return deliver(outcome(Some(Reply::Changed), None, ""));
     };
@@ -126,10 +156,14 @@ pub(crate) fn apply(offer: Offer, cancel: CancelInstall, deliver: impl FnOnce(Re
     let request = json!({"identity": expected, "offer": offer.release, "expires_ns": expires_ns});
     let Ok(cancel) = cancel.0.try_clone() else { return deliver(outcome(Some(Reply::Failed), None, "")) };
     deliver_fenced(
-        install::mutate("--apply-fd", request, expected, Some(cancel)),
+        install::mutate("--apply-fd", request, expected, Some(cancel), Some(&mut report)),
         |reply| match reply {
             Reply::Installed { status } if status.matches_installed_offer(expected, &offer.release) => {
                 outcome(None, Some(*status), "")
+            }
+            Reply::RateLimited { retry_at } => {
+                check::defer_checks(retry_at);
+                outcome(Some(reply), None, "")
             }
             reply => outcome(Some(reply), None, ""),
         },
@@ -151,7 +185,7 @@ pub(crate) fn select(status: Arc<Status>, selection: Select, deliver: impl FnOnc
     };
     let request = json!({"identity": expected, "action": action.flag()});
     deliver_fenced(
-        install::mutate("--select-fd", request, expected, None),
+        install::mutate("--select-fd", request, expected, None, None),
         |reply| match reply {
             Reply::Selected { status } if status.valid(expected.running) && status.identity().is_some() => {
                 outcome(None, Some(*status), message)
@@ -160,4 +194,31 @@ pub(crate) fn select(status: Arc<Status>, selection: Select, deliver: impl FnOnc
         },
         deliver,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_failures_name_their_reason_and_need_no_refresh() {
+        let failures = [
+            (r#"{"kind": "offline"}"#, "Couldn't reach GitHub."),
+            (r#"{"kind": "rate_limited", "retry_at": 1900000000}"#, "GitHub is limiting downloads."),
+            (r#"{"kind": "timed_out"}"#, "The download stopped."),
+            (r#"{"kind": "download_failed"}"#, "Couldn't download the update."),
+            (r#"{"kind": "canceled"}"#, "Install canceled."),
+        ];
+        for (json, start) in failures {
+            let result = outcome(Some(serde_json::from_str(json).unwrap()), None, "");
+            assert!(result.message.starts_with(start), "{json}: {}", result.message);
+            assert!(!result.refresh_required, "{json}");
+        }
+        for bad in
+            [r#"{"kind": "rate_limited"}"#, r#"{"kind": "rate_limited", "retry_at": -1}"#, r#"{"kind": "stalled"}"#]
+        {
+            assert!(serde_json::from_str::<Reply>(bad).is_err(), "{bad}");
+        }
+        assert!(outcome(Some(Reply::Unknown), None, "").refresh_required);
+    }
 }

@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -150,6 +150,26 @@ const UNAVAILABLE: &str = "Couldn't check for updates. Reopen About Rex Ox and t
 const FAILED: &str = "Couldn't verify this release. Nothing was installed.";
 const TIMED_OUT: &str = "The check took too long. Try again.";
 
+/// Hold the next check until the feed's retry time, as a limited check would.
+/// A check holds this lock for at most its own deadline, so waiting is short.
+pub(super) fn defer_checks(retry_at: u64) {
+    hold(&mut RETRY_UNTIL.lock().unwrap_or_else(PoisonError::into_inner), retry_at);
+}
+
+/// Never shortens a hold another limited request already set.
+fn hold(retry_until: &mut Option<Instant>, retry_at: u64) {
+    let until = Instant::now().checked_add(retry_delay(retry_at));
+    *retry_until = (*retry_until).max(until);
+}
+
+/// A longer hold than this means a bad clock or reply; GitHub's own limits reset hourly.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60 * 60);
+
+fn retry_delay(retry_at: u64) -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    Duration::from_secs(retry_at.saturating_sub(now).max(1)).min(MAX_RETRY_DELAY)
+}
+
 fn wait_message(delay: Duration) -> Outcome {
     let seconds = delay.as_secs().max(1);
     let (amount, unit) = if seconds < 60 {
@@ -290,10 +310,7 @@ fn checked_reply(expected: Arc<Status>, reply: install::FencedReply, retry_until
         ResultKind::Offline => Outcome::text("Couldn't reach GitHub. Check your connection and try again."),
         ResultKind::TimedOut => Outcome::text(TIMED_OUT),
         ResultKind::RateLimited { retry_at } => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-            // The feed can withhold releases, but a bad clock or malformed rate
-            // limit must not overflow a monotonic deadline.
-            let delay = Duration::from_secs(retry_at.saturating_sub(now).max(1));
+            let delay = retry_delay(retry_at);
             *retry_until = Instant::now().checked_add(delay);
             wait_message(delay)
         }
@@ -329,6 +346,28 @@ fn fixture_release() -> serde_json::Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_shorter_retry_never_replaces_a_longer_hold() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let mut retry_until = None;
+        hold(&mut retry_until, now + 600);
+        let long = retry_until.unwrap();
+        hold(&mut retry_until, now + 5);
+        assert_eq!(retry_until, Some(long));
+        hold(&mut retry_until, now + 1200);
+        assert!(retry_until.unwrap() > long);
+    }
+
+    #[test]
+    fn retry_hold_is_at_least_a_second_and_at_most_an_hour() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(retry_delay(0), Duration::from_secs(1));
+        assert_eq!(retry_delay(u64::MAX), MAX_RETRY_DELAY);
+        assert_eq!(retry_delay(now + 10 * 24 * 60 * 60), MAX_RETRY_DELAY);
+        let soon = retry_delay(now + 120);
+        assert!((Duration::from_secs(118)..=Duration::from_secs(120)).contains(&soon), "{soon:?}");
+    }
     use std::{
         fs,
         io::{Read, Write},

@@ -13,6 +13,8 @@ from pathlib import Path
 import runpy
 import shlex
 import shutil
+import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -20,12 +22,14 @@ import tarfile
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(SCRIPTS / "fixtures"), str(SCRIPTS)]
+import release_apply_update as writer
 import release_update_feed as feed
 from release_discovery_trust import DiscoveredRelease, PolicyIdentity, require_discovery_prerequisites
 from release_install_status import GUIDANCE, compare_discovered
@@ -326,6 +330,214 @@ class FeedTests(unittest.TestCase):
             self.reject("offline")
 
 
+class Collected:
+    def __init__(self):
+        self.data = bytearray()
+        self.expected = []
+
+    def expect(self, total):
+        self.expected.append(total)
+
+    def write(self, data):
+        self.data += data
+
+
+class ArchiveDownloadTests(unittest.TestCase):
+    BODY = bytes(range(256)) * 64
+
+    def setUp(self):
+        self.server = self.enterContext(recorder())
+        self.enterContext(patch.object(feed, "_connect", self.server.connector()))
+        self.release = SimpleNamespace(tag=B, arch=ARCH, asset_name=assets(B)[0])
+        self.key = ("github.com", f"/{feed.REPOSITORY}/releases/download/{B}/{self.release.asset_name}")
+        self.enterContext(patch.object(feed, "ARCHIVE_STALL_SECONDS", 0.4))
+
+    def download(self, output=None):
+        output = Collected() if output is None else output
+        feed.Feed(seconds=0).archive(self.release, output)
+        return output
+
+    def reject(self, kind):
+        with self.assertRaises(feed.FeedError) as rejected:
+            self.download()
+        self.assertEqual(rejected.exception.result["kind"], kind)
+
+    def test_slow_but_moving_download_outlasts_the_stall_window(self):
+        # 16 pieces 0.1 s apart take longer than the stall window, but bytes keep arriving.
+        self.server.routes[self.key] = Response(body=self.BODY, piece=1024, pause=0.1)
+        started = time.monotonic()
+        output = self.download()
+        self.assertGreater(time.monotonic() - started, 1.2)
+        self.assertEqual((bytes(output.data), output.expected), (self.BODY, [len(self.BODY)]))
+        chunked = b"".join(b"%x\r\n%s\r\n" % (len(part), part)
+                           for part in (self.BODY[:4096], self.BODY[4096:])) + b"0\r\n\r\n"
+        self.server.routes[self.key] = Response(body=chunked, piece=512, pause=0.05,
+                                                headers=[("Transfer-Encoding", "chunked")])
+        output = self.download()
+        self.assertEqual((bytes(output.data), output.expected), (self.BODY, [None]))
+
+    def test_download_that_stops_sending_times_out(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.server.routes[self.key] = Response(body=self.BODY, piece=1024, stall_at=4096, stall_gate=gate)
+        started = time.monotonic()
+        self.reject("timed_out")
+        self.assertLess(time.monotonic() - started, 3)
+        gate.set()
+        # The same stall before the redirect target answers counts too.
+        location = "https://objects.githubusercontent.com/synthetic-archive"
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.server.routes[self.key] = Response(status=302, headers=[("Location", location)])
+        self.server.routes[("objects.githubusercontent.com", "/synthetic-archive")] = Response(body=b"x", gate=gate)
+        self.reject("timed_out")
+
+    def test_overall_cap_stops_a_trickle_that_beats_the_stall_window(self):
+        self.server.routes[self.key] = Response(body=self.BODY, piece=256, pause=0.1)
+        with patch.object(feed, "ARCHIVE_SECONDS", 0.8):
+            started = time.monotonic()
+            self.reject("timed_out")
+            self.assertLess(time.monotonic() - started, 3)
+
+    def test_broken_or_refused_downloads_are_download_failures(self):
+        self.server.routes[self.key] = Response(body=self.BODY[:-1], headers=[("Content-Length", str(len(self.BODY)))])
+        self.reject("download_failed")
+        self.server.routes[self.key] = Response(status=404)
+        self.reject("download_failed")
+        self.server.routes[self.key] = Response(status=302, headers=[("Location", "https://example.invalid/x")])
+        self.reject("download_failed")
+        self.server.routes[self.key] = Response(status=429, headers=[("Retry-After", "30")])
+        self.reject("rate_limited")
+        with patch.object(feed, "_connect", side_effect=ConnectionRefusedError):
+            self.reject("offline")
+
+    def test_a_dropped_archive_is_a_download_failure(self):
+        self.server.routes[self.key] = Response(body=self.BODY, piece=1024, pause=0.05, reset_at=4096)
+        self.reject("download_failed")
+        self.server.routes[self.key] = Response(body=self.BODY)
+        with patch.object(feed, "_stream", side_effect=ssl.SSLEOFError):
+            self.reject("download_failed")
+
+    def test_an_alarm_pending_at_teardown_is_not_a_timeout(self):
+        clear = feed.signal.setitimer
+        before = signal.getsignal(signal.SIGALRM)
+
+        def late_alarm(which, seconds, *rest):
+            if seconds == 0:
+                os.kill(os.getpid(), signal.SIGALRM)
+            return clear(which, seconds, *rest)
+
+        with patch.object(feed.signal, "setitimer", late_alarm):
+            with feed._request_deadline(5):
+                pass
+            # Give a pending handler every chance to run.
+            for _ in range(1000):
+                pass
+        self.assertEqual(signal.getsignal(signal.SIGALRM), before)
+
+    def test_local_output_errors_are_not_network_errors(self):
+        self.server.routes[self.key] = Response(body=self.BODY)
+        for error in (OSError(errno.ENOSPC, "synthetic full disk"), writer.Stop("canceled")):
+            with self.subTest(error=error):
+                output = Collected()
+                output.write = lambda data, error=error: (_ for _ in ()).throw(error)
+                with self.assertRaises(type(error)) as raised:
+                    self.download(output)
+                self.assertIs(raised.exception, error)
+
+
+class HelperArgumentTests(unittest.TestCase):
+    def parse(self, *argv):
+        from release_install_status import parse_args
+
+        with patch("sys.stderr"):
+            return parse_args(["--exe-fd", "3", *argv], embedded=True)
+
+    def test_install_descriptors_belong_to_an_install_and_are_distinct(self):
+        args = self.parse("--apply-fd", "4", "--cancel-fd", "5", "--progress-fd", "6")
+        self.assertEqual((args.apply_fd, args.cancel_fd, args.progress_fd), (4, 5, 6))
+        for option in ("--cancel-fd", "--progress-fd"):
+            for argv in ((option, "5"), ("--select-fd", "4", option, "5"), ("--check-fd", "4", option, "5"),
+                         ("--apply-fd", "4", option, "2"), ("--apply-fd", "4", option, "3"),
+                         ("--apply-fd", "4", option, "4")):
+                with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                    self.parse(*argv)
+        with self.assertRaises(SystemExit):
+            self.parse("--apply-fd", "4", "--cancel-fd", "5", "--progress-fd", "5")
+
+
+class ProgressRecordTests(unittest.TestCase):
+    def pipe(self):
+        read, write = os.pipe()
+        for fd in (read, write):
+            self.addCleanup(lambda fd=fd: os.close(fd) if fd in self.open else None)
+        self.open = {read, write}
+        os.set_blocking(read, False)
+        return read, write
+
+    def records(self, fd):
+        data = b""
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            data += chunk
+        self.assertEqual(len(data) % writer.PROGRESS.size, 0)
+        return [writer.PROGRESS.unpack_from(data, offset)
+                for offset in range(0, len(data), writer.PROGRESS.size)]
+
+    def test_records_are_fixed_size_and_throttled_within_a_phase(self):
+        read, write = self.pipe()
+        progress = writer.Progress(write)
+        output = writer.CancellableOutput(Collected(), lambda: False, progress)
+        output.expect(3000)
+        for _ in range(3):
+            output.write(b"x" * 1000)
+        progress.report(writer.VERIFYING, 3000, 3000)
+        progress.report(writer.SWITCHING, 0, 0)
+        magic = writer.PROGRESS_MAGIC
+        self.assertEqual(writer.PROGRESS.size, 24)
+        self.assertEqual(self.records(read), [
+            (magic, writer.DOWNLOADING, 0, 3000), (magic, writer.VERIFYING, 3000, 3000),
+            (magic, writer.SWITCHING, 0, 0),
+        ])
+        with patch.object(writer, "PROGRESS_INTERVAL", 0):
+            progress = writer.Progress(write)
+            output = writer.CancellableOutput(Collected(), lambda: False, progress)
+            output.expect(None)
+            output.write(b"x" * 10)
+            output.write(b"x" * 10)
+        self.assertEqual(self.records(read), [(magic, writer.DOWNLOADING, done, 0) for done in (0, 10, 20)])
+
+    def test_a_full_or_closed_pipe_never_stops_the_install(self):
+        read, write = self.pipe()
+        progress = writer.Progress(write)
+        self.assertFalse(os.get_blocking(write))
+        with patch.object(writer, "PROGRESS_INTERVAL", 0):
+            for done in range(20000):
+                progress.report(writer.DOWNLOADING, done, 20000)
+            self.assertEqual(self.records(read)[0][2], 0)
+            os.close(read)
+            self.open.discard(read)
+            progress.report(writer.VERIFYING, 1, 1)
+        self.assertIsNone(writer.Progress(None).fd)
+        writer.Progress(None).report(writer.DOWNLOADING, 1, 1)
+        bad = writer.Progress(1 << 20)
+        self.assertIsNone(bad.fd)
+
+    def test_cancel_during_download_stops_before_the_next_write(self):
+        cancelled = threading.Event()
+        output = writer.CancellableOutput(Collected(), cancelled.is_set, writer.Progress())
+        output.write(b"x")
+        cancelled.set()
+        with self.assertRaises(writer.Stop) as stopped:
+            output.write(b"y")
+        self.assertEqual((stopped.exception.kind, bytes(output.output.data), output.done), ("canceled", b"x", 1))
+
+
 class LocalGateTests(unittest.TestCase):
     def setUp(self):
         self.server = self.enterContext(recorder())
@@ -537,9 +749,31 @@ class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
         request = {"identity": self.before, "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
         return request, keys, tar_key
 
-    def apply(self, request, *, cancel=None, program=None):
+    def apply(self, request, *, cancel=None, program=None, progress=None):
         return helper_call(self.program if program is None else program, self.image, search_path=str(self.f.tools),
-                           apply=request, home=self.env["HOME"], cancel=cancel)
+                           apply=request, home=self.env["HOME"], cancel=cancel, progress=progress)
+
+    def progress_pipe(self):
+        read, write = os.pipe()
+        os.set_blocking(read, False)
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        return read, write
+
+    @staticmethod
+    def progress_records(fd):
+        data = b""
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            data += chunk
+        size = writer.PROGRESS.size
+        assert len(data) % size == 0, len(data)
+        return [writer.PROGRESS.unpack_from(data, offset)[1:] for offset in range(0, len(data), size)]
 
     def select(self, image, identity, action):
         return helper_call(self.program, image, search_path=str(self.f.tools), home=self.env["HOME"],
@@ -793,6 +1027,99 @@ _writer.apply = delay_reply
         self.assertEqual(self.exact_tree(), before)
         self.assertEqual(self.call()['identity'], self.before)
         self.assert_public_clients(A)
+
+    def test_slow_download_reports_progress_and_installs(self):
+        request, _, tar_key = self.offered_install()
+        body = self.server.routes[tar_key].body
+        # Twelve pieces 0.1 s apart outlast a 0.5 s stall window.
+        self.server.routes[tar_key] = Response(body=body, piece=len(body) // 12 + 1, pause=0.1)
+        read, write = self.progress_pipe()
+        stall = self.hook("sys.modules['release_update_feed'].ARCHIVE_STALL_SECONDS = 0.5")
+        reply = self.apply(request, program=stall, progress=write)
+        self.assertEqual(reply["kind"], "installed", reply)
+        self.assert_public_clients(B)
+        records = self.progress_records(read)
+        downloading = [record for record in records if record[0] == writer.DOWNLOADING]
+        self.assertEqual(downloading[0], (writer.DOWNLOADING, 0, len(body)))
+        self.assertGreater(len(downloading), 2, records)
+        self.assertEqual([done for _, done, _ in downloading], sorted(done for _, done, _ in downloading))
+        self.assertTrue(all(total == len(body) and done <= total for _, done, total in downloading), records)
+        self.assertEqual(records[len(downloading):], [(writer.VERIFYING, len(body), len(body)), (writer.SWITCHING, 0, 0)])
+
+    def test_stalled_or_refused_download_names_the_failure_and_changes_nothing(self):
+        request, _, tar_key = self.offered_install()
+        before = self.exact_tree()
+        body = self.server.routes[tar_key].body
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.server.routes[tar_key] = Response(body=body, piece=4096, stall_at=4096, stall_gate=gate)
+        stall = self.hook("sys.modules['release_update_feed'].ARCHIVE_STALL_SECONDS = 0.5")
+        self.assertEqual(self.apply(request, program=stall), {"kind": "timed_out"})
+        gate.set()
+        for response, expected in ((Response(status=404), {"kind": "download_failed"}),
+                                   (Response(status=429, headers=[("Retry-After", "120")]), {"kind": "rate_limited"})):
+            with self.subTest(status=response.status):
+                self.server.routes[tar_key] = response
+                reply = self.apply(request)
+                self.assertEqual({"kind": reply["kind"]}, expected, reply)
+                self.assertEqual(reply.keys(), {"kind", "retry_at"} if expected["kind"] == "rate_limited" else {"kind"})
+        self.assertEqual(self.exact_tree(), before)
+        self.assertEqual(self.call()['identity'], self.before)
+        self.assert_public_clients(A)
+        self.server.routes[tar_key] = Response(body=body)
+        self.assertEqual(self.apply(request)["kind"], "installed")
+
+    def test_cancel_while_bytes_arrive_leaves_old_bytes(self):
+        request, _, tar_key = self.offered_install()
+        before = self.exact_tree()
+        body = self.server.routes[tar_key].body
+        self.server.routes[tar_key] = Response(body=body, piece=len(body) // 40 + 1, pause=0.1)
+        read, write = self.progress_pipe()
+        seen = []
+        with tempfile.TemporaryFile() as cancel:
+            def cancel_after_bytes():
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    seen.extend(self.progress_records(read))
+                    if any(phase == writer.DOWNLOADING and done > 0 for phase, done, _ in seen):
+                        os.pwrite(cancel.fileno(), b"\x01", 0)
+                        return
+                    time.sleep(0.02)
+            worker = threading.Thread(target=cancel_after_bytes)
+            worker.start()
+            try:
+                self.assertEqual(self.apply(request, cancel=cancel, progress=write), {"kind": "canceled"})
+            finally:
+                worker.join()
+        seen.extend(self.progress_records(read))
+        self.assertNotIn(writer.SWITCHING, [phase for phase, _, _ in seen])
+        self.assertLess(max(done for _, done, _ in seen), len(body))
+        self.assertEqual(self.exact_tree(), before)
+        self.assertEqual(self.call()['identity'], self.before)
+        self.assert_public_clients(A)
+
+    def test_cancel_during_the_metadata_request_is_canceled(self):
+        request, keys, _ = self.offered_install()
+        before = self.exact_tree()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.server.routes[keys[0]] = Response(status=404, gate=gate)
+        self.server.requests.clear()
+        with tempfile.TemporaryFile() as cancel:
+            def cancel_when_requested():
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline and not any(r[:2] == keys[0] for r in self.server.requests):
+                    time.sleep(0.02)
+                os.pwrite(cancel.fileno(), b"\x01", 0)
+                gate.set()
+            worker = threading.Thread(target=cancel_when_requested)
+            worker.start()
+            try:
+                self.assertEqual(self.apply(request, cancel=cancel), {"kind": "canceled"})
+            finally:
+                worker.join()
+        self.assertEqual([r[:2] for r in self.server.requests], [keys[0]])
+        self.assertEqual(self.exact_tree(), before)
 
     def test_apply_refuses_changed_expired_and_busy_before_download(self):
         request, keys, _ = self.offered_install()
