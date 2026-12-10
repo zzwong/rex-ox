@@ -33,6 +33,11 @@ pub(crate) fn quit_if_idle(cx: &mut App) {
     }
 }
 
+/// Whether closing the one window that is open would quit the app.
+pub(crate) fn last_window_quits(cx: &App) -> bool {
+    cx.windows().len() <= 1 && PENDING.lock().unwrap().is_empty()
+}
+
 pub(crate) fn pending_ssh_tunnels() -> Vec<String> {
     PENDING.lock().unwrap().iter().map(|s| s.trim()).filter(|s| s.starts_with("ssh://")).map(str::to_owned).collect()
 }
