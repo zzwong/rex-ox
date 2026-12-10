@@ -1,40 +1,26 @@
 ARG base=docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
 FROM ${base}
-ARG mode=legacy
 ARG guest=amd64
 
 RUN <<'INSTALL'
 #!/bin/bash
 set -euo pipefail
-case "$mode:$guest" in
-    legacy:amd64|legacy:arm64|native:amd64) runner=amd64; machine=x86_64 ;;
-    native:arm64) runner=arm64; machine=aarch64 ;;
-    *) printf 'Unsupported runtime mode and architecture: %s:%s\n' "$mode" "$guest" >&2; exit 2 ;;
+case "$guest" in
+    amd64) machine=x86_64 ;;
+    arm64) machine=aarch64 ;;
+    *) printf 'Unsupported runtime architecture: %s\n' "$guest" >&2; exit 2 ;;
 esac
-[[ $(dpkg --print-architecture) == "$runner" && $(uname -m) == "$machine" ]]
+[[ $(dpkg --print-architecture) == "$guest" && $(uname -m) == "$machine" ]]
+foreign=$(dpkg --print-foreign-architectures)
+[[ -z $foreign ]]
 export DEBIAN_FRONTEND=noninteractive
 
 apt=(apt-get)
-tools=(desktop-file-utils fonts-dejavu-core jq python3 x11-apps xauth xdotool xvfb)
-if [[ $mode == native ]]; then
-    foreign=$(dpkg --print-foreign-architectures)
-    [[ -z $foreign ]]
-    tools+=(binutils)
-else
-    tools+=(ca-certificates curl)
-fi
+tools=(binutils desktop-file-utils fonts-dejavu-core jq python3 x11-apps xauth xdotool xvfb)
 if [[ $guest == arm64 ]]; then
     ports=/etc/apt/sources.list.d/ubuntu-ports.sources
-    if [[ $mode == legacy ]]; then
-        dpkg --add-architecture arm64
-        # Keep amd64 and arm64 index requests on their respective mirrors.
-        sed -i '/^Types: deb$/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
-        # Run ARM clients explicitly, without registering binfmt handlers.
-        tools+=(qemu-user)
-    else
-        rm -f /etc/apt/sources.list.d/ubuntu.sources
-        apt+=(-o "Dir::Etc::sourcelist=$ports" -o Dir::Etc::sourceparts=-)
-    fi
+    rm -f /etc/apt/sources.list.d/ubuntu.sources
+    apt+=(-o "Dir::Etc::sourcelist=$ports" -o Dir::Etc::sourceparts=-)
     cat >"$ports" <<'SOURCES'
 Types: deb
 URIs: http://ports.ubuntu.com/ubuntu-ports/
@@ -47,6 +33,6 @@ fi
 runtime=(libc6 libgcc-s1 libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1
     libxkbcommon0 libxkbcommon-x11-0 libegl1 libvulkan1 libwayland-client0 mesa-vulkan-drivers)
 "${apt[@]}" update
-"${apt[@]}" install -y --no-install-recommends "${tools[@]/%/:$runner}" "${runtime[@]/%/:$guest}"
+"${apt[@]}" install -y --no-install-recommends "${tools[@]/%/:$guest}" "${runtime[@]/%/:$guest}"
 rm -rf /var/lib/apt/lists/*
 INSTALL

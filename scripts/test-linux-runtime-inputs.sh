@@ -80,10 +80,9 @@ elif cmd == "curl":
 elif cmd == "sha256sum":
     pin, name = sys.stdin.read().rstrip("\n").split(maxsplit=1)
     log("hash-input", name, pin)
-    assert args in (["--check", "--status"], ["-c", "-"]), args
-    if args == ["--check", "--status"]:
-        expected = env["STUB_BLOB" if name == "archive.tar.gz" else "STUB_ELF"]
-        assert Path(name).read_bytes() == Path(expected).read_bytes()
+    assert args == ["--check", "--status"], args
+    expected = env["STUB_BLOB" if name == "archive.tar.gz" else "STUB_ELF"]
+    assert Path(name).read_bytes() == Path(expected).read_bytes()
     sys.exit(name == env.get("STUB_BAD_HASH"))
 elif cmd == "ln":
     if env.get("STUB_PUBLISH_RACE"):
@@ -97,9 +96,6 @@ elif cmd == "rm":
     if env.get("STUB_SCRATCH_REMOVE_FAIL") and Path(args[-1]).name.startswith("rex-package."):
         sys.exit(39)
     real(cmd, args)
-elif cmd == "qemu-aarch64":
-    assert args == ["--version"], args
-    print("synthetic QEMU")
 elif cmd == "env":
     # Stop at the first client version probe. No client or server can run.
     sys.exit(73)
@@ -211,7 +207,7 @@ class RuntimeInputs(unittest.TestCase):
                 self.env["REAL_" + cmd] = path
             else:
                 (self.bin / cmd).symlink_to(path)
-        stub_commands = ("docker podman uname dpkg curl sha256sum python3 qemu-aarch64 env useradd "
+        stub_commands = ("docker podman uname dpkg curl sha256sum python3 env useradd "
                          "runuser dnf rpm ldconfig appstreamcli desktop-file-validate")
         for cmd in set(stub_commands.split()) | logged_commands:
             (self.bin / cmd).symlink_to(stub)
@@ -263,9 +259,9 @@ class RuntimeInputs(unittest.TestCase):
     def guest_arch(self, arch):
         return {"STUB_UNAME": ARCHES[arch][0], "STUB_DPKG": arch}
 
-    def build_args(self, platform, mode, arch):
-        return ["build", "--quiet", "--platform", f"linux/{platform}", "--build-arg", f"base={BASES[platform]}",
-                "--build-arg", f"mode={mode}", "--build-arg", f"guest={arch}", "-f",
+    def build_args(self, arch):
+        return ["build", "--quiet", "--platform", f"linux/{arch}", "--build-arg", f"base={BASES[arch]}",
+                "--build-arg", f"guest={arch}", "-f",
                 str(SCRIPTS / "../packaging/linux/Dockerfile.smoke"), str(SCRIPTS / "../packaging/linux")]
 
     def test_native_prepare_and_run(self):
@@ -273,10 +269,10 @@ class RuntimeInputs(unittest.TestCase):
         for arch, engine in (("amd64", "docker"), ("arm64", "podman")):
             with self.subTest(arch=arch):
                 env = self.guest_arch(arch) | {"CONTAINER_ENGINE": engine}
-                build = self.build_args(arch, "native", arch)
+                build = self.build_args(arch)
                 self.invoke(script, "--native", "--prepare", self.target(arch), message="synthetic-image", **env)
                 self.assertEqual(self.calls_for(engine), [build])
-                self.no_calls("curl", "qemu-aarch64", "useradd", "runuser")
+                self.no_calls("curl", "useradd", "runuser")
                 archive = self.package(arch)
                 fixture = self.write(f"{arch}/approved rex", elf(arch), True)
                 self.invoke(script, "--native", "--rex", fixture, archive, VERSION, COMMIT, self.target(arch), **env)
@@ -290,12 +286,12 @@ class RuntimeInputs(unittest.TestCase):
                 self.assertIn(f"{fixture}:/fixture/rex:ro", volumes)
                 self.assertIn(f"{archive}:{entry[0]}:ro", volumes)
                 self.assertIn(f"{SCRIPTS}/smoke-linux-pixels.py:/src/scripts/smoke-linux-pixels.py:ro", volumes)
-                self.assertEqual(calls[1][-12:], ["synthetic-image", "bash", "-se", "--", *entry,
-                                                    "31", "", "/fixture/rex", "native"])
+                self.assertEqual(calls[1][-11:], ["synthetic-image", "bash", "-se", "--", *entry,
+                                                    "31", "", "/fixture/rex"])
                 self.assertEqual(self.calls_for("runuser"), [["-u", "rex-smoke", "--", "env", "-i",
                     "PATH=/usr/bin:/bin", f"TMPDIR={self.tmp}", "SMOKE_API_REVISION=31", "REX_OX_API_REVISION=",
                     "SMOKE_REX_BIN=/fixture/rex", "bash", "/src/scripts/smoke-linux-package.sh", "--native", *entry]])
-                self.no_calls("curl", "qemu-aarch64")
+                self.no_calls("curl")
 
     def test_runtime_revision_bounds(self):
         script = "test-linux-package-runtime.sh"
@@ -305,7 +301,7 @@ class RuntimeInputs(unittest.TestCase):
         for pin in ("20", "30", "31", "39"):
             with self.subTest(pin=pin):
                 self.invoke(script, *args, SMOKE_API_REVISION=pin, REX_OX_API_REVISION=pin)
-                self.assertEqual(self.calls_for("docker")[-1][-4:], [pin, pin, "/fixture/rex", "native"])
+                self.assertEqual(self.calls_for("docker")[-1][-3:], [pin, pin, "/fixture/rex"])
         for key in ("SMOKE_API_REVISION", "REX_OX_API_REVISION"):
             for pin in ("19", "40"):
                 with self.subTest(key=key, pin=pin):
@@ -334,30 +330,7 @@ class RuntimeInputs(unittest.TestCase):
         ):
             with self.subTest(message=message):
                 self.invoke(script, "--native", *opts, *args, status=2, message=message, **env)
-                self.no_calls("docker", "podman", "curl", "qemu-aarch64", "runuser")
-
-    def test_legacy_harness_stays_on_amd64_with_preview_fixture(self):
-        blob = self.archive(self.root / "preview.tar.gz", {"rex": elf("amd64")})
-        for arch in ARCHES:
-            with self.subTest(arch=arch):
-                archive = self.package(arch)
-                self.invoke("test-linux-package-runtime.sh", archive, VERSION, COMMIT, self.target(arch),
-                            STUB_BLOB=str(blob))
-                build, run = self.calls_for("docker")
-                self.assertEqual(build, self.build_args("amd64", "legacy", arch))
-                self.assertEqual(run[:5], ["run", "--rm", "-i", "--platform", "linux/amd64"])
-                self.assertFalse(any(a.startswith("--network") for a in run), run)
-                self.assertEqual(run[-4:], ["24", "", "", "legacy"])
-                curl, = self.calls_for("curl")
-                self.assertTrue(any(re.fullmatch(r"https://[^/]+/download/rex/preview/[^/]+/rex-linux-amd64.tar.gz", a)
-                                    for a in curl), curl)
-                (name, pin), = self.calls_for("hash-input")
-                self.assertEqual(Path(name).name, "rex")
-                self.assertRegex(pin, r"^[0-9a-f]{64}$")
-                runuser, = self.calls_for("runuser")
-                self.assertIn("SMOKE_API_REVISION=24", runuser)
-                self.assertIn(f"SMOKE_REX_BIN={name}", runuser)
-                self.assertNotIn("--native", runuser)
+                self.no_calls("docker", "podman", "curl", "runuser")
 
     def guest_smoke(self, cleanup_body=None):
         # Relocate only guest paths so the fixture and ICD guards still run.
@@ -373,8 +346,12 @@ class RuntimeInputs(unittest.TestCase):
         self.write("guest/tools/lab/relay.py")
         return self.write("guest/scripts/smoke-linux-package.sh", script.encode())
 
+    def guest_fixture(self):
+        self.write("guest/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+        return self.write("guest/fixture/rex", elf("amd64"), True)
+
     def test_guest_cleanup_kills_a_process_that_ignores_sigterm_and_fails(self):
-        child = self.write("stubborn.py", b'''import os
+        self.write("stubborn.py", b'''import os
 from pathlib import Path
 import signal
 
@@ -395,8 +372,8 @@ wait() {
     printf '%s\\n' "$child_status" > "$STUB_ROOT/child-status"
 }
 ''')
-        output = self.invoke(script, self.package("amd64"), VERSION, COMMIT, status=1,
-                             message="did not stop after SIGTERM", SMOKE_REX_BIN=str(child))
+        output = self.invoke(script, "--native", self.package("amd64"), VERSION, COMMIT, self.target("amd64"),
+                             status=1, message="did not stop after SIGTERM", SMOKE_REX_BIN=str(self.guest_fixture()))
         self.assertTrue((self.root / "term").exists())
         self.assertEqual((self.root / "child-status").read_text(), "137\n")
         self.assertNotIn("Smoke processes stopped and scratch was removed.", output)
@@ -405,39 +382,30 @@ wait() {
     def test_guest_cleanup_fails_when_scratch_cannot_be_removed(self):
         script = self.guest_smoke("")
         archive = self.package("amd64")
-        rex = self.write("approved")
-        self.invoke(script, archive, VERSION, COMMIT, message="scratch was removed", SMOKE_REX_BIN=str(rex))
+        rex = self.guest_fixture()
+        self.invoke(script, "--native", archive, VERSION, COMMIT, self.target("amd64"),
+                    message="scratch was removed", SMOKE_REX_BIN=str(rex))
         self.assertEqual(list(self.tmp.iterdir()), [])
-        output = self.invoke(script, archive, VERSION, COMMIT, status=1,
+        output = self.invoke(script, "--native", archive, VERSION, COMMIT, self.target("amd64"), status=1,
                              message="Could not remove smoke scratch directory", SMOKE_REX_BIN=str(rex),
                              STUB_SCRATCH_REMOVE_FAIL="1")
         self.assertNotIn("Smoke processes stopped and scratch was removed.", output)
         (scratch,) = self.tmp.iterdir()
         self.assertEqual(self.calls_for("rm"), [["-rf", "--", str(scratch)]])
 
-    def test_guest_native_runs_direct_and_legacy_selects_qemu_only_for_arm(self):
+    def test_guest_native_runs_direct(self):
         script = self.guest_smoke()
-        for mode in ("native", "legacy"):
-            for arch in ARCHES:
-                with self.subTest(mode=mode, arch=arch):
-                    native = mode == "native"
-                    fixture = self.write("guest/fixture/rex", elf(arch if native else "amd64"), True)
-                    self.write(f"guest/usr/share/vulkan/icd.d/lvp_icd.{ARCHES[arch][0]}.json")
-                    args = [self.package(arch), VERSION, COMMIT]
-                    if native or arch == "arm64":
-                        args.append(self.target(arch))
-                    qemu = mode == "legacy" and arch == "arm64"
-                    executor = (f"Native executor: linux/{arch}" if native else
-                                "QEMU executor: synthetic QEMU" if qemu else "Legacy executor: linux/amd64 (direct)")
-                    opts = ["--native"] if native else []
-                    self.invoke(script, *opts, *args, status=73, message=executor, SMOKE_REX_BIN=str(fixture),
-                                **self.guest_arch(arch if native else "amd64"))
-                    self.assertEqual(self.calls_for("qemu-aarch64"), [["--version"]] if qemu else [])
-                    probe, = self.calls_for("env")
-                    client_args = probe[probe.index("30s") + 1:]
-                    self.assertEqual(client_args[:-2], ["qemu-aarch64", "-L", "/"] if qemu else [])
-                    self.assertEqual([Path(client_args[-2]).name, client_args[-1]], ["rex-gui", "--version"])
-                    self.assertEqual(list(self.tmp.iterdir()), [])
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                fixture = self.write("guest/fixture/rex", elf(arch), True)
+                self.write(f"guest/usr/share/vulkan/icd.d/lvp_icd.{ARCHES[arch][0]}.json")
+                self.invoke(script, "--native", self.package(arch), VERSION, COMMIT, self.target(arch), status=73,
+                            message=f"Native executor: linux/{arch}", SMOKE_REX_BIN=str(fixture),
+                            **self.guest_arch(arch))
+                probe, = self.calls_for("env")
+                client_args = probe[probe.index("30s") + 1:]
+                self.assertEqual([Path(client_args[0]).name, *client_args[1:]], ["rex-gui", "--version"])
+                self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_guest_rejects_wrong_arch_or_fixture_before_any_client_or_server(self):
         script = self.guest_smoke()
@@ -453,23 +421,23 @@ wait() {
             with self.subTest(override=override):
                 self.invoke(script, "--native", archive, VERSION, COMMIT, self.target("arm64"),
                             status=2, message=message, **(arm | override))
-                self.no_calls("tar", "env", "qemu-aarch64")
+                self.no_calls("tar", "env")
         approved.unlink()
         approved.symlink_to(elsewhere)
         self.invoke(script, "--native", archive, VERSION, COMMIT, self.target("arm64"),
                     status=2, message="Mount the approved executable", **arm)
-        self.no_calls("tar", "env", "qemu-aarch64")
+        self.no_calls("tar", "env")
         approved.unlink()
         self.write("guest/fixture/rex", elf("amd64"), True)
         self.invoke(script, "--native", archive, VERSION, COMMIT, self.target("arm64"),
                     status=1, message=f"ELF64 executable: {approved}", **arm)
-        self.no_calls("env", "qemu-aarch64")
+        self.no_calls("env")
         self.write("guest/fixture/rex", elf("arm64"), True)
         archive = self.package("arm64", other_client="amd64")
         self.invoke(script, "--native", archive, VERSION, COMMIT, self.target("arm64"),
                     status=1, message="Expected a little-endian AArch64 ELF64 executable:", **arm)
         self.assertEqual([Path(args[-1]).name for args in self.calls_for("readelf")], ["rex", "rex-gui", "rex-tui"])
-        self.no_calls("env", "qemu-aarch64")
+        self.no_calls("env")
         self.assertEqual(list(self.tmp.iterdir()), [])
 
     def fetch(self, arch, data=None, *, status=0, message="", **env):
