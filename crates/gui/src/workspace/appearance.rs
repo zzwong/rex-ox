@@ -192,10 +192,24 @@ impl Workspace {
         self.theme.for_interface(self.settings.tint_with_theme, self.settings.effective_dark(self.system_dark))
     }
 
+    /// Whether bold text in this window's terminals uses bright colors now.
+    pub(super) fn bold_bright(&self) -> bool {
+        self.settings.bold_bright.applies(self.settings.effective_dark(self.system_dark))
+    }
+
     pub(super) fn refresh_display_theme(&mut self, cx: &mut Context<Self>) {
+        let bold_bright = self.bold_bright();
+        let mut rebold = false;
+        for (_, mut t) in self.terminals.present_each() {
+            rebold |= t.set_bold_bright(bold_bright);
+        }
         let theme = display_theme(&self.saved_theme, self.picker_theme.as_ref(), EditorThemePreview::get(cx));
         let slot = self.saved_defaults.extended_slot_enabled;
         if *theme == self.theme && slot == self.display_defaults.extended_slot_enabled {
+            if rebold {
+                self.refresh_parked_frames();
+                cx.notify();
+            }
             return;
         }
         self.theme = theme.clone();
@@ -203,6 +217,8 @@ impl Workspace {
             for (_, mut t) in self.terminals.present_each() {
                 t.set_display_theme(&self.display_defaults.args);
             }
+            self.refresh_parked_frames();
+        } else if rebold {
             self.refresh_parked_frames();
         }
         self.sync_presenter_theme(cx);

@@ -705,6 +705,30 @@ impl RenderBoldItalic {
     }
 }
 
+// When bold text in one of the eight standard ANSI colors is drawn in the
+// matching bright color.
+str_enum! {
+    pub enum BoldBright {
+        #[default]
+        Off => ("off", "Off"),
+        Always => ("always", "Always"),
+        LightThemes => ("light_themes", "Light themes"),
+        DarkThemes => ("dark_themes", "Dark themes"),
+    }
+}
+
+impl BoldBright {
+    /// `dark` is the effective interface appearance, which picks the theme slot.
+    pub const fn applies(self, dark: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Always => true,
+            Self::LightThemes => !dark,
+            Self::DarkThemes => dark,
+        }
+    }
+}
+
 str_enum! {
     pub enum TerminalCursorStyle {
         #[default]
@@ -1342,6 +1366,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "blink_interval_ms",
     "blink_speed",
     "blocked_rule",
+    "bold_bright",
     "character_spacing_pct",
     "character_spacing_px",
     "character_spacing_unit",
@@ -1560,6 +1585,7 @@ pub struct Settings {
     pub render_bold_italic: RenderBoldItalic,
     pub improve_text_contrast: bool,
     pub force_theme_palette: bool,
+    pub bold_bright: BoldBright,
     pub cursor_style: TerminalCursorStyle,
     pub blink_speed: BlinkSpeed,
     pub force_cursor_style: bool,
@@ -1690,6 +1716,7 @@ impl Default for Settings {
             render_bold_italic: RenderBoldItalic::default(),
             improve_text_contrast: true,
             force_theme_palette: false,
+            bold_bright: BoldBright::default(),
             cursor_style: TerminalCursorStyle::default(),
             blink_speed: BlinkSpeed::default(),
             force_cursor_style: false,
@@ -1876,6 +1903,7 @@ impl Settings {
         s.render_bold_italic = v["render_bold_italic"].as_str().and_then(RenderBoldItalic::parse).unwrap_or_default();
         s.improve_text_contrast = v["improve_text_contrast"].as_bool().unwrap_or(s.improve_text_contrast);
         s.force_theme_palette = v["force_theme_palette"].as_bool().unwrap_or(s.force_theme_palette);
+        s.bold_bright = v["bold_bright"].as_str().and_then(BoldBright::parse).unwrap_or_default();
         s.cursor_style = v["cursor_style"].as_str().and_then(TerminalCursorStyle::parse).unwrap_or_default();
         s.blink_speed = v["blink_speed"].as_str().and_then(BlinkSpeed::parse).unwrap_or_default();
         s.force_cursor_style = v["force_cursor_style"].as_bool().unwrap_or(s.force_cursor_style);

@@ -149,6 +149,11 @@ impl PresentedTerm<'_> {
         self.0.set_theme(theme);
     }
 
+    /// Returns whether the frame must be rebuilt.
+    pub fn set_bold_bright(&mut self, on: bool) -> bool {
+        self.0.set_bold_bright(on)
+    }
+
     /// Advances animated images; returns when the next frame is due.
     pub fn tick_images(&mut self, now_ms: u64) -> Option<u64> {
         self.0.pane.tick_images(now_ms)
@@ -168,7 +173,8 @@ impl PresentedTerm<'_> {
     }
 
     pub fn rebuild_resize_preview(&mut self, drawn: (u16, u16), cell_px: (u32, u32)) {
-        self.0.resize_preview.rebuild(drawn, cell_px);
+        let bold_bright = self.0.bold_bright();
+        self.0.resize_preview.rebuild(drawn, cell_px, bold_bright);
     }
 
     /// Drops the preview's picture but keeps its copy of the mirror.

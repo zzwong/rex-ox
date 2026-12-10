@@ -87,7 +87,7 @@ fn linux_extra_keys(name: &str) -> &'static [&'static str] {
 fn mac_enum_values_and_old_local_keys_decode_to_local_settings() {
     let actions = crate::actions::ClientActions::new();
     let mac = mac_choice_enums();
-    assert_eq!(mac.len(), 22);
+    assert_eq!(mac.len(), 23);
     for (name, mac_keys) in mac {
         let d = find(&name).unwrap();
         let local_keys = mac_keys.iter().map(|key| expected_local_key(&name, key));
@@ -324,6 +324,7 @@ const MAC: &[(&str, &str)] = &[
     ("client.setting.terminal.advanced_fonts.fallback_fonts", "Fallback Fonts"),
     ("client.setting.terminal.colors.contrast", "Improve Text Contrast"),
     ("client.setting.terminal.colors.palette", "Force Theme Palette for Text"),
+    ("client.setting.terminal.colors.bold_bright", "Bold Text Uses Bright Colors"),
     ("client.setting.terminal.colors.display_p3", "Use Display P3 Color Space"),
     ("client.setting.terminal.cursor.blink", "Cursor Blink Speed"),
     ("client.setting.terminal.cursor.interval", "Cursor Blink Interval"),

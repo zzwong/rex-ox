@@ -167,16 +167,29 @@ impl TerminalStreams {
     }
 
     /// Prepare and install in one foreground turn, with presentation cleanup in between.
-    pub(super) fn prepare_open(&mut self, block: String, nonce: u64, theme: &Value) -> Option<PreparedOpen> {
-        self.stage_open(block, Pane::new(nonce), theme)
+    pub(super) fn prepare_open(
+        &mut self,
+        block: String,
+        nonce: u64,
+        theme: &Value,
+        bold_bright: bool,
+    ) -> Option<PreparedOpen> {
+        self.stage_open(block, Pane::new(nonce), theme, bold_bright)
     }
 
-    fn stage_open(&mut self, block: String, pane: anyhow::Result<Pane>, theme: &Value) -> Option<PreparedOpen> {
+    fn stage_open(
+        &mut self,
+        block: String,
+        pane: anyhow::Result<Pane>,
+        theme: &Value,
+        bold_bright: bool,
+    ) -> Option<PreparedOpen> {
         match pane {
             Ok(pane) => {
                 self.term_errors.remove(&block);
                 let mut term = Term::new(pane);
                 term.set_theme(theme);
+                term.set_bold_bright(bold_bright);
                 // A fresh snapshot still follows the same PTY.
                 if let Some(size) = self.get(&block).and_then(Term::requested_size) {
                     term.record_size_request(size);
@@ -786,7 +799,7 @@ mod tests {
         let (mut streams, _) = TerminalStreams::new();
         let block = "pane";
         let theme = &Value::Null;
-        let open = streams.prepare_open(block.into(), 1, theme).unwrap();
+        let open = streams.prepare_open(block.into(), 1, theme, false).unwrap();
         streams.install_open(open);
         let last = TerminalSize { grid: (90, 32), cell: (9, 17) };
         streams.record_size_request(block, last);
@@ -796,7 +809,7 @@ mod tests {
         streams.ended(block.into(), "stream ended".into());
         assert_eq!(streams.error(block), Some(snapshot_error.as_str()));
 
-        let failed = streams.stage_open(block.into(), Err(anyhow::anyhow!("allocation failed")), theme);
+        let failed = streams.stage_open(block.into(), Err(anyhow::anyhow!("allocation failed")), theme, false);
         assert!(failed.is_none());
         assert_eq!(streams.error(block), Some("allocation failed"));
         let old = streams.get(block).unwrap();
@@ -807,7 +820,7 @@ mod tests {
         streams.ended(block.into(), "stream ended".into());
         assert_eq!(streams.error(block), Some("stream ended"));
 
-        let ready_to_install = streams.prepare_open(block.into(), 3, theme).unwrap();
+        let ready_to_install = streams.prepare_open(block.into(), 3, theme, false).unwrap();
         assert_eq!(streams.error(block), None);
         assert_eq!(streams.get(block).unwrap().pane.error.as_deref(), Some(snapshot_error.as_str()));
         streams.install_open(ready_to_install);

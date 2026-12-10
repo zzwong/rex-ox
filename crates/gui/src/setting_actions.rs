@@ -1231,6 +1231,14 @@ pub static DECLS: &[Decl] = &[
             "Settings",
             "force theme colors colours remap match palette ansi rgb truecolor 256 extended setting preference",
         ),
+    change(
+        choice!("client.setting.terminal.colors.bold_bright", "Bold Text Uses Bright Colors", bold_bright),
+        "Bold Text Colors",
+    )
+    .with_search_metadata(
+        "Settings",
+        "bold bright bold-is-bright bold-color colors colours ansi emphasis ghostty light dark setting preference",
+    ),
     unlisted(choice!("client.setting.terminal.cursor.blink", "Cursor Blink Speed", blink_speed)).with_search_metadata(
         "Settings",
         "blink flashing steady slow fast normal off custom cursor caret setting preference",

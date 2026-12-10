@@ -10,6 +10,7 @@ development before that launch.
 
 - `init.lua` and **Remote Control** can scroll the focused pane by any number of rows with `client.scroll.lines` and by part of a page with `client.scroll.pages`, under the Mac's names and arguments, such as `rex.bind("ctrl+shift+k", "client.scroll.lines", { count = -1 })`. A held key repeats them.
 - Testers can install a release candidate as a per-user tarball with `install.sh --tarball --version vX.Y.Z-rc.N`. Without `--version`, the installer still selects the latest stable release, including when **About Rex Ox** runs it.
+- **Bold text uses bright colors** in **Settings > Terminal > Colors** draws bold text in the eight standard ANSI colors in their bright versions, as many programs expect. Choose **Always**, or only for **For light themes** or **For dark themes**. It is **Off** by default, and the `client.setting.terminal.colors.bold_bright` action changes it.
 
 ### Changed
 

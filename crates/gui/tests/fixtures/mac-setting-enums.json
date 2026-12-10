@@ -14,6 +14,7 @@
   "client.setting.interface.active_panes.fade": ["off", "surface", "content", "both"],
   "client.setting.interface.animation.style": ["snappy", "natural", "off"],
   "client.setting.terminal.advanced_fonts.bold_italic": ["both", "bold_only", "italic_only", "neither"],
+  "client.setting.terminal.colors.bold_bright": ["off", "always", "light_themes", "dark_themes"],
   "client.setting.terminal.cursor.blink": ["off", "slow", "normal", "fast", "custom"],
   "client.setting.terminal.cursor.style": ["block", "bar", "underline"],
   "client.setting.terminal.selection.foreground": ["theme", "cell_foreground", "cell_background"],

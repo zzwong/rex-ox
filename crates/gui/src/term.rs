@@ -8,7 +8,7 @@ use ghostty_vt::{
     Terminal,
     render::{CellIteration, CellIterator, CursorVisualStyle, Dirty, Overscan, RowId, RowIteration},
     screen::{CellContentTag, CellWide, Screen, TrackedGridRef},
-    style::{RgbColor, Underline},
+    style::{PaletteIndex, RgbColor, StyleColor, Underline},
     terminal::{Point, PointCoordinate, PointSpace},
 };
 use gpui_kit::Hsla;
@@ -153,6 +153,8 @@ pub struct Term {
     view_id: u64,
     output_revision: u64,
     theme_revision: u64,
+    /// Bold text in ANSI colors 0 to 7 draws in colors 8 to 15.
+    bold_bright: bool,
     painted_rows_revision: u64,
     frame_link_view: Option<PaintedLinkView>,
     display_link_view: Option<LinkViewRevision>,
@@ -308,6 +310,7 @@ impl Term {
             view_id: next_view_id(),
             output_revision: 0,
             theme_revision: 0,
+            bold_bright: false,
             painted_rows_revision: 0,
             frame_link_view: None,
             display_link_view: None,
@@ -340,6 +343,22 @@ impl Term {
     pub fn set_theme(&mut self, theme: &serde_json::Value) {
         self.pane.set_theme(theme);
         self.theme_revision = self.theme_revision.wrapping_add(1);
+    }
+
+    /// Returns whether the frame must be rebuilt, since rows hold resolved colors.
+    pub fn set_bold_bright(&mut self, on: bool) -> bool {
+        if self.bold_bright == on {
+            return false;
+        }
+        self.bold_bright = on;
+        self.frame_dirty = true;
+        // A resize preview copies the mirror again and draws it the new way.
+        self.theme_revision = self.theme_revision.wrapping_add(1);
+        true
+    }
+
+    pub(crate) fn bold_bright(&self) -> bool {
+        self.bold_bright
     }
 
     /// What a resize preview copied from this pane depends on.
@@ -598,7 +617,11 @@ impl Term {
                     || (interactive && self.link_rows_pending)
                     || snap.dirty().map_or(true, |d| d == Dirty::Full);
                 let mut recolored = false;
+                let mut bright = None;
                 if let Ok(colors) = snap.colors() {
+                    // The palette includes OSC 4 changes, so the bright color is the one the
+                    // program set for that index.
+                    bright = self.bold_bright.then(|| std::array::from_fn(|i| hex(colors.palette[i + 8])));
                     // OSC 10/11 overrides live on the terminal; the snapshot supplies fallbacks.
                     let fg = term.fg_color().ok().flatten().map_or_else(|| hex(colors.foreground), hex);
                     let bg = term.bg_color().ok().flatten().map_or_else(|| hex(colors.background), hex);
@@ -631,9 +654,13 @@ impl Term {
                         frame.selection[y] = selection();
                         if changed(self.row_ids[y]) {
                             rows_changed = true;
-                            let (paint, link) =
-                                build_row(row, cells, frame.fg, frame.bg, interactive.then_some((term, y as u32)))
-                                    .unwrap_or_default();
+                            let (paint, link) = build_row(
+                                row,
+                                cells,
+                                Ink { fg: frame.fg, bg: frame.bg, bright },
+                                interactive.then_some((term, y as u32)),
+                            )
+                            .unwrap_or_default();
                             frame.rows[y] = paint;
                             if interactive {
                                 self.frame_link_rows[y] = link;
@@ -646,7 +673,9 @@ impl Term {
                     } else if fractional && y == height {
                         if frame.edge.is_none() || changed(self.edge_id) {
                             rows_changed = true;
-                            let Some((edge, _)) = build_row(row, cells, frame.fg, frame.bg, None) else {
+                            let Some((edge, _)) =
+                                build_row(row, cells, Ink { fg: frame.fg, bg: frame.bg, bright }, None)
+                            else {
                                 return false;
                             };
                             frame.edge = Some(edge);
@@ -764,6 +793,15 @@ fn single_char(text: &str) -> Option<char> {
     chars.next().is_none().then_some(ch)
 }
 
+/// The colors a row resolves its cells against.
+#[derive(Clone, Copy)]
+struct Ink {
+    fg: u32,
+    bg: u32,
+    /// Palette colors 8 to 15, when bold text uses bright colors.
+    bright: Option<[u32; 8]>,
+}
+
 #[derive(Clone, Copy)]
 struct CellPaint {
     look: Look,
@@ -772,13 +810,21 @@ struct CellPaint {
 }
 
 impl CellPaint {
-    fn resolve(c: &CellIteration<'_>, default_fg: u32, default_bg: u32, placeholder: bool) -> Self {
+    fn resolve(c: &CellIteration<'_>, ink: Ink, placeholder: bool) -> Self {
         let style = c.style().ok();
-        let mut fg = c.fg_color().ok().flatten().map_or(default_fg, hex);
+        let mut fg = c.fg_color().ok().flatten().map_or(ink.fg, hex);
         let mut bg = c.bg_color().ok().flatten().map(hex);
+        // Brighten before the inverse swap, so bold inverse text gets a bright paper.
+        if !placeholder
+            && let (Some(bright), Some(s)) = (ink.bright, style)
+            && s.bold
+            && let StyleColor::Palette(PaletteIndex(i @ 0..=7)) = s.fg_color
+        {
+            fg = bright[usize::from(i)];
+        }
         // The placeholder's foreground is an image ID, not a paint color.
         if !placeholder && style.is_some_and(|s| s.inverse) {
-            let under = bg.unwrap_or(default_bg);
+            let under = bg.unwrap_or(ink.bg);
             bg = Some(fg);
             fg = under;
         }
@@ -807,8 +853,7 @@ fn push_color_run(runs: &mut Vec<ColorRun>, col: u16, width: u16, rgb: u32) {
 fn build_row(
     row: &RowIteration<'_>,
     cells: &mut CellIterator,
-    default_fg: u32,
-    default_bg: u32,
+    ink: Ink,
     link_row: Option<(&Terminal, u32)>,
 ) -> Option<(RowPaint, Option<links::LinkRowFingerprint>)> {
     let mut out = RowPaint::default();
@@ -861,7 +906,7 @@ fn build_row(
         let paint = match (id, previous) {
             (Some(id), Some((last, paint))) if id == last => paint,
             _ => {
-                let paint = CellPaint::resolve(c, default_fg, default_bg, placeholder);
+                let paint = CellPaint::resolve(c, ink, placeholder);
                 previous = id.map(|id| (id, paint));
                 paint
             }
@@ -870,7 +915,7 @@ fn build_row(
         if let Some(bg) = paint.bg {
             push_color_run(&mut out.bgs, x, width, bg);
         }
-        if !placeholder && look.fg != default_fg {
+        if !placeholder && look.fg != ink.fg {
             push_color_run(&mut out.selection_fgs, x, width, look.fg);
         }
         if width == 2 {
@@ -1336,6 +1381,73 @@ mod tests {
         assert!(row.spans[0].look.bold);
         assert_eq!((row.spans[1].col, &*row.spans[1].text, row.spans[1].look.bold), (6, "z", false));
         assert_eq!(row.bgs, [(2, 2, 0x010203), (4, 2, 0x040506)]);
+    }
+
+    /// The ink of each span on the first row, with bold text using bright colors or not.
+    fn bold_inks(bytes: &[u8], bold_bright: bool) -> Vec<(String, u32)> {
+        let mut t = Term::new(Pane::for_terminal(terminal(bytes)).unwrap());
+        t.set_bold_bright(bold_bright);
+        t.refresh();
+        t.frame.rows[0].spans.iter().map(|s| (s.text.trim().to_owned(), s.look.fg)).collect()
+    }
+
+    #[test]
+    fn bold_text_in_a_standard_color_uses_the_bright_one() {
+        let line = b"\x1b[1;31mA\x1b[0m \x1b[31mB\x1b[0m \x1b[91mC\x1b[0m";
+        let on = bold_inks(line, true);
+        assert_eq!(on[0].0, "A");
+        assert_eq!(on[0].1, on[2].1, "bold red draws as bright red");
+        assert_ne!(on[1].1, on[2].1, "plain red stays red");
+        let off = bold_inks(line, false);
+        assert_eq!(off[0].1, off[1].1, "off leaves bold red red");
+
+        let mut t = term(b"\x1b[1;31mA");
+        t.set_bold_bright(true);
+        t.refresh();
+        assert!(t.frame.rows[0].spans[0].look.bold, "the text stays bold");
+    }
+
+    #[test]
+    fn light_and_dark_choices_follow_the_appearance() {
+        use crate::settings::BoldBright::{Always, DarkThemes, LightThemes, Off};
+        let line = b"\x1b[1;31mA\x1b[0m \x1b[91mC";
+        for (choice, dark, bright) in [
+            (Off, false, false),
+            (Off, true, false),
+            (Always, false, true),
+            (Always, true, true),
+            (LightThemes, false, true),
+            (LightThemes, true, false),
+            (DarkThemes, false, false),
+            (DarkThemes, true, true),
+        ] {
+            assert_eq!(choice.applies(dark), bright, "{choice:?} dark={dark}");
+            let inks = bold_inks(line, choice.applies(dark));
+            assert_eq!(inks[0].1 == inks[1].1, bright, "{choice:?} dark={dark}");
+        }
+    }
+
+    #[test]
+    fn bold_bright_leaves_other_colors_alone() {
+        // Default ink, a bright color, 256-color index 100 and a direct color.
+        let line = b"\x1b[1mA\x1b[0m \x1b[1;91mB\x1b[0m \x1b[1;38;5;100mC\x1b[0m \x1b[1;38;2;1;2;3mD\x1b[0m";
+        assert_eq!(bold_inks(line, true), bold_inks(line, false));
+    }
+
+    #[test]
+    fn bold_bright_uses_the_programs_palette_and_brightens_inverse_paper() {
+        let mut t = term(b"\x1b]4;9;#123456\x1b\\\x1b[1;31mA\x1b[0m \x1b[1;7;32mB");
+        assert!(t.set_bold_bright(true));
+        assert!(!t.set_bold_bright(true), "an unchanged choice needs no rebuild");
+        t.refresh();
+        let row = &t.frame.rows[0];
+        assert_eq!(row.spans[0].look.fg, 0x123456);
+        let bright_green = hex(t.pane.terminal().unwrap().color_palette().unwrap().0[10]);
+        assert_eq!(row.bgs, [(2, 1, bright_green)]);
+
+        t.set_bold_bright(false);
+        t.refresh();
+        assert_ne!(t.frame.rows[0].spans[0].look.fg, 0x123456, "turning it off redraws the cached row");
     }
 
     #[test]
