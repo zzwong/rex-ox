@@ -127,7 +127,8 @@ also need Bash, `cargo-nextest` (CI uses 0.9.152), Python 3.11 or later,
 `flock` (from `util-linux`), `jq`, `dbus-daemon`, and the OpenSSH client tools.
 Install `dpkg` and `dpkg-deb` to run the optional Debian qualification
 script test. The package repository tests also need `apt-ftparchive` (from
-`apt-utils`), `createrepo_c`, `rpm`, GnuPG, and `gzip`. Install `uv` to run
+`apt-utils`), `createrepo_c`, `rpm` with `rpmsign` (`rpm-sign` on Fedora),
+GnuPG, and `gzip`. Install `uv` to run
 `scripts/check.sh python-types`, which type-checks the shared release modules
 and package repository scripts with a pinned `ty`; without `uv` the check is
 skipped, and CI always runs it. These checks do not need a Rex server, a

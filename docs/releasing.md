@@ -475,25 +475,31 @@ The workflow has four jobs:
    the one GitHub marks as latest. It downloads their packages, manifests
    and bundles. It uses Cosign and the committed Sigstore root to verify
    each manifest for its exact tag. It checks the packages' SHA-256 before
-   building the unsigned `apt/` and `rpm/` trees. Its job summary lists
-   everything you approve.
-2. **Approve and sign the repository indexes** (`sign-repo`) runs in the
-   `repo-sign` environment. It downloads only `Release` and the two
-   `repomd.xml` files, by artifact ID and digest. It rechecks their SHA-256
-   against the summary, signs them with the `REPO_SIGNING_SUBKEY` secret
-   and verifies the signatures against the committed certificate.
-3. **Add the signatures to the site** (`assemble`) has no secrets. It adds
-   `InRelease`, `Release.gpg` and both `repomd.xml.asc` files, verifies
-   them again and uploads the Pages artifact.
+   building the unsigned `apt/` tree. Its job summary lists everything you
+   approve, including the SHA-256 of `Release` and of each original RPM.
+2. **Approve and sign the repositories** (`sign-repo`) runs in the
+   `repo-sign` environment. It downloads `Release` and the original RPMs by
+   artifact ID and digest, and refuses any file or SHA-256 that differs
+   from the summary. With the `REPO_SIGNING_SUBKEY` secret it signs copies
+   of the RPMs with `rpmsign`, then runs `createrepo_c` on the signed
+   copies, then signs `Release` and both `repomd.xml` files. It verifies
+   every signature against the committed certificate.
+3. **Add the signed files to the site** (`assemble`) has no secrets. It
+   adds `InRelease`, `Release.gpg` and the `rpm/` trees. Before it uploads
+   the Pages artifact it verifies the signatures again, checks each RPM's
+   signature with `rpmkeys` and checks that the DNF metadata lists exactly
+   the RPMs served, by SHA-256.
 4. `deploy` checks that the staged release is still the latest and
    deploys.
 
 `stage` takes `scripts/repo/`, `config.json` and the certificate from the
 workflow's own commit, and the installer from the latest release's tag. A
 `main` dispatch can therefore publish a repository change before a tag
-carries it. Packages are the release assets byte for byte. RPMs are not
-signed; `repomd.xml.asc` covers their SHA-256 digests, so the `.repo`
-file sets `repo_gpgcheck=1` and `gpgcheck=0`.
+carries it. The `.deb` packages are the release assets byte for byte. The
+repository's RPMs carry the archive key's signature, so they have the same
+payload as the release assets but a different SHA-256. Each one is served
+at `rpm/ARCH/Packages/SHA256/NAME.rpm`. The `.repo` file sets both
+`repo_gpgcheck=1` and `gpgcheck=1`.
 
 The repository never serves a release newer than GitHub's latest release.
 Marking a release as latest later does not start the workflow. Dispatch
@@ -606,26 +612,25 @@ step 1 and keep it offline until step 6.
    gpg --list-packets "$ceremony/subkey-secret.asc" |
        grep -c '^:secret sub key packet:'
    check="$ceremony/check"
-   for index in apt/dists/stable/Release \
-       rpm/x86_64/repodata/repomd.xml rpm/aarch64/repodata/repomd.xml; do
-       mkdir -p -- "$check/$(dirname -- "$index")"
-       printf 'Rex Ox archive key check\n' > "$check/$index"
-   done
+   mkdir -p -- "$check/apt/dists/stable"
+   printf 'Date: Thu, 01 Jan 2026 00:00:00 UTC\n' \
+       > "$check/apt/dists/stable/Release"
    python3 -I -B scripts/repo/sign-repo.py digests "$check" \
        > "$ceremony/check.sha256"
    TMPDIR=$ceremony python3 -I -B scripts/repo/sign-repo.py sign \
        --test-key --certificate "$ceremony/rex-ox-archive-key.asc" \
        --fingerprint "$fpr" --secret-key "$ceremony/subkey-secret.asc" \
-       --expect "$ceremony/check.sha256" "$check"
+       --expect "$ceremony/check.sha256" "$check" "$ceremony/signed"
    ```
 
    The first `grep` count is the number of keys in the certificate: `2`
    for a new key and one more for each subkey rotation. Every key must be
    a version 4 Ed25519 key. The second count must be `1`: the export
    holds only the current signing subkey. The last command must print
-   `Signed and verified` with the three index paths. It runs the checks
-   the signing job runs: the export holds no primary secret key, needs no
-   passphrase and signs as the certificate's key.
+   `Signed and verified`. It runs the checks the signing job runs on a
+   test `Release` file: the export holds no primary secret key, has
+   exactly one signing subkey, needs no passphrase and signs as the
+   certificate's key.
 
 4. Protect the key with a passphrase and export the full secret key for
    the backups:
@@ -663,7 +668,7 @@ step 1 and keep it offline until step 6.
    ```sh
    gpgconf --kill gpg-agent
    rm -rf -- "$GNUPGHOME" "$check" "$ceremony/archive-key-secret.asc" \
-       "$ceremony/check.sha256"
+       "$ceremony/check.sha256" "$ceremony/signed"
    ```
 
    Only `rex-ox-archive-key.asc` and `subkey-secret.asc` remain.
