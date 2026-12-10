@@ -244,6 +244,7 @@ esac
                          cwd=root, timeout=5, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((retry_temp / "pages/index.html").exists())
+            self.assertIn(b"has no scripts/install.sh", result.stderr)
 
     def test_pages_deploy_rechecks_latest_and_uses_the_stage_attempt_artifact(self):
         *_, deploy = self.pages_jobs()
