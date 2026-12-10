@@ -1285,7 +1285,8 @@ fi
         self.assertIn(f"if: {lab}\n", scripts["Start lab unit tests"])
         self.assertIn(f"if: ${{{{ !cancelled() && ({lab}) }}}}\n", scripts["lab unit tests"])
         for name in ("Start offline script tests", "Start package setup", "Script test packages",
-                     "Start native cache, signed install and package repository tests", "Start release script tests"):
+                     "Start native cache, signed install and package repository tests", "Start release script tests",
+                     "Fetch the legacy release tags"):
             self.assertIn("if: steps.scope.outputs.scope == 'full'\n", scripts[name])
         for name in ("build-cache script", "CI script tests", "Release script tests"):
             self.assertIn("if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}\n", scripts[name])
@@ -1533,6 +1534,19 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("if: ${{ !cancelled() && (steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full') }}\n"
                       '        run: scripts/ci.sh summary >> "$GITHUB_STEP_SUMMARY"', dependencies)
         self.assertIn("      TMPDIR: /var/tmp\n", dependencies)
+
+    # The release update suite fails in CI without the tags it checks against.
+    def test_script_runner_fetches_the_legacy_release_tags(self):
+        _, dependencies = self.ci_jobs()
+        step = dependencies.split("      - name: Fetch the legacy release tags\n", 1)[1].split("\n\n", 1)[0]
+        command = " ".join(step.split("run: >-\n", 1)[1].split())
+        legacy = (ROOT / "scripts/test-release-update.py").read_text().split("\nLEGACY = {\n", 1)[1].split("\n}\n", 1)[0]
+        tags = re.findall(r'^    "(v[0-9.]+)": \(', legacy, re.M)
+        self.assertEqual(tags, ["v1.1.0", "v1.2.0"])
+        self.assertEqual(command, "git -c credential.helper= fetch --no-tags --depth=1 origin "
+                         + " ".join(f"refs/tags/{tag}:refs/tags/{tag}" for tag in tags))
+        self.assertLess(dependencies.index("- name: Fetch the legacy release tags"),
+                        dependencies.index("scripts/ci.sh start release-generations"))
 
     def candidate_jobs(self):
         triggers, jobs = DISPATCH.read_text().split("\njobs:\n", 1)

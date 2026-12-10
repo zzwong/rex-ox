@@ -365,6 +365,14 @@ jobs:
         with:
           tool: uv@0.13.4
 
+      # The release update suite checks its installer fixtures and the GUI's
+      # legacy recovery digests against these tags. The checkout has none.
+      - name: Fetch the legacy release tags
+        if: steps.scope.outputs.scope == 'full'
+        run: >-
+          git -c credential.helper= fetch --no-tags --depth=1 origin
+          refs/tags/v1.1.0:refs/tags/v1.1.0 refs/tags/v1.2.0:refs/tags/v1.2.0
+
       - name: Start release script tests
         id: start-release-tests
         if: steps.scope.outputs.scope == 'full'

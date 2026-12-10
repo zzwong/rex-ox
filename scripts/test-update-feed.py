@@ -759,7 +759,12 @@ from release_proof_fixture import fixture_discovery_trust
 
 
 @unittest.skipUnless(shutil.which("cosign"), "requires checksum-pinned Cosign 3.1.6")
-class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
+class EnrolledFeed(proof["ReleaseProofFixture"], unittest.TestCase):
+    """An enrolled install of A with its compiled-in helper, and helpers for the tests."""
+
+    # Changes A's signed payload before the install.
+    FIRST_PAYLOAD = None
+
     @classmethod
     def setUpClass(cls):
         require_discovery_prerequisites()
@@ -778,9 +783,7 @@ class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
         self.trust = fixture_discovery_trust(self.old)
         installer = self.render(*self.policy(tags={A: A_COMMIT}), enroll=True, discovery=self.trust,
                                 status_helper=self.helper)
-        # The earlier client carries the restart marker when a test reopens it after a rollback.
-        reopens = self._testMethodName == 'test_restart_verifies_the_running_release_once_it_is_selected_again'
-        self.first = self.signed(A, change_payload=restart_capable if reopens else None)
+        self.first = self.signed(A, change_payload=self.FIRST_PAYLOAD)
         result = self.run_install(installer, A)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.program = self.server.embed_transport(embed_package_evidence(self.helper.read_bytes(), self.f.root))
@@ -847,15 +850,61 @@ class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
         script = self.f.bin / '.rex-ox-releases-v1/recovery-v1.sh'
         return subprocess.run([script, action], env=self.env, capture_output=True, timeout=8)
 
+    def signed(self, tag, *, source=None, glibc=None, keep_archive=False, change_payload=None):
+        commit = A_COMMIT if tag == A else B_COMMIT
+        claims = modern_claims()
+        claims.update({13: f"ASN1:UTF8String:{source or commit}", 14: f"ASN1:UTF8String:refs/tags/{tag}"})
+        manifest, bundle, archive = self.release(tag=tag, fulcio_claims=claims, change_payload=change_payload)
+        if glibc is not None:
+            data = json.loads(manifest.read_bytes())
+            for asset in data["assets"]:
+                asset["min_glibc"] = glibc
+            manifest, bundle, archive = self.release(tag=tag, changes=data, fulcio_claims=claims)
+        if tag != A and not keep_archive:
+            archive.unlink()
+        return manifest.read_bytes(), bundle.read_bytes()
+
+    def call(self, identity=None, program=None, search_path=None, before_ack=None):
+        return helper_call(self.program if program is None else program, self.image,
+                           ... if identity is None else identity,
+                           str(self.f.tools) if search_path is None else search_path, before_ack)
+
+    def outcome(self, kind, *, identity=None, program=None, search_path=None):
+        def check_locks(reply):
+            fenced = reply['result']['kind'] in ('current', 'available')
+            self.assertEqual(reply['publish_by_ns'] is not None, fenced)
+            for path in (self.f.bin, self.f.data):
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    if fenced:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    else:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+
+        before = self.f.tree()
+        reply = self.call(self.before if identity is None else identity, program, search_path, check_locks)
+        self.assertEqual(reply["result"]["kind"], kind, reply)
+        self.assertEqual(self.f.tree(), before)
+        return reply
+
     def assert_public_clients(self, tag):
+        files = {f'bin/{client}': (0o755, self.clients[tag]) for client in ('rex-gui', 'rex-tui')}
+        if tag == A and self.FIRST_PAYLOAD is not None:
+            self.FIRST_PAYLOAD(files)
         for client in ('rex-gui', 'rex-tui'):
-            self.assertEqual(sha256((self.f.bin / client).read_bytes()).digest(), sha256(self.clients[tag]).digest())
+            expected = files[f'bin/{client}'][1]
+            self.assertEqual(sha256((self.f.bin / client).read_bytes()).digest(), sha256(expected).digest())
 
     def expected_floor(self, request):
         offer = request['offer']
         return {'version': B[1:], 'arch': ARCH, 'commit': B_COMMIT,
                 'archive_sha256': offer['tarball_sha256'], 'manifest_sha256': offer['manifest_sha256']}
 
+
+class EnrolledFeedTests(EnrolledFeed):
     def test_apply_refuses_data_root_replaced_during_metadata_request(self):
         request, _, _ = self.offered_install()
         before = self.exact_tree()
@@ -974,33 +1023,6 @@ _writer.apply = delay_reply
                     reply = helper_call(self.program, incoming, restart=rolled_back['identity'], home=home)
                     self.assertEqual(reply, {'kind': 'manual'})
         self.assert_public_clients(A)
-
-    def test_restart_verifies_the_running_release_once_it_is_selected_again(self):
-        request, _, _ = self.offered_install(change_payload=restart_capable)
-        installed = self.apply(request)['status']
-        home = self.env['HOME']
-        with (self.f.bin / 'rex-gui').open('rb') as incoming:
-            # The update is running but unconfirmed, so there is nothing to restart into.
-            seen = helper_call(self.program, incoming, search_path=str(self.f.tools))
-            self.assertEqual((seen['reason'], seen['pending']), ('unconfirmed_generation', 'unconfirmed'))
-            self.assertEqual(helper_call(self.program, incoming, home=home, restart=seen['identity']), {})
-        # A settled status is not enough while the running release is not the selected one.
-        settled_elsewhere = self.hook('''
-_writer = __import__('release_apply_update')
-_require = _writer.require_expected
-def settle(*args, **kwargs):
-    return {**_require(*args, **kwargs), 'reason': 'fixture_discovery_ready', 'pending': 'none'}
-_writer.require_expected = settle
-''')
-        self.assertEqual(helper_call(settled_elsewhere, self.image, home=home, restart=installed['identity']), {})
-        # A failed restart leaves the earlier client to roll back and reopen itself.
-        rolled_back = self.select(self.image, installed['identity'], '--rollback')['status']
-        self.assertEqual((rolled_back['reason'], rolled_back['pending']), ('fixture_discovery_ready', 'none'))
-        self.assertEqual(rolled_back['identity']['object'], rolled_back['identity']['selected_object'])
-        image = os.fstat(self.image.fileno())
-        self.assertEqual(helper_call(self.program, self.image, home=home, restart=rolled_back['identity']),
-                         {'kind': 'ready', 'image': {'device': image.st_dev, 'inode': image.st_ino}})
-        self.assertEqual(helper_call(self.program, self.image, home=home, restart=installed['identity']), {})
 
     def test_install_consumes_the_checked_offer(self):
         request, keys, tar_key = self.offered_install()
@@ -1380,46 +1402,6 @@ _os.fsync = fail_selector_directory_flush
                 self.assert_public_clients(A)
                 self.assertEqual(self.call()["identity"], self.before)
 
-    def signed(self, tag, *, source=None, glibc=None, keep_archive=False, change_payload=None):
-        commit = A_COMMIT if tag == A else B_COMMIT
-        claims = modern_claims()
-        claims.update({13: f"ASN1:UTF8String:{source or commit}", 14: f"ASN1:UTF8String:refs/tags/{tag}"})
-        manifest, bundle, archive = self.release(tag=tag, fulcio_claims=claims, change_payload=change_payload)
-        if glibc is not None:
-            data = json.loads(manifest.read_bytes())
-            for asset in data["assets"]:
-                asset["min_glibc"] = glibc
-            manifest, bundle, archive = self.release(tag=tag, changes=data, fulcio_claims=claims)
-        if tag != A and not keep_archive:
-            archive.unlink()
-        return manifest.read_bytes(), bundle.read_bytes()
-
-    def call(self, identity=None, program=None, search_path=None, before_ack=None):
-        return helper_call(self.program if program is None else program, self.image,
-                           ... if identity is None else identity,
-                           str(self.f.tools) if search_path is None else search_path, before_ack)
-
-    def outcome(self, kind, *, identity=None, program=None, search_path=None):
-        def check_locks(reply):
-            fenced = reply['result']['kind'] in ('current', 'available')
-            self.assertEqual(reply['publish_by_ns'] is not None, fenced)
-            for path in (self.f.bin, self.f.data):
-                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    if fenced:
-                        with self.assertRaises(BlockingIOError):
-                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    else:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                finally:
-                    os.close(fd)
-
-        before = self.f.tree()
-        reply = self.call(self.before if identity is None else identity, program, search_path, check_locks)
-        self.assertEqual(reply["result"]["kind"], kind, reply)
-        self.assertEqual(self.f.tree(), before)
-        return reply
-
     def assert_no_release_requests(self, reason, *, result="ineligible", **kwargs):
         self.server.requests.clear()
         before = self.f.tree()
@@ -1624,6 +1606,40 @@ _os.fsync = fail_selector_directory_flush
         self.assertEqual(reply["result"]["kind"], "changed")
         self.assertNotEqual(reply["status"]["identity"]["selector"], self.before["selector"])
         self.assertEqual(self.f.tree(), snapshot)
+
+
+
+class RestartAfterRollbackTests(EnrolledFeed):
+    # The earlier client carries the restart marker, so it can be reopened after a rollback.
+    FIRST_PAYLOAD = staticmethod(restart_capable)
+
+    def test_restart_verifies_the_running_release_once_it_is_selected_again(self):
+        request, _, _ = self.offered_install(change_payload=restart_capable)
+        installed = self.apply(request)['status']
+        home = self.env['HOME']
+        with (self.f.bin / 'rex-gui').open('rb') as incoming:
+            # The update is running but unconfirmed, so there is nothing to restart into.
+            seen = helper_call(self.program, incoming, search_path=str(self.f.tools))
+            self.assertEqual((seen['reason'], seen['pending']), ('unconfirmed_generation', 'unconfirmed'))
+            self.assertEqual(helper_call(self.program, incoming, home=home, restart=seen['identity']), {})
+        # A settled status is not enough while the running release is not the selected one.
+        settled_elsewhere = self.hook('''
+_writer = __import__('release_apply_update')
+_require = _writer.require_expected
+def settle(*args, **kwargs):
+    return {**_require(*args, **kwargs), 'reason': 'fixture_discovery_ready', 'pending': 'none'}
+_writer.require_expected = settle
+''')
+        self.assertEqual(helper_call(settled_elsewhere, self.image, home=home, restart=installed['identity']), {})
+        # A failed restart leaves the earlier client to roll back and reopen itself.
+        rolled_back = self.select(self.image, installed['identity'], '--rollback')['status']
+        self.assertEqual((rolled_back['reason'], rolled_back['pending']), ('fixture_discovery_ready', 'none'))
+        self.assertEqual(rolled_back['identity']['object'], rolled_back['identity']['selected_object'])
+        image = os.fstat(self.image.fileno())
+        self.assertEqual(helper_call(self.program, self.image, home=home, restart=rolled_back['identity']),
+                         {'kind': 'ready', 'image': {'device': image.st_dev, 'inode': image.st_ino}})
+        self.assertEqual(helper_call(self.program, self.image, home=home, restart=installed['identity']), {})
+        self.assert_public_clients(A)
 
 
 if __name__ == "__main__":

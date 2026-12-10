@@ -56,7 +56,6 @@ int main(int argc, char **argv) {
 # environment switch for changing the verifier or interrupting commit steps.
 HOOKS = r'''
 import signal
-import time
 counts = {}
 
 def event(when, op, name):
@@ -77,13 +76,14 @@ def event(when, op, name):
     if fault == 'kill':
         os.kill(os.getpid(), signal.SIGKILL)
     if fault == 'pause':
-        with open(os.environ['REX_TEST_PAUSE'], 'w') as marker:
-            marker.write('waiting\n')
-        for _ in range(500):
-            if not os.path.exists(os.environ['REX_TEST_PAUSE']):
-                return
-            time.sleep(.02)
-        raise TimeoutError
+        # Signal on one inherited pipe, then wait until the test closes the
+        # other. Neither side gives up on a clock.
+        ready, resume = map(int, os.environ['REX_TEST_PAUSE'].split(','))
+        os.write(ready, b'.')
+        os.close(ready)
+        os.read(resume, 1)
+        os.close(resume)
+        return
     raise OSError(getattr(errno, fault), 'injected fixture failure')
 
 
@@ -363,17 +363,25 @@ class GenerationTests(unittest.TestCase):
         self.release(A)
         self.release(B)
         self.update(A)
-        barrier = self.f.root / "barrier"
-        env = {**self.env, "REX_TEST_TAG": f"v{B}", "REX_TEST_PAUSE": str(barrier),
+        paused, ready = os.pipe()
+        resume, release = os.pipe()
+        self.addCleanup(os.close, paused)
+        env = {**self.env, "REX_TEST_TAG": f"v{B}", "REX_TEST_PAUSE": f"{ready},{resume}",
                "REX_TEST_STEP": "before:replace:current:1", "REX_TEST_FAULT": "pause"}
         command = ["/bin/sh", self.injected, "--update", f"v{B}"]
-        with subprocess.Popen(command, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+        try:
+            first = subprocess.Popen(command, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     pass_fds=(ready, resume))
+        except BaseException:
+            os.close(release)
+            raise
+        finally:
+            os.close(ready)
+            os.close(resume)
+        with first:
             try:
-                for _ in range(300):
-                    if barrier.exists() or first.poll() is not None:
-                        break
-                    time.sleep(.02)
-                self.assertTrue(barrier.exists())
+                # One byte at the paused step, or end of file if the installer exits first.
+                self.assertEqual(os.read(paused, 1), b".")
                 requests = self.f.requests()
                 another_home = self.f.root / "different home"
                 another_home.mkdir()
@@ -384,7 +392,7 @@ class GenerationTests(unittest.TestCase):
                     self.assertEqual(self.f.requests(), requests)
                 self.assert_clients(A)
             finally:
-                barrier.unlink(missing_ok=True)
+                os.close(release)
             stdout, stderr = first.communicate(timeout=15)
             self.assertEqual(first.returncode, 0, stdout + stderr)
         self.assert_clients(B)
