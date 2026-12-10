@@ -461,45 +461,7 @@ python3 -I -B tools/lab/server_start_contract.py guard-101 --guard placeholder \
     --kernel /absolute/path/to/vmlinuz >guard-101.json
 ```
 
-### Results
-
-The follow-up guest used systemd 262 and tested preview.25 and snapshot.2819
-with service activation verified before the status probe. The snapshot.2819
-column combines three runs with read-only client revisions r20, r25, and r27.
-The snapshot.2683 and snapshot.2742 results come from the initial runs with
-systemd 259. Those runs counted processes and listeners after the launchers
-exited. Only preview.25 and snapshot.2819 were available to recheck with
-both concurrent starters waiting at the gate and the socket pathname watched
-through Refresh.
-
-The 1.0.1 column is a later run with systemd 259 in the guest and the same
-checks as the snapshot.2819 column.
-
-| Case | preview.25 r24 | snapshot.2683 r25 | snapshot.2683, r20 client | snapshot.2742 r27 | snapshot.2819 r30, r20/r25/r27 clients | 1.0.1 r31 |
-| --- | --- | --- | --- | --- | --- | --- |
-| Fresh Start, then Refresh after the launcher exits | Pass | Pass | Pass | Pass | Pass | Pass |
-| Two Start launchers leave one server and one listener at the requested socket | Pass | Pass | Pass | Pass | Pass | Pass |
-| Independent foreground server, seeded session | Pass | Pass | Pass | Pass | Pass | Pass |
-| Private user service, seeded session | Pass | Pass | Pass | Pass | Pass | Pass |
-| Socket-activated user service, seeded session | Pass | Pass | Pass | Pass | Pass | Pass |
-| Idle socket's service active before the status check | Pass | Not checked | Not checked | Not checked | Pass | Pass |
-| Owner binds after the missing-socket check, before Start | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe |
-| Owner binds before Start and starts listening later | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe | Unsafe |
-| Live Rex listener whose pathname was unlinked | Unsafe | Not checked | Not checked | Not checked | Unsafe | Unsafe |
-| Foreign listener, regular file, symlink | Pass | Pass | Pass | Pass | Pass | Pass |
-| Race with an independent foreground start | Pass | Pass | Pass | Pass | Pass | Pass |
-| **Overall** | **Unqualified** | **Unqualified** | **Unqualified** | **Unqualified** | **Unqualified** | **Unqualified** |
-
-In the two bound-socket cases Start exited successfully, removed the original socket
-path and bound a new one. The original owner could no longer accept a new
-connection at that path. A second check for a missing socket would not remove
-this race. In the unlinked-listener case, Start exited with code 1 and the
-original Rex still answered. The pathname watch recorded a new socket entry
-that was deleted before the final check. A final check of the pathname alone
-would miss that change. Without the guard, Start in Settings stays
-unavailable for these builds.
-
-#### With the placeholder guard
+### With the placeholder guard
 
 These runs used `--guard placeholder`, a Fedora 7.2 kernel and systemd 259
 in the guest, and each build's own API revision for the read-only client.
@@ -869,64 +831,7 @@ saved Unix host and [The relay](#the-relay) for audit limitations.
    short recording with `record` on X11. Run `down` and `check` before
    removing each lab directory.
 
-The following are isolated lab results, not physical desktop
-qualification. Times are upper bounds from replacement through screenshot and
-include capture and pixel checking. A change reached two blocks on one host
-and one on the other; duplicate, invalid, same-palette restore and pinned-slot
-writes produced zero deliveries. Reconnect and the held reply were checked
-at r27 on X11.
-
-| Revision | X11 | GNOME Wayland |
-| --- | ---: | ---: |
-| r20 | 706 ms | 570 ms |
-| r24 | 720 ms | 541 ms |
-| r25 | 653 ms | 553 ms |
-| r27 | 576 ms | 592 ms |
-
-The run used preview.25 for r24 and snapshot.2819 pinned to r20, r25 and r27
-because snapshot.2683 and snapshot.2742 were unavailable. This does not change
-the documented qualification builds.
-
-A wider isolated run used `rex-gui` 1.3.0 from source with stable Rex
-Server 1.0.1 at r31, on X11 (Xvfb) and on headless GNOME Shell 51.1 Wayland.
-A pane printed the default colors, ANSI 0–15 and the 256-color ramp, and
-OSC 10 and 11 queries read the server-side defaults. On both backends, every
-case below passed, and each update reached the workspace, open **Settings**
-and the terminal defaults without a restart, within the first screenshot
-after the write (under 0.7 s including capture):
-
-- switches between synthetic palettes, from `config.ghostty` and from
-  `config`, by name, light and dark pair, `~/` and absolute path, and
-  with direct colors over the theme
-- relative, `~/`, nested and optional includes
-- directory remove and rename along an include path, symlink swaps and
-  chains, atomic file replacement, and paths that appear later
-- recovery after a malformed color, incomplete pair, missing path,
-  missing theme name, broken include or deleted config; each kept the last
-  valid pair and showed a toast until fixed
-- a pinned slot, with the other slot following and **Following Ghostty**
-  resuming
-- **Change Theme** and theme editor previews staying on top until Escape,
-  **Cancel** or Enter
-- **Auto**, **Light** and **Dark** slot selection, with **Auto** driven
-  through the lab's private session bus
-
-Stopping a relay left the server-side defaults on the old palette until
-the client reconnected; each block then received one `set_theme`. A
-stalled relay delayed that delivery until the client replaced the
-connection. Not yet checked on a physical desktop: GNOME's own Auto
-appearance switch (including scheduled changes), KDE Plasma and other
-compositors, theme managers that generate Ghostty palettes, Flatpak
-portals, and timing on real hardware.
-
-A physical check on Omarchy passed on Hyprland 0.56.2 with `rex-gui` 0.1.11.
-With the dark theme slot following Ghostty, switching the theme from
-Omarchy's menu recolored the open workspace without a restart. A physical
-check on another Linux desktop remains outstanding. Record versions, actual
-source files, includes and symlink chains before and after an approved theme
-switch, whether it writes, renames or swaps a link, screenshots and timing,
-then restore the starting theme. Do not treat a headless lab as a physical
-desktop check.
+Do not treat a headless lab as a physical desktop check.
 
 ## Run the guided laptop hardware checks
 
@@ -1516,16 +1421,6 @@ forced loss is a cancellation control, not grounds to reject every drag on
 that backend. The driver exits nonzero for a request mismatch, a changed
 server outcome, or an unexpected event sequence or unusable release in the
 unforced cases.
-
-The r24 and r30 runs passed 21 cases each on floating X11 and GNOME
-Wayland windows, and 9 each on maximized and tiled GNOME Wayland windows.
-The managed windows reported motion 2 px inside the top edge as inside;
-a floating GNOME window reported the shadow 2 px past the visible frame
-as outside. All four traced forced-loss cases on GNOME Wayland delivered
-one late release; none of the four on X11 delivered a source release.
-Neither sequence moved a tab. Those recorded managed-window results cover
-GNOME Wayland only; the private Xfwm row above needs separate qualification.
-These display labs don't qualify physical devices or other compositors.
 
 ### Check drag-to-window
 
@@ -2175,7 +2070,7 @@ fixture, and a fresh lab name. For example, on Xvfb:
 ```sh
 /usr/bin/python3 -I -B tools/lab/titlebar_buttons.py buttons-r27 \
     --backend x11 --revision 27 --gui target/debug/rex-gui \
-    --rex ~/.local/share/rex-ox/servers/0.1.0-snapshot.2742/rex
+    --rex /path/to/rex
 ```
 
 Use `--backend gnome` for headless Wayland or `--backend ssd` for the bare
@@ -2983,64 +2878,6 @@ resource ranges and the idle tail on the same build, backend and workload.
 Growth calls for a repeat before attributing a leak. These samples do not
 measure heap allocations, GPU memory, or physical presentation latency.
 
-### Two-host soak qualification results
-
-The release client `rex-gui 0.1.11` (pre-merge build `a4fef2f`, no longer
-in this repository; landed in `fdfa61b2`) passed `--case soak --cycles 2`
-on X11 and headless GNOME Wayland with negotiated A/B pairs 24/27, 25/25,
-and 20/20. Preview.25 (`b070aae`) supplied r24. Snapshot.2819 (`55e9b63`)
-stood in for the unavailable snapshot.2683 and snapshot.2742 builds. The
-caps applied to the whole client, so the r25 cell used snapshot.2819 on
-both sides. The default sequence passed on GNOME Wayland at r24/r27 with
-`--cycles 2`, using one window through baseline, outage, handoff, and soak.
-The single-host soak passed two cycles on X11 with snapshot.2819 capped at
-r20 and `--skip-transfer`.
-
-On X11, the release client at `74a9dc0` completed 129 cycles at r24/r27
-(65 recovery, 64 healthy) over 30 min 19 s of cycling, followed by the idle
-tail. A healthy-only run on the same build, backend, and pair completed 80
-cycles in 9 min 46 s before its idle tail. These runs did not check exact
-titles in both directions. Latencies below are p50 / p95 / max in
-milliseconds.
-
-| Measurement | Alternating run, recovery | Alternating run, healthy | Healthy-only run |
-| --- | ---: | ---: | ---: |
-| A key to paint | 17 / 35 / 42 | 17 / 19 / 41 | 17 / 18 / 35 |
-| B observer refresh | 12,432 / 12,658 / 12,706 | 105 / 133 / 155 | 100 / 117 / 131 |
-| B selection to fresh paint | 379 / 484 / 522 | 380 / 426 / 476 | 368 / 379 / 401 |
-| B relay listen to fresh paint | 13,081 / 13,263 / 13,290 | — | — |
-
-At the baseline, settled checkpoints and idle tails, both runs sampled 42
-GUI FDs, 13 sockets, 87 threads, one attached A workspace, one A background
-client, one live B observer control connection, zero live B data streams and
-zero staging files. B reported one to two reserved workspace clients at
-settled checkpoints in the alternating run and one at its idle tail. The
-healthy-only run had zero reserved workspace clients.
-
-| GUI memory (KiB) | Alternating baseline / settled range / idle | Healthy-only baseline / settled range / idle |
-| --- | --- | --- |
-| RSS | 201,904 / 202,184–223,712 / 209,320 | 198,952 / 199,440–224,492 / 224,848 |
-| PSS | 112,683 / 107,533–173,220 / 147,200 | 138,385 / 134,365–165,340 / 165,694 |
-| Anonymous | 78,528 / 79,192–101,080 / 86,400 | 76,032 / 76,456–101,668 / 102,024 |
-
-Anonymous memory rose in both runs and fell from its peak before the
-alternating run's idle tail. The measurements leave memory attribution open.
-Short labs overlapped on the shared runner, where shared-page accounting can
-affect PSS. SSH and physical laptop behavior remain unqualified.
-
-### Optional physical laptop check
-
-With separate authorization for the laptop, the network change and two
-disposable Rex endpoints, use an isolated profile. Record the compositor,
-transport, builds, negotiated API revisions, and fresh markers for both
-targets. Exercise one of suspend and wake, Wi-Fi roaming, or VPN reconnect per
-trial. Keep the remote reporter running. Check local input during a network
-outage or immediately after waking from suspend. After link return, verify
-the passive sidebar refresh before selecting the remote target, then check the
-correct attachment and fresh input on both original panes. Record the actions,
-durations and any skipped checks, then tear down the disposable sessions.
-Physical laptop behavior remains unqualified until exercised separately.
-
 ## Resource retention soak
 
 Use a release build and a fresh lab name and output directory:
@@ -3235,7 +3072,7 @@ connect to an installed server. For example:
 tools/lab/terminal_bench.py --rex /path/to/rex --bin /path/to/rex-gui \
     --quick --only seq,idle,key-idle,key-busy
 
-# Compare two builds on the Radeon; both run on the same headless GNOME display.
+# Compare two builds on the same headless GNOME display.
 tools/lab/terminal_bench.py --rex /path/to/rex --bin /path/to/baseline \
     --compare /path/to/candidate --backend gnome --gpu --panes both --repeat 3 \
     --out /path/to/benchmark-results/gnome

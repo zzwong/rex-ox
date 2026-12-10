@@ -148,7 +148,6 @@ class GenerationTests(unittest.TestCase):
         self.f = self.fixture
         self.injected = self.f.root / "injected.sh"
         script = self.f.installer.read_text()
-        # The fallback keeps the first regression test runnable against draft 5.
         self.injected.write_text(script.replace("\n\nRELEASES = ", "\n" + HOOKS + "\n\nRELEASES = ")
                                  if "import release_generations" in script else script)
         self.events = self.f.root / "events"

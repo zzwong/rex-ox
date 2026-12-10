@@ -22,16 +22,6 @@ Without --native, the amd64 guest runs ARM clients through QEMU. The default
 server is SHA-verified preview.25. Override it with --rex PATH or SMOKE_REX_BIN
 for an approved amd64 lab fixture. Test r24 with no overrides and the floor
 with SMOKE_API_REVISION=20 (sets REX_OX_API_REVISION=20).
-For local stable 1.0.1 verification without a cap:
-  SMOKE_REX_BIN="$HOME/.local/share/rex-ox/servers/1.0.1/rex" \
-    SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
-For local snapshot.2742 verification:
-  SMOKE_REX_BIN="$HOME/.local/share/rex-ox/servers/0.1.0-snapshot.2742/rex" \
-    SMOKE_API_REVISION=27 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
-For local snapshot.2683 verification:
-  export SMOKE_REX_BIN="$HOME/.local/share/rex-ox/servers/0.1.0-snapshot.2683/rex"
-  SMOKE_API_REVISION=25 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
-  SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
 HELP
 }
 

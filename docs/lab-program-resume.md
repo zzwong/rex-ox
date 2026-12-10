@@ -6,8 +6,6 @@ state and restore **on**; only the lab's trust rule is changed. The server, not
 the client, decides whether to run a record. The synthetic fixture only appends
 one line to `restored.count` if the server runs its resume invocation.
 
-For the released Pi binary, see [Program Resume with Pi v1.7.0](lab-program-resume-pi.md).
-
 ## Set up the lab
 
 From the repository root, set `REX24` to the preview.25 binary and run:
