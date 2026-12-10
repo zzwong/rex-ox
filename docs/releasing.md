@@ -1139,21 +1139,25 @@ After **Restart Rex Ox**, try both clients, then click
 **Keep this version** or **Use previous version**. Both work offline.
 **Keep this version** deletes the releases the install no longer needs,
 the same way as `--confirm`.
-You can close **About Rex Ox** while an install runs. The install
-continues, and the window shows its progress when you reopen it.
-**Cancel install** stops it until the switch starts.
+While another Rex Ox window is open, you can close **About Rex Ox**
+during an install. The install continues, and the window shows its
+progress when you reopen it. If **About Rex Ox** is the only window,
+closing it quits Rex Ox, which cancels an install that has not started its
+switch. **Cancel install** stops it until the switch starts.
 
 If an update stops partway, **About Rex Ox** offers **Finish update** and
 **Use previous version**, each only where the install's files still allow
-it. **About Rex Ox** also lists the matching recovery commands with your
-install roots. For installs made with the `v1.1.0` and `v1.2.0`
-installers, the commands name `install-release.sh`, because the recovery
-script those installers left in `.rex-ox-releases-v1` cannot read an
-updated store. After an update from **About Rex Ox** you have no copy of
-that installer. Download `install-release.sh` for the release you updated
-to, as described in [Exact-tag installer](#exact-tag-installer), and run
-the commands from its directory. **About Rex Ox** itself does not run the
-recovery script in the store, so these installs can also keep or switch
+it. The buttons run the recovery actions. **About Rex Ox** lists the
+matching commands, with your install roots, only when no button covers the
+step: when it can't restart Rex Ox itself, when it can't tell what a change
+did, or after a version change was refused. For installs made with the
+`v1.1.0` and `v1.2.0` installers, the commands name `install-release.sh`,
+because the recovery script those installers left in `.rex-ox-releases-v1`
+cannot read an updated store. After an update from **About Rex Ox** you have
+no copy of that installer. Download `install-release.sh` for the release you
+updated to, as described in [Exact-tag installer](#exact-tag-installer), and
+run the commands from its directory. **About Rex Ox** itself does not run
+the recovery script in the store, so these installs can also keep or switch
 back from **About Rex Ox**.
 
 ### Verify a Sigstore release offline

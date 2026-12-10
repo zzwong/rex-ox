@@ -73,13 +73,17 @@ your **Notification position**. Choose **What's new** to open the release
 notes or **Later** to hide the notice until a newer release. The notice
 does not install updates.
 
-On an exact-tag tarball install that **About Rex Ox** can update, the
-notice also offers **Install update…**. It opens **About Rex Ox**, which
-checks and verifies the release before it offers **Install update**. See
-[Update from About Rex Ox](#update-from-about-rex-ox). The notice leaves
-when **About Rex Ox** opens. If the release is still not installed, the
-next daily check shows the notice again. The notice stays hidden while an
-install runs.
+On an exact-tag tarball install that **About Rex Ox** can update, the notice
+also offers **Install update…**. It opens **About Rex Ox**, which checks and
+verifies the release before it offers **Install update**. See [Update from
+About Rex Ox](#update-from-about-rex-ox). The notice leaves when **About Rex
+Ox** opens. If the release is still not installed, the next daily check
+shows the notice again. The notice stays hidden while an install runs.
+
+If that install has an earlier update to restart into, keep, leave or
+finish, the notice says "Finish the last update in About Rex Ox first." It
+offers **About Rex Ox…** in place of **Install update…**. Rex Ox shows no
+notice for a release it has installed and not yet restarted into.
 
 **Copy update command** is available only for:
 
@@ -161,11 +165,17 @@ release guide for what it needs and what it verifies.
    choose **Keep this version** or **Use previous version**. Both work
    offline.
 
-The install belongs to the app, not to the window. You can close **About
-Rex Ox** while an install runs and reopen it to see the progress. If the
-install ends while About is closed, a notification in the workspace says
-whether the version was installed. Rex Ox runs one install at a time.
-Quitting Rex Ox cancels an install unless the switch has started.
+The install belongs to the app, not to the window. While another Rex Ox
+window is open, you can close **About Rex Ox** during an install and reopen
+it to see the progress. If **About Rex Ox** is the only window, closing it
+quits Rex Ox, and About says so. Quitting Rex Ox cancels an install unless
+the switch has started. Rex Ox runs one install at a time.
+
+If the install ends while About is closed, a notification in the workspace
+says that the version is installed, that the update didn't start or didn't
+finish, or that Rex Ox couldn't tell whether it finished. Open **About Rex
+Ox** to see which version is installed. A canceled install shows no
+notification.
 
 Rex Ox can't install another update until you keep the new version or go
 back. After a restart from **About Rex Ox**, a notice says "You're running
@@ -175,9 +185,18 @@ Rex Ox**. This notice also appears when **Check for updates
 automatically** is off.
 
 If an update stops partway, **About Rex Ox** says "An update was
-interrupted." **Finish update** completes it. **Use previous version**
-keeps the earlier release. About offers only the choices the install's
-files still allow.
+interrupted." **Finish update** completes it. **Use previous version** keeps
+the earlier release. About offers only the choices the install's files still
+allow, and says when the earlier version is missing or changed. If the
+update was being canceled when it stopped, **Finish update** completes the
+cancellation, and About says "The update was canceled." with the version
+that is still installed. If a first install stopped, About says "The first
+install didn't finish." and offers only **Finish update**.
+
+The buttons run the installer's recovery actions. About lists the matching
+commands only when no button covers the step: when it can't restart Rex Ox
+itself, when it can't tell what a change did, or after a version change was
+refused.
 
 When an install fails, About gives the reason: no connection, GitHub
 limiting downloads, a stopped or failed download, not enough disk space,

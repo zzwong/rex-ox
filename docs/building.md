@@ -499,24 +499,24 @@ can then check for a release and install it. See
 For every other install it offers guidance only. If a first install stops
 after preparation, use the original installer with `--recover` and the same
 roots. There is no previous release to roll back to. After an update,
-**About Rex Ox** offers **Keep this version** and **Use previous version**
-and lists the matching commands. After an interrupted update, it offers
-**Finish update** and **Use previous version** where the install's files
-still allow them. If you use the commands, use the installer you updated
-with.
+**About Rex Ox** offers **Keep this version** and **Use previous version**.
+After an interrupted update, it offers **Finish update** and **Use previous
+version** where the install's files still allow them. It lists the matching
+commands only when no button covers the step. If you use the commands, use
+the installer you updated with.
 
 In a fixture build, `capabilities.recover` is true only when there is also
-an interrupted operation the verified script can finish with `--recover`.
-If a cancellation is already recorded, that command completes
-the cancellation. If the prepared files are missing or changed, the app
-shows `--rollback` instead. If the selected release needs confirmation and
-the previous release is missing or changed, the app shows `--confirm` without
-`--rollback`. **About Rex Ox** shows commands only after verifying the script
-and install paths. If it cannot verify the script, use the trusted
-installer you last installed or updated with, with the original
-`REX_OX_BIN` and `XDG_DATA_HOME`. A first
-install has no previous release to roll back to. If a rollback rename is
-refused, see `--previous-bin` below.
+an interrupted operation the verified script can finish with `--recover`. If
+a cancellation is already recorded, that command completes the cancellation.
+If the prepared files are missing or changed, the app offers `--rollback`
+instead. If the selected release needs confirmation and the previous release
+is missing or changed, the app offers `--confirm` without `--rollback`.
+**About Rex Ox** has a button for each of these actions. It lists the
+commands only after verifying the script and install paths, and only when no
+button covers the step. If it cannot verify the script, use the trusted
+installer you last installed or updated with, with the original `REX_OX_BIN`
+and `XDG_DATA_HOME`. A first install has no previous release to roll back
+to. If a rollback rename is refused, see `--previous-bin` below.
 
 A fixture checker built with matching bootstrap and discovery inputs can
 report `capabilities.update: true` for a current, confirmed install with a
@@ -548,9 +548,11 @@ apps cannot install updates.
    switches both clients and their launcher together. **About Rex Ox** shows
    the download, then the verification, then the switch. **Cancel install**
    can stop the install before the switch starts. If the switch has
-   started, wait for the result before doing anything else. You can close
-   **About Rex Ox** while the install runs. The install continues, and the
-   window shows its progress when you reopen it.
+   started, wait for the result before doing anything else. While another
+   Rex Ox window is open, you can close **About Rex Ox** during the install.
+   The install continues, and the window shows its progress when you reopen
+   it. If **About Rex Ox** is the only window, closing it quits Rex Ox,
+   which cancels an install that has not started its switch.
 3. Choose **Later** to keep working. To reopen the app on the same
    desktop and profile, choose **Restart Rex Ox**, then **Restart now**.
    The confirmation starts on **Cancel**. Your Rex sessions and running
@@ -558,17 +560,17 @@ apps cannot install updates.
    windows before restarting. If you used special launch options, close
    the app and reopen it the same way.
 4. Reopen `rex-tui` yourself. Try both clients before choosing **Keep this
-   version** in **About Rex Ox**. A notice reminds you after the restart.
-   If the new clients fail, choose **Use previous version** or
-   run the offline rollback command shown in **About Rex Ox** before
-   restarting. If the selected version cannot restart automatically, close
-   the app and run `rex-gui` from this install. You can also open **Rex Ox**
-   from your launcher if it lists the app. Older versions appear as **Rex**.
-   A failed restart does not confirm the release or change the selection.
-   When the restarted app doesn't open, the **Rex Ox update** window offers
-   **Use previous version**, which switches back offline and opens the
-   earlier version, and **Copy rollback command** in case the switch is
-   refused.
+   version** in **About Rex Ox**. A notice reminds you after the restart. If
+   the new clients fail, choose **Use previous version**. If that change is
+   refused, **About Rex Ox** lists the offline rollback command. Run it
+   before restarting. If the selected version cannot restart automatically,
+   close the app and run `rex-gui` from this install. You can also open
+   **Rex Ox** from your launcher if it lists the app. Older versions appear
+   as **Rex**. A failed restart does not confirm the release or change the
+   selection. When the restarted app doesn't open, the **Rex Ox update**
+   window offers **Use previous version**, which switches back offline and
+   opens the earlier version, and **Copy rollback command** in case the
+   switch is refused.
 
 If an install stops partway, **About Rex Ox** says "An update was
 interrupted." Choose **Finish update** to complete it, or **Use previous
@@ -577,17 +579,22 @@ changed, only **Use previous version** is offered. If the earlier release
 is missing or changed, only **Finish update** is offered. If the install
 was already being canceled when it stopped, **Finish update** completes the
 cancellation and the earlier release stays selected. **About Rex Ox** then
-says which version is installed.
+says which version is installed. If a first install stopped, **About Rex
+Ox** says "The first install didn't finish." and offers only **Finish
+update**.
 
-Save the recovery command before restarting. On most installs the recovery
-script lives in `.rex-ox-releases-v1`, outside the selected version, and
-finds both original roots. On installs first made with the `v1.1.0` or
-`v1.2.0` installer, that script cannot read an updated store, so **About
-Rex Ox** lists `install-release.sh` commands with both roots set. Run them
-from a folder that holds `install-release.sh` for the release you updated
-to. Either script can show `--status`, finish an interrupted switch with
-`--recover`, confirm with `--confirm`, or return to the earlier version
-with `--rollback`. No release requests or writable temporary directory are
+**About Rex Ox** lists the recovery commands when no button covers the step:
+when it can't restart Rex Ox itself, when it can't tell what a change did,
+or after a version change was refused. On most installs the recovery script
+is `recovery-v1.sh` in `.rex-ox-releases-v1` under the bin root. It lives
+outside the selected version and finds both original roots, so you can run
+it when the app does not open. On installs first made with the `v1.1.0` or
+`v1.2.0` installer, that script cannot read an updated store, so **About Rex
+Ox** lists `install-release.sh` commands with both roots set. Run them from
+a folder that holds `install-release.sh` for the release you updated to.
+Either script can show `--status`, finish an interrupted switch with
+`--recover`, confirm with `--confirm`, or return to the earlier version with
+`--rollback`. No release requests or writable temporary directory are
 needed. If rollback cannot rename the selection, use `--previous-bin` to
 find both earlier executables and run them directly. If an install ends
 without an answer, check `--status` rather than trying it again.
