@@ -132,8 +132,8 @@ fn debian_owner_must_be_the_rex_ox_package() {
     assert!(!dpkg_owner(b"diversion by lab-other: /usr/bin/rex-gui\nrex-ox: /usr/bin/rex-gui\n"));
 }
 
-const APT_DEFAULT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/repo/rex-ox.sources"));
-const DNF_DEFAULT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/repo/rex-ox.repo"));
+const APT_DEFAULT: &str = include_str!("../../../../../../packaging/repo/rex-ox.sources");
+const DNF_DEFAULT: &str = include_str!("../../../../../../packaging/repo/rex-ox.repo");
 
 #[test]
 fn apt_source_must_be_an_enabled_rex_ox_stanza() {
