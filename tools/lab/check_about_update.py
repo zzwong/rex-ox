@@ -61,6 +61,14 @@ def start_tick(pid):
     return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
 
 
+def exited(pid):
+    # The lab started the first rex-gui, so it stays a zombie until the lab reaps it.
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except FileNotFoundError:
+        return True
+
+
 class Candidates:
     def __init__(self, root, tags):
         self.root = root
@@ -199,6 +207,9 @@ class Check:
 
     def selected(self):
         return os.readlink(self.bin / STORE / "current")
+
+    def selected_payload(self):
+        return Path(os.readlink(self.bin / STORE / self.selected() / "payload")).name
 
     def objects(self):
         return sorted(p.name for p in (self.bin / STORE).glob("object-*"))
@@ -402,6 +413,7 @@ class Check:
         log(f"recovery --status after keep ({code}): {output.strip()}")
         self.shot("08-kept")
         kept = self.selected()
+        kept_payload = self.selected_payload()
 
         # An archive that does not match its signed manifest is refused.
         tar = self.candidates.names(c)[0]
@@ -434,7 +446,8 @@ class Check:
         after = self.snapshot("after-previous-version")
         if after["exe"] != after_b["exe"]:
             raise Failed(f"Use previous version opened {after['exe']}, not {after_b['exe']}")
-        if self.selected() != kept:
+        # A rollback selects a new view of the kept release's files.
+        if self.selected_payload() != kept_payload:
             raise Failed("Use previous version did not select the kept release")
         self.shot("13-previous-version")
         code, output = self.recovery("--status")
@@ -443,15 +456,21 @@ class Check:
             "Use previous version kept the same server, session and shell.")
 
     def contend(self):
-        """A second instance on its own lab profile checks the same install and is told it is busy."""
+        """A second copy of the same install opens About while the first installs, and is told it is busy."""
         peer = self.peer
         _server_start(peer, str(self.args.rex))
         x11_start(peer, None, "1280x800")
-        subprocess.run(rex_command(peer, ["new", "peer", "-c", str(peer.dir)]), env=peer.env(), check=True,
+        subprocess.run(rex_command(peer, ["new", "peer", "-c", str(peer.home)]), env=peer.env(), check=True,
                        capture_output=True, timeout=20)
         bounds = BoundsFile(peer.dir / "bounds.jsonl")
+        # The install is identified by its bin and data directories, so the
+        # second copy runs as the same user would: same home, data, state and
+        # cache, on its own display and server.
+        lab = self.lab
+        same_user = {"HOME": lab.home, "XDG_DATA_HOME": lab.dir / "data", "XDG_STATE_HOME": lab.dir / "state",
+                     "XDG_CACHE_HOME": lab.dir / "cache"}
         gui_start(peer, str(self.bin / "rex-gui"), "peer", False, None, False, "off", bounds=True,
-                  gui_path=self.tools)
+                  gui_path=self.tools, user_dirs=same_user)
         with backend(peer) as display:
             wid = next(wid for wid, name in display.windows() if name and name.startswith("Rex Ox"))
             display.activate(wid)
@@ -463,15 +482,24 @@ class Check:
             display.run([f"move:{x + rect.center[0]},{y + rect.center[1]}", "sleep:0.15", "click"])
             about = self.wait("the peer's About window", lambda: next(
                 (wid for wid, name in display.windows() if name == ABOUT), None))
-            rect = bounds.wait_for("about-check-updates", 60)
-            x, y = display.window_place(about)
-            display.run([f"move:{x + rect.center[0]},{y + rect.center[1]}", "sleep:0.15", "click"])
-            time.sleep(3)
-            if bounds.read().get("about-install-update"):
+            # While the first copy changes the install, the status read says
+            # another update is running and About offers no check. If the read
+            # landed between the install's steps, a check is offered instead
+            # and must answer that another update is running.
+            deadline = time.monotonic() + 10
+            while "about-check-updates" not in bounds.read() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            rect = bounds.read().get("about-check-updates")
+            if rect:
+                x, y = display.window_place(about)
+                display.run([f"move:{x + rect.center[0]},{y + rect.center[1]}", "sleep:0.15", "click"])
+                time.sleep(3)
+            if "about-install-update" in bounds.read():
                 raise Failed("the second instance was offered an install while another ran")
             path = shot(peer, "05-second-instance-busy")
             shutil.copyfile(path, self.evidence / "05-second-instance-busy.png")
-        log("second instance: no install offered while the first installs")
+        how = "its check was answered" if rect else "About offered no check"
+        log(f"second instance: {how}, and no install was offered while the first installs")
         _down(peer)
 
     def restart(self, label):
@@ -481,7 +509,7 @@ class Check:
         self.click("about-restart-confirm")
         self.bounds.path.rename(self.bounds.path.with_name(f"bounds-{label}-before.jsonl"))
         self.bounds = BoundsFile(self.lab.dir / "bounds.jsonl")
-        self.wait("the earlier rex-gui to exit", lambda: not Path(f"/proc/{old}").exists(), 60)
+        self.wait("the earlier rex-gui to exit", lambda: exited(old), 60)
         pid = self.wait("the restarted rex-gui", self.gui_pid, 60)
         self.started.append(pid)
         self.bounds.wait_for("toolbar-new-tab", 60)
@@ -496,7 +524,7 @@ class Check:
         self.click("about-restart-confirm")
         self.bounds.path.rename(self.bounds.path.with_name("bounds-broken-before.jsonl"))
         self.bounds = BoundsFile(self.lab.dir / "bounds.jsonl")
-        self.wait("the earlier rex-gui to exit", lambda: not Path(f"/proc/{old}").exists(), 60)
+        self.wait("the earlier rex-gui to exit", lambda: exited(old), 60)
         self.window(RECOVERY, 60)
         self.shot("12-restart-failed")
         self.click("recovery-previous", RECOVERY, 30)
