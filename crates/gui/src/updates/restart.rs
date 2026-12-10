@@ -59,6 +59,9 @@ struct Request<I> {
     expected: I,
     image: FileId,
     rollback: Option<(String, bool)>,
+    /// The selected version is an update the user has not kept yet. A restart
+    /// after going back to the earlier version has nothing left to confirm.
+    unconfirmed: bool,
 }
 
 #[derive(Deserialize)]
@@ -122,7 +125,8 @@ pub(crate) fn start(status: &Status, Prepared(image): Prepared, cx: &mut App) ->
         return Err(FAILED);
     }
     let rollback = rollback_command(status);
-    let request = serde_json::to_vec(&Request { expected, image, rollback }).map_err(|_| FAILED)?;
+    let unconfirmed = status.unconfirmed();
+    let request = serde_json::to_vec(&Request { expected, image, rollback, unconfirmed }).map_err(|_| FAILED)?;
     if request.len() > 16 * 1024 {
         return Err(FAILED);
     }
@@ -192,23 +196,26 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     anyhow::ensure!(bytes.len() <= 16 * 1024, "restart request too large");
-    let Request { expected, image, rollback } = serde_json::from_slice::<Request<Identity>>(&bytes)?;
+    let Request { expected, image, rollback, unconfirmed } = serde_json::from_slice::<Request<Identity>>(&bytes)?;
     let mut update = None;
     let result = (|| {
         // A live activation listener must not turn this restart into a handoff.
         if let Some(old) = old {
             let mut fds = [PollFd::new(&old, PollFlags::IN)];
             if poll(&mut fds, Some(&Timespec { tv_sec: 10, tv_nsec: 0 }))? == 0 {
-                return Ok(Restarted::Unconfirmed);
+                // Nothing is launched beside a client that is still running.
+                return Ok(None);
             }
         }
-        launch(&expected, image, startup, &mut update)
+        launch(&expected, image, startup, &mut update).map(Some)
     })();
-    let message = match result {
-        Ok(Restarted::Ready | Restarted::OpenedSelection) => return Ok(()),
-        Ok(Restarted::Unconfirmed) => "Couldn't tell if the new Rex Ox window opened. The update is not confirmed.",
-        Err(_) => "Couldn't open the installed version of Rex Ox. The update is not confirmed.",
+    let failure = match result {
+        Ok(Some(Restarted::Ready | Restarted::OpenedSelection)) => return Ok(()),
+        Ok(None) => Failure::StillRunning,
+        Ok(Some(Restarted::Unconfirmed)) => Failure::NotSeen,
+        Err(_) => Failure::NotOpened,
     };
+    let message = failure.line(unconfirmed);
     // The command line exists only when the helper offered a rollback.
     let previous = rollback.as_ref().map(|_| -> Rollback { Box::new(move || use_previous(&expected, update)) });
     recovery_window(message, rollback, previous);
@@ -219,6 +226,31 @@ enum Restarted {
     Ready,
     OpenedSelection,
     Unconfirmed,
+}
+
+/// Why the recovery window opens.
+#[derive(Clone, Copy, Debug)]
+enum Failure {
+    StillRunning,
+    NotSeen,
+    NotOpened,
+}
+
+impl Failure {
+    /// `unconfirmed` adds what the failure means for an update the user has
+    /// not kept. The restart never confirms one, whatever happened.
+    fn line(self, unconfirmed: bool) -> &'static str {
+        match (self, unconfirmed) {
+            (Self::StillRunning, true) => {
+                "Rex Ox took too long to quit, so the installed version didn't open. The update is not confirmed."
+            }
+            (Self::StillRunning, false) => "Rex Ox took too long to quit, so the installed version didn't open.",
+            (Self::NotSeen, true) => "Couldn't tell if the new Rex Ox window opened. The update is not confirmed.",
+            (Self::NotSeen, false) => "Couldn't tell if the new Rex Ox window opened.",
+            (Self::NotOpened, true) => "Couldn't open the installed version of Rex Ox. The update is not confirmed.",
+            (Self::NotOpened, false) => "Couldn't open the installed version of Rex Ox.",
+        }
+    }
 }
 
 fn open_roots(expected: &Identity) -> anyhow::Result<Vec<File>> {
@@ -544,7 +576,14 @@ impl Render for RecoveryWindow {
             .bg(crate::theme::color(theme.chrome))
             .text_color(crate::theme::color(theme.text))
             .child(self.message)
-            .child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
+            .child(if self.command.is_some() {
+                div().child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
+            } else {
+                // Nothing here can go back: the selection is settled, or its earlier version is gone.
+                div()
+                    .debug_selector(|| "recovery-no-return".into())
+                    .child("Your sessions keep running. Try opening Rex Ox again.")
+            })
             .children(progress)
             .child(div().flex().gap(px(8.)).children(previous).children(copy))
             .children(command.filter(|(_, installer)| *installer).map(|_| INSTALLER_FOLDER))
