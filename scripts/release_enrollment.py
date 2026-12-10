@@ -445,6 +445,47 @@ def validate_referenced_views(install, record, current, plan):
     return ReferencedViews(view, selected, effective, pending, evidence, tuple(admissions.values()))
 
 
+def prune(install, record):
+    """Delete the releases a settled selection can no longer reach.
+
+    Keeps the initial release, whose files enrollment checks, every view the
+    selection or a newer cancellation reaches with their objects and floors,
+    and each release admitted above the floor, which an interrupted update
+    reuses. Admission, floor and origin records stay: they hold the replay floor.
+    Return False if some files could not be deleted.
+    """
+    if install.plan() is not None:
+        return True
+    current = install.current()
+    views = validate_referenced_views(install, record, current, None)
+    if views.current["confirm"] is not None:
+        return True
+    cancelled = install.pointer(generations.CANCELLED)
+    if cancelled is not None and (generations.version_key(install.view(cancelled)["floor"]["version"])
+                                  < generations.version_key(views.current["floor"]["version"])):
+        # The selection's own floor is higher, so the cancellation no longer raises it.
+        os.unlink(generations.CANCELLED, dir_fd=install.fd)
+        install.sync()
+        views = validate_referenced_views(install, record, current, None)
+    keep = {name.split("/", 1)[0] for name in views.evidence}
+    keep.add(f"object-{record['initial']['object']}")
+    floor = generations.version_key(views.effective_floor["tag"][1:])
+    with os.scandir(install.fd) as entries:
+        names = [entry.name for entry in entries if entry.name.startswith("admitted-")]
+    for name in names:
+        key = name.removeprefix("admitted-").removesuffix(".json")
+        if not generations.valid_id(key) or name != admission_name(key):
+            continue
+        try:
+            tag = generations.read_state(install.fd, name).get("tag")
+            older = matches(rf"v{ownership.VERSION.pattern}", tag) and generations.version_key(tag[1:]) <= floor
+        except (OSError, ValueError):
+            older = False
+        if not older:
+            keep.add(f"object-{key}")
+    return install.prune(keep)
+
+
 def validate_initial(install, digest, *, authorize=None, verify_payload=True):
     record = read_optional(install, ENROLLMENT)
     if record is None:
@@ -696,6 +737,14 @@ def offline(install, action, digest, *, rescue=None, authorize=None):
         install.previous()
     else:
         install.offline(action)
+        if action == "--confirm":
+            try:
+                complete = prune(install, record)
+            except OSError:
+                complete = False
+            # The selection is already confirmed. The next --confirm retries the cleanup.
+            if not complete:
+                print("Some older release files could not be deleted. Run --confirm again later to remove them.")
 
 
 def rescue_main(script, digest, args):

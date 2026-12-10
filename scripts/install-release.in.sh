@@ -322,7 +322,7 @@ def selected_release(managed, arch):
     return record, views
 
 
-def stage_release(managed, record, release, data, bundle):
+def stage_release(managed, record, release, data, bundle, selected_object):
     """Return the sealed, admitted object for a verified release, reusing one an earlier attempt admitted."""
     version, arch, digest = release.tag[1:], release.arch, release.tarball_sha256
     floor = {"version": version, "digest": digest}
@@ -347,6 +347,7 @@ def stage_release(managed, record, release, data, bundle):
         if stored != data:
             raise ValueError(refused)
         return admitted["object"], floor
+    managed.require_space(managed.update_space(selected_object))
     # Download and unpack inside the store, so sealing renames the payload
     # into place on the same filesystem.
     with managed.staging() as staging:
@@ -400,7 +401,7 @@ def update(managed, requested):
                     raise ValueError(f"Rex Ox {version} has different signed details from a copy prepared "
                                      "earlier at these roots. Nothing changed.")
                 check_glibc(release.min_glibc)
-                key, target_floor = stage_release(managed, record, release, data, bundle)
+                key, target_floor = stage_release(managed, record, release, data, bundle, views.current["object"])
             base = managed.current()
             target = managed.reserve_update(key, target_floor, arch, views.current["object"])
             # Every record recovery reads is durable before the journal can name them.
@@ -475,7 +476,7 @@ if __name__ == "__main__":
     except FileNotFoundError as error:
         sys.exit(f"install-release: Missing required file or directory: {error.filename}")
     except OSError as error:
-        if error.errno == errno.ENOSPC:
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
             sys.exit("install-release: The disk is full. Free space, then run --status.")
         sys.exit("install-release: Could not read or save an install file. Check your install paths.")
     except KeyError as error:

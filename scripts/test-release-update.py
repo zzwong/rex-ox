@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Update exact-tag installs with the production installer, offline and in private roots."""
 
+from contextlib import nullcontext
+import errno
 import fcntl
 import gzip
 from hashlib import sha256
@@ -12,6 +14,7 @@ import runpy
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +32,7 @@ import release_discovery_trust as discovery
 import release_enrollment as enrollment
 import release_install_status as install_status
 from release_manifest import KINDS, encode_manifest
+from release_apply_update import VERIFY_MARGIN
 from release_ownership import CLIENTS
 import release_verify as verify
 from release_status_bundle import production_inputs, status_program
@@ -40,7 +44,7 @@ STORE = GEN["STORE"]
 COMMIT = "c" * 40
 RELEASES = "https://github.com/zzwong/rex-ox/releases/download"
 LATEST = "https://api.github.com/repos/zzwong/rex-ox/releases/latest"
-BASE, NEXT, LATER = "1.2.0", "1.3.0", "1.4.0"
+BASE, NEXT, LATER, LAST = "1.2.0", "1.3.0", "1.4.0", "1.5.0"
 # Byte-identical copies of scripts/install-release.sh at each tag, with the
 # recovery script each one writes into a new store.
 LEGACY = {
@@ -118,6 +122,10 @@ def _kill_after(owner, name):
     setattr(owner, name, call)
 
 
+if os.environ.get("REX_TEST_FREE_BYTES"):
+    import types as _types
+    generations.os.fstatvfs = lambda fd: _types.SimpleNamespace(
+        f_bavail=int(os.environ["REX_TEST_FREE_BYTES"]), f_frsize=1)
 if _kill:
     for _owner, _name in ((generations.Install, "seal"), (enrollment, "admit"),
                           (generations.Install, "reserve_update"), (generations.Install, "journal"),
@@ -147,7 +155,7 @@ class ProductionStore(unittest.TestCase):
     def setUpClass(cls):
         root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="rex-ox-production-update-")))
         cls.clients = {}
-        for version in ("1.1.0", BASE, NEXT, LATER):
+        for version in ("1.1.0", BASE, NEXT, LATER, LAST):
             executable = root / version
             subprocess.run(["cc", "-x", "c", "-", f'-DVERSION="{version}"', f'-DCOMMIT="{COMMIT}"', "-DFAIL=0",
                             "-o", executable], input=GEN["CLIENT"], text=True, check=True)
@@ -282,16 +290,44 @@ fi
     def status(self, installer="current"):
         return self.run_installer("--status", installer=installer).stdout
 
-    def app_status(self, image=None):
-        """Report what About shows for the copy at image, by default the selected rex-gui."""
+    def app_status(self, image=None, *, running=None):
+        """Report what About shows for the copy at image, by default the selected rex-gui.
+
+        running is an image already open, as a process keeps its executable.
+        """
         image = image or (self.bin / "rex-gui").resolve()
         with patch.dict(os.environ, HOME=str(self.home)), \
                 patch.object(install_status, "FLATPAK_INFO", self.root / "no-flatpak-info"), \
                 patch.object(install_status.ownership, "PACKAGE_QUERIES", ()), \
                 patch.object(socket, "socket", side_effect=AssertionError("network I/O")), \
                 patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")), \
-                image.open("rb") as stream:
+                (nullcontext(running) if running else image.open("rb")) as stream:
             return install_status.inspect(stream.fileno(), rescue_digest=reviewed_recovery_digests())
+
+    def small_tmpfs(self):
+        directory = os.environ.get("REX_TEST_DATA_MOUNT")
+        if not directory:
+            self.skipTest("set REX_TEST_DATA_MOUNT to an empty private tmpfs of at most 32 MiB")
+        mount = Path(directory)
+        stats = os.statvfs(mount)
+        fs = subprocess.check_output(["stat", "-f", "-c", "%T", mount], text=True).strip()
+        if (fs != "tmpfs" or stat.S_IMODE(mount.stat().st_mode) != 0o700 or any(mount.iterdir())
+                or stats.f_blocks * stats.f_frsize > 32 * 1024 * 1024):
+            self.skipTest("refusing to fill anything but an empty, small private tmpfs")
+        return mount
+
+    def fill(self, path, *, leave):
+        """Fill the filesystem holding path until about leave bytes remain."""
+        stats = os.statvfs(path.parent)
+        with path.open("ab", buffering=0) as stream:
+            stream.write(bytes(max(0, stats.f_bavail * stats.f_frsize - leave)))
+
+    def objects(self):
+        return {json.loads((path / ".files.json").read_bytes())["version"] for path in self.store.glob("object-*")}
+
+    def assert_no_staging(self):
+        self.assertEqual([path.name for path in self.store.iterdir()
+                          if path.name.startswith(("stage-", "verify-"))], [])
 
     def assert_production(self, status, selected, *, running=None, pending="none", floor=None):
         self.assertEqual((status["kind"], status["reason"], status["recovery"], status["pending"]),
@@ -370,11 +406,23 @@ class ProductionUpdateTests(ProductionStore):
         self.publish(LATER)
         self.run_installer("--update", f"v{LATER}")
         self.assert_clients(LATER)
-        self.assertIn(f"Confirmed Rex Ox {LATER}", self.run_installer("--confirm", PATH=str(self.offline_tools)).stdout)
+        skipped = self.store / f"object-{self.admitted_object(NEXT)}/bin/rex-gui"
+        self.assertEqual(self.objects(), {BASE, NEXT, LATER})
+        with skipped.open("rb") as running:
+            self.assert_production(self.app_status(running=running), LATER, running=NEXT, pending="unconfirmed")
+            result = self.run_installer("--confirm", PATH=str(self.offline_tools))
+            self.assertIn(f"Confirmed Rex Ox {LATER}", result.stdout)
+            # Confirming deletes the release that is neither selected, the rollback target nor the first one.
+            self.assertEqual(self.objects(), {BASE, LATER})
+            self.assertFalse(skipped.exists())
+            self.assert_no_staging()
+            # A copy still running from it loses its About status until it is reopened.
+            status = self.app_status(running=running)
+            self.assertEqual((status["reason"], status["identity"]), ("running_image_unavailable", None))
         self.assert_production(self.app_status(), LATER)
         self.assert_production(self.app_status(previous / "rex-gui"), LATER, running=BASE)
-        skipped = self.store / f"object-{self.admitted_object(NEXT)}/bin/rex-gui"
-        self.assert_production(self.app_status(skipped), LATER, running=NEXT)
+        # Admissions and floors stay, so the deleted release is still refused below.
+        self.assertTrue(self.admitted_object(NEXT))
         self.assertNotIn("--confirm", self.status())
         self.assertIn("already installed. Nothing changed.", self.run_installer("--update").stdout)
         self.assertEqual(self.requested(), ["releases/latest"])
@@ -385,6 +433,33 @@ class ProductionUpdateTests(ProductionStore):
         self.assertIn(f"Switched back to Rex Ox {BASE}", self.run_installer("--rollback").stdout)
         self.assert_clients(BASE)
         self.assert_production(self.app_status(), BASE, floor=LATER)
+
+    def test_update_without_disk_space_changes_nothing(self):
+        self.install()
+        self.publish(NEXT)
+        before = self.tree()
+        result = self.run_installer("--update", f"v{NEXT}", ok=False, REX_TEST_FREE_BYTES="1")
+        self.assertIn("Not enough disk space for the update.", result.stderr)
+        self.assertIn(f"on the disk that holds {self.bin}", result.stderr)
+        self.assertNotIn(f"v{NEXT}/rex-ox-{NEXT}-linux-{ARCH}.tar.gz", self.requested())
+        self.assertEqual(self.tree(), before)
+        self.run_installer("--update", f"v{NEXT}")
+        self.assert_clients(NEXT)
+
+    def test_a_full_disk_is_not_a_missing_verifier(self):
+        class Copy:
+            def __init__(self, code):
+                self.code = code
+
+            def write(self, data):
+                raise OSError(self.code, "injected write failure")
+
+        with patch.dict(verify.COSIGN_SHA256, {ARCH: self.env["REX_TEST_COSIGN_SHA256"]}):
+            with self.assertRaises(OSError) as raised:
+                verify._check_cosign(Copy(errno.ENOSPC), search_path=str(self.tools))
+            self.assertEqual(raised.exception.errno, errno.ENOSPC)
+            with self.assertRaises(verify.MissingPrerequisite):
+                verify._check_cosign(Copy(errno.EIO), search_path=str(self.tools))
 
     def test_legacy_enrollments_update_and_roll_back(self):
         for tag, (_, recovery) in LEGACY.items():
@@ -415,6 +490,7 @@ class ProductionUpdateTests(ProductionStore):
                     self.publish(LATER, listed=False)
                 self.run_installer("--update", f"v{LATER}")
                 self.run_installer("--confirm")
+                self.assert_legacy_refuses(tag)
                 self.assert_clients(LATER)
                 self.assertEqual(sha256(rescue.read_bytes()).hexdigest(), recovery)
 
@@ -715,6 +791,31 @@ if _fixture["refuse_check"]:
         return _offline(install, action, *args, **kwargs)
 
     _enrollment.offline = _refuse_check
+if _fixture["free_bytes"] is not None:
+    import types as _types
+    _generations.os.fstatvfs = lambda fd: _types.SimpleNamespace(f_bavail=_fixture["free_bytes"], f_frsize=1)
+if _fixture["verify_margin"] is not None:
+    sys.modules["release_apply_update"].VERIFY_MARGIN = _fixture["verify_margin"]
+if _fixture["undeletable"]:
+    import errno as _errno
+    _rmdir = _generations.os.rmdir
+
+    def _refuse_rmdir(path, *args, **kwargs):
+        if str(path).startswith("stage-"):
+            raise PermissionError(_errno.EACCES, "injected undeletable directory", path)
+        return _rmdir(path, *args, **kwargs)
+
+    _generations.os.rmdir = _refuse_rmdir
+if _fixture["full_download"]:
+    import errno as _errno
+    _apply = sys.modules["release_apply_update"]
+
+    class _Full:
+        def write(self, data):
+            raise OSError(_errno.ENOSPC, "injected full disk")
+
+    _output = _apply.CancellableOutput.__init__
+    _apply.CancellableOutput.__init__ = lambda self, output, *rest: _output(self, _Full(), *rest)
 if _fixture["kill_after"]:
     _owner, _name = {"admit": (_enrollment, "admit"), "journal": (_generations.Install, "journal"),
                      "switch": (_generations.Install, "switch")}[_fixture["kill_after"]]
@@ -737,10 +838,13 @@ class InAppUpdateTests(ProductionStore):
         self.server = self.enterContext(recorder())
         self.children = self.root / "helper-children"
 
-    def program(self, *, today=(2026, 12, 1), kill_after=None, refuse_check=False):
+    def program(self, *, today=(2026, 12, 1), kill_after=None, refuse_check=False, free_bytes=None,
+                full_download=False, verify_margin=None, undeletable=False):
         fixture = {"snapshots": str(self.snapshots), "cosign_sha256": self.env["REX_TEST_COSIGN_SHA256"],
                    "root": str(self.root), "today": today, "children": str(self.children),
-                   "key": self.key.hex(), "kill_after": kill_after, "refuse_check": refuse_check}
+                   "key": self.key.hex(), "kill_after": kill_after, "refuse_check": refuse_check,
+                   "free_bytes": free_bytes, "full_download": full_download, "verify_margin": verify_margin,
+                   "undeletable": undeletable}
         program = self.server.embed_transport(status_program(production_inputs()))
         marker = b'sys.modules["release_install_status"].embedded_main'
         hooks = HELPER_HOOKS.replace("@FIXTURE@", repr(json.dumps(fixture)))
@@ -881,6 +985,164 @@ class InAppUpdateTests(ProductionStore):
                 self.assert_legacy_refuses(tag)
                 self.assertEqual(sha256(rescue.read_bytes()).hexdigest(), recovery)
         self.assert_no_store_script()
+
+    def test_keep_this_version_deletes_releases_it_can_no_longer_reach(self):
+        self.install()
+        image = self.image()
+        for version in (NEXT, LATER, LAST):
+            self.publish(version)
+            self.assertEqual(self.install_in_app(version, image)["kind"], "installed")
+            image = self.image((self.bin / "rex-gui").resolve())
+            reply = self.select("--confirm", image)
+            self.assert_status(reply["status"], "discovery_ready", running=version, selected=version, pending="none",
+                               update=True)
+            self.assertLessEqual(len(self.objects()), 3)
+        # The first release, the selected one and its rollback target stay.
+        self.assertEqual(self.objects(), {BASE, LATER, LAST})
+        self.assert_no_staging()
+        kinds = [path.name.split("-")[0] for path in self.store.iterdir()]
+        self.assertEqual({kind: kinds.count(kind) for kind in ("view", "ready", "admitted", "floor", "origin")},
+                         {"view": 2, "ready": 1, "admitted": 4, "floor": 4, "origin": 4})
+        self.assertIn(f"Switched back to Rex Ox {LATER}", self.run_installer("--rollback").stdout)
+        self.assert_clients(LATER)
+        self.floor_after_rollback(LAST)
+        self.assert_no_store_script()
+
+    def test_keep_this_version_succeeds_when_old_files_cannot_be_deleted(self):
+        self.install()
+        self.publish(NEXT)
+        image = self.image()
+        self.assertEqual(self.install_in_app(NEXT, image)["kind"], "installed")
+        image = self.image((self.bin / "rex-gui").resolve())
+        status = self.call(image)
+        reply = self.call(image, program=self.program(undeletable=True),
+                          select={"identity": status["identity"], "action": "--confirm"})
+        self.assertEqual(reply["kind"], "selected", reply)
+        self.assert_status(reply["status"], "discovery_ready", running=NEXT, selected=NEXT, pending="none",
+                           update=True)
+        self.assertTrue([path for path in self.store.iterdir() if path.name.startswith("stage-")])
+        self.assertNotIn("Run --confirm again later", self.run_installer("--confirm").stdout)
+        self.assert_no_staging()
+        self.assertEqual(self.objects(), {BASE, NEXT})
+
+    def test_in_app_install_reuses_an_admitted_release_without_room_to_download_it(self):
+        self.install()
+        (base,) = self.store.glob("object-*")
+        selected = sum((base / name).lstat().st_size for name in json.loads((base / ".files.json").read_bytes())["files"])
+        self.publish(NEXT)
+        image = self.image()
+        status = self.call(image)
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        with self.assertRaises(AssertionError):
+            self.call(image, program=self.program(kill_after="admit"), apply=request)
+        status = self.call(image)
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        archive = f"v{NEXT}/{offer['asset_name']}"
+        self.fetched()
+        # Without the verifier margin, the room left is enough for Cosign but not for a download.
+        free = 2 * selected - 1
+        self.assertGreater(free, self.cosign.stat().st_size)
+        reply = self.call(image, program=self.program(free_bytes=free, verify_margin=0), apply=request)
+        self.assertEqual(reply["kind"], "installed", reply)
+        self.assertNotIn(archive, self.fetched())
+        self.assert_clients(NEXT)
+
+    def test_a_copy_running_from_a_release_left_in_staging_is_unavailable(self):
+        self.install()
+        image = (self.bin / "rex-gui").resolve()
+        obj = image.parent.parent
+        with image.open("rb") as running:
+            # Pruning renames a release before deleting it, and a file it cannot delete keeps it there.
+            obj.rename(self.store / "stage-0123456789abcdef")
+            status = self.app_status(running=running)
+        self.assertEqual((status["reason"], status["identity"]), ("running_image_unavailable", None))
+
+    def test_in_app_install_checks_room_to_verify_before_any_request(self):
+        # The padding makes the private Cosign copy the largest need, as with the real binary.
+        self.cosign.write_bytes(self.cosign.read_bytes() + bytes(4 * 1000 * 1000))
+        self.env["REX_TEST_COSIGN_SHA256"] = sha256(self.cosign.read_bytes()).hexdigest()
+        cosign = self.cosign.stat().st_size
+        self.install()
+        (base,) = self.store.glob("object-*")
+        selected = sum((base / name).lstat().st_size for name in json.loads((base / ".files.json").read_bytes())["files"])
+        self.assertLess(2 * selected, cosign)
+        self.publish(NEXT)
+        image = self.image()
+        status = self.call(image)
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        before = self.tree()
+        # A negative margin cancels the Cosign share, leaving only the download estimate to refuse.
+        for options in ({"free_bytes": cosign + VERIFY_MARGIN - 1},
+                        {"free_bytes": 2 * selected - 1, "verify_margin": -cosign}):
+            with self.subTest(**options):
+                self.fetched()
+                self.assertEqual(self.call(image, program=self.program(**options), apply=request),
+                                 {"kind": "insufficient_space"})
+                self.assertEqual(self.fetched(), [])
+                self.assertEqual(self.tree(), before)
+        reply = self.call(image, program=self.program(free_bytes=cosign + VERIFY_MARGIN), apply=request)
+        self.assertEqual(reply["kind"], "installed", reply)
+        self.assert_clients(NEXT)
+
+    def test_full_disk_stops_an_in_app_install_before_switching(self):
+        self.install()
+        self.publish(NEXT)
+        image = self.image()
+        status = self.call(image)
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        archive = f"v{NEXT}/{offer['asset_name']}"
+        before = self.tree()
+        for options, downloaded in (({"free_bytes": 0}, False), ({"full_download": True}, True)):
+            with self.subTest(**options):
+                self.fetched()
+                reply = self.call(image, program=self.program(**options), apply=request)
+                self.assertEqual(reply, {"kind": "insufficient_space"})
+                self.assertEqual(archive in self.fetched(), downloaded)
+                self.assertEqual(self.tree(), before)
+        self.assertEqual(self.call(image, apply=request)["kind"], "installed")
+        self.assert_clients(NEXT)
+
+    def test_full_small_filesystem_stops_the_install_before_switching(self):
+        mount = self.small_tmpfs()
+        self.bin = Path(self.enterContext(tempfile.TemporaryDirectory(dir=mount, prefix="update-bin-"))) / "bin"
+        self.store = self.bin / STORE
+        self.env["REX_OX_BIN"] = str(self.bin)
+        self.install()
+        selected = sum(path.stat().st_size for path in self.store.glob("object-*/**/*") if path.is_file())
+        # Random client bytes keep the archive larger than the space the check leaves.
+        self.clients = {**self.clients, NEXT: self.clients[NEXT] + os.urandom(4 * 1024 * 1024)}
+        self.publish(NEXT)
+        image = self.image()
+        status = self.call(image)
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        archive = f"v{NEXT}/{offer['asset_name']}"
+        filler = self.bin.parent / "filler"
+        # The verifier margin alone is half this filesystem, so only the download estimate is checked here.
+        program = self.program(verify_margin=0)
+        try:
+            for leave, downloaded in ((2 * selected + 512 * 1024, True), (0, False)):
+                with self.subTest(leave=leave):
+                    self.fill(filler, leave=leave)
+                    before = self.tree()
+                    self.fetched()
+                    self.assertEqual(self.call(image, program=program, apply=request), {"kind": "insufficient_space"})
+                    self.assertEqual(archive in self.fetched(), downloaded)
+                    self.assertEqual(self.tree(), before)
+            result = self.run_installer("--update", f"v{NEXT}", ok=False)
+            self.assertIn("Not enough disk space for the update.", result.stderr)
+        finally:
+            filler.unlink()
+        self.assertEqual(self.call(image, apply=request)["kind"], "installed")
+        self.assert_clients(NEXT)
 
     def test_interrupted_in_app_install_recovers_or_rolls_back_in_app(self):
         self.publish(NEXT)
