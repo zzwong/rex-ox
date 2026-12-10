@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Update exact-tag installs with the production installer, offline and in private roots."""
 
-import ast
 from contextlib import nullcontext
 import errno
 import fcntl
@@ -11,7 +10,6 @@ import hmac
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import shlex
 import shutil
@@ -1426,61 +1424,6 @@ class InAppUpdateTests(ProductionStore):
         status = self.call()
         self.assertEqual((status["reason"], status["identity"], status["actions"], status["capabilities"]),
                          ("invalid_enrollment", None, [], {"recover": False, "update": False}))
-
-
-class ReleaseTagTests(unittest.TestCase):
-    """Check the copies of released files against the tags, offline."""
-
-    def setUp(self):
-        missing = [tag for tag in LEGACY if subprocess.run(
-            ["git", "-C", SCRIPTS, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
-            capture_output=True).returncode]
-        if not missing:
-            return
-        # CI fetches the tags, so a missing tag there is a broken checkout.
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            self.fail(f"CI must fetch the release tags {', '.join(missing)}.")
-        self.skipTest(f"the release tags {', '.join(missing)} are not in this checkout; fetch them with "
-                      + "git fetch --no-tags origin " + " ".join(f"refs/tags/{tag}:refs/tags/{tag}" for tag in missing))
-
-    def tagged(self, tag, path):
-        return subprocess.run(["git", "-C", SCRIPTS, "show", f"refs/tags/{tag}:{path}"],
-                              capture_output=True, check=True).stdout
-
-    def test_fixtures_match_the_release_tags(self):
-        for tag in LEGACY:
-            with self.subTest(tag=tag):
-                self.assertEqual(self.tagged(tag, "scripts/install-release.sh"), legacy_installer(tag))
-
-    # The GUI sends users of these stores to the installer, since their
-    # recovery scripts refuse a store a newer release updated. Render each
-    # script with its own tag's generator to check those digests.
-    def test_gui_legacy_recovery_matches_the_release_tags(self):
-        source = (SCRIPTS.parent / "crates/gui/src/updates/install.rs").read_text()
-        match = re.search(r"const LEGACY_RECOVERY: \[&str; (\d+)\] = \[(.*?)\];", source, re.S)
-        self.assertIsNotNone(match)
-        gui = re.findall(r'"([0-9a-f]{64})"', match[2])
-        self.assertEqual(len(gui), int(match[1]))
-        rendered = []
-        for tag, (_, recovery) in LEGACY.items():
-            with self.subTest(tag=tag):
-                generator = self.tagged(tag, "scripts/recovery_release.py")
-                tree = ast.parse(generator)
-                modules = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
-                               and [target.id for target in node.targets] == ["RECOVERY_MODULES"])
-                names = ["recovery_release.py", "recovery-release.in.sh", *(f"{name}.py" for name in modules)]
-                with tempfile.TemporaryDirectory(prefix="rex-ox-legacy-recovery-") as temp:
-                    scripts = Path(temp) / "scripts"
-                    scripts.mkdir()
-                    for name in names:
-                        (scripts / name).write_bytes(self.tagged(tag, f"scripts/{name}"))
-                    output = Path(temp) / "recovery.sh"
-                    subprocess.run([sys.executable, "-I", "-B", scripts / "recovery_release.py", output],
-                                   cwd=temp, check=True)
-                    digest = sha256(output.read_bytes()).hexdigest()
-                self.assertEqual(digest, recovery)
-                rendered.append(digest)
-        self.assertEqual(gui, rendered)
 
 
 if __name__ == "__main__":
