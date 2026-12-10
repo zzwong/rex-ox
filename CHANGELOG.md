@@ -5,6 +5,10 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+### Fixed
+
+- With a Cosign older than 2.4.2 on `PATH`, the installer and **About Rex Ox** say that Cosign is too old and ask for 3.1.6 or newer. They used to report that the release manifest signature did not verify, which read like a tampered download.
+
 ## [1.3.0] - 2026-12-10
 
 ### Added

@@ -559,7 +559,8 @@ curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
 Add `--version vX.Y.Z` to select a tag. `v1.0.0` is source only. Have
 Cosign on `PATH` if you want the installer to verify the manifest
 signature, or [verify the package offline](#verify-a-sigstore-release-offline).
-The installer checks the package digest and glibc floor and runs both
+With a Cosign older than 2.4.2, the installer stops and asks for 3.1.6 or
+newer. The installer checks the package digest and glibc floor and runs both
 clients with `--version` before selecting the install. It puts the client
 links in `~/.local/bin` (or `REX_OX_BIN`) and the desktop files under
 `~/.local/share` (or `XDG_DATA_HOME`). For a fresh install, choose roots

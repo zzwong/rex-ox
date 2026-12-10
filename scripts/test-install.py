@@ -69,6 +69,8 @@ elif name == "curl":
             collision.write_text("Do not replace this file.\\n")
         value = ""
     print(f"{status} {value}", end="")
+elif name == "cosign" and args == ["version"]:
+    print(f"GitVersion:    {os.environ['COSIGN_VERSION']}", file=sys.stderr)
 elif name == "cosign":
     log(args, *(Path(path).read_bytes().decode() for path in (args[2], args[4], args[-1])))
     sys.exit(int(os.environ["COSIGN_STATUS"]))
@@ -227,7 +229,7 @@ class InstallTests(unittest.TestCase):
         return manifest, sums, package
 
     def run_installer(self, *args, tag=TAG, os_id="generic", arch="x86_64", libc="glibc 2.40",
-                      cosign_status=0, late_collision="", umask=0o022, force_sudo=False,
+                      cosign_status=0, cosign_version="v3.1.6", late_collision="", umask=0o022, force_sudo=False,
                       default_roots=False, data_override=None, deb_state="installed", refuse_remove="", error=None):
         routes, events, os_release = (self.work / name for name in ("routes", "events", "os-release"))
         routes.write_text(json.dumps(self.routes))
@@ -238,7 +240,7 @@ class InstallTests(unittest.TestCase):
                    REX_OX_BIN=str(self.bin), XDG_DATA_HOME=str(self.data), CURRENT=str(self.current),
                    ROUTES=str(routes), EVENTS=str(events), OS_RELEASE=str(os_release),
                    ARCH=arch, LIBC=libc, AWK=self.tool("awk"), LN=self.tool("ln"), MV=self.tool("mv"),
-                   COSIGN_STATUS=str(cosign_status), LATE_COLLISION=late_collision,
+                   COSIGN_STATUS=str(cosign_status), COSIGN_VERSION=cosign_version, LATE_COLLISION=late_collision,
                    RM=self.tool("rm"), REFUSE_REMOVE=str(refuse_remove),
                    NATIVE_BIN=str(self.native_bin), VERSION=(tag or TAG)[1:], DEB_STATE=deb_state,
                    FORCE_SUDO="1" if force_sudo else "")
@@ -601,6 +603,20 @@ class InstallTests(unittest.TestCase):
                         current = self.run_installer(os_id=os_id, arch=arch)
                         self.assertIn(b"already up to date", current.stderr)
                         self.assertEqual(self.events, [])
+
+    def test_cosign_too_old_for_the_bundle(self):
+        manifest, _, _ = self.publish()
+        (self.tools / "cosign").symlink_to(self.mock)
+        self.run_installer(cosign_version="v2.4.1", error=(
+            "install: Cosign 2.4.1 is too old to check this release. Install Cosign 3.1.6 or newer, "
+            "or remove cosign from PATH to install with the SHA-256 check only.\n"))
+        self.assertEqual(self.events, [["curl", asset_url(TAG, manifest)]])
+        self.assert_no_install()
+        for version in ("v2.4.2", "devel"):
+            with self.subTest(cosign_version=version):
+                self.run_installer(cosign_version=version, cosign_status=1,
+                                   error="install: The release manifest signature did not verify.")
+                self.assertEqual([event[0] for event in self.events], ["curl", "curl", "cosign"])
 
     def test_fresh_same_release_and_atomic_switch(self):
         self.publish()
