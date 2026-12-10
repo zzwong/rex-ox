@@ -49,6 +49,6 @@ runs:
         path: ${{ steps.preflight.outputs.scratch }}/downloads/proof
         skip-decompress: true
         digest-mismatch: error
-    - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+    - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
       with:
-        cosign-release: v3.1.6
+        tool: cosign@3.1.6

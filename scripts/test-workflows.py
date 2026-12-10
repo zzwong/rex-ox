@@ -756,7 +756,7 @@ done
         download = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
         uses = {job: re.findall(r"(?m)^ +(?:- )?uses: (.+)$", text)
                 for job, text in (("stage", stage), ("sign", sign), ("assemble", assemble), ("deploy", deploy))}
-        uses["stage"] = [action for action in uses["stage"] if not action.startswith("sigstore/cosign-installer@")]
+        uses["stage"] = [action for action in uses["stage"] if not action.startswith("taiki-e/install-action@")]
         self.assertEqual(uses, {
             "stage": [checkout, checkout, checkout, upload, upload],
             "sign": [checkout, download, upload],
@@ -1735,7 +1735,7 @@ esac
               for prefix in MANIFEST_PREFIXES),
         ])
         uses = re.findall(r"(?m)^ *(?:- )?uses: ([^@\s]+)", steps)
-        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "sigstore/cosign-installer",
+        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "taiki-e/install-action",
                                 "actions/attest-build-provenance", "actions/upload-artifact"])
         self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", attest)
         self.assertEqual(textwrap.dedent(attest.split("        with:\n", 1)[1]),
