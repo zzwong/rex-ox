@@ -124,6 +124,11 @@ pub enum Command {
     ScrollPage(bool),
     /// Jump to the top of the pane's scrollback, or back to live output.
     ScrollEdge(bool),
+    /// Scroll the focused pane's view by rows; negative scrolls back.
+    ScrollLines(i32),
+    /// Scroll the focused pane's view by thousandths of a page, an integer
+    /// so `Command` can stay comparable; negative scrolls back.
+    ScrollPages(i32),
     CloseCurrentTab,
     /// Move the current tab one place forward, or back.
     MoveTab(bool),
@@ -1113,14 +1118,16 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            Command::ScrollPage(up) | Command::ScrollEdge(up) => {
+            Command::ScrollPage(_) | Command::ScrollEdge(_) | Command::ScrollLines(_) | Command::ScrollPages(_) => {
                 let Some(block) = self.target_block() else { return };
                 self.reset_pane_scroll(&block);
                 let Some(mut t) = self.terminals.present(&block) else { return };
-                if matches!(cmd, Command::ScrollPage(_)) {
-                    t.scroll_page(up);
-                } else {
-                    t.scroll_edge(up);
+                match cmd {
+                    Command::ScrollPage(up) => t.scroll_page(up),
+                    Command::ScrollLines(count) => t.scroll_rows(count as isize),
+                    Command::ScrollPages(thousandths) => t.scroll_pages(thousandths),
+                    Command::ScrollEdge(top) => t.scroll_edge(top),
+                    _ => {}
                 }
                 t.refresh();
                 cx.notify();

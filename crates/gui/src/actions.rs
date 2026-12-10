@@ -25,6 +25,10 @@ pub const KEY_FORWARD: &str = "client.key.forward";
 
 const RESIZE_DIRECTIONS: [&str; 4] = ["left", "right", "up", "down"];
 
+/// The most pages `client.scroll.pages` scrolls at once, either way. It
+/// keeps the count's thousandths of a page within `i32`.
+const MAX_SCROLL_PAGES: f64 = 1000.0;
+
 /// Every action name this client performs itself, and its command.
 #[derive(Clone, Debug, Default)]
 pub struct ClientActions {
@@ -134,6 +138,20 @@ impl ClientActions {
                 n if n >= 1 => usize::try_from(n).ok().map(Command::GoToTabNumber),
                 _ => None,
             },
+            Run::ScrollLines => {
+                let count = scroll_count(args)?.as_i64()?;
+                i32::try_from(count).ok().map(Command::ScrollLines)
+            }
+            Run::ScrollPages => {
+                let pages = scroll_count(args)?.as_f64().filter(|n| n.abs() <= MAX_SCROLL_PAGES)?;
+                let thousandths = (pages * 1000.0).round() as i32;
+                // A count too small for a thousandth still asks to scroll.
+                Some(Command::ScrollPages(if thousandths == 0 && pages != 0.0 {
+                    pages.signum() as i32
+                } else {
+                    thousandths
+                }))
+            }
             Run::MoveIntoCurrentTab => {
                 let window = args.and_then(|a| a["window_id"].as_str()).filter(|w| !w.is_empty())?;
                 Some(Command::MoveIntoCurrentTab(window.to_owned()))
@@ -238,6 +256,20 @@ impl ClientActions {
                     {"type": "integer", "minimum": -1, "maximum": -1}
                 ]}),
             )),
+            Run::ScrollLines => Some(object_schema(
+                "count",
+                json!({
+                    "type": "integer", "minimum": i32::MIN, "maximum": i32::MAX,
+                    "description": "How many rows to scroll. Negative scrolls back through the scrollback.",
+                }),
+            )),
+            Run::ScrollPages => Some(object_schema(
+                "count",
+                json!({
+                    "type": "number", "minimum": -MAX_SCROLL_PAGES, "maximum": MAX_SCROLL_PAGES,
+                    "description": "How many pages to scroll, where 0.5 is half a page. Negative scrolls back through the scrollback.",
+                }),
+            )),
             Run::MoveIntoCurrentTab => Some(object_schema("window_id", json!({"type": "string", "minLength": 1}))),
             Run::TabWindow { .. } => {
                 Some(optional_object_schema("window_id", json!({"type": "string", "minLength": 1})))
@@ -336,6 +368,15 @@ fn optional_object_schema(key: &str, property: Value) -> Value {
     json!({"type": "object", "properties": {key: property}, "additionalProperties": false})
 }
 
+/// The `count` of a scroll action's arguments, which take nothing else.
+fn scroll_count(args: Option<&Value>) -> Option<&Value> {
+    let args = args?.as_object()?;
+    if args.len() != 1 {
+        return None;
+    }
+    args.get("count")
+}
+
 /// An object with one required property and nothing else.
 fn object_schema(key: &str, property: Value) -> Value {
     json!({
@@ -427,6 +468,8 @@ mod tests {
                 | Run::MuteTab
                 | Run::TabUnread
                 | Run::GoToTab
+                | Run::ScrollLines
+                | Run::ScrollPages
                 | Run::MoveIntoCurrentTab
                 | Run::TabWindow { .. }
                 | Run::Setting => assert!(actions.performs(name), "{name}"),
@@ -769,6 +812,8 @@ mod tests {
             "client.prompt.next",
             "client.scroll.page_up",
             "client.scroll.page_down",
+            "client.scroll.lines",
+            "client.scroll.pages",
             "client.find.next",
             "client.find.previous",
             "client.font.increase",
@@ -861,6 +906,8 @@ mod tests {
             ("client.scroll.page_down", "Scroll Page Down"),
             ("client.scroll.top", "Scroll to Top"),
             ("client.scroll.bottom", "Scroll to Bottom"),
+            ("client.scroll.lines", "Scroll by Lines"),
+            ("client.scroll.pages", "Scroll by Pages"),
             ("client.find.open", "Find…"),
             ("client.font.increase", "Increase Font Size"),
             ("client.font.decrease", "Decrease Font Size"),
@@ -1058,6 +1105,8 @@ mod tests {
             ("client.scroll.page_down", Some(Command::ScrollPage(false))),
             ("client.scroll.top", Some(Command::ScrollEdge(true))),
             ("client.scroll.bottom", Some(Command::ScrollEdge(false))),
+            ("client.scroll.lines", None),
+            ("client.scroll.pages", None),
             ("client.find.open", Some(Command::Find)),
             ("client.font.increase", Some(Command::TextSize(Some(1.0)))),
             ("client.font.decrease", Some(Command::TextSize(Some(-1.0)))),
@@ -1438,6 +1487,24 @@ mod tests {
             "properties": {"window_id": {"type": "string", "minLength": 1}, "muted": {"type": "boolean"}},
             "additionalProperties": false,
         });
+        let scroll_lines = json!({
+            "type": "object",
+            "properties": {"count": {
+                "type": "integer", "minimum": -2_147_483_648_i64, "maximum": 2_147_483_647,
+                "description": "How many rows to scroll. Negative scrolls back through the scrollback.",
+            }},
+            "required": ["count"],
+            "additionalProperties": false,
+        });
+        let scroll_pages = json!({
+            "type": "object",
+            "properties": {"count": {
+                "type": "number", "minimum": -1000.0, "maximum": 1000.0,
+                "description": "How many pages to scroll, where 0.5 is half a page. Negative scrolls back through the scrollback.",
+            }},
+            "required": ["count"],
+            "additionalProperties": false,
+        });
         let unread = json!({
             "type": "object",
             "properties": {
@@ -1460,6 +1527,8 @@ mod tests {
                 ("session.collapse", &fold),
                 ("session.expand", &fold),
                 ("session.collapse_others", &fold),
+                ("client.scroll.lines", &scroll_lines),
+                ("client.scroll.pages", &scroll_pages),
                 ("client.mode.enter", &mode),
                 (
                     "client.theme.change",
@@ -1630,6 +1699,37 @@ mod tests {
         ] {
             assert_eq!(actions.command(&format!("pane.copy_mode.{name}"), Some(&args)), None, "{name} {args}");
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_actions_take_a_count() {
+        let actions = ClientActions::new();
+        for (name, args, expected) in [
+            ("client.scroll.lines", json!({"count": -1}), Some(Command::ScrollLines(-1))),
+            ("client.scroll.lines", json!({"count": 3}), Some(Command::ScrollLines(3))),
+            ("client.scroll.lines", json!({"count": 0}), Some(Command::ScrollLines(0))),
+            ("client.scroll.lines", json!({"count": i32::MIN}), Some(Command::ScrollLines(i32::MIN))),
+            ("client.scroll.lines", json!({"count": i64::from(i32::MAX) + 1}), None),
+            ("client.scroll.lines", json!({"count": 1.5}), None),
+            ("client.scroll.lines", json!({"count": 2.0}), None),
+            ("client.scroll.lines", json!({"count": "3"}), None),
+            ("client.scroll.lines", json!({"count": 1, "rows": 1}), None),
+            ("client.scroll.lines", json!({}), None),
+            ("client.scroll.pages", json!({"count": -0.5}), Some(Command::ScrollPages(-500))),
+            ("client.scroll.pages", json!({"count": 1}), Some(Command::ScrollPages(1000))),
+            ("client.scroll.pages", json!({"count": 0.0004}), Some(Command::ScrollPages(1))),
+            ("client.scroll.pages", json!({"count": -0.0004}), Some(Command::ScrollPages(-1))),
+            ("client.scroll.pages", json!({"count": 0}), Some(Command::ScrollPages(0))),
+            ("client.scroll.pages", json!({"count": -1000}), Some(Command::ScrollPages(-1_000_000))),
+            ("client.scroll.pages", json!({"count": 1000.5}), None),
+            ("client.scroll.pages", json!({"count": "0.5"}), None),
+            ("client.scroll.pages", json!({"count": 1, "lines": 1}), None),
+            ("client.scroll.pages", json!({}), None),
+        ] {
+            assert_eq!(actions.command(name, Some(&args)), expected, "{name} {args}");
+        }
+        assert_eq!(actions.command("client.scroll.lines", None), None);
+        assert!(actions.repeats("client.scroll.lines") && actions.repeats("client.scroll.pages"));
     }
 
     #[::core::prelude::v1::test]

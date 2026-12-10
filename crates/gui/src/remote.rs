@@ -171,6 +171,8 @@ pub fn check(payload: &Value, shown: &Shown, actions: &ClientActions, enabled: b
         | Run::MuteTab
         | Run::TabUnread
         | Run::GoToTab
+        | Run::ScrollLines
+        | Run::ScrollPages
         | Run::MoveIntoCurrentTab
         | Run::TabWindow { .. }
         | Run::ChangeTheme
@@ -931,6 +933,33 @@ mod tests {
                 shown_and_check(json!({"action": action, "block_id": "b2", "args": {}})),
                 run(command, Some("b2"))
             );
+        }
+        for (action, count, command) in [
+            ("client.scroll.lines", json!(-3), Command::ScrollLines(-3)),
+            ("client.scroll.pages", json!(-0.5), Command::ScrollPages(-500)),
+        ] {
+            assert_eq!(
+                shown_and_check(json!({"action": action, "block_id": "b2", "args": {"count": count}})),
+                run(command, Some("b2"))
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_counts_are_refused_by_name() {
+        let scroll = |action: &str, args: Value| shown_and_check(json!({"action": action, "args": args}));
+        let whole = "needs “count” as a whole number from -2147483648 to 2147483647";
+        for (action, args, why) in [
+            ("client.scroll.lines", json!({}), "needs “count”"),
+            ("client.scroll.lines", json!({"count": "3"}), whole),
+            ("client.scroll.lines", json!({"count": 1.5}), whole),
+            ("client.scroll.lines", json!({"count": 3_000_000_000_i64}), whole),
+            ("client.scroll.lines", json!({"count": 1, "rows": 1}), "has no argument “rows”"),
+            ("client.scroll.pages", json!({}), "needs “count”"),
+            ("client.scroll.pages", json!({"count": "half"}), "needs “count” as a number from -1000 to 1000"),
+            ("client.scroll.pages", json!({"count": -1000.5}), "needs “count” as a number from -1000 to 1000"),
+        ] {
+            assert_eq!(scroll(action, args), refusal(Code::Refused, &format!("{action} {why}.")));
         }
     }
 

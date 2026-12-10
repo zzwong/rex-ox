@@ -79,9 +79,20 @@ impl PresentedTerm<'_> {
         self.0.pane.scroll(rows);
     }
 
+    /// One row less than the grid, so a line of context stays in view.
+    fn page_rows(&self) -> isize {
+        self.0.requested_grid().map_or(24, |(_, rows)| rows.max(2) as isize - 1)
+    }
+
     pub fn scroll_page(&mut self, up: bool) {
-        let page = self.0.requested_grid().map_or(24, |(_, rows)| rows.max(2) as isize - 1);
+        let page = self.page_rows();
         self.scroll_rows(if up { -page } else { page });
+    }
+
+    /// Scrolls by `thousandths` of a page. A nonzero amount moves at least
+    /// one row, so a small fraction held on a short pane still scrolls.
+    pub fn scroll_pages(&mut self, thousandths: i32) {
+        self.scroll_rows(page_fraction_rows(self.page_rows(), thousandths));
     }
 
     pub fn scroll_edge(&mut self, top: bool) {
@@ -222,5 +233,39 @@ impl PresentedTerm<'_> {
     pub fn leave_copy_mode(&mut self, copy: CopyMode) {
         self.0.clear_fraction();
         copy.restore(&mut self.0.pane);
+    }
+}
+
+/// The rows `thousandths` of a `page` of rows comes to, rounded to the
+/// nearest row and at least one row in the same direction.
+fn page_fraction_rows(page: isize, thousandths: i32) -> isize {
+    if thousandths == 0 {
+        return 0;
+    }
+    let rows = (page as f64 * f64::from(thousandths) / 1000.0).round() as isize;
+    if rows == 0 { thousandths.signum() as isize } else { rows }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_fraction_rows;
+
+    #[::core::prelude::v1::test]
+    fn a_page_fraction_rounds_to_rows_and_moves_at_least_one() {
+        for (page, thousandths, rows) in [
+            (23, 1000, 23),
+            (23, -1000, -23),
+            (23, 500, 12),
+            (23, -500, -12),
+            (23, 2000, 46),
+            (23, 0, 0),
+            (23, 10, 1),
+            (23, -10, -1),
+            (1, 250, 1),
+            (1, -250, -1),
+            (23, 1_000_000, 23_000),
+        ] {
+            assert_eq!(page_fraction_rows(page, thousandths), rows, "{page} {thousandths}");
+        }
     }
 }

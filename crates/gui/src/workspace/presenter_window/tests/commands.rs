@@ -918,6 +918,36 @@ scroll!(scroll_page, "client.scroll.page_up");
 scroll!(scroll_edge, "client.scroll.top");
 scroll!(jump_prompt, "client.prompt.previous");
 
+/// The counted scrolls have no key of their own, so Remote Control is how
+/// they reach a presented pane.
+fn remote_scroll_test(name: &str, cmd: Command) {
+    with_presenter_test(name, move |owner, cx| {
+        let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, "client.scroll.page_up", false, false);
+        let token = presenter.read(cx).unwrap().token;
+        owner
+            .update(cx, |ws, _, cx| {
+                assert!(matches!(ws.perform_on_presented_pane(&cmd, TARGET, cx), Some(Ok(()))));
+                assert!(ws.terminals.get("peer-pane").unwrap().pane.scrolled().is_none());
+                ws.with_surface(SurfaceKey::Presenter(token), |ws| {
+                    assert!(ws.terminals.get(TARGET).unwrap().pane.scrolled().is_some());
+                })
+                .unwrap();
+            })
+            .unwrap();
+        rt.block_on(no_input(&mut peer));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn remote_scroll_lines_scrolls_presenters_pane() {
+    remote_scroll_test("remote_scroll_lines_scrolls_presenters_pane", Command::ScrollLines(-3));
+}
+
+#[::core::prelude::v1::test]
+fn remote_scroll_pages_scrolls_presenters_pane() {
+    remote_scroll_test("remote_scroll_pages_scrolls_presenters_pane", Command::ScrollPages(-500));
+}
+
 macro_rules! back_to_live {
     ($name:ident,$action:literal) => {
         #[::core::prelude::v1::test]

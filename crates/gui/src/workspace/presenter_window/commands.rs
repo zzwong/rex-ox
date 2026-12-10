@@ -145,6 +145,8 @@ fn layer_command_allowed(cmd: &Command) -> bool {
             | Command::FindNext(_)
             | Command::ScrollPage(_)
             | Command::ScrollEdge(_)
+            | Command::ScrollLines(_)
+            | Command::ScrollPages(_)
             | Command::PromptJump(_)
             | Command::ClearTerminal
             | Command::ResetTerminal
@@ -251,15 +253,21 @@ impl Workspace {
                     self.open_pane_find(block.to_owned(), None, window, cx);
                 }
             }
-            Command::ScrollPage(up) | Command::ScrollEdge(up) | Command::PromptJump(up) => {
+            Command::ScrollPage(_)
+            | Command::ScrollEdge(_)
+            | Command::ScrollLines(_)
+            | Command::ScrollPages(_)
+            | Command::PromptJump(_) => {
                 self.reset_pane_scroll(block);
                 let Some(mut term) = self.terminals.present(block) else { return };
                 term.clear_fraction();
                 match cmd {
-                    Command::ScrollPage(_) => term.scroll_page(up),
-                    Command::ScrollEdge(_) => term.scroll_edge(up),
+                    Command::ScrollPage(up) => term.scroll_page(up),
+                    Command::ScrollEdge(top) => term.scroll_edge(top),
+                    Command::ScrollLines(count) => term.scroll_rows(count as isize),
+                    Command::ScrollPages(thousandths) => term.scroll_pages(thousandths),
                     _ => {
-                        term.jump_prompt(up);
+                        term.jump_prompt(matches!(cmd, Command::PromptJump(true)));
                     }
                 }
                 term.refresh();
@@ -398,6 +406,8 @@ impl Workspace {
                 | Command::SelectAll
                 | Command::ScrollPage(_)
                 | Command::ScrollEdge(_)
+                | Command::ScrollLines(_)
+                | Command::ScrollPages(_)
                 | Command::PromptJump(_)
         ) || (loan.is_some() && !layer_command_allowed(cmd))
         {

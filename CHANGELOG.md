@@ -6,6 +6,10 @@ development before that launch.
 
 ## [Unreleased]
 
+### Added
+
+- `init.lua` and **Remote Control** can scroll the focused pane by any number of rows with `client.scroll.lines` and by part of a page with `client.scroll.pages`, under the Mac's names and arguments, such as `rex.bind("ctrl+shift+k", "client.scroll.lines", { count = -1 })`. A held key repeats them.
+
 ## [1.3.1] - 2026-12-10
 
 ### Changed
