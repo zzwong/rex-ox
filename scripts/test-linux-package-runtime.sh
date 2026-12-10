@@ -16,7 +16,7 @@ REX_OX_API_REVISION: optional client cap (20 by default when testing r20)
 Run with a local container engine on a Linux host that matches TARGET. The
 smoke runs offline. Pass --rex PATH to an approved lab fixture for TARGET and
 install readelf (binutils) on the host. Never pass the installed Rex server.
-Native smoke is the only mode; --native is optional.
+--native is accepted and has no effect.
 HELP
 }
 
