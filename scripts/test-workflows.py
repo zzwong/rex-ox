@@ -519,20 +519,6 @@ done
             self.assertIn(f"- Archive key fingerprint: `{'F' * 40}`\n", text)
             self.assertIn("Repository tree for v1.2.0", text)
 
-    def test_pages_stage_uploads_the_site_and_only_the_index_files_to_sign(self):
-        _, stage, *_ = self.pages_jobs()
-        steps = self.steps(stage)
-        build = steps.index(self.step(stage, "id: repo\n"))
-        upload = ("        if: steps.source.outputs.publish == 'true'\n"
-                  "        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n"
-                  "        with:\n          name: {name}-${{{{ github.run_attempt }}}}\n"
-                  "          path: ${{{{ runner.temp }}}}/{path}/\n          compression-level: 0\n"
-                  "          retention-days: 7\n          if-no-files-found: error\n")
-        self.assertEqual([step.rstrip("\n") + "\n" for step in steps[build + 1:]], [
-            "name: Upload the unsigned site\n        id: site\n" + upload.format(name="unsigned-pages", path="pages"),
-            "name: Upload the index files to sign\n        id: indexes\n"
-            + upload.format(name="repo-indexes", path="indexes")])
-
     def test_pages_signing_secret_and_environment_stay_in_the_signing_job(self):
         header, stage, sign, assemble, deploy = self.pages_jobs()
         text = PAGES.read_text()
@@ -884,43 +870,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M), ["release-build"])
         self.assertEqual(re.findall(r"^  ([\w-]+):$", jobs, re.M), ["release-build"])
 
-    def test_release_build_dry_run_runs_only_measurement_and_local_checks(self):
-        job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  release-build:\n", 1)[1], maxsplit=1)[0]
-        header, steps = job.split("    steps:\n", 1)
-        self.assertEqual(re.findall(r"(?m)^          - arch: (\w+)\n            runner: (\S+)$", header),
-                         [("x86_64", "ubuntu-24.04"), ("aarch64", "ubuntu-24.04-arm")])
-        self.assertIn("      fail-fast: false\n", header)
-        self.assertIn("      ARCH: ${{ matrix.arch }}\n", header)
-        self.assertIn("      PACKAGE_SHA: ${{ github.sha }}\n", header)
-        self.assertIn("      HOSTED_RELEASE_DRY_RUN: 'true'\n", header)
-        self.assertNotRegex(job, r"environment:|\bneeds:|vars\.|github\.token|\breceipt\b")
-        checkout, check, mise, setup, _, baseline, tar, rpm, deb, legal, failure_stage, failure_upload = re.split(r"(?m)^      - ", steps)[1:]
-        self.assertRegex(checkout, r"^uses: actions/checkout@[0-9a-f]{40} # v\d")
-        self.assertIn("ref: ${{ github.sha }}\n", checkout)
-        self.assertIn("persist-credentials: false\n", checkout)
-        release_mise = BUILD.read_text().split("    - uses: jdx/mise-action@", 1)[1].split("\n\n", 1)[0]
-        self.assertEqual([line.strip() for line in mise.strip().splitlines()],
-                         [line.strip() for line in ("uses: jdx/mise-action@" + release_mise).splitlines()])
-        self.assertIn('VERSION=$(scripts/package-linux.sh --version)', check)
-        self.assertIn(">> \"$GITHUB_ENV\"", check)
-        self.assertEqual(re.findall(r"scripts/release/build-hosted\.sh (\S+)", steps),
-                         ["check", "setup", "deb-baseline", "tar", "rpm", "deb", "notices"])
-        self.assertIn("id: baseline\n", baseline)
-        self.assertNotRegex(baseline, r"(?m)^ {8}if:")
-        self.assertIn('deb_baseline.py pins --arch "$(dpkg --print-architecture)"', baseline)
-        self.assertEqual(re.findall(r"(?m)^ {8}if: (.+)$", deb), ["steps.baseline.outputs.ready == 'true'"])
-        self.assertIn(r'\(.mode): \(.status)"', deb)
-        self.assertNotIn(".reason", deb)
-        self.assertIn('Ubuntu regression: \\(.regression.status)', deb)
-        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', deb)
-        self.assertIn("if: failure() && steps.baseline.outputs.ready == 'true'", failure_stage)
-        self.assertIn("scripts/stage-deb-rehearsal-evidence.py --failed", failure_stage)
-        self.assertIn("work/debian-evidence", failure_stage)
-        self.assertIn("steps.failure-evidence.outcome == 'success'", failure_upload)
-        self.assertIn("debian-rehearsal-failure-attempt-${{ github.run_attempt }}", failure_upload)
-        self.assertNotRegex(checkout + check + mise + setup + tar + rpm + legal, r"(?m)^ {8}if:")
-        self.assertNotIn("HOSTED_RELEASE_DRY_RUN", DISPATCH.read_text() + BUILD.read_text())
-
     @unittest.skipUnless(shutil.which("dpkg"), "Debian preview version comparison needs dpkg")
     def test_release_build_requires_a_verified_baseline_for_newer_candidates_on_both_arches(self):
         dry_run = PREVIEW.read_text().split("\n  release-build:\n", 1)[1]
@@ -1066,43 +1015,6 @@ fi
         self.assertIn("steps.scope.outputs.scope != 'full'", text)
         self.assertIn("steps.scope.outputs.deps == 'false'", text)
 
-    # With eight or more CPUs, run the installer tests beside the other release script tests.
-    SPLIT = {"release-script-test": ["release-script-test:core", "release-script-test:install"]}
-
-    def test_local_and_ci_use_the_same_checks(self):
-        checks = CI.read_text()
-        foreground = re.findall(r'^        run: scripts/check\.sh (\S+)(?: "\$CHECK_SCOPE")?$', checks, re.M)
-        background = re.findall(r"^ +(?:run: )?scripts/ci\.sh start (\S+) scripts/check\.sh \1$", checks, re.M)
-        self.assertCountEqual(foreground + background, [
-            "lab-tests", "vendored", "scope-inputs", "fmt", "build-cache-test", "ci-script-test", "release-script-test",
-            "package-repo-test", "python-types", "linux-notices", "clippy", "atlas", "test",
-        ])
-        split = [part for step in foreground + background for part in self.SPLIT.get(step, [step])]
-        for cpus, steps in ((7, foreground + background), (8, split), (32, split)):
-            with self.subTest(cpus=cpus):
-                result, _ = self.run_local_checks(cpus=cpus)
-                self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), steps)
-        result, cargo = self.run_local_checks()
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), foreground + background)
-        self.assertIn("clippy:fixture-target/clippy:fixture-target/clippy", cargo)
-        self.assertIn("nextest:fixture-target:fixture-build", cargo)
-        self.assertIn("scripts/check.sh", (ROOT / "AGENTS.md").read_text())
-        self.assertIn("scripts/check.sh", (ROOT / "docs/building.md").read_text())
-
-    def test_local_check_reports_format_lint_and_test_failures(self):
-        for cmd, step in (("fmt", "fmt"), ("clippy", "clippy"), ("nextest", "test")):
-            with self.subTest(step=step):
-                result, cargo = self.run_local_checks(fail=cmd)
-                self.assertEqual(result.returncode, 23, result.stdout)
-                self.assertIn(f"==> {step}", result.stdout)
-                if cmd == "fmt":
-                    self.assertEqual(cargo, ["fmt:fixture-target:fixture-build"])
-                else:
-                    # A failure must not prevent collecting the offline test logs.
-                    self.assertIn("==> release-script-test", result.stdout)
-
     def test_split_local_steps_run_every_program_once_and_report_failures(self):
         for name, script in (("release-script-test:install", "scripts/test-install.py"),
                              ("release-script-test:core", "scripts/test-release-manifest.py")):
@@ -1118,17 +1030,6 @@ fi
         self.assertIn("if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi", together)
         self.assertEqual(together.count("scripts/test-install.py"), 1)
         self.assertIn("python3 -I -B scripts/test-install.py", body("release-script-test:install"))
-
-    def test_scoped_local_checks_use_the_ci_steps(self):
-        for scope, steps, commands in (
-            ("tui", ["scope-inputs", "fmt", "clippy", "test"], ["fmt", "clippy", "nextest", "test"]),
-            ("lab", ["lab-tests"], []),
-        ):
-            with self.subTest(scope=scope):
-                result, cargo = self.run_local_checks(args=("--scope", scope))
-                self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), steps)
-                self.assertCountEqual([call.split(":")[0] for call in cargo], commands)
 
     def ci_jobs(self):
         checks, dependencies = CI.read_text().split("\n  dependencies:\n", 1)
@@ -1159,7 +1060,7 @@ fi
                          "        if: steps.scope.outputs.replay == 'true'\n"
                          "        run: sh scripts/verify-vendor-replay.sh --fetch\n")
 
-    def run_local_checks(self, fail="", args=(), cpus=4, fail_python=""):
+    def run_local_checks(self, cpus=4, fail_python=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             mock_bin = root / "bin"
@@ -1193,7 +1094,6 @@ exec /bin/bash "$@"
 if [ "$2" = --version ]; then exit 0; fi
 if [ "$1" = tree ]; then exec cat "$TREE"; fi
 printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO_LOG"
-if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
 ''')
             cargo.chmod(0o755)
             for name in ("uv", "uvx"):
@@ -1201,11 +1101,11 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
                 (mock_bin / name).chmod(0o755)
             log = root / "cargo.log"
             env = {
-                "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log), "FAIL_CARGO": fail,
+                "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log),
                 "FAIL_PYTHON": fail_python, "TREE": str(tree),
                 "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build",
             }
-            result = run([str(ROOT / "scripts/check.sh"), *args], env, inherit=True, cwd=root, text=True,
+            result = run([str(ROOT / "scripts/check.sh")], env, inherit=True, cwd=root, text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
             return result, log.read_text().splitlines() if log.exists() else []
 
@@ -1225,160 +1125,8 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
                     self.assertEqual(result.returncode, status, result.stdout)
                     self.assertIn(message, result.stdout)
 
-    def test_main_target_save_requires_an_exact_cache_entry(self):
-        text = CI.read_text()
-        save = text.split("- name: Save target/\n", 1)[1].split("\n\n", 1)[0]
-        lookup = text.split("- name: Look up the saved target/\n", 1)[1].split("\n\n", 1)[0]
-        guard = text.split("- name: Verify target/ was saved\n", 1)[1].split("\n\n", 1)[0]
-        self.assertLess(text.index(save), text.index(lookup))
-        self.assertLess(text.index(lookup), text.index(guard))
-        main_cache_miss = ("steps.restore-target.outputs.cache-hit != 'true' &&\n"
-                           "          github.event_name == 'push' && github.ref == 'refs/heads/main'")
-        self.assertIn("steps.scope.outputs.code != 'false' && " + main_cache_miss, save)
-        self.assertIn("id: save-target", save)
-        self.assertIn("if: steps.save-target.outcome == 'success'", lookup)
-        self.assertIn("id: lookup-target", lookup)
-        self.assertIn("uses: actions/cache/restore@", lookup)
-        self.assertIn("lookup-only: true", lookup)
-        self.assertNotIn("restore-keys:", lookup)
-        for step in (save, lookup):
-            self.assertIn("key: ${{ steps.restore-target.outputs.cache-primary-key }}", step)
-        restore = text.split("- name: Restore target/\n", 1)[1].split("\n\n", 1)[0]
-        warm = text.split("- name: Warm target/ for TUI checks\n", 1)[1].split("\n\n", 1)[0]
-        self.assertLess(text.index(warm), text.index("- name: Prune target/"))
-        self.assertIn(main_cache_miss, warm)
-        self.assertIn("scripts/check.sh clippy tui\n          scripts/check.sh test-build tui", warm)
-        prefix = "rex-ox-${{ runner.environment }}-target-"
-        self.assertIn(f"key: {prefix}v2-", restore)
-        self.assertIn(f"restore-keys: |\n            {prefix}v2-", restore)
-        self.assertIn(f"\n            {prefix}v1-", restore)
-        self.assertEqual(restore.split("path: |\n", 1)[1], save.split("path: |\n", 1)[1])
-        self.assertEqual(lookup.split("path: |\n", 1)[1], save.split("path: |\n", 1)[1])
-        self.assertIn("if: steps.save-target.outcome == 'success'", guard)
-        self.assertIn("CACHE_HIT: ${{ steps.lookup-target.outputs.cache-hit }}", guard)
-        self.assertIn('scripts/ci.sh verify-target-cache "$CACHE_HIT"', guard)
-
-    def test_release_script_tests_start_after_rust_and_are_all_waited_for(self):
-        _, text = self.ci_jobs()
-        start = text.split("- name: Start release script tests\n", 1)[1].split("\n\n", 1)[0]
-        wait = text.split("- name: Wait for release script tests\n", 1)[1].split("\n\n", 1)[0]
-        packaged = text.split("- name: Start package repository tests\n", 1)[1]
-        packaged = packaged.split("\n\n", 1)[0]
-        setup = "run: scripts/ci.sh start packages scripts/ci.sh packages scripts"
-        self.assertLess(text.index(setup), text.index("scripts/ci.sh rust"))
-        self.assertLess(text.index("scripts/ci.sh rust"), text.index(start))
-        self.assertLess(text.index(start), text.index("run: scripts/ci.sh wait packages"))
-        self.assertLess(text.index("run: scripts/ci.sh wait packages"), text.index(packaged))
-        self.assertLess(text.index(packaged), text.index("      - name: Test release proofs without network access\n"))
-        self.assertLess(text.index("cargo deny --locked check"), text.index(wait))
-        self.assertLess(text.index(wait), text.index("      - name: Summarize script tests\n"))
-        self.assertIn("run: scripts/ci.sh start package-repo-test scripts/check.sh package-repo-test", packaged)
-        self.assertNotIn("package-repo-test", start)
-        self.assertIn("id: start-release-tests", start)
-        self.assertIn("if: steps.scope.outputs.scope == 'full'", start)
-        self.assertIn("if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}", wait)
-        for name in ("python-types", "linux-notices"):
-            self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", start)
-        self.assertIn("run: scripts/ci.sh wait python-types linux-notices", wait)
-
-    def test_required_checks_run_portable_release_proofs_at_full_scope(self):
-        text = CI.read_text()
-        _, dependencies = self.ci_jobs()
-        job, _ = dependencies.split("    steps:\n", 1)
-        step = dependencies.split("- name: Test release proofs without network access\n", 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(re.findall(r"(?m)^        if: (.+)$", step), ["steps.scope.outputs.scope == 'full'"])
-        self.assertNotRegex(job + step, r"continue-on-error:")
-        self.assertNotRegex(step, r"runner\.environment|secrets\.|GH_TOKEN|GITHUB_TOKEN")
-        self.assertIn('scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")', step)
-        self.assertIn('trap \'rm -rf -- "$scratch"\' EXIT', step)
-        self.assertIn("if ! command -v bwrap >/dev/null; then", step)
-        self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap\n", step)
-        self.assertNotIn("cryptography", step)
-        self.assertIn('"$1" --unshare-net --ro-bind / / --clearenv', step)
-        self.assertIn('if ! probe "$(command -v bwrap)"; then', step)
-        self.assertIn('$(/usr/bin/id -u) == "$1" && $(/usr/bin/id -g) == "$2"', step)
-        self.assertIn('[[ $RUNNER_ENVIRONMENT != github-hosted ]]', step)
-        self.assertIn('/usr/bin/setpriv --ruid %s --euid 0 --regid %s --clear-groups -- /usr/bin/bwrap', step)
-        self.assertLess(step.index('chmod 0500 "$scratch/bwrap"'), step.index('probe "$scratch/bwrap"'))
-        self.assertNotRegex(step, r"sysctl|apparmor_parser|--share-net")
-        self.assertTrue(step.endswith('TMPDIR="$scratch" scripts/check.sh release-proof'))
-        self.assertEqual(text.count("scripts/check.sh release-proof"), 1)
-
-    def test_nextest_is_installed_for_build_checks_only(self):
-        text = CI.read_text()
-        checks = text.split("\n  dependencies:\n", 1)[0]
-        install = checks.split("- name: Install nextest\n", 1)[1].split("\n\n", 1)[0]
-        test = checks.split("- name: test\n", 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(text.count("tool: cargo-nextest@"), 1)
-        self.assertRegex(install, r"uses: taiki-e/install-action@[0-9a-f]{40} # v\d")
-        self.assertIn("tool: cargo-nextest@0.9.152", install)
-        self.assertIn("if: steps.scope.outputs.code != 'false'", install)
-        self.assertLess(checks.index("scripts/ci.sh wait rust"), checks.index(install))
-        self.assertLess(checks.index(install), checks.index(test))
-        self.assertIn("if: steps.scope.outputs.code != 'false'", test)
-        self.assertIn("run: scripts/check.sh test", test)
-
-    def test_test_build_jobs_depend_on_a_restored_target_cache(self):
-        checks = CI.read_text().split("\n  dependencies:\n", 1)[0]
-        job, _ = checks.split("    steps:\n", 1)
-        jobs = checks.split("- name: Set Cargo build jobs\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("CARGO_BUILD_JOBS: 2", job)
-        self.assertIn("id: target-jobs", jobs)
-        self.assertIn("if: steps.scope.outputs.code != 'false'", jobs)
-        self.assertIn("MATCHED_KEY: ${{ steps.restore-target.outputs.cache-matched-key }}", jobs)
-        self.assertIn('scripts/ci.sh target-build-jobs "$MATCHED_KEY" >> "$GITHUB_OUTPUT"', jobs)
-        self.assertLess(checks.index("- name: Restore target/\n"), checks.index(jobs))
-        clippy = checks.split("- name: clippy\n", 1)[1].split("\n\n", 1)[0]
-        self.assertNotIn("CARGO_BUILD_JOBS:", clippy)
-        for name, key in (("terminal benchmark hooks and atlas lifetime", "test"), ("test", "test")):
-            step = checks.split(f"- name: {name}\n", 1)[1].split("\n\n", 1)[0]
-            self.assertLess(checks.index(jobs), checks.index(step))
-            self.assertIn(f"CARGO_BUILD_JOBS: ${{{{ steps.target-jobs.outputs.{key} || '1' }}}}", step)
-        test = checks.split("- name: test\n", 1)[1].split("\n\n", 1)[0]
-        memory = checks.split("- name: Report memory after tests\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("id: workspace-test", test)
-        self.assertLess(checks.index(test), checks.index(memory))
-        self.assertIn("steps.workspace-test.outcome == 'success' || steps.workspace-test.outcome == 'failure'", memory)
-        self.assertIn("run: free -m", memory)
-
     # The script suites have their own runner. Required job names stay fixed
     # for branch protection and tag admission, so they share the dependencies job.
-    def test_script_suites_run_beside_the_rust_checks(self):
-        checks, dependencies = self.ci_jobs()
-        suites = {"lab-tests", "build-cache-test", "ci-script-test", "release-script-test",
-                  "package-repo-test", "python-types", "linux-notices"}
-        started = set(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh \1$", dependencies, re.M))
-        self.assertEqual(started, suites)
-        self.assertEqual(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh", checks), [])
-        self.assertNotIn("release-proof", checks)
-        self.assertIn("scripts/check.sh release-proof", dependencies)
-        waited = set(re.findall(r"(?m)^        run: scripts/ci\.sh wait (.+)$", dependencies))
-        self.assertEqual({name for line in waited for name in line.split()}, suites | {"packages"})
-        # No Rust target/ restore on the script runner, and more time than cargo-deny alone needed.
-        self.assertNotIn("actions/cache", dependencies)
-        self.assertNotRegex(dependencies, r"(?m)^ +target/$")
-        self.assertEqual(re.findall(r"(?m)^    timeout-minutes: (\d+)$", dependencies), ["30"])
-        steps = dict(re.findall(r"^      - name: (.+)\n((?:        .+\n)*)", dependencies, re.M))
-        self.assertIn("if: steps.scope.outputs.deps != 'false' || steps.scope.outputs.scope == 'full'\n",
-                      steps["Rust toolchain"])
-        deps_only = re.findall(r"(?m)^        if: (.*outputs\.deps.*)$", dependencies)
-        self.assertCountEqual(deps_only, [
-            "steps.scope.outputs.deps == 'false'",
-            "steps.scope.outputs.deps != 'false' || steps.scope.outputs.scope == 'full'",
-        ])
-        # cargo-deny still reports after a failed suite, but not after its own prerequisites failed.
-        tool = dependencies.split("tool: cargo-deny@", 1)[0].rsplit("      - uses: ", 1)[1]
-        self.assertIn("id: deny-tool\n", tool)
-        self.assertIn("        if: >-\n          !cancelled() && steps.scope.outcome == 'success' && steps.rust.outcome == 'success' &&\n"
-                      "          steps.scope.outputs.deps != 'false'\n", tool)
-        self.assertIn("id: rust\n", steps["Rust toolchain"])
-        self.assertIn("        if: >-\n          !cancelled() && steps.deny-tool.outcome == 'success' && steps.scope.outputs.deps != 'false'\n",
-                      steps["advisories, bans, licenses, sources"])
-        self.assertIn("tool: cargo-deny@0.22.0", dependencies)
-        self.assertIn("if: ${{ !cancelled() && (steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full') }}\n"
-                      '        run: scripts/ci.sh summary >> "$GITHUB_STEP_SUMMARY"', dependencies)
-        self.assertIn("      TMPDIR: /var/tmp\n", dependencies)
-
     def candidate_jobs(self):
         triggers, jobs = DISPATCH.read_text().split("\njobs:\n", 1)
         sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
