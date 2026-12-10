@@ -1011,6 +1011,11 @@ transfer ticket. `rex-gui` obtains the ticket with the terminal's
 `com.superlogical.terminal.download_begin`, not the r23 file-transfer block.
 See the [scrubbed wire samples](../crates/core/tests/fixtures/rex_open/README.md).
 
+From 1.0.2-snapshot.3126, `rex open` checks the request against the
+arguments the app declares, and a sign-in link adds `forward` with the
+loopback `port` and `host` its redirect returns to. `rex-gui` declares
+`forward` and opens the link as before, without forwarding the redirect.
+
 The snapshot does not attest which command sent the request. `rex-gui` checks
 for a Rex CLI connected to the server's Unix socket, and for the same Unix
 user on the local server. Remote links require confirmation unless Remote

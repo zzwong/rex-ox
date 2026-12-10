@@ -42,9 +42,32 @@ impl Deadline {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request<'a> {
     pub url: &'a str,
+    pub forward: Option<Forward<'a>>,
     pub session: Option<&'a str>,
     pub block: Option<&'a str>,
     pub peer_uid: u64,
+}
+
+/// The loopback port a sign-in link redirects to, as `rex open` found it on
+/// the server's machine.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Forward<'a> {
+    pub port: u16,
+    pub host: Option<&'a str>,
+}
+
+impl<'a> Forward<'a> {
+    /// `None` for a malformed value. `Some(None)` when there is none.
+    fn decode(value: Option<&'a Value>) -> Option<Option<Self>> {
+        let Some(value) = value else { return Some(None) };
+        let forward = value.as_object()?;
+        let port = forward.get("port")?.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|&port| port != 0)?;
+        let host = match forward.get("host") {
+            None => None,
+            Some(host) => Some(host.as_str()?),
+        };
+        Some(Some(Self { port, host }))
+    }
 }
 
 /// `origin` comes from the caller. Also require a Rex CLI on the server's
@@ -68,6 +91,7 @@ pub fn decode(payload: &Value, revision: u64) -> Option<Request<'_>> {
     };
     Some(Request {
         url: payload["args"]["url"].as_str().filter(|s| !s.is_empty())?,
+        forward: Forward::decode(payload["args"].get("forward"))?,
         session: id("session_id")?,
         block: id("block_id")?,
         peer_uid: requester["principal"]["uid"].as_u64()?,
@@ -83,11 +107,13 @@ mod tests {
     fn only_r25_admits_the_open_event() {
         let events: Vec<Value> =
             serde_json::from_str(include_str!("../tests/fixtures/rex_open/requests.json")).unwrap();
-        assert_eq!(events.len(), 3);
-        for (ev, url) in events.iter().zip([
-            "https://example.invalid/login",
-            "http://localhost:48642/check?q=1",
-            "file:///srv/fixture/notes.txt",
+        assert_eq!(events.len(), 4);
+        let sign_in = Forward { port: 48642, host: Some("localhost") };
+        for (ev, (url, forward)) in events.iter().zip([
+            ("https://example.invalid/login", None),
+            ("http://localhost:48642/check?q=1", None),
+            ("file:///srv/fixture/notes.txt", None),
+            ("https://example.invalid/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A48642%2Fcallback", Some(sign_in)),
         ]) {
             assert_eq!(ev["type"], "event");
             assert_eq!(ev["payload"]["type"], "client_perform_requested");
@@ -95,8 +121,38 @@ mod tests {
             assert_eq!(decode(p, 24), None);
             assert_eq!(
                 decode(p, 25),
-                Some(Request { url, session: Some("session:fixture"), block: Some("block:fixture"), peer_uid: 1001 })
+                Some(Request {
+                    url,
+                    forward,
+                    session: Some("session:fixture"),
+                    block: Some("block:fixture"),
+                    peer_uid: 1001
+                })
             );
+        }
+    }
+
+    #[test]
+    fn forward_needs_a_port_and_a_string_host() {
+        let events: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/rex_open/requests.json")).unwrap();
+        let payload = &events[3]["payload"]["payload"];
+        for (forward, expected) in [
+            (json!({"port": 1}), Some(Forward { port: 1, host: None })),
+            (json!({"port": 65535, "host": "::1"}), Some(Forward { port: 65535, host: Some("::1") })),
+            (json!(null), None),
+            (json!(48642), None),
+            (json!({}), None),
+            (json!({"port": 0}), None),
+            (json!({"port": 65536}), None),
+            (json!({"port": -1}), None),
+            (json!({"port": "48642"}), None),
+            (json!({"port": 48642, "host": 1}), None),
+            (json!({"port": 48642, "host": null}), None),
+        ] {
+            let mut p = payload.clone();
+            p["args"]["forward"] = forward;
+            assert_eq!(decode(&p, 39).map(|request| request.forward), expected.map(Some));
         }
     }
 

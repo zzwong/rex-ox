@@ -34,5 +34,21 @@
         "principal": {"kind": "peer", "transport": "unix", "display": "uid 1001", "remote_addr": "@", "uid": 1001, "gid": 1001, "pid": 1236}
       }
     }}
+  },
+  {
+    "type": "event", "seq": 31,
+    "payload": {"type": "client_perform_requested", "payload": {
+      "call_id": "4", "action": "client.url.open",
+      "args": {
+        "url": "https://example.invalid/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A48642%2Fcallback",
+        "forward": {"port": 48642, "host": "localhost"}
+      },
+      "origin": "cli", "session_id": "session:fixture", "block_id": "block:fixture",
+      "requester": {
+        "client_id": "client:fixture-4",
+        "info": {"kind": "cli", "platform": "linux", "name": "rex", "version": "1.0.2-snapshot.3126"},
+        "principal": {"kind": "peer", "transport": "unix", "display": "uid 1001", "remote_addr": "@", "uid": 1001, "gid": 1001, "pid": 1237}
+      }
+    }}
   }
 ]
