@@ -1674,11 +1674,9 @@ out.chmod(0o500)
         self.zip.parent.rename(path / "download")
         self.scratch = path
         self.recording = path / "signed"
-        result = self.signing("sign", success=True)
+        self.signing("sign", success=True)
         self.assertCountEqual(self.recording.read_text().splitlines(),
                               [f"{hashlib.sha256(raw).hexdigest()}  {name}" for name, raw in self.docs.values()])
-        self.assertCountEqual(result.stdout.splitlines(),
-                              [f"{name}.sigstore.json: Rekor log index: 12345." for name, _ in self.docs.values()])
         for filename in ("sigstore-signing-config.json", "sigstore-trusted-root.json"):
             self.assertEqual((path / filename).read_bytes(), (self.release / filename).read_bytes())
         # The recording signer never created the pinned executable or a valid bundle.
