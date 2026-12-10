@@ -26,9 +26,11 @@ pub(crate) const CHANGELOG_URL: &str = "https://github.com/zzwong/rex-ox/blob/ma
 pub(crate) const CHANGELOG_LABEL: &str = "Project changelog";
 
 /// The window, shadow included: the frame gives 20 px a side to the drop
-/// shadow, leaving this for what it draws.
+/// shadow, leaving this for what it draws. The height fits a refused version
+/// change with both recovery commands wrapped, the tallest common state,
+/// without scrolling. Longer install paths scroll.
 const WIDTH: f32 = 440.0;
-const HEIGHT: f32 = 508.0;
+const HEIGHT: f32 = 620.0;
 /// How long the copy confirmation stays under the button.
 const COPIED: Duration = Duration::from_millis(3600);
 
@@ -120,11 +122,18 @@ fn interrupted_line(interrupted: Interrupted) -> &'static str {
         Interrupted { no_return: Some(NoReturn::EarlierMissing), .. } => {
             "An update was interrupted. The earlier version is missing or changed, so you can't go back."
         }
+        Interrupted { cancellation: true, .. } => "An update stopped while it was being canceled.",
         Interrupted { finish: true, .. } => "An update was interrupted.",
         Interrupted { finish: false, .. } => {
             "An update was interrupted. Its files are missing or changed, so it can't be finished."
         }
     }
+}
+
+/// The button that runs the helper's `--recover`. For a recorded
+/// cancellation it completes the cancellation, not the update.
+fn finish_label(interrupted: Interrupted) -> &'static str {
+    if interrupted.cancellation { "Finish canceling" } else { "Finish update" }
 }
 
 struct CheckTask {
@@ -500,6 +509,10 @@ impl AboutWindow {
             {
                 ""
             }
+            // **Check for updates** below says the same thing.
+            InstallGuidance::Ready(status) if status.advice_is_check() && !self.busy(cx) && !self.refresh_required => {
+                ""
+            }
             InstallGuidance::Ready(status) => status.guidance(),
         }
     }
@@ -696,7 +709,7 @@ impl AboutWindow {
                 controls = controls.child(
                     kit::dialog_button(
                         "about-finish-update",
-                        "Finish update",
+                        finish_label(interrupted),
                         ButtonStyle::Primary,
                         idle,
                         theme,
@@ -1354,7 +1367,7 @@ mod tests {
                     let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
                     open_window(report, Theme::kiln(), cx).unwrap()
                 });
-                cx.simulate_window_resize(handle.into(), size(px(WIDTH), px(HEIGHT)));
+                cx.simulate_window_resize(handle.into(), size(px(WIDTH), px(420.0)));
                 cx.simulate_window_decorations_change(
                     handle.into(),
                     Decorations::Client { tiling: Default::default() },
@@ -1743,6 +1756,26 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn advice_that_only_offers_a_check_gives_way_to_the_button() {
+        const ADVICE: &str = "Rex Ox can check GitHub for a newer version.";
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_discovery_ready_status());
+        handle
+            .update(&mut app, |about, _, cx| {
+                assert!(about.status().unwrap().can_check());
+                assert_eq!(about.guidance(cx), "");
+                // Without the button below, the advice is the only way to learn a check is possible.
+                about.refresh_required = true;
+                assert_eq!(about.guidance(cx), ADVICE);
+            })
+            .unwrap();
+        // A test build's advice says more than the button does.
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_status());
+        handle.update(&mut app, |about, _, cx| assert_eq!(about.guidance(cx), "Ready.")).unwrap();
+    }
+
+    #[::core::prelude::v1::test]
     fn an_interrupted_update_offers_the_actions_the_helper_has() {
         use updates::apply::Select;
         const INTERRUPTED: &str = "An update was interrupted.";
@@ -1751,6 +1784,7 @@ mod tests {
         const NO_RETURN: &str =
             "An update was interrupted. The earlier version is missing or changed, so you can't go back.";
         const FIRST_INSTALL: &str = "The first install didn't finish.";
+        const CANCELING: &str = "An update stopped while it was being canceled.";
         let interrupted = updates::fixture_interrupted_status;
         for (status, line, buttons, button, selection) in [
             (
@@ -1771,7 +1805,7 @@ mod tests {
             // the line does not say that version is gone.
             (
                 updates::fixture_interrupted_cancellation_status(),
-                INTERRUPTED,
+                CANCELING,
                 &["about-finish-update"],
                 "about-finish-update",
                 Select::Finish,
@@ -1798,10 +1832,23 @@ mod tests {
                 Select::Previous,
             ),
         ] {
+            let label = status.interrupted().map(finish_label);
+            let expected = if line == CANCELING { "Finish canceling" } else { "Finish update" };
+            assert_eq!(label, Some(expected), "{line}");
             let mut app = TestAppContext::single();
             let handle = about_with(&mut app, status);
             let writer = app.update(updates::writer::writer);
             assert_eq!(shown(&mut app, handle), (line.into(), buttons.to_vec()), "{line} {button}");
+            if buttons.contains(&"about-finish-update") {
+                let mut view = VisualTestContext::from_window(handle.into(), &app);
+                view.simulate_accessibility_activation();
+                let tree = view.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.debug_a11y_tree_json().unwrap_or_default()
+                });
+                let other = if expected == "Finish update" { "Finish canceling" } else { "Finish update" };
+                assert!(tree.contains(expected) && !tree.contains(other), "{line}: the button reads {expected}");
+            }
             assert!(!lists_commands(&mut app, handle), "the buttons run the helper's actions");
             app.update_window(handle.into(), |_, window, cx| press(window, cx, "tab")).unwrap();
             handle

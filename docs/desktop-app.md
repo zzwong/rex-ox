@@ -188,7 +188,8 @@ If an update stops partway, **About Rex Ox** says "An update was
 interrupted." **Finish update** completes it. **Use previous version** keeps
 the earlier release. About offers only the choices the install's files still
 allow, and says when the earlier version is missing or changed. If the
-update was being canceled when it stopped, **Finish update** completes the
+update was being canceled when it stopped, About says "An update stopped
+while it was being canceled." **Finish canceling** completes the
 cancellation, and About says "The update was canceled." with the version
 that is still installed. If a first install stopped, About says "The first
 install didn't finish." and offers only **Finish update**.
