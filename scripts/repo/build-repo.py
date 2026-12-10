@@ -426,12 +426,13 @@ def primary_locations(repodata):
     return locations
 
 
-def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_c"):
+def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_c", rpm_baseurl=RPM_BASEURL):
     """Write rpm/<arch>/repodata/ under out, pointing each package at its release download.
 
     createrepo_c stamps primary.xml with each RPM's mtime and repomd.xml with
     the wall clock unless told otherwise, and ignores SOURCE_DATE_EPOCH.
-    The private copies get the tree's Date instead.
+    The private copies get the tree's Date instead. Only the container
+    upgrade tests pass another rpm_baseurl, to serve the RPMs themselves.
     """
     epoch = newest_epoch(plan, config)
     env = {"LC_ALL": "C", "TZ": "UTC", "PATH": os.environ.get("PATH", os.defpath)}
@@ -444,12 +445,12 @@ def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_
             name = _asset_name("rpm", entry["tag"][1:], arch)
             package = packages[entry["tag"], name]
             os.utime(package.path, (epoch, epoch))
-            expected.add((RPM_BASEURL, f"{entry['tag']}/{name}", package.sha256))
+            expected.add((rpm_baseurl, f"{entry['tag']}/{name}", package.sha256))
         # No sqlite databases: 1.x omits them by default and 0.x writes them
         # with build-time content.
         result = subprocess.run(
             [createrepo_c, "--quiet", "--no-database", "--revision", str(epoch), "--set-timestamp-to-revision",
-             "--baseurl", RPM_BASEURL, str(work)],
+             "--baseurl", rpm_baseurl, str(work)],
             capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
         if result.returncode:
             raise ValueError(f"createrepo_c failed for {arch}: {result.stderr.strip()}")
@@ -458,7 +459,8 @@ def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_
         shutil.copytree(work / "repodata", Path(out) / "rpm" / arch / "repodata")
 
 
-def build_tree(stage, plan, config, out, *, trusted_root, cosign, dpkg_deb="dpkg-deb", createrepo_c="createrepo_c"):
+def build_tree(stage, plan, config, out, *, trusted_root, cosign, dpkg_deb="dpkg-deb", createrepo_c="createrepo_c",
+               rpm_baseurl=RPM_BASEURL):
     """Verify the staged packages, write the unsigned tree to out, which must not exist, and return its summary."""
     check_plan(plan, config)
     out = Path(out)
@@ -471,7 +473,7 @@ def build_tree(stage, plan, config, out, *, trusted_root, cosign, dpkg_deb="dpkg
         partial = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
         cleanup.callback(shutil.rmtree, partial, ignore_errors=True)
         build_apt(packages, plan, config, partial, dpkg_deb=dpkg_deb)
-        build_rpm(packages, plan, config, partial, private, createrepo_c=createrepo_c)
+        build_rpm(packages, plan, config, partial, private, createrepo_c=createrepo_c, rpm_baseurl=rpm_baseurl)
         partial.chmod(0o755)
         partial.rename(out)
     return summarize(out, plan, config, tool)

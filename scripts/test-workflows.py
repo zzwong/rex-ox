@@ -27,6 +27,7 @@ PREVIEW = PUBLIC / "release.yml"
 PACKAGE = PUBLIC / "package-linux.yml"
 DISPATCH = PUBLIC / "release-linux.yml"
 PAGES = PUBLIC / "pages.yml"
+REHEARSE = PUBLIC / "repo-rehearse.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
 VERIFY = ROOT / ".github/actions/verify-release/action.yml"
 RESTORE = ROOT / ".github/actions/restore-release/action.yml"
@@ -779,6 +780,210 @@ done
         self.assertEqual(len(re.findall(r"(?m)^ +run:", deploy)), 1)
 
 
+# Patterns the rehearsal workflow must not contain, matched without regard to case.
+REHEARSAL_FORBIDDEN = (
+    r"""["']?\benvironment\b["']?\s*:""", r"\bsecrets\b", r"repo[-_]sign", r"id-token", r"\bpages\s*:",
+    r":[ \t]*write\b", r"upload-pages-artifact", r"deploy-pages", r"pull_request", r"continue-on-error",
+    r"\bvars\b", r"workflow_call", r"run-id\s*:", r"github-token\s*:",
+)
+ENVIRONMENT_KEY = re.compile(r"""(?im)^.*["']?\benvironment\b["']?\s*:.*$""")
+# The only environments any workflow may name, by workflow and job.
+ALLOWED_ENVIRONMENTS = {
+    "pages.yml": {"sign-repo": ["repo-sign"], "deploy": ["github-pages"]},
+    "release-linux.yml": {"sign": ["${{ inputs.mode == 'release' && 'release-sign' || 'rehearsal-sign' }}"],
+                          "draft": ["release-draft"]},
+}
+
+
+def rehearsal_violations(text):
+    return [pattern for pattern in REHEARSAL_FORBIDDEN if re.search(pattern, text, re.IGNORECASE)]
+
+
+def environment_names(text):
+    """The environment each environment key names; a key in any other form is returned as unreadable."""
+    names = []
+    for match in ENVIRONMENT_KEY.finditer(text):
+        name = re.match(r"\n      name: (.+)\n", text[match.end():])
+        names.append(name.group(1) if match.group() == "    environment:" and name else f"unreadable: {match.group()}")
+    return names
+
+
+def workflow_jobs(text):
+    header, _, jobs = text.partition("\njobs:\n")
+    sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
+    return header, dict(zip(sections[1::2], sections[2::2]))
+
+
+def signing_reach_violations(workflows):
+    """Places outside pages.yml's sign-repo job that name an environment, a secret or the signing key."""
+    found = []
+    for name, text in workflows.items():
+        header, jobs = workflow_jobs(text)
+        if environment_names(header) or re.search(r"(?i)\bsecrets\b|repo[-_]sign", header):
+            found.append(f"{name}: header")
+        for job, body in jobs.items():
+            if environment_names(body) != ALLOWED_ENVIRONMENTS.get(name, {}).get(job, []):
+                found.append(f"{name} {job}: environment {environment_names(body)}")
+            signing_job = name == "pages.yml" and job == "sign-repo"
+            if not signing_job and re.search(r"(?i)\bsecrets\b|repo[-_]sign", body):
+                found.append(f"{name} {job}: names a secret or the signing key")
+            if signing_job and re.findall(r"(?i)\bsecrets\b.*", body) != ["secrets.REPO_SIGNING_SUBKEY }}"]:
+                found.append(f"{name} {job}: secrets other than REPO_SIGNING_SUBKEY")
+    return found
+
+
+class RepoRehearsalTests(unittest.TestCase):
+    """The repository rehearsal signs with a throwaway key and can reach no secret, environment or deployment."""
+
+    def jobs(self):
+        header, jobs = REHEARSE.read_text().split("\njobs:\n", 1)
+        sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
+        self.assertEqual(sections[1::2], ["rehearse", "upgrades"])
+        return header, *sections[2::2]
+
+    @staticmethod
+    def steps(job):
+        return re.split(r"(?m)^      - ", job)[1:]
+
+    def named(self, job, name):
+        found = [step for step in self.steps(job) if step.startswith(f"name: {name}\n")]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def test_rehearsal_is_dispatch_only_and_read_only(self):
+        header, rehearse, upgrades = self.jobs()
+        self.assertIn("\non:\n  workflow_dispatch:\n\npermissions: {}\n", header)
+        triggers = header.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch"])
+        self.assertNotIn("inputs:", triggers)
+        for job in (rehearse, upgrades):
+            self.assertEqual(re.findall(r"(?m)^    permissions:\n((?:      .+\n)+)", job), ["      contents: read\n"])
+        self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", rehearse), ["ubuntu-24.04"])
+        self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", upgrades), ["${{ matrix.runner }}"])
+        self.assertIn("        runner: [ubuntu-24.04, ubuntu-24.04-arm]\n", upgrades)
+        # The read-only token lists releases and downloads their assets only.
+        self.assertEqual(REHEARSE.read_text().count("github.token"), 2)
+        for name in ("Find the latest release", "Download the releases to serve"):
+            self.assertIn("          GH_TOKEN: ${{ github.token }}\n", self.named(rehearse, name))
+
+    def test_rehearsal_cannot_reach_the_signing_secret_environment_or_deployment(self):
+        self.assertEqual(rehearsal_violations(REHEARSE.read_text()), [])
+
+    def test_rehearsal_checks_catch_other_spellings(self):
+        text = REHEARSE.read_text()
+        anchor = "    runs-on: ubuntu-24.04\n"
+        self.assertEqual(text.count(anchor), 1)
+        for added in ('    "environment": ${{ format(\'repo-{0}\', \'sign\') }}\n',
+                      "    'Environment': {name: production}\n", "    ENVIRONMENT:\n      name: elsewhere\n",
+                      "    env:\n      KEY: ${{ Secrets.SOMETHING }}\n", "    env:\n      ALL: ${{ toJSON(SECRETS) }}\n",
+                      "    permissions:\n      Pages: Write\n", "    env:\n      FLAG: ${{ VARS.FLAG }}\n",
+                      "    continue-on-error: true\n", "    env:\n      NAME: Repo-Sign\n"):
+            with self.subTest(added=added):
+                self.assertNotEqual(rehearsal_violations(text.replace(anchor, anchor + added)), [])
+
+    def test_rehearsal_signs_and_verifies_only_with_the_throwaway_key(self):
+        _, rehearse, upgrades = self.jobs()
+        commands = re.findall(r"scripts/repo/sign-repo\.py (\w+)((?:[^\n\\]|\\\n)*)", rehearse + upgrades)
+        self.assertEqual([(command, " ".join(args.replace("\\\n", " ").split())) for command, args in commands], [
+            ("digests", '"$site" > "$work/approved.sha256"'),
+            ("sign", '"${test_key[@]}" --secret-key "$key/secret.asc" --expect "$RUNNER_TEMP/repo/approved.sha256" '
+                     '"$RUNNER_TEMP/indexes"'),
+            ("verify", '"${test_key[@]}" "$site"')])
+        sign = self.named(rehearse, "Sign with the throwaway key and verify the site")
+        self.assertIn('          test_key=(--test-key --certificate "$key/rex-ox-archive-key.asc" '
+                      '--fingerprint "$FINGERPRINT")\n', sign)
+        self.assertIn("          FINGERPRINT: ${{ steps.key.outputs.fingerprint }}\n", sign)
+        key = self.named(rehearse, "Make a throwaway archive key")
+        self.assertIn("        id: key\n", key)
+        self.assertIn(" ed25519 cert never\n", key)
+        self.assertIn('--quick-add-key "$fingerprint" ed25519 sign never\n', key)
+        # The secret subkey export stays private and is gone before the upload.
+        self.assertIn('(umask 077 && "${gpg[@]}" --armor --export-secret-subkeys "$fingerprint" > "$key/secret.asc")\n',
+                      key)
+        self.assertLess(sign.index('rm -f -- "$key/secret.asc"'), sign.index("sign-repo.py verify"))
+        self.assertNotIn("secret", self.named(rehearse, "Upload the rehearsed site"))
+
+    def test_rehearsal_stages_with_the_publishing_commands(self):
+        pages = PagesTests()
+        _, pages_stage, *_ = pages.pages_jobs()
+        _, rehearse, _ = self.jobs()
+        for name in ("Stage the installer and index", "Install createrepo_c and the pinned Cosign",
+                     "Download the releases to serve"):
+            with self.subTest(name):
+                self.assertEqual(self.named(rehearse, name), pages.step(pages_stage, f"name: {name}\n"))
+        # The build step differs only in the certificate it puts on the site.
+        committed = ('          cp -- packaging/repo/rex-ox-archive-key.asc packaging/repo/rex-ox.sources '
+                     'packaging/repo/rex-ox.repo "$site/"\n')
+        throwaway = ('          cp -- "$RUNNER_TEMP/throwaway/rex-ox-archive-key.asc" packaging/repo/rex-ox.sources '
+                     'packaging/repo/rex-ox.repo "$site/"\n')
+        name = "Verify the packages and build the unsigned repository"
+        published = pages.step(pages_stage, f"name: {name}\n")
+        self.assertEqual(published.count(committed), 1)
+        self.assertEqual(self.named(rehearse, name), published.replace(committed, throwaway))
+        names = [re.match(r"(?:name: |uses: )(.+)", step).group(1) for step in self.steps(rehearse)]
+        self.assertEqual(names, [
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "Find the latest release",
+            "Stage the installer and index", "Install createrepo_c and the pinned Cosign",
+            "Make a throwaway archive key", "Download the releases to serve", name,
+            "Sign with the throwaway key and verify the site", "Upload the rehearsed site"])
+
+    def test_rehearsal_uploads_the_site_for_five_days_and_tests_it_by_digest(self):
+        _, rehearse, upgrades = self.jobs()
+        self.assertEqual(self.named(rehearse, "Upload the rehearsed site"), (
+            "name: Upload the rehearsed site\n        id: site\n        if: steps.source.outputs.publish == 'true'\n"
+            "        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n"
+            "        with:\n          name: repo-rehearsal-${{ github.run_attempt }}\n"
+            "          path: ${{ runner.temp }}/pages/\n          compression-level: 0\n"
+            "          retention-days: 5\n          if-no-files-found: error\n\n"))
+        download = self.named(upgrades, "Download the rehearsed site by artifact ID")
+        self.assertIn("          artifact-ids: ${{ needs.rehearse.outputs.site-id }}\n", download)
+        self.assertIn("          skip-decompress: true\n          digest-mismatch: error\n", download)
+        unpack = self.named(upgrades, "Unpack the rehearsed site")
+        self.assertIn('scripts/repo/artifact.py unpack --sha256 "$SITE_DIGEST"', unpack)
+        self.assertIn("          SITE_DIGEST: ${{ needs.rehearse.outputs.site-digest }}\n", unpack)
+        matrix = re.findall(r"scripts/test-repo-upgrades\.py ([^\n\\]*)", upgrades)
+        self.assertEqual(matrix, ['--results "$RUNNER_TEMP/synthetic.md"', '--tree "$RUNNER_TEMP/site" '])
+
+    def test_rehearsal_pins_its_actions(self):
+        _, rehearse, upgrades = self.jobs()
+        checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+        uses = {job: re.findall(r"(?m)^ +(?:- )?uses: (.+)$", text)
+                for job, text in (("rehearse", rehearse), ("upgrades", upgrades))}
+        self.assertEqual(uses, {
+            "rehearse": [checkout, "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"],
+            "upgrades": [checkout, "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"]})
+
+    def test_only_the_pages_signing_job_names_the_signing_secret_or_environment(self):
+        workflows = {path.name: path.read_text() for path in sorted(PUBLIC.iterdir())}
+        self.assertIn(REHEARSE.name, workflows)
+        self.assertEqual(signing_reach_violations(workflows), [])
+        for path in (ROOT / ".github").rglob("*"):
+            if path.is_file() and path.parent != PUBLIC:
+                with self.subTest(file=str(path.relative_to(ROOT))):
+                    text = path.read_text(errors="replace")
+                    self.assertNotRegex(text, r"(?i)repo[-_]sign|\bsecrets\b")
+                    self.assertEqual(environment_names(text), [])
+
+    def test_signing_reach_checks_catch_other_spellings(self):
+        workflows = {path.name: path.read_text() for path in sorted(PUBLIC.iterdir())}
+        anchor = "    timeout-minutes: 30\n"
+        for name, job_anchor in ((REHEARSE.name, anchor), (CI.name, None), (PAGES.name, None)):
+            text = workflows[name]
+            if job_anchor is None:
+                # The first job of the workflow.
+                job_anchor = re.search(r"(?m)^    runs-on: .+\n", text).group()
+            for added in ('    "environment": ${{ format(\'repo-{0}\', \'sign\') }}\n',
+                          "    'environment': {name: repo-sign}\n", "    Environment:\n      name: github-pages\n",
+                          "    env:\n      KEY: ${{ Secrets.REPO_SIGNING_SUBKEY }}\n",
+                          "    env:\n      ALL: ${{ toJSON(SECRETS) }}\n", "    env:\n      NAME: Repo-Sign\n"):
+                with self.subTest(workflow=name, added=added):
+                    self.assertNotEqual(signing_reach_violations(
+                        workflows | {name: text.replace(job_anchor, job_anchor + added, 1)}), [])
+        # The approved environments stay allowed only in their jobs.
+        moved = workflows[PAGES.name].replace("      name: github-pages\n", "      name: repo-sign\n")
+        self.assertNotEqual(signing_reach_violations(workflows | {PAGES.name: moved}), [])
+
+
 class RepoEnvironmentTests(unittest.TestCase):
     SCRIPT = ROOT / "scripts/repo/check-environment.sh"
 
@@ -870,7 +1075,7 @@ class WorkflowTests(unittest.TestCase):
     # not these workflows, decides which repositories may use their own runners.
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
-        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH, PAGES})
+        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH, PAGES, REHEARSE})
         for path, runners in ((CI, [runner] * 2),
                               (PREVIEW, ["ubuntu-24.04", "${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3),
                               (PACKAGE, [runner])):
@@ -882,7 +1087,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|id-token:|:[ \t]*write\b")
 
     def test_public_workflows_do_not_name_the_runner_pool(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES):
+        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES, REHEARSE):
             with self.subTest(workflow=path.name):
                 text = path.read_text()
                 self.assertNotRegex(text, r"(?m)^ +runs-on:[ \t]*\[")
@@ -2074,7 +2279,7 @@ esac
                 self.assertEqual(args.args, (timezone.utc,))
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES, BUILD, VERIFY, RESTORE):
+        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES, REHEARSE, BUILD, VERIFY, RESTORE):
             with self.subTest(file=path.name):
                 text = path.read_text()
                 for uses in re.findall(r"(?m)^ +(?:- )?uses: (\S+)", text):

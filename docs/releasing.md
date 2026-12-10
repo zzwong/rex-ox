@@ -524,6 +524,132 @@ carries this workflow. A release runs `pages.yml` as it is at the tag's
 commit. Older versions of the workflow deploy only the installer, with no
 approval, and that deployment removes `apt/` and `rpm/` from the site.
 
+### Rehearse the repositories
+
+**Rehearse the package repositories** builds and signs the repository the
+way **Publish installer to GitHub Pages** does, with a key it creates for
+the run and then discards. It never deploys. It runs only when you
+dispatch it. Any branch works, so you can rehearse a change to
+`scripts/repo/` before merging it:
+
+```sh
+gh workflow run repo-rehearse.yml --repo zzwong/rex-ox --ref main
+```
+
+The `rehearse` job selects and downloads the same releases as `stage`,
+verifies them with pinned Cosign and builds the `apt/` and `rpm/` trees.
+`scripts/test-workflows.py` requires those steps to match `pages.yml`
+line for line, except that the site gets the throwaway certificate. The
+job then signs `Release` and both `repomd.xml` files with
+`sign-repo.py --test-key`, deletes the secret subkey and verifies the
+signatures on the site.
+
+The workflow cannot reach `repo-sign` or `REPO_SIGNING_SUBKEY`. It has
+no `environment:`, names no secret, and both jobs have only
+`contents: read`. The same test checks this and that, across all
+workflows, only the signing job in `pages.yml` names the environment or
+the secret.
+
+The job uploads the signed site as the `repo-rehearsal-<attempt>`
+artifact, kept for five days. It holds `apt/`, `rpm/`, `install.sh`,
+`index.html`, the setup files and the throwaway public certificate as
+`rex-ox-archive-key.asc`. The job summary shows the file table that
+`stage` shows, and the throwaway fingerprint.
+
+The `upgrades` job then runs the container matrix on native x86-64 and
+AArch64 runners, once with synthetic packages and once with the rehearsed
+site. Its summary holds both result tables.
+
+The rehearsal serves only published releases. It cannot add an unpublished
+candidate from **Linux release candidate**, because the rehearsal proofs of
+a candidate are not production proofs and `build-repo.py` refuses them. The
+upgrade cases therefore use synthetic packages.
+
+### Test enrolment and upgrades in containers
+
+`scripts/test-repo-upgrades.py` serves a signed repository on loopback and
+runs `apt` and `dnf` against it in rootless Podman containers of
+Debian 13, Ubuntu 24.04 and Fedora 44, for your machine's architecture.
+The images are pinned by digest, to the same digests the package checks
+use. You need rootless Podman, GnuPG and network access to pull the
+images. Run it from the root of a clone:
+
+```sh
+python3 -I -B scripts/test-repo-upgrades.py
+```
+
+By default it builds two generations of the repository from synthetic
+packages with no dependencies, versions 9.1.0 and 9.2.0. It uses
+`build-repo.py` with only the Cosign calls stubbed, as the offline tests
+do, and signs with `sign-repo.py --test-key`. The DNF metadata points at
+the local server instead of GitHub Releases. Building needs `dpkg-deb`,
+`rpmbuild` and `createrepo_c`. Without them, the script builds in the
+pinned Fedora image, which installs them from the Fedora mirrors. The test
+containers use no distribution mirror.
+
+Each case starts a new container, copies in the committed
+`rex-ox.sources` or `rex-ox.repo` with the URL changed to the local
+server, and puts the key in `/etc/apt/keyrings` or `/etc/pki/rpm-gpg`.
+The cases check that:
+
+- A fresh enrolment installs 9.1.0, and `apt-get upgrade` or
+  `dnf upgrade` then installs 9.2.0.
+- `apt-get update` and `dnf makecache` succeed with signature checks on.
+- The client refuses the repository when it pins another key, when
+  `InRelease` or `repomd.xml` was edited after signing, when `Packages`
+  or `primary.xml` was edited, and when the signatures are missing.
+- The install fails when a package answers 404 or its bytes were edited.
+- When every package URL answers with a 302 redirect to another path,
+  both clients follow it and install, and they refuse an edited package
+  at the redirect target.
+- `apt` refuses a `Release` dated a year ahead.
+- After the client has seen 9.2.0, serving the older, correctly signed
+  generation does not downgrade it. The repository has no `Valid-Until`,
+  so neither client refuses the older index. `apt` keeps its newer
+  index without an error. `dnf` accepts the older metadata and
+  `dnf upgrade` keeps 9.2.0, but `dnf distro-sync` would downgrade.
+
+Fedora sets `skip_if_unavailable=True`, which lets `dnf makecache` skip
+a repository it cannot verify and exit 0. Every `dnf` command in the
+cases passes `--setopt=rex-ox.skip_if_unavailable=False`, so a bad or
+missing signature fails `dnf makecache`, and the cases check its exit
+status and the reason it prints.
+
+The redirect cases use an HTTP 302 on the same loopback server. They do
+not cover a redirect to another host over HTTPS, as GitHub Releases sends.
+Only `dnf` in the `--tree` mode below follows that kind of redirect, when
+it downloads the RPMs from GitHub Releases.
+
+The script prints a table of cases by distribution and exits non-zero if
+any case fails. `--distro` limits the run to one distribution,
+`--results FILE` also writes the table to a file, and `--keep` keeps the
+case logs.
+
+To test a rehearsed site with the real packages, download the artifact of
+a rehearsal run into a new directory and pass it with `--tree`:
+
+```sh
+gh run download "$run" --repo zzwong/rex-ox \
+    --name repo-rehearsal-1 --dir "$site"
+python3 -I -B scripts/test-repo-upgrades.py --tree "$site"
+```
+
+This runs the enrolment, install, signature and package cases against the
+releases in the site. The containers install dependencies from their
+distribution mirrors. `dnf` downloads the RPMs from GitHub Releases, as
+the published repository directs, so the 404, edited-package and redirect
+cases run for `apt` only. Upgrades from a real release need two
+published releases at or above `floor`.
+
+`scripts/check.sh` runs the offline tests: `scripts/test-package-repo.py`
+covers the server, the edits and the case list of the container script, and
+`scripts/test-workflows.py` covers the rehearsal workflow. CI does not
+run the container matrix. It runs only in a dispatched rehearsal or on
+your machine.
+
+The cases were checked with apt 3.0.4 on Debian 13, apt 2.8.4 on Ubuntu
+24.04 and dnf5 5.4.6 on Fedora 44, all on x86-64.
+
 ### Set up the repo-sign environment
 
 Create the environment before the key ceremony, because the subkey secret

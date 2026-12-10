@@ -22,6 +22,8 @@ import time
 import stat
 import unittest
 from unittest.mock import patch
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ElementTree
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
@@ -42,6 +44,9 @@ def load(name):
 build = load("build-repo")
 sign = load("sign-repo")
 artifact = load("artifact")
+_spec = importlib.util.spec_from_file_location("test_repo_upgrades", SCRIPTS / "test-repo-upgrades.py")
+upgrades = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(upgrades)
 
 CONFIG = {"schema": 1, "floor": "v1.2.0", "keep": 3, "withdrawn": [], "archive_key_fingerprint": None}
 COMMIT = "c" * 40
@@ -167,6 +172,77 @@ build.main()
 """
 
 
+def sigstore_stubs(record=None):
+    """The release_verify functions the offline tests replace: the Cosign calls and the claims they would return.
+
+    Manifest parsing, the trust root pin and the package digest checks still
+    run. record, if given, collects the manifest path of each stubbed Cosign call.
+    """
+    def verify_blob(*args, **kwargs):
+        if record is not None:
+            record.append(args[0])
+
+    return (("_require_blob_proof", lambda proof: {}), ("_verify_blob_signature", verify_blob),
+            ("production_commit", lambda proof, tag: COMMIT), ("check_expiry", lambda expires: None))
+
+
+def write_stage(stage, plan, packages, *, real=("deb", "rpm")):
+    """Write plan.json and the plan's downloads; kinds not in real get placeholder bytes."""
+    stage = Path(stage)
+    stage.mkdir()
+    (stage / "plan.json").write_text(json.dumps(plan, indent=2))
+    for tag in plan["downloads"]:
+        (stage / tag).mkdir()
+        for kind, arch, package, manifest in build.package_assets(tag, build.release_kinds(plan, tag)):
+            if kind in real:
+                deb_arch = release_manifest.DEB_ARCH[arch]
+                source = packages.deb(tag[1:], deb_arch) if kind == "deb" else packages.rpm(tag[1:], arch)
+                shutil.copyfile(source, stage / tag / package)
+            else:
+                (stage / tag / package).write_bytes(f"synthetic {package}".encode())
+        write_manifests(stage, tag, build.release_kinds(plan, tag))
+    return stage
+
+
+def write_manifests(stage, tag, kinds):
+    version = tag[1:]
+    for arch, deb_arch in build.TARGETS:
+        tarball = sha256(f"synthetic tarball {arch}".encode())
+        if "deb" in kinds:
+            package = stage / tag / release_manifest._deb_asset_name(version, deb_arch)
+            data = release_manifest.encode_deb_manifest(
+                version=version, arch=deb_arch, commit=COMMIT, tar_sha256=tarball,
+                sha256=sha256(package.read_bytes()), min_glibc="2.17")
+            (stage / tag / release_manifest.deb_manifest_name(version, deb_arch)).write_bytes(data)
+        if "rpm" in kinds:
+            package = stage / tag / release_manifest._asset_name("rpm", version, arch)
+            data = release_manifest.encode_manifest(
+                version=version, arch=arch, commit=COMMIT, min_glibc="2.17",
+                digests={"tar": tarball, "rpm": sha256(package.read_bytes())})
+            (stage / tag / release_manifest.manifest_name(version, arch)).write_bytes(data)
+    for manifest in (stage / tag).glob("*manifest-v1.json"):
+        (stage / tag / (manifest.name + build.PROOF_SUFFIX)).write_text("{}\n")
+
+
+def make_test_key(home, uid):
+    """Create a throwaway archive key shaped like the real one: a certifying primary and a signing subkey.
+
+    Returns (armored certificate, primary fingerprint, armored subkey-only
+    secret export, armored full secret export). home must be a new private
+    directory; the caller stops its agent.
+    """
+    gpg = ["gpg", "--homedir", str(home), "--batch", "--pinentry-mode", "loopback", "--passphrase", ""]
+    subprocess.run([*gpg, "--quick-gen-key", uid, "ed25519", "cert", "never"], check=True, capture_output=True)
+    listing = subprocess.run([*gpg, "--with-colons", "--list-keys"], check=True, capture_output=True, text=True)
+    fingerprint = next(line.split(":")[9] for line in listing.stdout.splitlines() if line.startswith("fpr"))
+    subprocess.run([*gpg, "--quick-add-key", fingerprint, "ed25519", "sign", "never"], check=True,
+                   capture_output=True)
+    certificate = subprocess.run([*gpg, "--armor", "--export", fingerprint], check=True, capture_output=True).stdout
+    subkeys, full = (subprocess.run([*gpg, "--armor", export, fingerprint], check=True, capture_output=True).stdout
+                     for export in ("--export-secret-subkeys", "--export-secret-keys"))
+    return certificate, fingerprint, subkeys, full
+
+
 class Fixture(unittest.TestCase):
     """A private scratch directory that also receives the tools' temporary files.
 
@@ -186,10 +262,7 @@ class Fixture(unittest.TestCase):
         self.scratch.mkdir()
         self.enterContext(patch.object(tempfile, "tempdir", str(self.scratch)))
         self.cosign_calls = []
-        for name, value in (("_require_blob_proof", lambda proof: {}),
-                            ("_verify_blob_signature", lambda *args, **kwargs: self.cosign_calls.append(args[0])),
-                            ("production_commit", lambda proof, tag: COMMIT),
-                            ("check_expiry", lambda expires: None)):
+        for name, value in sigstore_stubs(self.cosign_calls):
             self.enterContext(patch.object(release_verify, name, value))
         self.trust = {"trusted_root": build.TRUSTED_ROOT.read_bytes(), "cosign": Path("/nonexistent/cosign")}
 
@@ -198,41 +271,12 @@ class Fixture(unittest.TestCase):
 
     def stage(self, plan, *, real=("deb", "rpm"), name="stage"):
         """Write plan.json and the plan's downloads; kinds not in real get placeholder bytes."""
-        stage = self.root / name
-        stage.mkdir()
-        (stage / "plan.json").write_text(json.dumps(plan, indent=2))
+        stage = write_stage(self.root / name, plan, self.packages, real=real)
         for tag, names in plan["downloads"].items():
-            (stage / tag).mkdir()
-            for kind, arch, package, manifest in build.package_assets(tag, build.release_kinds(plan, tag)):
-                if kind in real:
-                    deb_arch = release_manifest.DEB_ARCH[arch]
-                    source = self.packages.deb(tag[1:], deb_arch) if kind == "deb" else self.packages.rpm(tag[1:], arch)
-                    shutil.copyfile(source, stage / tag / package)
-                else:
-                    (stage / tag / package).write_bytes(f"synthetic {package}".encode())
-            self.write_manifests(stage, tag, build.release_kinds(plan, tag))
             self.assertEqual(sorted(path.name for path in (stage / tag).iterdir()), names)
         return stage
 
-    @staticmethod
-    def write_manifests(stage, tag, kinds):
-        version = tag[1:]
-        for arch, deb_arch in build.TARGETS:
-            tarball = sha256(f"synthetic tarball {arch}".encode())
-            if "deb" in kinds:
-                package = stage / tag / release_manifest._deb_asset_name(version, deb_arch)
-                data = release_manifest.encode_deb_manifest(
-                    version=version, arch=deb_arch, commit=COMMIT, tar_sha256=tarball,
-                    sha256=sha256(package.read_bytes()), min_glibc="2.17")
-                (stage / tag / release_manifest.deb_manifest_name(version, deb_arch)).write_bytes(data)
-            if "rpm" in kinds:
-                package = stage / tag / release_manifest._asset_name("rpm", version, arch)
-                data = release_manifest.encode_manifest(
-                    version=version, arch=arch, commit=COMMIT, min_glibc="2.17",
-                    digests={"tar": tarball, "rpm": sha256(package.read_bytes())})
-                (stage / tag / release_manifest.manifest_name(version, arch)).write_bytes(data)
-        for manifest in (stage / tag).glob("*manifest-v1.json"):
-            (stage / tag / (manifest.name + build.PROOF_SUFFIX)).write_text("{}\n")
+    write_manifests = staticmethod(write_manifests)
 
     def verified(self, stage, plan):
         private = Path(tempfile.mkdtemp(prefix="private-", dir=self.root))
@@ -892,18 +936,9 @@ class SigningTests(Fixture):
             home.mkdir(mode=0o700)
             cls.addClassCleanup(subprocess.run, ["gpgconf", "--homedir", str(home), "--kill", "all"],
                                 capture_output=True)
-            gpg = ["gpg", "--homedir", str(home), "--batch", "--pinentry-mode", "loopback", "--passphrase", ""]
-            subprocess.run([*gpg, "--quick-gen-key", uid, "ed25519", "cert", "never"], check=True, capture_output=True)
-            listing = subprocess.run([*gpg, "--with-colons", "--list-keys"], check=True, capture_output=True, text=True)
-            fingerprint = next(line.split(":")[9] for line in listing.stdout.splitlines() if line.startswith("fpr"))
-            subprocess.run([*gpg, "--quick-add-key", fingerprint, "ed25519", "sign", "never"], check=True,
-                           capture_output=True)
+            exported, fingerprint, subkeys, full = make_test_key(home, uid)
             certificate = cls.class_root / f"{name}.asc"
-            certificate.write_bytes(subprocess.run([*gpg, "--armor", "--export", fingerprint], check=True,
-                                                   capture_output=True).stdout)
-            subkeys, full = (subprocess.run([*gpg, "--armor", export, fingerprint], check=True,
-                                            capture_output=True).stdout
-                             for export in ("--export-secret-subkeys", "--export-secret-keys"))
+            certificate.write_bytes(exported)
             cls.keys[name] = (certificate, fingerprint, subkeys, full)
 
     def setUp(self):
@@ -1074,6 +1109,205 @@ class SigningTests(Fixture):
         else:
             self.assertEqual(fingerprint_result.returncode, 0, fingerprint_result.stderr)
             self.assertEqual(fingerprint_result.stdout, build.load_config()["archive_key_fingerprint"] + "\n")
+
+
+class UpgradeHarnessTests(unittest.TestCase):
+    """The parts of scripts/test-repo-upgrades.py that need no containers."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_images_are_the_pins_the_package_checks_use(self):
+        qualify = (SCRIPTS / "qualify-linux-deb.sh").read_text()
+        hosted = (SCRIPTS / "release/build-hosted.sh").read_text()
+        for arch, label in (("x86_64", "x86_64:amd64"), ("aarch64", "aarch64:arm64")):
+            deb = qualify.split(f"    {label})\n", 1)[1].split(";;", 1)[0]
+            rpm = hosted.split(f"    {arch})\n", 1)[1].split(";;", 1)[0]
+            with self.subTest(arch=arch):
+                self.assertEqual(upgrades.IMAGES[arch], {
+                    "debian-13": re.search(r"debian=(\S+)", deb).group(1),
+                    "ubuntu-24.04": re.search(r"ubuntu=(\S+)", deb).group(1),
+                    "fedora-44": re.search(r"fedora=(\S+)", rpm).group(1)})
+                for image in upgrades.IMAGES[arch].values():
+                    self.assertRegex(image, r"^docker\.io/library/\w+@sha256:[0-9a-f]{64}$")
+
+    def get(self, server, path):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(server.url + path, timeout=10) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            error.close()
+            return error.code, b""
+
+    def test_server_serves_the_tree_with_faults_and_redirects(self):
+        tree, assets = self.root / "tree", self.root / "assets"
+        deb = tree / "apt/pool/main/r/rex-ox/rex-ox_9.2.0-1_amd64.deb"
+        rpm = assets / "v9.2.0/rex-ox-9.2.0-1.x86_64.rpm"
+        for path, data in ((tree / "apt/dists/stable/Release", b"Release\n"), (deb, b"synthetic deb"),
+                           (rpm, b"synthetic rpm"), (self.root / "outside", b"private")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (tree / "link").symlink_to(self.root / "outside")
+        with upgrades.RepoServer() as server:
+            server.configure(tree, assets=assets)
+            self.assertEqual(self.get(server, "/apt/dists/stable/Release"), (200, b"Release\n"))
+            self.assertEqual(self.get(server, "/releases/download/v9.2.0/rex-ox-9.2.0-1.x86_64.rpm"),
+                             (200, b"synthetic rpm"))
+            for path in ("/link", "/apt/../outside", "/apt/%2e%2e/outside", "/apt", "/missing"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.get(server, path)[0], 404)
+            pool = "/apt/pool/main/r/rex-ox/rex-ox_9.2.0-1_amd64.deb"
+            server.configure(tree, missing=("/apt/pool/*.deb",))
+            self.assertEqual(self.get(server, pool)[0], 404)
+            server.configure(tree, edited=("/apt/pool/*.deb",))
+            self.assertEqual(self.get(server, pool), (200, b"synthetic dec"))
+            server.configure(tree, assets=assets, redirect=True)
+            self.assertEqual(self.get(server, pool), (200, b"synthetic deb"))
+            self.assertEqual(self.get(server, "/releases/download/v9.2.0/rex-ox-9.2.0-1.x86_64.rpm"),
+                             (200, b"synthetic rpm"))
+            self.assertEqual(self.get(server, "/apt/dists/stable/Release"), (200, b"Release\n"))
+            self.assertEqual(server.requests(), [
+                ("GET", pool, 302), ("GET", f"/redirected{pool}", 200),
+                ("GET", "/releases/download/v9.2.0/rex-ox-9.2.0-1.x86_64.rpm", 302),
+                ("GET", "/redirected/releases/download/v9.2.0/rex-ox-9.2.0-1.x86_64.rpm", 200),
+                ("GET", "/apt/dists/stable/Release", 200)])
+            server.configure(tree, redirect=True, edited=("/redirected/*",))
+            self.assertEqual(self.get(server, pool), (200, b"synthetic dec"))
+
+    def synthetic_tree(self):
+        tree = self.root / "new"
+        packages = ("Package: rex-ox\nVersion: 9.2.0-1\nFilename: pool/main/r/rex-ox/rex-ox_9.2.0-1_amd64.deb\n"
+                    f"SHA256: {'a' * 64}\n").encode()
+        release = (f"Origin: Rex Ox\nSHA256:\n {'b' * 64} {len(packages):>16} main/binary-amd64/Packages\n").encode()
+        repomd = (b'<?xml version="1.0"?>\n<repomd xmlns="http://linux.duke.edu/metadata/repo">\n'
+                  b"  <revision>1770026400</revision>\n  <data type=\"primary\">\n"
+                  b'    <location href="repodata/0f-primary.xml.zst"/>\n  </data>\n</repomd>\n')
+        files = {
+            "apt/dists/stable/Release": release,
+            "apt/dists/stable/InRelease": b"-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n" + release
+            + b"-----BEGIN PGP SIGNATURE-----\nsynthetic\n-----END PGP SIGNATURE-----\n",
+            "apt/dists/stable/Release.gpg": b"synthetic signature\n",
+            "apt/dists/stable/main/binary-amd64/Packages": packages,
+            "apt/dists/stable/main/binary-amd64/Packages.gz": build.gzip_stored(packages),
+            f"apt/dists/stable/main/binary-amd64/by-hash/SHA256/{sha256(packages)}": packages,
+            f"apt/dists/stable/main/binary-amd64/by-hash/SHA256/{sha256(build.gzip_stored(packages))}":
+                build.gzip_stored(packages),
+            f"apt/dists/stable/main/binary-amd64/by-hash/SHA256/{'c' * 64}": b"previous generation\n",
+        }
+        for arch in ("x86_64", "aarch64"):
+            files[f"rpm/{arch}/repodata/repomd.xml"] = repomd
+            files[f"rpm/{arch}/repodata/repomd.xml.asc"] = b"synthetic signature\n"
+            files[f"rpm/{arch}/repodata/0f-primary.xml.zst"] = b"synthetic primary"
+        for path, data in files.items():
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_bytes(data)
+        return tree, files
+
+    def test_each_variant_changes_only_its_files_and_keeps_their_size(self):
+        tree, files = self.synthetic_tree()
+        trees = upgrades.prepare_variants(self.root, gzip_stored=build.gzip_stored)
+        # Variants are hard-linked copies; editing one never reaches the original.
+        self.assertEqual(self.tree(tree), files)
+        expected = {
+            "tampered-release": {"apt/dists/stable/Release", "apt/dists/stable/InRelease"},
+            "tampered-packages": {path for path in files if "/binary-amd64/" in path and "c" * 64 not in path},
+            "tampered-repomd": {f"rpm/{arch}/repodata/repomd.xml" for arch in ("x86_64", "aarch64")},
+            "tampered-primary": {f"rpm/{arch}/repodata/0f-primary.xml.zst" for arch in ("x86_64", "aarch64")},
+        }
+        for name, changed in expected.items():
+            variant = self.tree(trees[name])
+            with self.subTest(name):
+                self.assertEqual(variant.keys(), files.keys())
+                self.assertEqual({path for path in files if variant[path] != files[path]}, changed)
+                for path in changed:
+                    self.assertEqual(len(variant[path]), len(files[path]))
+        self.assertEqual(set(self.tree(trees["unsigned"])), set(files) - set(upgrades.SIGNATURES))
+        edited = self.tree(trees["tampered-packages"])
+        packages = "apt/dists/stable/main/binary-amd64/Packages"
+        self.assertEqual(gzip.decompress(edited[packages + ".gz"]), edited[packages])
+        self.assertEqual(edited[packages].replace(b"SHA256: 0", b"SHA256: a"), files[packages])
+        release = self.tree(trees["tampered-release"])["apt/dists/stable/Release"]
+        self.assertEqual(release.replace(b"\n 0", b"\n b"), files["apt/dists/stable/Release"])
+        self.assertIn(release, self.tree(trees["tampered-release"])["apt/dists/stable/InRelease"])
+        self.assertIn(b"<revision>0770026400</revision>",
+                      self.tree(trees["tampered-repomd"])["rpm/x86_64/repodata/repomd.xml"])
+        self.assertEqual(upgrades.served_version(tree, "amd64"), "9.2.0-1")
+
+    def test_digit_and_byte_edits_refuse_what_they_cannot_change(self):
+        self.assertEqual(upgrades.flip_hex_digit(b"SHA256: 0a", b"SHA256: "), b"SHA256: 1a")
+        with self.assertRaisesRegex(ValueError, "No hexadecimal digit"):
+            upgrades.flip_hex_digit(b"SHA256: zz", b"SHA256: ")
+        with self.assertRaisesRegex(ValueError, "No hexadecimal digit"):
+            upgrades.flip_hex_digit(b"nothing", b"SHA256: ")
+        self.assertEqual(upgrades.flip_last_byte(b"abc"), b"abb")
+        with self.assertRaises(ValueError):
+            upgrades.flip_last_byte(b"")
+
+    @staticmethod
+    def tree(root):
+        return {path: (Path(root) / path).read_bytes() for path in build.tree_files(root)}
+
+    def test_client_files_are_the_committed_files_pointed_at_the_server(self):
+        url = "http://127.0.0.1:8123"
+        for name in ("rex-ox.sources", "rex-ox.repo"):
+            committed = (ROOT / "packaging/repo" / name).read_text()
+            rewritten = upgrades.rewrite_url(committed, url)
+            with self.subTest(name):
+                self.assertEqual(rewritten.replace(url, PAGES_URL), committed)
+                self.assertNotIn(PAGES_URL, rewritten)
+        with self.assertRaisesRegex(ValueError, "Pages URL once"):
+            upgrades.rewrite_url("baseurl=https://example.invalid/rpm\n", url)
+
+    def test_cases_cover_each_mode(self):
+        every = list(upgrades.CASE_LABELS)
+        trees = {"old", "new", "future", "tampered-release", "tampered-packages", "tampered-repomd",
+                 "tampered-primary", "unsigned"}
+        synthetic = {"version_old": "9.1.0-1", "version_new": "9.2.0-1", "trees": trees, "mirrors": False,
+                     "assets": self.root}
+        rehearsed = {"version_old": None, "version_new": "1.2.0-1", "trees": trees - {"old", "future"},
+                     "mirrors": True, "assets": None}
+        one_generation = {"upgrade", "replay", "future"}
+        packages = {"missing-package", "edited-package", "redirect", "redirect-edited"}
+        for family, options, names in (
+                ("apt", synthetic, every), ("dnf", synthetic, [name for name in every if name != "future"]),
+                ("apt", rehearsed, [name for name in every if name not in one_generation]),
+                ("dnf", rehearsed, [name for name in every if name not in one_generation | packages])):
+            found = upgrades.cases(family, **options)
+            with self.subTest(family=family, mirrors=options["mirrors"]):
+                self.assertEqual([case.name for case in found], names)
+                for case in found:
+                    for step in case.steps:
+                        self.assertIn(step.serve["tree"], options["trees"])
+                        if not step.succeed:
+                            self.assertTrue(step.output, case.name)
+                        removes_mirrors = "rm -f /etc/apt/sources.list" in step.command or "-delete" in step.command
+                        self.assertEqual(removes_mirrors, not options["mirrors"] and "cp /harness/" in step.command)
+                        # Every dnf call turns Fedora's skip_if_unavailable off for the repository.
+                        for call in re.findall(r"(?m)(?:^|\| )dnf .*", step.command):
+                            self.assertIn("--setopt=rex-ox.skip_if_unavailable=False", call)
+                replay = [case for case in found if case.name == "replay"]
+                for case in replay:
+                    # The refresh after the older generation is served must itself succeed.
+                    self.assertTrue(case.steps[1].command.startswith("set -eu\n"))
+                    self.assertTrue(case.steps[1].succeed)
+
+    def test_steps_check_exit_status_output_and_requests(self):
+        step = upgrades.Step({"tree": "new"}, "true", False, r"Hash Sum mismatch", r"^GET /redirected/\S+ 200$")
+        log = [("GET", "/redirected/apt/pool/a.deb", 200)]
+        self.assertIsNone(upgrades.check_step(step, 100, "E: Hash Sum mismatch", log))
+        self.assertEqual(upgrades.check_step(step, 0, "E: Hash Sum mismatch", log), "succeeded but should have failed")
+        self.assertRegex(upgrades.check_step(step, 100, "E: 404", log), "output does not match")
+        self.assertRegex(upgrades.check_step(step, 100, "E: Hash Sum mismatch", log[:0]), "no request matches")
+        self.assertEqual(upgrades.check_step(step._replace(succeed=True), 1, "", log), "exited 1")
+        self.assertEqual(upgrades.check_step(step, None, "timed out after 9 seconds", log), "timed out after 9 seconds")
+        table = upgrades.format_table({("install", "debian-13"): "pass", ("future", "debian-13"): "FAIL"},
+                                      ["debian-13", "fedora-44"])
+        self.assertEqual(table.splitlines(), [
+            "| case                        | debian-13 | fedora-44 |",
+            "| --------------------------- | --------- | --------- |",
+            "| fresh enrolment and install | pass      | n/a       |",
+            "| Release Date in the future  | FAIL      | n/a       |"])
 
 
 if __name__ == "__main__":
