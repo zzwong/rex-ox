@@ -290,7 +290,6 @@ cp -R "$here/packaging/linux/icons" "$repo/packaging/linux/"
 legacy_svg="$here/scripts/fixtures/legacy-rex-ox.svg"
 old_icons="$scratch/data/icons/hicolor/scalable/apps"
 install -Dm644 "$legacy_svg" "$old_icons/$app.svg"
-install -Dm644 "$legacy_svg" "$old_icons/io.github.zzwong.RexLinux.svg"
 install_local() {
     HOME="$scratch" XDG_DATA_HOME="$1" CARGO_INSTALL_ROOT="$1 cargo root" sh "$repo/scripts/install-local.sh" >"$scratch/install.out" 2>&1
 }
@@ -318,18 +317,13 @@ for size in 16 24 32 48 64 128 256 512; do
         cmp "$repo/packaging/linux/$icon" "$scratch/data/$icon"
 done
 check "install-local removes the old RexOx SVG" test ! -e "$old_icons/$app.svg"
-check "install-local removes the old RexLinux SVG" test ! -e "$old_icons/io.github.zzwong.RexLinux.svg"
 
 custom_data="$scratch/custom-data"
 custom_icons="$custom_data/icons/hicolor/scalable/apps"
 printf '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>\n' > "$scratch/custom.svg"
 install -Dm644 "$scratch/custom.svg" "$custom_icons/$app.svg"
-cp "$legacy_svg" "$scratch/modified.svg"
-printf '<!-- customized -->\n' >> "$scratch/modified.svg"
-cp "$scratch/modified.svg" "$custom_icons/io.github.zzwong.RexLinux.svg"
 check "install-local succeeds with custom SVGs" install_local "$custom_data"
 check "install-local keeps a custom RexOx SVG on first install" cmp "$scratch/custom.svg" "$custom_icons/$app.svg"
-check "install-local keeps a modified RexLinux SVG" cmp "$scratch/modified.svg" "$custom_icons/io.github.zzwong.RexLinux.svg"
 check "install-local reports preserved icons in one line" \
     test "$(grep '^note: kept custom icons' "$scratch/install.out")" = "note: kept custom icons in $custom_data/icons/hicolor"
 

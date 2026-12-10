@@ -36,7 +36,7 @@ def install(bin_dir, data_dir):
         entry.write(launcher)
         entry.flush()
         subprocess.run(["install", "-DTm644", "--", entry.name, data_dir / ownership.DESKTOP], check=True)
-    ownership.finish_desktop(data_dir, ownership.APP_ID, ownership.OLD_APP_ID)
+    ownership.finish_desktop(data_dir, ownership.APP_ID)
     ownership.record(bin_dir, data_dir, version)
     print("installed rex-gui and rex-tui")
 
