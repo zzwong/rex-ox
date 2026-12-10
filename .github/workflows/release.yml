@@ -6,9 +6,8 @@ on:
       qualification:
         description: Package check to run on this branch
         type: choice
-        default: preview
+        default: release-build
         options:
-          - preview
           - native-arm
           - fedora-runtime
           - debian-runtime
@@ -35,10 +34,6 @@ jobs:
         run: |
           echo '::error::A published release tag is only supported with nixos-desktop. Clear the tag or select nixos-desktop.'
           exit 1
-
-  package-x86_64:
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'preview' && inputs.release_tag == ''
-    uses: ./.github/workflows/package-linux.yml
 
   release-build:
     name: Release build dry run (${{ matrix.arch }})

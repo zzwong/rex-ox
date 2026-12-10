@@ -46,7 +46,6 @@ run_step() {
         ci-script-test) sh scripts/test-ci.sh ;;
         release-script-test|release-script-test:core)
             for script in scripts/release/*.sh; do bash -n "$script"; done
-            python3 -I -B scripts/test-package-cache.py
             python3 -I -B scripts/test-release-manifest.py
             python3 -I -B scripts/test-release-proof-prereqs.py
             python3 -I -B scripts/test-update-feed.py
@@ -85,7 +84,6 @@ run_step() {
             ;;
         package-repo-test) python3 -I -B scripts/test-package-repo.py ;;
         release-installer-drift) check_release_installer ;;
-        native-cache-test) sh scripts/test-native-release-cache.sh ;;
         signed-install) sh scripts/test-signed-install.sh ;;
         release-proof-historical) python3 -I -B scripts/test-release-proof.py --historical ;;
         nix-inputs) python3 -I -B scripts/test-release-proof.py -- NixInputTests ;;
@@ -182,7 +180,7 @@ run_local() {
                 release_steps+=(release-generations:generations release-generations:enrollment)
             fi
         fi
-        for step in lab-tests build-cache-test ci-script-test "${release_steps[@]}" native-cache-test \
+        for step in lab-tests build-cache-test ci-script-test "${release_steps[@]}" \
             signed-install package-repo-test python-types linux-notices; do
             start_check "$step"
         done

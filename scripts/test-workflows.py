@@ -24,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / ".github/workflows"
 CI = PUBLIC / "ci.yml"
 PREVIEW = PUBLIC / "release.yml"
-PACKAGE = PUBLIC / "package-linux.yml"
 DISPATCH = PUBLIC / "release-linux.yml"
 PAGES = PUBLIC / "pages.yml"
 BUILD = ROOT / ".github/actions/build-release/action.yml"
@@ -870,63 +869,35 @@ class WorkflowTests(unittest.TestCase):
     # not these workflows, decides which repositories may use their own runners.
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
-        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, PACKAGE, DISPATCH, PAGES})
+        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, DISPATCH, PAGES})
         for path, runners in ((CI, [runner] * 2),
-                              (PREVIEW, ["ubuntu-24.04", "${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3),
-                              (PACKAGE, [runner])):
+                              (PREVIEW, ["ubuntu-24.04", "${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3)):
             text = path.read_text()
             with self.subTest(workflow=path.name):
                 self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
-                self.assertEqual(re.findall(r"^    uses: (.+)$", text, re.M),
-                                 ["./.github/workflows/package-linux.yml"] if path == PREVIEW else [])
+                self.assertEqual(re.findall(r"^    uses: (.+)$", text, re.M), [])
                 self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|id-token:|:[ \t]*write\b")
 
     def test_public_workflows_do_not_name_the_runner_pool(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES):
+        for path in (CI, PREVIEW, DISPATCH, PAGES):
             with self.subTest(workflow=path.name):
                 text = path.read_text()
                 self.assertNotRegex(text, r"(?m)^ +runs-on:[ \t]*\[")
                 self.assertNotIn("self-hosted", text)
                 self.assertNotIn("rex-ox-lab-", text)
 
-    def test_hosted_package_preview_is_manual_only(self):
-        triggers = PREVIEW.read_text().split("permissions:", 1)[0]
-        self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["workflow_dispatch"])
-        self.assertIn("    tags: ['v*', 'rehearsal-linux-*']", CI.read_text())
-        for tag in ("v1.2.3", "rehearsal-linux-321"):
-            result = run(['bash', str(ROOT / 'scripts/ci.sh'), 'scope'],
-                         {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': f'refs/tags/{tag}'},
-                         inherit=True, capture_output=True, text=True, check=True).stdout
-            self.assertEqual(result, 'code=true\ndeps=true\nscope=full\nreplay=true\n')
-        text = PACKAGE.read_text()
-        job, steps = text.split("    steps:\n", 1)
-        self.assertIn("  workflow_call:\n", job)
-        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'", job)
-        self.assertNotRegex(job, r"pull_request|'push'|'schedule'|seed-only")
-        self.assertIn("'native-release-main-writer'", job)
-        self.assertIn("cancel-in-progress: false", job)
-        self.assertIn("PACKAGE_CACHE_MODE: hosted-preview", job)
-        restore = steps.split("id: restore-native", 1)[1].split("      - name:", 1)[0]
-        self.assertNotIn("restore-keys:", restore)
-        prune = steps.split("id: prune-native", 1)[1].split("      - name:", 1)[0]
-        self.assertIn("github.ref == 'refs/heads/main'", prune)
-        self.assertIn("steps.package.outcome == 'success'", prune)
-        self.assertIn("steps.smoke.outcome == 'success' && steps.smoke-rpm.outcome == 'success'", prune)
-        self.assertIn("scripts/native-release-cache.sh prune", prune)
-        self.assertIn("if: steps.prune-native.outcome == 'success'", steps)
-
     def test_manual_package_qualification_selectors_and_permissions(self):
         text = PREVIEW.read_text()
         triggers, jobs = text.split("\njobs:\n", 1)
         self.assertEqual(re.findall(r"^      (\w+):$", triggers, re.M), ["qualification", "release_tag"])
-        self.assertIn("        type: choice\n        default: preview\n", triggers)
+        self.assertIn("        type: choice\n        default: release-build\n", triggers)
         self.assertRegex(triggers, r"(?m)^      release_tag:\n        description: .+\n        type: string\n        required: false$")
         self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M),
-                         ["preview", "native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop", "release-build"])
+                         ["native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop", "release-build"])
         self.assertIn("\npermissions:\n  contents: read\n  actions: read\n", triggers)
         sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
         jobs = dict(zip(sections[1::2], sections[2::2], strict=True))
-        self.assertEqual(set(jobs), {"reject-release-tag", "package-x86_64", "native-arm", "fedora-runtime",
+        self.assertEqual(set(jobs), {"reject-release-tag", "native-arm", "fedora-runtime",
                                      "debian-runtime", "nixos-desktop", "release-build"})
         rejected = jobs.pop("reject-release-tag")
         self.assertIn("    if: inputs.qualification != 'nixos-desktop' && inputs.release_tag != ''\n", rejected)
@@ -937,14 +908,12 @@ class WorkflowTests(unittest.TestCase):
                            capture_output=True, text=True, timeout=5)
         self.assertEqual(rejected_run.returncode, 1, rejected_run.stderr)
         self.assertIn("::error::A published release tag is only supported with nixos-desktop.", rejected_run.stdout)
-        for name, selector in (("package-x86_64", "preview"), ("native-arm", "native-arm"),
+        for name, selector in (("native-arm", "native-arm"),
                                ("fedora-runtime", "fedora-runtime"), ("debian-runtime", "debian-runtime"),
                                ("nixos-desktop", "nixos-desktop"), ("release-build", "release-build")):
             tag_gate = " && inputs.release_tag == ''" if selector != "nixos-desktop" else ""
             self.assertIn("    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'"
                           f" && inputs.qualification == '{selector}'{tag_gate}\n", jobs[name])
-        preview = jobs.pop("package-x86_64")
-        self.assertIn("    uses: ./.github/workflows/package-linux.yml\n", preview)
         for name, job in jobs.items():
             self.assertRegex(job, r"(?m)^    permissions:\n      contents: read\n    \S")
             self.assertNotRegex(job, r"actions/cache|GH_TOKEN|GITHUB_TOKEN|secrets\.|continue-on-error")
@@ -1208,7 +1177,7 @@ fi
         background = re.findall(r"^ +(?:run: )?scripts/ci\.sh start (\S+) scripts/check\.sh \1$", checks, re.M)
         self.assertCountEqual(foreground + background, [
             "lab-tests", "vendored", "scope-inputs", "fmt", "build-cache-test", "ci-script-test", "release-script-test",
-            "native-cache-test", "signed-install", "package-repo-test", "release-generations", "python-types", "linux-notices", "clippy",
+            "signed-install", "package-repo-test", "release-generations", "python-types", "linux-notices", "clippy",
             "atlas", "test",
         ])
         split = [part for step in foreground + background for part in self.SPLIT.get(step, [step])]
@@ -1285,7 +1254,7 @@ fi
         self.assertIn(f"if: {lab}\n", scripts["Start lab unit tests"])
         self.assertIn(f"if: ${{{{ !cancelled() && ({lab}) }}}}\n", scripts["lab unit tests"])
         for name in ("Start offline script tests", "Start package setup", "Script test packages",
-                     "Start native cache, signed install and package repository tests", "Start release script tests"):
+                     "Start signed install and package repository tests", "Start release script tests"):
             self.assertIn("if: steps.scope.outputs.scope == 'full'\n", scripts[name])
         for name in ("build-cache script", "CI script tests", "Release script tests"):
             self.assertIn("if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}\n", scripts[name])
@@ -1406,7 +1375,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         _, text = self.ci_jobs()
         start = text.split("- name: Start release script tests\n", 1)[1].split("\n\n", 1)[0]
         wait = text.split("- name: Wait for release script tests\n", 1)[1].split("\n\n", 1)[0]
-        packaged = text.split("- name: Start native cache, signed install and package repository tests\n", 1)[1]
+        packaged = text.split("- name: Start signed install and package repository tests\n", 1)[1]
         packaged = packaged.split("\n\n", 1)[0]
         setup = "run: scripts/ci.sh start packages scripts/ci.sh packages scripts"
         self.assertLess(text.index(setup), text.index("scripts/ci.sh rust"))
@@ -1417,7 +1386,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertLess(text.index("cargo deny --locked check"), text.index(wait))
         self.assertLess(text.index(wait), text.index("      - name: Summarize script tests\n"))
         self.assertIn("id: start-package-tests", packaged)
-        for name in ("native-cache-test", "signed-install", "package-repo-test"):
+        for name in ("signed-install", "package-repo-test"):
             self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", packaged)
             self.assertNotIn(name, start)
         self.assertIn("id: start-release-tests", start)
@@ -1490,17 +1459,11 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("steps.workspace-test.outcome == 'success' || steps.workspace-test.outcome == 'failure'", memory)
         self.assertIn("run: free -m", memory)
 
-    def test_native_cache_test_runs_only_after_pinned_rust_is_ready(self):
-        _, text = self.ci_jobs()
-        start = "scripts/ci.sh start native-cache-test scripts/check.sh native-cache-test"
-        self.assertEqual(text.count(start), 1)
-        self.assertLess(text.index("          scripts/ci.sh rust\n"), text.index(start))
-
     # The script suites have their own runner. Required job names stay fixed
     # for branch protection and tag admission, so they share the dependencies job.
     def test_script_suites_run_beside_the_rust_checks(self):
         checks, dependencies = self.ci_jobs()
-        suites = {"lab-tests", "build-cache-test", "ci-script-test", "release-script-test", "native-cache-test",
+        suites = {"lab-tests", "build-cache-test", "ci-script-test", "release-script-test",
                   "signed-install", "package-repo-test", "release-generations", "python-types", "linux-notices"}
         started = set(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh \1$", dependencies, re.M))
         self.assertEqual(started, suites)
@@ -2051,7 +2014,7 @@ esac
                 self.assertEqual(args.args, (timezone.utc,))
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
-        for path in (CI, PREVIEW, PACKAGE, DISPATCH, PAGES, BUILD, VERIFY, RESTORE):
+        for path in (CI, PREVIEW, DISPATCH, PAGES, BUILD, VERIFY, RESTORE):
             with self.subTest(file=path.name):
                 text = path.read_text()
                 for uses in re.findall(r"(?m)^ +(?:- )?uses: (\S+)", text):

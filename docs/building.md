@@ -318,7 +318,6 @@ signed-update rehearsal used when developing and testing installers.
 
 To try a branch build in Actions, dispatch **Linux package preview** on
 that branch. Under **Package check to run on this branch**, choose
-`preview` for the x86-64 tarball and Fedora RPM install smoke checks,
 `native-arm` for the native AArch64 tarball, `fedora-runtime` for an
 installed x86-64 RPM runtime check, `debian-runtime` for the amd64 Debian
 install and upgrade matrix, or `nixos-desktop` for the local Nix recipe.
@@ -327,10 +326,8 @@ RPMs and Debian packages without signing or uploading them. On both
 architectures, the Debian check requires a workspace version above the
 signed baseline. It checks fresh installs and upgrades on Ubuntu 24.04
 and Debian 13, plus package regression checks on Ubuntu 24.04.
-On a non-`main` branch, `preview` can reuse an exact package from that
-branch and retest it. On `main`, `preview` builds fresh packages. The other
-checks build without restoring an Actions build or package cache. None
-publishes release assets or replaces qualification on a protected tag.
+These checks build without restoring an Actions build or package cache.
+None publishes release assets or replaces qualification on a protected tag.
 
 To compare build times, dispatch `release-build` on `main` the same day.
 Check the runner hardware in both job summaries before comparing times.
