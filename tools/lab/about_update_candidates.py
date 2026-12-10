@@ -4,7 +4,10 @@
 `prepare` makes a disposable signing authority, the enrolled fixture
 installer, and the status helper to build into each dev-profile rex-gui
 with REX_OX_TEST_STATUS_HELPER. The helper reaches the release listing and
-downloads through a loopback stand-in on PORT instead of GitHub. With
+downloads through a loopback stand-in on PORT instead of GitHub. While
+OUT/free-space-bytes exists, the helper's free-space check reads the
+install's free space from it instead of the filesystem, so a lab can
+report a full disk without mounting one. With
 --rehearsal, the helper verifies updates with the rehearsal discovery
 profile: the public Sigstore root and the release workflow's
 rehearsal-linux-<digits> tags.
@@ -54,6 +57,22 @@ int main(int argc, char **argv) {
     fprintf(stderr, "lab candidate %%s does not open%%.0s\n", VERSION, protocol);
     return 19;
 }
+'''
+MAIN = b'sys.modules["release_install_status"].embedded_main'
+FREE_SPACE = '''
+_generations = sys.modules["release_generations"]
+_require_space = _generations.Install.require_space
+
+def _lab_require_space(self, needed):
+    try:
+        with open({path!r}) as stream:
+            free = int(stream.read())
+    except FileNotFoundError:
+        return _require_space(self, needed)
+    if free < needed:
+        raise _generations.InsufficientSpace(needed, free, self.bin)
+
+_generations.Install.require_space = _lab_require_space
 '''
 CURL = '''#!/bin/sh
 set -eu
@@ -124,6 +143,7 @@ def prepare(args):
                     "--test-status-helper", out / "unrouted-helper.py", out / "installer.sh"], check=True)
     with Recorder(args.port) as transport:
         program = transport.embed_transport((out / "unrouted-helper.py").read_bytes())
+    program = program.replace(MAIN, FREE_SPACE.format(path=str(out / "free-space-bytes")).encode() + MAIN)
     (out / "unrouted-helper.py").unlink()
     (out / "status-helper.py").write_bytes(program)
     tools = out / "tools"
@@ -185,7 +205,10 @@ def add(args):
     write_asset(archive, basename, files)
     digest = sha256(archive.read_bytes()).hexdigest()
     document = {"schema": 1, "product": "rex-ox", "version": tag[1:], "commit": args.commit, "arch": state["arch"],
-                "assets": [{"kind": "tar", "name": archive.name, "sha256": digest, "min_glibc": "2.17"}]}
+                "assets": [{"kind": "tar", "name": archive.name, "sha256": digest, "min_glibc": "2.17"},
+                           # The schema lists an RPM beside each tarball. No check here downloads it.
+                           {"kind": "rpm", "name": f"rex-ox-{tag[1:]}-1.{state['arch']}.rpm", "sha256": "c" * 64,
+                            "min_glibc": "2.17"}]}
     manifest = canonical(document) + b"\n"
     (release / f"{basename}.manifest-v1.json").write_bytes(manifest)
     claims = {12: f"ASN1:UTF8String:https://github.com/{FIXTURE_REPOSITORY}", 13: f"ASN1:UTF8String:{args.commit}",

@@ -215,6 +215,83 @@ reviewed full lowercase commit SHA.
    gh variable delete LINUX_CANDIDATE_PUBLIC_REF --repo zzwong/rex-ox
    ```
 
+### Rehearse an in-app update
+
+Until two releases that can install updates are public, rehearse
+**Install update** in **About Rex Ox** in a lab. Run
+`tools/lab/check_about_update.py` on X11 with a dedicated lab server and
+the pinned Cosign on `PATH`. It installs the first candidate with the
+fixture installer, then drives **About Rex Ox** by pointer: **Check for
+updates**, **Install update**, **Cancel install** during the download, a
+second copy that checks while an install runs, **Restart Rex Ox** and
+**Restart now**, **Keep this version**, an archive that doesn't match its
+signed manifest, a full disk, a candidate whose `rex-gui` never opens, and
+**Use previous version** in the **Rex Ox update** window. At each switch it
+records the running `rex-gui` from `/proc/PID/exe` and the server, session
+and shell PIDs with their start times. It fails if any of them change. The
+install's bin root is a small ext4 image mounted with `fuse2fs`, so the
+check can fill the disk. A loopback stand-in serves the release listing
+and downloads.
+
+Each candidate's status helper decides which signatures it accepts.
+`tools/lab/about_update_candidates.py prepare` renders the helper. Build it
+into each `rex-gui` with the dev profile and `REX_OX_TEST_STATUS_HELPER`.
+With `--rehearsal`, the helper verifies updates with the rehearsal profile:
+the public Sigstore root and the release workflow's identity at a
+`rehearsal-linux-<digits>` tag. Release builds never contain this profile.
+
+To rehearse between two rehearsal tags, run the rehearsal above for both
+tags. Their workspace versions must differ. Call the older tag's version A
+and the newer one's B, and set `candidates` to a new private directory and
+`port` to a free loopback port.
+
+1. In the older tag's checkout, prepare the helper, build the first
+   candidate with it, and add that candidate:
+
+   ```sh
+   python3 -I -B tools/lab/about_update_candidates.py prepare "$candidates" \
+       --rehearsal --port "$port" --initial "v$version_a" --commit "$sha_a"
+   REX_OX_TEST_STATUS_HELPER="$candidates/status-helper.py" \
+       cargo build -p rex-gui -p rex-tui --locked
+   python3 -I -B tools/lab/about_update_candidates.py add "$candidates" \
+       "v$version_a" --commit "$sha_a" \
+       --gui target/debug/rex-gui --tui target/debug/rex-tui
+   ```
+
+   A disposable authority signs this first candidate for the fixture
+   installer. Only the update is checked with the rehearsal profile.
+2. From the newer tag's run, put the x86-64 tarball, its manifest and its
+   proof in one directory, `assets`. They come from the
+   `linux-x86_64-<sha>-attempt-<N>`, `linux-manifests-…` and
+   `linux-manifest-proofs-…` artifacts. Import them and check the proof:
+
+   ```sh
+   python3 -I -B tools/lab/about_update_candidates.py import "$candidates" \
+       "v$version_b" "$assets"
+   python3 -I -B tools/lab/about_update_candidates.py check "$candidates" \
+       "v$version_b"
+   ```
+3. Run the lab check with a scratch `TMPDIR` and a new `evidence`
+   directory:
+
+   ```sh
+   python3 -I -B tools/lab/check_about_update.py rehearse-update \
+       --rex "$REX_FIXTURE" --candidates "$candidates" \
+       --tags "v$version_a" "v$version_b" --evidence "$evidence"
+   ```
+
+   The second candidate is the workflow's release build. Its helper changes
+   only production installs, so the check stops after the restart into it
+   and confirms it with the store's recovery script.
+
+For the remaining steps, prepare without `--rehearsal`. Build the first
+two candidates from commits with different workspace versions, add a
+third with `add --broken`, and pass all three tags to `--tags`. All three
+are signed by the disposable authority.
+
+These checks don't use the shipped binary for the first candidate, and
+they don't cover Wayland.
+
 ### Review the build and approve signing
 
 Use this review in both modes:
