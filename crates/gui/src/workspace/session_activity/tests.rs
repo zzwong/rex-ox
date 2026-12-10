@@ -63,3 +63,79 @@ fn resolved_title_uses_the_handoff_cache_until_the_mirror_is_ready() {
         .unwrap();
     });
 }
+
+#[::core::prelude::v1::test]
+fn a_restored_session_in_the_sidebar_reads_its_terminal_names_again() {
+    use std::time::{Duration, Instant};
+
+    use rex_core::session::SessionEntry;
+    use tokio::{sync::mpsc, time::timeout};
+
+    use crate::{
+        sidebar::SessionTabsState,
+        workspace::{
+            creation_tests::{answer, request},
+            tests::{install_test_terminal_peer, with_test_workspace},
+        },
+    };
+
+    let name = "a_restored_session_in_the_sidebar_reads_its_terminal_names_again";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                let (rt, mut peer) = install_test_terminal_peer(ws);
+                let (tx, mut msgs) = mpsc::unbounded_channel();
+                ws.msg_tx = tx;
+                let entry = |id: &str| SessionEntry { id: id.into(), label: id.into() };
+                ws.sessions.load(vec![entry("fixture"), entry("other")], 1, ws.sessions.epoch());
+                let front = json!({"foreground": {"pid": 7, "name": "sh", "cwd": "/home/test"}, "home": "/home/test"});
+                ws.activity.load_front("other", "b2", &front, 1);
+
+                let connection = ws.accepted_epoch();
+                let destroyed = json!({"type": "session_destroyed", "payload": {"session_id": "other"}});
+                ws.on_server_event(2, &destroyed, (connection, Instant::now(), window), cx);
+                // Undo Close brings the session back under the same IDs while
+                // the window stays on the session it shows.
+                let created =
+                    json!({"type": "session_created", "payload": {"session": {"session_id": "other", "label": "other"}}});
+                ws.on_server_event(3, &created, (connection, Instant::now(), window), cx);
+
+                let pane = json!({"block_id": "b2", "flavor": "com.superlogical.terminal.shell"});
+                let tab = json!({"window_id": "tab", "focused_block_id": "b2",
+                    "layers": [{"kind": "tiled", "layout": {"block_id": "b2"}, "blocks": [pane]}]});
+                let view = json!({"session_id": "other", "revision": 4, "active_window_id": "tab", "windows": [tab]});
+                rt.block_on(async {
+                    let read = timeout(Duration::from_secs(3), request(&mut peer)).await.unwrap();
+                    assert_eq!(read["method"], "session.view");
+                    assert_eq!(read["payload"]["session_id"], "other");
+                    answer(&mut peer, &read, json!({"payload": view})).await;
+                });
+                let msg = rt.block_on(async { timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap() });
+                ws.on_msg(msg, cx);
+
+                rt.block_on(async {
+                    for _ in 0..2 {
+                        let read = timeout(Duration::from_secs(3), request(&mut peer)).await.unwrap();
+                        assert_eq!(read["payload"]["block_id"], "b2");
+                        let reply = match read["payload"]["method"].as_str() {
+                            Some("process") => front.clone(),
+                            Some("title") => json!({"title": ""}),
+                            other => panic!("unexpected read {other:?}"),
+                        };
+                        answer(&mut peer, &read, json!({"payload": reply})).await;
+                    }
+                });
+                for _ in 0..2 {
+                    let msg =
+                        rt.block_on(async { timeout(Duration::from_secs(3), msgs.recv()).await.unwrap().unwrap() });
+                    ws.on_msg(msg, cx);
+                }
+                let Some(SessionTabsState::Loaded { tabs, .. }) = ws.sidebar_state.tabs_of("other") else {
+                    panic!("the restored session's tabs did not load");
+                };
+                let name = tabs[0].name_after_handoff(0, &ws.activity, ws.settings.prefer_generated);
+                assert_eq!(name, "sh ~");
+            })
+            .unwrap();
+    });
+}
