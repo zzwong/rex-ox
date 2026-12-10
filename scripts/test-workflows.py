@@ -121,9 +121,8 @@ class SandboxTests(unittest.TestCase):
 
 
 class PagesTests(unittest.TestCase):
-    INDEXES = ("apt/dists/stable/Release", "rpm/x86_64/repodata/repomd.xml", "rpm/aarch64/repodata/repomd.xml")
-    SIGNATURES = ("apt/dists/stable/InRelease", "apt/dists/stable/Release.gpg",
-                  "rpm/x86_64/repodata/repomd.xml.asc", "rpm/aarch64/repodata/repomd.xml.asc")
+    INPUTS = ("apt/dists/stable/Release", "rpm/aarch64/rex-ox-1.2.0-1.aarch64.rpm",
+              "rpm/x86_64/rex-ox-1.2.0-1.x86_64.rpm")
 
     @classmethod
     def setUpClass(cls):
@@ -214,17 +213,6 @@ esac
                          "((github.event_name == 'release' && github.ref_type == 'tag' && "
                          "!github.event.release.draft && !github.event.release.prerelease) || "
                          "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))")
-        self.assertIn("    outputs:\n      publish: ${{ steps.source.outputs.publish }}\n"
-                      "      release: ${{ steps.source.outputs.release }}\n"
-                      "      artifact: ${{ steps.source.outputs.artifact }}\n"
-                      "      fallback_sha: ${{ steps.installer.outputs.fallback_sha }}\n"
-                      "      site-id: ${{ steps.site.outputs.artifact-id }}\n"
-                      "      site-digest: ${{ steps.site.outputs.artifact-digest }}\n"
-                      "      indexes-id: ${{ steps.indexes.outputs.artifact-id }}\n"
-                      "      indexes-digest: ${{ steps.indexes.outputs.artifact-digest }}\n"
-                      "      release-sha: ${{ steps.repo.outputs.release-sha }}\n"
-                      "      x86-repomd-sha: ${{ steps.repo.outputs.x86-repomd-sha }}\n"
-                      "      arm-repomd-sha: ${{ steps.repo.outputs.arm-repomd-sha }}\n", stage)
         # Every later job runs only after all the jobs before it succeeded.
         for job, needs in ((sign, "stage"), (assemble, "[stage, sign-repo]"), (deploy, "[stage, assemble]")):
             self.assertRegex(job, rf"(?m)^    needs: {re.escape(needs)}\n(?:    name: .+\n)?"
@@ -353,7 +341,7 @@ exit "$TREE_STATUS"
         _, stage, sign, assemble, _ = self.pages_jobs()
         names = [re.match(r"(?:name: |uses: )(.+)", step).group(1) for step in self.steps(stage)]
         self.assertLess(names.index("Stage the installer and index"), names.index("Check out the workflow commit"))
-        self.assertLess(names.index("Check out the workflow commit"), names.index("Verify the packages and build the unsigned repository"))
+        self.assertLess(names.index("Check out the workflow commit"), names.index("Verify the packages and stage the files to sign"))
         workflow_checkout = "        with:\n          ref: ${{ github.sha }}\n          persist-credentials: false\n"
         self.assertIn(workflow_checkout, self.steps(stage)[names.index("Check out the workflow commit")])
         for job in (sign, assemble):
@@ -464,13 +452,9 @@ done
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((runner_temp / "repo/stage/plan.json").exists())
 
-    def test_pages_stage_builds_the_tree_and_records_the_digests_to_sign(self):
+    def test_pages_stage_keeps_original_rpms_out_of_the_site_and_hands_their_digests_to_the_signer(self):
         _, stage, *_ = self.pages_jobs()
-        step = self.step(stage, "id: repo\n")
-        self.assertIn("          STAGED_RELEASE: ${{ steps.source.outputs.release }}\n"
-                      "          INSTALLER_SOURCE: ${{ steps.installer.outputs.fallback_sha || steps.source.outputs.ref }}\n"
-                      "          FINGERPRINT: ${{ steps.key.outputs.fingerprint }}\n", step)
-        script = self.pages_step_script(step)
+        script = self.pages_step_script(self.step(stage, "id: repo\n"))
         with tempfile.TemporaryDirectory() as temp:
             root = self.fake_root(temp, "scripts/repo/sign-repo.py", "scripts/repo/repo_config.py",
                                   "scripts/repo/config.json", "packaging/repo/rex-ox.sources",
@@ -482,7 +466,7 @@ done
                                         os.environ["RUNNER_TEMP"] + "/repo/summary.json"], sys.argv
                 tree = Path(sys.argv[3])
                 for name in ("apt/dists/stable/Release", "apt/pool/main/r/rex-ox/rex-ox_1.2.0-1_amd64.deb",
-                             "rpm/x86_64/repodata/repomd.xml", "rpm/aarch64/repodata/repomd.xml"):
+                             "rpm/x86_64/rex-ox-1.2.0-1.x86_64.rpm", "rpm/aarch64/rex-ox-1.2.0-1.aarch64.rpm"):
                     (tree / name).parent.mkdir(parents=True, exist_ok=True)
                     (tree / name).write_text("synthetic " + name + "\\n")
                 Path(sys.argv[5]).write_text("{}\\n")
@@ -499,24 +483,21 @@ done
                    "INSTALLER_SOURCE": "refs/tags/v1.2.0", "FINGERPRINT": "F" * 40}
             result, output = self.run_pages_step(script, env, cwd=root, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            site = runner_temp / "pages"
+            site, inputs = runner_temp / "pages", runner_temp / "inputs"
             self.assertEqual(self.build.tree_files(site), sorted([
                 "apt/dists/stable/Release", "apt/pool/main/r/rex-ox/rex-ox_1.2.0-1_amd64.deb", "index.html",
-                "install.sh", "rex-ox-archive-key.asc", "rex-ox.repo", "rex-ox.sources",
-                "rpm/aarch64/repodata/repomd.xml", "rpm/x86_64/repodata/repomd.xml"]))
-            indexes = runner_temp / "indexes"
-            self.assertEqual(self.build.tree_files(indexes), sorted(self.INDEXES))
-            digests = {name: hashlib.sha256((site / name).read_bytes()).hexdigest() for name in self.INDEXES}
-            for name in self.INDEXES:
-                self.assertEqual((indexes / name).read_bytes(), (site / name).read_bytes())
-            self.assertEqual(output, f"release-sha={digests[self.INDEXES[0]]}\n"
-                                     f"x86-repomd-sha={digests[self.INDEXES[1]]}\n"
-                                     f"arm-repomd-sha={digests[self.INDEXES[2]]}\n")
+                "install.sh", "rex-ox-archive-key.asc", "rex-ox.repo", "rex-ox.sources"]))
+            self.assertEqual(self.build.tree_files(inputs), list(self.INPUTS))
+            self.assertEqual((inputs / self.INPUTS[0]).read_bytes(), (site / self.INPUTS[0]).read_bytes())
+            approved = "".join(f"{hashlib.sha256((inputs / name).read_bytes()).hexdigest()}  {name}\n"
+                               for name in self.INPUTS)
+            self.assertEqual(output, f"approved<<APPROVED\n{approved}APPROVED\n")
             text = summary.read_text()
             installer = hashlib.sha256(b"#!/bin/sh\n").hexdigest()
             self.assertIn(f"- Installer: `scripts/install.sh` from `refs/tags/v1.2.0`, SHA-256 `{installer}`\n", text)
             self.assertIn("- Latest release: v1.2.0. The repository serves no release newer than it.\n", text)
             self.assertIn(f"- Archive key fingerprint: `{'F' * 40}`\n", text)
+            self.assertIn(approved, text)
             self.assertIn("Repository tree for v1.2.0", text)
 
     def test_pages_signing_secret_and_environment_stay_in_the_signing_job(self):
@@ -524,7 +505,7 @@ done
         text = PAGES.read_text()
         self.assertEqual(re.findall(r"secrets\.\w+", text), ["secrets.REPO_SIGNING_SUBKEY"])
         self.assertNotIn("secrets:", text)
-        signing = self.step(sign, "name: Sign the approved index files\n")
+        signing = self.step(sign, "name: Sign the approved files\n")
         self.assertIn("        env:\n          REPO_SIGNING_SUBKEY: ${{ secrets.REPO_SIGNING_SUBKEY }}\n        run: |\n",
                       signing)
         for job in (header, stage, assemble, deploy):
@@ -546,13 +527,14 @@ done
             self.assertNotIn(option, text)
         _, _, sign, assemble, _ = self.pages_jobs()
         commands = re.findall(r"scripts/repo/sign-repo\.py (\w+)((?:[^\n\\]|\\\n)*)", sign + assemble)
-        self.assertEqual([command for command, _ in commands], ["sign", "verify", "verify"])
+        self.assertEqual([command for command, _ in commands], ["sign", "verify"])
         self.assertEqual(" ".join(commands[0][1].replace("\\\n", " ").split()),
-                         '--secret-key - --expect "$RUNNER_TEMP/approved.sha256" "$RUNNER_TEMP/indexes"')
+                         '--secret-key - --expect "$RUNNER_TEMP/approved.sha256" "$RUNNER_TEMP/inputs" '
+                         '"$RUNNER_TEMP/signed"')
 
     def test_pages_sign_step_keeps_the_key_out_of_child_environments(self):
         _, _, sign, _, _ = self.pages_jobs()
-        script = self.pages_step_script(self.step(sign, "name: Sign the approved index files\n"))
+        script = self.pages_step_script(self.step(sign, "name: Sign the approved files\n"))
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             self.write_stub(root / "scripts/repo/sign-repo.py", '''
@@ -567,85 +549,38 @@ done
             self.assertNotIn("synthetic key", result.stdout + result.stderr)
             record = json.loads((root / "record.json").read_text())
             self.assertEqual(record, {"args": ["sign", "--secret-key", "-", "--expect", f"{temp}/approved.sha256",
-                                               f"{temp}/indexes"],
+                                               f"{temp}/inputs", f"{temp}/signed"],
                                       "stdin": "-----synthetic key-----\n", "env": []})
 
-    def test_pages_sign_repo_rechecks_the_staged_artifact_and_digests(self):
+    def test_pages_sign_repo_unpacks_exactly_the_approved_files(self):
         _, _, sign, _, _ = self.pages_jobs()
-        names = [re.match(r"(?:name: |uses: )(.+)", step).group(1) for step in self.steps(sign)]
-        self.assertEqual(names, [
-            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-            "Require approval from the required reviewer", "Download the index files by artifact ID",
-            "Unpack the index files and write the approved digests", "Sign the approved index files",
-            "Verify the signatures with the committed certificate", "Upload the verified signatures"])
-        approval = self.steps(sign)[1]
-        self.assertIn("          GH_TOKEN: ${{ github.token }}\n"
-                      "        run: bash scripts/repo/check-environment.sh approved\n", approval)
-        self.assertIn("        with:\n          artifact-ids: ${{ needs.stage.outputs.indexes-id }}\n"
-                      "          path: ${{ runner.temp }}/indexes-download\n"
-                      "          skip-decompress: true\n          digest-mismatch: error\n", self.steps(sign)[2])
-        unpack = self.steps(sign)[3]
-        self.assertIn("          INDEXES_DIGEST: ${{ needs.stage.outputs.indexes-digest }}\n"
-                      "          RELEASE_SHA: ${{ needs.stage.outputs.release-sha }}\n"
-                      "          X86_REPOMD_SHA: ${{ needs.stage.outputs.x86-repomd-sha }}\n"
-                      "          ARM_REPOMD_SHA: ${{ needs.stage.outputs.arm-repomd-sha }}\n", unpack)
-        self.assertEqual(tuple(self.sign.SIGNED), self.INDEXES)
-        script = self.pages_step_script(unpack)
+        script = self.pages_step_script(self.step(sign, "name: Unpack exactly the approved files\n"))
         with tempfile.TemporaryDirectory() as temp:
             runner_temp = Path(temp)
-            members = {name: f"synthetic {name}\n".encode() for name in self.INDEXES}
-            digest = self.zip_download(runner_temp / "indexes-download", members)
-            digests = {name: hashlib.sha256(data).hexdigest() for name, data in members.items()}
+            members = {name: f"synthetic {name}\n".encode() for name in self.INPUTS}
+            digest = self.zip_download(runner_temp / "inputs-download", members)
+            approved = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in members.items())
             env = {"PATH": tool_path(), "GITHUB_OUTPUT": str(runner_temp / "output"), "RUNNER_TEMP": temp,
-                   "INDEXES_DIGEST": digest, "RELEASE_SHA": digests[self.INDEXES[0]],
-                   "X86_REPOMD_SHA": digests[self.INDEXES[1]], "ARM_REPOMD_SHA": digests[self.INDEXES[2]]}
+                   "INPUTS_DIGEST": digest, "APPROVED": approved.rstrip("\n")}
             result, _ = self.run_pages_step(script, env, cwd=ROOT, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            # The approved file is exactly what the signer's digests command prints for these bytes.
-            self.assertEqual((runner_temp / "approved.sha256").read_text(),
-                             self.sign.digests(self.sign.read_indexes(runner_temp / "indexes")))
-            shutil.rmtree(runner_temp / "indexes")
-            result, _ = self.run_pages_step(script, env | {"INDEXES_DIGEST": "0" * 64}, cwd=ROOT, timeout=30)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("differs from the digest", result.stderr)
-            self.assertFalse((runner_temp / "indexes").exists())
-            # The signer gets the three index files and nothing else from the staged site.
-            shutil.rmtree(runner_temp / "indexes-download")
-            digest = self.zip_download(runner_temp / "indexes-download", members | {"install.sh": b"#!/bin/sh\n"})
-            result, _ = self.run_pages_step(script, env | {"INDEXES_DIGEST": digest}, cwd=ROOT, timeout=30)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("must hold exactly", result.stderr)
-            self.assertFalse((runner_temp / "indexes").exists())
+            # The approved file is the stage output, which the signer compares with its copies.
+            self.assertEqual((runner_temp / "approved.sha256").read_text(), approved)
+            self.assertEqual(self.build.tree_files(runner_temp / "inputs"), list(self.INPUTS))
+            for name, update, message in (
+                    ("another archive", {"INPUTS_DIGEST": "0" * 64}, "differs from the digest"),
+                    ("a file nobody approved", {"APPROVED": "\n".join(approved.splitlines()[:2])}, "must hold exactly")):
+                with self.subTest(name):
+                    shutil.rmtree(runner_temp / "inputs")
+                    result, _ = self.run_pages_step(script, env | update, cwd=ROOT, timeout=30)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                    self.assertFalse((runner_temp / "inputs").exists())
+                    (runner_temp / "inputs").mkdir()
 
-    def test_pages_verifies_signatures_before_uploading_them(self):
-        _, _, sign, assemble, _ = self.pages_jobs()
-        steps = self.steps(sign)
-        self.assertEqual(steps[5].split("        run: ", 1)[1],
-                         '/usr/bin/python3 -I -B scripts/repo/sign-repo.py verify "$RUNNER_TEMP/indexes"\n\n')
-        upload = steps[6]
-        self.assertIn("        id: upload\n", upload)
-        paths = re.findall(r"(?m)^            \$\{\{ runner\.temp \}\}/indexes/(.+)$", upload)
-        self.assertEqual(sorted(paths), sorted(self.SIGNATURES))
-        self.assertEqual(sorted(path for pair in self.sign.SIGNED.values() for path in pair if path),
-                         sorted(self.SIGNATURES))
-        steps = self.steps(assemble)
-        self.assertEqual(len(steps), 5)
-        add = steps[3]
-        script = self.pages_step_script(add)
-        self.assertTrue(script.rstrip().endswith('/usr/bin/python3 -I -B scripts/repo/sign-repo.py verify "$site"'))
-        self.assertIn("          SITE_DIGEST: ${{ needs.stage.outputs.site-digest }}\n"
-                      "          SIGNATURES_DIGEST: ${{ needs.sign-repo.outputs.signatures-digest }}\n", add)
-        self.assertEqual(steps[4], "uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9"
-                                   " # v5.0.0\n        with:\n          name: ${{ needs.stage.outputs.artifact }}\n"
-                                   "          path: ${{ runner.temp }}/pages\n\n")
-        for step, artifact in ((steps[1], "needs.stage.outputs.site-id"),
-                               (steps[2], "needs.sign-repo.outputs.signatures-id")):
-            self.assertIn(f"          artifact-ids: ${{{{ {artifact} }}}}\n", step)
-            self.assertIn("          skip-decompress: true\n          digest-mismatch: error\n", step)
-
-    def test_pages_assemble_adds_only_the_signatures_and_verifies_the_site(self):
+    def test_pages_assemble_adds_only_new_files_and_verifies_the_site(self):
         _, _, _, assemble, _ = self.pages_jobs()
-        script = self.pages_step_script(self.steps(assemble)[3])
+        script = self.pages_step_script(self.step(assemble, "name: Add the signed files and verify the site\n"))
         with tempfile.TemporaryDirectory() as temp:
             root = self.fake_root(temp, "scripts/repo/artifact.py")
             self.write_stub(root / "scripts/repo/sign-repo.py", '''
@@ -653,27 +588,25 @@ done
                 files = sorted(str(path.relative_to(site)) for path in site.rglob("*") if path.is_file())
                 Path(os.environ["RUNNER_TEMP"], "verified.json").write_text(json.dumps([sys.argv[1:], files]))
             ''')
-            site_files = {"install.sh": b"#!/bin/sh\n", **{name: b"index\n" for name in self.INDEXES}}
-            for name, signatures, status in (
-                ("signatures", {name: b"signature\n" for name in self.SIGNATURES}, 0),
-                ("extra file", {**{name: b"signature\n" for name in self.SIGNATURES}, "extra.html": b"x"}, 1),
-                ("missing signature", {name: b"signature\n" for name in self.SIGNATURES[1:]}, 1),
-            ):
+            site_files = {"install.sh": b"#!/bin/sh\n", "apt/dists/stable/Release": b"Release\n"}
+            signed = {"apt/dists/stable/InRelease": b"signed\n", "rpm/x86_64/repodata/repomd.xml": b"repomd\n"}
+            for name, files, status in (("signed files", signed, 0),
+                                        ("a replacement installer", signed | {"install.sh": b"#!/bin/sh\n"}, 1)):
                 with self.subTest(name):
                     runner_temp = Path(temp) / name.replace(" ", "-")
                     site_digest = self.zip_download(runner_temp / "site-download", site_files)
-                    signature_digest = self.zip_download(runner_temp / "signatures-download", signatures)
+                    signed_digest = self.zip_download(runner_temp / "signed-download", files)
                     env = {"PATH": tool_path(), "GITHUB_OUTPUT": str(runner_temp / "output"),
                            "RUNNER_TEMP": str(runner_temp), "SITE_DIGEST": site_digest,
-                           "SIGNATURES_DIGEST": signature_digest}
+                           "SIGNED_DIGEST": signed_digest}
                     result, _ = self.run_pages_step(script, env, cwd=root, timeout=30)
                     self.assertEqual(result.returncode, status, result.stderr)
                     if status:
                         self.assertFalse((runner_temp / "verified.json").exists())
                         continue
-                    args, files = json.loads((runner_temp / "verified.json").read_text())
+                    args, verified = json.loads((runner_temp / "verified.json").read_text())
                     self.assertEqual(args, ["verify", str(runner_temp / "pages")])
-                    self.assertEqual(files, sorted([*site_files, *self.SIGNATURES]))
+                    self.assertEqual(verified, sorted([*site_files, *signed]))
 
     def test_pages_deploy_rechecks_latest_and_uses_the_stage_attempt_artifact(self):
         *_, deploy = self.pages_jobs()

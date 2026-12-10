@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the unsigned APT and DNF repository tree from verified release assets.
+"""Build the unsigned APT tree and stage the RPMs to sign from verified release assets.
 
   build-repo.py select --latest TAG LISTING > STAGE/plan.json
       Choose the releases to serve from a GitHub release listing (the JSON
@@ -8,20 +8,20 @@
   build-repo.py build STAGE OUT [--summary FILE]
       Verify every staged package against its Sigstore manifest with the
       Cosign on PATH and the production trust root, then write the unsigned
-      tree for STAGE/plan.json to OUT, which must not exist. Needs no network.
+      APT tree for STAGE/plan.json to OUT/apt and the verified original RPMs
+      to OUT/rpm/ARCH/NAME.rpm. OUT must not exist. Needs no network.
 
 STAGE holds plan.json and one directory per tag with the assets the plan
 lists under "downloads". The build uses those files and config.json.
-Package indexes are generated with apt-ftparchive, gzip and createrepo_c.
+APT indexes are generated with apt-ftparchive and gzip. sign-repo.py signs
+the RPMs and only then generates their DNF metadata.
 """
 
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
-import gzip
 import hashlib
 import json
-import lzma
 import os
 from pathlib import Path
 import re
@@ -31,7 +31,6 @@ import sys
 import tempfile
 import time
 from typing import NamedTuple
-import xml.etree.ElementTree as ElementTree
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -44,26 +43,21 @@ import release_verify  # noqa: E402
 from repo_config import CONFIG, TAG, read_json, timestamp_epoch, version_key, withdrawn_times  # noqa: E402,F401
 from repo_config import load_config  # noqa: E402
 from release_manifest import DEB_ARCH, _asset_name, _deb_asset_name, deb_manifest_name, manifest_name, parse_deb_manifest, parse_manifest  # noqa: E402
-from release.sigstore import REPOSITORY, ROOT, verify_blob  # noqa: E402
+from release.sigstore import ROOT, verify_blob  # noqa: E402
 
 PRODUCT = "rex-ox"
 # (RPM and manifest architecture, Debian architecture)
 TARGETS = (("x86_64", "amd64"), ("aarch64", "arm64"))
 PROOF_SUFFIX = ".sigstore.json"
-RPM_BASEURL = f"https://github.com/{REPOSITORY}/releases/download/"
 # apt refuses to update from a source whose Origin, Label, Suite or Codename
 # changed until the user accepts the change, so these stay fixed.
 APT_RELEASE = (("Origin", "Rex Ox"), ("Label", "Rex Ox"), ("Suite", "stable"), ("Codename", "stable"))
 APT_DIST = "apt/dists/stable"
 APT_COMPONENT = "main"
 APT_POOL = f"pool/{APT_COMPONENT}/r/{PRODUCT}"
-# The files sign-repo.py signs; its SIGNED table must name the same paths.
-SIGNED_INDEXES = (f"{APT_DIST}/Release", *(f"rpm/{arch}/repodata/repomd.xml" for arch, _ in TARGETS))
 INDEX_FIELDS = re.compile(r"^(Architecture|Filename|Package|SHA256|Size|Version):([^\n]*)", re.I | re.M)
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-REPO_NS = {"repo": "http://linux.duke.edu/metadata/repo", "common": "http://linux.duke.edu/metadata/common"}
-XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
 
 
 class Package(NamedTuple):
@@ -204,7 +198,7 @@ def check_plan(plan, config):
 
 
 def newest_epoch(plan, config):
-    """The tree's Date and DNF revision.
+    """The tree's Date, which sign-repo.py also uses as the DNF revision.
 
     The latest publication of any release in the listing or withdrawal in
     config.json. Raising the floor, lowering keep or withdrawing the newest
@@ -313,109 +307,32 @@ def build_apt(packages, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
     (dist / "Release").write_bytes(release)
 
 
-def createrepo_version(createrepo_c="createrepo_c"):
-    result = subprocess.run([createrepo_c, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                            env={"LC_ALL": "C", "PATH": os.environ.get("PATH", os.defpath)})
-    if result.returncode or not result.stdout.strip():
-        raise ValueError("createrepo_c --version failed.")
-    return result.stdout.strip().splitlines()[0]
-
-
-def decompress(name, data):
-    if name.endswith(".gz"):
-        return gzip.decompress(data)
-    if name.endswith(".xz"):
-        return lzma.decompress(data)
-    if name.endswith(".zst"):
-        try:
-            # Python 3.14 adds this module; ty checks against the 3.11 floor.
-            from compression import zstd  # ty: ignore[import-not-found]
-        except ImportError:
-            try:
-                result = subprocess.run(["zstd", "-dcq"], input=data, capture_output=True)
-            except FileNotFoundError:
-                raise ValueError("Reading zstd metadata needs Python 3.14 or the zstd command.") from None
-            if result.returncode:
-                raise ValueError(f"zstd could not read {name}.")
-            return result.stdout
-        return zstd.decompress(data)
-    raise ValueError(f"Unknown compression for {name}.")
-
-
-def primary_locations(repodata):
-    """Return [(xml:base, href, sha256)] for each package in repodata's primary.xml."""
-    repomd = ElementTree.parse(repodata / "repomd.xml").getroot()
-    hrefs = []
-    for data in repomd.findall("repo:data", REPO_NS):
-        if data.get("type") != "primary":
-            continue
-        location = data.find("repo:location", REPO_NS)
-        if location is None:
-            raise ValueError(f"{repodata}/repomd.xml has a primary entry without a location.")
-        hrefs.append(location.get("href"))
-    if len(hrefs) != 1:
-        raise ValueError(f"{repodata}/repomd.xml must name one primary file.")
-    primary = ElementTree.fromstring(decompress(hrefs[0], (repodata.parent / hrefs[0]).read_bytes()))
-    locations = []
-    for package in primary.findall("common:package", REPO_NS):
-        checksum = package.find("common:checksum", REPO_NS)
-        location = package.find("common:location", REPO_NS)
-        if checksum is None or location is None or checksum.get("type") != "sha256":
-            raise ValueError(f"{hrefs[0]} lists a package without a SHA-256 location.")
-        locations.append((location.get(XML_BASE), location.get("href"), checksum.text))
-    return locations
-
-
-def generate_rpm_metadata(packages_dir, destination, *, epoch, baseurl=None, createrepo_c="createrepo_c"):
-    """Write repodata/ under destination for the RPMs in packages_dir."""
-    destination.mkdir(parents=True, exist_ok=True)
-    # createrepo_c 0.x defaults to writing sqlite databases with build-time content.
-    options = ["--baseurl", baseurl] if baseurl is not None else []
-    index_command(createrepo_c, "--quiet", "--no-database", "--revision", str(epoch), "--set-timestamp-to-revision",
-                  "--outputdir", str(destination), *options, str(packages_dir))
-
-
-def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_c"):
-    """Write rpm/<arch>/repodata/ under out, pointing each package at its release download.
-
-    createrepo_c stamps primary.xml with each RPM's mtime and repomd.xml with
-    the wall clock unless told otherwise, and ignores SOURCE_DATE_EPOCH.
-    The private copies get the tree's Date instead.
-    """
-    epoch = newest_epoch(plan, config)
+def stage_rpms(packages, plan, out):
+    """Copy the verified original RPMs to out/rpm/<arch>/ for sign-repo.py."""
     for arch, _ in TARGETS:
-        # Each release downloads from its own tag directory, and xml:base is
-        # one value per repository, so the tag is part of the href.
-        work = Path(private) / "rpm" / arch
-        expected = set()
+        directory = Path(out) / "rpm" / arch
+        directory.mkdir(parents=True)
         for entry in plan["current"]:
             name = _asset_name("rpm", entry["tag"][1:], arch)
-            package = packages[entry["tag"], name]
-            os.utime(package.path, (epoch, epoch))
-            expected.add((RPM_BASEURL, f"{entry['tag']}/{name}", package.sha256))
-        destination = Path(out) / "rpm" / arch
-        generate_rpm_metadata(work, destination, epoch=epoch, baseurl=RPM_BASEURL, createrepo_c=createrepo_c)
-        if sorted(primary_locations(destination / "repodata")) != sorted(expected):
-            raise ValueError(f"The {arch} primary.xml does not list exactly the verified packages.")
+            shutil.copyfile(packages[entry["tag"], name].path, directory / name)
 
 
-def build_tree(stage, plan, config, out, *, apt_ftparchive="apt-ftparchive", createrepo_c="createrepo_c"):
+def build_tree(stage, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
     """Verify the staged packages, write the unsigned tree to out, which must not exist, and return its summary."""
     check_plan(plan, config)
     out = Path(out)
     if out.exists() or out.is_symlink():
         raise ValueError(f"{out} already exists. Choose a new output directory.")
-    tool = createrepo_version(createrepo_c)
     with ExitStack() as cleanup:
         private = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="rex-ox-repo-build-"))
         packages = verify_stage(stage, plan, private)
         partial = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
         cleanup.callback(shutil.rmtree, partial, ignore_errors=True)
         build_apt(packages, plan, config, partial, apt_ftparchive=apt_ftparchive)
-        build_rpm(packages, plan, config, partial, private, createrepo_c=createrepo_c)
+        stage_rpms(packages, plan, partial)
         partial.chmod(0o755)
         partial.rename(out)
-    return summarize(out, plan, config, tool)
+    return summarize(out, plan, config)
 
 
 def tree_files(root):
@@ -431,28 +348,25 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def summarize(out, plan, config, tool):
-    pool = {}
+def summarize(out, plan, config):
+    packages = {}
     for entry in plan["current"]:
-        for _, deb_arch in TARGETS:
-            pool[f"apt/{APT_POOL}/{deb_arch}/{_deb_asset_name(entry['tag'][1:], deb_arch)}"] = entry["tag"]
+        version = entry["tag"][1:]
+        for arch, deb_arch in TARGETS:
+            packages[f"apt/{APT_POOL}/{deb_arch}/{_deb_asset_name(version, deb_arch)}"] = entry["tag"]
+            packages[f"rpm/{arch}/{_asset_name('rpm', version, arch)}"] = entry["tag"]
     files = [{"path": path, "size": (Path(out) / path).stat().st_size, "sha256": sha256_file(Path(out) / path),
-              **({"release": pool[path]} if path in pool else {})} for path in tree_files(out)]
-    by_path = {item["path"]: item["sha256"] for item in files}
+              **({"release": packages[path]} if path in packages else {})} for path in tree_files(out)]
     return {"date": rfc2822(newest_epoch(plan, config)),
             "current": [entry["tag"] for entry in plan["current"]],
-            "createrepo_c": tool,
-            "signed": {path: by_path[path] for path in SIGNED_INDEXES},
             "files": files}
 
 
 def print_summary(summary):
     print(f"Repository tree for {', '.join(summary['current'])}.")
     print(f"Release Date and DNF revision: {summary['date']}.")
-    print(f"DNF metadata from createrepo_c {summary['createrepo_c']}.")
-    print("\nFiles to sign:\n")
-    for path, digest in summary["signed"].items():
-        print(f"    {digest}  {path}")
+    # Signing adds a few hundred bytes to each RPM; the site adds DNF metadata and the installer.
+    print(f"Packages and indexes: {sum(item['size'] for item in summary['files'])} bytes before signing.")
     print("\n| File | Release | Bytes | SHA-256 |\n| --- | --- | ---: | --- |")
     for item in summary["files"]:
         print(f"| `{item['path']}` | {item.get('release', '')} | {item['size']} | `{item['sha256']}` |")
@@ -464,7 +378,7 @@ def main():
     select = commands.add_parser("select", help="print the plan for a release listing")
     select.add_argument("--latest", required=True, metavar="TAG", help="the release GitHub marks as latest")
     select.add_argument("listing", type=Path)
-    build = commands.add_parser("build", help="verify the staged packages and write the unsigned repository tree")
+    build = commands.add_parser("build", help="verify the staged packages, write the APT tree and stage the RPMs")
     build.add_argument("stage", type=Path)
     build.add_argument("out", type=Path)
     build.add_argument("--summary", type=Path, help="also write the summary as JSON")

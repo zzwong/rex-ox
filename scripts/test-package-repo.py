@@ -2,8 +2,9 @@
 """Exercise the APT and DNF repository generator and its signing wrapper offline.
 
 On Debian or Ubuntu, install apt-utils, rpm, createrepo-c, gzip, gpg,
-gpg-agent and gpgv. The tests also use dpkg-deb and may need zstd with
-createrepo_c 1.x.
+gpg-agent and gpgv. On Fedora, install rpm-build, rpm-sign, createrepo_c,
+dpkg and gnupg2; apt-ftparchive is Debian-only, so the APT tests skip
+there. The tests also use dpkg-deb and may need zstd with createrepo_c 1.x.
 Tests skip if a required tool is missing, except under GitHub Actions.
 """
 
@@ -127,6 +128,7 @@ class Packages:
             top = self.root / "rpmbuild"
             spec = self.root / "rex-ox.spec"
             if not spec.exists():
+                self.root.mkdir(parents=True, exist_ok=True)
                 spec.write_text(
                     "Name: rex-ox\nVersion: %{fixture_version}\nRelease: 1\nSummary: Synthetic terminal client\n"
                     "License: MIT\n%description\nFixture package for the repository tests.\n"
@@ -398,9 +400,6 @@ class ConfigTests(unittest.TestCase):
                 with self.subTest(commit=commit, entry=entry):
                     self.assertIn((entry["tag"], entry["withdrawn_at"]), current)
 
-    def test_signer_and_generator_name_the_same_index_files(self):
-        self.assertEqual(sorted(build.SIGNED_INDEXES), sorted(sign.SIGNED))
-
     def test_manual_setup_files_name_the_served_repository(self):
         sources = (ROOT / "packaging/repo/rex-ox.sources").read_text()
         fields = dict(line.split(": ", 1) for line in sources.splitlines())
@@ -414,15 +413,15 @@ class ConfigTests(unittest.TestCase):
         settings = dict(line.split("=", 1) for line in lines[1:])
         self.assertEqual(settings["baseurl"], f"{PAGES_URL}/rpm/$basearch")
         self.assertEqual({arch for arch, _ in build.TARGETS}, {"x86_64", "aarch64"})
-        # RPMs are the unsigned release assets; the signed repomd.xml vouches for their digests.
-        self.assertEqual((settings["repo_gpgcheck"], settings["gpgcheck"]), ("1", "0"))
+        # dnf checks both the signed repomd.xml and the archive signature on each RPM.
+        self.assertEqual((settings["repo_gpgcheck"], settings["gpgcheck"]), ("1", "1"))
         # dnf imports a key without asking only from a file:/// URL under /etc/pki/rpm-gpg.
         self.assertEqual(settings["gpgkey"], "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rex-ox")
         self.assertEqual(settings["auto_import_local_keys"], "1")
 
 
 class ArtifactTests(unittest.TestCase):
-    INDEXES = sorted(sign.SIGNED)
+    INDEXES = ["apt/dists/stable/InRelease", "apt/dists/stable/Release.gpg", "rpm/x86_64/repodata/repomd.xml.asc"]
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -689,50 +688,26 @@ class AptTests(Fixture):
 
 
 class TreeTests(Fixture):
-    """The whole unsigned tree, DNF metadata included."""
+    """The unsigned APT tree and the RPMs staged for signing."""
 
     def setUp(self):
         super().setUp()
-        require(self, "dpkg-deb", "apt-ftparchive", "gzip", "rpmbuild", "createrepo_c")
-        # createrepo_c 1.x writes zstd metadata, which Python reads only from 3.14.
-        if (re.match(r"Version: [1-9]", build.createrepo_version())
-                and importlib.util.find_spec("compression") is None):
-            require(self, "zstd")
+        require(self, "dpkg-deb", "apt-ftparchive", "gzip", "rpmbuild")
         self.plan = select(FULL_LISTING, CONFIG)
         self.staged = self.stage(self.plan)
         self.out = self.root / "out"
         self.summary = build.build_tree(self.staged, self.plan, CONFIG, self.out)
 
-    @staticmethod
-    def revision(out, arch):
-        repomd = ElementTree.parse(out / "rpm" / arch / "repodata/repomd.xml").getroot()
-        return repomd.findtext("repo:revision", namespaces=build.REPO_NS)
-
-    def primary(self, arch):
-        repodata = self.out / "rpm" / arch / "repodata"
-        repomd = ElementTree.parse(repodata / "repomd.xml").getroot()
-        location = next(data.find("repo:location", build.REPO_NS).get("href")
-                        for data in repomd.findall("repo:data", build.REPO_NS) if data.get("type") == "primary")
-        return ElementTree.fromstring(build.decompress(location, (self.out / "rpm" / arch / location).read_bytes()))
-
-    def test_dnf_metadata_points_each_package_at_its_release_download(self):
-        namespace = build.REPO_NS
+    def test_stages_only_the_verified_original_rpms_for_signing(self):
         for arch in ("x86_64", "aarch64"):
-            self.assertEqual(self.revision(self.out, arch), str(NEWEST_EPOCH))
-            seen = []
-            for package in self.primary(arch).findall("common:package", namespace):
-                version = package.find("common:version", namespace).get("ver")
-                name = release_manifest._asset_name("rpm", version, arch)
-                location = package.find("common:location", namespace)
-                self.assertEqual(location.get(build.XML_BASE), "https://github.com/zzwong/rex-ox/releases/download/")
-                self.assertEqual(location.get("href"), f"v{version}/{name}")
-                self.assertEqual(package.findtext("common:checksum", namespaces=namespace),
-                                 sha256((self.staged / f"v{version}" / name).read_bytes()))
-                self.assertEqual(package.find("common:time", namespace).get("file"), str(NEWEST_EPOCH))
-                self.assertEqual(package.findtext("common:arch", namespaces=namespace), arch)
-                seen.append(version)
-            self.assertCountEqual(seen, ["1.9.0", "1.10.0", "1.11.0"])
-        self.assertEqual([path for path in build.tree_files(self.out) if path.endswith(".rpm")], [])
+            names = sorted(release_manifest._asset_name("rpm", version, arch) for version in ("1.9.0", "1.10.0", "1.11.0"))
+            self.assertEqual(sorted(path.name for path in (self.out / "rpm" / arch).iterdir()), names)
+            for name in names:
+                version = name.split("-")[2]
+                self.assertEqual((self.out / "rpm" / arch / name).read_bytes(),
+                                 (self.staged / f"v{version}" / name).read_bytes())
+        # No DNF metadata before signing: it must index the signed bytes.
+        self.assertEqual([path for path in build.tree_files(self.out / "rpm") if not path.endswith(".rpm")], [])
         self.assertEqual({path.split("/")[0] for path in build.tree_files(self.out)}, {"apt", "rpm"})
 
     def test_same_inputs_give_identical_bytes(self):
@@ -747,7 +722,7 @@ class TreeTests(Fixture):
         self.assertEqual(self.tree(again), self.tree(self.out))
         self.assertEqual(summary, self.summary)
 
-    def test_withdrawing_the_newest_release_never_moves_date_or_revision_back(self):
+    def test_withdrawing_the_newest_release_never_moves_date_back(self):
         config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-10T00:00:00Z"}]}
         plan = select(FULL_LISTING, config)
         out = self.root / "withdrawn"
@@ -759,30 +734,18 @@ class TreeTests(Fixture):
             return parsedate_to_datetime(line.removeprefix("Date: ")).timestamp()
 
         self.assertGreater(date(out), date(self.out))
-        for arch in ("x86_64", "aarch64"):
-            self.assertGreater(int(self.revision(out, arch)), int(self.revision(self.out, arch)))
 
-    def test_refuses_metadata_that_does_not_list_the_verified_digests(self):
-        private = Path(tempfile.mkdtemp(prefix="private-", dir=self.root))
-        packages = build.verify_stage(self.staged, self.plan, private)
-        key = ("v1.10.0", "rex-ox-1.10.0-1.aarch64.rpm")
-        packages[key] = packages[key]._replace(sha256="0" * 64)
-        with self.assertRaisesRegex(ValueError, "aarch64 primary.xml does not list exactly the verified packages"):
-            build.build_rpm(packages, self.plan, CONFIG, self.root / "rejected", private)
-
-    def test_summary_lists_every_served_file_and_the_files_to_sign(self):
+    def test_summary_lists_every_file_and_the_release_of_each_package(self):
         self.assertEqual([item["path"] for item in self.summary["files"]], build.tree_files(self.out))
         for item in self.summary["files"]:
             self.assertEqual(item["sha256"], sha256((self.out / item["path"]).read_bytes()))
-        self.assertEqual(list(self.summary["signed"]), list(build.SIGNED_INDEXES))
-        self.assertEqual(self.summary["signed"]["apt/dists/stable/Release"],
-                         sha256((self.out / "apt/dists/stable/Release").read_bytes()))
         released = {item["path"]: item["release"] for item in self.summary["files"] if "release" in item}
         self.assertEqual(released["apt/pool/main/r/rex-ox/arm64/rex-ox_1.11.0-1_arm64.deb"], "v1.11.0")
+        self.assertEqual(released["rpm/aarch64/rex-ox-1.9.0-1.aarch64.rpm"], "v1.9.0")
         self.assertEqual(set(released.values()), {"v1.9.0", "v1.10.0", "v1.11.0"})
-        self.assertEqual(len(released), 6)
-        self.assertEqual(set(released), {path for path in build.tree_files(self.out) if path.startswith("apt/pool/")})
-        self.assertTrue(self.summary["createrepo_c"])
+        self.assertEqual(set(released), {path for path in build.tree_files(self.out)
+                                         if path.startswith(("apt/pool/", "rpm/"))})
+        self.assertEqual(len(released), 12)
         self.assertEqual(self.summary["date"], NEWEST_DATE)
 
     def test_command_line_matches_the_library(self):
@@ -809,8 +772,9 @@ class TreeTests(Fixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.tree(out), self.tree(self.out))
         self.assertEqual(json.loads(summary.read_text()), self.summary)
-        self.assertIn(f"{self.summary['signed']['apt/dists/stable/Release']}  apt/dists/stable/Release", result.stdout)
         self.assertIn(f"Release Date and DNF revision: {NEWEST_DATE}.", result.stdout)
+        total = sum(item["size"] for item in self.summary["files"])
+        self.assertIn(f"Packages and indexes: {total} bytes before signing.", result.stdout)
         again = subprocess.run([*stubbed, str(self.staged), str(out)], capture_output=True, text=True, env=env)
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("already exists", again.stderr)
@@ -835,6 +799,10 @@ class TreeTests(Fixture):
 
 
 class SigningTests(Fixture):
+    RELEASE = (f"Origin: Rex Ox\nSuite: stable\nDate: {NEWEST_DATE}\nSHA256:\n"
+               f" {'0' * 64} 12 main/binary-amd64/Packages\n").encode()
+    VERSIONS = ("1.10.0", "1.11.0")
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -864,82 +832,169 @@ class SigningTests(Fixture):
     def setUp(self):
         super().setUp()
         require(self, "gpg", "gpgv", "gpgconf", "gpg-agent")
-        self.tree_dir = self.root / "indexes"
-        for index in sign.SIGNED:
-            path = self.tree_dir / index
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f"Synthetic index {index}\nSHA256:\n {'0' * 64} 12 main/binary-amd64/Packages\n")
+        self.inputs = self.root / "inputs"
+        (self.inputs / "apt/dists/stable").mkdir(parents=True)
+        (self.inputs / "apt/dists/stable/Release").write_bytes(self.RELEASE)
+        self.out = self.root / "signed"
+
+    def add_rpms(self):
+        require(self, "rpmbuild", "rpmsign", "rpmkeys", "createrepo_c")
+        # createrepo_c 1.x writes zstd metadata, which Python reads only from 3.14.
+        version = subprocess.run(["createrepo_c", "--version"], capture_output=True, text=True).stdout
+        if re.match(r"Version: [1-9]", version) and importlib.util.find_spec("compression") is None:
+            require(self, "zstd")
+        for arch, _ in build.TARGETS:
+            (self.inputs / "rpm" / arch).mkdir(parents=True)
+            for version in self.VERSIONS:
+                source = self.packages.rpm(version, arch)
+                shutil.copyfile(source, self.inputs / "rpm" / arch / source.name)
 
     def approved(self):
-        return sign.digests(sign.read_indexes(self.tree_dir))
+        return sign.digests(self.inputs)
 
     def sign(self, signer="archive", *, secret=None, expect=None):
         certificate, fingerprint, *_ = self.keys["archive"]
         secret = self.keys[signer][2] if secret is None else secret
-        sign.sign_tree(self.tree_dir, secret, certificate, fingerprint,
+        sign.sign_tree(self.inputs, self.out, secret, certificate, fingerprint,
                        expect=self.approved() if expect is None else expect)
+
+    def site(self):
+        """The signed files with the Release they sign, as the site serves them."""
+        shutil.copyfile(self.inputs / "apt/dists/stable/Release", self.out / "apt/dists/stable/Release")
+        return self.out
 
     def verify(self, key="archive"):
         certificate, fingerprint, *_ = self.keys[key]
-        sign.verify_tree(self.tree_dir, certificate, fingerprint)
+        sign.verify_tree(self.out, certificate, fingerprint)
 
-    def test_signatures_verify_with_the_archive_key_only(self):
+    def test_signs_rpm_copies_before_indexing_them(self):
+        self.add_rpms()
+        originals = {path: (self.inputs / path).read_bytes() for path in build.tree_files(self.inputs)}
         self.sign()
+        self.site()
         self.verify()
+        # The inputs are not changed; the site serves signed copies at their own digest.
+        self.assertEqual({path: (self.inputs / path).read_bytes() for path in build.tree_files(self.inputs)}, originals)
+        for arch, _ in build.TARGETS:
+            repository = self.out / "rpm" / arch
+            _, packages = sign.metadata_files(repository, (repository / "repodata/repomd.xml").read_bytes())
+            self.assertEqual(sorted(Path(href).name for href in packages),
+                             sorted(f"rex-ox-{version}-1.{arch}.rpm" for version in self.VERSIONS))
+            for href, digest in packages.items():
+                data = (repository / href).read_bytes()
+                self.assertEqual(href, f"Packages/{sha256(data)}/{Path(href).name}")
+                self.assertEqual(digest, sha256(data))
+                self.assertNotEqual(data, originals[f"rpm/{arch}/{Path(href).name}"])
+            repomd = ElementTree.parse(repository / "repodata/repomd.xml").getroot()
+            self.assertEqual(repomd.findtext("repo:revision", namespaces=sign.REPO_NS), str(NEWEST_EPOCH))
         with self.assertRaisesRegex(ValueError, "did not verify"):
             self.verify("other")
-        with self.assertRaisesRegex(ValueError, "not the pinned"):
-            sign.verify_tree(self.tree_dir, self.keys["archive"][0], self.keys["other"][1])
-        release = (self.tree_dir / "apt/dists/stable/Release").read_bytes()
-        self.assertIn(release, (self.tree_dir / "apt/dists/stable/InRelease").read_bytes())
 
-    def test_signing_subkey_makes_the_signatures(self):
-        self.sign()
-        certificate, fingerprint, *_ = self.keys["archive"]
-        with sign.keyring(certificate, fingerprint) as (home, ring):
-            result = subprocess.run(
-                ["gpgv", "--homedir", str(home), "--keyring", str(ring), "--status-fd", "1",
-                 str(self.tree_dir / "rpm/aarch64/repodata/repomd.xml.asc"),
-                 str(self.tree_dir / "rpm/aarch64/repodata/repomd.xml")],
-                capture_output=True, text=True)
-        valid = next(line.split()[2:] for line in result.stdout.splitlines() if line.startswith("[GNUPG:] VALIDSIG"))
-        self.assertEqual(valid[-1], fingerprint)
-        self.assertNotEqual(valid[0], fingerprint)
+    def test_refuses_an_unsigned_rpm_behind_signed_metadata(self):
+        self.add_rpms()
+        # Validly signed metadata over packages rpmsign never touched.
+        with patch.object(sign, "rpmsign"), self.assertRaisesRegex(ValueError, "has no valid signature"):
+            self.sign()
+        self.assertFalse(self.out.exists())
+
+    def test_refuses_an_rpm_signed_by_another_key(self):
+        self.add_rpms()
+        other_secret = self.keys["other"][2]
+        sign_with = sign.rpmsign
+
+        def sign_with_other_key(home, subkey, path):
+            with sign.gnupg_home() as other:
+                sign.gpg(other, "--import", data=other_secret)
+                sign_with(other, sign.signing_subkeys(sign.colon_records(sign.gpg(
+                    other, "--list-secret-keys", "--with-subkey-fingerprints").stdout.decode()), "ssb")[0], path)
+
+        with patch.object(sign, "rpmsign", side_effect=sign_with_other_key):
+            with self.assertRaisesRegex(ValueError, "has no valid signature"):
+                self.sign()
+        self.assertFalse(self.out.exists())
 
     def test_changes_after_signing_fail(self):
+        self.add_rpms()
         self.sign()
-        release = self.tree_dir / "apt/dists/stable/Release"
-        inline = self.tree_dir / "apt/dists/stable/InRelease"
-        repomd = self.tree_dir / "rpm/x86_64/repodata/repomd.xml"
+        self.site()
+        self.verify()
+        repository = self.out / "rpm/x86_64"
+        metadata, packages = sign.metadata_files(repository, (repository / "repodata/repomd.xml").read_bytes())
+        package = repository / next(iter(packages))
+        primary = repository / next(href for href in metadata if "primary" in href)
         for path, edit, message in (
-                (release, lambda data: data + b"Valid-Until: never\n", "does not carry the bytes"),
-                (inline, lambda data: data.replace(b"Synthetic", b"Edited"), "InRelease did not verify"),
-                (repomd, lambda data: data.replace(b"0", b"1"), "repomd.xml.asc did not verify")):
+                (self.out / "apt/dists/stable/Release", lambda data: data + b"Valid-Until: never\n",
+                 "does not carry the bytes"),
+                (self.out / "apt/dists/stable/InRelease", lambda data: data.replace(b"Rex Ox", b"Rex Oy"),
+                 "InRelease did not verify"),
+                (self.out / "apt/dists/stable/Release.gpg", lambda data: data[:-40] + data[-20:],
+                 "Release.gpg did not verify"),
+                (repository / "repodata/repomd.xml", lambda data: data.replace(b"<revision>", b"<revision>1"),
+                 "repomd.xml.asc did not verify"),
+                (primary, lambda data: data + b"\0", "differs from repomd.xml"),
+                (package, lambda data: data + b"\0", "differs from the digest the metadata lists")):
             original = path.read_bytes()
             path.write_bytes(edit(original))
             with self.subTest(path.name), self.assertRaisesRegex(ValueError, message):
                 self.verify()
             path.write_bytes(original)
         self.verify()
-        (self.tree_dir / "rpm/aarch64/repodata/repomd.xml.asc").unlink()
+        (repository / "Packages/extra.rpm").write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "serves files its metadata does not list: Packages/extra.rpm"):
+            self.verify()
+        (repository / "Packages/extra.rpm").unlink()
+        (self.out / "rpm/aarch64/repodata/repomd.xml.asc").unlink()
         with self.assertRaisesRegex(ValueError, "aarch64/repodata/repomd.xml.asc is missing"):
             self.verify()
 
     def test_refuses_files_that_differ_from_the_approved_digests(self):
+        self.add_rpms()
         approved = self.approved()
-        (self.tree_dir / "rpm/x86_64/repodata/repomd.xml").write_text("Synthetic replacement\n")
+        package = self.inputs / "rpm/aarch64/rex-ox-1.11.0-1.aarch64.rpm"
+        package.write_bytes(self.packages.rpm("1.10.0", "aarch64").read_bytes())
         with self.assertRaisesRegex(ValueError, "Nothing was signed"):
             self.sign(expect=approved)
-        self.assertFalse((self.tree_dir / "rpm/x86_64/repodata/repomd.xml.asc").exists())
+        self.assertFalse(self.out.exists())
+
+    def test_signs_only_the_release_and_rpms_it_expects(self):
+        for path, message in (("rpm/x86_64/rex-ox-1.2.0-1.aarch64.rpm", "not a file the repository signs"),
+                              ("rpm/x86_64/other.rpm", "not a file the repository signs"),
+                              ("install.sh", "not a file the repository signs")):
+            with self.subTest(path):
+                (self.inputs / path).parent.mkdir(parents=True, exist_ok=True)
+                (self.inputs / path).write_bytes(b"synthetic")
+                with self.assertRaisesRegex(ValueError, message):
+                    self.sign(expect="")
+                (self.inputs / path).unlink()
+        (self.inputs / "rpm/aarch64").mkdir(parents=True)
+        (self.inputs / "rpm/aarch64/rex-ox-1.2.0-1.aarch64.rpm").symlink_to(self.inputs / "apt/dists/stable/Release")
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            self.sign(expect="")
+        (self.inputs / "rpm/aarch64/rex-ox-1.2.0-1.aarch64.rpm").unlink()
+        self.assertFalse(self.out.exists())
+
+    def test_signing_subkey_signs_a_release_without_rpms(self):
+        # The key ceremony checks an export this way, with GnuPG alone.
         self.sign()
-        self.verify()
+        self.assertEqual(build.tree_files(self.out), ["apt/dists/stable/InRelease", "apt/dists/stable/Release.gpg"])
+        certificate, fingerprint, *_ = self.keys["archive"]
+        sign.verify_tree(self.site(), certificate, fingerprint, arches=())
+        with sign.keyring(certificate, fingerprint) as (home, ring):
+            result = subprocess.run(
+                ["gpgv", "--homedir", str(home), "--keyring", str(ring), "--status-fd", "1",
+                 str(self.out / "apt/dists/stable/Release.gpg"), str(self.out / "apt/dists/stable/Release")],
+                capture_output=True, text=True)
+        valid = next(line.split()[2:] for line in result.stdout.splitlines() if line.startswith("[GNUPG:] VALIDSIG"))
+        self.assertEqual(valid[-1], fingerprint)
+        self.assertNotEqual(valid[0], fingerprint)
+        self.assertIn(self.RELEASE, (self.out / "apt/dists/stable/InRelease").read_bytes())
 
     def test_refuses_secret_keys_other_than_the_archive_signing_subkey(self):
         for secret, message in ((self.keys["other"][2], "does not belong"),
                                 (self.keys["archive"][3], "holds the primary key")):
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
                 self.sign(secret=secret)
-        self.assertFalse((self.tree_dir / "apt/dists/stable/InRelease").exists())
+        self.assertFalse(self.out.exists())
 
     def test_refuses_a_secret_key_listing_without_a_fingerprint(self):
         listing = subprocess.CompletedProcess([], 0, stdout=b"sec:u:255:22:0000000000000000:1:::u:::scESC:::#:::ed25519:::0:\n")
@@ -952,7 +1007,7 @@ class SigningTests(Fixture):
         secret_certificate = self.root / "secret.asc"
         secret_certificate.write_bytes(self.keys["archive"][2])
         with self.assertRaisesRegex(ValueError, "no secret key"):
-            sign.verify_tree(self.tree_dir, secret_certificate, self.keys["archive"][1])
+            sign.verify_tree(self.site(), secret_certificate, self.keys["archive"][1], arches=())
 
     def test_only_the_committed_key_is_accepted_without_test_key(self):
         certificate, fingerprint, *_ = self.keys["archive"]
@@ -996,32 +1051,37 @@ class SigningTests(Fixture):
         self.assertFalse(home.exists())
 
     def test_command_line(self):
+        self.add_rpms()
         certificate, fingerprint, secret, _ = self.keys["archive"]
         command = [sys.executable, "-I", "-B", str(SCRIPTS / "repo/sign-repo.py")]
         env = os.environ | {"TMPDIR": str(self.scratch)}
         approved = self.root / "approved.sha256"
-        digests = subprocess.run([*command, "digests", str(self.tree_dir)], capture_output=True, env=env, check=True)
+        digests = subprocess.run([*command, "digests", str(self.inputs)], capture_output=True, env=env, check=True)
         approved.write_bytes(digests.stdout)
+        self.assertEqual([line.split("  ")[1] for line in digests.stdout.decode().splitlines()],
+                         build.tree_files(self.inputs))
         test_key = ["--test-key", "--certificate", str(certificate), "--fingerprint", fingerprint]
-        missing = subprocess.run([*command, "sign", *test_key, "--secret-key", "-", str(self.tree_dir)],
+        missing = subprocess.run([*command, "sign", *test_key, "--secret-key", "-", str(self.inputs), str(self.out)],
                                  input=secret, capture_output=True, env=env)
         self.assertEqual(missing.returncode, 2)
         self.assertIn(b"--expect", missing.stderr)
         result = subprocess.run([*command, "sign", *test_key, "--secret-key", "-", "--expect", str(approved),
-                                 str(self.tree_dir)], input=secret, capture_output=True, env=env)
+                                 str(self.inputs), str(self.out)], input=secret, capture_output=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        result = subprocess.run([*command, "verify", *test_key, str(self.tree_dir)], capture_output=True, env=env)
+        self.site()
+        result = subprocess.run([*command, "verify", *test_key, str(self.out)], capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Verified the APT and DNF signatures and every RPM", result.stdout)
         other_certificate, other_fingerprint, *_ = self.keys["other"]
         result = subprocess.run([*command, "verify", "--test-key", "--certificate", str(other_certificate),
-                                 "--fingerprint", other_fingerprint, str(self.tree_dir)],
+                                 "--fingerprint", other_fingerprint, str(self.out)],
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 1)
         self.assertIn("sign-repo: apt/dists/stable/InRelease did not verify", result.stderr)
         fingerprint_result = subprocess.run([*command, "fingerprint"], capture_output=True, text=True, env=env)
         if not ARCHIVE_KEY.exists():
             result = subprocess.run([*command, "verify", "--certificate", str(certificate), "--fingerprint",
-                                     fingerprint, str(self.tree_dir)], capture_output=True, text=True, env=env)
+                                     fingerprint, str(self.out)], capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 1)
             self.assertIn("No archive key is pinned yet", result.stderr)
             self.assertEqual(fingerprint_result.returncode, 1)
