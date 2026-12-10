@@ -225,7 +225,7 @@ fn recovery_window(
         counted.fetch_add(1, Ordering::SeqCst);
         result
     });
-    let handle = app.open_window(size(px(460.), px(360.)), |window, cx| {
+    let handle = app.open_window(size(px(460.), px(390.)), |window, cx| {
         RecoveryWindow::new(
             "Couldn't open the installed version of Rex Ox. The update is not confirmed.",
             Some(("/var/tmp/Lab Alpha/install-release.sh --rollback".into(), true)),
