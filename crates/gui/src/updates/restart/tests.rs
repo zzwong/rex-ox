@@ -131,6 +131,17 @@ fn a_recovery_window_with_no_way_back_does_not_offer_one() {
     assert!(!shown(&mut view, "recovery-no-return"));
 }
 
+#[::core::prelude::v1::test]
+fn the_close_button_closes_an_idle_recovery_window() {
+    let mut app = TestAppContext::single();
+    let (handle, runs) = recovery_window(&mut app, Ok(()));
+    let mut view = VisualTestContext::from_window(handle.into(), &app);
+    click(&mut view, "recovery-close");
+    app.run_until_parked();
+    assert!(app.windows().is_empty());
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 fn click(view: &mut VisualTestContext, selector: &'static str) {
     view.update(|window, cx| window.draw(cx).clear(cx));
     let position = view.debug_bounds(selector).unwrap().center();
@@ -230,6 +241,8 @@ fn a_second_click_or_close_while_rolling_back_does_not_interrupt_it() {
     click(&mut view, "recovery-previous");
     click(&mut view, "recovery-previous");
     assert!(!view.simulate_close(), "the window stays open until the rollback reports");
+    click(&mut view, "recovery-close");
+    assert_eq!(app.windows().len(), 1, "its close button waits for the rollback too");
     handle
         .update(&mut app, |view, window, cx| {
             assert!(matches!(view.previous, Previous::Running { .. }));

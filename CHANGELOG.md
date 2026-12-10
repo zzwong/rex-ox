@@ -5,6 +5,10 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+### Fixed
+
+- You can move **About Rex Ox** by dragging its top strip on desktops where Rex Ox draws its own window frame, such as GNOME on Wayland.
+
 ## [1.3.0] - 2026-12-10
 
 ### Added
