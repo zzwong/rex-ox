@@ -206,17 +206,22 @@ impl Workspace {
 
     fn update_notice(&self, theme: &Theme, max_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = notice::card(self.surface.window_handle, cx)?;
-        let message = format!("Rex Ox {} is available.", card.version);
+        let message = card.message.clone();
         let status = div()
             .id("update-notice-status")
             .role(Role::Status)
             .aria_label(message.clone())
             .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
             .child(message);
+        // The step that changes this copy leads when the card has one.
+        let primary = [Action::Install, Action::About]
+            .into_iter()
+            .find(|action| card.actions.contains(action))
+            .unwrap_or(Action::WhatsNew);
         let actions =
             div().flex().flex_wrap().justify_end().gap(px(6.)).children(card.actions.iter().copied().map(|action| {
                 let version = card.version.clone();
-                let style = if action == Action::WhatsNew { ButtonStyle::Primary } else { ButtonStyle::Neutral };
+                let style = if action == primary { ButtonStyle::Primary } else { ButtonStyle::Neutral };
                 kit::dialog_button(
                     action.id(),
                     action.label(),
@@ -226,6 +231,14 @@ impl Workspace {
                     cx.listener(move |ws, _, window, cx| {
                         if notice::dispatch(window.window_handle(), action, &version, cx) {
                             match action {
+                                // About checks for a release only when the copy can
+                                // check. One that waits to be kept shows that step.
+                                Action::Install | Action::About => {
+                                    if ws.open_about_and_check(window, cx) {
+                                        notice::retire(&version, cx);
+                                        ws.surface.focus.focus(window, cx);
+                                    }
+                                }
                                 Action::Copy => {
                                     ws.toast("Copied update command.", false);
                                     cx.notify();

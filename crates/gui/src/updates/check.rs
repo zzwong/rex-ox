@@ -291,6 +291,8 @@ fn checked_reply(expected: Arc<Status>, reply: install::FencedReply, retry_until
     }
     let outcome = match result {
         ResultKind::Busy => Outcome::text(install::UPDATE_RUNNING),
+        // The helper could not read a copy that another installer has locked.
+        ResultKind::Ineligible | ResultKind::Changed if status.busy() => Outcome::text(install::UPDATE_RUNNING),
         ResultKind::Ineligible | ResultKind::Changed => Outcome::text(CHANGED),
         _ if status.check_identity() != expected.check_identity() => Outcome::text(CHANGED),
         ResultKind::Available { offer } if valid_release(&offer, &status) => {
@@ -535,6 +537,136 @@ mod tests {
                 assert_eq!(outcome.message(&status.unwrap()), CHANGED);
             }));
         }
+    }
+
+    fn reply_for(status: &serde_json::Value, result: serde_json::Value) -> install::FencedReply {
+        install::FencedReply {
+            bytes: json!({"status": status, "result": result, "publish_by_ns": u64::MAX}).to_string().into_bytes(),
+            file_id: install::FileId { device: 1, inode: 4 },
+            publication: UnixStream::pair().unwrap().0,
+        }
+    }
+
+    /// The line About shows for `result`, checked from a copy whose status is `status`.
+    fn line_for(status: &serde_json::Value, result: serde_json::Value) -> String {
+        let mut expected = install::tests::report();
+        if let Some(floor) = status["identity"]["effective_floor"]["version"].as_str() {
+            expected["identity"]["effective_floor"]["version"] = json!(floor);
+        }
+        let expected = Arc::new(install::tests::decode(expected.to_string().as_bytes()).unwrap());
+        let mut line = None;
+        let checked = checked_reply(expected, reply_for(status, result), &mut None);
+        // The fence has no peer here, so only the line is of interest.
+        checked.publish(|status, outcome| line = Some(outcome.message(&status.unwrap())));
+        line.unwrap()
+    }
+
+    #[test]
+    fn every_check_result_has_its_line() {
+        let status = install::tests::report();
+        // The fixture's floor is 1.2.4. A copy is current only at its own floor.
+        let mut at_floor = status.clone();
+        at_floor["identity"]["effective_floor"]["version"] = json!("1.2.3");
+        let mut stale_offer = fixture_release();
+        stale_offer["tag"] = json!("v1.2.4");
+        let mut lines = std::collections::HashSet::new();
+        for (status, result, line) in [
+            (
+                &status,
+                json!({"kind": "available", "offer": fixture_release()}),
+                "You're running 1.2.3. Version 1.2.5 is ready to install.",
+            ),
+            (&at_floor, json!({"kind": "current", "tag": "v1.2.3"}), "You have the current version."),
+            (&status, json!({"kind": "older"}), "GitHub lists an older release. Keep this copy and try again later."),
+            (
+                &status,
+                json!({"kind": "conflict"}),
+                "The release files don't match the ones Rex Ox already verified. Nothing was installed.",
+            ),
+            (
+                &status,
+                json!({"kind": "replay"}),
+                "Rex Ox already verified this release. Keep this copy and check again later.",
+            ),
+            (&status, json!({"kind": "no_package"}), "This release has no Linux package for this computer."),
+            (
+                &status,
+                json!({"kind": "incompatible"}),
+                "This release needs a newer version of glibc. Update Linux before trying again.",
+            ),
+            (&status, json!({"kind": "unavailable"}), "Couldn't find a published release. Try again later."),
+            (&status, json!({"kind": "offline"}), "Couldn't reach GitHub. Check your connection and try again."),
+            (&status, json!({"kind": "timed_out"}), "The check took too long. Try again."),
+            (&status, json!({"kind": "verification_failed"}), "Couldn't verify this release. Nothing was installed."),
+            (&status, json!({"kind": "changed"}), "This copy changed. Check again when it's ready."),
+            (&status, json!({"kind": "busy"}), "Another update is running. Try again when it finishes."),
+            (
+                &status,
+                json!({"kind": "rate_limited", "retry_at": 0}),
+                "GitHub is limiting update checks. Try again in 1 second.",
+            ),
+        ] {
+            assert_eq!(line_for(status, result.clone()), line, "{result}");
+            assert!(lines.insert(line), "{result} shares its line with another reason");
+        }
+        // A copy that stopped being eligible changed, as far as the user can tell.
+        assert_eq!(line_for(&status, json!({"kind": "ineligible"})), CHANGED);
+        // A success the reply does not bear out is not a release Rex Ox verified.
+        for unproven in
+            [json!({"kind": "current", "tag": "v9.9.9"}), json!({"kind": "available", "offer": stale_offer})]
+        {
+            assert_eq!(line_for(&status, unproven.clone()), FAILED, "{unproven}");
+        }
+    }
+
+    #[test]
+    fn the_helper_has_no_check_result_without_a_line() {
+        fn quoted_after<'a>(source: &'a str, prefix: &str) -> Vec<&'a str> {
+            source.match_indices(prefix).filter_map(|(at, _)| source[at + prefix.len()..].split('"').next()).collect()
+        }
+        // The feed's own failures and results, then what comparing a verified
+        // release with the install can return.
+        let feed = &install::tests::embedded_module("release_update_feed");
+        let status = &install::tests::embedded_module("release_install_status");
+        let compare = &status[status.find("\ndef compare_discovered(").unwrap()..];
+        let compare = &compare[..compare[1..].find("\ndef ").unwrap()];
+        let mut kinds = quoted_after(feed, "FeedError(\"");
+        kinds.extend(quoted_after(feed, "\"kind\": \""));
+        kinds.extend(quoted_after(compare, "return \""));
+        kinds.sort_unstable();
+        kinds.dedup();
+        // `reserved_conflict` reaches the GUI as `conflict`.
+        let named: Vec<ResultKind> = kinds
+            .iter()
+            .filter(|kind| **kind != "reserved_conflict")
+            .map(|kind| {
+                let reply = match *kind {
+                    "available" => json!({"kind": kind, "offer": fixture_release()}),
+                    "current" => json!({"kind": kind, "tag": "v1.2.3"}),
+                    "rate_limited" => json!({"kind": kind, "retry_at": 0}),
+                    _ => json!({"kind": kind}),
+                };
+                serde_json::from_value(reply).unwrap_or_else(|_| panic!("{kind} has no ResultKind, so no line"))
+            })
+            .collect();
+        assert_eq!(named.len(), 15, "{kinds:?}");
+    }
+
+    #[test]
+    fn a_copy_locked_by_another_installer_says_an_install_is_running() {
+        let mut busy = install::tests::report();
+        busy["reason"] = json!("install_busy");
+        busy["pending"] = json!("busy");
+        busy["recovery"] = json!("unverified");
+        busy["capabilities"]["update"] = json!(false);
+        for field in ["identity", "path_shadowed", "running_version", "selected_version"] {
+            busy[field] = serde_json::Value::Null;
+        }
+        for result in [json!({"kind": "busy"}), json!({"kind": "ineligible"}), json!({"kind": "changed"})] {
+            assert_eq!(line_for(&busy, result), "Another update is running. Try again when it finishes.");
+        }
+        // Without the lock, the same results mean the copy itself changed.
+        assert_eq!(line_for(&install::tests::report(), json!({"kind": "ineligible"})), CHANGED);
     }
 
     #[test]

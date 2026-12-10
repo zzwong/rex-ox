@@ -144,7 +144,7 @@ mod undo_close;
 pub use undo_close::UndoOutcome;
 mod window_resize;
 mod window_state;
-pub(crate) use move_tab::{pending_ssh_tunnels, quit_if_idle};
+pub(crate) use move_tab::{last_window_quits, pending_ssh_tunnels, quit_if_idle};
 use ordered_queue::{Ordered, OrderedTx, focus_target_gone, run_ordered};
 use pane_focus::{FocusCompletion, FocusOrder, FocusView, LocalPaneFocus};
 use switching::{DestroyedSuccessor, NotificationRaise, SessionCompletion, SwitchIntent, SwitchReply, SwitchState};

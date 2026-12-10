@@ -103,6 +103,74 @@ fn a_legacy_production_rollback_says_where_to_run_the_installer() {
     assert!(installer);
 }
 
+#[::core::prelude::v1::test]
+fn a_failed_restart_says_only_what_is_true_of_it() {
+    const UNCONFIRMED: &str = " The update is not confirmed.";
+    let lines = [Failure::StillRunning, Failure::NotSeen, Failure::NotOpened].map(|failure| {
+        let (pending, settled) = (failure.line(true), failure.line(false));
+        // A restart into a version the user already kept, or went back to,
+        // has no update left to confirm, and that version is not new to them.
+        assert!(pending.ends_with(UNCONFIRMED), "{failure:?}");
+        assert!(!settled.contains("confirmed") && !settled.contains("new"), "{failure:?}");
+        (pending.strip_suffix(UNCONFIRMED).unwrap(), settled)
+    });
+    assert_eq!(
+        lines,
+        [
+            (
+                "Rex Ox took too long to quit, so the installed version didn't open.",
+                "Rex Ox took too long to quit, so the installed version didn't open."
+            ),
+            ("Couldn't tell if the new Rex Ox window opened.", "Couldn't tell if the Rex Ox window opened."),
+            ("Couldn't open the installed version of Rex Ox.", "Couldn't open the installed version of Rex Ox."),
+        ]
+    );
+}
+
+#[::core::prelude::v1::test]
+fn each_way_a_restart_ends_has_its_own_failure() {
+    assert_eq!(Failure::of(&Ok(Some(Restarted::Ready))), None);
+    assert_eq!(Failure::of(&Ok(Some(Restarted::OpenedSelection))), None);
+    assert_eq!(Failure::of(&Ok(None)), Some(Failure::StillRunning), "the old client never quit");
+    assert_eq!(Failure::of(&Ok(Some(Restarted::Unconfirmed))), Some(Failure::NotSeen));
+    assert_eq!(Failure::of(&Err(anyhow::anyhow!("synthetic launch failure"))), Some(Failure::NotOpened));
+}
+
+#[::core::prelude::v1::test]
+fn the_restart_request_carries_whether_the_update_is_unconfirmed() {
+    let mut settled = failed_restart_report();
+    settled["pending"] = serde_json::json!("none");
+    settled["actions"] = serde_json::json!([]);
+    for (mut report, unconfirmed) in [(failed_restart_report(), true), (settled, false)] {
+        report["identity"]["running"] = install::tests::report()["identity"]["running"].clone();
+        let status = install::tests::decode(report.to_string().as_bytes()).unwrap();
+        assert!(status.needs_restart());
+        assert_eq!(status.unconfirmed(), unconfirmed);
+        let request = Request::new(&status, status.identity().unwrap(), FileId { device: 1, inode: 2 });
+        let sent: Request<Identity> = serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(sent.unconfirmed, unconfirmed);
+        assert_eq!(sent.rollback.is_some(), unconfirmed, "only an unconfirmed update has a rollback to offer");
+    }
+    // A request without the field is refused, not read as a confirmed selection.
+    assert!(
+        serde_json::from_str::<Request<Identity>>(r#"{"expected": null, "image": null, "rollback": null}"#).is_err()
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_recovery_window_with_no_way_back_does_not_offer_one() {
+    let mut app = TestAppContext::single();
+    let handle = app.open_window(size(px(460.), px(270.)), |window, cx| {
+        RecoveryWindow::new(Failure::NotOpened.line(false), None, None, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), &app);
+    assert!(!shown(&mut view, "recovery-previous") && !shown(&mut view, "copy-recovery"));
+    assert!(shown(&mut view, "recovery-no-return"), "the advice stops at trying to open Rex Ox again");
+    let (handle, _) = recovery_window(&mut app, Ok(()));
+    let mut view = VisualTestContext::from_window(handle.into(), &app);
+    assert!(!shown(&mut view, "recovery-no-return"));
+}
+
 /// The status the GUI saw before a restart that did not open: the update is
 /// selected but unconfirmed, and this image is the earlier release.
 fn failed_restart_report() -> serde_json::Value {

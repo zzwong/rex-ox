@@ -14,7 +14,7 @@ use super::{Available, NoticeMethod};
 use crate::{
     last_session,
     settings::Settings,
-    updates::{guard, inspect, listing},
+    updates::{guard, inspect, install::version, listing},
 };
 
 const LOCK: &str = "release-listing";
@@ -82,8 +82,18 @@ async fn run(
     Outcome {
         next: INTERVAL,
         replace_offer: reply.is_ok(),
-        offer: reply.ok().flatten().map(|release| Available::new(release, method, SystemTime::now())),
+        offer: reply
+            .ok()
+            .flatten()
+            .filter(|release| !waits_for_restart(method, &release.version))
+            .map(|release| Available::new(release, method, SystemTime::now())),
     }
+}
+
+/// The listing is compared with the version this client was built as. A copy
+/// that installed `offered` and has not restarted would be offered it again.
+fn waits_for_restart(method: NoticeMethod, offered: &str) -> bool {
+    matches!(method, NoticeMethod::FinishFirst { installed: Some(installed) } if version(offered) == Some(installed))
 }
 
 fn enabled_on_disk() -> bool {

@@ -1116,8 +1116,8 @@ install records.
 as enrolled. It needs system Python and Cosign v3.1.6 on the `PATH` you
 started `rex-gui` from. If Cosign is missing, **About Rex Ox** says so.
 One-line installs, packages, Flatpak, Nix and source builds keep their
-own update method. The `v1.1.0` and `v1.2.0` apps cannot install updates,
-so update those with `install-release.sh --update` first.
+own update method. If you're still running a copy installed by `v1.1.0` or
+`v1.2.0`, first update it with `install-release.sh --update`.
 
 Click **Check for updates**. Rex Ox reads the latest release from the
 GitHub API, downloads only its manifest and proof, and verifies them with
@@ -1139,16 +1139,25 @@ After **Restart Rex Ox**, try both clients, then click
 **Keep this version** or **Use previous version**. Both work offline.
 **Keep this version** deletes the releases the install no longer needs,
 the same way as `--confirm`.
-**About Rex Ox** also lists the matching recovery commands with your
-install roots. If an update stops partway, they finish the update or keep
-the earlier release. For installs made with the `v1.1.0` and `v1.2.0`
-installers, the commands name `install-release.sh`, because the recovery
-script those installers left in `.rex-ox-releases-v1` cannot read an
-updated store. After an update from **About Rex Ox** you have no copy of
-that installer. Download `install-release.sh` for the release you updated
-to, as described in [Exact-tag installer](#exact-tag-installer), and run
-the commands from its directory. **About Rex Ox** itself does not run the
-recovery script in the store, so these installs can also keep or switch
+While another Rex Ox window is open, you can close **About Rex Ox**
+during an install. The install continues, and the window shows its
+progress when you reopen it. If **About Rex Ox** is the only window,
+closing it quits Rex Ox, which cancels an install that has not started its
+switch. **Cancel install** stops it until the switch starts.
+
+If an update stops partway, **About Rex Ox** offers **Finish update** and
+**Use previous version**, each only where the install's files still allow
+it. The buttons run the recovery actions. **About Rex Ox** lists the
+matching commands, with your install roots, only when no button covers the
+step: when it can't restart Rex Ox itself, when it can't tell what a change
+did, or after a version change was refused. For installs made with the
+`v1.1.0` and `v1.2.0` installers, the commands name `install-release.sh`,
+because the recovery script those installers left in `.rex-ox-releases-v1`
+cannot read an updated store. After an update from **About Rex Ox** you have
+no copy of that installer. Download `install-release.sh` for the release you
+updated to, as described in [Exact-tag installer](#exact-tag-installer), and
+run the commands from its directory. **About Rex Ox** itself does not run
+the recovery script in the store, so these installs can also keep or switch
 back from **About Rex Ox**.
 
 ### Verify a Sigstore release offline

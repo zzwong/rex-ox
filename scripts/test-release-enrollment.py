@@ -355,6 +355,7 @@ class EnrollmentTests(unittest.TestCase):
         status = self.fixture_status(trust)
         self.assertEqual(status["recovery"], "verified")
         self.assertEqual(status["capabilities"], {"recover": False, "update": True})
+        self.assertNotIn("interrupted", status)
 
     def test_status_reports_applicable_offline_actions_and_retains_the_floor(self):
         trust, managed = self.bound_install()
@@ -365,6 +366,7 @@ class EnrollmentTests(unittest.TestCase):
         requests, before = self.f.requests(), self.f.tree()
         interrupted = self.fixture_status(trust)
         self.assertEqual(interrupted["reason"], "interrupted_install")
+        self.assertEqual(interrupted["interrupted"], "update")
         self.assertEqual(interrupted["actions"], ["--recover", "--rollback"])
         self.assertEqual(interrupted["capabilities"], {"recover": True, "update": False})
         self.assertEqual(interrupted["running_version"], interrupted["selected_version"])
@@ -424,7 +426,7 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_status_distinguishes_cancellation_from_activation(self):
         trust, managed = self.bound_install()
-        admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        admitted, target = self.journal_fixture_update(managed, GEN["B"], trust)
         self.env.update(REX_TEST_STEP="after:replace:cancelled:1", REX_TEST_FAULT="kill")
         result = self.f.run_installer("--rollback", installer=self.injected)
         self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
@@ -432,19 +434,35 @@ class EnrollmentTests(unittest.TestCase):
         # Recovery finishes the cancellation even if the discarded payload is gone.
         self.remove_target_client(admitted)
         status = self.assert_interrupted_status(trust, ["--recover"], True)
+        self.assertEqual(status["interrupted"], "cancellation")
         self.assertIn("finish canceling it and keep the earlier version", status["guidance"])
         self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
+        self.assertEqual(status["identity"]["plan"], target)
         self.run_offline("--recover")
-        self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["A"])
+        settled = self.fixture_status(trust)
+        self.assertEqual(settled["selected_version"], GEN["A"])
+        self.assertNotIn("plan", settled["identity"])
 
     def test_status_only_offers_rollback_of_damaged_incoming_payload(self):
         trust, managed = self.bound_install()
         admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
         self.remove_target_client(admitted)
         status = self.assert_interrupted_status(trust, ["--rollback"], False)
+        self.assertEqual(status["interrupted"], "update")
         self.assertEqual(status["guidance"], "The update files are missing or changed. You can use the earlier version.")
         self.run_offline("--rollback")
         self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["A"])
+
+    def test_status_only_offers_recovery_when_the_earlier_payload_is_missing(self):
+        trust, managed = self.bound_install()
+        previous, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--recover", "--confirm")
+        self.journal_fixture_update(managed, GEN["C"], trust)
+        self.stop_update("selected")
+        self.remove_target_client(previous)
+        status = self.assert_interrupted_status(trust, ["--recover"], True)
+        self.assertEqual(status["interrupted"], "earlier_missing")
+        self.assertEqual(status["guidance"], "The earlier version is missing or changed. You can still finish the update.")
 
     def remove_target_client(self, admitted):
         client = self.store / f"object-{admitted['object']}" / "bin/rex-tui"
@@ -2379,7 +2397,19 @@ class ProductionEnrollmentTests(unittest.TestCase):
         self.assertEqual((status["reason"], status["pending"], status["recovery"]),
                          ("interrupted_install", "interrupted", "verified"))
         self.assertEqual(status["actions"], [])
+        self.assertNotIn("interrupted", status)
         self.assertIn("Run sh install-release.sh --recover", status["guidance"])
+
+        trust, _ = install_status.embedded_trust({
+            "discovery-identity.json": receipt_bytes(self.binding),
+            "discovery-policy.json": (SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes(),
+            "discovery-root.json": (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes(),
+        })
+        status = self.status(discovery_trust=trust)
+        self.assertEqual(status["actions"], ["--recover"])
+        self.assertEqual(status["interrupted"], "first_install")
+        self.assertEqual(status["guidance"], "The first install didn't finish. You can finish it, "
+                                             "but there's no earlier version to go back to.")
 
         # Move the clock past the policy expiry without requiring verifier tools or writable scratch.
         inputs = {"sigstore-root.json": (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes(),
