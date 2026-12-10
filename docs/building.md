@@ -555,6 +555,10 @@ for or install releases from **About Rex Ox**.
    the app and run `rex-gui` from this install. You can also open **Rex Ox**
    from your launcher if it lists the app. Older versions appear as **Rex**.
    A failed restart does not confirm the release or change the selection.
+   When the restarted app doesn't open, the **Rex Ox update** window offers
+   **Use previous version**, which switches back offline and opens the
+   earlier version, and **Copy rollback command** in case the switch is
+   refused.
 
 Save the recovery command before restarting. The recovery script lives
 outside the selected version and finds both original roots. It can show

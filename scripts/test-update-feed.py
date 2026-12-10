@@ -49,6 +49,11 @@ def assets(tag, arch=ARCH):
     return f"rex-ox-{tag[1:]}-linux-{arch}.tar.gz", manifest, manifest + ".sigstore.json"
 
 
+def restart_capable(files):
+    mode, image = files['bin/rex-gui']
+    files['bin/rex-gui'] = mode, image + b'\0rex-ox-update-restart-lock-v1\0'
+
+
 def routes(server, tag=B, data=b"signed metadata", bundle=b"proof", arch=ARCH):
     tar, manifest, proof = assets(tag, arch)
     server.routes[LATEST] = listing(tag, [tar, manifest, proof])
@@ -744,7 +749,9 @@ class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
         self.trust = fixture_discovery_trust(self.old)
         installer = self.render(*self.policy(tags={A: A_COMMIT}), enroll=True, discovery=self.trust,
                                 status_helper=self.helper)
-        self.first = self.signed(A)
+        # The earlier client carries the restart marker when a test reopens it after a rollback.
+        reopens = self._testMethodName == 'test_restart_verifies_the_running_release_once_it_is_selected_again'
+        self.first = self.signed(A, change_payload=restart_capable if reopens else None)
         result = self.run_install(installer, A)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.program = self.server.embed_transport(embed_package_evidence(self.helper.read_bytes(), self.f.root))
@@ -938,6 +945,33 @@ _writer.apply = delay_reply
                     reply = helper_call(self.program, incoming, restart=rolled_back['identity'], home=home)
                     self.assertEqual(reply, {'kind': 'manual'})
         self.assert_public_clients(A)
+
+    def test_restart_verifies_the_running_release_once_it_is_selected_again(self):
+        request, _, _ = self.offered_install(change_payload=restart_capable)
+        installed = self.apply(request)['status']
+        home = self.env['HOME']
+        with (self.f.bin / 'rex-gui').open('rb') as incoming:
+            # The update is running but unconfirmed, so there is nothing to restart into.
+            seen = helper_call(self.program, incoming, search_path=str(self.f.tools))
+            self.assertEqual((seen['reason'], seen['pending']), ('unconfirmed_generation', 'unconfirmed'))
+            self.assertEqual(helper_call(self.program, incoming, home=home, restart=seen['identity']), {})
+        # A settled status is not enough while the running release is not the selected one.
+        settled_elsewhere = self.hook('''
+_writer = __import__('release_apply_update')
+_require = _writer.require_expected
+def settle(*args, **kwargs):
+    return {**_require(*args, **kwargs), 'reason': 'fixture_discovery_ready', 'pending': 'none'}
+_writer.require_expected = settle
+''')
+        self.assertEqual(helper_call(settled_elsewhere, self.image, home=home, restart=installed['identity']), {})
+        # A failed restart leaves the earlier client to roll back and reopen itself.
+        rolled_back = self.select(self.image, installed['identity'], '--rollback')['status']
+        self.assertEqual((rolled_back['reason'], rolled_back['pending']), ('fixture_discovery_ready', 'none'))
+        self.assertEqual(rolled_back['identity']['object'], rolled_back['identity']['selected_object'])
+        image = os.fstat(self.image.fileno())
+        self.assertEqual(helper_call(self.program, self.image, home=home, restart=rolled_back['identity']),
+                         {'kind': 'ready', 'image': {'device': image.st_dev, 'inode': image.st_ino}})
+        self.assertEqual(helper_call(self.program, self.image, home=home, restart=installed['identity']), {})
 
     def test_install_consumes_the_checked_offer(self):
         request, keys, tar_key = self.offered_install()
