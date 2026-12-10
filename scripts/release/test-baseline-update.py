@@ -35,9 +35,11 @@ BASELINE = Path("/baseline")
 # Each installer runs in its own process, so the baseline and candidate
 # installers never share their embedded modules.
 CHILD = [sys.executable, "-I", "-B", __file__, "child"]
-# The sandbox PATH carries the pinned verifier. Offline commands must not need it.
+# The sandbox PATH carries the candidate's pinned verifier. Offline commands
+# must not need it, and the baseline installer uses the Cosign it pins.
 PATH = os.environ.get("PATH", "")
 OFFLINE_PATH = "/usr/bin:/bin"
+BASELINE_PATH = f"{BASELINE / deb_baseline.BASELINE_COSIGN.parent}:{OFFLINE_PATH}"
 
 
 def baseline_inputs(arch):
@@ -55,6 +57,10 @@ def child(role, mode, rehearsal_tag, version, commit, arch, refuse):
         tag, _, tar = baseline_inputs(arch)
         installer_path, source, argv = BASELINE / deb_baseline.INSTALLER, BASELINE, [tag]
     else:
+        # The baseline installer needs cryptography. The candidate must work without it.
+        require(not any(name.partition(".")[0] == "cryptography" for name in sys.modules),
+                "The candidate child must start without cryptography.")
+        sys.modules["cryptography"] = None
         tag, tar = f"v{version}", manifest._asset_name("tar", version, arch)
         installer_path, source, argv = bootstrap.INSTALLER, bootstrap.ASSETS, ["--update", tag]
     metadata = manifest.manifest_name(tag[1:], arch)
@@ -107,6 +113,7 @@ def profile(name):
             (root / leaf).mkdir(mode=0o700)
         os.environ[key] = str(root / leaf)
     os.environ["PATH"] = f"{root / 'bin'}:{PATH}"
+    os.umask(0o077)
     return root / "bin"
 
 
@@ -128,7 +135,7 @@ def qualify(mode, rehearsal_tag, version, commit, arch, uid):
 
     for case in ("rollback", "confirm"):
         bin_dir = profile(f"update-{case}")
-        expect(run(*CHILD, "baseline", *common), f"Installed Rex Ox {old}.")
+        expect(run(*CHILD, "baseline", *common, path=f"{bin_dir}:{BASELINE_PATH}"), f"Installed Rex Ox {old}.")
         check_clients(bin_dir, old, old_commit)
         expect(run("/bin/sh", installer, "--status", path=OFFLINE_PATH), f"Selected release: {old_tag}")
         step(case, f"installed {old_tag} with its own installer; both clients report {old}")
@@ -164,8 +171,15 @@ def qualify(mode, rehearsal_tag, version, commit, arch, uid):
             step(case, f"--confirm without the verifier kept {new}")
             expect(update(refuse=True), "already installed. Nothing changed.")
             step(case, f"updating to {new} again changed nothing and downloaded nothing")
+            # Confirming keeps the earlier release until the next update.
+            previous = run("/bin/sh", installer, "--previous-bin", path=OFFLINE_PATH)
+            expect(previous, str(bin_dir))
+            check_clients(Path(previous.stdout.strip()), old, old_commit)
+            expect(run("/bin/sh", installer, "--rollback", path=OFFLINE_PATH), f"Switched back to Rex Ox {old}")
+            check_clients(bin_dir, old, old_commit)
+            step(case, f"--previous-bin and --rollback still reach the kept {old} clients after --confirm")
     print(f"PASS: {arch} updated the published {old_tag} tarball install to {new}, rolled back offline, refused the "
-          "rolled-back version, and confirmed a second update.")
+          "rolled-back version, and confirmed a second update that can still roll back.")
 
 
 def main(args):

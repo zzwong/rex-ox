@@ -421,6 +421,7 @@ jobs:
         run: |
           sudo apt-get update
           # The baseline tag's installer reads certificate claims with python3-cryptography.
+          # The recipient sandbox keeps it from the candidate's installer.
           sudo apt-get install -y --no-install-recommends bubblewrap curl python3-cryptography \
             libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
             libegl1 libvulkan1 libwayland-client0
@@ -434,7 +435,7 @@ jobs:
           SCRATCH: ${{ steps.restore.outputs.scratch }}
         run: |
           mkdir -m700 -- "$SCRATCH/baseline"
-          /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch-tarball \
+          /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch-tarball --cosign "$SCRATCH/cosign" \
             --arch "$(dpkg --print-architecture)" "$VERSION" "$SCRATCH/baseline"
       - name: Verify, install and update the approved local bytes without networking
         id: qualify
@@ -507,6 +508,7 @@ jobs:
         run: |
           sudo apt-get update
           # The baseline tag's installer reads certificate claims with python3-cryptography.
+          # The recipient sandbox keeps it from the candidate's installer.
           sudo apt-get install -y --no-install-recommends bubblewrap curl python3-cryptography \
             libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
             libegl1 libvulkan1 libwayland-client0
@@ -520,7 +522,7 @@ jobs:
           SCRATCH: ${{ steps.restore.outputs.scratch }}
         run: |
           mkdir -m700 -- "$SCRATCH/baseline"
-          /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch-tarball \
+          /usr/bin/python3 -I -B scripts/release/deb_baseline.py fetch-tarball --cosign "$SCRATCH/cosign" \
             --arch "$(dpkg --print-architecture)" "$VERSION" "$SCRATCH/baseline"
       - name: Verify, install and update the approved local bytes without networking
         id: qualify

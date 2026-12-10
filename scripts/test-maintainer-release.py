@@ -11,11 +11,13 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
 import tomllib
+from types import SimpleNamespace
 import unittest
 from zipfile import ZipFile, ZipInfo
 from unittest.mock import patch
@@ -1138,10 +1140,13 @@ class DebBaselineTests(ScratchTest):
                   patch.object(sys, "argv", ["deb_baseline.py", "fetch", "--arch", arch, *fetch_args])):
                 deb_baseline.main()
                 fetch.assert_called_once_with(pins, self.temp, arch)
-            with (self.subTest(command="fetch-tarball", arch=arch), patch.object(deb_baseline, "fetch_tarball") as fetch,
-                  patch.object(sys, "argv", ["deb_baseline.py", "fetch-tarball", "--arch", arch, *fetch_args])):
-                deb_baseline.main()
-                fetch.assert_called_once_with(pins, self.live_baseline["installer_sha256"], self.temp, arch)
+            for cosign_args, cosign in (([], None), (["--cosign", "restored/cosign"], Path("restored/cosign"))):
+                with (self.subTest(command="fetch-tarball", arch=arch, cosign=cosign),
+                      patch.object(deb_baseline, "fetch_tarball") as fetch,
+                      patch.object(sys, "argv", ["deb_baseline.py", "fetch-tarball", *cosign_args, "--arch", arch,
+                                                 *fetch_args])):
+                    deb_baseline.main()
+                    fetch.assert_called_once_with(pins, self.live_baseline["installer_sha256"], self.temp, arch, cosign)
         with (patch.object(deb_baseline, "fetch_tarball") as fetch,
               patch.object(sys, "argv", ["deb_baseline.py", "fetch-tarball", "--arch", "amd64",
                                          self.live_baseline["tag"][1:], str(self.temp)]),
@@ -1219,10 +1224,50 @@ class DebBaselineTests(ScratchTest):
                         self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()},
                                          {pins[kind]: published[pins[kind]] for kind in ("deb", "tar")})
 
+    def test_baseline_downloads_and_tag_fetch_retry_transient_failures(self):
+        import deb_baseline
+
+        with patch.object(deb_baseline.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            deb_baseline.download("asset", "https://example.invalid/release", self.temp / "asset", 10)
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--retry"):command.index("--retry") + 3],
+                         ["--retry", "3", "--retry-all-errors"])
+        pins = {"tag": "v1.2.0", "commit": "a" * 40}
+        for failures, fetched in ((0, True), (2, True), (3, False)):
+            results = [SimpleNamespace(returncode=128)] * failures + [SimpleNamespace(returncode=0)]
+            with (self.subTest(failures=failures),
+                  patch.object(deb_baseline.subprocess, "run", side_effect=results) as run,
+                  patch.object(deb_baseline.subprocess, "check_output", return_value="a" * 40 + "\n") as peel):
+                if fetched:
+                    deb_baseline.fetch_tag(pins)
+                    peel.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(ValueError, "Could not fetch refs/tags/v1.2.0"):
+                        deb_baseline.fetch_tag(pins)
+                    peel.assert_not_called()
+                self.assertEqual(run.call_count, min(failures + 1, 3))
+
     def test_tarball_baseline_keeps_its_signed_inputs_and_pinned_installer(self):
         import deb_baseline
         import release_verify as verify
 
+        machine = "x86_64"
+        given = self.temp / "restored/cosign"
+        given.parent.mkdir()
+        given.write_bytes(b"Candidate Cosign fixture.\n")
+        other = b"Baseline Cosign fixture.\n"
+
+        def verifier(version, digest, expires="2999-01-01"):
+            return (f'COSIGN_VERSION = "{version}"\nCOSIGN_SHA256 = {{"{machine}": "{digest}", "aarch64": "{"0" * 64}"}}\n'
+                    f'PRODUCTION_EXPIRES = "{expires}"\n').encode()
+
+        same = verifier(verify.COSIGN_VERSION, verify.COSIGN_SHA256[machine])
+        older = verifier("3.0.1", hashlib.sha256(other).hexdigest())
+        cases = (("same Cosign", same, None), ("wrong installer", same, "install-release.sh SHA-256 does not match"),
+                 ("own Cosign", older, None),
+                 ("wrong own Cosign", verifier("3.0.1", "e" * 64), "Cosign 3.0.1 SHA-256 does not match"),
+                 ("expired", verifier(verify.COSIGN_VERSION, verify.COSIGN_SHA256[machine], "2000-01-01"),
+                  "stopped verifying releases on 2000-01-01"))
         for host, arch in DEB_ARCHES.items():
             pins = baseline_pins(arch, baseline=self.live_baseline)
             tar_manifest = manifest_name(pins["tag"][1:], host)
@@ -1230,10 +1275,12 @@ class DebBaselineTests(ScratchTest):
             pins["tar_sha256"] = hashlib.sha256(published[pins["tar"]]).hexdigest()
             installer = b"#!/bin/sh\n# Baseline installer fixture.\n"
             installer_sha = hashlib.sha256(installer).hexdigest()
+            downloads = []
 
             def download(name, url, output, limit):
+                downloads.append((name, url))
                 self.assertNotIn(name, (pins["deb"], deb_manifest_name(pins["tag"][1:], arch)))
-                output.write_bytes(published[name])
+                output.write_bytes(other if name == "cosign-linux-amd64" else published[name])
 
             def authenticate(data, proof, policy, _root, _cosign, *, version, arch, kind, scratch_parent):
                 self.assertEqual((kind, data, proof), ("tar", published[tar_manifest],
@@ -1241,30 +1288,53 @@ class DebBaselineTests(ScratchTest):
                 return dict(commit=pins["commit"], assets=[dict(kind="tar", name=pins["tar"], sha256=pins["tar_sha256"])])
 
             @contextmanager
-            def cosign(**_kwargs):
+            def cosign(**kwargs):
+                self.assertEqual(kwargs["search_path"], str(given.parent))
                 yield "fixture-cosign"
 
-            for case, expected in (("pass", installer_sha), ("wrong installer", "f" * 64)):
+            for case, source, error in cases:
                 with self.subTest(arch=arch, case=case):
+                    downloads.clear()
                     output = self.temp / f"tarball-{arch}-{case}"
                     output.mkdir()
+                    blobs = {f'{pins["commit"]}:scripts/install-release.sh': installer,
+                             f'{pins["commit"]}:scripts/release_verify.py': source}
+                    expected = "f" * 64 if case == "wrong installer" else installer_sha
                     with (patch.object(deb_baseline, "download", side_effect=download),
-                          patch.object(deb_baseline, "fetch_cosign"), patch.object(verify, "pinned_cosign", cosign),
+                          patch.object(deb_baseline, "fetch_cosign") as fetch_cosign,
+                          patch.object(verify, "_check_cosign") as check_cosign,
+                          patch.object(verify, "pinned_cosign", cosign),
+                          patch.object(deb_baseline.platform, "machine", return_value=machine),
                           patch.object(verify, "verify_sigstore_bytes", side_effect=authenticate),
                           patch.object(deb_baseline, "fetch_tag") as fetch_tag,
-                          patch.object(deb_baseline.subprocess, "check_output", return_value=installer) as show,
+                          patch.object(deb_baseline.subprocess, "check_output",
+                                       side_effect=lambda command: blobs[command[-1]]),
                           redirect_stdout(StringIO())):
-                        if case == "pass":
-                            deb_baseline.fetch_tarball(pins, expected, output, arch)
-                            self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()},
-                                             published | {"install-release.sh": installer})
+                        if error is None:
+                            deb_baseline.fetch_tarball(pins, expected, output, arch, given)
+                            files = {str(path.relative_to(output)): path for path in output.rglob("*") if path.is_file()}
+                            own = case == "own Cosign"
+                            self.assertEqual({name: path.read_bytes() for name, path in files.items()},
+                                             published | {"install-release.sh": installer,
+                                                          "tools/cosign": other if own else given.read_bytes()})
+                            self.assertEqual(files["tools/cosign"].samefile(given), not own)
+                            self.assertEqual(stat.S_IMODE(files["tools/cosign"].stat().st_mode) == 0o500, own)
                         else:
-                            with self.assertRaisesRegex(ValueError, "install-release.sh SHA-256 does not match the pin"):
-                                deb_baseline.fetch_tarball(pins, expected, output, arch)
+                            with self.assertRaisesRegex(ValueError, error):
+                                deb_baseline.fetch_tarball(pins, expected, output, arch, given)
                             self.assertEqual(list(output.iterdir()), [])
+                    fetch_cosign.assert_not_called()
+                    check_cosign.assert_called_once_with(search_path=str(given.parent))
                     fetch_tag.assert_called_once_with(pins)
-                    show.assert_called_once_with(["git", "--no-replace-objects", "cat-file", "blob",
-                                                  f'{pins["commit"]}:scripts/install-release.sh'])
+                    fetched = [name for name, _ in downloads]
+                    self.assertEqual(fetched[:3], [pins["tar"], tar_manifest, f"{tar_manifest}.sigstore.json"])
+                    if source is older or case == "wrong own Cosign":
+                        self.assertEqual(downloads[3:], [("cosign-linux-amd64",
+                                                          "https://github.com/sigstore/cosign/releases/download/v3.0.1")])
+                    else:
+                        self.assertEqual(len(downloads), 3)
+            with self.subTest(arch=arch, case="misnamed Cosign"), self.assertRaisesRegex(ValueError, "named cosign"):
+                deb_baseline.verify_assets(pins, self.temp, arch, ("tar",), given.with_name("cosign-3"))
 
 
 class PrepareManifestsTests(HandoffTest):

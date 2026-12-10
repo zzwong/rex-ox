@@ -192,7 +192,9 @@ reviewed full lowercase commit SHA.
    `scripts/release/deb-baseline-v2.json` with that tag's own installer,
    updates it to the candidate with `--update`, rolls back offline,
    checks that the rolled-back version is refused, and confirms a second
-   update in new install roots.
+   update in new install roots. Only the baseline installer can load the
+   Python `cryptography` package. The candidate's installer runs without
+   it.
    The rehearsal uses a test adapter for its signatures and checks that
    the unmodified production verification rejects them. It cannot
    authenticate a version tag and does not create a release or a draft.
@@ -446,6 +448,14 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    git --no-replace-objects cat-file blob "$tag:scripts/install-release.sh" |
        sha256sum
    ```
+
+   That installer keeps the Cosign pin and trust expiry of its own tag.
+   `fetch-tarball` reads both from the tag's `scripts/release_verify.py`.
+   When its Cosign pin differs from the current one, `fetch-tarball`
+   downloads and checks the baseline's own build. On and after the
+   baseline's `PRODUCTION_EXPIRES`, `fetch-tarball` stops and both
+   recipient jobs fail, so no release can pass. Move the baseline to a
+   release whose trust lasts past the next planned release.
 
    In each of `amd64` and
    `arm64`, set `deb` and `deb_sha256` from the Debian manifest's
@@ -1297,6 +1307,14 @@ Check that the renewed verifier still verifies the pinned Debian upgrade
 baseline for both architectures. If it cannot, move both sets of pins to
 a published release that the renewed verifier can verify.
 Baseline verification stops at `PRODUCTION_EXPIRES`.
+
+A Cosign or trust change does not reach the baseline tag's installer,
+which the recipient jobs run with its own pins. A changed Cosign pin
+makes `fetch-tarball` download the baseline's pinned build as well.
+Renewal does not extend the baseline installer's expiry. Before that
+date, move the baseline as in step 9 of [Publish a signed binary
+release](#publish-a-signed-binary-release), or every release stops at
+the native recipient jobs.
 
 The Pages workflow verifies every release the package repositories serve
 with the same pins, and `scripts/repo/build-repo.py` stops at

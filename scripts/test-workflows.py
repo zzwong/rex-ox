@@ -1965,10 +1965,14 @@ esac
             self.assertIn("candidate, sign, proof-check]", job)
             self.assertIn("if: success() && needs.proof-check.outputs.attempt == github.run_attempt", job)
             self.assertNotRegex(job, r"(?:download|upload)-artifact|docker run|qemu|continue-on-error")
+            self.assertNotIn("environment:", job)
+            self.assertIn("    permissions:\n      contents: read\n      actions: read\n    env:\n", job)
+            self.assertEqual(job.count("permissions:"), 1)
             checks = ("bubblewrap curl python3-cryptography", "sudo apt-get remove -y rpm",
                       "uses: ./.github/actions/restore-release",
                       "- name: Fetch and verify the published baseline tarball and its installer\n",
-                      'mkdir -m700 -- "$SCRATCH/baseline"', "scripts/release/deb_baseline.py fetch-tarball",
+                      'mkdir -m700 -- "$SCRATCH/baseline"',
+                      'scripts/release/deb_baseline.py fetch-tarball --cosign "$SCRATCH/cosign"',
                       '--arch "$(dpkg --print-architecture)" "$VERSION" "$SCRATCH/baseline"',
                       "- name: Verify, install and update the approved local bytes without networking\n",
                       'scripts/make-release-installer.py --production "$SCRATCH/install-release.sh"',
@@ -1994,7 +1998,8 @@ esac
         self.assertIn('"--clearenv", "--setenv", "PATH"', gate)
         self.assertIn('"--ro-bind", INSTALLER, "/release/install-release.sh"', gate)
         self.assertIn('"--ro-bind", baseline, "/baseline"', gate)
-        self.assertIn('(("test-rehearsal-bootstrap.py", 600), ("test-baseline-update.py", 900))', gate)
+        self.assertIn('(("test-rehearsal-bootstrap.py", ["--tmpfs", cryptography], 600),', gate)
+        self.assertIn('("test-baseline-update.py", [], 900))', gate)
         harness = GATES.with_name("test-rehearsal-bootstrap.py").read_text()
         self.assertIn('INSTALLER = Path("/release/install-release.sh")', harness)
         update = GATES.with_name("test-baseline-update.py").read_text()
@@ -2002,6 +2007,47 @@ esac
         self.assertIn('OFFLINE_PATH = "/usr/bin:/bin"', update)
         self.assertIn("installer_path, source, argv = bootstrap.INSTALLER, bootstrap.ASSETS, [\"--update\", tag]", update)
         self.assertIn("bootstrap.rehearsal_verifier(rehearsal_tag, version, commit)", update)
+        # Only the baseline child may import cryptography.
+        baseline, candidate = update.split('    if role == "baseline":\n', 1)[1].split("    else:\n", 1)
+        candidate = candidate.split("\n\n", 1)[0]
+        self.assertNotIn("cryptography", baseline)
+        self.assertIn('        sys.modules["cryptography"] = None\n', candidate)
+        self.assertLess(update.index('sys.modules["cryptography"] = None'),
+                        update.index("installer = bootstrap.load_installer(raw)"))
+        self.assertIn('BASELINE_PATH = f"{BASELINE / deb_baseline.BASELINE_COSIGN.parent}:{OFFLINE_PATH}"', update)
+        self.assertIn('run(*CHILD, "baseline", *common, path=f"{bin_dir}:{BASELINE_PATH}")', update)
+        self.assertEqual(update.count("os.umask(0o077)"), 1)
+
+    def test_recipient_sandbox_hides_cryptography_from_the_candidate_install_only(self):
+        gates = self.load_recipient_gates()
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            (scratch / "baseline").mkdir()
+            plan = SimpleNamespace(assets=[], mode="release", tag="v1.2.3", commit="a" * 40)
+            package = Path("/usr/lib/python3/dist-packages/cryptography")
+            calls = []
+
+            def run(command, **kwargs):
+                calls.append(command)
+                return SimpleNamespace(returncode=0, stdout="1001\n")
+
+            with (patch.dict(gates.os.environ, {"RUNNER_ENVIRONMENT": "github-hosted"}),
+                  patch.object(gates, "cryptography_package", return_value=package),
+                  patch.object(gates.os, "getuid", return_value=1001),
+                  patch.object(gates.subprocess, "run", side_effect=run)):
+                gates.sandbox(scratch, "x86_64", "1.2.3", plan)
+        tests = [call for call in calls if "--chdir" in call]
+        self.assertEqual([Path(call[call.index("-B") + 1]).name for call in tests],
+                         ["test-rehearsal-bootstrap.py", "test-baseline-update.py"])
+        bootstrap, update = tests
+        self.assertEqual(bootstrap.count("--tmpfs"), 2)
+        self.assertEqual(bootstrap[bootstrap.index(package) - 1], "--tmpfs")
+        self.assertLess(bootstrap.index("/usr"), bootstrap.index(package))
+        self.assertLess(bootstrap.index(package), bootstrap.index("--clearenv"))
+        # Apart from the hidden package, both runs share one sandbox and differ only in the script.
+        split = update.index("--clearenv")
+        self.assertEqual(bootstrap[:-7], [*update[:split], "--tmpfs", package, *update[split:-7]])
+        self.assertEqual(bootstrap[-6:], update[-6:])
 
     def load_recipient_gates(self):
         spec = importlib.util.spec_from_file_location("recipient_gates", GATES)
