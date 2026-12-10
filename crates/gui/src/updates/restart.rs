@@ -209,12 +209,7 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
         }
         launch(&expected, image, startup, &mut update).map(Some)
     })();
-    let failure = match result {
-        Ok(Some(Restarted::Ready | Restarted::OpenedSelection)) => return Ok(()),
-        Ok(None) => Failure::StillRunning,
-        Ok(Some(Restarted::Unconfirmed)) => Failure::NotSeen,
-        Err(_) => Failure::NotOpened,
-    };
+    let Some(failure) = Failure::of(&result) else { return Ok(()) };
     let message = failure.line(unconfirmed);
     // The command line exists only when the helper offered a rollback.
     let previous = rollback.as_ref().map(|_| -> Rollback { Box::new(move || use_previous(&expected, update)) });
@@ -229,7 +224,7 @@ enum Restarted {
 }
 
 /// Why the recovery window opens.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
     StillRunning,
     NotSeen,
@@ -237,6 +232,17 @@ enum Failure {
 }
 
 impl Failure {
+    /// `None` when a client opened. `Ok(None)` is a restart that launched
+    /// nothing because the old client had not quit.
+    fn of(result: &anyhow::Result<Option<Restarted>>) -> Option<Self> {
+        match result {
+            Ok(Some(Restarted::Ready | Restarted::OpenedSelection)) => None,
+            Ok(None) => Some(Self::StillRunning),
+            Ok(Some(Restarted::Unconfirmed)) => Some(Self::NotSeen),
+            Err(_) => Some(Self::NotOpened),
+        }
+    }
+
     /// `unconfirmed` adds what the failure means for an update the user has
     /// not kept. The restart never confirms one, whatever happened.
     fn line(self, unconfirmed: bool) -> &'static str {

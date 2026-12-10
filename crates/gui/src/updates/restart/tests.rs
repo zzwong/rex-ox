@@ -124,6 +124,15 @@ fn a_failed_restart_says_only_what_is_true_of_it() {
 }
 
 #[::core::prelude::v1::test]
+fn each_way_a_restart_ends_has_its_own_failure() {
+    assert_eq!(Failure::of(&Ok(Some(Restarted::Ready))), None);
+    assert_eq!(Failure::of(&Ok(Some(Restarted::OpenedSelection))), None);
+    assert_eq!(Failure::of(&Ok(None)), Some(Failure::StillRunning), "the old client never quit");
+    assert_eq!(Failure::of(&Ok(Some(Restarted::Unconfirmed))), Some(Failure::NotSeen));
+    assert_eq!(Failure::of(&Err(anyhow::anyhow!("synthetic launch failure"))), Some(Failure::NotOpened));
+}
+
+#[::core::prelude::v1::test]
 fn the_restart_request_carries_whether_the_update_is_unconfirmed() {
     let mut settled = failed_restart_report();
     settled["pending"] = serde_json::json!("none");
