@@ -40,6 +40,7 @@ const INSTALL_QUIET: Duration = Duration::from_secs(300);
 const INSTALL_LIMIT: Duration = Duration::from_secs(2 * 60 * 60 + 2 * 300);
 const RESTORE: &str = ".rex-ox-releases-v1/recovery-v1.sh";
 const INSTALLER: &str = "install-release.sh";
+pub(super) const SYSTEM_UPDATER: &str = "Update Rex Ox with your system updater or package manager.";
 // The recovery scripts the v1.1.0 and v1.2.0 installers wrote refuse a store
 // that a newer release updated.
 const LEGACY_RECOVERY: [&str; 2] = [
@@ -50,8 +51,11 @@ const LEGACY_RECOVERY: [&str; 2] = [
 pub(crate) fn inspect() -> Option<Status> {
     let (sandbox, image, file_id, python) = launch_target().ok()?;
     let response = run_helper(python, HELPER, image, TIMEOUT, None, None).ok()?;
-    Status::decode(&response, file_id)
-        .filter(|status| !sandbox || matches!(status.reason, Reason::PackageManager | Reason::SandboxIdentityUnknown))
+    let mut status = Status::decode(&response, file_id).filter(|status| {
+        !sandbox || matches!(status.reason, Reason::PackageManager | Reason::SandboxIdentityUnknown)
+    })?;
+    status.from_repository = notice_method::from_repository(&status.kind, sandbox);
+    Some(status)
 }
 
 pub(super) fn query(
@@ -431,6 +435,8 @@ pub(crate) struct Status {
     path_shadowed: Option<bool>,
     actions: Vec<Action>,
     capabilities: Capabilities,
+    #[serde(skip)]
+    from_repository: bool,
 }
 
 fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -456,11 +462,19 @@ enum Kind {
 pub(super) enum NoticeMethod {
     InstallerCommand,
     OriginalMethod,
+    /// A package from the Rex Ox APT or DNF repository. `command` says whether
+    /// the installer's update command also applies to it.
+    SystemUpdater {
+        command: bool,
+    },
 }
 
 impl Kind {
-    fn notice_method(&self, has_command: impl FnOnce(&Self) -> bool) -> Option<NoticeMethod> {
+    fn notice_method(&self, from_repository: bool, has_command: impl FnOnce(&Self) -> bool) -> Option<NoticeMethod> {
         match self {
+            Self::Dpkg | Self::Rpm if from_repository => {
+                Some(NoticeMethod::SystemUpdater { command: has_command(self) })
+            }
             Self::Dpkg | Self::Rpm | Self::Unknown | Self::Unmanaged => {
                 Some(if has_command(self) { NoticeMethod::InstallerCommand } else { NoticeMethod::OriginalMethod })
             }
@@ -935,11 +949,15 @@ impl Status {
     }
 
     pub(crate) fn guidance(&self) -> &str {
-        &self.guidance
+        // The package manager also updates these copies from the repository,
+        // so the helper's advice to install a newer package file by hand is not needed.
+        if self.from_repository { SYSTEM_UPDATER } else { &self.guidance }
     }
 
     pub(crate) fn install_method(&self) -> &'static str {
         match self.kind {
+            Kind::Rpm if self.from_repository => "RPM package from the Rex Ox repository",
+            Kind::Dpkg if self.from_repository => "Debian package from the Rex Ox repository",
             Kind::Flatpak => "Flatpak",
             Kind::Nix => "Nix",
             Kind::Rpm => "RPM package",
@@ -955,7 +973,7 @@ impl Status {
         if self.reason == Reason::SandboxIdentityUnknown {
             return None;
         }
-        self.kind.notice_method(notice_method::has_command)
+        self.kind.notice_method(self.from_repository, |kind| notice_method::has_command(kind, self.from_repository))
     }
 
     pub(crate) fn can_check(&self) -> bool {
@@ -1130,14 +1148,18 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         use Kind::*;
         use NoticeMethod::*;
         for kind in [Dpkg, Rpm, Unknown, Unmanaged] {
-            assert_eq!(kind.notice_method(|_| true), Some(InstallerCommand));
-            assert_eq!(kind.notice_method(|_| false), Some(OriginalMethod));
+            assert_eq!(kind.notice_method(false, |_| true), Some(InstallerCommand));
+            assert_eq!(kind.notice_method(false, |_| false), Some(OriginalMethod));
+        }
+        for kind in [Dpkg, Rpm] {
+            assert_eq!(kind.notice_method(true, |_| true), Some(SystemUpdater { command: true }));
+            assert_eq!(kind.notice_method(true, |_| false), Some(SystemUpdater { command: false }));
         }
         for kind in [Pacman, TarballV1, Generation] {
-            assert_eq!(kind.notice_method(|_| unreachable!()), Some(OriginalMethod));
+            assert_eq!(kind.notice_method(false, |_| unreachable!()), Some(OriginalMethod));
         }
         for kind in [Source, Nix, Flatpak] {
-            assert_eq!(kind.notice_method(|_| unreachable!()), None);
+            assert_eq!(kind.notice_method(false, |_| unreachable!()), None);
         }
         let mut report = report();
         report["kind"] = json!("unknown");
@@ -1148,6 +1170,32 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
             report[field] = Value::Null;
         }
         assert_eq!(decode(report.to_string().as_bytes()).unwrap().notice_method(), None);
+    }
+
+    #[test]
+    fn repository_packages_name_the_system_updater() {
+        for (kind, method, guidance) in [
+            ("dpkg", "Debian package", "Upgrade through apt or install a newer .deb with apt."),
+            ("rpm", "RPM package", "Upgrade through your package manager or install a newer RPM with it."),
+        ] {
+            let mut report = report();
+            report["kind"] = json!(kind);
+            report["reason"] = json!("package_manager");
+            report["guidance"] = json!(guidance);
+            report["recovery"] = json!("not_applicable");
+            report["capabilities"]["update"] = json!(false);
+            for field in ["identity", "path_shadowed", "running_version", "selected_version"] {
+                report[field] = Value::Null;
+            }
+            let mut status = decode(report.to_string().as_bytes()).unwrap();
+            assert!(!status.from_repository, "decoding alone never claims the repository");
+            assert_eq!(status.guidance(), guidance);
+            assert_eq!(status.install_method(), method);
+            status.from_repository = true;
+            assert_eq!(status.guidance(), "Update Rex Ox with your system updater or package manager.");
+            assert_eq!(status.install_method(), format!("{method} from the Rex Ox repository"));
+            assert_eq!(status.commands().count(), 0);
+        }
     }
 
     #[test]

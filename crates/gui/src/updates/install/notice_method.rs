@@ -1,8 +1,10 @@
-//! Check whether the fixed one-line update command targets this copy.
+//! Check whether the fixed one-line update command targets this copy, and
+//! whether the system updater updates it from the Rex Ox repository.
 
 use std::{
+    collections::BTreeMap,
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read},
     os::unix::{fs::MetadataExt, process::CommandExt},
@@ -17,6 +19,20 @@ use super::{Kind, read_payload, stop_helper, version, wait_until};
 
 const STORE: &str = ".rex-ox-installer-v1";
 const NATIVE_GUI: &str = "/usr/bin/rex-gui";
+// The file names and URLs the installer and the README's manual setup write.
+const APT_SOURCE: &str = "/etc/apt/sources.list.d/rex-ox.sources";
+const APT_URI: &str = "https://zzwong.github.io/rex-ox/apt";
+const DNF_REPO: &str = "/etc/yum.repos.d/rex-ox.repo";
+const DNF_BASEURL: &str = "https://zzwong.github.io/rex-ox/rpm/$basearch";
+// `dnf config-manager setopt` writes here instead of editing the repo file.
+// A file in the later directory masks one with the same name in the earlier.
+const DNF_OVERRIDES: [&str; 2] = ["/usr/share/dnf5/repos.override.d", "/etc/dnf/repos.override.d"];
+
+struct Sources<'a> {
+    apt: &'a Path,
+    dnf: &'a Path,
+    dnf_overrides: &'a [&'a Path],
+}
 const PAYLOAD: &[&str] = &[
     "bin/rex-gui",
     "bin/rex-tui",
@@ -33,7 +49,134 @@ const PAYLOAD: &[&str] = &[
     "share/icons/hicolor/512x512/apps/io.github.zzwong.RexOx.png",
 ];
 
-pub(super) fn has_command(kind: &Kind) -> bool {
+/// Whether the running `/usr/bin/rex-gui` belongs to the `rex-ox` package and
+/// an enabled Rex Ox APT source or DNF repository is configured for it.
+pub(super) fn from_repository(kind: &Kind, sandbox: bool) -> bool {
+    let Ok(exe) = env::current_exe() else { return false };
+    let overrides = DNF_OVERRIDES.map(Path::new);
+    let sources = Sources { apt: Path::new(APT_SOURCE), dnf: Path::new(DNF_REPO), dnf_overrides: &overrides };
+    from_repository_at(kind, sandbox, &exe, &sources, package_owns_gui)
+}
+
+fn from_repository_at(
+    kind: &Kind,
+    sandbox: bool,
+    exe: &Path,
+    sources: &Sources,
+    owns: impl FnOnce(&Kind) -> bool,
+) -> bool {
+    !sandbox && exe == Path::new(NATIVE_GUI) && enrolled(kind, sources) && owns(kind)
+}
+
+fn enrolled(kind: &Kind, sources: &Sources) -> bool {
+    match kind {
+        Kind::Dpkg => read_regular(sources.apt, true).is_some_and(|text| apt_source_enabled(&text)),
+        Kind::Rpm => read_regular(sources.dnf, true).is_some_and(|text| {
+            let overrides: Vec<_> =
+                dnf_override_files(sources.dnf_overrides).iter().filter_map(|path| read_regular(path, true)).collect();
+            dnf_repo_enabled(&text, &overrides)
+        }),
+        _ => false,
+    }
+}
+
+fn dnf_override_files(dirs: &[&Path]) -> Vec<PathBuf> {
+    let mut files = BTreeMap::<OsString, PathBuf>::new();
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if Path::new(&name).extension() == Some(OsStr::new("repo")) {
+                files.insert(name, entry.path());
+            }
+        }
+    }
+    files.into_values().collect()
+}
+
+fn apt_source_enabled(text: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(text) else { return false };
+    let mut stanzas = vec![Vec::<(String, String)>::new()];
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !stanzas.last().unwrap().is_empty() {
+                stanzas.push(Vec::new());
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        let stanza = stanzas.last_mut().unwrap();
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, value)) = stanza.last_mut() {
+                value.push(' ');
+                value.push_str(line.trim());
+            }
+        } else if let Some((name, value)) = line.split_once(':') {
+            stanza.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+        }
+    }
+    stanzas.iter().any(|stanza| {
+        let field = |name: &str| stanza.iter().find(|(field, _)| field == name).map(|(_, value)| value.as_str());
+        let has = |name: &str, wanted: &str| {
+            field(name).is_some_and(|value| value.split_whitespace().any(|item| item.trim_end_matches('/') == wanted))
+        };
+        has("types", "deb") && has("uris", APT_URI) && has("suites", "stable") && field("enabled").is_none_or(enabled)
+    })
+}
+
+type Section = (String, Vec<(String, String)>);
+
+fn ini_sections(text: &[u8]) -> Option<Vec<Section>> {
+    let text = std::str::from_utf8(text).ok()?;
+    let mut sections = Vec::<Section>::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
+            continue;
+        }
+        if let Some(id) = trimmed.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            sections.push((id.trim().to_owned(), Vec::new()));
+            continue;
+        }
+        let Some((_, section)) = sections.last_mut() else { continue };
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, value)) = section.last_mut() {
+                value.push(' ');
+                value.push_str(trimmed);
+            }
+        } else if let Some((name, value)) = trimmed.split_once('=') {
+            section.push((name.trim().to_owned(), value.trim().to_owned()));
+        }
+    }
+    Some(sections)
+}
+
+/// `overrides` are the drop-in files in the order DNF applies them.
+fn dnf_repo_enabled(repo: &[u8], overrides: &[Vec<u8>]) -> bool {
+    let Some(mut sections) = ini_sections(repo) else { return false };
+    for (id, fields) in overrides.iter().filter_map(|text| ini_sections(text)).flatten() {
+        for (_, section) in sections.iter_mut().filter(|(base, _)| *base == id) {
+            section.extend(fields.iter().cloned());
+        }
+    }
+    sections.iter().any(|(_, section)| {
+        // A repeated option takes its last value, so an override wins.
+        let field = |name: &str| section.iter().rev().find(|(field, _)| field == name).map(|(_, value)| value.as_str());
+        field("baseurl").is_some_and(|urls| {
+            urls.split(|c: char| c == ',' || c.is_whitespace()).any(|url| url.trim_end_matches('/') == DNF_BASEURL)
+        }) && field("enabled").is_none_or(enabled)
+    })
+}
+
+fn enabled(value: &str) -> bool {
+    !["0", "no", "false", "off", "without", "disable"].iter().any(|off| value.eq_ignore_ascii_case(off))
+}
+
+/// `owned` says the caller already found that the `rex-ox` package owns the
+/// running `/usr/bin/rex-gui`.
+pub(super) fn has_command(kind: &Kind, owned: bool) -> bool {
     let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) else { return false };
     let Ok(exe) = env::current_exe() else { return false };
     let Some(roots) =
@@ -46,7 +189,7 @@ pub(super) fn has_command(kind: &Kind) -> bool {
         Kind::Dpkg | Kind::Rpm => {
             let os_release = read_regular(Path::new("/etc/os-release"), true).unwrap_or_default();
             roots.native_target(kind, &exe, &os_release, Path::new("/run/ostree-booted").exists())
-                && package_owns_gui(kind)
+                && (owned || package_owns_gui(kind))
         }
         _ => false,
     }
