@@ -30,6 +30,7 @@ SIGNED = GEN["signed"]
 from recovery_release import reviewed_recovery_digests
 import release_discovery_trust as discovery
 import release_enrollment as enrollment
+import release_generations as generations
 import release_install_status as install_status
 from release_manifest import KINDS, encode_manifest
 from release_apply_update import VERIFY_MARGIN
@@ -129,7 +130,7 @@ if os.environ.get("REX_TEST_FREE_BYTES"):
 if _kill:
     for _owner, _name in ((generations.Install, "seal"), (enrollment, "admit"),
                           (generations.Install, "reserve_update"), (generations.Install, "journal"),
-                          (generations.Install, "switch")):
+                          (generations.Install, "switch"), (generations.Install, "keep_cancelled_floor")):
         _kill_after(_owner, _name)
 '''
 
@@ -1253,6 +1254,39 @@ class InAppUpdateTests(ProductionStore):
                     self.assert_clients(NEXT)
                     self.assertIn("Run --confirm to keep it.", self.status())
         self.assert_no_store_script()
+
+    def test_a_selection_settles_only_the_interrupted_update_it_was_offered_for(self):
+        self.publish(NEXT)
+        self.install()
+        image = self.image()
+        status = self.call(image)
+        self.assertNotIn("plan", status["identity"])
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        with self.assertRaises(AssertionError):
+            self.call(image, program=self.program(kill_after="journal"), apply=request)
+        self.run_installer("--rollback", ok=False, REX_TEST_KILL_AFTER="keep_cancelled_floor")
+        stale = self.call(image)
+        target = json.loads((self.store / generations.PLAN).read_bytes())["target"]
+        self.assertEqual((stale["interrupted"], stale["actions"]), ("cancellation", ["--recover"]))
+        self.assertEqual(stale["identity"]["plan"], target)
+        # Finish canceling outside this window, then start a later update that
+        # stops before its switch. Only the plan tells the two states apart.
+        self.run_installer("--recover")
+        self.publish(LATER)
+        self.run_installer("--update", ok=False, REX_TEST_KILL_AFTER="journal")
+        current = self.call(image)
+        self.assertEqual((current["interrupted"], current["actions"]), ("update", ["--recover", "--rollback"]))
+        self.assertNotEqual(current["identity"]["plan"], target)
+        self.assertEqual({**current["identity"], "plan": None}, {**stale["identity"], "plan": None})
+        before = self.tree()
+        reply = self.call(image, select={"identity": stale["identity"], "action": "--recover"})
+        self.assertEqual(reply, {"kind": "changed"})
+        self.assertEqual(self.tree(), before)
+        self.assert_clients(BASE)
+        reply = self.select("--rollback", image)
+        self.assert_status(reply["status"], "discovery_ready", running=BASE, selected=BASE, pending="none", update=True)
 
     def test_rerun_after_a_stop_restores_snapshots_of_the_prepared_release(self):
         self.install()

@@ -62,6 +62,17 @@ pub(crate) fn fixture_status() -> Status {
     install::tests::decode(install::tests::report().to_string().as_bytes()).unwrap()
 }
 
+/// A production install that can check, with the helper's own advice.
+#[cfg(test)]
+pub(crate) fn fixture_discovery_ready_status() -> Status {
+    let mut value = install::tests::report();
+    value["reason"] = serde_json::json!("discovery_ready");
+    value["guidance"] = serde_json::json!("Rex Ox can check GitHub for a newer version.");
+    value["identity"]["enrollment"]["discovery"]["profile"] = serde_json::json!("production");
+    value["identity"]["effective_floor"]["version"] = serde_json::json!("1.2.3");
+    install::tests::decode(value.to_string().as_bytes()).unwrap()
+}
+
 /// The update is selected and this client runs it, before the user keeps it.
 #[cfg(test)]
 pub(crate) fn fixture_unconfirmed_status(can_roll_back: bool) -> Status {
@@ -81,6 +92,7 @@ fn interrupted_report(actions: &[&str]) -> serde_json::Value {
     value["pending"] = serde_json::json!("interrupted");
     value["capabilities"] = serde_json::json!({"update": false, "recover": actions.contains(&"--recover")});
     value["actions"] = serde_json::json!(actions);
+    value["identity"]["plan"] = serde_json::json!("e".repeat(32));
     value
 }
 

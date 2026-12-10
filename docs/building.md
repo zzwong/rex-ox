@@ -490,7 +490,9 @@ v1 tarball receipt cannot tell you whether the original bytes were signed.
 For a completed signed install or enrollment fixture from
 [Rehearse Sigstore verification offline](#rehearse-sigstore-verification-offline),
 `identity.enrollment` shows its recorded origin. The identity is a snapshot
-for comparison. It does not grant permission to change the install.
+for comparison. It does not grant permission to change the install. While
+an update is interrupted, `identity.plan` names that update's target, so a
+request made for one interrupted update can't settle a later one.
 
 `recovery: verified` means the helper checked both roots and the recovery
 script against its build inputs. On an exact-tag install, **About Rex Ox**
@@ -577,9 +579,10 @@ interrupted." Choose **Finish update** to complete it, or **Use previous
 version** to keep the earlier release. If the prepared files are missing or
 changed, only **Use previous version** is offered. If the earlier release
 is missing or changed, only **Finish update** is offered. If the install
-was already being canceled when it stopped, **Finish update** completes the
-cancellation and the earlier release stays selected. **About Rex Ox** then
-says which version is installed. If a first install stopped, **About Rex
+was already being canceled when it stopped, **About Rex Ox** says "An update
+stopped while it was being canceled." and offers **Finish canceling**, which
+completes the cancellation and keeps the earlier release selected. **About
+Rex Ox** then says which version is installed. If a first install stopped, **About Rex
 Ox** says "The first install didn't finish." and offers only **Finish
 update**.
 

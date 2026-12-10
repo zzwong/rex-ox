@@ -536,6 +536,10 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
             paths.extend(root / member for member in obj["files"])
         queries.require_unowned(paths)
         identity = {"object": key, "selected_object": view["object"], "selector": selector}
+        if plan is not None:
+            # Each reservation gets a fresh target, so a request made for one
+            # interrupted update can't settle a later one at the same selector.
+            identity["plan"] = plan["target"]
         reason = ("interrupted_install" if interrupted else "stale_running_generation" if view["object"] != key else
                   "unconfirmed_generation" if view["confirm"] else "unenrolled_generation")
         update = False

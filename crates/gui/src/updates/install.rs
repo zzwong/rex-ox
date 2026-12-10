@@ -585,7 +585,7 @@ pub(crate) struct Interrupted {
     /// Why finishing is the only way out, when the helper says.
     pub(crate) no_return: Option<NoReturn>,
     /// Finishing keeps the earlier version rather than activating the update.
-    pub(super) cancellation: bool,
+    pub(crate) cancellation: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,6 +619,11 @@ pub(super) struct Identity {
     selected_object: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     selector: Option<Selector>,
+    /// The interrupted update's target. Each reservation gets a fresh one,
+    /// so a request built from this status can't settle a later update that
+    /// stopped at the same selector.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     enrollment: Option<Enrollment>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -797,6 +802,13 @@ impl Identity {
                     .selector
                     .as_ref()
                     .is_some_and(|id| id.inode != 0 && id.device == self.roots.bin.device && hex(&id.view, 32))
+                || !self.plan.as_deref().is_none_or(|target| hex(target, 32) && status.pending == Pending::Interrupted)
+                // Every action About offers for an interrupted update, other
+                // than finishing a first install, settles a journaled plan.
+                || (self.plan.is_none()
+                    && status.pending == Pending::Interrupted
+                    && !status.actions.is_empty()
+                    && status.interrupted != Interruption::FirstInstall)
             {
                 return false;
             }
@@ -804,6 +816,7 @@ impl Identity {
             || self.object.is_some()
             || self.selected_object.is_some()
             || self.selector.is_some()
+            || self.plan.is_some()
         {
             return false;
         }
@@ -1032,6 +1045,12 @@ impl Status {
 
     pub(crate) fn can_check(&self) -> bool {
         self.capabilities.update
+    }
+
+    /// Whether the helper's advice only says that this copy can check for a
+    /// newer release, which **Check for updates** already says.
+    pub(crate) fn advice_is_check(&self) -> bool {
+        self.reason == Reason::DiscoveryReady && self.can_check()
     }
 
     pub(super) fn check_identity(&self) -> Option<&Identity> {
@@ -1380,6 +1399,56 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
     }
 
     #[test]
+    fn an_interrupted_identity_names_its_plan() {
+        let report_for = |kind: &str| {
+            let mut report = crate::updates::interrupted_report(&["--recover"]);
+            report["interrupted"] = json!(kind);
+            report
+        };
+        // Requests send the identity back, so the plan must survive the trip.
+        let interrupted = crate::updates::interrupted_report(&["--recover", "--rollback"]);
+        let status = decode(interrupted.to_string().as_bytes()).unwrap();
+        assert_eq!(serde_json::to_value(status.identity().unwrap()).unwrap(), interrupted["identity"]);
+
+        for kind in ["update", "earlier_missing", "cancellation"] {
+            let mut report = report_for(kind);
+            report["identity"].as_object_mut().unwrap().remove("plan");
+            assert!(decode(report.to_string().as_bytes()).is_none(), "{kind}");
+        }
+        let mut first_install = report_for("first_install");
+        assert!(decode(first_install.to_string().as_bytes()).is_some());
+        first_install["identity"].as_object_mut().unwrap().remove("plan");
+        assert!(decode(first_install.to_string().as_bytes()).is_some());
+        // Only the installer can settle this one, and it may have no plan.
+        let mut installer_only = report();
+        installer_only["reason"] = json!("interrupted_install");
+        installer_only["pending"] = json!("interrupted");
+        installer_only["capabilities"]["update"] = json!(false);
+        assert!(decode(installer_only.to_string().as_bytes()).is_some());
+
+        for plan in [json!("E".repeat(32)), json!("e".repeat(31)), json!(1), Value::Null] {
+            let mut report = report_for("update");
+            report["identity"]["plan"] = plan.clone();
+            assert!(decode(report.to_string().as_bytes()).is_none(), "{plan}");
+        }
+        let mut settled = report();
+        settled["identity"]["plan"] = json!("e".repeat(32));
+        assert!(decode(settled.to_string().as_bytes()).is_none());
+
+        let mut source = report();
+        source["kind"] = json!("source");
+        source["reason"] = json!("source_rebuild");
+        source["recovery"] = json!("not_applicable");
+        source["capabilities"]["update"] = json!(false);
+        let identity = source["identity"].as_object_mut().unwrap();
+        identity.retain(|key, _| matches!(key.as_str(), "bin" | "data" | "roots" | "running"));
+        identity.insert("receipt_sha256".into(), json!("a".repeat(64)));
+        assert!(decode(source.to_string().as_bytes()).is_some());
+        source["identity"]["plan"] = json!("e".repeat(32));
+        assert!(decode(source.to_string().as_bytes()).is_none());
+    }
+
+    #[test]
     fn repository_packages_name_the_system_updater() {
         for (kind, method, guidance) in [
             (
@@ -1570,6 +1639,7 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         value["pending"] = json!("interrupted");
         value["actions"] = json!(["--recover", "--rollback"]);
         value["capabilities"]["recover"] = json!(true);
+        value["identity"]["plan"] = json!("e".repeat(32));
         let status = decode(value.to_string().as_bytes()).unwrap();
         let commands: Vec<_> = status.commands().map(|line| shlex::split(&line).unwrap()).collect();
         assert_eq!(commands, [installer("--recover"), installer("--rollback")]);
@@ -1717,11 +1787,7 @@ finally:
 
     #[test]
     fn recovery_command_quotes_the_validated_path() {
-        let mut value = report();
-        value["pending"] = json!("interrupted");
-        value["reason"] = json!("interrupted_install");
-        value["actions"] = json!(["--recover", "--rollback"]);
-        value["capabilities"] = json!({"recover": true, "update": false});
+        let mut value = crate::updates::interrupted_report(&["--recover", "--rollback"]);
         let status = decode(value.to_string().as_bytes()).unwrap();
         let commands: Vec<_> = status.commands().collect();
         assert_eq!(commands.len(), 2);
@@ -1778,11 +1844,7 @@ finally:
 
     #[test]
     fn interrupted_response_rejects_two_versions_for_one_object() {
-        let mut value = report();
-        value["pending"] = json!("interrupted");
-        value["reason"] = json!("interrupted_install");
-        value["actions"] = json!(["--recover", "--rollback"]);
-        value["capabilities"] = json!({"recover": true, "update": false});
+        let mut value = crate::updates::interrupted_report(&["--recover", "--rollback"]);
         value["selected_version"] = json!("1.2.4");
         assert!(decode(value.to_string().as_bytes()).is_none());
         // An interrupted switch can leave the open image in a different object.

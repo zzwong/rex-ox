@@ -426,7 +426,7 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_status_distinguishes_cancellation_from_activation(self):
         trust, managed = self.bound_install()
-        admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        admitted, target = self.journal_fixture_update(managed, GEN["B"], trust)
         self.env.update(REX_TEST_STEP="after:replace:cancelled:1", REX_TEST_FAULT="kill")
         result = self.f.run_installer("--rollback", installer=self.injected)
         self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
@@ -437,8 +437,11 @@ class EnrollmentTests(unittest.TestCase):
         self.assertEqual(status["interrupted"], "cancellation")
         self.assertIn("finish canceling it and keep the earlier version", status["guidance"])
         self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
+        self.assertEqual(status["identity"]["plan"], target)
         self.run_offline("--recover")
-        self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["A"])
+        settled = self.fixture_status(trust)
+        self.assertEqual(settled["selected_version"], GEN["A"])
+        self.assertNotIn("plan", settled["identity"])
 
     def test_status_only_offers_rollback_of_damaged_incoming_payload(self):
         trust, managed = self.bound_install()
