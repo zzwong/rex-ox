@@ -959,9 +959,7 @@ restart outcome: even the successful marker-only restore returned an empty
 record list after the program exited. The card never equates **Chosen** or
 **Trusted** with a restart. Connections negotiated at r20–r23 display the
 unsupported state and receive no lookup (servers below r20 are rejected
-during handshake before the card can appear; earlier qualification on
-preview.23 at r19 and the r9 build showed the same unsupported state before
-the floor moved to r20). The
+during handshake before the card can appear). The
 [scrubbed fixtures](../crates/core/tests/fixtures/program_resume/README.md)
 cover the wire shapes separately from the live restart.
 
@@ -1162,25 +1160,9 @@ attachment, resume, forwarding or detach. An explicit SSH Agent setting in
 `rex-gui` remained a transport setting, not permission to forward an agent
 to a session.
 
-**Listeners created before attach.** During the r28/r29 qualification
-above, earlier client builds sent a session-wide ownership claim on attach.
-At r27 on snapshot.2742 and 1.0.1, a peer created a loopback TCP listener
-before the app attached; in all four runs, `session.list_blocks.owner` and
-`tunnel.info.last_owner` changed from the peer to the app, and the next
-`connection_requested` named the app, which does not service the listener.
-The same takeover occurred on those earlier builds with a Unix listener at
-r28 and a synthetic agent listener at r29 on 1.0.1.
-
-Current clients no longer send a session-wide ownership claim on attach.
-Through `PaneSizing`, they can claim ownership only for individual terminal
-panes they present and size (`rex-tui` in its active tab; `rex-gui` across
-its main window and any separate presenter window), never tunnel listeners
-on attach. In isolated labs qualified in `13d26fc2` at r20, r24, r25, r27,
-and 1.0.1, `rex-gui` (X11 and GNOME Wayland) and `rex-tui` left the peer as
-owner and addressee of the next connection request for a loopback TCP
-listener across attach, switch, and reconnect. The qualification in
-`13d26fc2` did not cover remote transports, Unix-socket listeners, or
-SSH-agent listeners.
+**Listeners created before attach.** Through `PaneSizing`, clients claim
+ownership only for individual terminal panes they present and size, never
+tunnel listeners on attach.
 
 On X11 at r28 and r29, both clients also forwarded a loopback URL from
 `rex open` while the peer listener was present. Neither created the forward

@@ -1,13 +1,5 @@
 # Linux package notices audit
 
-The pre-launch v0.1.11 x86-64 tarball, AArch64 tarball and x86-64 RPM,
-which were never published, all passed their release checksum checks. All
-three shipped rex-ox's MIT licence and no third-party notice file. The app
-embeds assets in its executable, so listing the archive paths alone does not
-show everything it redistributes.
-The initial audit compared v0.1.11 to a checkout with the same Cargo manifests,
-lockfile, third-party asset bytes and vendored source trees.
-
 If a release lists Linux packages, verify them before installing as in
 [Installing a binary release](releasing.md#installing-a-binary-release).
 The tarballs include `share/doc/rex-ox/THIRD-PARTY-NOTICES.txt` beside the
@@ -17,31 +9,6 @@ notice text in `/usr/share/doc/rex-ox/copyright`. The notices list Cargo
 versions, their declared terms, a key to the binary obligations, the asset
 inventory, and the available texts and attributions. They do not grant
 redistribution clearance.
-
-| Package input | Licence and binary obligation | v0.1.11 disposition |
-| --- | --- | --- |
-| 8 launcher PNG sizes; the 256 px image is also embedded | One robot dinosaur illustration. No source or explicit grant was found in the introducing change. The repo's MIT licence is not proof the art can be sublicensed. | No artwork credit or licence. Blocker. |
-| GPUI Kit app chrome: 149 unique SVGs | 137 match Lucide 1.43.0 byte for byte, 6 retained variants come from Lucide. Keep Lucide's ISC and Feather's MIT notices as applicable. The other 6 are noted below. | No notice for Lucide or Feather. |
-| 11 embedded program marks | Copilot/Primer Octicons and Lobe Icons' Amp, Antigravity and Codex: MIT copyright and permission notice. Claude Code, Cursor Agent, Gemini CLI, OpenCode, Pi and Qwen Code: Simple Icons declares CC0 for its collection but records no licence for the drawings. The Aider placeholder is repository art (MIT). | No Octicons/Lobe notices. Six drawings lack a grant. Trademark clearance is separate from copyright. |
-| 22 embedded Settings glyphs and 2 masks | 14 Fluent UI System Icons and 2 command glyphs redrawn after Fluent: Microsoft's MIT notice. Six glyphs drawn from scratch and both masks are repository art (MIT). | No Fluent notice; repo licence present. |
-| Fonts | No embedded font files found. The RPM requires the separate Fedora `dejavu-sans-fonts` and `dejavu-sans-mono-fonts` packages (DejaVu/Bitstream Vera terms). Other selected fonts come from the system. The font in `crates/gui/tests/fixtures` and GPUI test fonts are not release inputs. | No bundled font or needed font notice. |
-| GPUI | The two vendored crates, `gpui-pre-linux` and `gpui-pre-wgpu`, and the pinned `gpui-base` fork are modified Apache-2.0. Ship the licence and applicable upstream notices. Other GPUI crates are in the Cargo inventory. | No GPUI notices. |
-| `libghostty-vt` 1.0.1 and Zig runtime | MIT for Ghostty, translate_c and Zig 0.17.1; MIT plus Unicode-3.0 for uucode; Apache-2.0 or BSD-3-Clause for Highway; Apache-2.0 or MIT for simdutf and Wuffs. Ship the terms and applicable attributions. Aro is build-only. Ghostty's source and dependency archives matched both SHA-256 pins in `GHOSTTY.lock`; the inventory comes from `deps/libghostty-vt-third-party.json`. | No native notices. |
-| Rust standard library and Cargo graph | Rust std is Apache-2.0 or MIT with subcomponent terms. 453 x86-64 or 450 AArch64 third-party Cargo versions in the normal build graph. Both counts include GPUI and the Ghostty bindings, not the native Ghostty dependencies. Use the generated inventory and obligation key for each version. | No Rust, crate or data notices. |
-| Native code and data from Cargo crates | The inventory retains ring/BoringSSL/Fiat and other embedded notices, the CDLA agreement for the Mozilla root data, Wayland protocol notices and the FreeType Project Licence and zlib notice for the crate's static fallback. The inspected local x86-64 build used system FreeType, which is not copied into the package. | No component notices. |
-| System components | No server, shared libraries, host commands, drivers or host font packages are copied into the archives. Direct ELF dependencies and libraries loaded at runtime are separate distributions. | No bundled files or corresponding notices. |
-
-The Rust count comes from `cargo tree --edges normal,no-proc-macro` for both
-release roots with the target set explicitly. `cargo metadata` supplies
-licence declarations and paths; `cargo deny list --exclude-dev` provides a
-second inventory that also includes build dependencies and procedural macros.
-The local x86-64 release's Cargo artifact log contains all normal-graph
-entries. Link-time elimination can remove portions of those entries. Build
-scripts and macros are not linked as executables; known copied/generated
-inputs such as Unicode data, Lucide SVGs and Wayland protocol bindings are
-recorded separately. `option-ext` is MPL-2.0. Its exact unmodified crates.io
-archive matched `Cargo.lock`; the generated file tells recipients where to get
-its Corresponding Source.
 
 ## Dispositions for current packages
 
@@ -171,11 +138,6 @@ the app **Rex Ox** does not clear any artwork or marks for redistribution.
 The app's MIT grant covers repository-owned work, not undocumented
 third-party artwork. Carry these limits into candidate copies under the
 [release checklist](releasing.md#candidate-privacy-checklist).
-
-## Other blockers and follow-ups
-
-- Anonymous builds, history and privacy review, and public repository setup
-  are outside this package audit.
 
 ## Refreshing the packaging inputs
 

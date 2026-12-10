@@ -58,12 +58,6 @@ scanner holds no partial Rex record. That avoids a copy through the scanner,
 not terminal parsing. Chunks that can start or complete a record still go
 through the scanner. Snapshot accumulation is unchanged.
 
-On preview.25 with three panes at 1200×780 and 198.3 MB of output per
-eight-second trial, the shortcut cuts median feed time by about 21% on
-Xvfb and 17% on GNOME with a Radeon GPU (four alternating release-build
-pairs per backend), with the same paint rate. That three-pane workload is
-not in the checked-in driver.
-
 ## Terminal text and accessibility
 
 Screen readers can use pane headers, but Rex does not publish terminal

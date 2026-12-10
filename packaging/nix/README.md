@@ -213,31 +213,6 @@ API revision 31, first over a Unix socket and then over SSH with strict
 host-key checking. The test also checks cancellation and import through
 the GTK file chooser portal.
 
-### Published release qualification
-
-The [signed `v1.1.0` preview run](https://github.com/zzwong/rex-ox/actions/runs/48199314770)
-passed in a fresh `x86_64` KVM guest running NixOS `26.05test (Yarara)`
-and Nix `2.34.9`. The host used Nix `2.35.6`. The guest used the pinned
-[Nixpkgs tree](pins.nix) and Cosign `3.1.6`. Its only network interface
-was loopback, and Nix had no substituters or remote builders.
-
-- `scripts/test-nix-package.sh --sigstore` built and rebuilt the recipe
-  with the published tarball, manifest and bundle. Both builds produced
-  NAR hash `sha256:10xvy2ks6zcjs6qwbzd0v2s0rpmh8s2xfikqsi4a3gymgmww5y3q`.
-  The check verified the runtime closure, store ELF paths, client
-  versions and unchanged `share/` files. It rejected invalid inputs.
-- **Rex Ox** launched from its desktop entry and `rex-tui` launched in
-  Xfce Terminal. Both `1.1.0` clients ran a command and reached a new
-  prompt in `nix-demo` over a Unix socket and again over SSH. The isolated
-  Rex Server `1.0.1` negotiated API revision 31 on all four connections.
-- The GTK FileChooser portal used the real Xfce session bus and the GTK
-  backend `1.15.3`. Cancelling left settings unchanged, and selecting a
-  synthetic theme file imported and selected the theme.
-
-The run covered Xfce X11 with Mesa lavapipe `26.1.8` software rendering.
-It did not cover Wayland, hardware rendering, other portal interfaces,
-ARM Nix packages or graphics on non-NixOS systems.
-
 ## Runtime requirements
 
 The recipe gives the clients a store interpreter and library search path

@@ -1296,7 +1296,7 @@ mod tests {
         // Loading has no event for progress, so the popup does not offer it.
         assert!(!SoundChoice::ALL.iter().any(|c| c.label() == "Loading"));
 
-        // Names from before this change stay playable, and stay out of the popup.
+        // Retired sound names stay playable and stay out of the popup.
         for choice in [SoundChoice::Default, SoundChoice::Subtle, SoundChoice::Chime, SoundChoice::Glass] {
             assert!(!SoundChoice::OFFERED.contains(&choice));
             assert!(sound_spec(ActivityKind::Done, choice).is_some());
