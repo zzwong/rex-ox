@@ -88,7 +88,7 @@ impl Available {
             NoticeMethod::InstallerCommand => "Close Rex Ox, then run the update command in a terminal.",
             NoticeMethod::OriginalMethod => "Update Rex Ox the same way you installed it.",
             NoticeMethod::SystemUpdater { .. } if !self.overdue => {
-                "Update Rex Ox with your system updater or package manager. New releases can take a few days to reach it."
+                "Update Rex Ox with your system updater or package manager. It can take a few days to appear there."
             }
             NoticeMethod::SystemUpdater { command: true } => {
                 "This release came out over a week ago. If your system updater doesn't offer it, close Rex Ox and run the update command in a terminal."

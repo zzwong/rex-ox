@@ -261,8 +261,7 @@ fn only_installer_supported_copies_have_the_fixed_command() {
 #[::core::prelude::v1::test]
 fn repository_copies_point_to_the_system_updater_until_the_release_is_a_week_old() {
     let now = UNIX_EPOCH + 1000 * DAY;
-    let fresh =
-        "Update Rex Ox with your system updater or package manager. New releases can take a few days to reach it.";
+    let fresh = "Update Rex Ox with your system updater or package manager. It can take a few days to appear there.";
     for command in [false, true] {
         let method = NoticeMethod::SystemUpdater { command };
         // An unknown date, a future date after a clock change, and a release
