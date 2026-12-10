@@ -142,7 +142,7 @@ sudo dnf install ./rex-ox-X.Y.Z-1.x86_64.rpm
 
 On AArch64, use `rex-ox-X.Y.Z-1.aarch64.rpm` instead when the release provides it.
 
-Replace `X.Y.Z` with the release version. To upgrade, install the newer package the same way. There is no package repository yet, so check [Releases](https://github.com/zzwong/rex-ox/releases) for new versions.
+Replace `X.Y.Z` with the release version. To upgrade, install the newer package the same way. Check [Releases](https://github.com/zzwong/rex-ox/releases) for new versions.
 
 If your system or release has no native package, use a per-user tarball: see [Install a fresh tarball](docs/releasing.md#install-a-fresh-tarball). To check a package's signature before installing it, see [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline). `v1.0.0` is source only.
 

@@ -341,9 +341,8 @@ jobs:
           scripts/ci.sh start ci-script-test scripts/check.sh ci-script-test
           scripts/ci.sh start release-script-test scripts/check.sh release-script-test
 
-      # OpenSSH, a C toolchain, rpmbuild, createrepo_c and GnuPG, not the GPUI
-      # libraries. Installing in the background lets the suites that need
-      # none of them start now.
+      # OpenSSH and a C toolchain, not the GPUI libraries. Installing in the
+      # background lets the suites that need neither start now.
       - name: Start package setup
         if: steps.scope.outputs.scope == 'full'
         run: scripts/ci.sh start packages scripts/ci.sh packages scripts
@@ -376,11 +375,6 @@ jobs:
         if: steps.scope.outputs.scope == 'full'
         timeout-minutes: 25
         run: scripts/ci.sh wait packages
-
-      # The package repository test builds RPMs and DNF metadata.
-      - name: Start package repository tests
-        if: steps.scope.outputs.scope == 'full'
-        run: scripts/ci.sh start package-repo-test scripts/check.sh package-repo-test
 
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: steps.scope.outputs.scope == 'full'
@@ -468,7 +462,7 @@ jobs:
       - name: Release script tests
         if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}
         timeout-minutes: 15
-        run: scripts/ci.sh wait release-script-test package-repo-test
+        run: scripts/ci.sh wait release-script-test
 
       - name: Wait for release script tests
         if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}

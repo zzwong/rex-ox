@@ -62,7 +62,6 @@ run_step() {
                 echo 'Skipping python-types: uv is required.'
             fi
             ;;
-        package-repo-test) python3 -I -B scripts/test-package-repo.py ;;
         linux-notices) python3 -I -B scripts/test-linux-notices.py ;;
         clippy) cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings ;;
         atlas) cargo test "${test_args[@]}" -p rex-gui --features terminal-bench-atlas --test atlas_stats ;;
@@ -139,7 +138,7 @@ run_local() {
             release_steps=(release-script-test:core release-script-test:install)
         fi
         for step in lab-tests build-cache-test ci-script-test "${release_steps[@]}" \
-            package-repo-test python-types linux-notices; do
+            python-types linux-notices; do
             start_check "$step"
         done
     fi

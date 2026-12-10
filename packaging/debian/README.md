@@ -243,4 +243,4 @@ fixture package and checks that the audits reject missing files, leftovers,
 altered filters, and libraries outside the app's dependencies.
 
 The manual matrix checks amd64 and headless X11. It does not cover
-Debian 12, native Wayland, an apt repository, or packaging Rex Server.
+Debian 12, native Wayland, or packaging Rex Server.

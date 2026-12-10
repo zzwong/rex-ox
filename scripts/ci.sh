@@ -224,8 +224,7 @@ fetch_packages() {
 }
 
 # Install the packaging tools without pulling in the GPUI libraries.
-# The repository tests build RPMs and signed package indexes.
-script_packages="build-essential openssh-client rpm apt-utils createrepo-c gpg gpg-agent"
+script_packages="build-essential openssh-client"
 
 cmd_packages() {
     case ${1:-} in

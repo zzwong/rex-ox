@@ -1,8 +1,8 @@
-# Type check the shared release modules and package repository scripts.
+# Type check the shared release modules.
 # Run it with scripts/check.sh python-types.
 [environment]
 python-version = "3.11"
 extra-paths = ["scripts"]
 
 [src]
-include = ["scripts/release_*.py", "scripts/repo/*.py"]
+include = ["scripts/release_*.py"]
