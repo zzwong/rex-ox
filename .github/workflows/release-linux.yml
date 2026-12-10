@@ -261,12 +261,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SCRATCH: ${{ steps.preflight.outputs.scratch }}
         run: bash scripts/release/sign-manifests.sh sign "$SCRATCH"
-      - name: Record the emitted rehearsal bundle format
-        if: ${{ !cancelled() && inputs.mode == 'rehearse' && steps.preflight.outcome == 'success' }}
-        shell: bash
-        env:
-          SCRATCH: ${{ steps.preflight.outputs.scratch }}
-        run: /usr/bin/python3 -I -B scripts/release/check-proofs.py report "$SCRATCH"
       - name: Verify all four proofs with pinned trust
         id: verify
         shell: bash
@@ -278,14 +272,6 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: ${{ steps.verify.outputs.subject-checksums }}
-      - name: Keep unverified rehearsal bundles for diagnosis
-        if: ${{ failure() && inputs.mode == 'rehearse' && steps.sign.outcome != 'skipped' && steps.verify.outcome != 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: unverified-rehearsal-bundles-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          path: ${{ steps.preflight.outputs.scratch }}/documents/*.sigstore.json
-          retention-days: 5
-          if-no-files-found: ignore
       - name: Upload the four verified proofs
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

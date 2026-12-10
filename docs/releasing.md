@@ -176,11 +176,9 @@ reviewed full lowercase commit SHA.
        -f mode=rehearse -f sha="$sha"
    ```
 4. Complete the [signing review](#review-the-build-and-approve-signing).
-   Check the emitted bundle format and require verification of all four
-   proofs. If signing fails, check the log and, if present, the five-day
-   `unverified-rehearsal-bundles-<sha>-attempt-<N>` diagnostic artifact.
-   It is not a release proof. If the bundle format changes, stop and
-   qualify support on both native targets before enabling release signing.
+   Require verification of all four proofs. If signing fails, check the
+   workflow log. If the bundle format changes, stop and qualify support on
+   both native targets before enabling release signing.
 5. Require **Verify signed release inventory** to show the proposed notes
    and all 20 attachments. Require **Qualify the native x86-64 recipient**,
    **Qualify the native AArch64 recipient**, and

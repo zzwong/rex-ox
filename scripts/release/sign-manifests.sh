@@ -169,7 +169,6 @@ os.execve(sys.argv[1], sys.argv[1:], {key: os.environ[key] for key in keep})
                     ) </dev/null >/dev/null 2>&1; then
                         refuse "Cosign did not produce a bundle for $doc. Check OIDC and Sigstore status, then review and approve a new candidate."
                     fi
-                    /usr/bin/python3 -I -B "$scripts/check-proofs.py" log-index "$doc.sigstore.json"
                 done
             )
         else

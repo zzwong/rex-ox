@@ -166,75 +166,6 @@ def proof_name(name):
     return name + ".sigstore.json"
 
 
-def proof_description(raw):
-    def obj(value):
-        return value if isinstance(value, dict) else {}
-
-    def scalar(value):
-        # Only print bounded labels, never raw certificates, proofs or claims.
-        return f"`{value}`" if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9./+_-]{1,96}", value) else "Unknown"
-
-    def present(value):
-        return "Yes" if value else "No"
-
-    bundle = _json_object(raw, BUNDLE_ERROR)
-    material = obj(bundle.get("verificationMaterial"))
-    entries = material.get("tlogEntries")
-    timestamps = obj(material.get("timestampVerificationData")).get("rfc3161Timestamps")
-    basic = f"Media type: {scalar(bundle.get('mediaType'))}; RFC 3161 timestamps: {present(timestamps)}."
-    if not isinstance(entries, list) or not entries:
-        return [basic, "No transparency log entries."]
-    summary = [basic, f"Transparency log entries: {len(entries)}."]
-    for entry in entries[:8]:
-        entry = obj(entry)
-        kind = obj(entry.get("kindVersion"))
-        promise = obj(entry.get("inclusionPromise"))
-        inclusion = entry.get("inclusionProof")
-        checkpoint = obj(obj(inclusion).get("checkpoint"))
-        summary.append(f"- Kind/version: {scalar(kind.get('kind'))} / {scalar(kind.get('version'))}; "
-                       f"SET: {present(promise.get('signedEntryTimestamp'))}; "
-                       f"inclusion proof: {present(inclusion)}; checkpoint: {present(checkpoint.get('envelope'))}.")
-    return summary
-
-
-def log_index(proof):
-    indexes = []
-    try:
-        bundle = _json_object(_read_bounded(proof, MAX_BUNDLE_BYTES, "proof"), BUNDLE_ERROR)
-        entries = bundle["verificationMaterial"]["tlogEntries"]
-        if isinstance(entries, list):
-            for entry in entries[:8]:
-                index = entry.get("logIndex") if isinstance(entry, dict) else None
-                if type(index) is int and 0 <= index < 10**20:
-                    indexes.append(str(index))
-                elif isinstance(index, str) and re.fullmatch(r"[0-9]{1,20}", index):
-                    indexes.append(index)
-    except (OSError, KeyError, TypeError, ValueError):
-        pass
-    print(f"{proof.name}: Rekor log index: {', '.join(indexes) or 'unavailable'}.")
-
-
-def report(scratch, env):
-    _, _, version, _ = _run_source(env)
-    with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-        print("## Rehearsal bundle format\n", file=summary)
-        print("These fields describe the emitted bundles before verification.\n", file=summary)
-        for name, _ in documents(version).values():
-            try:
-                raw = _read_bounded(scratch / "documents" / proof_name(name), MAX_BUNDLE_BYTES, "proof")
-                details = proof_description(raw)
-            except (OSError, ValueError):
-                details = ["Bundle is missing, unreadable, or outside the size limit."]
-            print(f"### `{name}`\n\n" + "\n".join(details) + "\n", file=summary)
-
-
-def report_verify_error(name, stderr):
-    # Treat tool output as data, including GitHub Actions command markers.
-    excerpt = re.sub(rb"[^\x20-\x7e]", b" ", stderr[:2048]).replace(b"::", b": ").replace(b"##[", b"# [").strip()
-    if excerpt:
-        print(f"Cosign verify-blob stderr for {name}: {excerpt.decode('ascii')}", file=sys.stderr)
-
-
 def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, search_path=None, scratch_parent=None):
     ref = ref_for(mode, tag, version, sha)
     root = trusted_root()
@@ -261,8 +192,7 @@ def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, sea
                                  "and an inclusion proof with a signed checkpoint, without RFC 3161 data.") from None
             _verify_blob_signature(data, proof, root, cosign, issuer=GITHUB_ACTIONS_ISSUER, identities=(identity,),
                                    certificate_options=github_workflow_options(REPOSITORY, ref, sha),
-                                   scratch_parent=scratch_parent,
-                                   on_failure=(lambda stderr: report_verify_error(name, stderr)) if mode == "rehearse" else None)
+                                   scratch_parent=scratch_parent)
             if _verified_source_commit(leaf, REPOSITORY, ref) != sha:
                 raise ValueError(BUNDLE_ERROR)
             verified[label] = (proof_name(name), proof, parse(data, version, sha, arch))
@@ -309,10 +239,7 @@ def main():
     verify.add_argument("sha", help="independently supplied full source commit")
     verify.add_argument("manifests", type=Path, help="directory with the four manifests only")
     verify.add_argument("proofs", type=Path, help="directory with the four matching bundles only")
-    index = commands.add_parser("log-index", help="print only the Rekor log index from an emitted bundle")
-    index.add_argument("bundle", type=Path, help="bundle created by the signing job")
     for name, help_text in (("stage", "check the unsigned artifact before signing"),
-                            ("report", "summarize the rehearsal bundle format"),
                             ("publish", "verify and stage the proofs for upload")):
         command = commands.add_parser(name, help=help_text)
         command.add_argument("scratch", type=Path, help="private signing directory from this workflow job")
@@ -323,10 +250,8 @@ def main():
                 print(f"{digest(data)}  {name}")
         elif args.command == "stage":
             print(*stage(args.scratch, os.environ), sep="\n")
-        elif args.command == "log-index":
-            log_index(args.bundle)
         else:
-            {"report": report, "publish": publish}[args.command](args.scratch, os.environ)
+            publish(args.scratch, os.environ)
     except BadZipFile:
         sys.exit("Check proofs: The unsigned manifest archive is not a valid ZIP file.")
     except KeyError as error:

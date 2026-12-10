@@ -1266,24 +1266,6 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
         self.refused("could not be verified")
         self.publish(mode="release", tag=TAG)
 
-    def test_cosign_failure_diagnostics_are_bounded_and_rehearsal_only(self):
-        tool_error = b"invalid signature\n::error::forged annotation\n##[group]\x1b" + b"x" * 4096 + b"stop"
-        for mode, tag in (("rehearse", self.tag), ("release", TAG)):
-            with self.subTest(mode=mode):
-                self.write_set(tag)
-                stderr = StringIO()
-                with redirect_stderr(stderr), patch("release_verify.subprocess.run", return_value=subprocess.CompletedProcess(
-                        ["cosign"], 1, stdout=b"", stderr=tool_error)):
-                    self.refused("could not be verified", mode=mode, tag=tag)
-                if mode == "release":
-                    self.assertEqual(stderr.getvalue(), "")
-                else:
-                    header, excerpt = stderr.getvalue().rstrip().split(": ", 1)
-                    self.assertIn("Cosign verify-blob stderr for", header)
-                    self.assertIn("invalid signature", excerpt)
-                    self.assertLessEqual(len(excerpt.encode()), 2048)
-                    self.assertFalse(any(marker in excerpt for marker in ("stop", "\n", "\x1b", "::", "##[")))
-
     def test_stale_pin_extra_file_changed_bytes_and_swapped_proofs_fail(self):
         self.write_set()
         with patch.object(self.checker, "ROOT_SHA256", "f" * 64):
@@ -1356,20 +1338,6 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
                     checkpoint["envelope"] = checkpoint["envelope"].replace(" - 123", " - 456")
                 self.proof("arm").write_bytes(canonical(bundle))
                 self.refused("could not be verified")
-
-    def test_summary_reports_unsupported_format_without_copying_raw_proof_fields(self):
-        bundle = self.bundle("arm")
-        bundle["verificationMaterial"] = {
-            "tlogEntries": [{"kindVersion": {"kind": "hashedrekord", "version": "0.0.2"},
-                             "inclusionProof": {"checkpoint": {"envelope": "untrusted body"}}}],
-            "timestampVerificationData": {"rfc3161Timestamps": [{"signedTimestamp": "untrusted body"}]},
-        }
-        raw = canonical(bundle)
-        summary = "\n".join(self.checker.proof_description(raw))
-        for text in ("v0.3+json", "`hashedrekord` / `0.0.2`", "SET: No", "inclusion proof: Yes", "checkpoint: Yes",
-                     "RFC 3161 timestamps: Yes"):
-            self.assertIn(text, summary)
-        self.assertNotIn("untrusted body", summary)
 
 
 def native_recipient_tests(package, commit):
