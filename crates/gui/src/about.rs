@@ -826,7 +826,8 @@ impl AboutWindow {
                         .role(Role::Status)
                         .aria_label(message.clone())
                         .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
-                        .child(message),
+                        // An empty line would still take a row above the buttons.
+                        .children((!message.is_empty()).then_some(message)),
                 )
                 .children(controls)
         })
