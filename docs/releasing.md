@@ -223,7 +223,8 @@ Until two releases that can install updates are public, rehearse
 the pinned Cosign on `PATH`. It installs the first candidate with the
 fixture installer, then drives **About Rex Ox** by pointer: **Check for
 updates**, **Install update**, **Cancel install** during the download, a
-second copy that checks while an install runs, **Restart Rex Ox** and
+second copy that opens **About Rex Ox** while an install runs and is told
+another update is running, **Restart Rex Ox** and
 **Restart now**, **Keep this version**, an archive that doesn't match its
 signed manifest, a full disk, a candidate whose `rex-gui` never opens, and
 **Use previous version** in the **Rex Ox update** window. At each switch it
@@ -291,7 +292,10 @@ These checks don't use the shipped binary for the first candidate, and
 they don't cover Wayland. The full disk is reported, not real: while the
 check runs that step, the helper reads the install's free space from a
 file the check writes. An unprivileged lab can't mount a small filesystem
-that supports the installer's atomic renames.
+that supports the installer's atomic renames. The helper's dpkg ownership
+query reads an empty database in the candidates directory, so a host with
+a partial dpkg database can run the check. RPM and pacman queries read the
+host's databases.
 
 ### Review the build and approve signing
 

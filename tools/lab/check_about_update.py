@@ -14,8 +14,8 @@ renames. A loopback stand-in serves the release listing and downloads on
 the port the candidates' status helper was built with.
 
 The steps: install A with the fixture installer, then from About check,
-install and cancel mid-download, check again from a second instance during
-an install (busy), install B, restart, keep, install C with an altered
+install and cancel mid-download, open About in a second copy during an
+install (busy), install B, restart, keep, install C with an altered
 archive (refused), install C on a full disk (refused), install C, restart
 into it (it never opens), then Use previous version in the recovery window.
 Each switch records /proc/PID/exe for rex-gui and the server, session and
