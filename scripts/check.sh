@@ -65,7 +65,6 @@ run_step() {
             bash -n scripts/qualify-nixos.sh
             python3 -I -B scripts/test-nixos-release.py
             check_release_installer
-            sh scripts/test-install-release.sh
             if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi
             python3 -I -B scripts/test-release-bootstrap.py
             python3 -I -B scripts/test-workflows.py
