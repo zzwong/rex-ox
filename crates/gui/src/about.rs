@@ -1769,7 +1769,13 @@ mod tests {
             ),
             // Finishing a recorded cancellation keeps the earlier version, so
             // the line does not say that version is gone.
-            (interrupted(&["--recover"]), INTERRUPTED, &["about-finish-update"], "about-finish-update", Select::Finish),
+            (
+                updates::fixture_interrupted_cancellation_status(),
+                INTERRUPTED,
+                &["about-finish-update"],
+                "about-finish-update",
+                Select::Finish,
+            ),
             (
                 updates::fixture_no_return_status(),
                 NO_RETURN,
@@ -1834,10 +1840,8 @@ mod tests {
                 "Try both clients, then keep this version or go back.",
                 &["about-keep-version", "about-previous-version"],
             ),
-            // The installed version is the one from before the update: what
-            // finished was its cancellation.
             (
-                updates::fixture_interrupted_status(&["--recover"]),
+                updates::fixture_interrupted_cancellation_status(),
                 updates::fixture_status(),
                 "The update was canceled. Version 1.2.3 is still installed.",
                 &[],

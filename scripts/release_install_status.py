@@ -486,16 +486,17 @@ def intact_view_payload(install, key, queries, arch):
 
 def enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch):
     if prep is not None:
-        return ["--recover"], "The first install didn't finish. You can finish it, but there's no earlier version to go back to."
+        return ["--recover"], "first_install", ("The first install didn't finish. You can finish it, "
+                                                "but there's no earlier version to go back to.")
     target = plan["target"]
     if install.pointer(generations.CANCELLED) == target:
-        return ["--recover"], ("The update stopped while it was being canceled. "
-                               "You can finish canceling it and keep the earlier version.")
+        return ["--recover"], "cancellation", ("The update stopped while it was being canceled. "
+                                               "You can finish canceling it and keep the earlier version.")
     if selector["view"] != target and not intact_view_payload(install, target, queries, arch):
-        return ["--rollback"], "The update files are missing or changed. You can use the earlier version."
+        return ["--rollback"], "update", "The update files are missing or changed. You can use the earlier version."
     if selector["view"] == target and not intact_view_payload(install, view["undo"], queries, arch):
-        return ["--recover"], "The earlier version is missing or changed. You can still finish the update."
-    return ["--recover", "--rollback"], "The update didn't finish. You can finish it or use the earlier version."
+        return ["--recover"], "earlier_missing", "The earlier version is missing or changed. You can still finish the update."
+    return ["--recover", "--rollback"], "update", "The update didn't finish. You can finish it or use the earlier version."
 
 
 def inspect_generation(status, path, info, install, key, queries, arch, bootstrap_policy_sha256, discovery_trust,
@@ -614,7 +615,8 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                     status["guidance"] = guidance
 
             elif interrupted:
-                commands, status["guidance"] = enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch)
+                commands, status["interrupted"], status["guidance"] = enrollment_recovery_actions(
+                    install, plan, prep, selector, view, queries, arch)
             elif view["confirm"] is not None:
                 commands = ["--confirm"]
                 guidance = GUIDANCE[reason] + " " if reason == "stale_running_generation" else ""
@@ -869,6 +871,7 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release
     except (OSError, ValueError, RecursionError):
         pass
     if status["identity"] is None:
+        status.pop("interrupted", None)
         status.update(running_version=None, selected_version=None, recovery="unverified", actions=[],
                       capabilities={"update": False, "recover": False})
     if status["reason"] == "invalid_install" and status["pending"] == "interrupted":

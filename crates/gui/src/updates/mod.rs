@@ -74,38 +74,44 @@ pub(crate) fn fixture_unconfirmed_status(can_roll_back: bool) -> Status {
     install::tests::decode(value.to_string().as_bytes()).unwrap()
 }
 
-/// An update stopped after its journal was written. `actions` are the
-/// helper's offline ways out, `--recover` or `--rollback`.
 #[cfg(test)]
-pub(crate) fn fixture_interrupted_status(actions: &[&str]) -> Status {
+fn interrupted_report(actions: &[&str]) -> serde_json::Value {
     let mut value = install::tests::report();
     value["reason"] = serde_json::json!("interrupted_install");
     value["pending"] = serde_json::json!("interrupted");
     value["capabilities"] = serde_json::json!({"update": false, "recover": actions.contains(&"--recover")});
     value["actions"] = serde_json::json!(actions);
-    install::tests::decode(value.to_string().as_bytes()).unwrap()
+    value
+}
+
+/// An update stopped after its journal was written. `actions` are the
+/// helper's offline ways out, `--recover` or `--rollback`.
+#[cfg(test)]
+pub(crate) fn fixture_interrupted_status(actions: &[&str]) -> Status {
+    install::tests::decode(interrupted_report(actions).to_string().as_bytes()).unwrap()
 }
 
 #[cfg(test)]
-fn fixture_finish_only_status(advice: &str) -> Status {
-    let mut value = install::tests::report();
-    value["reason"] = serde_json::json!("interrupted_install");
-    value["pending"] = serde_json::json!("interrupted");
-    value["capabilities"] = serde_json::json!({"update": false, "recover": true});
-    value["actions"] = serde_json::json!(["--recover"]);
-    value["guidance"] = serde_json::json!(advice);
+fn fixture_finish_only_status(interrupted: &str) -> Status {
+    let mut value = interrupted_report(&["--recover"]);
+    value["interrupted"] = serde_json::json!(interrupted);
     install::tests::decode(value.to_string().as_bytes()).unwrap()
 }
 
 /// The first install into these folders stopped before it finished.
 #[cfg(test)]
 pub(crate) fn fixture_first_install_status() -> Status {
-    fixture_finish_only_status(install::FIRST_INSTALL_ADVICE)
+    fixture_finish_only_status("first_install")
 }
 
 /// An interrupted update that is already selected, with the earlier
 /// version's files missing.
 #[cfg(test)]
 pub(crate) fn fixture_no_return_status() -> Status {
-    fixture_finish_only_status(install::EARLIER_MISSING_ADVICE)
+    fixture_finish_only_status("earlier_missing")
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_interrupted_cancellation_status() -> Status {
+    fixture_finish_only_status("cancellation")
 }

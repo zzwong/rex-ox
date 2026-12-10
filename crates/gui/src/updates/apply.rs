@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{
     check::{self, Offer},
-    install::{self, Action, NoReturn, Publication, Status},
+    install::{self, Action, Publication, Status},
     progress::Progress,
 };
 
@@ -250,11 +250,7 @@ impl Select {
             Self::Finish if after.needs_restart() || after.can_keep() => String::new(),
             Self::Finish => {
                 let Some(version) = after.installed_version() else { return String::new() };
-                let first_install =
-                    before.interrupted().is_some_and(|update| update.no_return == Some(NoReturn::FirstInstall));
-                // Finishing a recorded cancellation leaves the version that was
-                // installed before the update began.
-                if !first_install && before.installed_version() == Some(version) {
+                if before.interrupted().is_some_and(|update| update.cancellation) {
                     format!("The update was canceled. Version {version} is still installed.")
                 } else {
                     format!("Version {version} is installed.")
@@ -454,8 +450,8 @@ mod tests {
     #[test]
     fn a_finished_version_change_names_what_is_installed() {
         use crate::updates::{
-            fixture_first_install_status, fixture_interrupted_status, fixture_restart_status, fixture_status,
-            fixture_unconfirmed_status,
+            fixture_first_install_status, fixture_interrupted_cancellation_status, fixture_interrupted_status,
+            fixture_no_return_status, fixture_restart_status, fixture_status, fixture_unconfirmed_status,
         };
         let interrupted = fixture_interrupted_status(&["--recover", "--rollback"]);
         assert_eq!(
@@ -470,17 +466,14 @@ mod tests {
         // it, shows that state's own line.
         assert_eq!(Select::Finish.done(&interrupted, &fixture_restart_status()), "");
         assert_eq!(Select::Finish.done(&interrupted, &fixture_unconfirmed_status(true)), "");
-        // The interrupted fixture has 1.2.3 installed. Finishing it left
-        // 1.2.3 installed, so what finished was its cancellation.
         assert_eq!(
-            Select::Finish.done(&interrupted, &fixture_status()),
+            Select::Finish.done(&fixture_interrupted_cancellation_status(), &fixture_status()),
             "The update was canceled. Version 1.2.3 is still installed."
         );
-        // A first install has no earlier version to stay on.
-        assert_eq!(
-            Select::Finish.done(&fixture_first_install_status(), &fixture_status()),
-            "Version 1.2.3 is installed."
-        );
+        // An unchanged version does not mean the update was canceled.
+        for before in [&interrupted, &fixture_first_install_status(), &fixture_no_return_status()] {
+            assert_eq!(Select::Finish.done(before, &fixture_status()), "Version 1.2.3 is installed.");
+        }
         // The line names the installed version, which this client may not run.
         let mut newer = install::tests::report();
         newer["reason"] = json!("stale_running_generation");

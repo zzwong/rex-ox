@@ -430,6 +430,8 @@ pub(crate) struct Status {
     #[serde(deserialize_with = "nullable")]
     selected_version: Option<String>,
     pending: Pending,
+    #[serde(default)]
+    interrupted: Interruption,
     recovery: Recovery,
     #[serde(deserialize_with = "nullable")]
     identity: Option<Identity>,
@@ -535,6 +537,16 @@ enum Pending {
     Interrupted,
 }
 
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Interruption {
+    #[default]
+    Update,
+    FirstInstall,
+    EarlierMissing,
+    Cancellation,
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Recovery {
@@ -572,6 +584,8 @@ pub(crate) struct Interrupted {
     pub(crate) previous: bool,
     /// Why finishing is the only way out, when the helper says.
     pub(crate) no_return: Option<NoReturn>,
+    /// Finishing keeps the earlier version rather than activating the update.
+    pub(super) cancellation: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -582,13 +596,6 @@ pub(crate) enum NoReturn {
     /// missing or changed.
     EarlierMissing,
 }
-
-// The status has no field for why `--recover` is the only action. The helper
-// says it in its advice, which these match word for word.
-pub(super) const FIRST_INSTALL_ADVICE: &str =
-    "The first install did not finish. Run the recovery command. There is no earlier release.";
-pub(super) const EARLIER_MISSING_ADVICE: &str =
-    "Run the recovery command to finish the update. The earlier release is missing or changed.";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -924,6 +931,7 @@ impl Status {
             _ => false,
         } || self.capabilities.recover != self.actions.contains(&Action::Recover)
             || self.capabilities.update != matches!(self.reason, R::FixtureDiscoveryReady | R::DiscoveryReady)
+            || (self.interrupted != Interruption::Update && self.actions != [Action::Recover])
         {
             return false;
         }
@@ -1076,12 +1084,12 @@ impl Status {
         (self.pending == Pending::Interrupted && !self.actions.is_empty()).then(|| {
             let finish = self.actions.contains(&Action::Recover);
             let previous = self.actions.contains(&Action::Rollback);
-            let no_return = match self.guidance.as_str() {
-                FIRST_INSTALL_ADVICE => Some(NoReturn::FirstInstall),
-                EARLIER_MISSING_ADVICE => Some(NoReturn::EarlierMissing),
-                _ => None,
+            let no_return = match self.interrupted {
+                Interruption::FirstInstall => Some(NoReturn::FirstInstall),
+                Interruption::EarlierMissing => Some(NoReturn::EarlierMissing),
+                Interruption::Cancellation | Interruption::Update => None,
             };
-            Interrupted { finish, previous, no_return: no_return.filter(|_| finish && !previous) }
+            Interrupted { finish, previous, no_return, cancellation: self.interrupted == Interruption::Cancellation }
         })
     }
 
@@ -1320,10 +1328,7 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
 
     #[test]
     fn an_interrupted_update_reports_the_ways_out_the_helper_offers() {
-        use crate::updates::{
-            fixture_first_install_status, fixture_interrupted_status, fixture_no_return_status, fixture_status,
-            fixture_unconfirmed_status,
-        };
+        use crate::updates::{fixture_interrupted_status, fixture_status, fixture_unconfirmed_status};
         for (actions, finish, previous) in [
             (&["--recover", "--rollback"][..], true, true),
             (&["--recover"], true, false),
@@ -1331,34 +1336,47 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         ] {
             assert_eq!(
                 fixture_interrupted_status(actions).interrupted(),
-                Some(Interrupted { finish, previous, no_return: None })
+                Some(Interrupted { finish, previous, no_return: None, cancellation: false })
             );
         }
-        let only_finish = |no_return| Some(Interrupted { finish: true, previous: false, no_return: Some(no_return) });
-        assert_eq!(fixture_first_install_status().interrupted(), only_finish(NoReturn::FirstInstall));
-        assert_eq!(fixture_no_return_status().interrupted(), only_finish(NoReturn::EarlierMissing));
-        // The advice says why only while finishing is the one way out.
-        let mut both = report();
-        both["reason"] = json!("interrupted_install");
-        both["pending"] = json!("interrupted");
-        both["capabilities"] = json!({"update": false, "recover": true});
-        both["actions"] = json!(["--recover", "--rollback"]);
-        both["guidance"] = json!(EARLIER_MISSING_ADVICE);
-        assert_eq!(decode(both.to_string().as_bytes()).unwrap().interrupted().unwrap().no_return, None);
         // A rollback offered for an unconfirmed update is not an interruption.
         assert_eq!(fixture_unconfirmed_status(true).interrupted(), None);
         assert_eq!(fixture_status().interrupted(), None);
     }
 
     #[test]
-    fn the_helper_still_words_its_finish_only_advice_the_same_way() {
-        let source = embedded_module("release_install_status");
-        let actions = &source[source.find("\ndef enrollment_recovery_actions(").unwrap()..];
-        let actions = &actions[..actions.find("\n\n\n").unwrap()];
-        for advice in [FIRST_INSTALL_ADVICE, EARLIER_MISSING_ADVICE] {
-            assert!(actions.contains(&format!("return [\"--recover\"], \"{advice}\"")), "{advice}");
+    fn an_interruption_decodes_independently_of_guidance() {
+        let mut report = crate::updates::interrupted_report(&["--recover"]);
+        for (kind, no_return, cancellation) in [
+            ("first_install", Some(NoReturn::FirstInstall), false),
+            ("earlier_missing", Some(NoReturn::EarlierMissing), false),
+            ("cancellation", None, true),
+            ("update", None, false),
+        ] {
+            report["interrupted"] = json!(kind);
+            let status = decode(report.to_string().as_bytes()).unwrap();
+            assert_eq!(
+                status.interrupted(),
+                Some(Interrupted { finish: true, previous: false, no_return, cancellation })
+            );
         }
-        assert_eq!(actions.matches("return [\"--recover\"], ").count(), 3, "a new finish-only case needs its own line");
+        report.as_object_mut().unwrap().remove("interrupted");
+        assert_eq!(
+            decode(report.to_string().as_bytes()).unwrap().interrupted(),
+            Some(Interrupted { finish: true, previous: false, no_return: None, cancellation: false }),
+        );
+    }
+
+    #[test]
+    fn invalid_interruption_values_and_actions_are_rejected() {
+        let mut status = crate::updates::interrupted_report(&["--recover"]);
+        status["interrupted"] = json!("unknown");
+        assert!(decode(status.to_string().as_bytes()).is_none());
+
+        for mut status in [report(), crate::updates::interrupted_report(&["--recover", "--rollback"])] {
+            status["interrupted"] = json!("earlier_missing");
+            assert!(decode(status.to_string().as_bytes()).is_none());
+        }
     }
 
     #[test]

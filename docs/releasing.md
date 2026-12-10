@@ -1116,8 +1116,8 @@ install records.
 as enrolled. It needs system Python and Cosign v3.1.6 on the `PATH` you
 started `rex-gui` from. If Cosign is missing, **About Rex Ox** says so.
 One-line installs, packages, Flatpak, Nix and source builds keep their
-own update method. The `v1.1.0` and `v1.2.0` apps cannot install updates,
-so update those with `install-release.sh --update` first.
+own update method. If you're still running a copy installed by `v1.1.0` or
+`v1.2.0`, first update it with `install-release.sh --update`.
 
 Click **Check for updates**. Rex Ox reads the latest release from the
 GitHub API, downloads only its manifest and proof, and verifies them with
