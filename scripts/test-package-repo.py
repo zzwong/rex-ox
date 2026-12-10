@@ -971,10 +971,6 @@ class SigningTests(Fixture):
         with self.assertRaisesRegex(ValueError, "not a regular file"):
             self.sign(expect="")
         (self.inputs / "rpm/aarch64/rex-ox-1.2.0-1.aarch64.rpm").unlink()
-        for index in range(sign.MAX_RPMS_PER_ARCH + 1):
-            (self.inputs / f"rpm/aarch64/rex-ox-1.{index}.0-1.aarch64.rpm").write_bytes(b"synthetic")
-        with self.assertRaisesRegex(ValueError, "More than 10 aarch64 RPMs"):
-            self.sign(expect="")
         self.assertFalse(self.out.exists())
 
     def test_signing_subkey_signs_a_release_without_rpms(self):

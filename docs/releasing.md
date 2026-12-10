@@ -714,7 +714,7 @@ gh workflow run pages.yml --repo zzwong/rex-ox --ref main
 
 ### Approve a Pages deployment
 
-Every run pauses at **Approve and sign the repository indexes**. Open the
+Every run pauses at **Approve and sign the repositories**. Open the
 run's summary for the pending attempt and check the
 **Pages deployment for review** section of the `stage` job:
 
@@ -741,8 +741,9 @@ run's summary for the pending attempt and check the
   ```
 
 - The file table holds only `apt/` and `rpm/` paths. Each `.deb` in
-  `apt/pool/` has the SHA-256 that its release lists for it. With `tag`
-  set to that release, print the release's digests:
+  `apt/pool/` and each RPM in **Files to sign** has the SHA-256 that its
+  release lists for it. With `tag` set to that release, print the
+  release's digests:
 
   ```sh
   gh api "repos/zzwong/rex-ox/releases/tags/$tag" \
@@ -1083,6 +1084,10 @@ install from known-compromised bytes.
   x86-64 release tarball. Releases do not include a Nix package.
 - The [local Debian wrapper](../packaging/debian/README.md#local-signed-recipe)
   uses separate OpenSSH inputs, not the public Sigstore bundle.
+- Every Pages publication signs the repository RPMs again, and each new
+  signature moves them to new URLs. A DNF client whose cached metadata
+  predates the publication gets a 404 for the package until its metadata
+  expires (48 hours by default) or you run `dnf --refresh`.
 
 ## Candidate privacy checklist
 

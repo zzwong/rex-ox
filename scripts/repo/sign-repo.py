@@ -58,8 +58,6 @@ ARCHES = ("x86_64", "aarch64")
 VERSION = r"(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})"
 INPUT = re.compile(rf"{re.escape(RELEASE)}|rpm/(?P<arch>{'|'.join(ARCHES)})/rex-ox-{VERSION}-1\.(?P=arch)\.rpm")
 SERVED_RPM = re.compile(rf"Packages/(?P<sha256>[0-9a-f]{{64}})/rex-ox-{VERSION}-1\.(?P<arch>{'|'.join(ARCHES)})\.rpm")
-# config.json allows keep up to 10.
-MAX_RPMS_PER_ARCH = 10
 MAX_KEY_BYTES = 64 * 1024
 MAX_INDEX_BYTES = 1024 * 1024
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
@@ -269,9 +267,6 @@ def input_files(directory):
             paths.append(relative)
     if RELEASE not in paths:
         raise ValueError(f"{RELEASE} is missing.")
-    for arch in ARCHES:
-        if sum(path.startswith(f"rpm/{arch}/") for path in paths) > MAX_RPMS_PER_ARCH:
-            raise ValueError(f"More than {MAX_RPMS_PER_ARCH} {arch} RPMs to sign.")
     return paths
 
 
