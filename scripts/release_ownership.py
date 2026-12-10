@@ -1,9 +1,6 @@
-#!/usr/bin/env python3
-"""Inspect the ownership of a rex-ox installation without running the clients."""
+"""Record and check the files a source install owns."""
 
-import argparse
 from contextlib import contextmanager
-from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -11,10 +8,8 @@ import os
 from pathlib import Path
 import re
 import shutil
-import shlex
 import stat
 import subprocess
-import sys
 import tempfile
 
 
@@ -30,23 +25,10 @@ TARBALL_STORES = (".rex-ox-releases-v1", ".rex-ox-installer-v1")
 MAX_RECEIPT_BYTES = 64 * 1024
 SHA256 = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-NIX_STORE = Path("/nix/store")
 SYSTEM_ROOTS = tuple(Path(path) for path in (
     "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/nix", "/opt", "/proc", "/run", "/sbin",
     "/sys", "/usr", "/var/lib",
 ))
-GUIDANCE = {
-    "dpkg": "You have a Debian package. Update it with apt, or download a newer .deb and install it with apt.",
-    "rpm": "You have an RPM package. Update it with your package manager, or use it to install a newer RPM.",
-    "pacman": "You have an Arch package. Update it with pacman, or use pacman -U to install a newer package file.",
-    "nix": "You installed this copy with Nix. Update it the same way you installed it.",
-}
-PACKAGE_QUERIES = (
-    ("dpkg", ("dpkg-query", "-S")),
-    ("rpm", ("rpm", "-qf")),
-    ("pacman", ("pacman", "-Qo")),
-)
-SYSTEM_TOOL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 MIGRATION = "Choose empty bin and data roots, or back up and move the existing Rex Ox files first."
 
 
@@ -54,12 +36,9 @@ def absolute(path: str | os.PathLike[str]) -> Path:
     return Path(os.path.abspath(path))
 
 
-def install_roots(kind):
+def install_roots():
     home = Path(os.environ["HOME"])
-    if kind == "source":
-        bin_dir = Path(os.environ.get("CARGO_INSTALL_ROOT") or os.environ.get("CARGO_HOME") or home / ".cargo") / "bin"
-    else:
-        bin_dir = os.environ.get("REX_OX_BIN") or home / ".local/bin"
+    bin_dir = Path(os.environ.get("CARGO_INSTALL_ROOT") or os.environ.get("CARGO_HOME") or home / ".cargo") / "bin"
     return absolute(bin_dir), absolute(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
 
 
@@ -75,42 +54,6 @@ def install_lock():
         yield
     finally:
         os.close(fd)
-
-
-def package_owner(path):
-    try:
-        resolved = path.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return None
-    if not resolved.is_file():
-        return None
-    if resolved.is_relative_to(NIX_STORE):
-        return "nix"
-    for manager, command in PACKAGE_QUERIES:
-        if not shutil.which(command[0]):
-            continue
-        try:
-            result = subprocess.run(
-                [*command, "--", resolved], stdin=subprocess.DEVNULL, capture_output=True,
-                env={**os.environ, "LC_ALL": "C"}, timeout=3,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if result.returncode or not result.stdout.strip():
-            continue
-        if manager == "dpkg" and not dpkg_owns(result.stdout, resolved):
-            # dpkg-query can match patterns and report diversions in addition to owners.
-            continue
-        return manager
-    return None
-
-
-def dpkg_owns(output, path):
-    for line in output.splitlines():
-        label, _, owned = line.partition(b": ")
-        if owned == os.fsencode(path) and not label.startswith((b"diversion ", b"local diversion ")):
-            return True
-    return False
 
 
 def directory(path):
@@ -270,20 +213,11 @@ def occupied_tarball_path(bin_dir, data_dir):
     return None
 
 
-def inspect(bin_dir, data_dir, *, source=False):
-    """Classify explicit install roots independently of which clients win on PATH."""
-    managers = [package_owner(bin_dir / name) for name in CLIENTS]
-    if any(managers):
-        guidance = " ".join(GUIDANCE[manager] for manager in dict.fromkeys(filter(None, managers)))
-        if managers[0] == managers[1]:
-            return "package manager", guidance
-        return "unknown", f"Mixed client ownership. {guidance}"
+def inspect(bin_dir, data_dir):
     tarball_path = occupied_tarball_path(bin_dir, data_dir)
     if tarball_path is not None:
-        detail = f"Managed tarball store or link at {tarball_path}. Leave it in place."
-        if source:
-            detail += " Choose empty bin and data roots for the source install."
-        return "release store", detail
+        return "release store", (f"Managed tarball store or link at {tarball_path}. Leave it in place. "
+                                 "Choose empty bin and data roots for the source install.")
     try:
         directory(bin_dir)
         directory(data_dir)
@@ -320,116 +254,14 @@ def require_roots(bin_dir, data_dir):
     require_destinations(bin_dir, data_dir)
 
 
-def backup_owner(path):
-    """Return a package manager, None, or 'undetermined' when a query fails."""
-    try:
-        info = path.lstat()
-        if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
-            return "undetermined"
-        candidates = [path]
-        try:
-            resolved = path.resolve(strict=True)
-            if resolved.is_relative_to(NIX_STORE):
-                return "nix"
-            if resolved != path:
-                candidates.append(resolved)
-        except (OSError, RuntimeError):
-            pass
-        # A reduced build PATH must not hide package tools or their helpers (such as Bash for RPM).
-        tool_path = os.pathsep.join(filter(None, (os.environ.get("PATH"), SYSTEM_TOOL_PATH)))
-        env = {**os.environ, "PATH": tool_path, "LC_ALL": "C"}
-        for manager, command in PACKAGE_QUERIES:
-            tool = shutil.which(command[0], path=tool_path)
-            if not tool:
-                continue
-            for candidate in candidates:
-                result = subprocess.run([tool, *command[1:], "--", candidate], stdin=subprocess.DEVNULL,
-                                        capture_output=True, env=env, timeout=3)
-                if result.returncode not in (0, 1):
-                    return "undetermined"
-                if result.returncode == 1 and result.stderr.strip():
-                    expected = {"dpkg": b"no path found matching pattern",
-                                "rpm": b"is not owned by any package",
-                                "pacman": b"No package owns"}
-                    if expected[manager] not in result.stderr:
-                        return "undetermined"
-                if result.returncode == 0 and result.stdout.strip():
-                    if manager != "dpkg" or dpkg_owns(result.stdout, candidate):
-                        return manager
-        return None
-    except (OSError, subprocess.TimeoutExpired):
-        return "undetermined"
-
-
-def backup_guidance(bin_dir, data_dir):
-    state = os.environ.get("XDG_STATE_HOME", "")
-    state_dir = Path(state) if state and os.path.isabs(state) else Path(os.environ["HOME"]) / ".local/state"
-    backup = state_dir / "rex-ox" / ("install-backup-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
-    moves, skipped = [], []
-    for relative, path in inventory(bin_dir, data_dir).items():
-        try:
-            directory(path.parent)
-            if not os.path.lexists(path):
-                continue
-            owner = backup_owner(path)
-        except (OSError, ValueError):
-            owner = "undetermined"
-        if owner:
-            skipped.append(f"  {path}: " + ("owner could not be determined" if owner == "undetermined" else f"owned by {owner}"))
-        else:
-            moves.append((path, backup / relative))
-    lines = []
-    if skipped:
-        lines += ["Not included in the commands:", *skipped]
-    if moves:
-        lines += ["To move the unrecognised files aside, review and run:",
-                  f"mkdir -m 700 -p -- {shlex.quote(str(backup))}"]
-        made = set()
-        for path, target in moves:
-            if target.parent not in made:
-                lines.append(f"mkdir -p -- {shlex.quote(str(target.parent))}")
-                made.add(target.parent)
-            lines.append(f"mv -n -- {shlex.quote(str(path))} {shlex.quote(str(target))}")
-    return "\n".join(lines)
-
-
 def require_install(bin_dir, data_dir):
-    label, detail = inspect(bin_dir, data_dir, source=True)
-    if label in ("package manager", "unknown", "release store"):
-        if label == "unknown":
-            tarball_path = occupied_tarball_path(bin_dir, data_dir)
-            if tarball_path is not None:
-                detail += f"\nManaged tarball store or link at {tarball_path}. Leave it in place. Choose empty bin and data roots."
-            elif not any(os.path.lexists(path) for path in receipt_paths(bin_dir, data_dir)):
-                guidance = backup_guidance(bin_dir, data_dir)
-                if guidance:
-                    detail += "\n" + guidance
+    label, detail = inspect(bin_dir, data_dir)
+    if label in ("unknown", "release store"):
         raise ValueError(detail)
     require_roots(bin_dir, data_dir)
     if label in ("empty", "source/local"):
         return label
     raise ValueError("These roots belong to a managed user tarball. Leave it in place and choose empty bin and data roots.")
-
-
-def print_status(bin_dir, data_dir, *, source=False):
-    label, detail = inspect(bin_dir, data_dir, source=source)
-    print(f"Install ownership: {label}. {detail}")
-    print(f"Bin root: {bin_dir}")
-    print(f"Data root: {data_dir}")
-    found = [shutil.which(name) for name in CLIENTS]
-    for name, path in zip(CLIENTS, found):
-        if path is None:
-            print(f"PATH {name}: missing")
-        elif absolute(path) == bin_dir / name:
-            print(f"PATH {name}: {path} ({label})")
-        else:
-            manager = package_owner(absolute(path))
-            ownership = f"package manager, {manager}" if manager else "ownership unknown"
-            print(f"PATH {name}: {path} (outside the selected bin root, {ownership})")
-            if manager:
-                print(GUIDANCE[manager])
-    if len({absolute(path).parent for path in found if path}) > 1:
-        print("PATH resolves the clients from different bin directories.")
 
 
 def launcher_text(text, bin_dir):
@@ -470,16 +302,3 @@ def finish_desktop(data_dir, *legacy_ids):
         if shutil.which(tool):
             subprocess.run([tool, flags, data_dir / target])
 
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin", type=absolute, help="bin root (defaults to the tarball install root)")
-    parser.add_argument("--data", type=absolute, help="data root (defaults to XDG_DATA_HOME)")
-    args = parser.parse_args()
-    bin_dir, data_dir = install_roots("tarball")
-    print_status(args.bin or bin_dir, args.data or data_dir)
-
-
-if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    main()

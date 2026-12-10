@@ -300,9 +300,6 @@ check "both cargo installs receive the stored library" \
 check "install-local writes the desktop entry" test -f "$scratch/data/applications/$app.desktop"
 receipt=.rex-ox-install-v1.json
 check "install-local records both roots" cmp "$scratch/data cargo root/bin/$receipt" "$scratch/data/$receipt"
-check "install-local status recognizes the receipt" \
-    sh -c 'HOME="$1" XDG_DATA_HOME="$2" CARGO_INSTALL_ROOT="$2 cargo root" sh "$3" --status | grep -F "Install ownership: source/local. 1.2.3"' \
-    sh "$scratch" "$scratch/data" "$repo/scripts/install-local.sh"
 check "install-local can reinstall its own files" install_local "$scratch/data"
 
 failed_data="$scratch/failed-data"
