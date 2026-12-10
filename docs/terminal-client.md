@@ -656,14 +656,16 @@ on attach and resume but did not report the background change. In foot
 client attaches even without them.
 In the Ghostty desktop theme check at r30, the pane reports `#ffffff` after an
 open script question closes, without a focus change. The additional checks
-below use a Ghostty config reload and a foot theme switch, not desktop theme
-notifications. Live desktop theme notifications on hosts other than
-Ghostty, physical input devices and other keyboard layouts are untested.
+below use a Ghostty config reload and a foot theme switch. The
+[layout, input method and SSH checks](#layouts-input-methods-and-ssh-paths)
+add a desktop color scheme change in Kitty. Physical input devices are
+untested.
 
 On Omarchy with Hyprland 0.56.2, fcitx5 with Mozc composed in `rex-tui`
 inside foot. The preedit appeared at the caret, the candidate list opened
-below it, and 日本語 was committed once. Other terminals and input method
-frameworks are untested.
+below it, and 日本語 was committed once. The layout, input method and SSH
+checks cover fcitx5 Pinyin in Kitty, Alacritty, WezTerm and xterm. Other
+input method frameworks are untested.
 
 On a physical desktop running Fedora 44 with GNOME 50.6 on Wayland, in
 Ghostty 1.4.0 against Rex Server 1.0.1 at r30, keys were injected through
@@ -717,6 +719,57 @@ detach work without a Kitty reply. At r27, Kitty 0.51.1 and WezTerm with
 Kitty keyboard enabled report active flags `31`; pane OSC 52 reaches the
 X11 clipboard in those checks. `rex-tui` preserves pane and interface colors
 even with `NO_COLOR` set.
+
+#### Layouts, input methods and SSH paths
+
+These checks used stable 1.0.1 at r31, read from the welcome message at a
+lab relay. The terminals ran in a rootless Arch Linux container on Xvfb.
+foot ran in Sway 1.12, nested on Xvfb through its X11 backend. `setxkbmap`
+set the layout and `xdotool` injected XTEST key events. A recorder in the
+Rex pane logged each read without asking for Kitty reports, and the same
+recorder ran directly in the outer terminal for comparison. The active
+flags were queried from a PTY recorder between the outer terminal and
+`rex-tui` while it was attached. Hand-typed physical input is untested.
+
+| Host path | Version and `TERM` seen by `rex-tui` | Rex API | Active Kitty flags | Observed results |
+| --- | --- | --- | --- | --- |
+| Kitty, X11 | 0.51.1, `xterm-kitty` | r31 | `31` | Both layouts and Pinyin match the direct run. |
+| Alacritty, X11 | 0.17.0, `alacritty` | r31 | `31` | Both layouts and Pinyin match the direct run. The Pinyin commit reaches `rex-tui` as a bracketed paste. |
+| WezTerm, X11 | 20260716-195552-76b606ec, `xterm-256color` | r31 | `31` | With software rendering and `enable_kitty_keyboard = true`. Both layouts and the Pinyin commit match the direct run. A pending preedit is dropped when the input method is switched off while Kitty flags are active, also without `rex-tui`. |
+| xterm, X11 | XTerm(414), `xterm` | r31 | No Kitty reply | Both layouts and Pinyin match the direct run. |
+| foot, Sway nested on Xvfb | 1.28.0, `foot` | r31 | `31` | Both layouts match the direct run. Pinyin untested. |
+| Kitty → SSH, Alacritty → SSH | 0.51.1 or 0.17.0 / OpenSSH 10.6p2, `xterm-kitty` or `alacritty` | r31 | `31` | German keys match the direct run. Resize reaches the pane, and Ctrl+] `d` detaches. |
+| Kitty → tmux → SSH, Alacritty → tmux → SSH | 0.51.1 or 0.17.0 / 3.8a / OpenSSH 10.6p2, `tmux-256color` | r31 | No Kitty reply | Same as the SSH row, with legacy keys. |
+| Kitty → SSH → tmux, Alacritty → SSH → tmux | 0.51.1 or 0.17.0 / OpenSSH 10.6p2 / 3.8a, `tmux-256color` | r31 | No Kitty reply | Same as the SSH row, with legacy keys. |
+
+On `us(intl)`, the dead acute, grave, diaeresis, circumflex and tilde keys
+followed by a letter or Space, then AltGr with `q`, `s`, `5` and `y`, gave
+`é à ü ô ñ ' ä ß € ü`. On `de`, the dead circumflex, acute and grave keys,
+AltGr with `q`, `e`, `7`, `8`, `ß` and `+`, and the `ü`, `ö`, `ß` and `z`
+keys gave `ê é à @ € { [ \ ~ ü ö ß z`. The pane received the same bytes as
+the direct run in every terminal. A dead key followed by a letter it does
+not combine with produced nothing in either run. On `de`, Ctrl+AltGr+9
+(Ctrl+]) then `d` detached on every path. With Kitty flags active, Kitty,
+Alacritty and WezTerm report AltGr keys with different key codes but the
+same associated text.
+
+The input method was fcitx5 5.1.25 with Pinyin from fcitx5-chinese-addons
+5.1.16. Kitty connected through the fcitx5 IBus frontend and the other X11
+terminals through XIM. Typing `nihao` and Space committed 你好 once.
+Preedit and candidate window placement were not checked.
+
+The SSH paths used a private, unprivileged `sshd` on loopback in the same
+container, with tmux running an empty configuration. They are terminal hops
+on one machine, not a separate Rex endpoint. The pane followed the outer
+window from 900×600 to 700×450 pixels on each path.
+
+Kitty 0.51.1 with dark and light automatic theme files followed a private
+desktop settings portal. Switching its color scheme to light sent a mode
+2031 notification. `rex-tui` asked for colors again, and the pane's
+background changed from `#252932` to `#eeeeee` with no focus report. foot
+1.28.0 gave the same result at r31 for SIGUSR2. Live theme changes in
+Alacritty, WezTerm and xterm were not retested. Paste, mouse, clipboard,
+wide cells and suspend were not checked on these paths.
 
 ### Kitty graphics
 
