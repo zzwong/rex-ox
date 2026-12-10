@@ -91,6 +91,9 @@ impl Workspace {
             DataMsg::Open { block, nonce } => {
                 if let Some(open) = self.terminals.prepare_open(block, nonce, &self.display_defaults.args) {
                     let block = open.block();
+                    // An installed stream opening proves the block is live,
+                    // even one that closed earlier and came back by Undo Close.
+                    self.activity.reopen(block);
                     self.load_activity(block);
                     self.for_each_surface(|ws| {
                         if let Some(f) = ws.surface.find.as_mut().filter(|f| f.block == block) {

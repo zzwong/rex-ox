@@ -414,6 +414,26 @@ fn late_open_and_close_are_ignored_for_a_retired_block() {
     });
 }
 
+#[::core::prelude::v1::test]
+fn an_open_after_undo_close_lets_the_block_load_activity_again() {
+    let name = "an_open_after_undo_close_lets_the_block_load_activity_again";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                let front = json!({"foreground": {"pid": 7, "name": "sh", "cwd": "/home/test"}, "home": "/home/test"});
+                ws.activity.load_front("fixture", "b1", &front, 1);
+                ws.activity.forget_session("fixture");
+
+                // Undo Close brings the session back with the same block IDs.
+                let from = ws.terminals.install_test_follower("b1");
+                deliver(ws, &from, DataMsg::Open { block: "b1".into(), nonce: 1 });
+                ws.activity.load_front("fixture", "b1", &front, 2);
+                assert_eq!(ws.resolved_terminal_title("b1", None, None).as_deref(), Some("sh ~"));
+            })
+            .unwrap();
+    });
+}
+
 fn follows(ws: &Workspace, block: &str) -> bool {
     ws.terminals.follows(block)
 }

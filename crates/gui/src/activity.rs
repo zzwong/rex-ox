@@ -567,7 +567,8 @@ fn strongest_progress<'r>(records: impl IntoIterator<Item = &'r Record>) -> (Sta
 pub struct Activity {
     pub terminals: HashMap<String, Terminal>,
     /// Blocks that closed, and when, so a list read before they did can't
-    /// bring them back. Rex never reuses a block's ID.
+    /// bring them back. Undo Close restores a block under the same ID, so
+    /// [`Activity::reopen`] lifts the mark once the block is known to be live.
     closed: HashMap<String, Instant>,
 }
 
@@ -583,7 +584,7 @@ impl Activity {
     }
 
     pub(crate) fn load_at(&mut self, session: &str, block: &str, result: &Value, requested_at: Instant) {
-        if self.closed.contains_key(block) {
+        if self.is_closed(block) {
             return;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
@@ -600,7 +601,7 @@ impl Activity {
             self.load_at(session, block, value, *requested_at);
             return;
         }
-        if self.closed.contains_key(block) {
+        if self.is_closed(block) {
             return;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
@@ -687,7 +688,7 @@ impl Activity {
         seq: u64,
         keep: impl Fn(&Record) -> bool,
     ) -> (Option<Arrival>, Option<Arrival>) {
-        if self.closed.contains_key(block) {
+        if self.is_closed(block) {
             return (None, None);
         }
         let terminal = self.terminals.entry(block.to_owned()).or_default();
@@ -765,7 +766,7 @@ impl Activity {
     }
 
     fn apply_event(&mut self, session: &str, block: &str, name: &str, payload: &Value) -> Option<&Terminal> {
-        if self.closed.contains_key(block) {
+        if self.is_closed(block) {
             return None;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
@@ -825,7 +826,7 @@ impl Activity {
 
     /// Replaces a terminal's processes with the result of `process`.
     pub fn load_front(&mut self, session: &str, block: &str, result: &Value, seq: u64) {
-        if self.closed.contains_key(block) {
+        if self.is_closed(block) {
             return;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
@@ -845,7 +846,7 @@ impl Activity {
 
     /// Apply a `process_changed` event unless the terminal already has a newer sample.
     pub fn apply_front(&mut self, session: &str, block: &str, payload: &Value, seq: u64) -> bool {
-        if self.closed.contains_key(block) {
+        if self.is_closed(block) {
             return false;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
@@ -865,7 +866,7 @@ impl Activity {
     }
 
     pub(crate) fn sample_title(&mut self, session: &str, block: &str, sample: &Value, seq: u64, event: bool) {
-        if self.closed.contains_key(block) || !sample["title"].is_string() {
+        if self.is_closed(block) || !sample["title"].is_string() {
             return;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
@@ -876,7 +877,7 @@ impl Activity {
     }
 
     pub(crate) fn carry_mirror_title(&mut self, session: &str, block: &str, title: Option<String>) {
-        if self.closed.contains_key(block) {
+        if self.is_closed(block) {
             return;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
@@ -1015,6 +1016,16 @@ impl Activity {
         keep: impl Fn(&str) -> bool + 'a,
     ) -> impl Iterator<Item = &'a Record> + 'a {
         self.terminals.iter().filter(move |(b, t)| t.session == session && keep(b)).filter_map(|(_, t)| t.headline())
+    }
+
+    fn is_closed(&self, block: &str) -> bool {
+        self.closed.get(block).is_some_and(|at| at.elapsed() < CLOSED_KEPT)
+    }
+
+    /// Accepts reads and events for a block again after Undo Close brought it
+    /// back. Call it only when the block is live, before reading it.
+    pub(crate) fn reopen(&mut self, block: &str) {
+        self.closed.remove(block);
     }
 
     pub fn forget(&mut self, block: &str) {
@@ -1725,6 +1736,26 @@ mod tests {
         a.forget("new");
         assert!(!a.closed.contains_key("old"));
         assert!(a.closed.contains_key("new"));
+    }
+
+    #[test]
+    fn a_reopened_session_takes_reads_for_its_blocks_again() {
+        let front = json!({"foreground": {"pid": 7, "name": "sh", "cwd": "/home/test"}, "home": "/home/test"});
+        let mut a = Activity::default();
+        a.load_front("s", "b", &front, 1);
+        a.forget_session("s");
+        a.load_front("s", "b", &front, 2);
+        a.sample_title("s", "b", &json!({"title": "late"}), 3, false);
+        assert!(a.titles("b").is_none(), "a read from before the close stays out");
+
+        a.reopen("b");
+        a.load_front("s", "b", &front, 4);
+        let name = crate::block_view::terminal_title(true, None, a.titles("b"), || None);
+        assert_eq!(name.as_deref(), Some("sh ~"));
+
+        a.forget("b");
+        a.closed.insert("b".into(), Instant::now().checked_sub(CLOSED_KEPT * 2).unwrap());
+        assert!(a.apply_front("s", "b", &front, 5), "an expired close mark no longer drops events");
     }
 
     #[test]
