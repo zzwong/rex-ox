@@ -5,6 +5,8 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-10
+
 ### Added
 
 - **About Rex Ox** can update a tarball install made with the one-line installer. **Check for updates** reads the latest release from GitHub. **Install update** runs `install.sh --update` for that install with the copy of `install.sh` built into Rex Ox, and **Use previous version** runs `install.sh --rollback` offline. The installer checks the release's SHA-256, and checks its signature when `cosign` is installed. About says when the signature wasn't checked. While the installer runs, About shows the version it is downloading and installing. A failed install shows the installer's reason and offers **Copy update command**.
@@ -16,20 +18,20 @@ launch is source only; older entries describe development before that launch.
 
 - Releases no longer include `install-release.sh`. Run `install.sh --update` with your existing bin and data roots to move a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. There is no previous version to roll back to until the next update. To verify a download before installing, use Cosign and `jq` as described in [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline).
 - Linux release notes start with the command that updates an existing install to that release, ahead of **What's new**.
-- The Nix recipe downloads a hash-pinned release tarball without requiring Cosign or a signature file.
-- **About Rex Ox** explains how to update your copy and what to do when an install stops or Rex Ox can't check for updates.
 - `rex-gui` and `rex-tui` offer Rex API revisions r20 to r39, up from r20 to r31. They use r39 with Rex 1.0.2-snapshot.3099 and r37 with 1.0.2-preview.2, and still use r31 with stable 1.0.1. **Undo Close** keeps working on these servers: from r33 the clients ask Rex to hold a closed pane, tab or session for 60 seconds in the form those revisions expect.
-- `rex-gui` uses GPUI 0.3.16. Building from source needs Rust 1.100.1, which `rustup` installs from `rust-toolchain.toml`.
 - Scroll bars in `rex-gui` stay hidden until you scroll, then fade out about a second after scrolling stops. Move the pointer to a list's edge to show its scroll bar and drag it. With **Animation style** set to **Off**, scroll bars disappear without fading.
-- The automatic update check keeps its lock in `/run/user/<uid>` instead of `/var/tmp`, where another local user could create it first and block your checks.
 - The window's **Minimize**, **Maximize** and **Close** buttons now line up with the pane header buttons: the same size, the same distance from the window edge, and the same row when they sit beside a pane header. Hovering the window's **Close** shows the same red wash as a pane's **Close**.
+- Hovering a tab's close button, in the toolbar or the sidebar, now turns it red like a pane's **Close** button. The **Close?** confirmation is unchanged.
+- **About Rex Ox** explains how to update your copy and what to do when an install stops or Rex Ox can't check for updates.
+- The Nix recipe downloads a hash-pinned release tarball without requiring Cosign or a signature file.
+- `rex-gui` uses GPUI 0.3.16. Building from source needs Rust 1.100.1, which `rustup` installs from `rust-toolchain.toml`.
+- The automatic update check keeps its lock in `/run/user/<uid>` instead of `/var/tmp`, where another local user could create it first and block your checks.
 
 ### Fixed
 
-- `rex-gui` no longer crashes when the Rex server reports a malformed activity or server start time, such as one with a non-ASCII character in its time zone offset. It ignores that time instead.
-- Hovering a tab's close button, in the toolbar or the sidebar, now turns it red like a pane's **Close** button. The **Close?** confirmation is unchanged.
 - After **Close Session** and **Undo Close**, tabs and panes you didn't rename show the running program and folder again, such as "sh ~", instead of "Tab 2" and "Terminal".
 - Program icons in tabs, the sidebar, pane headers and **Go to Anything** look the same size. Marks with open shapes or wide wordmarks, such as Antigravity, Go and Nuxt, no longer look smaller than their neighbors, and solid square marks no longer look larger. A program's icon also keeps its size when its color artwork loads and when **Use color for tab icons** is off.
+- `rex-gui` no longer crashes when the Rex server reports a malformed activity or server start time, such as one with a non-ASCII character in its time zone offset. It ignores that time instead.
 
 ## [1.2.0] - 2026-12-09
 
