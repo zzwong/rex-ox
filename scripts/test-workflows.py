@@ -860,7 +860,7 @@ class WorkflowTests(unittest.TestCase):
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
         self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, DISPATCH, PAGES})
-        for path, runners in ((CI, [runner] * 2), (PREVIEW, ["${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 2)):
+        for path, runners in ((CI, [runner] * 2), (PREVIEW, ["${{ matrix.runner }}"])):
             text = path.read_text()
             with self.subTest(workflow=path.name):
                 self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
@@ -875,55 +875,14 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn("self-hosted", text)
                 self.assertNotIn("rex-ox-lab-", text)
 
-    def test_manual_package_qualification_selectors_and_permissions(self):
+    def test_release_build_is_the_only_branch_package_qualification(self):
         text = PREVIEW.read_text()
         triggers, jobs = text.split("\njobs:\n", 1)
         self.assertIn("      qualification:\n", triggers)
         self.assertIn("        type: choice\n        default: release-build\n", triggers)
-        self.assertIn("\npermissions:\n  contents: read\n  actions: read\n", triggers)
-        selectors = re.findall(r"^          - (\S+)$", triggers, re.M)
-        sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
-        jobs = dict(zip(sections[1::2], sections[2::2], strict=True))
-        native_runners = {"native-arm": "ubuntu-24.04-arm", "fedora-runtime": "ubuntu-24.04",
-                          "debian-runtime": "ubuntu-24.04", "release-build": "${{ matrix.runner }}"}
-        for name, runner in native_runners.items():
-            self.assertIn(name, selectors)
-            job = jobs[name]
-            self.assertIn("    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'"
-                          f" && inputs.qualification == '{name}'", job)
-            self.assertIn(f"    runs-on: {runner}\n", job)
-            self.assertRegex(job, r"(?m)^    permissions:\n      contents: read\n    \S")
-            self.assertNotRegex(job, r"actions/cache|GH_TOKEN|GITHUB_TOKEN|secrets\.|continue-on-error")
-            if name != "debian-runtime":
-                self.assertNotIn("upload-artifact", job)
-            self.assertEqual(job.count("cache: false"), 1)
-            self.assertNotIn("setup-rust-toolchain@", job)  # It resolves a cache action even with caching off.
-            if name == "release-build":
-                continue  # This job shares the signed build script instead of preparing a preview build.
-            self.assertIn("scripts/ci.sh rust", job)
-            self.assertIn("rustup component add rust-docs", job)
-            self.assertIn("scripts/native-release-cache.sh packages", job)
-            self.assertEqual(re.findall(r"scripts/native-release-cache\.sh (\w+)", job), ["packages"])
-            self.assertIn("scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings", job)
-            self.assertIn('scripts/linux-glibc-floor.sh', job)
-        arm = jobs["native-arm"]
-        self.assertIn('scripts/test-linux-package-runtime.sh --native --prepare "$triple"', arm)
-        self.assertIn("env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh", arm)
-        self.assertIn("SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh", arm)
-        self.assertEqual(arm.count('--native --rex "$scratch/rex" "$archive" "$version" "$commit" "$triple"'), 2)
-        self.assertIn('scripts/fetch-linux-smoke-fixture.sh arm64 "$scratch/rex"', arm)
-        fedora = jobs["fedora-runtime"]
-        self.assertIn("sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0", fedora)
-        self.assertIn('scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"', fedora)
-        before_builder, builder_run, smoke_run = fedora.split("          docker run ")
-        self.assertLess(before_builder.index('trap \'rm -rf -- "$scratch"\' EXIT'),
-                        before_builder.index('mkdir "$scratch/rpms"'))
-        self.assertEqual(re.findall(r' -v "([^"]+)"', builder_run),
-                         ["$PWD:/src:ro", "$scratch/$asset:/in/$asset:ro", "$scratch/rpms:/rpms"])
-        self.assertIn('/src/scripts/package-rpm.sh "/in/$asset" /rpms', builder_run)
-        self.assertIn('-v "$scratch:/in:ro"', smoke_run)
-        self.assertIn("/src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid", smoke_run)
-        self.assertIn('"/in/rpms/$rpm"', smoke_run)
+        self.assertIn("          - release-build\n", triggers)
+        self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M), ["release-build"])
+        self.assertEqual(re.findall(r"^  ([\w-]+):$", jobs, re.M), ["release-build"])
 
     def test_release_build_dry_run_runs_only_measurement_and_local_checks(self):
         job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  release-build:\n", 1)[1], maxsplit=1)[0]
@@ -934,8 +893,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("      ARCH: ${{ matrix.arch }}\n", header)
         self.assertIn("      PACKAGE_SHA: ${{ github.sha }}\n", header)
         self.assertIn("      HOSTED_RELEASE_DRY_RUN: 'true'\n", header)
-        self.assertNotRegex(job, r"environment:|\bneeds:|vars\.|upload-artifact|github\.token|\breceipt\b")
-        checkout, check, mise, setup, _, baseline, tar, rpm, deb, notices = re.split(r"(?m)^      - ", steps)[1:]
+        self.assertNotRegex(job, r"environment:|\bneeds:|vars\.|github\.token|\breceipt\b")
+        checkout, check, mise, setup, _, baseline, tar, rpm, deb, legal, failure_stage, failure_upload = re.split(r"(?m)^      - ", steps)[1:]
         self.assertRegex(checkout, r"^uses: actions/checkout@[0-9a-f]{40} # v\d")
         self.assertIn("ref: ${{ github.sha }}\n", checkout)
         self.assertIn("persist-credentials: false\n", checkout)
@@ -954,12 +913,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn(".reason", deb)
         self.assertIn('Ubuntu regression: \\(.regression.status)', deb)
         self.assertIn('>> "$GITHUB_STEP_SUMMARY"', deb)
-        self.assertNotRegex(checkout + check + mise + setup + tar + rpm + notices, r"(?m)^ {8}if:")
+        self.assertIn("if: failure() && steps.baseline.outputs.ready == 'true'", failure_stage)
+        self.assertIn("scripts/stage-deb-rehearsal-evidence.py --failed", failure_stage)
+        self.assertIn("work/debian-evidence", failure_stage)
+        self.assertIn("steps.failure-evidence.outcome == 'success'", failure_upload)
+        self.assertIn("debian-rehearsal-failure-attempt-${{ github.run_attempt }}", failure_upload)
+        self.assertNotRegex(checkout + check + mise + setup + tar + rpm + legal, r"(?m)^ {8}if:")
         self.assertNotIn("HOSTED_RELEASE_DRY_RUN", DISPATCH.read_text() + BUILD.read_text())
 
     @unittest.skipUnless(shutil.which("dpkg"), "Debian preview version comparison needs dpkg")
     def test_release_build_requires_a_verified_baseline_for_newer_candidates_on_both_arches(self):
-        dry_run = PREVIEW.read_text().split("\n  release-build:\n", 1)[1].split("\n  native-arm:\n", 1)[0]
+        dry_run = PREVIEW.read_text().split("\n  release-build:\n", 1)[1]
         baseline = next(step for step in re.split(r"(?m)^      - ", dry_run) if "id: baseline\n" in step)
         script = textwrap.dedent(baseline.split("        run: |\n", 1)[1])
         version = json.loads((ROOT / "scripts/release/deb-baseline-v2.json").read_text())["tag"][1:]
@@ -1006,32 +970,6 @@ fi
                                           f"must sort after the signed baseline v{version}.", summary.read_text())
                         else:
                             self.assertEqual(fetch_log.read_text(), f"{arch} {candidate}\n")
-
-    def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
-        job = re.split(r"(?m)^  [\w-]+:\n", PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1], maxsplit=1)[0]
-        self.assertNotRegex(job, r"download-artifact|release-assets|id-token:|: write\b|git worktree|BASELINE_TAG:")
-        self.assertNotIn("python3-cryptography", job)
-        steps = re.split(r"(?m)^      - ", job)[1:]
-        rehearsal = next(step for step in steps if "id: rehearsal" in step)
-        commands = re.findall(r"scripts/([\w-]+\.(?:sh|py))", rehearsal)
-        self.assertIn("runs-on: ubuntu-24.04\n", job)
-        self.assertEqual(re.findall(r"deb_baseline\.py (fetch|pins) --arch (\w+)", rehearsal),
-                         [("fetch", "amd64"), ("pins", "amd64")])
-        self.assertLess(rehearsal.index("scripts/release/deb_baseline.py fetch --arch amd64"),
-                        rehearsal.index("scripts/package-linux.sh --tar-only"))
-        stages = ["package-linux.sh", "wrap-linux-deb-candidate.py", "qualify-linux-deb.sh",
-                  "stage-deb-rehearsal-evidence.py"]
-        self.assertEqual([commands.index(script) for script in stages],
-                         sorted(commands.index(script) for script in stages))
-        uploads = [step for step in steps if "uses: actions/upload-artifact@" in step]
-        self.assertEqual(len(uploads), 2)
-        for step, name in zip(uploads, ("evidence", "failure"), strict=True):
-            self.assertEqual("if: failure()" in step, name == "failure")
-            self.assertIn(f"path: ${{{{ runner.temp }}}}/debian-rehearsal-{name}/", step)
-        failure_stage = next(step for step in steps if "stage-deb-rehearsal-evidence.py --failed" in step)
-        self.assertIn("if: failure()", failure_stage)
-        self.assertIn("steps.failure-evidence.outcome == 'success'", uploads[1])
-        self.assertLess(steps.index(failure_stage), steps.index(uploads[1]))
 
     def test_debian_artifact_copies_only_checked_regular_text_files(self):
         script = ROOT / "scripts/stage-deb-rehearsal-evidence.py"
