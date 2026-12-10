@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{
     check::{self, Offer},
-    install::{self, Action, Publication, Status},
+    install::{self, Action, NoReturn, Publication, Status},
     progress::Progress,
 };
 
@@ -236,15 +236,25 @@ impl Select {
         }
     }
 
-    /// The line for a finished change. Empty when the new status has its own
-    /// line in About, such as the one that asks for a restart.
-    fn done(self, status: &Status) -> String {
+    /// The line for a change that took the install from `before` to `after`.
+    /// Empty when the new status has its own line in About, such as the one
+    /// that asks for a restart.
+    fn done(self, before: &Status, after: &Status) -> String {
         match self {
             Self::Keep => "This version is confirmed.".into(),
             Self::Previous => "The earlier version is installed.".into(),
-            Self::Finish if status.needs_restart() || status.can_keep() => String::new(),
+            Self::Finish if after.needs_restart() || after.can_keep() => String::new(),
             Self::Finish => {
-                status.running_version().map(|version| format!("Version {version} is installed.")).unwrap_or_default()
+                let Some(version) = after.installed_version() else { return String::new() };
+                let first_install =
+                    before.interrupted().is_some_and(|update| update.no_return == Some(NoReturn::FirstInstall));
+                // Finishing a recorded cancellation leaves the version that was
+                // installed before the update began.
+                if !first_install && before.installed_version() == Some(version) {
+                    format!("The update was canceled. Version {version} is still installed.")
+                } else {
+                    format!("Version {version} is installed.")
+                }
             }
         }
     }
@@ -257,9 +267,9 @@ pub(crate) fn select(status: Arc<Status>, selection: Select, deliver: impl FnOnc
         Request::Select,
         install::mutate("--select-fd", request, expected, None, None),
         |reply| match reply {
-            Reply::Selected { status } if status.valid(expected.running) && status.identity().is_some() => {
-                let message = selection.done(&status);
-                success(Request::Select, *status, message)
+            Reply::Selected { status: after } if after.valid(expected.running) && after.identity().is_some() => {
+                let message = selection.done(&status, &after);
+                success(Request::Select, *after, message)
             }
             reply => refusal(Request::Select, Some(reply)),
         },
@@ -278,9 +288,23 @@ impl Result {
         success(Request::Install, status, String::new())
     }
 
-    pub(crate) fn fixture_selected(selection: Select, status: Status) -> Self {
-        let message = selection.done(&status);
-        success(Request::Select, status, message)
+    /// `selection` took the install from `before` to `after`.
+    pub(crate) fn fixture_selected(selection: Select, before: &Status, after: Status) -> Self {
+        let message = selection.done(before, &after);
+        success(Request::Select, after, message)
+    }
+
+    /// A version change the helper refused before it switched anything.
+    pub(crate) fn fixture_refused_selection() -> Self {
+        refusal(Request::Select, Some(Reply::Failed))
+    }
+
+    /// An answer whose helper has stopped waiting for the acknowledgement.
+    pub(crate) fn fixture_unacknowledged(status: Status) -> Self {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(theirs);
+        let deadline = install::monotonic_ns() + 60_000_000_000;
+        Self { publication: Some(Publication::new(ours, deadline)), ..Self::fixture_installed(status) }
     }
 }
 
@@ -420,17 +444,62 @@ mod tests {
 
     #[test]
     fn a_finished_version_change_names_what_is_installed() {
-        use crate::updates::{fixture_restart_status, fixture_status, fixture_unconfirmed_status};
-        assert_eq!(Select::Keep.done(&fixture_status()), "This version is confirmed.");
-        assert_eq!(Select::Previous.done(&fixture_status()), "The earlier version is installed.");
+        use crate::updates::{
+            fixture_first_install_status, fixture_interrupted_status, fixture_restart_status, fixture_status,
+            fixture_unconfirmed_status,
+        };
+        let interrupted = fixture_interrupted_status(&["--recover", "--rollback"]);
+        assert_eq!(
+            Select::Keep.done(&fixture_unconfirmed_status(true), &fixture_status()),
+            "This version is confirmed."
+        );
+        assert_eq!(
+            Select::Previous.done(&fixture_unconfirmed_status(true), &fixture_status()),
+            "The earlier version is installed."
+        );
         // A finished update that waits for a restart, or for the user to keep
         // it, shows that state's own line.
-        assert_eq!(Select::Finish.done(&fixture_restart_status()), "");
-        assert_eq!(Select::Finish.done(&fixture_unconfirmed_status(true)), "");
-        assert_eq!(Select::Finish.done(&fixture_status()), "Version 1.2.3 is installed.");
+        assert_eq!(Select::Finish.done(&interrupted, &fixture_restart_status()), "");
+        assert_eq!(Select::Finish.done(&interrupted, &fixture_unconfirmed_status(true)), "");
+        // The interrupted fixture has 1.2.3 installed. Finishing it left
+        // 1.2.3 installed, so what finished was its cancellation.
+        assert_eq!(
+            Select::Finish.done(&interrupted, &fixture_status()),
+            "The update was canceled. Version 1.2.3 is still installed."
+        );
+        // A first install has no earlier version to stay on.
+        assert_eq!(
+            Select::Finish.done(&fixture_first_install_status(), &fixture_status()),
+            "Version 1.2.3 is installed."
+        );
+        // The line names the installed version, which this client may not run.
+        let mut newer = install::tests::report();
+        newer["reason"] = json!("stale_running_generation");
+        newer["recovery"] = json!("unverified");
+        newer["capabilities"]["update"] = json!(false);
+        newer["identity"]["selected_object"] = json!("b".repeat(32));
+        newer["selected_version"] = json!("1.2.4");
+        let identity = newer["identity"].as_object_mut().unwrap();
+        for record in ["enrollment", "enrollment_sha256", "selected_admission_sha256", "effective_floor"] {
+            identity.remove(record);
+        }
+        let newer = install::tests::decode(newer.to_string().as_bytes()).unwrap();
+        assert!(!newer.needs_restart() && newer.running_version() == Some("1.2.3"));
+        assert_eq!(Select::Finish.done(&interrupted, &newer), "Version 1.2.4 is installed.");
         assert_eq!(
             [Select::Keep, Select::Previous, Select::Finish].map(|selection| selection.action().flag()),
             ["--confirm", "--rollback", "--recover"]
         );
+    }
+
+    #[test]
+    fn a_result_the_helper_stopped_waiting_for_is_not_acknowledged() {
+        let mut published = false;
+        assert!(Result::fixture_installed(crate::updates::fixture_status()).publish(|_| published = true));
+        assert!(published, "a result with no fence publishes as it is");
+        let mut status = None;
+        let unacknowledged = Result::fixture_unacknowledged(crate::updates::fixture_restart_status());
+        assert!(!unacknowledged.publish(|result| status = result.status), "the helper's end is closed");
+        assert!(status.is_some(), "the caller sees the result and must drop it");
     }
 }

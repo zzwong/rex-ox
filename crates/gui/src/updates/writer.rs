@@ -21,7 +21,7 @@ use super::{
 type Delivery = Box<dyn FnOnce(apply::Result) + Send>;
 
 const BUSY: &str = "Rex Ox is already changing the installed version. Wait for it to finish.";
-const INSTALL_UNSTARTED: &str = "Couldn't start the install. Check again and try again.";
+const INSTALL_UNSTARTED: &str = "Couldn't start the install. Check for updates and try again.";
 const SELECT_UNSTARTED: &str = "Couldn't change the installed version.";
 
 struct Owner(Entity<Writer>);
@@ -57,6 +57,8 @@ pub(crate) struct Finished {
     pub(crate) status: Option<Arc<Status>>,
     pub(crate) message: String,
     pub(crate) refresh_required: bool,
+    /// A version change the helper did not carry out.
+    pub(crate) refused_selection: bool,
 }
 
 /// What **Cancel install** can do for the running job.
@@ -268,20 +270,21 @@ impl Writer {
         let acknowledged = result.publish(|result| published = Some(result));
         let result = published.filter(|_| acknowledged).unwrap_or_else(lost);
         let changed = result.status.is_some();
+        let mut refused_selection = false;
         match &job.work {
             Work::Install { version, cancel, .. } => {
                 if changed {
                     super::notice::settled(Some(version), cx);
                 }
                 if !crate::about::is_open(cx)
-                    && let Some(text) = unattended_line(version, changed, cancel.canceled())
+                    && let Some(text) = unattended_line(version, Ended::of(&result, cancel.canceled()))
                 {
                     cx.defer(move |cx| tell_a_workspace(text, !changed, cx));
                 }
             }
             // Keeping the version, leaving it or finishing it answers the reminder.
             Work::Select if changed => super::notice::settled(None, cx),
-            Work::Select => (),
+            Work::Select => refused_selection = true,
         }
         cx.refresh_windows();
         self.serial += 1;
@@ -290,6 +293,7 @@ impl Writer {
             status: result.status.map(Arc::new),
             message: result.message,
             refresh_required: result.refresh_required,
+            refused_selection,
         });
         cx.notify();
     }
@@ -309,15 +313,52 @@ impl Writer {
     }
 }
 
-/// What a workspace says when an install ends with About Rex Ox closed.
-/// Nothing for an install the user canceled.
-fn unattended_line(version: &str, installed: bool, canceled: bool) -> Option<String> {
-    if installed {
-        Some(format!("Version {version} is installed. Open {} to restart.", crate::ABOUT_REX_OX))
-    } else if canceled {
-        None
-    } else {
-        Some(format!("The update to version {version} didn't finish. Open {} for details.", crate::ABOUT_REX_OX))
+/// How an install ended, for a workspace to say with About Rex Ox closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    Installed,
+    /// The helper refused before it wrote anything.
+    Unstarted,
+    /// No usable answer: the version may or may not be installed.
+    Unknown,
+    /// The user's own cancel, which needs no notification.
+    Canceled,
+    /// Refused with a reason the next About shows.
+    Refused,
+}
+
+impl Ended {
+    fn of(result: &apply::Result, canceled: bool) -> Self {
+        if result.status.is_some() {
+            // A cancel that arrived after the switch still installed the version.
+            Self::Installed
+        } else if result.changed {
+            Self::Unstarted
+        } else if result.refresh_required {
+            Self::Unknown
+        } else if canceled {
+            Self::Canceled
+        } else {
+            Self::Refused
+        }
+    }
+}
+
+/// What a workspace says when an install ends with About Rex Ox closed. Each
+/// line matches what the next About shows: a result that asks for a fresh
+/// read is dropped there, so only `Refused` promises details.
+fn unattended_line(version: &str, ended: Ended) -> Option<String> {
+    let about = crate::ABOUT_REX_OX;
+    match ended {
+        Ended::Installed => Some(format!("Version {version} is installed. Open {about} to restart.")),
+        Ended::Unstarted => {
+            Some(format!("The update to version {version} didn't start. Open {about} and check again."))
+        }
+        Ended::Unknown => {
+            Some(format!("Couldn't tell whether the update to version {version} finished. Open {about} to check."))
+        }
+        Ended::Canceled => None,
+        Ended::Refused => Some(format!("The update to version {version} didn't finish. Open {about} for details.")),
     }
 }
 
@@ -439,18 +480,101 @@ pub(crate) mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn an_unattended_install_tells_the_workspace_unless_the_user_canceled_it() {
-        assert_eq!(
-            unattended_line("1.2.5", true, false).as_deref(),
-            Some("Version 1.2.5 is installed. Open About Rex Ox to restart.")
-        );
-        // A cancel that arrived after the switch still installed the version.
-        assert!(unattended_line("1.2.5", true, true).is_some());
-        assert_eq!(
-            unattended_line("1.2.5", false, false).as_deref(),
-            Some("The update to version 1.2.5 didn't finish. Open About Rex Ox for details.")
-        );
-        assert_eq!(unattended_line("1.2.5", false, true), None);
+    fn an_unattended_install_tells_the_workspace_how_it_ended() {
+        let refused = |reply| apply::Result::fixture_refusal(reply);
+        let installed = || apply::Result::fixture_installed(fixture_restart_status());
+        for (result, canceled, ended, line) in [
+            (installed(), false, Ended::Installed, Some("Version 1.2.5 is installed. Open About Rex Ox to restart.")),
+            // A cancel that arrived after the switch still installed the version.
+            (installed(), true, Ended::Installed, Some("Version 1.2.5 is installed. Open About Rex Ox to restart.")),
+            (
+                refused(r#"{"kind": "changed"}"#),
+                false,
+                Ended::Unstarted,
+                Some("The update to version 1.2.5 didn't start. Open About Rex Ox and check again."),
+            ),
+            (
+                refused(r#"{"kind": "unknown"}"#),
+                false,
+                Ended::Unknown,
+                Some("Couldn't tell whether the update to version 1.2.5 finished. Open About Rex Ox to check."),
+            ),
+            // A lost answer after a cancel still leaves the outcome unknown.
+            (
+                apply::Result::lost(),
+                true,
+                Ended::Unknown,
+                Some("Couldn't tell whether the update to version 1.2.5 finished. Open About Rex Ox to check."),
+            ),
+            (refused(r#"{"kind": "canceled"}"#), true, Ended::Canceled, None),
+            (
+                refused(r#"{"kind": "insufficient_space"}"#),
+                false,
+                Ended::Refused,
+                Some("The update to version 1.2.5 didn't finish. Open About Rex Ox for details."),
+            ),
+        ] {
+            assert_eq!(Ended::of(&result, canceled), ended);
+            assert_eq!(unattended_line("1.2.5", ended).as_deref(), line);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_a_refusal_with_a_reason_waits_for_the_next_about() {
+        // The notification promises details only for a result the next About
+        // still shows. One that asks for a fresh read is dropped there.
+        for (reply, ended) in [
+            (r#"{"kind": "insufficient_space"}"#, Ended::Refused),
+            (r#"{"kind": "changed"}"#, Ended::Unstarted),
+            (r#"{"kind": "unknown"}"#, Ended::Unknown),
+        ] {
+            let app = &mut TestAppContext::single();
+            let writer = app.update(writer);
+            let held =
+                writer.update(app, |writer, cx| writer.hold_install("1.2.5", Arc::new(fixture_status()), cx)).unwrap();
+            assert_eq!(Ended::of(&apply::Result::fixture_refusal(reply), false), ended);
+            held.finish.send(apply::Result::fixture_refusal(reply)).unwrap();
+            settle(app, &writer);
+            let kept = writer.update(app, |writer, _| writer.result_for_new_window().is_some());
+            assert_eq!(kept, ended == Ended::Refused, "{reply}");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_answer_the_helper_stopped_waiting_for_is_an_unknown_outcome() {
+        let app = &mut TestAppContext::single();
+        let writer = app.update(writer);
+        let held =
+            writer.update(app, |writer, cx| writer.hold_install("1.2.5", Arc::new(fixture_status()), cx)).unwrap();
+        held.finish.send(apply::Result::fixture_unacknowledged(fixture_restart_status())).unwrap();
+        settle(app, &writer);
+        writer.read_with(app, |writer, _| {
+            let finished = writer.finished().unwrap();
+            assert!(finished.status.is_none(), "the unacknowledged status must not be shown");
+            assert_eq!(finished.message, apply::Result::lost().message);
+            assert!(finished.refresh_required);
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_refused_version_change_is_marked_for_about() {
+        let app = &mut TestAppContext::single();
+        let writer = app.update(writer);
+        let status = Arc::new(fixture_status());
+        let refused =
+            |app: &mut TestAppContext| writer.read_with(app, |writer, _| writer.finished().unwrap().refused_selection);
+        let finish = writer.update(app, |writer, cx| writer.hold_selection(status.clone(), cx)).unwrap();
+        finish.send(apply::Result::lost_selection()).unwrap();
+        settle(app, &writer);
+        assert!(refused(app));
+        let finish = writer.update(app, |writer, cx| writer.hold_selection(status.clone(), cx)).unwrap();
+        finish.send(apply::Result::fixture_selected(Select::Keep, &status, fixture_status())).unwrap();
+        settle(app, &writer);
+        assert!(!refused(app), "a version change that happened was not refused");
+        let held = writer.update(app, |writer, cx| writer.hold_install("1.2.5", status, cx)).unwrap();
+        held.finish.send(apply::Result::fixture_refusal(r#"{"kind": "failed"}"#)).unwrap();
+        settle(app, &writer);
+        assert!(!refused(app), "a refused install is not a version change");
     }
 
     #[::core::prelude::v1::test]

@@ -256,7 +256,8 @@ impl Failure {
             }
             (Self::StillRunning, false) => "Rex Ox took too long to quit, so the installed version didn't open.",
             (Self::NotSeen, true) => "Couldn't tell if the new Rex Ox window opened. The update is not confirmed.",
-            (Self::NotSeen, false) => "Couldn't tell if the new Rex Ox window opened.",
+            // A version the user kept or went back to is not new to them.
+            (Self::NotSeen, false) => "Couldn't tell if the Rex Ox window opened.",
             (Self::NotOpened, true) => "Couldn't open the installed version of Rex Ox. The update is not confirmed.",
             (Self::NotOpened, false) => "Couldn't open the installed version of Rex Ox.",
         }

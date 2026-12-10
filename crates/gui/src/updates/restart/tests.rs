@@ -105,20 +105,24 @@ fn a_legacy_production_rollback_says_where_to_run_the_installer() {
 
 #[::core::prelude::v1::test]
 fn a_failed_restart_says_only_what_is_true_of_it() {
+    const UNCONFIRMED: &str = " The update is not confirmed.";
     let lines = [Failure::StillRunning, Failure::NotSeen, Failure::NotOpened].map(|failure| {
         let (pending, settled) = (failure.line(true), failure.line(false));
         // A restart into a version the user already kept, or went back to,
-        // has no update left to confirm.
-        assert_eq!(pending.strip_suffix(" The update is not confirmed."), Some(settled), "{failure:?}");
-        assert!(!settled.contains("confirmed"));
-        settled
+        // has no update left to confirm, and that version is not new to them.
+        assert!(pending.ends_with(UNCONFIRMED), "{failure:?}");
+        assert!(!settled.contains("confirmed") && !settled.contains("new"), "{failure:?}");
+        (pending.strip_suffix(UNCONFIRMED).unwrap(), settled)
     });
     assert_eq!(
         lines,
         [
-            "Rex Ox took too long to quit, so the installed version didn't open.",
-            "Couldn't tell if the new Rex Ox window opened.",
-            "Couldn't open the installed version of Rex Ox.",
+            (
+                "Rex Ox took too long to quit, so the installed version didn't open.",
+                "Rex Ox took too long to quit, so the installed version didn't open."
+            ),
+            ("Couldn't tell if the new Rex Ox window opened.", "Couldn't tell if the Rex Ox window opened."),
+            ("Couldn't open the installed version of Rex Ox.", "Couldn't open the installed version of Rex Ox."),
         ]
     );
 }
