@@ -8,7 +8,7 @@ development before that launch.
 
 ### Changed
 
-- The update notice no longer offers **Copy update command** to exact-tag tarball installs. The installer moves only `v1.1.0` and `v1.2.0` exact-tag installs to the one-line layout, so for a later one the notice now says to update Rex Ox the same way you installed it.
+- The update notice and **About Rex Ox** no longer offer **Copy update command** to exact-tag tarball installs. The installer moves only `v1.1.0` and `v1.2.0` exact-tag installs to the one-line layout, so for a later one Rex Ox now says to update it the same way you installed it.
 
 ### Fixed
 

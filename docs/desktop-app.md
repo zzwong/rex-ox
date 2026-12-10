@@ -95,9 +95,9 @@ the same way you installed it." That includes exact-tag tarballs, other
 package installs such as Arch packages, and copies whose install type is
 unknown.
 
-Source installs and Nix do not check automatically. Rex Ox tells
-copies apart by the path of the running `rex-gui` and the installer's own
-records next to it.
+Source installs and Nix do not check automatically. Rex Ox tells copies
+apart by the path of the running `rex-gui` and the installer's own records
+next to it.
 
 Rex Ox checks about 30 seconds after you open it if no check completed in
 the past day. It then checks once a day while it runs and remembers the last

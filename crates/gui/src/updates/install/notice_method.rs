@@ -77,7 +77,7 @@ impl RunningCopy {
 
     /// What the update notice offers for this copy. `None` checks nothing.
     pub(in crate::updates) fn notice_method(&self) -> Option<NoticeMethod> {
-        // A sandbox's own tooling updates a sandboxed copy, and the notice can't name it.
+        // A copy in someone else's Flatpak may lag this release, so the notice stays quiet there.
         if env::var_os("FLATPAK_ID").is_some() || !absent(Path::new("/.flatpak-info")) {
             return None;
         }
