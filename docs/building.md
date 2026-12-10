@@ -582,9 +582,9 @@ is missing or changed, only **Finish update** is offered. If the install
 was already being canceled when it stopped, **About Rex Ox** says "An update
 stopped while it was being canceled." and offers **Finish canceling**, which
 completes the cancellation and keeps the earlier release selected. **About
-Rex Ox** then says which version is installed. If a first install stopped, **About Rex
-Ox** says "The first install didn't finish." and offers only **Finish
-update**.
+Rex Ox** then says which version is installed. If a first install
+stopped, **About Rex Ox** says "The first install didn't finish." and
+offers only **Finish update**.
 
 **About Rex Ox** lists the recovery commands when no button covers the step:
 when it can't restart Rex Ox itself, when it can't tell what a change did,
