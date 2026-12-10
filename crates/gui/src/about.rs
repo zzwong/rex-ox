@@ -1484,9 +1484,9 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_copy_about_cannot_update_gets_advice_instead_of_buttons() {
         use updates::{Manager, RunningCopy::SystemPackage};
-        let repository = SystemPackage { manager: Some(Manager::Apt), repository: true, installer: false };
+        let package = SystemPackage { manager: None, installer: false };
         let mut app = TestAppContext::single();
-        let handle = about_with(&mut app, repository);
+        let handle = about_with(&mut app, package);
         handle
             .update(&mut app, |about, _, cx| {
                 assert_eq!(about.guidance(cx), "Update Rex Ox with your system updater or package manager.");
@@ -1495,7 +1495,7 @@ mod tests {
         assert!(!drawn(&mut app, handle, "about-check-updates"));
         assert!(!drawn(&mut app, handle, "about-update-command"));
         // A package the installer manages updates through the installer's command.
-        let installer = SystemPackage { manager: Some(Manager::Dnf), repository: false, installer: true };
+        let installer = SystemPackage { manager: Some(Manager::Dnf), installer: true };
         let handle = about_with(&mut app, installer);
         assert!(drawn(&mut app, handle, "about-update-command"));
         assert!(!drawn(&mut app, handle, "about-check-updates"));

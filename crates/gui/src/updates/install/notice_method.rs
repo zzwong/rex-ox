@@ -2,7 +2,6 @@
 //! records. Nothing here runs Python, a package query or the copy itself.
 
 use std::{
-    collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
@@ -19,14 +18,6 @@ const STORE: &str = ".rex-ox-installer-v1";
 const LEGACY_STORE: &str = ".rex-ox-releases-v1";
 const RECEIPT: &str = ".rex-ox-install-v1.json";
 const NATIVE_GUI: &str = "/usr/bin/rex-gui";
-// The file names and URLs the installer and the README's manual setup write.
-const APT_SOURCE: &str = "/etc/apt/sources.list.d/rex-ox.sources";
-const APT_URI: &str = "https://zzwong.github.io/rex-ox/apt";
-const DNF_REPO: &str = "/etc/yum.repos.d/rex-ox.repo";
-const DNF_BASEURL: &str = "https://zzwong.github.io/rex-ox/rpm/$basearch";
-// `dnf config-manager setopt` writes here instead of editing the repo file.
-// A file in the later directory masks one with the same name in the earlier.
-const DNF_OVERRIDES: [&str; 2] = ["/usr/share/dnf5/repos.override.d", "/etc/dnf/repos.override.d"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RunningCopy {
@@ -36,12 +27,10 @@ pub(crate) enum RunningCopy {
     /// the install switched to another one.
     EarlierTarball(Tarball),
     /// `/usr/bin/rex-gui`. `manager` is the one the one-line installer uses
-    /// on this distribution, and `repository` an enabled Rex Ox APT source or
-    /// DNF repository for it. `installer` says that installer would update
+    /// on this distribution. `installer` says that installer would update
     /// the native package here.
     SystemPackage {
         manager: Option<Manager>,
-        repository: bool,
         installer: bool,
     },
     /// A copy from the exact-tag installer's store.
@@ -73,18 +62,11 @@ pub(crate) enum Manager {
     Dnf,
 }
 
-struct Sources<'a> {
-    apt: &'a Path,
-    dnf: &'a Path,
-    dnf_overrides: &'a [&'a Path],
-}
-
 /// What the classifier reads about the system, apart from the copy.
-struct System<'a> {
+struct System {
     defaults: Option<(PathBuf, PathBuf)>,
     os_release: Vec<u8>,
     atomic: bool,
-    sources: Sources<'a>,
 }
 
 impl RunningCopy {
@@ -93,12 +75,10 @@ impl RunningCopy {
             return Self::Flatpak;
         }
         let Ok(exe) = fs::read_link("/proc/self/exe") else { return Self::Other };
-        let overrides = DNF_OVERRIDES.map(Path::new);
         let system = System {
             defaults: default_roots(),
             os_release: read_regular(Path::new("/etc/os-release"), true).unwrap_or_default(),
             atomic: Path::new("/run/ostree-booted").exists(),
-            sources: Sources { apt: Path::new(APT_SOURCE), dnf: Path::new(DNF_REPO), dnf_overrides: &overrides },
         };
         classify(&exe, Path::new("/proc/self/exe"), &system)
     }
@@ -110,9 +90,6 @@ impl RunningCopy {
 
     fn notice_method_at(&self, defaults: Option<&(PathBuf, PathBuf)>) -> Option<NoticeMethod> {
         match self {
-            Self::SystemPackage { repository: true, installer, .. } => {
-                Some(NoticeMethod::SystemUpdater { command: *installer })
-            }
             Self::SystemPackage { installer: true, .. } => Some(NoticeMethod::InstallerCommand),
             // About Rex Ox passes the install's own roots to the installer.
             Self::SelectedTarball(_) => Some(NoticeMethod::InApp),
@@ -166,15 +143,14 @@ fn classify(exe: &Path, image: &Path, system: &System) -> RunningCopy {
     if source_build(exe) { RunningCopy::Source } else { RunningCopy::Other }
 }
 
-impl System<'_> {
+impl System {
     /// Judged by the path and the distribution alone: the package database
     /// is not asked, so this never claims an install method it can't see.
     fn package(&self) -> RunningCopy {
         let manager = installer_manager(&self.os_release, self.atomic);
-        let repository = manager.is_some_and(|manager| enrolled(manager, &self.sources));
         // An existing tarball selector takes precedence over the distro's package manager.
         let tarball = self.defaults.as_ref().is_some_and(|(_, data)| !absent(&data.join(STORE).join("current")));
-        RunningCopy::SystemPackage { manager, repository, installer: manager.is_some() && !tarball }
+        RunningCopy::SystemPackage { manager, installer: manager.is_some() && !tarball }
     }
 }
 
@@ -272,111 +248,6 @@ fn source_build(exe: &Path) -> bool {
     read_regular(&dir.join(RECEIPT), false)
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|receipt| receipt["schema"] == 1 && receipt["kind"] == "source")
-}
-
-fn enrolled(manager: Manager, sources: &Sources) -> bool {
-    match manager {
-        Manager::Apt => read_regular(sources.apt, true).is_some_and(|text| apt_source_enabled(&text)),
-        Manager::Dnf => read_regular(sources.dnf, true).is_some_and(|text| {
-            let overrides: Vec<_> =
-                dnf_override_files(sources.dnf_overrides).iter().filter_map(|path| read_regular(path, true)).collect();
-            dnf_repo_enabled(&text, &overrides)
-        }),
-    }
-}
-
-fn dnf_override_files(dirs: &[&Path]) -> Vec<PathBuf> {
-    let mut files = BTreeMap::<OsString, PathBuf>::new();
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if Path::new(&name).extension() == Some(OsStr::new("repo")) {
-                files.insert(name, entry.path());
-            }
-        }
-    }
-    files.into_values().collect()
-}
-
-fn apt_source_enabled(text: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(text) else { return false };
-    let mut stanzas = vec![Vec::<(String, String)>::new()];
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            if !stanzas.last().unwrap().is_empty() {
-                stanzas.push(Vec::new());
-            }
-            continue;
-        }
-        if line.starts_with('#') {
-            continue;
-        }
-        let stanza = stanzas.last_mut().unwrap();
-        if line.starts_with([' ', '\t']) {
-            if let Some((_, value)) = stanza.last_mut() {
-                value.push(' ');
-                value.push_str(line.trim());
-            }
-        } else if let Some((name, value)) = line.split_once(':') {
-            stanza.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
-        }
-    }
-    stanzas.iter().any(|stanza| {
-        let field = |name: &str| stanza.iter().find(|(field, _)| field == name).map(|(_, value)| value.as_str());
-        let has = |name: &str, wanted: &str| {
-            field(name).is_some_and(|value| value.split_whitespace().any(|item| item.trim_end_matches('/') == wanted))
-        };
-        has("types", "deb") && has("uris", APT_URI) && has("suites", "stable") && field("enabled").is_none_or(enabled)
-    })
-}
-
-type Section = (String, Vec<(String, String)>);
-
-fn ini_sections(text: &[u8]) -> Option<Vec<Section>> {
-    let text = std::str::from_utf8(text).ok()?;
-    let mut sections = Vec::<Section>::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
-            continue;
-        }
-        if let Some(id) = trimmed.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-            sections.push((id.trim().to_owned(), Vec::new()));
-            continue;
-        }
-        let Some((_, section)) = sections.last_mut() else { continue };
-        if line.starts_with([' ', '\t']) {
-            if let Some((_, value)) = section.last_mut() {
-                value.push(' ');
-                value.push_str(trimmed);
-            }
-        } else if let Some((name, value)) = trimmed.split_once('=') {
-            section.push((name.trim().to_owned(), value.trim().to_owned()));
-        }
-    }
-    Some(sections)
-}
-
-/// `overrides` are the drop-in files in the order DNF applies them.
-fn dnf_repo_enabled(repo: &[u8], overrides: &[Vec<u8>]) -> bool {
-    let Some(mut sections) = ini_sections(repo) else { return false };
-    for (id, fields) in overrides.iter().filter_map(|text| ini_sections(text)).flatten() {
-        for (_, section) in sections.iter_mut().filter(|(base, _)| *base == id) {
-            section.extend(fields.iter().cloned());
-        }
-    }
-    sections.iter().any(|(_, section)| {
-        // A repeated option takes its last value, so an override wins.
-        let field = |name: &str| section.iter().rev().find(|(field, _)| field == name).map(|(_, value)| value.as_str());
-        field("baseurl").is_some_and(|urls| {
-            urls.split(|c: char| c == ',' || c.is_whitespace()).any(|url| url.trim_end_matches('/') == DNF_BASEURL)
-        }) && field("enabled").is_none_or(enabled)
-    })
-}
-
-fn enabled(value: &str) -> bool {
-    !["0", "no", "false", "off", "without", "disable"].iter().any(|off| value.eq_ignore_ascii_case(off))
 }
 
 fn safe_dir(dir: &Path, uid: u32) -> bool {

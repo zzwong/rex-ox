@@ -15,12 +15,8 @@ fn install(bin: &Path, data: &Path, release: &str) -> PathBuf {
     gui
 }
 
-fn system<'a>(defaults: Option<(PathBuf, PathBuf)>, os_release: &str, sources: Sources<'a>) -> System<'a> {
-    System { defaults, os_release: os_release.into(), atomic: false, sources }
-}
-
-fn no_sources(dir: &Path) -> Sources<'_> {
-    Sources { apt: dir, dnf: dir, dnf_overrides: &[] }
+fn system(defaults: Option<(PathBuf, PathBuf)>, os_release: &str) -> System {
+    System { defaults, os_release: os_release.into(), atomic: false }
 }
 
 #[test]
@@ -31,7 +27,7 @@ fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
     let bin = home.join("Lab Alpha 100% bin");
     let data = home.join("Lab Alpha data");
     let gui = install(&bin, &data, "release.a1B2c3D4");
-    let system = system(None, "ID=ubuntu\n", no_sources(&home));
+    let system = system(None, "ID=ubuntu\n");
     let mut tarball = Tarball {
         bin: bin.clone(),
         data: data.clone(),
@@ -112,45 +108,38 @@ fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
 }
 
 #[test]
-fn a_system_copy_follows_the_distribution_and_its_sources() {
+fn a_system_copy_follows_the_distribution() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().canonicalize().unwrap();
     let defaults = (home.join(".local/bin"), home.join(".local/share"));
-    let apt = home.join("rex-ox.sources");
-    fs::write(&apt, APT_DEFAULT).unwrap();
     let exe = Path::new(NATIVE_GUI);
-    let package = |os_release: &str, atomic: bool, sources: Sources| {
-        let system = System { defaults: Some(defaults.clone()), os_release: os_release.into(), atomic, sources };
+    let package = |os_release: &str, atomic: bool| {
+        let system = System { defaults: Some(defaults.clone()), os_release: os_release.into(), atomic };
         classify(exe, exe, &system)
     };
-    let enrolled = || Sources { apt: &apt, dnf: &apt, dnf_overrides: &[] };
-    let missing = home.join("missing");
-    let standalone = || no_sources(&missing);
-    let copy = package("ID=ubuntu\n", false, enrolled());
-    assert_eq!(copy, RunningCopy::SystemPackage { manager: Some(Manager::Apt), repository: true, installer: true });
-    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::SystemUpdater { command: true }));
-    let copy = package("ID=ubuntu\n", false, standalone());
-    assert_eq!(copy, RunningCopy::SystemPackage { manager: Some(Manager::Apt), repository: false, installer: true });
+    let copy = package("ID=ubuntu\n", false);
+    assert_eq!(copy, RunningCopy::SystemPackage { manager: Some(Manager::Apt), installer: true });
     assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::InstallerCommand));
-    // The APT source does not enroll a DNF install.
-    let dnf = RunningCopy::SystemPackage { manager: Some(Manager::Dnf), repository: false, installer: true };
-    assert_eq!(package("ID=fedora\n", false, enrolled()), dnf);
-    let copy = package("ID=fedora\n", true, enrolled());
-    assert_eq!(copy, RunningCopy::SystemPackage { manager: None, repository: false, installer: false });
+    assert_eq!(
+        package("ID=fedora\n", false),
+        RunningCopy::SystemPackage { manager: Some(Manager::Dnf), installer: true }
+    );
+    let copy = package("ID=fedora\n", true);
+    assert_eq!(copy, RunningCopy::SystemPackage { manager: None, installer: false });
     assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod));
     fs::create_dir_all(defaults.1.join(STORE)).unwrap();
     symlink("possibly-missing", defaults.1.join(STORE).join("current")).unwrap();
-    let copy = package("ID=ubuntu\n", false, enrolled());
-    let selector = RunningCopy::SystemPackage { manager: Some(Manager::Apt), repository: true, installer: false };
+    let copy = package("ID=ubuntu\n", false);
+    let selector = RunningCopy::SystemPackage { manager: Some(Manager::Apt), installer: false };
     assert_eq!(copy, selector, "a tarball selector wins");
-    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::SystemUpdater { command: false }));
+    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod));
 }
 
 #[test]
 fn nix_source_and_exact_tag_copies_are_told_apart_by_path() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().canonicalize().unwrap();
-    let system = system(None, "ID=ubuntu\n", no_sources(&home));
+    let system = system(None, "ID=ubuntu\n");
     let nix = Path::new("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-rex-ox/bin/rex-gui");
     assert_eq!(classify(nix, nix, &system), RunningCopy::Nix);
     let build = home.join("rex-ox/target/release/rex-gui");
@@ -198,132 +187,4 @@ fn the_package_manager_follows_the_installer_distro_rule() {
     ] {
         assert_eq!(installer_manager(text.as_bytes(), atomic), manager, "{text}");
     }
-}
-
-const APT_DEFAULT: &str = include_str!("../../../../../../packaging/repo/rex-ox.sources");
-const DNF_DEFAULT: &str = include_str!("../../../../../../packaging/repo/rex-ox.repo");
-
-#[test]
-fn apt_source_must_be_an_enabled_rex_ox_stanza() {
-    assert!(apt_source_enabled(APT_DEFAULT.as_bytes()));
-    for accepted in [
-        "# Lab Alpha mirror note\ntypes: deb deb-src\nuris: https://zzwong.github.io/rex-ox/apt/\nsuites: stable\nenabled: yes\n",
-        "Types: deb\nURIs: https://example.invalid/apt\nSuites: stable\n\nTypes: deb\nURIs:\n https://example.invalid/apt\n https://zzwong.github.io/rex-ox/apt\nSuites: stable\n",
-    ] {
-        assert!(apt_source_enabled(accepted.as_bytes()), "{accepted}");
-    }
-    for rejected in [
-        "",
-        "Types: deb-src\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: stable\n",
-        "Types: deb\nURIs: https://example.invalid/rex-ox/apt\nSuites: stable\n",
-        "Types: deb\nURIs: http://zzwong.github.io/rex-ox/apt\nSuites: stable\n",
-        "Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: testing\n",
-        "Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: stable\nEnabled: no\n",
-        "Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\n\nSuites: stable\n",
-        "# Types: deb\n# URIs: https://zzwong.github.io/rex-ox/apt\n# Suites: stable\n",
-    ] {
-        assert!(!apt_source_enabled(rejected.as_bytes()), "{rejected}");
-    }
-    assert!(!apt_source_enabled(b"Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: stable\n\xff\n"));
-}
-
-#[test]
-fn dnf_repo_must_be_an_enabled_rex_ox_section() {
-    assert!(dnf_repo_enabled(DNF_DEFAULT.as_bytes(), &[]));
-    for accepted in [
-        "[rex-ox]\nbaseurl = https://zzwong.github.io/rex-ox/rpm/$basearch/\n",
-        "; Lab Alpha\n[lab-alpha]\nbaseurl=https://example.invalid/rpm\nenabled=1\n[rex-ox]\nbaseurl=https://example.invalid/rpm,https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=True\n",
-        "[rex-ox]\nbaseurl=https://example.invalid/rpm\n  https://zzwong.github.io/rex-ox/rpm/$basearch\n",
-    ] {
-        assert!(dnf_repo_enabled(accepted.as_bytes(), &[]), "{accepted}");
-    }
-    for rejected in [
-        "",
-        "baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\n",
-        "[rex-ox]\nbaseurl=https://zzwong.github.io/rex-ox/rpm/x86_64\n",
-        "[rex-ox]\nbaseurl=https://example.invalid/rex-ox/rpm/$basearch\n",
-        "[rex-ox]\nbaseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=0\n",
-        "[rex-ox]\nbaseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=1\nenabled=false\n",
-        "[rex-ox]\n#baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\n",
-        "[rex-ox]\nbaseurl=https://example.invalid/rpm\n[lab-alpha]\nenabled=1\n#baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\n",
-    ] {
-        assert!(!dnf_repo_enabled(rejected.as_bytes(), &[]), "{rejected}");
-    }
-}
-
-#[test]
-fn dnf_overrides_apply_to_the_rex_ox_section_in_order() {
-    let off = b"[rex-ox]\nenabled=0\n".to_vec();
-    let on = b"[rex-ox]\nenabled=1\n".to_vec();
-    let elsewhere = b"[lab-alpha]\nenabled=0\n".to_vec();
-    let repo = DNF_DEFAULT.as_bytes();
-    assert!(!dnf_repo_enabled(repo, std::slice::from_ref(&off)), "config-manager setopt rex-ox.enabled=0");
-    assert!(dnf_repo_enabled(repo, &[off.clone(), on.clone()]), "a later override re-enables it");
-    assert!(!dnf_repo_enabled(repo, &[on.clone(), off.clone()]));
-    assert!(dnf_repo_enabled(repo, &[elsewhere, b"\xff".to_vec()]), "other sections and unreadable files");
-    let renamed = DNF_DEFAULT.replace("[rex-ox]", "[lab-alpha]");
-    assert!(!dnf_repo_enabled(renamed.as_bytes(), &[b"[lab-alpha]\nenabled=0\n".to_vec()]), "tracks the section id");
-    assert!(dnf_repo_enabled(renamed.as_bytes(), std::slice::from_ref(&off)));
-    let moved = b"[rex-ox]\nbaseurl=https://example.invalid/rpm/$basearch\n".to_vec();
-    assert!(!dnf_repo_enabled(repo, &[moved]), "an override can point the section elsewhere");
-}
-
-#[test]
-fn dnf_override_files_are_sorted_by_name_and_etc_masks_usr() {
-    let fixture = tempfile::tempdir().unwrap();
-    let usr = fixture.path().join("usr");
-    let etc = fixture.path().join("etc");
-    fs::create_dir_all(&usr).unwrap();
-    fs::create_dir_all(&etc).unwrap();
-    for (dir, name) in [
-        (&usr, "50-vendor.repo"),
-        (&usr, "99-config_manager.repo"),
-        (&etc, "99-config_manager.repo"),
-        (&etc, "10-lab.repo"),
-        (&etc, "notes.txt"),
-    ] {
-        fs::write(dir.join(name), b"").unwrap();
-    }
-    let missing = fixture.path().join("missing");
-    assert_eq!(
-        dnf_override_files(&[&usr, &etc, &missing]),
-        [etc.join("10-lab.repo"), usr.join("50-vendor.repo"), etc.join("99-config_manager.repo")]
-    );
-}
-
-#[test]
-fn enrollment_reads_the_source_for_the_package_manager() {
-    let fixture = tempfile::tempdir().unwrap();
-    let apt = fixture.path().join("rex-ox.sources");
-    let dnf = fixture.path().join("rex-ox.repo");
-    let usr = fixture.path().join("usr-overrides");
-    let etc = fixture.path().join("etc-overrides");
-    let overrides = [usr.as_path(), etc.as_path()];
-    let sources = Sources { apt: &apt, dnf: &dnf, dnf_overrides: &overrides };
-    assert!(!enrolled(Manager::Apt, &sources), "no source file");
-    fs::write(&apt, APT_DEFAULT).unwrap();
-    fs::write(&dnf, DNF_DEFAULT).unwrap();
-    assert!(enrolled(Manager::Apt, &sources));
-    assert!(enrolled(Manager::Dnf, &sources));
-    fs::create_dir_all(&etc).unwrap();
-    fs::write(etc.join("99-config_manager.repo"), "[rex-ox]\nenabled=0\n").unwrap();
-    assert!(!enrolled(Manager::Dnf, &sources), "dnf5 config-manager disabled it");
-    fs::create_dir_all(&usr).unwrap();
-    fs::write(usr.join("99-config_manager.repo"), "[rex-ox]\nenabled=1\n").unwrap();
-    assert!(!enrolled(Manager::Dnf, &sources), "the /etc file masks the vendor file of the same name");
-    fs::write(etc.join("99-zz-lab.repo"), "[rex-ox]\nenabled=1\n").unwrap();
-    assert!(enrolled(Manager::Dnf, &sources), "a later override re-enables it");
-    fs::remove_file(etc.join("99-config_manager.repo")).unwrap();
-    fs::remove_file(etc.join("99-zz-lab.repo")).unwrap();
-    fs::remove_file(&dnf).unwrap();
-    assert!(!enrolled(Manager::Dnf, &sources), "an APT source does not enrol an RPM install");
-    fs::create_dir(&dnf).unwrap();
-    assert!(!enrolled(Manager::Dnf, &sources), "a directory is not a repository file");
-    fs::remove_dir(&dnf).unwrap();
-    let managed = fixture.path().join("managed.repo");
-    fs::write(&managed, DNF_DEFAULT).unwrap();
-    symlink(&managed, &dnf).unwrap();
-    assert!(enrolled(Manager::Dnf, &sources), "DNF follows a linked repository file");
-    fs::write(&apt, APT_DEFAULT.replace("stable", "stable\nEnabled: no")).unwrap();
-    assert!(!enrolled(Manager::Apt, &sources), "a disabled source is not enrolment");
 }

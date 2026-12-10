@@ -53,7 +53,6 @@ fn install_method() -> Option<NoticeMethod> {
         match option_env!("REX_OX_TEST_RELEASE_KIND") {
             Some("deb") => return Some(NoticeMethod::InstallerCommand),
             Some("unknown") => return Some(NoticeMethod::OriginalMethod),
-            Some("repository") => return Some(NoticeMethod::SystemUpdater { command: true }),
             _ => (),
         }
     }
@@ -82,7 +81,7 @@ async fn run(
     Outcome {
         next: INTERVAL,
         replace_offer: reply.is_ok(),
-        offer: reply.ok().flatten().map(|release| Available::new(release, method, SystemTime::now())),
+        offer: reply.ok().flatten().map(|release| Available { release, method }),
     }
 }
 

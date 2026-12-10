@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn a_listing_offers_a_newer_version_for_a_while() {
-        let release = listing::Release { version: "99.0.1".into(), url: String::new(), published: None };
+        let release = listing::Release { version: "99.0.1".into(), url: String::new() };
         let offer = outcome(Ok(Some(release)));
         assert_eq!(offer.offered(Instant::now()), Some("99.0.1"));
         assert_eq!(offer.message(), format!("You're running {RUNNING_VERSION}. Version 99.0.1 is available."));

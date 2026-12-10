@@ -1,11 +1,6 @@
 //! A release notice that never changes the installed copy itself.
 
-use std::{
-    collections::HashSet,
-    fs, io,
-    path::PathBuf,
-    time::{Duration, SystemTime},
-};
+use std::{collections::HashSet, fs, io, path::PathBuf, time::Duration};
 
 use gpui_kit::{prelude::*, *};
 use tokio::{runtime::Handle, task::AbortHandle};
@@ -23,11 +18,6 @@ use crate::{
 mod poll;
 
 const FIRST_CHECK: Duration = Duration::from_secs(30);
-// The repository publishes a release only after a separate approval, and
-// software centres list non-security updates about weekly. Past this age the
-// repository or the updater has probably stopped delivering; the installer's
-// command installs the release directly.
-const REPOSITORY_GRACE: Duration = Duration::from_secs(10 * 24 * 60 * 60);
 
 struct Controller(Entity<Notice>);
 impl Global for Controller {}
@@ -40,7 +30,7 @@ struct Notice {
     offer: Option<Available>,
     owner: Option<AnyWindowHandle>,
     focus: FocusHandle,
-    dismissed_here: HashSet<(String, bool)>,
+    dismissed_here: HashSet<String>,
     #[cfg(test)]
     fixture: Option<poll::Fixture>,
 }
@@ -59,24 +49,9 @@ impl Drop for CheckTask {
 struct Available {
     release: Release,
     method: NoticeMethod,
-    overdue: bool,
 }
 
 impl Available {
-    fn new(release: Release, method: NoticeMethod, now: SystemTime) -> Self {
-        let overdue = release
-            .published
-            .and_then(|published| now.duration_since(published).ok())
-            .is_some_and(|age| age >= REPOSITORY_GRACE);
-        Self { release, method, overdue }
-    }
-
-    /// The notice a repository install sees before the grace period ends.
-    /// Dismissing it leaves the overdue notice to appear once.
-    fn early(&self) -> bool {
-        matches!(self.method, NoticeMethod::SystemUpdater { .. }) && !self.overdue
-    }
-
     fn actions(&self) -> &'static [Action] {
         use self::Action::*;
         if self.method == NoticeMethod::InApp {
@@ -89,11 +64,7 @@ impl Available {
     }
 
     fn copy_command(&self) -> Option<&'static str> {
-        match self.method {
-            NoticeMethod::InstallerCommand => Some(UPDATE_COMMAND),
-            NoticeMethod::SystemUpdater { command: true } if self.overdue => Some(UPDATE_COMMAND),
-            _ => None,
-        }
+        (self.method == NoticeMethod::InstallerCommand).then_some(UPDATE_COMMAND)
     }
 
     fn detail(&self) -> &'static str {
@@ -101,15 +72,6 @@ impl Available {
             NoticeMethod::InApp => "You can install it from About Rex Ox. Your sessions keep running.",
             NoticeMethod::InstallerCommand => "Close Rex Ox, then run the update command in a terminal.",
             NoticeMethod::OriginalMethod => "Update Rex Ox the same way you installed it.",
-            NoticeMethod::SystemUpdater { .. } if !self.overdue => {
-                "Update Rex Ox with your system updater or package manager. Your updater may not list it for a few days."
-            }
-            NoticeMethod::SystemUpdater { command: true } => {
-                "This release came out over a week ago. If your system updater doesn't offer it, run the update command in a terminal, then restart Rex Ox."
-            }
-            NoticeMethod::SystemUpdater { command: false } => {
-                "This release came out over a week ago. If your system updater doesn't offer it, check the updater for errors."
-            }
         }
     }
 }
@@ -252,9 +214,8 @@ pub(crate) fn dispatch(window: AnyWindowHandle, action: Action, version: &str, c
                 write_explicit_clipboard(command.into(), cx);
             }
             Action::Later => {
-                let early = offer.early();
-                if let Err(error) = dismiss(version, early) {
-                    notice.dismissed_here.insert((version.to_owned(), early));
+                if let Err(error) = dismiss(version) {
+                    notice.dismissed_here.insert(version.to_owned());
                     eprintln!("rex-gui: could not save the dismissed update: {error}");
                 }
                 notice.offer = None;
@@ -354,9 +315,7 @@ impl Notice {
                             let was_visible = notice.offer.is_some();
                             notice.offer = result.offer.filter(|offer| {
                                 let version = &offer.release.version;
-                                let here = |early| notice.dismissed_here.contains(&(version.clone(), early));
-                                let early = offer.early();
-                                !(here(false) || early && here(true) || dismissed(version, early))
+                                !(notice.dismissed_here.contains(version) || dismissed(version))
                             });
                             if was_visible && notice.offer.is_none() {
                                 notice.restore_focus(cx);
@@ -373,21 +332,17 @@ impl Notice {
     }
 }
 
-fn dismissal_path(offered: &str, early: bool) -> Option<PathBuf> {
+fn dismissal_path(offered: &str) -> Option<PathBuf> {
     version(offered)?;
-    let name = if early { format!("{offered}.early") } else { offered.to_owned() };
-    Some(last_session::state_dir()?.join("dismissed-updates").join(name))
+    Some(last_session::state_dir()?.join("dismissed-updates").join(offered))
 }
 
-/// A final dismissal also hides the early notice; an early one hides only that.
-fn dismissed(offered: &str, early: bool) -> bool {
-    let marked = |early| dismissal_path(offered, early).is_some_and(|path| path.is_file());
-    marked(false) || early && marked(true)
+fn dismissed(offered: &str) -> bool {
+    dismissal_path(offered).is_some_and(|path| path.is_file())
 }
 
-fn dismiss(offered: &str, early: bool) -> io::Result<()> {
-    let path =
-        dismissal_path(offered, early).ok_or_else(|| io::Error::other("could not locate the update state file"))?;
+fn dismiss(offered: &str) -> io::Result<()> {
+    let path = dismissal_path(offered).ok_or_else(|| io::Error::other("could not locate the update state file"))?;
     fs::create_dir_all(path.parent().unwrap())?;
     // A marker per version lets two processes dismiss releases without overwriting each other.
     match fs::File::create_new(path) {
