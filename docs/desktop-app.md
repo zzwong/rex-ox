@@ -97,7 +97,7 @@ command**. On other systems it tells you to check the updater for errors.
 package from the Rex Ox repository.
 
 **Later** on the first repository notice hides it until the release is 10
-days old. The later notice then appears once, and **Later** on it hides
+days old. The overdue notice then appears once, and **Later** on it hides
 that release for good.
 
 Rex Ox treats a package install as a repository install when the
@@ -106,7 +106,8 @@ configured: `/etc/apt/sources.list.d/rex-ox.sources` for a Debian package,
 or `/etc/yum.repos.d/rex-ox.repo` for an RPM. For an RPM it also applies
 the DNF drop-in files in `/usr/share/dnf5/repos.override.d` and
 `/etc/dnf/repos.override.d`, so a repository you turned off with
-`dnf config-manager setopt rex-ox.enabled=0` counts as off. It reads those
+`dnf config-manager setopt rex-ox.enabled=0` counts as off. Override
+sections named with a glob, such as `[rex-*]`, are not applied. It reads those
 files and asks `dpkg-query` or `rpm` who owns the file. It does not run
 `apt` or `dnf`.
 
