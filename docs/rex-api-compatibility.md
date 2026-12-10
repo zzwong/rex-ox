@@ -1345,8 +1345,8 @@ r20 to r31. The [Undo Close checks](#undo-close-arguments) on X11 also
 covered typing, splits, the palette, **Rename Tab**, and **Move Tab to New
 Window** and back, at r39, r37, r33, r32 and r31. `rex-tui` attached,
 switched sessions and typed in a PTY at the same pins except r37. Checks
-against the 1.0.2 builds did not cover TLS, SSH, port forwards or Program
-Resume for either client.
+against snapshot.3099 and preview.2 did not cover TLS, SSH, port forwards
+or Program Resume for either client.
 
 Both clients also selected r39 on snapshot.3126 without a cap. The control
 and terminal probe, the file transfer probe, both stall probes and the
@@ -1355,7 +1355,10 @@ quiet-stream probe passed at r39. On X11 and headless GNOME Wayland,
 **Undo Close** for a tab and a session, an upload, and **Forward Port…**,
 and **Settings > Server** kept **Start Server** unavailable for this build.
 `rex-tui` attached, split, closed a pane and brought it back with
-**Undo close** in a PTY.
+**Undo close** in a PTY. Only r39 was checked on snapshot.3126, without
+TLS, SSH or Program Resume. On this build, `rex open` refuses a sign-in
+link whose `redirect_uri` is a loopback port when `rex-gui` is attached,
+because the CLI adds a `forward` argument that `rex-gui` does not accept.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
