@@ -230,8 +230,6 @@ install_native() {
     if [ "$mode" = update ]; then say "Use $manager to roll back a system package."; fi
 }
 
-# Keep these file destinations and the strict installer's record names in sync
-# with release_ownership.py. The two installers do not share a release store.
 links() {
     "$1" "$bin/rex-gui" bin/rex-gui
     "$1" "$bin/rex-tui" bin/rex-tui
@@ -245,13 +243,14 @@ links() {
     done
 }
 
-release_path() {
-    case $1 in
-        *[[:cntrl:]\\\"\$\`%]*) return 1 ;;
-        /*) realpath -ms -- "$1" ;;
-        *) return 1 ;;
-    esac
-}
+release_path() (
+    case $1 in *[[:cntrl:]]*) return 1 ;; esac
+    path=$(realpath -ms -- "$1" && printf .) || return 1
+    path=${path%'
+.'}
+    case $path in *[[:cntrl:]]*) return 1 ;; esac
+    printf '%s\n' "$path"
+)
 
 safe_dir() (
     [ "$1" != / ] || return 0
@@ -285,13 +284,19 @@ create_dir() (
     safe_dir "$1"
 )
 
+literal_link() {
+    # A trailing newline is part of a symlink target, not a record delimiter.
+    [ "$(readlink -n -- "$1" && printf .)" = "$2." ]
+}
+
 check_link() {
     case $bin/ in "$1/"*) die "The bin root overlaps an install file: $1" ;; esac
     case $data/ in "$1/"*) die "The data root overlaps an install file: $1" ;; esac
     parent=${1%/*}
-    safe_dir "${parent:-/}"
+    if [ -d "$parent" ]; then user_dir "$parent"; else safe_dir "$parent"; fi
     if exists "$1"; then
-        [ -n "$owned" ] && [ "$(readlink -- "$1")" = "$store/current/$2" ] && return 0
+        [ -n "$owned" ] && literal_link "$1" "$store/current/$2" && return 0
+        [ -n "$legacy_version" ] && literal_link "$1" "$legacy/current/payload/$2" && return 0
         die "Rex Ox files already exist at $1. Keep the existing install or choose empty install roots."
     fi
 }
@@ -301,9 +306,21 @@ make_link() {
     create_dir "$dest_dir"
     user_dir "$dest_dir"
     target=$store/current/$2
-    if ! ln -sT -- "$target" "$1" 2>/dev/null; then
-        [ "$(readlink -- "$1" || :)" = "$target" ] || die "Could not install the link at $1. Keep the existing file or choose empty install roots."
+    if [ -n "$legacy_version" ] && literal_link "$1" "$legacy/current/payload/$2"; then
+        link_tmp=$(mktemp "$dest_dir/.rex-ox-link.XXXXXXXX")
+        ln -sfT -- "$target" "$link_tmp"
+        literal_link "$1" "$legacy/current/payload/$2" || die "The install link changed at $1."
+        mv -Tf -- "$link_tmp" "$1"
+        link_tmp=''
+    elif ! ln -sT -- "$target" "$1" 2>/dev/null; then
+        literal_link "$1" "$target" || die "Could not install the link at $1. Keep the existing file or choose empty install roots."
     fi
+    if [ -n "$legacy_version" ] && [ ! -f "$1" ]; then die "The install link at $1 does not resolve."; fi
+}
+
+check_selected_link() {
+    literal_link "$1" "$store/current/$2" && [ -f "$1" ] ||
+        die "The handoff is incomplete at $1. Rerun --update with the same roots."
 }
 
 lock_tarball_roots() {
@@ -312,19 +329,21 @@ lock_tarball_roots() {
             //|/bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib64/*|/nix/*|/opt/*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/*|/var/lib/*)
                 die 'Choose per-user bin and data roots outside system directories.' ;;
         esac
-        create_dir "$root"
-        user_dir "$root"
+        safe_dir "$root"
+        if [ "${1:-}" = create ]; then create_dir "$root"; fi
+        if exists "$root"; then user_dir "$root"; fi
     done
     # The exact-tag installer also locks these inodes across different HOME values.
-    if ! [ "$bin" -ef "$HOME" ]; then
+    if [ -d "$bin" ] && [ -z "$bin_locked" ] && ! [ "$bin" -ef "$HOME" ]; then
         exec 7< "$bin"
         flock -n 7 || die 'Another Rex Ox install is using the bin root.'
+        bin_locked=yes
     fi
-    if ! [ "$data" -ef "$HOME" ] && ! [ "$data" -ef "$bin" ]; then
+    if [ -d "$data" ] && [ -z "$data_locked" ] && ! [ "$data" -ef "$HOME" ] && ! [ "$data" -ef "$bin" ]; then
         exec 8< "$data"
         flock -n 8 || die 'Another Rex Ox install is using the data root.'
+        data_locked=yes
     fi
-    check_roots
 }
 
 release_name() {
@@ -340,14 +359,92 @@ previous_release() (
     printf '%s\n' "$previous"
 )
 
-check_roots() {
-    safe_dir "$bin"
-    safe_dir "$data"
-    if exists "$bin/.rex-ox-releases-v1" || exists "$data/.rex-ox-releases-v1" ||
-       exists "$bin/.rex-ox-install-v1.json" || exists "$data/.rex-ox-install-v1.json"; then
-        die "These roots have existing Rex Ox install records. Keep that install and check its ownership: $guide#install-a-fresh-tarball."
+legacy_refuse() {
+    die 'These roots have existing Rex Ox install records that do not match a shipped exact-tag install. Leave them in place and choose empty bin and data roots.'
+}
+
+legacy_dir() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%u %a' -- "$1")" = "$uid $2" ] || legacy_refuse
+}
+
+private_record() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%u %a %h' -- "$1")" = "$uid $2 1" ] &&
+        [ "$(stat -c %s -- "$1")" -le 131072 ]
+}
+
+hex_id() {
+    [ "${#1}" -eq "$2" ] || return 1
+    case $1 in *[!0-9a-f]*) return 1 ;; esac
+}
+
+no_store_mounts() {
+    mounts=$(findmnt -Jln -o TARGET) && printf '%s\n' "$mounts" | jq -e --arg root "$1" '
+        .filesystems | all(.target != $root and (.target | startswith($root + "/") | not))' >/dev/null
+}
+
+check_legacy_markers() {
+    missing_marker=''
+    for root in "$bin" "$data"; do
+        if exists "$root/$marker_name"; then
+            private_record "$root/$marker_name" 600 || legacy_refuse
+            jq -es --argjson marker "$marker" '. == [$marker]' "$root/$marker_name" >/dev/null || legacy_refuse
+        else
+            missing_marker=yes
+        fi
+    done
+}
+
+check_legacy() {
+    if exists "$data/$legacy_name"; then legacy_refuse; fi
+    legacy_dir "$legacy" 700
+    if private_record "$legacy/enrollment-preparation-v1.json" 400; then
+        die 'The exact-tag install did not finish. Run the saved install-release.sh from the original tag with --recover and the same roots, then rerun --update.'
     fi
-    owned='' old=''
+    exists "$legacy/enrollment-preparation-v1.json" && legacy_refuse
+    exists "$legacy/transaction.json" && legacy_refuse
+    exists "$legacy/cancelled" && legacy_refuse
+    need findmnt
+    no_store_mounts "$legacy" || die "Could not rule out mounts in $legacy. Leave it in place and choose empty install roots."
+
+    marker=$(jq -cn --arg bin "$bin" --arg data "$data" '{schema:2, kind:"tarball", bin:$bin, data:$data}')
+    check_legacy_markers
+    legacy_view=$(readlink -- "$legacy/current") || legacy_refuse
+    hex_id "${legacy_view#view-}" 32 || legacy_refuse
+    literal_link "$legacy/current" "view-${legacy_view#view-}" || legacy_refuse
+    legacy_dir "$legacy/$legacy_view" 500
+    payload=$(readlink -- "$legacy/$legacy_view/payload") || legacy_refuse
+    object_id=${payload#../object-}
+    hex_id "$object_id" 32 || legacy_refuse
+    legacy_object=object-$object_id
+    literal_link "$legacy/$legacy_view/payload" "../$legacy_object" || legacy_refuse
+    legacy_dir "$legacy/$legacy_object" 500
+    view_record=$legacy/$legacy_view/receipt.json files=$legacy/$legacy_object/.files.json
+    if ! private_record "$view_record" 400 || ! private_record "$files" 400; then legacy_refuse; fi
+    legacy_version=$(jq -ern --argjson marker "$marker" --arg arch "$arch" --arg object "$object_id" \
+        --slurpfile views "$view_record" --slurpfile objects "$files" '
+        select(($views | length) == 1 and ($objects | length) == 1) | $views[0] as $view | $objects[0]
+        | select(.arch == $arch and (.version == "1.1.0" or .version == "1.2.0")
+                 and (.digest | test("\\A[0-9a-f]{64}\\z")))
+        | select($view.install == $marker and $view.object == $object and $view.arch == $arch
+                 and ($view | has("undo") and has("confirm")) and $view.undo == null and $view.confirm == null
+                 and $view.floor == {version:.version, digest:.digest}) | .version') || legacy_refuse
+
+    if [ -n "$owned" ]; then
+        [ -n "$old" ] || legacy_refuse
+        private_record "$store/$old/.adopted-from-$legacy_view" 600 || legacy_refuse
+        if exists "$store/$old/.previous"; then legacy_refuse; fi
+        installed_tarball_ok "$old" || legacy_refuse
+        for release in "$store"/release.*; do [ "$release" = "$store/$old" ] || legacy_refuse; done
+        # Missing markers are possible only after every public name was switched.
+        if [ -n "$missing_marker" ]; then links check_selected_link; fi
+    elif [ -n "$missing_marker" ]; then
+        legacy_refuse
+    fi
+}
+
+check_roots() {
+    owned='' old='' legacy_version='' legacy_view='' legacy_object=''
+    if [ "$bin" = "$data" ] || [ "$bin" -ef "$data" ]; then die 'Choose separate bin and data roots.'; fi
     if exists "$store"; then
         user_dir "$store"
         [ -f "$store/bin-root" ] && [ ! -L "$store/bin-root" ] &&
@@ -356,12 +453,22 @@ check_roots() {
         owned=yes
         if exists "$store/current"; then
             old=$(readlink -- "$store/current") || die 'The tarball install pointer is not a symlink.'
-            release_name "$old" || die 'The tarball install pointer is invalid.'
+            if ! release_name "$old" || ! literal_link "$store/current" "$old"; then
+                die 'The tarball install pointer is invalid.'
+            fi
             [ -d "$store/$old" ] && [ ! -L "$store/$old" ] || die 'The current tarball release is missing.'
             user_dir "$store/$old"
         fi
     fi
+    if legacy_records || exists "$data/$marker_name"; then
+        [ "$mode" != rollback ] || die 'Finish adopting this exact-tag install with --update. Adoption does not save a previous version.'
+        check_legacy
+    fi
     links check_link
+}
+
+legacy_records() {
+    exists "$legacy" || exists "$data/$legacy_name" || exists "$bin/$marker_name"
 }
 
 stage_tarball() {
@@ -371,7 +478,7 @@ stage_tarball() {
     awk -v root="$stem" '
         ($1 != "drwxr-xr-x" && $1 != "-rwxr-xr-x" && $1 != "-rw-r--r--") ||
         index($6, root "/") != 1 || NF != 6 || seen[$6]++ ||
-        $6 == root "/.payload.sha256" || $6 ~ /^[^/]+\/\.previous(\/|$)/ ||
+        $6 == root "/.payload.sha256" || $6 ~ /^[^/]+\/(\.previous(\/|$)|\.adopted-from-)/ ||
         $6 !~ /^[A-Za-z0-9._\/-]+$/ || $6 ~ /(^|\/)\.\.?($|\/)/ ||
         (total += $3) > 268435456 { exit 1 }
         END { if (NR == 0) exit 1 }
@@ -388,7 +495,20 @@ stage_tarball() {
         [ -s "$prepared/share/icons/hicolor/${size}x$size/apps/$app.png" ] || die 'The tarball is missing a launcher icon.'
     done
     REX_LAUNCHER=$bin/rex-gui awk '
-        /^Exec=rex-gui$/ { $0 = "Exec=\"" ENVIRON["REX_LAUNCHER"] "\""; found++ }
+        /^Exec=rex-gui$/ {
+            path = ENVIRON["REX_LAUNCHER"]
+            command = index(path, "%") ? "/usr/bin/env -- " : ""
+            $0 = "Exec=" command "\""
+            for (i = 1; i <= length(path); i++) {
+                char = substr(path, i, 1)
+                # The desktop value and Exec argument each unescape backslashes.
+                if (char == "\\") $0 = $0 "\\\\\\\\"
+                else if (char == "\"" || char == "$" || char == "`") $0 = $0 "\\\\" char
+                else if (char == "%") $0 = $0 "%%"
+                else $0 = $0 char
+            }
+            $0 = $0 "\""; found++
+        }
         { print }
         END { if (found != 1) exit 1 }
         ' "$desktop" > "$scratch/desktop" || die 'The tarball launcher is invalid.'
@@ -438,27 +558,119 @@ prune_releases() {
     done
 }
 
+inventory_entry() { printf '%s %s %s %s\0' "$1" "$uid" "$2" "$3"; }
+
+legacy_member() (
+    name=$legacy_object/$2
+    case $2 in bin/*) permissions=500 ;; *) permissions=400 ;; esac
+    inventory_entry f "$permissions" "$name"
+    while [ "$name" != "$legacy_object" ]; do
+        name=${name%/*}
+        inventory_entry d 500 "$name"
+    done
+)
+
+legacy_inventory() (
+    cd "$1" || return 1
+    set -- floor-*.json
+    [ "$#" -eq 1 ] && floor_id=${1#floor-} && hex_id "${floor_id%.json}" 64 || return 1
+    origin=origin-${legacy_object#object-}
+    inventory_entry d 700 ''
+    inventory_entry l 777 current
+    inventory_entry d 500 "$legacy_view"
+    inventory_entry l 777 "$legacy_view/payload"
+    inventory_entry f 400 "$legacy_view/receipt.json"
+    inventory_entry d 500 "$origin"
+    for file in "$1" "admitted-${legacy_object#object-}.json" enrollment-v1.json "$legacy_object/.files.json" \
+        "$origin/origin-manifest-v1.json" "$origin/origin-manifest-v1.sigstore.json"; do
+        inventory_entry f 400 "$file"
+    done
+    inventory_entry f 500 recovery-v1.sh
+    links legacy_member
+    legacy_member '' share/doc/rex-ox/README.md
+    legacy_member '' share/doc/rex-ox/CHANGELOG.md
+)
+
+legacy_payload_ok() (
+    cd "$1/$legacy_object" || return 1
+    # Only ask for hashes of paths already checked against the shipped inventory.
+    find -P . -xdev -type f ! -name .files.json -printf '%P\n' > "$retired/expected" &&
+        jq -er --rawfile names "$retired/expected" '
+            .files as $files | $names | split("\n")[:-1][] as $name | $files[$name]
+            | if type == "string" and test("\\A[0-9a-f]{64}\\z") then . + "  " + $name
+              else error("Missing legacy hash") end' .files.json > "$retired/actual" &&
+        sha256sum --check --strict --status "$retired/actual"
+)
+
+retire_legacy() {
+    check_legacy_markers
+    rm -f -- "$bin/$marker_name" "$data/$marker_name"
+    retired=$(mktemp -d "$bin/.rex-ox-retired.XXXXXXXX")
+    mv -T -- "$legacy" "$retired/store"
+    say "Removing the old store at $retired/store."
+    rm -f -- "$store/$old/.adopted-from-$legacy_view" || say 'Could not remove the completed handoff marker.'
+    # Leave unexpected contents aside without chmod. Even same-device bind mounts
+    # must be ruled out before opening up the sealed directories for deletion.
+    if no_store_mounts "$retired/store" && legacy_inventory "$retired/store" > "$retired/expected" &&
+        find -P "$retired/store" -xdev -printf '%y %U %m %P\0' > "$retired/actual" &&
+        sort -zu -o "$retired/expected" "$retired/expected" && sort -z -o "$retired/actual" "$retired/actual" &&
+        cmp -s "$retired/expected" "$retired/actual" && legacy_payload_ok "$retired/store" &&
+        find -P "$retired/store" -xdev -type d -exec chmod u+w -- {} + &&
+        rm -rf --one-file-system -- "$retired/store"; then
+        rm -f -- "$retired/expected" "$retired/actual"
+        rmdir -- "$retired"
+    else
+        rm -f -- "$retired/expected" "$retired/actual"
+        say "The old store was left at $retired/store. Review its contents before removing it."
+    fi
+}
+
+finish_adoption() {
+    links make_link
+    retire_legacy
+    say "Adopted the exact-tag install in $bin. There is no previous version yet."
+    printf '%s\n' "$1"
+}
+
 install_tarball() {
-    if [ -z "$root_locks" ]; then lock_tarball_roots; fi
+    expected_selection=$owned/$old/$legacy_version/$legacy_view/$legacy_object
+    lock_tarball_roots create
     # Stage on the data filesystem so publication is a rename and TMPDIR may be noexec.
     prepared=$(mktemp -d "$data/.rex-ox-stage.XXXXXXXX")
     stage_tarball
     record_payload
     say "Checking Rex Ox $version before switching the tarball install."
     output=$(versions "$prepared/bin" "$version")
-    if [ -z "$owned" ]; then
-        mkdir -m700 -- "$store"
-        printf '%s\n' "$bin" > "$store/bin-root"
-    fi
-    previous=''
-    if [ "$mode" = update ]; then
+    check_roots
+    [ "$expected_selection" = "$owned/$old/$legacy_version/$legacy_view/$legacy_object" ] ||
+        die 'The install changed during download. Nothing was switched.'
+    destination=$store previous=''
+    if [ -n "$legacy_version" ]; then
+        adoption_stage=$(mktemp -d "$data/.rex-ox-stage.XXXXXXXX")
+        destination=$adoption_stage
+        # Bind an interrupted handoff to this old view without a separate journal.
+        install -m600 -- /dev/null "$prepared/.adopted-from-$legacy_view"
+    elif [ "$mode" = update ]; then
         previous=$old
         ln -sT -- "$previous" "$prepared/.previous"
     fi
-    staged=$(mktemp -d "$store/release.XXXXXXXX")
+    if [ -z "$owned" ]; then
+        if [ -z "$adoption_stage" ]; then mkdir -m700 -- "$destination"; fi
+        printf '%s\n' "$bin" > "$destination/bin-root"
+    fi
+    staged=$(mktemp -d "$destination/release.XXXXXXXX")
     mv -Tf -- "$prepared" "$staged"
     prepared=''
     selected=${staged##*/}
+    if [ -n "$adoption_stage" ]; then
+        old=$selected
+        ln -sT -- "$old" "$adoption_stage/current"
+        mv -Tn -- "$adoption_stage" "$store" || die "Could not publish the store at $store. Nothing was switched."
+        if exists "$adoption_stage"; then die "A store appeared at $store. Nothing was switched."; fi
+        adoption_stage='' staged=''
+        finish_adoption "$output"
+        return
+    fi
     switch_tarball "$selected"
     staged=''
     prune_releases "$selected" "$previous"
@@ -494,6 +706,8 @@ warn_tarball_path() {
 cleanup() {
     if [ -n "$scratch" ]; then rm -rf -- "$scratch"; fi
     if [ -n "$prepared" ]; then rm -rf -- "$prepared"; fi
+    if [ -n "$adoption_stage" ]; then rm -rf -- "$adoption_stage"; fi
+    if [ -n "$link_tmp" ]; then rm -f -- "$link_tmp"; fi
     if [ -n "$switch_dir" ]; then rm -rf -- "$switch_dir"; fi
     # A signal between rename and clearing staged must not remove the active release.
     if [ -n "$staged" ] && [ "$(readlink -- "$store/current" || :)" != "${staged##*/}" ]; then
@@ -517,21 +731,14 @@ prepare_tarball_roots() {
     for tool in flock mkdir ln mv head readlink; do need "$tool"; done
     if [ "$mode" != rollback ]; then for tool in tar gzip install; do need "$tool"; done; fi
     [ -d "$HOME" ] || die 'HOME must be an existing directory.'
-    path_help='Use an absolute path without control characters, backslashes, double quotes, dollar signs, backticks or percent signs.'
-    bin=$(release_path "$bin") || die "Invalid bin path. $path_help"
-    data=$(release_path "$data") || die "Invalid data path. $path_help"
-    store=$data/.rex-ox-installer-v1
-    case "$bin/" in "$store/"*) die 'Choose a bin path outside the tarball release store.' ;; esac
-    [ "$bin" != "$data" ] || die 'Choose separate bin and data roots.'
+    case "$bin/" in "$store/"*) die 'Choose a bin path outside the tarball store.' ;; esac
+    case "$data/" in "$legacy/"*) die 'Choose a data path outside the old tarball store.' ;; esac
     # Take the same home-directory lock as the strict installer.
     exec 9< "$HOME"
     flock -n 9 || die 'Another Rex Ox install is running for this home directory.'
+    lock_tarball_roots
     check_roots
-    if [ -n "$owned" ]; then
-        lock_tarball_roots
-        root_locks=yes
-        prune_switches
-    fi
+    if [ -n "$owned" ] && [ -z "$legacy_version" ]; then prune_switches; fi
 }
 
 prune_switches() {
@@ -575,7 +782,9 @@ select_arm_package() {
 }
 
 main() {
-    tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' root_locks='' record=''
+    tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' record=''
+    bin_locked='' data_locked='' adoption_stage='' link_tmp=''
+    legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help)
@@ -585,7 +794,8 @@ main() {
                     'Use --tarball to install per user even on a system with a native package.' \
                     'Use --update to upgrade an existing install. For tarballs, it keeps the previous release.' \
                     'Use --rollback offline with the same install roots. Roll back system packages with apt or dnf.' \
-                    'REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share.'
+                    'REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share.' \
+                    'Relative install paths are resolved from the working directory.'
                 return ;;
             --update|--rollback)
                 [ "$mode" = install ] || die 'Choose either --update or --rollback.'
@@ -611,8 +821,15 @@ main() {
         # Fedora Atomic can put the real home under /var/home.
         physical_home=$(realpath -e -- "$HOME" 2>/dev/null) || physical_home=''
     fi
-    bin=${REX_OX_BIN:-${physical_home:-$HOME}/.local/bin}
-    data=${XDG_DATA_HOME:-${physical_home:-$HOME}/.local/share}
+    path_help='Choose fresh roots with no control characters.'
+    bin=$(release_path "${REX_OX_BIN:-${physical_home:-$HOME}/.local/bin}") || die "Invalid bin path. $path_help"
+    data=$(release_path "${XDG_DATA_HOME:-${physical_home:-$HOME}/.local/share}") || die "Invalid data path. $path_help"
+    store=$data/.rex-ox-installer-v1
+    legacy=$bin/$legacy_name
+    # A receipt in the data root alone can belong to a source install.
+    if [ -z "$kind" ] && { legacy_records || exists "$store/current"; }; then
+        kind=tar
+    fi
     if [ -z "$kind" ]; then
         os=$(awk -F= '$1 == "ID" { gsub(/[\047\042]/, "", $2); print $2; exit }' /etc/os-release 2>/dev/null || :)
         kind=tar
@@ -621,8 +838,6 @@ main() {
         else
             case $os in ubuntu|debian) kind=deb ;; fedora) kind=rpm ;; esac
         fi
-        # Probe the same normalized data path used for installation.
-        if probe=$(release_path "$data" 2>/dev/null) && exists "$probe/.rex-ox-installer-v1/current"; then kind=tar; fi
     fi
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
@@ -640,7 +855,18 @@ main() {
     installed_version=''
     if [ "$kind" = tar ]; then
         prepare_tarball_roots
-        if installed_tarball_ok "$old" 2>/dev/null && installed=$(versions "$store/$old/bin" 2>/dev/null); then
+        if [ -n "$legacy_version" ]; then
+            for tool in find sort cmp chmod rmdir; do need "$tool"; done
+            installed_version=$legacy_version
+            if [ -n "$old" ]; then
+                output=$(versions "$store/$old/bin") || legacy_refuse
+                version=$(reported_version "$output")
+                if [ "$version" != "$legacy_version" ]; then require_newer "$legacy_version"; fi
+                finish_adoption "$output"
+                warn_tarball_path
+                return
+            fi
+        elif installed_tarball_ok "$old" 2>/dev/null && installed=$(versions "$store/$old/bin" 2>/dev/null); then
             installed_version=$(reported_version "$installed")
         elif [ "$mode" = update ]; then
             die 'No intact one-line tarball install at these roots. Use the same roots or run without --update.'
@@ -658,7 +884,7 @@ main() {
     if [ "$arch" = aarch64 ]; then
         case $version in 0.*|1.0.*|1.1.0) legacy_arm_tar=true ;; esac
     fi
-    if [ "$kind" = tar ] && [ "$installed_version" = "$version" ]; then
+    if [ "$kind" = tar ] && [ -z "$legacy_version" ] && [ "$installed_version" = "$version" ]; then
         links make_link
         prune_releases "$old" "$(previous_release || :)"
         say "Rex Ox $version is already up to date."
@@ -672,7 +898,11 @@ main() {
         warn_native_shadowing
         return
     fi
-    if [ "$mode" = update ]; then require_newer "$installed_version"; fi
+    if [ -n "${legacy_version:-}" ]; then
+        if [ "$installed_version" != "$version" ]; then require_newer "$installed_version"; fi
+    elif [ "$mode" = update ]; then
+        require_newer "$installed_version"
+    fi
 
     start_downloads
     select_package

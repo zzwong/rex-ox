@@ -18,6 +18,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parent
 REPO = "https://github.com/zzwong/rex-ox"
 LEGACY_TAG, TAG, NEW_TAG = "v1.1.0", "v9.0.1", "v9.0.2"
+LEGACY_STORE, MARKER = ".rex-ox-releases-v1", ".rex-ox-install-v1.json"
 APP = "io.github.zzwong.RexOx"
 DESKTOP = f"share/applications/{APP}.desktop"
 PAYLOAD = (
@@ -79,12 +80,18 @@ elif name == "mv":
         log(args, os.readlink(current) if current.is_symlink() else None)
         if os.environ["LATE_COLLISION"] == "switch":
             sys.exit("Synthetic selector rename failure")
-        if os.environ["LATE_COLLISION"] == "after-switch":
-            subprocess.run([os.environ["MV"], *args], check=True)
-            os.kill(os.getppid(), signal.SIGTERM)
-            sys.exit(0)
+    interrupt = {"after-switch": str(current),
+                 "after-retarget": str(Path(os.environ.get("REX_OX_BIN", "")) / "rex-gui")}
+    if args[-1] == interrupt.get(os.environ["LATE_COLLISION"]):
+        subprocess.run([os.environ["MV"], *args], check=True)
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(0)
     os.execv(os.environ["MV"], [name, *args])
 elif name == "rm":
+    if os.environ["LATE_COLLISION"] == "after-first-marker" and args[-2].endswith("/.rex-ox-install-v1.json"):
+        subprocess.run([os.environ["RM"], *args[:-1]], check=True)
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(0)
     if args[-1] == os.environ["REFUSE_REMOVE"]:
         sys.exit("Synthetic prune failure")
     os.execv(os.environ["RM"], [name, *args])
@@ -129,11 +136,9 @@ class InstallTests(unittest.TestCase):
         self.home, self.tools = self.work / "home", self.work / "tools"
         self.home.mkdir()
         self.tools.mkdir()
-        self.bin, self.data = self.home / "bin", self.home / "data"
+        self.set_roots(self.home / "bin", self.home / "data")
         self.native_bin, self.ostree = self.work / "system-bin", self.work / "ostree-booted"
         self.native_bin.mkdir()
-        self.store = self.data / ".rex-ox-installer-v1"
-        self.current = self.store / "current"
         self.routes = {f"{REPO}/releases/latest": (302, f"{REPO}/releases/tag/{TAG}")}
         self.mock = self.work / "command"
         self.mock.write_text(f"#!{sys.executable}\n" + MOCK)
@@ -141,7 +146,8 @@ class InstallTests(unittest.TestCase):
         for name in "curl uname getconf id awk ln mv rm apt dnf dpkg-query rpm sudo rex-server".split():
             (self.tools / name).symlink_to(self.mock)
         # Only approved utilities are reachable on PATH, not a real cosign or client.
-        utilities = "cat flock grep gzip head install jq mkdir mktemp readlink realpath sha256sum stat tar"
+        utilities = ("cat chmod cmp find findmnt flock grep gzip head install jq mkdir mktemp "
+                     "readlink realpath rmdir sha256sum sort stat tar")
         for name in utilities.split():
             (self.tools / name).symlink_to(self.tool(name))
         self.installer = (SCRIPTS / "install.sh").read_bytes()
@@ -150,6 +156,11 @@ class InstallTests(unittest.TestCase):
                            (b"ostree_marker=/run/ostree-booted", self.ostree)):
             self.assertEqual(self.installer.count(line + b"\n"), 1)
             self.installer = self.installer.replace(line + b"\n", line.split(b"=")[0] + b"='" + os.fsencode(path) + b"'\n")
+
+    def set_roots(self, bin_dir, data_dir):
+        self.bin, self.data = bin_dir, data_dir
+        self.store = self.data / ".rex-ox-installer-v1"
+        self.current = self.store / "current"
 
     def tool(self, name):
         path = shutil.which(name)
@@ -258,19 +269,25 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.bin / "rex-tui"))
         self.assertEqual(self.renames, [])
 
+    def destinations(self):
+        return {name: self.bin / name.removeprefix("bin/") if name.startswith("bin/")
+                else self.data / name.removeprefix("share/") for name in PAYLOAD}
+
+    def assert_public(self, tag):
+        for name, link in self.destinations().items():
+            self.assertEqual(link.readlink(), self.current / name)
+            self.assertIn(tag[1:] if name.startswith("bin/") else tag, link.read_text())
+        path = str(self.bin / "rex-gui")
+        env = "/usr/bin/env -- " if "%" in path else ""
+        self.assertIn(f'Exec={env}"{path.replace("%", "%%")}"\n', self.destinations()[DESKTOP].read_text())
+
     def assert_selected(self, result, tag, *, previous=None):
         self.assertEqual(result.stdout.decode(), f"rex-gui {tag[1:]}\nrex-tui {tag[1:]}\n")
         target = os.readlink(self.current)
         releases = [self.store / name for name in (target, previous) if name]
         self.assertCountEqual(self.store.glob("release.*"), releases)
         self.assertEqual(list(self.store.glob(".switch.*")), [])
-        for name in PAYLOAD:
-            root, relative = name.split("/", 1)
-            link = (self.bin if root == "bin" else self.data) / relative
-            self.assertEqual(link.readlink(), self.current / name)
-            self.assertIn(tag[1:] if root == "bin" else tag, link.read_text())
-        self.assertIn(f'Exec="{self.bin / "rex-gui"}"\n',
-                      (self.data / DESKTOP.removeprefix("share/")).read_text())
+        self.assert_public(tag)
         return target
 
     def test_platform_selection(self):
@@ -401,7 +418,8 @@ class InstallTests(unittest.TestCase):
     def test_native_success_and_no_download_on_same_version(self):
         self.bin.mkdir()
         self.data.mkdir()
-        (self.data / ".rex-ox-install-v1.json").write_text("Strict install record\n")
+        receipt = self.data / MARKER
+        receipt.write_text(json.dumps(dict(schema=1, kind="source")))
         self.store.mkdir()
         (self.store / "bin-root").write_text(str(self.bin) + "\n")
         shadow = self.bin / "rex-gui"
@@ -423,6 +441,7 @@ class InstallTests(unittest.TestCase):
                 self.assertIn(b"already up to date", self.run_installer(os_id=os_id, force_sudo=True).stderr)
                 self.assertEqual(self.events, [])
         self.assertEqual(shadow.read_text(), "#!/bin/sh\nexit 99\n")
+        self.assertEqual(json.loads(receipt.read_text()), dict(schema=1, kind="source"))
         self.assertFalse(self.current.exists())
 
     def test_native_rerun_does_not_skip_older_client_binaries(self):
@@ -697,24 +716,171 @@ class InstallTests(unittest.TestCase):
         self.assertIn(TAG[1:], (self.bin / "rex-tui").read_text())
         self.assertIn(TAG, (self.data / DESKTOP.removeprefix("share/")).read_text())
 
-    def test_strict_install_records_refuse(self):
+    def legacy_fixture(self, tag):
+        def seal(path, body, mode=0o400):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body if isinstance(body, str) else json.dumps(body))
+            path.chmod(mode)
+
+        self.bin.mkdir()
+        self.data.mkdir()
+        legacy = self.bin / LEGACY_STORE
+        legacy.mkdir(mode=0o700)
+        key, view_id, arch = "a" * 32, "b" * 32, "x86_64"
+        obj, view, origin = legacy / f"object-{key}", legacy / f"view-{view_id}", legacy / f"origin-{key}"
+        marker = dict(schema=2, kind="tarball", bin=str(self.bin), data=str(self.data))
+        floor = dict(version=tag[1:], digest="c" * 64)
+        seal(view / "receipt.json", dict(install=marker, object=key, floor=floor, arch=arch, undo=None, confirm=None))
+        (view / "payload").symlink_to(f"../object-{key}")
+        members = (*PAYLOAD, "share/doc/rex-ox/README.md", "share/doc/rex-ox/CHANGELOG.md")
+        for name in members:
+            seal(obj / name, "Legacy fixture\n", 0o500 if name.startswith("bin/") else 0o400)
+        files = {name: sha256((obj / name).read_bytes()).hexdigest() for name in members}
+        seal(obj / ".files.json", dict(**floor, arch=arch, files=files))
+
+        # Migration owns these names, but must not interpret the old proofs or execute recovery code.
+        for path in (origin / "origin-manifest-v1.json", origin / "origin-manifest-v1.sigstore.json",
+                     legacy / f"admitted-{key}.json", legacy / ("floor-" + "d" * 64 + ".json")):
+            seal(path, {})
+        seal(legacy / "recovery-v1.sh", "#!/bin/sh\nexit 99\n", 0o500)
+        for path in legacy.rglob("*"):
+            if not path.is_symlink() and path.is_dir():
+                path.chmod(0o500)
+        seal(legacy / "enrollment-v1.json", {})
+        (legacy / "current").symlink_to(view.name)
+        for name, link in self.destinations().items():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(legacy / "current/payload" / name)
         for root in (self.bin, self.data):
-            root.mkdir()
-            for name in (".rex-ox-install-v1.json", ".rex-ox-releases-v1"):
+            seal(root / MARKER, marker, 0o600)
+        return legacy
+
+    def root_snapshot(self):
+        return {path: (path.lstat().st_mode, path.readlink() if path.is_symlink() else
+                       path.read_bytes() if path.is_file() else None)
+                for root in (self.bin, self.data) for path in (root, *root.rglob("*"))}
+
+    def test_adopts_legacy_tarballs_on_native_distros(self):
+        tag = "v1.2.0"
+        self.publish(tag)
+        for old_tag, os_id in ((LEGACY_TAG, "ubuntu"), (tag, "fedora")):
+            with self.subTest(old_tag=old_tag, os_id=os_id):
+                self.set_roots(self.home / f"bin {old_tag} %", self.home / f"data {old_tag} %")
+                legacy = self.legacy_fixture(old_tag)
+                if old_tag == tag:
+                    before = self.root_snapshot()
+                    self.run_installer("--update", tag=LEGACY_TAG, os_id=os_id, error="not newer")
+                    self.assertEqual(self.events, [])
+                    self.assertEqual(self.root_snapshot(), before)
+                (self.bin / "rex-tui").unlink()
+                result = self.run_installer("--update", tag=tag, os_id=os_id,
+                                            data_override=self.data.relative_to(self.work))
+                self.assertIn(b"no previous version", result.stderr)
+                first = self.assert_selected(result, tag)
+                self.assertFalse(legacy.exists())
+                self.assertFalse((self.data / MARKER).exists())
+                self.assertCountEqual(self.bin.iterdir(), [self.bin / "rex-gui", self.bin / "rex-tui"])
+                self.run_installer("--rollback", tag=None, error="No previous tarball")
+                self.assertEqual(self.events, [])
+                self.publish()
+                self.assert_selected(self.run_installer("--update", os_id=os_id), TAG, previous=first)
+                self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), tag), first)
+                self.assertEqual(self.requests, [])
+
+    def test_adoption_refuses_conflicting_last_destination(self):
+        legacy = self.legacy_fixture(LEGACY_TAG)
+        last = self.destinations()["share/licenses/rex-ox/LICENSE"]
+        last.unlink()
+        last.symlink_to(legacy / "current/payload/share/doc/rex-ox/THIRD-PARTY-NOTICES.txt")
+        before = self.root_snapshot()
+        self.run_installer("--update", tag=None, os_id="ubuntu", error=str(last))
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.root_snapshot(), before)
+
+    def adopt_and_get_quarantine(self):
+        self.publish()
+        result = self.run_installer("--update", os_id="ubuntu")
+        self.assert_selected(result, TAG)
+        stores = list(self.bin.glob(".rex-ox-retired.*/store"))
+        self.assertEqual(len(stores), 1, "The old store should have been left in quarantine")
+        self.assertIn(os.fsencode(stores[0]), result.stderr)
+        return stores[0]
+
+    def test_unknown_file_is_left_in_quarantine(self):
+        legacy = self.legacy_fixture(LEGACY_TAG)
+        (legacy / "local-notes.txt").write_text("Keep this file.\n")
+        retired = self.adopt_and_get_quarantine()
+        self.assertEqual((retired / "local-notes.txt").read_text(), "Keep this file.\n")
+
+    def test_changed_legacy_payload_is_left_in_quarantine(self):
+        legacy = self.legacy_fixture(LEGACY_TAG)
+        [member] = list(legacy.glob("object-*/share/licenses/rex-ox/LICENSE"))
+        member.chmod(0o600)
+        member.write_text("Keep this local copy.\n")
+        member.chmod(0o400)
+        preserved = self.adopt_and_get_quarantine() / member.relative_to(legacy)
+        self.assertEqual(preserved.read_text(), "Keep this local copy.\n")
+        self.assertEqual(preserved.parent.stat().st_mode & 0o777, 0o500)
+
+    def test_incomplete_enrollment_requires_original_recovery(self):
+        legacy = self.bin / LEGACY_STORE
+        legacy.mkdir(mode=0o700, parents=True)
+        self.data.mkdir()
+        (legacy / "enrollment-preparation-v1.json").touch(mode=0o400)
+        before = self.root_snapshot()
+        self.run_installer("--update", tag=None, os_id="ubuntu", error="--recover")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.root_snapshot(), before)
+
+    def test_interrupted_adoption_resumes_mixed_links_and_partial_marker_cleanup(self):
+        names = self.publish()
+        legacy = self.legacy_fixture("v1.2.0")
+        self.run_installer("--update", os_id="fedora", late_collision="after-retarget", error="")
+        self.assertEqual(self.requests, [asset_url(TAG, name) for name in names])
+        selected = self.current.readlink().name
+        self.assertEqual((self.bin / "rex-gui").readlink(), self.current / "bin/rex-gui")
+        self.assertEqual((self.bin / "rex-tui").readlink(), legacy / "current/payload/bin/rex-tui")
+        self.assertTrue((self.bin / "rex-gui").is_file())
+        self.assertTrue((self.bin / "rex-tui").is_file())
+        [binding] = list(self.current.glob(".adopted-from-*"))
+        binding.unlink()
+        before = self.root_snapshot()
+        self.run_installer("--update", os_id="fedora", error="existing Rex Ox install records")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.root_snapshot(), before)
+        binding.touch(mode=0o600)
+
+        self.run_installer("--update", os_id="fedora", late_collision="after-first-marker", error="")
+        self.assertEqual(self.requests, [])
+        self.assert_public(TAG)
+        self.assertTrue(legacy.is_dir())
+        markers = (self.bin / MARKER, self.data / MARKER)
+        self.assertEqual(sum(path.is_file() for path in markers), 1)
+
+        result = self.run_installer("--update", os_id="fedora")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.assert_selected(result, TAG), selected)
+        for path in (legacy, *markers):
+            self.assertFalse(os.path.lexists(path), path)
+
+    def test_strict_install_records_refuse(self):
+        self.bin.mkdir()
+        self.data.mkdir()
+        for root in (self.bin, self.data):
+            for name in (MARKER, LEGACY_STORE):
                 with self.subTest(root=root.name, record=name):
                     record = root / name
-                    marker = record
-                    if name == ".rex-ox-releases-v1":
-                        record.mkdir()
-                        marker = record / "fixture"
-                    marker.write_text("Keep this record\n")
-                    self.run_installer(error="existing Rex Ox install records")
-                    self.assertEqual(self.requests, [])
-                    self.assert_no_install()
-                    self.assertEqual(marker.read_text(), "Keep this record\n")
-                    marker.unlink()
-                    if record.is_dir():
-                        record.rmdir()
+                    if name == MARKER:
+                        record.write_text('{"schema":1,"kind":"source"}\n')
+                        record.chmod(0o600)
+                    else:
+                        record.symlink_to("missing-store")
+                    before = self.root_snapshot()
+                    flags = ("--tarball",) if record == self.data / MARKER else ()
+                    self.run_installer(*flags, tag=None, os_id="fedora", error="roots")
+                    self.assertEqual(self.events, [])
+                    self.assertEqual(self.root_snapshot(), before)
+                    record.unlink()
 
     def test_late_collision_is_not_replaced(self):
         self.publish()
