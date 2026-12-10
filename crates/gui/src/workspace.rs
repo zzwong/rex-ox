@@ -2280,10 +2280,13 @@ impl Workspace {
             Some("hosts_changed") => self.on_home_hosts_changed(ev, cx),
             Some("tailscale_status_changed") => self.on_tailscale_status(ev, cx),
             Some("session_created") => {
-                if let Some(id) = ev["payload"]["session"]["session_id"].as_str()
-                    && id != self.displayed.shown_id()
-                {
-                    self.request_session_view(id, u64::MAX);
+                if let Some(id) = ev["payload"]["session"]["session_id"].as_str() {
+                    // Undo Close brings a session back under its old IDs, so
+                    // reads and events for its blocks count again.
+                    self.activity.reopen_session(id);
+                    if id != self.displayed.shown_id() {
+                        self.request_session_view(id, u64::MAX);
+                    }
                 }
             }
             Some("session_destroyed") => {
@@ -2351,7 +2354,7 @@ impl Workspace {
                     self.retire_file_targets_if_moved();
                     self.retire_resume_if_moved();
                     self.terminals.forget_closed_mirror(b);
-                    self.activity.forget(b);
+                    self.activity.forget(self.displayed.shown_id(), b);
                     for (tab, pending) in &mut self.outcomes {
                         pending.close_pane(b, tab);
                     }

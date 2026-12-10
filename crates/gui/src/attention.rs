@@ -960,7 +960,7 @@ mod tests {
         }
         let mut pending = PendingOutcomes::default();
         pending.note_reports(&activity, ["closed", "moved"], |_| None);
-        activity.forget("closed");
+        activity.forget("s", "closed");
         pending.close_pane("closed", "original");
         let belongs = |tab, block| move |p: &PendingOutcome| p.belongs_to(tab, |b| b == block);
         assert_eq!(pending.best(belongs("original", "remaining")).unwrap().state, State::Done);

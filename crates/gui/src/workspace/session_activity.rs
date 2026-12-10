@@ -262,7 +262,7 @@ impl Workspace {
         match ev["type"].as_str() {
             Some("block_closed") => {
                 if let Some(b) = ev["payload"]["block_id"].as_str() {
-                    self.activity.forget(b);
+                    self.activity.forget(session, b);
                     if let Some(tab) = self.window_of_block(session, b)
                         && let Some(pending) = self.session_outcomes.get_mut(session)
                     {

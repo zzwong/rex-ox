@@ -566,10 +566,11 @@ fn strongest_progress<'r>(records: impl IntoIterator<Item = &'r Record>) -> (Sta
 #[derive(Debug, Default)]
 pub struct Activity {
     pub terminals: HashMap<String, Terminal>,
-    /// Blocks that closed, and when, so a list read before they did can't
-    /// bring them back. Undo Close restores a block under the same ID, so
-    /// [`Activity::reopen`] lifts the mark once the block is known to be live.
-    closed: HashMap<String, Instant>,
+    /// Blocks that closed, when, and in which session, so a list read before
+    /// they did can't bring them back. Undo Close restores a block under the
+    /// same ID, so [`Activity::reopen`] and [`Activity::reopen_session`] lift
+    /// the mark once the block is known to be live.
+    closed: HashMap<String, (Instant, String)>,
 }
 
 /// Longer than any `program_status` read takes, so a block's closing
@@ -1019,7 +1020,11 @@ impl Activity {
     }
 
     fn is_closed(&self, block: &str) -> bool {
-        self.closed.get(block).is_some_and(|at| at.elapsed() < CLOSED_KEPT)
+        self.is_closed_at(block, Instant::now())
+    }
+
+    fn is_closed_at(&self, block: &str, now: Instant) -> bool {
+        self.closed.get(block).is_some_and(|(at, _)| now.saturating_duration_since(*at) < CLOSED_KEPT)
     }
 
     /// Accepts reads and events for a block again after Undo Close brought it
@@ -1028,11 +1033,21 @@ impl Activity {
         self.closed.remove(block);
     }
 
-    pub fn forget(&mut self, block: &str) {
-        let now = Instant::now();
-        self.closed.retain(|_, at| now.duration_since(*at) < CLOSED_KEPT);
+    /// [`Activity::reopen`] for every block of a session that Undo Close
+    /// brought back. Call it only once the server has said the session exists
+    /// again, not on a session list that may predate the close.
+    pub(crate) fn reopen_session(&mut self, session: &str) {
+        self.closed.retain(|_, (_, closed_in)| closed_in != session);
+    }
+
+    pub fn forget(&mut self, session: &str, block: &str) {
+        self.forget_at(session, block, Instant::now());
+    }
+
+    fn forget_at(&mut self, session: &str, block: &str, now: Instant) {
+        self.closed.retain(|_, (at, _)| now.saturating_duration_since(*at) < CLOSED_KEPT);
         self.terminals.remove(block);
-        self.closed.insert(block.to_owned(), now);
+        self.closed.insert(block.to_owned(), (now, session.to_owned()));
     }
 
     /// A status batch can prune only against the session view it sampled, not
@@ -1087,7 +1102,7 @@ impl Activity {
         let gone: Vec<String> =
             self.terminals.iter().filter(|(_, t)| t.session == session).map(|(b, _)| b.clone()).collect();
         for b in gone {
-            self.forget(&b);
+            self.forget(session, &b);
         }
     }
 }
@@ -1731,9 +1746,11 @@ mod tests {
     #[test]
     fn closed_blocks_are_remembered_only_for_a_while() {
         let mut a = Activity::default();
-        let long_ago = Instant::now().checked_sub(CLOSED_KEPT * 2).unwrap();
-        a.closed.insert("old".into(), long_ago);
-        a.forget("new");
+        let then = Instant::now();
+        a.forget_at("s", "old", then);
+        assert!(a.is_closed_at("old", then + CLOSED_KEPT / 2));
+        assert!(!a.is_closed_at("old", then + CLOSED_KEPT), "an expired mark no longer drops anything");
+        a.forget_at("s", "new", then + CLOSED_KEPT * 2);
         assert!(!a.closed.contains_key("old"));
         assert!(a.closed.contains_key("new"));
     }
@@ -1752,10 +1769,23 @@ mod tests {
         a.load_front("s", "b", &front, 4);
         let name = crate::block_view::terminal_title(true, None, a.titles("b"), || None);
         assert_eq!(name.as_deref(), Some("sh ~"));
+    }
 
-        a.forget("b");
-        a.closed.insert("b".into(), Instant::now().checked_sub(CLOSED_KEPT * 2).unwrap());
-        assert!(a.apply_front("s", "b", &front, 5), "an expired close mark no longer drops events");
+    #[test]
+    fn reopening_a_session_lifts_only_its_own_close_marks() {
+        let front = json!({"foreground": {"pid": 7, "name": "sh", "cwd": "/home/test"}, "home": "/home/test"});
+        let mut a = Activity::default();
+        for (session, block) in [("s", "b1"), ("s", "b2"), ("other", "c")] {
+            a.load_front(session, block, &front, 1);
+        }
+        a.forget_session("s");
+        a.forget("other", "c");
+        a.reopen_session("s");
+        for block in ["b1", "b2", "c"] {
+            a.load_front("s", block, &front, 2);
+        }
+        assert!(a.titles("b1").is_some() && a.titles("b2").is_some());
+        assert!(a.titles("c").is_none(), "another session's closed block stays closed");
     }
 
     #[test]
@@ -2154,7 +2184,7 @@ mod tests {
         a.stale();
         a.load_front("s", "b", &node, 2);
         assert_eq!(a.program("b"), Some(Program::Pi));
-        a.forget("b");
+        a.forget("s", "b");
         a.apply_front("s", "b", &node, 3);
         assert_eq!(a.program("b"), None, "a closed block stays closed");
     }
@@ -2246,7 +2276,7 @@ mod tests {
         let pair = a.titles("b").unwrap().control.as_ref().unwrap();
         assert_eq!(pair.text, "Unknown now");
         assert_eq!(pair.owner, None);
-        a.forget("b");
+        a.forget("s", "b");
         a.sample_title("s", "b", &title, 121, false);
         assert!(a.titles("b").is_none());
     }
