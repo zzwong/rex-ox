@@ -2139,14 +2139,15 @@ class DraftTests(DraftFixture):
         notes = release["body"]
         start, rest = notes.split("\n## Packages and install checks\n", 1)
         checks, verify = rest.split("\n## Verify before installing\n", 1)
-        self.assertTrue(start.startswith(
-            f"## What's new\n\n{self.changes}\n\n## Install\n\n"
-            "The one-line command installs the latest release, which may differ from this release. "
-            "It needs `curl` and `jq`. It checks the manifest signature only if Cosign is on `PATH`. "
-            "To install this exact release, use the tag-pinned command below, or verify a package first under "
-            "[Verify before installing](#verify-before-installing).\n\n"
-            "```sh\ncurl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh\n```\n"
-        ))
+        update, rest = start.split(f"\n## What's new\n\n{self.changes}\n\n## Install\n\n", 1)
+        # Exact-tag installs from 1.1.0 and 1.2.0 can only update from this command in the notes.
+        self.assertTrue(update.startswith("## Update\n\n"))
+        self.assertIn("```sh\ncurl -q -fsS -o install.sh https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/"
+                      "scripts/install.sh && sh install.sh --update --version v1.2.3\n```", update)
+        for text in ("sh install.sh --rollback", "saves no previous release",
+                     "```sh\ncurl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update\n```"):
+            self.assertIn(text, update)
+        self.assertIn("```sh\ncurl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh\n```\n", rest)
         for label, command in (
             ("Ubuntu 24.04 or Debian 13 (x86-64)", "apt install ./rex-ox_1.2.3-1_amd64.deb"),
             ("Ubuntu 24.04 or Debian 13 (AArch64)", "apt install ./rex-ox_1.2.3-1_arm64.deb"),
@@ -2198,7 +2199,8 @@ class DraftTests(DraftFixture):
         summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("No release or draft was created", summary)
         self.assertIn("authenticate the rehearsal tag only", summary)
-        self.assertIn(f"## Release notes: Rex Ox v1.2.3\n\n## What's new\n\n{self.changes}\n\n## Install\n", summary)
+        self.assertIn("## Release notes: Rex Ox v1.2.3\n\n## Update\n", summary)
+        self.assertIn(f"\n## What's new\n\n{self.changes}\n\n## Install\n", summary)
         for name, data in self.expected.items():
             self.assertIn(f"| `{name}` | {len(data)} | `{hashlib.sha256(data).hexdigest()}` |", summary)
         self.assertNotIn("/releases?", self.queries.read_text())
@@ -2244,22 +2246,6 @@ class DraftTests(DraftFixture):
                 self.assertTrue(Path(self.env["GITHUB_OUTPUT"]).read_text().endswith("draft-ready=false\n"))
                 self.assertNotIn(self.environ, self.queries.read_text())
                 self.assertEqual(self.requests, [])
-
-    def test_refuses_drafting_while_recipient_instructions_are_pending(self):
-        self.check()
-        before = self.queries.read_bytes()
-        summary = Path(self.env["GITHUB_STEP_SUMMARY"])
-        summary.unlink()
-        with patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", None):
-            self.refused("recipient signature verification instructions replace the release notes placeholder")
-            self.assertEqual(self.queries.read_bytes(), before)
-            self.draft.finish(self.scratch, self.env | {"GITHUB_JOB": "proof-check"}, writing=False)
-        self.assertTrue(Path(self.env["GITHUB_OUTPUT"]).read_text().endswith("draft-ready=false\n"))
-        notes = summary.read_text()
-        self.assertIn("Do not publish: recipient signature verification instructions are pending", notes)
-        self.assertNotIn("### Download the installer from tagged source", notes)
-        self.assertNotIn("/releases?", self.queries.read_text())
-        self.assertEqual(self.requests, [])
 
     def test_notes_require_the_documented_install_matrix(self):
         x86 = dict(arch="x86_64", glibc="2.38", qualification=receipt.qualification("x86_64"))

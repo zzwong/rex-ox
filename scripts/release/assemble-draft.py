@@ -41,10 +41,6 @@ RECIPIENT_VERIFICATION_NOTES = (
     "#verify-a-sigstore-release-offline) to verify the manifest signature for `{tag}` and check the package "
     "against the signed digest. Keep the verified file unchanged until you install it."
 )
-RECIPIENT_VERIFICATION_PLACEHOLDER = (
-    "**Do not publish: recipient signature verification instructions are pending.** "
-    "Review `docs/releasing.md` and `scripts/install.sh` at the tag before creating a draft."
-)
 
 
 @dataclass(frozen=True)
@@ -90,29 +86,40 @@ def notes(version, commit, x86_receipt, arm_receipt, changes):
     arm_deb_package = f"rex-ox_{version}-1_arm64.deb"
     baseline_tag = receipt.load_pins("amd64")["tag"]
     tag = f"v{version}"
-    recipient_notes = (RECIPIENT_VERIFICATION_NOTES.format(tag=tag)
-                       if RECIPIENT_VERIFICATION_NOTES else RECIPIENT_VERIFICATION_PLACEHOLDER)
-    return f"""## What's new
+    recipient_notes = RECIPIENT_VERIFICATION_NOTES.format(tag=tag)
+    return f"""## Update
+
+Close `rex-gui` and `rex-tui`. In a private directory, download the installer from the `{tag}` tag and update your install to this release:
+
+```sh
+curl -q -fsS -o install.sh https://raw.githubusercontent.com/{REPO}/refs/tags/{tag}/scripts/install.sh && sh install.sh --update --version {tag}
+```
+
+This updates a one-line install or a Rex Ox `.deb` or RPM. It also moves a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. If you set `REX_OX_BIN` or `XDG_DATA_HOME` when you installed, set them the same way. If the installer reports that an exact-tag install did not finish, follow its message; only the `install-release.sh` from that install's original tag can finish it.
+
+Keep `install.sh`. For a tarball install, `sh install.sh --rollback` with the same roots switches back to the previous release offline. Moving an exact-tag install saves no previous release, so there is nothing to roll back to until the next update.
+
+Without `--version`, `--update` installs the latest release. For later updates, you can run the installer from GitHub Pages:
+
+```sh
+curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update
+```
+
+The installer needs `curl` and `jq`. It checks SHA-256, and checks the manifest signature only if Cosign is on `PATH`. Nothing authenticates the installer script you download over HTTPS, and release notes remain editable even on immutable releases.
+
+## What's new
 
 {changes}
 
 ## Install
 
-The one-line command installs the latest release, which may differ from this release. It needs `curl` and `jq`. It checks the manifest signature only if Cosign is on `PATH`. To install this exact release, use the tag-pinned command below, or verify a package first under [Verify before installing](#verify-before-installing).
+These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
+
+For a fresh install of this release, download `install.sh` as above and run `sh install.sh --version {tag}`. It installs the native package on Ubuntu, Debian and Fedora, or a per-user tarball elsewhere and with `--tarball`. The one-line command installs the latest release, which may differ from this one:
 
 ```sh
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 ```
-
-To update to this release, run this in a private directory. For a per-user install, use the original `REX_OX_BIN` and `XDG_DATA_HOME` if set. The first update from the old exact-tag installer does not save a rollback copy.
-
-```sh
-curl -q -fsS -o install.sh https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/{tag}/scripts/install.sh && sh install.sh --update --version {tag}
-```
-
-For a fresh install of this release, run the same command without `--update`. The HTTPS script is unsigned, and release notes remain editable even on immutable releases.
-
-These Linux packages contain `rex-gui` and `rex-tui`. They do not contain Rex Server.
 
 To install a system package from this release, download the matching asset and [verify it](#verify-before-installing) before running the command.
 
@@ -249,14 +256,12 @@ def admit(env, *, writing):
                 or env.get("PROOF_ATTEMPT") != env["GITHUB_RUN_ATTEMPT"]):
             raise ValueError("Draft creation requires ENABLE_BINARY_DRAFTS=true and a signed release inventory from this attempt.")
         fields(env, ("REVIEW_SHA",), DIGEST)
-        if not RECIPIENT_VERIFICATION_NOTES:
-            raise ValueError("Draft creation is blocked until reviewed recipient signature verification instructions replace the release notes placeholder.")
 
 
 def check_run(env, *, writing):
     repo_id = current_attempt(env, writing=writing)
     check_artifacts(env, signed=True, repo_id=repo_id)
-    if env["MODE"] == "release" and env.get("ENABLE_BINARY_DRAFTS") == "true" and RECIPIENT_VERIFICATION_NOTES:
+    if env["MODE"] == "release" and env.get("ENABLE_BINARY_DRAFTS") == "true":
         return draft_environment(env, writing=writing)
     return ""
 

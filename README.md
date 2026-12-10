@@ -100,14 +100,16 @@ The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian,
 
 ### Update or roll back
 
-Close both clients, then download the installer and update your existing install:
+On a tarball install made with the one-line installer, open **About Rex Ox** and choose **Check for updates**, then **Install update**. See [Update from About Rex Ox](docs/desktop-app.md#update-from-about-rex-ox).
+
+From a terminal, close both clients, then download the installer and update your existing install:
 
 ```sh
 curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
     sh install.sh --update
 ```
 
-For tarball installs, `--update` keeps the previous release. Keep `install.sh` and run `sh install.sh --rollback` to switch back offline. Use the same install roots for both commands. For system packages, use `apt` or `dnf` to roll back. See [One-line install](docs/releasing.md#one-line-install) for options and verification.
+`--update` installs the latest release, or the one you choose with `--version vX.Y.Z`. It upgrades a system package with `apt` or `dnf`; use them to roll back. For tarball installs, it keeps the previous release: keep `install.sh` and run `sh install.sh --rollback` with the same install roots to switch back offline. It also moves a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer, without a previous release to roll back to. See [One-line install](docs/releasing.md#one-line-install) for options and verification.
 
 ### Arch Linux
 
@@ -142,7 +144,7 @@ On AArch64, use `rex-ox-X.Y.Z-1.aarch64.rpm` instead when the release provides i
 
 Replace `X.Y.Z` with the release version. To upgrade, install the newer package the same way. There is no package repository yet, so check [Releases](https://github.com/zzwong/rex-ox/releases) for new versions.
 
-If your system or release has no native package, install the tarball with the release installer: see [Install a fresh tarball](docs/releasing.md#install-a-fresh-tarball). To check a package's signature before installing it, see [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline). `v1.0.0` is source only.
+If your system or release has no native package, use a per-user tarball: see [Install a fresh tarball](docs/releasing.md#install-a-fresh-tarball). To check a package's signature before installing it, see [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline). `v1.0.0` is source only.
 
 ## Build from source
 
@@ -165,6 +167,8 @@ cargo build --locked -p rex-gui -p rex-tui
 ```
 
 This builds both clients without installing them. The [build guide](docs/building.md#install-from-source) also covers installing them on your `PATH` and adding the desktop launcher.
+
+On x86-64, the [Nix recipe](packaging/nix/README.md) packages a pinned release tarball instead. Update a source or Nix install by rebuilding from a newer checkout.
 
 ## Quick start
 
