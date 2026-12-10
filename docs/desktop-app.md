@@ -203,8 +203,9 @@ limiting downloads, a stopped or failed download, not enough disk space,
 an expired check, or a release or copy that changed. Nothing is switched,
 and you can check again. If About cannot tell whether the install
 finished, it asks you to reopen the window, which reads the install again.
-If the check finds another installer working on this copy, About says
-"Another install is running on this copy."
+If another installer or update holds this copy, a check, an install or a
+version change says "Another update is running. Try again when it
+finishes."
 
 ## Startup recovery
 

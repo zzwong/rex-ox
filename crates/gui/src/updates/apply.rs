@@ -26,6 +26,7 @@ enum Reply {
     TimedOut,
     DownloadFailed,
     InsufficientSpace,
+    Busy,
     Unknown,
 }
 
@@ -132,6 +133,7 @@ fn refusal(request: Request, reply: Option<Reply>) -> Result {
                 "Not enough disk space for the update. Nothing was switched. Free some space, then check again.",
                 false,
             ),
+            Some(R::Busy) => (install::UPDATE_RUNNING, false),
             Some(R::Unknown | R::Installed { .. } | R::Selected { .. }) | None => (
                 "Couldn't confirm whether the update finished. Reopen About Rex Ox to check. Don't try the install again yet.",
                 true,
@@ -140,6 +142,8 @@ fn refusal(request: Request, reply: Option<Reply>) -> Result {
         Request::Select => match &reply {
             Some(R::Changed) => ("This copy changed. Reopen About Rex Ox to see which version is installed.", true),
             Some(R::Failed) => ("Couldn't change the installed version. Nothing was switched.", false),
+            // The helper takes the same locks for a version change as for an install.
+            Some(R::Busy) => (install::UPDATE_RUNNING, false),
             // A version change downloads nothing, so the download kinds are
             // as unexpected here as no answer.
             Some(
@@ -317,7 +321,7 @@ mod tests {
     }
 
     /// Every kind `release_apply_update.apply` returns without a status.
-    const INSTALL_LINES: [(&str, &str, bool); 10] = [
+    const INSTALL_LINES: [(&str, &str, bool); 11] = [
         (r#"{"kind": "changed"}"#, "The release or this copy changed. Reopen About Rex Ox and check again.", true),
         (r#"{"kind": "expired"}"#, "This check expired. Check again before installing.", false),
         (r#"{"kind": "canceled"}"#, "Install canceled. Rex Ox didn't switch versions.", false),
@@ -351,6 +355,7 @@ mod tests {
             "Not enough disk space for the update. Nothing was switched. Free some space, then check again.",
             false,
         ),
+        (r#"{"kind": "busy"}"#, "Another update is running. Try again when it finishes.", false),
         (
             r#"{"kind": "unknown"}"#,
             "Couldn't confirm whether the update finished. Reopen About Rex Ox to check. Don't try the install again yet.",
@@ -369,7 +374,7 @@ mod tests {
             assert!(lines.insert(line), "{json} shares its line with another reason");
         }
         // No answer, and a success whose status did not match, are unknown outcomes.
-        let unknown = INSTALL_LINES[9].1;
+        let unknown = INSTALL_LINES[10].1;
         let status = || Box::new(crate::updates::fixture_status());
         for lost in [None, Some(Reply::Installed { status: status() }), Some(Reply::Selected { status: status() })] {
             let result = refusal(Request::Install, lost);
@@ -397,6 +402,7 @@ mod tests {
         assert_eq!(
             kinds,
             [
+                "busy",
                 "canceled",
                 "changed",
                 "download_failed",
@@ -433,6 +439,9 @@ mod tests {
         let failed = refusal(Request::Select, Some(Reply::Failed));
         assert_eq!(failed.message, "Couldn't change the installed version. Nothing was switched.");
         assert!(!failed.refresh_required && !failed.changed);
+        let busy = refusal(Request::Select, Some(Reply::Busy));
+        assert_eq!(busy.message, "Another update is running. Try again when it finishes.");
+        assert!(!busy.refresh_required && !busy.changed, "nothing ran, so the status still holds");
         let unknown = "Couldn't confirm whether the installed version changed. Reopen About Rex Ox to check.";
         // A version change downloads nothing, so a download kind is no answer either.
         for lost in [None, Some(Reply::Unknown), Some(Reply::Canceled), Some(Reply::Offline), Some(Reply::Expired)] {

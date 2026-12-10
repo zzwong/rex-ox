@@ -145,7 +145,6 @@ impl Outcome {
 }
 
 const CHANGED: &str = "This copy changed. Check again when it's ready.";
-const INSTALLING: &str = "Another install is running on this copy.";
 const EXPIRED: &str = "This check has expired. Check again for a newer release.";
 const BUSY: &str = "An update check is already running.";
 const UNAVAILABLE: &str = "Couldn't check for updates. Reopen About Rex Ox and try again.";
@@ -293,7 +292,7 @@ fn checked_reply(expected: Arc<Status>, reply: install::FencedReply, retry_until
     let outcome = match result {
         ResultKind::Busy => Outcome::text(install::UPDATE_RUNNING),
         // The helper could not read a copy that another installer has locked.
-        ResultKind::Ineligible | ResultKind::Changed if status.busy() => Outcome::text(INSTALLING),
+        ResultKind::Ineligible | ResultKind::Changed if status.busy() => Outcome::text(install::UPDATE_RUNNING),
         ResultKind::Ineligible | ResultKind::Changed => Outcome::text(CHANGED),
         _ if status.check_identity() != expected.check_identity() => Outcome::text(CHANGED),
         ResultKind::Available { offer } if valid_release(&offer, &status) => {
@@ -600,6 +599,7 @@ mod tests {
             (&status, json!({"kind": "timed_out"}), "The check took too long. Try again."),
             (&status, json!({"kind": "verification_failed"}), "Couldn't verify this release. Nothing was installed."),
             (&status, json!({"kind": "changed"}), "This copy changed. Check again when it's ready."),
+            (&status, json!({"kind": "busy"}), "Another update is running. Try again when it finishes."),
             (
                 &status,
                 json!({"kind": "rate_limited", "retry_at": 0}),
@@ -649,7 +649,7 @@ mod tests {
                 serde_json::from_value(reply).unwrap_or_else(|_| panic!("{kind} has no ResultKind, so no line"))
             })
             .collect();
-        assert_eq!(named.len(), 14, "{kinds:?}");
+        assert_eq!(named.len(), 15, "{kinds:?}");
     }
 
     #[test]
@@ -662,8 +662,8 @@ mod tests {
         for field in ["identity", "path_shadowed", "running_version", "selected_version"] {
             busy[field] = serde_json::Value::Null;
         }
-        for result in [json!({"kind": "ineligible"}), json!({"kind": "changed"})] {
-            assert_eq!(line_for(&busy, result), "Another install is running on this copy.");
+        for result in [json!({"kind": "busy"}), json!({"kind": "ineligible"}), json!({"kind": "changed"})] {
+            assert_eq!(line_for(&busy, result), "Another update is running. Try again when it finishes.");
         }
         // Without the lock, the same results mean the copy itself changed.
         assert_eq!(line_for(&install::tests::report(), json!({"kind": "ineligible"})), CHANGED);
