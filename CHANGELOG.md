@@ -32,6 +32,7 @@ launch is source only; older entries describe development before that launch.
 - After **Close Session** and **Undo Close**, tabs and panes you didn't rename show the running program and folder again, such as "sh ~", instead of "Tab 2" and "Terminal".
 - Program icons in tabs, the sidebar, pane headers and **Go to Anything** look the same size. Marks with open shapes or wide wordmarks, such as Antigravity, Go and Nuxt, no longer look smaller than their neighbors, and solid square marks no longer look larger. A program's icon also keeps its size when its color artwork loads and when **Use color for tab icons** is off.
 - `rex-gui` no longer crashes when the Rex server reports a malformed activity or server start time, such as one with a non-ASCII character in its time zone offset. It ignores that time instead.
+- Running the one-line installer again over a tarball install now works like `install.sh --update`. It keeps the current release for `--rollback` and refuses an older release, instead of installing the requested release and deleting the saved previous one.
 
 ## [1.2.0] - 2026-12-09
 

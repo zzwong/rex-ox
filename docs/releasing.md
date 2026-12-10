@@ -519,9 +519,12 @@ sh install.sh --rollback
 
 Rollback checks the saved release before switching back. It deletes the
 newer release, so updating again needs a network connection. It does not
-restore settings or session state. A plain rerun still installs or
-replaces the requested release. It does not save a rollback copy when it
-replaces the selected release.
+restore settings or session state.
+
+Running the installer without `--update` over an intact tarball install
+works the same as `--update`. It keeps the selected release for rollback
+and refuses an older release. Use `--rollback` to go back. A rerun over a
+damaged install replaces it without saving a rollback copy.
 
 #### Remove a one-line tarball install
 

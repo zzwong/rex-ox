@@ -32,7 +32,11 @@ download() {
     origin=$repo/releases/download/$tag/$1
     asset_url=$origin
     for _ in 1 2 3 4; do
-        reply=$(request "$2" "$scratch/$1" "$asset_url") || break
+        reply=$(request "$2" "$scratch/$1" "$asset_url") || {
+            # curl exits 23 when it cannot write the file, usually because the disk is full.
+            [ "$?" != 23 ] || die "Could not save $1 in $temp_base. Check that it has free space."
+            break
+        }
         case $reply in
             '200 ') [ -s "$scratch/$1" ] && return 0; break ;;
             '404 ')
@@ -313,6 +317,7 @@ make_link() {
         mv -Tf -- "$link_tmp" "$1"
         link_tmp=''
     elif ! ln -sT -- "$target" "$1" 2>/dev/null; then
+        exists "$1" || die "Could not create the link at $1. Check that $dest_dir has free space."
         literal_link "$1" "$target" || die "Could not install the link at $1. Keep the existing file or choose empty install roots."
     fi
     if [ -n "$legacy_version" ] && [ ! -f "$1" ]; then die "The install link at $1 does not resolve."; fi
@@ -484,7 +489,7 @@ stage_tarball() {
         END { if (NR == 0) exit 1 }
         ' "$scratch/members" || die 'The tarball has unexpected archive entries.'
     tar -xzf "$scratch/$package" --strip-components=1 --no-same-owner --no-same-permissions \
-        -C "$prepared" || die 'Could not unpack the tarball.'
+        -C "$prepared" || die "Could not unpack the tarball into $data. Check that it has free space."
 
     desktop=$prepared/share/applications/$app.desktop
     for file in "$prepared/bin/rex-gui" "$prepared/bin/rex-tui" "$desktop" \
@@ -681,7 +686,7 @@ install_tarball() {
 rollback_tarball() {
     [ -n "$old" ] || die 'No one-line tarball install at these roots. Use your package manager to roll back a system package.'
     previous=$(previous_release) && [ -d "$store/$previous" ] && [ ! -L "$store/$previous" ] ||
-        die 'No previous tarball is available. Only --update saves the previous release.'
+        die 'No previous tarball is available. Only an update saves the previous release.'
     user_dir "$store/$previous"
     installed_tarball_ok "$previous" || die 'The previous tarball has missing or changed files. Nothing was switched.'
     output=$(versions "$store/$previous/bin") || die 'Could not run the previous tarball. Nothing was switched.'
@@ -739,6 +744,17 @@ prepare_tarball_roots() {
     lock_tarball_roots
     check_roots
     if [ -n "$owned" ] && [ -z "$legacy_version" ]; then prune_switches; fi
+    prune_stages
+}
+
+prune_stages() {
+    # Under the data root lock, a stage directory is left only by a run that was killed.
+    [ -n "$data_locked" ] || return 0
+    for stage in "$data"/.rex-ox-stage.????????; do
+        release_name "release.${stage##*.}" || continue
+        [ -d "$stage" ] && [ ! -L "$stage" ] || continue
+        rm -rf -- "$stage" || say "Could not remove the unused staging directory at $stage."
+    done
 }
 
 prune_switches() {
@@ -868,6 +884,9 @@ main() {
             fi
         elif installed_tarball_ok "$old" 2>/dev/null && installed=$(versions "$store/$old/bin" 2>/dev/null); then
             installed_version=$(reported_version "$installed")
+            # People rerun the one-line install command over existing installs. Keep the
+            # selected release for rollback and refuse an older one, as --update does.
+            mode=update
         elif [ "$mode" = update ]; then
             die 'No intact one-line tarball install at these roots. Use the same roots or run without --update.'
         fi
