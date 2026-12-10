@@ -207,7 +207,9 @@ fn a_refused_rollback_keeps_the_rollback_command() {
     click(&mut view, "recovery-previous");
     app.run_until_parked();
     assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
-    handle.update(&mut app, |view, _, _| assert!(matches!(view.previous, Previous::Finished(PREVIOUS_FAILED)))).unwrap();
+    handle
+        .update(&mut app, |view, _, _| assert!(matches!(view.previous, Previous::Finished(PREVIOUS_FAILED))))
+        .unwrap();
     let mut view = VisualTestContext::from_window(handle.into(), &app);
     view.update(|window, cx| window.draw(cx).clear(cx));
     assert!(view.debug_bounds("recovery-previous").is_none(), "a refused rollback is not offered again");
