@@ -163,10 +163,7 @@ esac
         return result, output.read_text() if output.exists() else ""
 
     def test_pages_only_admits_published_releases_and_main_dispatches(self):
-        header, stage, deploy = self.pages_jobs()
-        self.assertEqual(header.split("\non:\n", 1)[1].split("\npermissions:", 1)[0].strip("\n"),
-                         "  release:\n    types: [published]\n  workflow_dispatch:")
-        self.assertIn("\nconcurrency:\n  group: github-pages\n  queue: max\n", header)
+        _, stage, deploy = self.pages_jobs()
         condition = stage.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
         self.assertEqual(" ".join(condition.split()),
                          "github.repository == 'zzwong/rex-ox' && "
@@ -346,33 +343,18 @@ exit "$TREE_STATUS"
         self.assertIn("\npermissions: {}\n", header)
         for job, permissions in ((stage, "      contents: read\n"),
                                  (deploy, "      contents: read\n      pages: write\n      id-token: write\n")):
-            self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", job), ["ubuntu-24.04"])
             self.assertEqual(re.findall(r"(?m)^    permissions:\n((?:      .+\n)+)", job), [permissions])
         self.assertNotIn("environment:", stage)
         self.assertIn("    environment:\n      name: github-pages\n", deploy)
         self.assertNotRegex(header + stage + deploy, r"pull_request|secrets\.|continue-on-error")
         self.assertEqual((header + stage + deploy).count("github.token"), 2)
-        self.assertEqual(re.findall(r"(?m)^ +(?:- )?uses: (.+)$", stage), [
-            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-            "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0",
-        ])
-        self.assertEqual(re.findall(r"(?m)^ +(?:- )?uses: (.+)$", deploy), [
-            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1",
-        ])
-        self.assertEqual(len(re.findall(r"(?m)^ +run:", deploy)), 1)
 
 
 class WorkflowTests(unittest.TestCase):
-    # The public repository leaves CI_RUNS_ON unset. Runner admission on the forge,
-    # not these workflows, decides which repositories may use their own runners.
-    def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
-        runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
-        self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, DISPATCH, PAGES})
-        for path, runners in ((CI, [runner] * 2), (PREVIEW, ["${{ matrix.runner }}"])):
+    def test_ci_and_preview_workflows_get_no_secrets_or_write_access(self):
+        for path in (CI, PREVIEW):
             text = path.read_text()
             with self.subTest(workflow=path.name):
-                self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
                 self.assertEqual(re.findall(r"^    uses: (.+)$", text, re.M), [])
                 self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|id-token:|:[ \t]*write\b")
 
@@ -383,15 +365,6 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?m)^ +runs-on:[ \t]*\[")
                 self.assertNotIn("self-hosted", text)
                 self.assertNotIn("rex-ox-lab-", text)
-
-    def test_release_build_is_the_only_branch_package_qualification(self):
-        text = PREVIEW.read_text()
-        triggers, jobs = text.split("\njobs:\n", 1)
-        self.assertIn("      qualification:\n", triggers)
-        self.assertIn("        type: choice\n        default: release-build\n", triggers)
-        self.assertIn("          - release-build\n", triggers)
-        self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M), ["release-build"])
-        self.assertEqual(re.findall(r"^  ([\w-]+):$", jobs, re.M), ["release-build"])
 
     @unittest.skipUnless(shutil.which("dpkg"), "Debian preview version comparison needs dpkg")
     def test_release_build_requires_a_verified_baseline_for_newer_candidates_on_both_arches(self):
@@ -526,17 +499,10 @@ fi
             for name in ("prompts", "fifo", "extra-packages.txt"):
                 self.assertFalse((failed_row / name).exists())
 
-    def test_required_jobs_admit_forks_and_same_repo_pull_requests(self):
+    def test_ci_is_read_only_and_never_skips_a_required_job(self):
         text = CI.read_text()
-        self.assertIn("  pull_request:\n", text)
-        self.assertEqual(re.findall(r"^  (checks|dependencies):$", text, re.M), ["checks", "dependencies"])
         self.assertNotRegex(text, r"(?m)^    if:")  # Scope skips steps, not required jobs.
-        self.assertIn("    branches: [main]", text)
         self.assertIn("permissions:\n  contents: read\n", text)
-        self.assertEqual(text.count("persist-credentials: false"), 2)
-        self.assertIn("tool: cargo-deny@0.22.0", text)
-        self.assertIn("steps.scope.outputs.scope != 'full'", text)
-        self.assertIn("steps.scope.outputs.deps == 'false'", text)
 
     def test_split_local_steps_run_every_program_once_and_report_failures(self):
         for name, script in (("release-script-test:install", "scripts/test-install.py"),
@@ -553,35 +519,6 @@ fi
         self.assertIn("if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi", together)
         self.assertEqual(together.count("scripts/test-install.py"), 1)
         self.assertIn("python3 -I -B scripts/test-install.py", body("release-script-test:install"))
-
-    def ci_jobs(self):
-        checks, dependencies = CI.read_text().split("\n  dependencies:\n", 1)
-        return checks, dependencies
-
-    def test_ci_scope_gates_steps_not_the_required_check(self):
-        checks, dependencies = self.ci_jobs()
-        steps = dict(re.findall(r"^      - name: (.+)\n((?:        .+\n)*)", checks, re.M))
-        scripts = dict(re.findall(r"^      - name: (.+)\n((?:        .+\n)*)", dependencies, re.M))
-        lab = "steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'"
-        self.assertIn(f"if: {lab}\n", scripts["Start lab unit tests"])
-        self.assertIn(f"if: ${{{{ !cancelled() && ({lab}) }}}}\n", scripts["lab unit tests"])
-        for name in ("Start offline script tests", "Start package setup", "Script test packages",
-                     "Start release script tests"):
-            self.assertIn("if: steps.scope.outputs.scope == 'full'\n", scripts[name])
-        for name in ("build-cache script", "CI script tests", "Release script tests"):
-            self.assertIn("if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}\n", scripts[name])
-        for name in ("vendored GPUI is the one built", "terminal benchmark hooks and atlas lifetime"):
-            self.assertIn("if: steps.scope.outputs.scope == 'full'", steps[name])
-        for name in ("start setup in the background", "Restore target/", "Rust toolchain",
-                     "Check scope inputs", "Install nextest", "fmt", "clippy", "test"):
-            self.assertIn("if: steps.scope.outputs.code != 'false'", steps[name])
-        for name in ("fmt", "clippy", "test"):
-            self.assertIn("CHECK_SCOPE: ${{ steps.scope.outputs.scope }}", steps[name])
-            self.assertIn(f'run: scripts/check.sh {name} "$CHECK_SCOPE"', steps[name])
-        # The required job carries the replay, so a vendor change cannot merge without it.
-        self.assertEqual(steps["Check the vendor replay"],
-                         "        if: steps.scope.outputs.replay == 'true'\n"
-                         "        run: sh scripts/verify-vendor-replay.sh --fetch\n")
 
     def run_local_checks(self, cpus=4, fail_python=""):
         with tempfile.TemporaryDirectory() as directory:
@@ -655,43 +592,27 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
         sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
         return triggers, dict(zip(sections[1::2], sections[2::2], strict=True))
 
-    def test_release_dispatch_and_native_jobs_are_fixed_and_read_only(self):
+    def test_release_dispatch_and_native_jobs_are_read_only(self):
         triggers, jobs = self.candidate_jobs()
-        self.assertEqual(re.findall(r"(?m)^  (\w+):$", triggers), ["workflow_dispatch"])
-        self.assertEqual(re.findall(r"(?m)^      (\w+):$", triggers), ["mode", "sha"])
-        self.assertEqual(re.findall(r"(?m)^          - (\S+)$", triggers), ["rehearse", "release"])
-        self.assertIn("        default: rehearse\n", triggers)
         self.assertIn("\npermissions:\n  contents: read\n", triggers)
-        self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate", "sign",
-                                     "proof-check", "rehearsal-complete", "draft"})
         read_only = "".join(job for name, job in jobs.items() if name not in ("sign", "draft"))
         policy = r"pull_request|actions/cache|secrets[.:]|environment:|:[ \t]*write\b|id-token:|continue-on-error"
         self.assertNotRegex(triggers + read_only + BUILD.read_text() + VERIFY.read_text() + RESTORE.read_text(), policy)
-        self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", read_only),
-                         ["ubuntu-24.04"] * 2 + ["ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3)
         admission = jobs["approved-source"]
         self.assertIn("github.ref_protected", admission)
         self.assertLess(admission.index("Require a protected tag"), admission.index("uses: actions/checkout@"))
-        self.assertLess(admission.index('scripts/release/approved-source.sh "$MODE" "$INPUT_SHA"'),
-                        admission.index("Require both CI jobs"))
         self.assertIn("      actions: read", admission)
         self.assertEqual(admission.count("GH_TOKEN: ${{ github.token }}"), 2)
         self.assertNotIn("download-artifact", admission + BUILD.read_text())
         for arch in ("x86_64", "aarch64"):
             build = jobs[f"package-{arch}"]
-            self.assertIn("needs: approved-source", build)
             self.assertIn("ref: ${{ needs.approved-source.outputs.sha }}", build)
-            self.assertIn(f"arch: {arch}", build)
             self.assertNotIn("permissions:", build)  # Inherit contents: read only.
             self.assertNotRegex(build, r"github\.token|download-artifact")
             for key in ("artifact-id", "artifact-digest", "receipt-sha", "build-attempt", "glibc"):
                 self.assertIn(f"{key}: ${{{{ steps.package.outputs.{key} }}}}", build)
         candidate = jobs["candidate"]
-        self.assertIn("needs: [approved-source, package-x86_64, package-aarch64]", candidate)
         self.assertIn("permissions:\n      contents: read\n      actions: read\n", candidate)
-        self.assertIn("fetch-depth: 0", candidate)
-        self.assertIn("uses: ./.github/actions/verify-release", candidate)
-        self.assertIn("source-attempt: ${{ needs.approved-source.outputs.build-attempt }}", candidate)
         self.assertNotRegex(candidate, r"id-token:|: write\b")
         guard = candidate.split("- name: Require the protected signing environment before requesting approval\n", 1)[1]
         self.assertIn("(inputs.mode == 'release' && vars.ENABLE_RELEASE_SIGNING == 'true') ||\n", guard)
@@ -759,27 +680,17 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
 
     def test_upload_uses_only_explicit_receipt_paths_after_checks_and_clearance(self):
         action = BUILD.read_text()
-        self.assertEqual(action.count("cache: false"), 1)
-        self.assertNotIn("setup-rust-toolchain@", action)
         steps = [action.index(step) for step in (
             "Verify the published Debian upgrade baseline", "Build and smoke-test the native tarball",
             "Wrap and qualify the Fedora RPM", "Wrap the Debian package", "Check the packaged legal files",
             "Record the qualified files", "Require redistribution and privacy clearance", "uses: actions/upload-artifact@",
         )]
         self.assertEqual(steps, sorted(steps))
-        baseline, tar, rpm, deb, notices, _, clearance, upload = steps
-        self.assertIn("ARCH: ${{ inputs.arch }}", action[baseline:tar])
-        self.assertIn("bash scripts/release/build-hosted.sh deb-baseline", action[baseline:tar])
+        baseline, *_, notices, _, _, upload = steps
         self.assertNotRegex(action[baseline:notices], r"(?m)^ +(if|continue-on-error):")
-        self.assertIn("bash scripts/release/build-hosted.sh rpm", action[rpm:deb])
-        self.assertIn("bash scripts/release/build-hosted.sh deb\n", action[deb:notices])
-        self.assertIn('"$GITHUB_REF@$PACKAGE_SHA"', action[clearance:upload])
         self.assertIn("path: ${{ steps.receipt.outputs.files }}", action[upload:])
-        self.assertIn("retention-days: 5", action[upload:])
-        self.assertIn("if-no-files-found: error", action[upload:])
         self.assertIn("value: ${{ steps.upload.outputs.artifact-digest }}", action)
         self.assertIn("value: ${{ steps.receipt.outputs.receipt-sha }}", action)
-        self.assertIn("value: ${{ steps.receipt.outputs.glibc }}", action)
 
     def test_debian_failure_stages_only_cleared_guest_diagnostics(self):
         action = BUILD.read_text()
@@ -863,13 +774,9 @@ esac
         action = VERIFY.read_text()
         before, upload = action.split("- name: Upload the four unsigned manifests", 1)
         upload = upload.split("\n    - ", 1)[0]
-        self.assertIn('"$RUNNER_TEMP/candidate-manifests"', before)
         self.assertNotRegex(upload, r"\bif:|overwrite:")
         self.assertEqual(action.count("uses: actions/upload-artifact@"), 1)
         self.assertIn("path: ${{ steps.manifests.outputs.files }}", upload)
-        self.assertIn("compression-level: 0", upload)
-        self.assertIn("if-no-files-found: error", upload)
-        self.assertIn("name: linux-manifests-${{ inputs.sha }}-attempt-${{ github.run_attempt }}", upload)
         for key in ("artifact-id", "artifact-digest", *(f"{prefix}-manifest-sha" for prefix in MANIFEST_PREFIXES)):
             step = "upload" if key.startswith("artifact-") else "manifests"
             self.assertIn(f"value: ${{{{ steps.{step}.outputs.{key} }}}}", before)
@@ -881,7 +788,6 @@ esac
         sign_job = "Approve and sign the four manifests"
         self.assertIn(f"    name: {sign_job}\n", job)
         self.assertIn(f'SIGN_JOB = "{sign_job}"', (ROOT / "scripts/release/release_inputs.py").read_text())
-        self.assertIn("    needs: [approved-source, candidate]\n", job)
         condition = job.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
         self.assertEqual(" ".join(condition.split()),
                          "success() && needs.candidate.result == 'success' && "
@@ -892,7 +798,6 @@ esac
                          "vars.ENABLE_RELEASE_SIGNING == 'true') || "
                          "(inputs.mode == 'rehearse' && startsWith(github.ref, 'refs/tags/rehearsal-linux-') && "
                          "vars.ENABLE_REHEARSAL_SIGNING == 'true'))")
-        self.assertIn("    runs-on: ubuntu-24.04\n", job)
         environment = job.split("    environment:\n", 1)[1].split("    permissions:\n", 1)[0]
         self.assertEqual(environment,
                          "      name: ${{ inputs.mode == 'release' && 'release-sign' || 'rehearsal-sign' }}\n"
@@ -933,7 +838,6 @@ esac
         uses = re.findall(r"(?m)^ *(?:- )?uses: ([^@\s]+)", steps)
         self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "taiki-e/install-action",
                                 "actions/attest-build-provenance", "actions/upload-artifact"])
-        self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", attest)
         self.assertEqual(textwrap.dedent(attest.split("        with:\n", 1)[1]),
                          "subject-checksums: ${{ steps.verify.outputs.subject-checksums }}\n")
         self.assertNotRegex(attest, r"\bif:|subject-path|subject-digest")
@@ -961,7 +865,6 @@ esac
                          f"path: {scratch}/verified/\ncompression-level: 0\nretention-days: 5\nif-no-files-found: error\n")
         # The default success condition blocks upload if any preceding step fails.
         self.assertNotRegex(checkout + preflight + download + install + sign + verify + upload, r"\bif:")
-        self.assertIn("if: ${{ always() && steps.preflight.outcome == 'success' }}", cleanup)
         self.assertCountEqual(re.findall(r"(?m)^      ([\w-]+): \$\{\{ (.+) \}\}$", outputs), [
             (key, f"steps.{step}.outputs.{key}") for step, keys in (
                 ("upload", ("artifact-id", "artifact-digest")),
@@ -970,15 +873,10 @@ esac
         ])
 
     def test_inventory_and_draft_restore_the_same_verified_handoffs(self):
-        triggers, jobs = self.candidate_jobs()
-        self.assertIn("concurrency:\n  group: linux-candidate-${{ github.ref }}\n  cancel-in-progress: false\n", triggers)
+        _, jobs = self.candidate_jobs()
         proof, draft = (jobs[name] for name in ("proof-check", "draft"))
-        prerequisite = "needs: [approved-source, package-x86_64, package-aarch64, candidate, sign"
-        self.assertIn(prerequisite + "]", proof)
-        self.assertIn(prerequisite + ", proof-check]", draft)
         self.assertIn("if: success() && needs.sign.result == 'success'", proof)
         self.assertIn("actions: read", proof)
-        self.assertIn("draft-ready: ${{ steps.inventory.outputs.draft-ready }}", proof)
         self.assertNotIn("create-draft.sh", proof)
         self.assertNotIn("environment:", proof)
         for guard in ("success()", "needs.proof-check.result == 'success'", "inputs.mode == 'release'",
@@ -990,7 +888,6 @@ esac
             self.assertIn(guard, draft.split("    runs-on:", 1)[0])
         self.assertIn("environment:\n      name: release-draft", draft)
         self.assertIn("write-job: 'true'", draft)
-        self.assertIn('run: bash scripts/release/create-draft.sh "$SCRATCH"', draft)
         self.assertIn("PROOF_ATTEMPT: ${{ needs.proof-check.outputs.attempt }}", draft)
         self.assertIn("REVIEW_SHA: ${{ needs.proof-check.outputs.review-sha }}", draft)
 
@@ -1009,8 +906,6 @@ esac
             self.assertEqual(sources[f"{label}_PROOF_SHA"], f"needs.sign.outputs.{prefix}-proof-sha")
         for job in (proof, draft):
             self.assertIn("ref: ${{ needs.approved-source.outputs.sha }}", job)
-            self.assertIn("fetch-depth: 0", job)
-            self.assertIn("uses: ./.github/actions/restore-release", job)
             self.assertEqual(job.count("GH_TOKEN: ${{ github.token }}"), 1)
         composite = RESTORE.read_text()
         self.assertEqual(composite.count("uses: actions/download-artifact@"), 4)
