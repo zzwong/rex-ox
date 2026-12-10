@@ -674,8 +674,6 @@ install from known-compromised bytes.
   also enforce system dependencies.
 - The [local Nix recipe](../packaging/nix/README.md) uses a hash-pinned
   x86-64 release tarball. Releases do not include a Nix package.
-- The [local Debian wrapper](../packaging/debian/README.md#local-signed-recipe)
-  uses separate OpenSSH inputs, not the public Sigstore bundle.
 
 ## Candidate privacy checklist
 

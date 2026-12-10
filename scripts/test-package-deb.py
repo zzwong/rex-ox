@@ -1,10 +1,9 @@
-"""Check both Debian wrapping entry points with inert ELF fixtures."""
+"""Check the Debian wrapper with inert ELF fixtures."""
 
 import argparse
 from configparser import ConfigParser
 import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import platform
@@ -53,17 +52,6 @@ class PackageDebTests(unittest.TestCase):
         self.output = self.work / "out"
         self.output.mkdir()
         self.archive = self.work / f"rex-ox-{VERSION}-linux-{ARCH}.tar.gz"
-        self.manifest = self.work / "manifest.json"
-        self.signature = self.manifest.with_suffix(".json.sig")
-        self.signer = self.work / "fixture-key"
-        self.allowed_signers = self.work / "allowed-signers"
-        self.cli = [
-            SCRIPTS / "package-deb.sh", VERSION, self.archive, self.manifest,
-            self.signature, self.output, "--allowed-signers", self.allowed_signers,
-        ]
-        deb.run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "package-deb-test", "-f", self.signer)
-        pubkey = self.signer.with_suffix(".pub").read_text()
-        self.allowed_signers.write_text(f'rex-ox-release namespaces="rex-ox-release-v1" {pubkey}')
         self.commit = deb.run("git", "rev-parse", "HEAD").strip()
         self.source = self.work / "fixture.c"
         self.source.write_text("""
@@ -151,33 +139,14 @@ int main(void) {
         self.assertIn(message, result.stderr)
         self.assertEqual(list(self.output.iterdir()), [])
 
-    def sign(self, *, commit=None, arch=ARCH, floor=None, version=VERSION):
-        basename = f"rex-ox-{version}-linux-{arch}"
-        assets = [{
-            "kind": "tar", "name": f"{basename}.tar.gz",
-            "sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
-            "min_glibc": floor or self.floor,
-        }]
-        if arch == ARCH:
-            assets.append({
-                "kind": "rpm", "name": f"rex-ox-{version}-1.x86_64.rpm",
-                "sha256": "a" * 64, "min_glibc": floor or self.floor,
-            })
-        self.manifest.write_text(json.dumps({
-            "schema": 1, "product": "rex-ox", "version": version,
-            "arch": arch, "commit": commit or self.commit, "assets": assets,
-        }))
-        self.signature.unlink(missing_ok=True)
-        deb.run("ssh-keygen", "-Y", "sign", "-n", "rex-ox-release-v1", "-f",
-                self.signer, self.manifest)
+    def record(self):
+        return {"name": self.archive.name, "sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
+                "min_glibc": self.floor}
 
-    def stage_package(self):
-        args = argparse.Namespace(version=VERSION, archive=self.archive, manifest=self.manifest,
-                                  signature=self.signature, allowed_signers=self.allowed_signers)
-        commit, record = deb.signed_inputs(args)
+    def stage_package(self, record=None):
         stage = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.work)))
-        return deb.stage_package(stage, source=deb.ROOT, commit=commit, version=args.version,
-                                 archive=args.archive, record=record)
+        return deb.stage_package(stage, source=deb.ROOT, commit=self.commit, version=VERSION,
+                                 archive=self.archive, record=record or self.record())
 
     def assert_payload(self, directory, files, *, source=None):
         self.assertEqual({path.name for path in directory.iterdir()}, {"usr"})
@@ -203,16 +172,14 @@ int main(void) {
         self.assertEqual((root / copyright_file).read_bytes(),
                          files[payload_tests.LICENSE][1] + b"\n\n" + files[payload_tests.NOTICES][1])
 
-    def test_stages_exact_signed_payload(self):
+    def test_stages_exact_payload(self):
         files = self.make_archive()
-        self.sign()
         package, floor = self.stage_package()
         self.assertEqual(floor, self.floor)
         self.assert_payload(package, files)
 
     def test_stages_the_open_archive_after_path_changes(self):
         files = self.make_archive()
-        self.sign()
         original_verify = deb.verify_asset
 
         def move_archive(stream, name, record):
@@ -226,48 +193,25 @@ int main(void) {
         self.assertIs(verify.call_args.args[0], stage.call_args.args[0])
         self.assert_payload(package, files)
 
-    def test_local_cli_requires_a_signature(self):
+    def test_rejects_a_changed_tarball_or_glibc_floor(self):
         self.make_archive()
-        self.sign()
-        self.signature.unlink()
-        self.assert_rejected(self.cli, self.signature.name)
-
-    def test_rejects_inconsistent_or_unauthenticated_inputs(self):
-        self.make_archive()
-        for kwargs, message in (
-            ({"arch": "aarch64"}, "requested release"),
-            ({"version": "1.2.4"}, "requested release"),
-            ({"commit": "b" * 40}, "Check out the commit"),
-            ({"floor": "2.1"}, "measured glibc requirement"),
-        ):
-            with self.subTest(kwargs=kwargs):
-                self.sign(**kwargs)
-                with self.assertRaisesRegex(ValueError, message):
-                    self.stage_package()
-
-        self.sign()
-        self.manifest.write_text(self.manifest.read_text() + "\n")
-        with self.assertRaisesRegex(ValueError, "signature did not verify"):
-            self.stage_package()
-        self.sign()
+        with self.assertRaisesRegex(ValueError, "measured glibc requirement"):
+            self.stage_package(self.record() | {"min_glibc": "2.1"})
         with self.archive.open("ab") as archive:
             archive.write(b"extra")
         with self.assertRaisesRegex(ValueError, "digest does not match"):
-            self.stage_package()
+            self.stage_package(self.record() | {"sha256": "0" * 64})
 
     def test_rejects_missing_notice_and_unsafe_elf_paths(self):
         self.make_archive(omit=(payload_tests.NOTICES,))
-        self.sign()
         with self.assertRaisesRegex(ValueError, "archive is missing"):
             self.stage_package()
 
         self.make_archive(extra_flags=("-Wl,--dynamic-linker=/wrong/loader",))
-        self.sign()
         with self.assertRaisesRegex(ValueError, "unexpected ELF interpreter"):
             self.stage_package()
 
         self.make_archive(extra_flags=("-Wl,-rpath,/fixture/build/lib",))
-        self.sign()
         with self.assertRaisesRegex(ValueError, "build-machine library paths"):
             self.stage_package()
 
@@ -451,21 +395,8 @@ int main(void) {
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in DEB_TOOLS),
                          "needs dpkg, dpkg-deb and dpkg-shlibdeps")
-    def test_builds_and_inspects_root_owned_deb(self):
-        files = self.make_archive(zlib=True)
-        self.sign()
-        deb.run(*self.cli)
-        package = self.output / PACKAGE
-        self.inspect_package(package, files)
-        self.assert_no_overwrite(package, self.cli)
-
-    @unittest.skipUnless(all(shutil.which(tool) for tool in DEB_TOOLS),
-                         "needs dpkg, dpkg-deb and dpkg-shlibdeps")
     def test_does_not_publish_a_partial_deb(self):
         self.make_archive()
-        self.sign()
-        args = argparse.Namespace(version=VERSION, archive=self.archive, manifest=self.manifest,
-                                  signature=self.signature, allowed_signers=self.allowed_signers, output=self.output)
         real_run = deb.run
 
         def fail_build(*command, **kwargs):
@@ -479,12 +410,13 @@ int main(void) {
 
         with patch.object(deb, "run", side_effect=fail_build):
             with self.assertRaises(subprocess.CalledProcessError):
-                deb.build(args)
+                deb.wrap(source=deb.ROOT, commit=self.commit, version=VERSION, archive=self.archive,
+                         record=self.record(), output=self.output)
         self.assertEqual(list(self.output.iterdir()), [])
 
     @unittest.skipUnless(NOBLE_AMD64 and all(shutil.which(tool) for tool in DEB_TOOLS),
                          "needs native Ubuntu 24.04 amd64 and Debian packaging tools")
-    def test_candidate_and_signed_cli_wrap_identical_trees_from_producer(self):
+    def test_candidate_cli_wraps_root_owned_deb_from_producer(self):
         files = self.make_archive(zlib=True)
         checkout, commit = self.producing_checkout()
         candidate_cli = self.candidate_cli(checkout, commit)
@@ -493,20 +425,6 @@ int main(void) {
         candidate_tree = self.inspect_package(candidate_deb, files, source=(checkout, commit))
         self.assertIn(b"\n Producing checkout.\n", candidate_tree[Path("control/control")][1])
         self.assert_no_overwrite(candidate_deb, candidate_cli)
-
-        # Run the signed CLI in the producer checkout, without changing the wrapper checkout.
-        scripts = checkout / "scripts"
-        scripts.mkdir()
-        for name in ("package-deb.sh", "package_deb.py", "release_manifest.py", "release_payload.py", "release_verify.py"):
-            shutil.copy2(SCRIPTS / name, scripts / name)
-        signed_out = self.work / "signed-out"
-        signed_out.mkdir()
-        self.sign(commit=commit)
-        signed_cli = [scripts / "package-deb.sh", VERSION, self.archive, self.manifest,
-                      self.signature, signed_out, "--allowed-signers", self.allowed_signers]
-        deb.run(*signed_cli)
-        signed_tree = self.inspect_package(signed_out / PACKAGE, files, source=(checkout, commit))
-        self.assertEqual(candidate_tree, signed_tree)
 
 
 if __name__ == "__main__":

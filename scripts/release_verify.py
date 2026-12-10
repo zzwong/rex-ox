@@ -3,19 +3,12 @@
 import hashlib
 import json
 import os
-from pathlib import Path
-import shutil
 import stat
-import subprocess
-import tempfile
 
-from release_manifest import MAX_BYTES, parse_manifest
+from release_manifest import MAX_BYTES
 from release_payload import CHUNK_BYTES, MAX_ARCHIVE_BYTES
 
 
-SIGNER = "rex-ox-release"
-NAMESPACE = "rex-ox-release-v1"
-MAX_SIGNATURE_BYTES = 4096
 MAX_BUNDLE_BYTES = 128 * 1024
 MAX_TRUSTED_ROOT_BYTES = 256 * 1024
 BUNDLE_TYPE = "application/vnd.dev.sigstore.bundle.v0.3+json"
@@ -42,28 +35,6 @@ def _read_bounded(path, limit, label):
     if not 0 < len(data) <= limit:
         raise ValueError(f"The release {label} is empty or exceeds its size limit.")
     return data
-
-
-def verify_manifest(manifest, signature, allowed_signers, *, version, arch):
-    """Verify the exact manifest bytes, then check the requested release and target."""
-    ssh_keygen = shutil.which("ssh-keygen")
-    if ssh_keygen is None:
-        raise ValueError("Release verification needs OpenSSH ssh-keygen with SSH signature support.")
-    data = _read_bounded(manifest, MAX_BYTES, "manifest")
-    signed = _read_bounded(signature, MAX_SIGNATURE_BYTES, "signature")
-
-    # Give OpenSSH the same bounded signature bytes even for mutable local inputs.
-    with tempfile.TemporaryDirectory(prefix="rex-ox-signature-", dir=SNAPSHOT_BASE) as tmp:
-        checked_signature = Path(tmp) / "manifest.sig"
-        checked_signature.write_bytes(signed)
-        result = subprocess.run(
-            [ssh_keygen, "-Y", "verify", "-f", allowed_signers, "-I", SIGNER,
-             "-n", NAMESPACE, "-s", checked_signature],
-            input=data, capture_output=True, env={"LC_ALL": "C"},
-        )
-    if result.returncode:
-        raise ValueError("The release manifest signature did not verify with the trusted signers.")
-    return parse_manifest(data, version=version, arch=arch)
 
 
 def _json_object(data, message):
