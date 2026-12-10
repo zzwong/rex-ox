@@ -1259,7 +1259,15 @@ pub(crate) fn parse_rfc3339(s: &str) -> Option<SystemTime> {
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
         return None;
     }
-    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    // Byte checks keep every slice on a character boundary, so malformed
+    // input returns None instead of panicking.
+    let num = |r: std::ops::Range<usize>| {
+        let field = s.get(r)?;
+        if !field.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        field.parse::<i64>().ok()
+    };
     let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
     let mut rest = &s[19..];
@@ -1275,11 +1283,21 @@ pub(crate) fn parse_rfc3339(s: &str) -> Option<SystemTime> {
     }
     let offset = match rest {
         "Z" | "z" => 0,
-        o if o.len() == 6 && matches!(&o[..1], "+" | "-") => {
-            let sign = if o.starts_with('-') { -1 } else { 1 };
-            sign * (o[1..3].parse::<i64>().ok()? * 3600 + o[4..6].parse::<i64>().ok()? * 60)
+        o => {
+            let &[sign, h1, h2, b':', m1, m2] = o.as_bytes() else {
+                return None;
+            };
+            if ![h1, h2, m1, m2].iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let digit = |c: u8| i64::from(c - b'0');
+            let sign = match sign {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            sign * ((digit(h1) * 10 + digit(h2)) * 3600 + (digit(m1) * 10 + digit(m2)) * 60)
         }
-        _ => return None,
     };
     // Days from the civil date, after Howard Hinnant's algorithm.
     let y = if mo <= 2 { y - 1 } else { y };
@@ -1716,8 +1734,33 @@ mod tests {
         assert_eq!(at("2026-10-03T12:00:00Z"), Some(1_791_028_800_000));
         assert_eq!(at("2026-10-03T12:00:00.25Z"), Some(1_791_028_800_250));
         assert_eq!(at("2026-10-03T14:00:00+02:00"), Some(1_791_028_800_000));
+        assert_eq!(at("2026-10-03T06:30:00-05:30"), Some(1_791_028_800_000));
+        assert_eq!(at("2026-10-03t12:00:00.1234567891z"), Some(1_791_028_800_123));
         assert!(at("2026-02-28T23:59:59Z").is_some());
         assert_eq!(at("yesterday"), None);
+    }
+
+    #[test]
+    fn malformed_timestamps_return_none_without_panicking() {
+        for s in [
+            "2026-12-01T09:30:00+0é00",
+            "2026-12-01T09:30:00é0:00",
+            "2026-12-01T09:30:00+05:é0",
+            "2026-12-01T09:30:00+05:3é",
+            "2026-12-01T09:30:00.é5Z",
+            "2026-12-01T09:30:00.25éZ",
+            "2026-12-01T09:30:00.Z",
+            "2026-12-01T09:30:00+05-30",
+            "2026-12-01T09:30:00++5:00",
+            "2026-12-01T09:30:00+0500",
+            "2026-12-01T09:30:00",
+            "2026-é1-01T09:30:00Z",
+            "2026-+1-01T09:30:00Z",
+            "2026-12-01T09:30:0éZ",
+            "2026-12-01T09:30:00😀",
+        ] {
+            assert_eq!(parse_rfc3339(s), None, "{s}");
+        }
     }
 
     #[test]

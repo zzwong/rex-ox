@@ -21,6 +21,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- `rex-gui` no longer crashes when the Rex server reports a malformed activity or server start time, such as one with a non-ASCII character in its time zone offset. It ignores that time instead.
 - Hovering a tab's close button, in the toolbar or the sidebar, now turns it red like a pane's **Close** button. The **Close?** confirmation is unchanged.
 - Program icons in tabs, the sidebar, pane headers and **Go to Anything** look the same size. Marks with open shapes or wide wordmarks, such as Antigravity, Go and Nuxt, no longer look smaller than their neighbors, and solid square marks no longer look larger. A program's icon also keeps its size when its color artwork loads and when **Use color for tab icons** is off.
 
