@@ -13,6 +13,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+from types import ModuleType
 import unittest
 from unittest.mock import patch
 
@@ -82,6 +83,18 @@ class ReviewWindow:
         return datetime(2027, 5, 31, tzinfo=tz)
 
 
+def load_installer(path):
+    raw = path.read_bytes()
+    marker, end = b"\n# REX_OX_INSTALL_CODE\n", b"\nREX_OX_INSTALL_PYTHON\n"
+    if raw.count(marker) != 1 or raw.count(end) != 1 or not raw.endswith(end):
+        raise ValueError("Expected the published installer code markers.")
+    code = raw.split(marker, 1)[1].removesuffix(end)
+    module = ModuleType("_rex_ox_test_installer")
+    with patch.dict(sys.modules):
+        exec(compile(code, "<release installer>", "exec"), module.__dict__)
+    return module
+
+
 class BootstrapTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory(
@@ -89,9 +102,7 @@ class BootstrapTests(unittest.TestCase):
         self.installer = SCRIPTS / "install-release.sh"
 
     def load_installer(self):
-        load = runpy.run_path(SCRIPTS / "release/test-rehearsal-bootstrap.py")["load_installer"]
-        with patch.dict(sys.modules):
-            return load(self.installer.read_bytes())
+        return load_installer(self.installer)
 
     def test_reproducible_committed_bytes_and_no_output_clobber(self):
         command = [sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", "--production"]

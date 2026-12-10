@@ -362,21 +362,8 @@ this suite. To run one case, pass its unittest name:
 scripts/check.sh release-proof ReleaseProofTests.test_offline_asset_command
 ```
 
-To test a locally built tarball on AArch64 Linux, use the same
-prerequisites except `cc` and `dpkg-deb`, with the pinned AArch64 Cosign
-(`cosign-linux-arm64`) on `PATH`. The same command works on x86-64 Linux
-for a locally built x86-64 tarball. Pass the tarball and the full source
-commit used to build it:
-
-```sh
-python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT
-```
-
-The check writes and signs a test manifest for the tarball with a test key.
-It verifies and enrolls the tarball offline, then runs `--version` on both
-installed clients. It does not measure the minimum glibc version the
-tarball needs. The x86-64 suite checks AArch64 asset selection without
-running AArch64 clients.
+The x86-64 suite checks AArch64 asset selection without running AArch64
+clients.
 
 Run `scripts/check.sh release-proof-historical` on x86-64 Linux to test
 migration of an existing v1 tarball install. You need Git and a checkout

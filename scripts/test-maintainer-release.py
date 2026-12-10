@@ -2250,6 +2250,9 @@ class DraftTests(DraftFixture):
     def test_rehearsal_records_inventory_and_refuses_the_write_entrypoint(self):
         self.stage_handoffs("rehearse", "rehearsal-linux-007")
         self.draft.finish(self.scratch, self.env, writing=False)
+        outputs = Path(self.env["GITHUB_OUTPUT"]).read_text().splitlines()
+        self.assertIn(f"attempt={self.env['GITHUB_RUN_ATTEMPT']}", outputs)
+        self.assertIn("draft-ready=false", outputs)
         summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("No release or draft was created", summary)
         self.assertIn("authenticate the rehearsal tag only", summary)
@@ -2378,7 +2381,10 @@ class DraftTests(DraftFixture):
             (self.jobs, {"jobs": jobs[:-1], "total_count": len(jobs) - 1},
              "All release prerequisites must pass on this attempt"),
             (self.jobs, {"jobs": [job | {"name": "Approve and sign the three manifests"}
-                                  if job["name"] == "Approve and sign the four manifests" else job for job in jobs]},
+                                  if job["name"] == self.inputs.SIGN_JOB else job for job in jobs]},
+             "All release prerequisites must pass on this attempt"),
+            (self.jobs, {"jobs": [job | {"conclusion": "skipped"}
+                                  if job["name"] == self.inputs.SIGN_JOB else job for job in jobs]},
              "All release prerequisites must pass on this attempt"),
             (self.ci, {"run_attempt": 5}, "The admitted tag CI run and attempt must still be current and successful"),
             (self.environ, {"can_admins_bypass": True}, "Check that release-draft requires one user reviewer, blocks admin bypass"),

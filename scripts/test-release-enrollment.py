@@ -2214,9 +2214,8 @@ class ProductionEnrollmentTests(unittest.TestCase):
             return install_status.inspect(stream.fileno(), rescue_digest=self.pins, **inputs)
 
     def test_committed_installer_refuses_mismatched_enrollment(self):
-        load = runpy.run_path(SCRIPTS / "release/test-rehearsal-bootstrap.py")["load_installer"]
-        with patch.dict(sys.modules):
-            installer = load((SCRIPTS / "install-release.sh").read_bytes())
+        load_installer = runpy.run_path(SCRIPTS / "test-release-bootstrap.py")["load_installer"]
+        installer = load_installer(SCRIPTS / "install-release.sh")
         with self.managed.open():
             self.prepare()
             prepared = enrollment.read_optional(self.managed, enrollment.PREPARATION)
