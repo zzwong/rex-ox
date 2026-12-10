@@ -1891,6 +1891,18 @@ mod tests {
             .unwrap();
         assert!(lists_commands(&mut app, handle));
 
+        // A status this window can't trust has no buttons left to press.
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_unconfirmed_status(true));
+        handle
+            .update(&mut app, |about, _, cx| {
+                about.refresh_required = true;
+                cx.notify();
+            })
+            .unwrap();
+        assert!(shown(&mut app, handle).1.is_empty());
+        assert!(lists_commands(&mut app, handle));
+
         // A refused version change leaves the buttons, which may fail again.
         let mut app = TestAppContext::single();
         let handle = about_with(&mut app, updates::fixture_unconfirmed_status(true));

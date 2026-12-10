@@ -1014,7 +1014,9 @@ impl Status {
             return Some(NoticeMethod::InApp);
         }
         if self.needs_restart() || self.can_keep() || self.interrupted().is_some() {
-            let installed = self.selected_version().filter(|_| self.needs_restart()).and_then(version);
+            // Of these three, only the copy that waits for a restart reports a
+            // selected version its client does not run.
+            let installed = self.selected_version().and_then(version);
             return Some(NoticeMethod::FinishFirst { installed });
         }
         self.kind.notice_method(self.from_repository, |kind| notice_method::has_command(kind, self.from_repository))
