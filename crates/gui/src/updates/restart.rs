@@ -422,7 +422,7 @@ fn recovery_window(message: &'static str, command: Option<(String, bool)>, previ
     }
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
-    // Leave room for a two-line result line under the buttons' row.
+    // The height leaves room for a two-line result line, which appears after a click.
     let height = if command.as_ref().is_some_and(|(_, installer)| *installer) { 390. } else { 270. };
     Application::with_platform(platform).run(move |cx| {
         let open = cx.open_window_sync(
