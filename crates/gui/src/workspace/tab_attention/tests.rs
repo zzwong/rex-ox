@@ -35,7 +35,7 @@ fn tab_attention_resolves_only_targets_in_the_current_view() {
 }
 
 fn with_tab_attention(remove_report: bool, test: impl FnOnce(&mut ShownTabAttention, &std::path::Path)) {
-    let dir = tempfile::Builder::new().prefix("rex-ox-447-").tempdir().unwrap();
+    let dir = tempfile::Builder::new().prefix("rex-ox-tab-attention-").tempdir().unwrap();
     let path = dir.path().join("attention.json");
     let view = tab_attention_view();
     let mut activity = Activity::default();
@@ -61,6 +61,8 @@ fn with_tab_attention(remove_report: bool, test: impl FnOnce(&mut ShownTabAttent
         hold: &mut UnreadHold::default(),
     };
     test(&mut state, &path);
+    // Saves run on the store's writer thread and recreate the directory, so it must finish before `dir` is removed.
+    state.store.wait_saved();
     assert_eq!(view, tab_attention_view());
 }
 
