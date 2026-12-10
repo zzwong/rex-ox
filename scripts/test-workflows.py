@@ -503,6 +503,8 @@ fi
         text = CI.read_text()
         self.assertNotRegex(text, r"(?m)^    if:")  # Scope skips steps, not required jobs.
         self.assertIn("permissions:\n  contents: read\n", text)
+        # The required job carries the replay, so a vendor change cannot merge without it.
+        self.assertIn("run: sh scripts/verify-vendor-replay.sh --fetch\n", text)
 
     def test_split_local_steps_run_every_program_once_and_report_failures(self):
         for name, script in (("release-script-test:install", "scripts/test-install.py"),
