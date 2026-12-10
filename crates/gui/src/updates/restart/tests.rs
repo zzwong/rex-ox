@@ -148,7 +148,9 @@ fn the_restart_request_carries_whether_the_update_is_unconfirmed() {
         assert_eq!(sent.rollback.is_some(), unconfirmed, "only an unconfirmed update has a rollback to offer");
     }
     // A request without the field is refused, not read as a confirmed selection.
-    assert!(serde_json::from_str::<Request<Identity>>(r#"{"expected": null, "image": null, "rollback": null}"#).is_err());
+    assert!(
+        serde_json::from_str::<Request<Identity>>(r#"{"expected": null, "image": null, "rollback": null}"#).is_err()
+    );
 }
 
 #[::core::prelude::v1::test]

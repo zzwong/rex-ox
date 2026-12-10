@@ -128,7 +128,10 @@ impl AboutWindow {
         // result this one already showed.
         cx.on_release(|about, cx| about.writer.update(cx, |writer, cx| writer.forget_result(cx))).detach();
         let (seen_result, mutation_message) = writer.update(cx, |writer, _| {
-            writer.result_for_new_window().map(|finished| (finished.serial, finished.message.clone())).unwrap_or_default()
+            writer
+                .result_for_new_window()
+                .map(|finished| (finished.serial, finished.message.clone()))
+                .unwrap_or_default()
         });
         let running = writer.read(cx).running().map(|job| job.status().clone());
         let (install, task) = match running {
@@ -1788,7 +1791,11 @@ mod tests {
                 assert!(matches!(about.outcome, Some(updates::Outcome::Available(_))));
 
                 about.outcome = None;
-                about.writer.update(cx, |writer, cx| writer.hold_install("1.2.5", status, cx)).map(std::mem::forget).unwrap();
+                about
+                    .writer
+                    .update(cx, |writer, cx| writer.hold_install("1.2.5", status, cx))
+                    .map(std::mem::forget)
+                    .unwrap();
                 about.check_when_ready(window, cx);
                 assert!(about.check.is_none(), "an install is running");
             })

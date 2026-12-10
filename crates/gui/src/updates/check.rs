@@ -612,7 +612,9 @@ mod tests {
         // A copy that stopped being eligible changed, as far as the user can tell.
         assert_eq!(line_for(&status, json!({"kind": "ineligible"})), CHANGED);
         // A success the reply does not bear out is not a release Rex Ox verified.
-        for unproven in [json!({"kind": "current", "tag": "v9.9.9"}), json!({"kind": "available", "offer": stale_offer})] {
+        for unproven in
+            [json!({"kind": "current", "tag": "v9.9.9"}), json!({"kind": "available", "offer": stale_offer})]
+        {
             assert_eq!(line_for(&status, unproven.clone()), FAILED, "{unproven}");
         }
     }

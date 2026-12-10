@@ -356,8 +356,7 @@ pub(crate) mod tests {
         ) -> Result<Held, &'static str> {
             let (progress, records) = mpsc::unbounded();
             let (finish, finished) = std::sync::mpsc::channel();
-            let work =
-                Work::Install { version: version.into(), progress: None, cancel: CancelInstall::new().unwrap() };
+            let work = Work::Install { version: version.into(), progress: None, cancel: CancelInstall::new().unwrap() };
             self.start(status, work, Some(records), apply::Result::lost, INSTALL_UNSTARTED, cx, move |deliver| {
                 if let Ok(result) = finished.recv() {
                     deliver(result);
@@ -372,11 +371,19 @@ pub(crate) mod tests {
             cx: &mut Context<Self>,
         ) -> Result<std::sync::mpsc::Sender<apply::Result>, &'static str> {
             let (finish, finished) = std::sync::mpsc::channel();
-            self.start(status, Work::Select, None, apply::Result::lost_selection, SELECT_UNSTARTED, cx, move |deliver| {
-                if let Ok(result) = finished.recv() {
-                    deliver(result);
-                }
-            })?;
+            self.start(
+                status,
+                Work::Select,
+                None,
+                apply::Result::lost_selection,
+                SELECT_UNSTARTED,
+                cx,
+                move |deliver| {
+                    if let Ok(result) = finished.recv() {
+                        deliver(result);
+                    }
+                },
+            )?;
             Ok(finish)
         }
 
@@ -424,7 +431,10 @@ pub(crate) mod tests {
             "Downloading version 1.2.5… 3 of 48 MB"
         );
         assert_eq!(install_line("1.2.5", at(Phase::Downloading, 2_600_000, None)), "Downloading version 1.2.5… 3 MB");
-        assert_eq!(install_line("1.2.5", at(Phase::Verifying, 48_200_000, Some(48_200_000))), "Verifying version 1.2.5…");
+        assert_eq!(
+            install_line("1.2.5", at(Phase::Verifying, 48_200_000, Some(48_200_000))),
+            "Verifying version 1.2.5…"
+        );
         assert_eq!(install_line("1.2.5", at(Phase::Switching, 0, None)), "Installing version 1.2.5…");
     }
 
@@ -556,7 +566,11 @@ pub(crate) mod tests {
         held.finish.send(apply::Result::fixture_refusal(r#"{"kind": "download_failed"}"#)).unwrap();
         settle(app, &writer);
         writer.update(app, |writer, cx| {
-            assert!(writer.result_for_new_window().is_some_and(|finished| finished.message.starts_with("Couldn't download")));
+            assert!(
+                writer
+                    .result_for_new_window()
+                    .is_some_and(|finished| finished.message.starts_with("Couldn't download"))
+            );
             writer.forget_result(cx);
             assert!(writer.finished().is_none());
         });

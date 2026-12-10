@@ -348,7 +348,11 @@ fn install_update_hands_the_release_to_about_without_dismissing_it() {
         fs::write(&stamp, old.as_millis().to_string()).unwrap();
         advance(app, DAY);
         assert_eq!(feed.requests(), 2);
-        assert_eq!(shown(app).map(|card| card.version).as_deref(), Some("99.0.1"), "the next daily check offers it again");
+        assert_eq!(
+            shown(app).map(|card| card.version).as_deref(),
+            Some("99.0.1"),
+            "the next daily check offers it again"
+        );
     });
 }
 
@@ -360,7 +364,10 @@ fn install_update_opens_about_and_returns_focus_to_the_workspace() {
         |handle, view| {
             let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
             let about_windows = |cx: &App| {
-                cx.windows().into_iter().filter(|window| window.downcast::<crate::about::AboutWindow>().is_some()).count()
+                cx.windows()
+                    .into_iter()
+                    .filter(|window| window.downcast::<crate::about::AboutWindow>().is_some())
+                    .count()
             };
             view.update(|window, cx| {
                 install(false, rt.handle(), cx);
@@ -447,21 +454,27 @@ fn the_keep_reminder_shows_ahead_of_an_offer_until_the_update_is_settled() {
             assert_eq!((Action::About.label(), Action::About.id()), ("About Rex Ox…", "update-notice-about"));
             view.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                for (action, version) in [(Action::Install, "99.0.1"), (Action::WhatsNew, "99.0.1"), (Action::About, "99.0.1")] {
+                for (action, version) in
+                    [(Action::Install, "99.0.1"), (Action::WhatsNew, "99.0.1"), (Action::About, "99.0.1")]
+                {
                     assert!(!dispatch(handle.into(), action, version, cx), "{action:?} belongs to the hidden offer");
                 }
                 assert!(dispatch(handle.into(), Action::About, "1.2.3", cx));
             });
-            assert!(view.debug_bounds(Action::Install.id()).is_none() && view.debug_bounds(Action::About.id()).is_some());
+            assert!(
+                view.debug_bounds(Action::Install.id()).is_none() && view.debug_bounds(Action::About.id()).is_some()
+            );
             assert_eq!(shown(view), reminder, "the reminder stays until About is showing");
 
             // Keeping the version or going back answers the reminder; the offer was only waiting.
             view.update(|_, cx| settled(Some("99.0.1"), cx));
             assert_eq!(shown(view), reminder, "an install result is not an answer to the reminder");
             remind(view);
-            view.update(|_, cx| controller(cx).unwrap().update(cx, |notice, _| {
-                notice.offer = Some(Available::new(release_at(None), NoticeMethod::InApp, SystemTime::now()));
-            }));
+            view.update(|_, cx| {
+                controller(cx).unwrap().update(cx, |notice, _| {
+                    notice.offer = Some(Available::new(release_at(None), NoticeMethod::InApp, SystemTime::now()));
+                })
+            });
             view.update(|_, cx| settled(None, cx));
             assert_eq!(shown(view).map(|card| card.0).as_deref(), Some("Rex Ox 99.0.1 is available."));
 
@@ -521,10 +534,13 @@ fn an_offer_waits_while_an_install_runs_and_leaves_once_it_is_installed() {
                     notice.owner = Some(handle.into());
                 });
             });
-            let offered = |view: &mut VisualTestContext| view.update(|_, cx| card(handle.into(), cx).map(|card| card.version));
+            let offered =
+                |view: &mut VisualTestContext| view.update(|_, cx| card(handle.into(), cx).map(|card| card.version));
             let toast = |view: &mut VisualTestContext| {
                 view.run_until_parked();
-                handle.update(view, |ws, _, _| ws.toast.take().map(|toast| (toast.text.to_string(), toast.danger))).unwrap()
+                handle
+                    .update(view, |ws, _, _| ws.toast.take().map(|toast| (toast.text.to_string(), toast.danger)))
+                    .unwrap()
             };
             let writer = view.update(|_, cx| writer::writer(cx));
             let status = Arc::new(fixture_status());

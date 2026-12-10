@@ -56,7 +56,8 @@ pub(crate) fn fixture_unconfirmed_status(can_roll_back: bool) -> Status {
     value["reason"] = serde_json::json!("unconfirmed_generation");
     value["pending"] = serde_json::json!("unconfirmed");
     value["capabilities"]["update"] = serde_json::json!(false);
-    value["actions"] = if can_roll_back { serde_json::json!(["--confirm", "--rollback"]) } else { serde_json::json!(["--confirm"]) };
+    value["actions"] =
+        if can_roll_back { serde_json::json!(["--confirm", "--rollback"]) } else { serde_json::json!(["--confirm"]) };
     install::tests::decode(value.to_string().as_bytes()).unwrap()
 }
 
