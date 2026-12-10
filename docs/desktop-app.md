@@ -1504,8 +1504,8 @@ does not support opt-in emboldening or slant for missing styles.
 (`bold_bright`: `off`, `always`, `light_themes` or `dark_themes`, **Off** by
 default), draws bold text in one of the eight standard ANSI colors in the
 matching bright color. Many programs print bold text this way and expect the
-terminal to brighten it. **Light themes** and **Dark themes** apply only
-while the window uses its light or dark theme. Text in the default color, a
+terminal to brighten it. **For light themes** and **For dark themes** apply
+only while the window uses its light or dark theme. Text in the default color, a
 bright color, a 256-color index above 15 or a direct color keeps its color,
 and bold text stays bold. A program that changes a bright color with OSC 4
 gets its own color. `rex-tui` draws through the outer terminal and has no

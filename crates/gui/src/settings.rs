@@ -712,8 +712,8 @@ str_enum! {
         #[default]
         Off => ("off", "Off"),
         Always => ("always", "Always"),
-        LightThemes => ("light_themes", "Light themes"),
-        DarkThemes => ("dark_themes", "Dark themes"),
+        LightThemes => ("light_themes", "For light themes"),
+        DarkThemes => ("dark_themes", "For dark themes"),
     }
 }
 
