@@ -242,12 +242,6 @@ candidate, a failed build can leave Debian failure logs in
 If the baseline download or verification fails, the build stops. The
 workflow does not fall back to a baseline built from source.
 
-The receipts and manifests keep their v1 formats. Both candidate receipts
-now require a tarball, RPM, `.deb` and Debian qualification record. The
-arm64 `.deb` uses its own Debian manifest. The AArch64 RPM uses the
-AArch64 tarball manifest, which now lists both packages. The workflow
-checks that each Debian manifest names the SHA-256 of the matching tarball.
-
 ## Publish a signed binary release
 
 Use a new exact version tag on the reviewed commit on protected `main`.
@@ -450,6 +444,18 @@ Do not retry a write with an unknown outcome. Do not rerun against the
 draft, replace assets, delete it or publish it. Hold the draft for
 investigation. Use a new version if needed. The workflow serializes runs
 for one tag, but that does not prevent writes outside the workflow.
+
+### If a published release is bad
+
+Do not delete or reuse its tag. Mark the last good release as latest. If
+the package repositories serve the bad release, add an entry with its
+`tag` and the current UTC time as `withdrawn_at` to `withdrawn` in
+`scripts/repo/config.json`. Never remove an entry. After that change
+merges, dispatch **Publish installer to GitHub Pages** on `main` and
+approve it. Check that neither the latest release nor the package indexes
+offer the bad release. Machines that have it keep it: tarball users with a
+previous release can run `sh install.sh --rollback`, and package users
+downgrade with their package manager. Fix forward with a new version.
 
 ## Package repositories
 
@@ -853,19 +859,27 @@ you publish it, and change the steps if they do not.
 
 ## Installing a binary release
 
+There are four ways to install a release:
+
+- The one-line installer, which picks the native `.deb` or RPM on
+  Ubuntu, Debian and Fedora.
+- A per-user tarball from the same installer.
+- The signed APT and DNF repositories, once the
+  [package repositories](#package-repositories) are published.
+- A [source build](building.md#install-from-source) or the
+  [Nix recipe](../packaging/nix/README.md), which you rebuild to update.
+
 ### One-line install
 
 The [README installer](../README.md#install) needs `curl` and `jq`. It
 installs the latest release, or the exact tag you pass with
-`sh -s -- --version vX.Y.Z` in place of `sh`. On Ubuntu, Debian and
-Fedora, the installer selects the native package. For AArch64 releases
-through `v1.1.0` without that package, a plain install falls back to a
-per-user tarball. Pass `--tarball` to choose a per-user install. Fedora
-Atomic uses a tarball by default. Tarball installs need the runtime
-libraries listed below. If both installed clients match the requested
-version, the installer skips the package download. A system package
-install leaves per-user files in place and warns if they take precedence
-on `PATH`.
+`sh -s -- --version vX.Y.Z` in place of `sh`. Pass `--tarball` to choose
+a per-user install. Fedora Atomic, other distributions and AArch64
+releases through `v1.1.0` get a tarball by default. Tarball installs need
+the runtime libraries listed below. If both installed clients match the
+requested version, the installer skips the package download. A system
+package install leaves per-user files in place and warns if they take
+precedence on `PATH`.
 
 You trust the one-line script you download and run. It checks SHA-256
 for every package it downloads. Without `cosign` on `PATH`, SHA-256 checks
@@ -875,19 +889,21 @@ verification fails or Cosign does not support the required options.
 
 #### Update or roll back a one-line install
 
-Close both clients. Download the installer and run it with `--update`:
+On a tarball install, **About Rex Ox** can run the update for you; see
+[Update from About Rex Ox](desktop-app.md#update-from-about-rex-ox).
+From a terminal, close both clients. Download the installer and run it
+with `--update`:
 
 ```sh
 curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
     sh install.sh --update
 ```
 
-`--update` needs an existing install. It selects the latest release by
-default. Add `--version vX.Y.Z` to choose a specific newer release. For an
-`apt` or `dnf` install, it downloads and verifies the newer package, then
-asks the package manager to upgrade the installed package. If the release
-has no native package for your system, `--update` stops. Use the package
-manager to roll back a system package.
+`--update` needs an existing install. It selects the latest release, or
+the newer release you choose with `--version vX.Y.Z`. For an `apt` or
+`dnf` install, it verifies the newer package and asks the package manager
+to upgrade, and stops if the release has no native package for your
+system. Use the package manager to roll back a system package.
 
 For tarballs, use the original `REX_OX_BIN` and `XDG_DATA_HOME` if set.
 The installer checks both new clients before switching them and the
@@ -895,8 +911,12 @@ desktop files together. It keeps the previously selected release. If a
 download, verification or staging step fails, the old release stays
 selected.
 
-For an existing exact-tag tarball install from `v1.1.0` or `v1.2.0`, use
-[Update an exact-tag install](#update-an-exact-tag-install).
+`--update` also moves an intact `v1.1.0` or `v1.2.0` exact-tag tarball
+install to this layout. That first update saves no previous release. If
+the installer reports that the original first install did not finish, run
+the `install-release.sh` saved from that install's original tag as the
+message says, then update again. If the installer refuses an
+unrecognized store, leave it in place and choose empty roots.
 
 Keep the downloaded script. To switch back without a network connection,
 close both clients and run this command with the same roots:
@@ -950,20 +970,6 @@ links in `~/.local/bin` (or `REX_OX_BIN`) and the desktop files under
 `~/.local/share` (or `XDG_DATA_HOME`). For a fresh install, choose roots
 with no other Rex Ox install. See
 [Check install ownership](building.md#check-install-ownership).
-
-### Update an exact-tag install
-
-Use `install.sh --update` with the original `REX_OX_BIN` and
-`XDG_DATA_HOME` to move an intact `v1.1.0` or `v1.2.0` exact-tag tarball
-install to a newer release. Follow
-[Update or roll back a one-line install](#update-or-roll-back-a-one-line-install).
-The first update that adopts an exact-tag install does not save a
-rollback copy.
-
-If the original first install stopped after preparation, run the saved
-`install-release.sh` from its original tag with `--recover` and the same
-roots before trying `install.sh --update`. If the newer installer refuses
-an unrecognized store, leave it in place and choose empty roots.
 
 ### Verify a Sigstore release offline
 
@@ -1031,6 +1037,9 @@ Keep the schema-1 manifests, architecture-specific asset names and
 checksums, tarball layout, and Sigstore proofs compatible with
 `scripts/install.sh`. The installer selects the named asset from the
 matching manifest and checks its digest against the release checksum.
+**About Rex Ox** runs the copy of `install.sh` built into each client, so
+the installer in every published client must be able to read later
+releases.
 Before changing a format, check that supported installers can read the
 new release or keep publishing the compatible format.
 

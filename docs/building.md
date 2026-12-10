@@ -307,7 +307,7 @@ few more appear with each new worktree. Kache has no setting to move them.
 stand-ins for cargo, rustc, Zig, and Kache, and CI runs it; `--cargo` adds
 a check that the real build script refuses a tampered archive.
 
-## Packaging and update rehearsal
+## Packaging checks
 
 This section covers package checks, release proofs, and source install
 ownership receipts.
@@ -373,8 +373,9 @@ determined.
 
 Open **About Rex Ox** and look under **How to update**. The app checks the
 copy you opened, even if your shell finds a different copy first. Opening
-this window does not start a release check or change the install. If the
-app cannot identify the copy, use the installer you last installed or
-updated with, or your package manager.
-Automatic checks run separately and do not install releases. See
-[Update notices](desktop-app.md#update-notices) for details.
+this window does not start a release check or change the install. On a
+tarball install made with the one-line installer, About can install the
+update; see [Update from About Rex Ox](desktop-app.md#update-from-about-rex-ox).
+If the app cannot identify the copy, use the installer you last installed
+or updated with, or your package manager. Automatic checks do not install
+releases. See [Update notices](desktop-app.md#update-notices) for details.

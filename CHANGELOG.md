@@ -15,8 +15,8 @@ launch is source only; older entries describe development before that launch.
 
 ### Changed
 
-- Releases no longer include `install-release.sh`. Move an exact-tag install to the one-line installer with `install.sh --update`. To verify a download before installing, use Cosign and `jq` as described in [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline).
-- Run `install.sh --update` with your existing bin and data roots to move a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. There is no previous version until the next update.
+- Releases no longer include `install-release.sh`. Run `install.sh --update` with your existing bin and data roots to move a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. There is no previous version to roll back to until the next update. To verify a download before installing, use Cosign and `jq` as described in [Verify a Sigstore release offline](docs/releasing.md#verify-a-sigstore-release-offline).
+- Linux release notes start with the command that updates an existing install to that release, ahead of **What's new**.
 - The Nix recipe downloads a hash-pinned release tarball without requiring Cosign or a signature file.
 - **About Rex Ox** explains how to update your copy and what to do when an install stops or Rex Ox can't check for updates.
 - `rex-gui` and `rex-tui` offer Rex API revisions r20 to r39, up from r20 to r31. They use r39 with Rex 1.0.2-snapshot.3099 and r37 with 1.0.2-preview.2, and still use r31 with stable 1.0.1. **Undo Close** keeps working on these servers: from r33 the clients ask Rex to hold a closed pane, tab or session for 60 seconds in the form those revisions expect.
