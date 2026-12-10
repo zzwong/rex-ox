@@ -132,8 +132,8 @@ fn debian_owner_must_be_the_rex_ox_package() {
     assert!(!dpkg_owner(b"diversion by lab-other: /usr/bin/rex-gui\nrex-ox: /usr/bin/rex-gui\n"));
 }
 
-const APT_DEFAULT: &str = "Types: deb\nURIs: https://zzwong.github.io/rex-ox/apt\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/rex-ox.asc\n";
-const DNF_DEFAULT: &str = "[rex-ox]\nname=Rex Ox\nbaseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rex-ox\nauto_import_local_keys=1\n";
+const APT_DEFAULT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/repo/rex-ox.sources"));
+const DNF_DEFAULT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/repo/rex-ox.repo"));
 
 #[test]
 fn apt_source_must_be_an_enabled_rex_ox_stanza() {
@@ -161,13 +161,13 @@ fn apt_source_must_be_an_enabled_rex_ox_stanza() {
 
 #[test]
 fn dnf_repo_must_be_an_enabled_rex_ox_section() {
-    assert!(dnf_repo_enabled(DNF_DEFAULT.as_bytes()));
+    assert!(dnf_repo_enabled(DNF_DEFAULT.as_bytes(), &[]));
     for accepted in [
         "[rex-ox]\nbaseurl = https://zzwong.github.io/rex-ox/rpm/$basearch/\n",
         "; Lab Alpha\n[lab-alpha]\nbaseurl=https://example.invalid/rpm\nenabled=1\n[rex-ox]\nbaseurl=https://example.invalid/rpm,https://zzwong.github.io/rex-ox/rpm/$basearch\nenabled=True\n",
         "[rex-ox]\nbaseurl=https://example.invalid/rpm\n  https://zzwong.github.io/rex-ox/rpm/$basearch\n",
     ] {
-        assert!(dnf_repo_enabled(accepted.as_bytes()), "{accepted}");
+        assert!(dnf_repo_enabled(accepted.as_bytes(), &[]), "{accepted}");
     }
     for rejected in [
         "",
@@ -179,8 +179,48 @@ fn dnf_repo_must_be_an_enabled_rex_ox_section() {
         "[rex-ox]\n#baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\n",
         "[rex-ox]\nbaseurl=https://example.invalid/rpm\n[lab-alpha]\nenabled=1\n#baseurl=https://zzwong.github.io/rex-ox/rpm/$basearch\n",
     ] {
-        assert!(!dnf_repo_enabled(rejected.as_bytes()), "{rejected}");
+        assert!(!dnf_repo_enabled(rejected.as_bytes(), &[]), "{rejected}");
     }
+}
+
+#[test]
+fn dnf_overrides_apply_to_the_rex_ox_section_in_order() {
+    let off = b"[rex-ox]\nenabled=0\n".to_vec();
+    let on = b"[rex-ox]\nenabled=1\n".to_vec();
+    let elsewhere = b"[lab-alpha]\nenabled=0\n".to_vec();
+    let repo = DNF_DEFAULT.as_bytes();
+    assert!(!dnf_repo_enabled(repo, std::slice::from_ref(&off)), "config-manager setopt rex-ox.enabled=0");
+    assert!(dnf_repo_enabled(repo, &[off.clone(), on.clone()]), "a later override re-enables it");
+    assert!(!dnf_repo_enabled(repo, &[on.clone(), off.clone()]));
+    assert!(dnf_repo_enabled(repo, &[elsewhere, b"\xff".to_vec()]), "other sections and unreadable files");
+    let renamed = DNF_DEFAULT.replace("[rex-ox]", "[lab-alpha]");
+    assert!(!dnf_repo_enabled(renamed.as_bytes(), &[b"[lab-alpha]\nenabled=0\n".to_vec()]), "tracks the section id");
+    assert!(dnf_repo_enabled(renamed.as_bytes(), std::slice::from_ref(&off)));
+    let moved = b"[rex-ox]\nbaseurl=https://example.invalid/rpm/$basearch\n".to_vec();
+    assert!(!dnf_repo_enabled(repo, &[moved]), "an override can point the section elsewhere");
+}
+
+#[test]
+fn dnf_override_files_are_sorted_by_name_and_etc_masks_usr() {
+    let fixture = tempfile::tempdir().unwrap();
+    let usr = fixture.path().join("usr");
+    let etc = fixture.path().join("etc");
+    fs::create_dir_all(&usr).unwrap();
+    fs::create_dir_all(&etc).unwrap();
+    for (dir, name) in [
+        (&usr, "50-vendor.repo"),
+        (&usr, "99-config_manager.repo"),
+        (&etc, "99-config_manager.repo"),
+        (&etc, "10-lab.repo"),
+        (&etc, "notes.txt"),
+    ] {
+        fs::write(dir.join(name), b"").unwrap();
+    }
+    let missing = fixture.path().join("missing");
+    assert_eq!(
+        dnf_override_files(&[&usr, &etc, &missing]),
+        [etc.join("10-lab.repo"), usr.join("50-vendor.repo"), etc.join("99-config_manager.repo")]
+    );
 }
 
 #[test]
@@ -188,23 +228,59 @@ fn enrollment_reads_the_source_for_the_package_manager() {
     let fixture = tempfile::tempdir().unwrap();
     let apt = fixture.path().join("rex-ox.sources");
     let dnf = fixture.path().join("rex-ox.repo");
-    assert!(!enrolled(&Kind::Dpkg, &apt, &dnf), "no source file");
+    let usr = fixture.path().join("usr-overrides");
+    let etc = fixture.path().join("etc-overrides");
+    let overrides = [usr.as_path(), etc.as_path()];
+    let sources = Sources { apt: &apt, dnf: &dnf, dnf_overrides: &overrides };
+    assert!(!enrolled(&Kind::Dpkg, &sources), "no source file");
     fs::write(&apt, APT_DEFAULT).unwrap();
     fs::write(&dnf, DNF_DEFAULT).unwrap();
-    assert!(enrolled(&Kind::Dpkg, &apt, &dnf));
-    assert!(enrolled(&Kind::Rpm, &apt, &dnf));
+    assert!(enrolled(&Kind::Dpkg, &sources));
+    assert!(enrolled(&Kind::Rpm, &sources));
     for kind in [Kind::Pacman, Kind::Unknown, Kind::Unmanaged, Kind::Generation, Kind::Flatpak] {
-        assert!(!enrolled(&kind, &apt, &dnf), "{kind:?}");
+        assert!(!enrolled(&kind, &sources), "{kind:?}");
     }
+    fs::create_dir_all(&etc).unwrap();
+    fs::write(etc.join("99-config_manager.repo"), "[rex-ox]\nenabled=0\n").unwrap();
+    assert!(!enrolled(&Kind::Rpm, &sources), "dnf5 config-manager disabled it");
+    fs::create_dir_all(&usr).unwrap();
+    fs::write(usr.join("99-config_manager.repo"), "[rex-ox]\nenabled=1\n").unwrap();
+    assert!(!enrolled(&Kind::Rpm, &sources), "the /etc file masks the vendor file of the same name");
+    fs::write(etc.join("99-zz-lab.repo"), "[rex-ox]\nenabled=1\n").unwrap();
+    assert!(enrolled(&Kind::Rpm, &sources), "a later override re-enables it");
+    fs::remove_file(etc.join("99-config_manager.repo")).unwrap();
+    fs::remove_file(etc.join("99-zz-lab.repo")).unwrap();
     fs::remove_file(&dnf).unwrap();
-    assert!(!enrolled(&Kind::Rpm, &apt, &dnf), "an APT source does not enrol an RPM install");
+    assert!(!enrolled(&Kind::Rpm, &sources), "an APT source does not enrol an RPM install");
     fs::create_dir(&dnf).unwrap();
-    assert!(!enrolled(&Kind::Rpm, &apt, &dnf), "a directory is not a repository file");
+    assert!(!enrolled(&Kind::Rpm, &sources), "a directory is not a repository file");
     fs::remove_dir(&dnf).unwrap();
     let managed = fixture.path().join("managed.repo");
     fs::write(&managed, DNF_DEFAULT).unwrap();
     symlink(&managed, &dnf).unwrap();
-    assert!(enrolled(&Kind::Rpm, &apt, &dnf), "DNF follows a linked repository file");
+    assert!(enrolled(&Kind::Rpm, &sources), "DNF follows a linked repository file");
     fs::write(&apt, APT_DEFAULT.replace("stable", "stable\nEnabled: no")).unwrap();
-    assert!(!enrolled(&Kind::Dpkg, &apt, &dnf), "a disabled source is not enrolment");
+    assert!(!enrolled(&Kind::Dpkg, &sources), "a disabled source is not enrolment");
+}
+
+#[test]
+fn repository_detection_needs_the_native_unsandboxed_package_copy() {
+    let fixture = tempfile::tempdir().unwrap();
+    let apt = fixture.path().join("rex-ox.sources");
+    let dnf = fixture.path().join("rex-ox.repo");
+    fs::write(&apt, APT_DEFAULT).unwrap();
+    fs::write(&dnf, DNF_DEFAULT).unwrap();
+    let sources = Sources { apt: &apt, dnf: &dnf, dnf_overrides: &[] };
+    let native = Path::new(NATIVE_GUI);
+    for kind in [Kind::Dpkg, Kind::Rpm] {
+        assert!(from_repository_at(&kind, false, native, &sources, |owner| *owner == kind));
+        assert!(!from_repository_at(&kind, false, native, &sources, |_| false), "another package owns the file");
+        let never = |_: &Kind| -> bool { panic!("ownership must not be queried") };
+        assert!(!from_repository_at(&kind, true, native, &sources, never), "sandbox");
+        assert!(!from_repository_at(&kind, false, Path::new("/opt/rex-ox/bin/rex-gui"), &sources, never), "exe");
+    }
+    let never = |_: &Kind| -> bool { panic!("ownership must not be queried") };
+    for kind in [Kind::Pacman, Kind::Unknown, Kind::Unmanaged, Kind::Generation, Kind::TarballV1, Kind::Flatpak] {
+        assert!(!from_repository_at(&kind, false, native, &sources, never), "{kind:?}");
+    }
 }

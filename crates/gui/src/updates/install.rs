@@ -54,8 +54,7 @@ pub(crate) fn inspect() -> Option<Status> {
     let mut status = Status::decode(&response, file_id).filter(|status| {
         !sandbox || matches!(status.reason, Reason::PackageManager | Reason::SandboxIdentityUnknown)
     })?;
-    status.from_repository =
-        !sandbox && matches!(status.kind, Kind::Dpkg | Kind::Rpm) && notice_method::from_repository(&status.kind);
+    status.from_repository = notice_method::from_repository(&status.kind, sandbox);
     Some(status)
 }
 

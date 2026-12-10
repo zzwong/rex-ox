@@ -2,8 +2,9 @@
 //! whether the system updater updates it from the Rex Ox repository.
 
 use std::{
+    collections::BTreeMap,
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read},
     os::unix::{fs::MetadataExt, process::CommandExt},
@@ -23,6 +24,15 @@ const APT_SOURCE: &str = "/etc/apt/sources.list.d/rex-ox.sources";
 const APT_URI: &str = "https://zzwong.github.io/rex-ox/apt";
 const DNF_REPO: &str = "/etc/yum.repos.d/rex-ox.repo";
 const DNF_BASEURL: &str = "https://zzwong.github.io/rex-ox/rpm/$basearch";
+// `dnf config-manager setopt` writes here instead of editing the repo file.
+// A file in the later directory masks one with the same name in the earlier.
+const DNF_OVERRIDES: [&str; 2] = ["/usr/share/dnf5/repos.override.d", "/etc/dnf/repos.override.d"];
+
+struct Sources<'a> {
+    apt: &'a Path,
+    dnf: &'a Path,
+    dnf_overrides: &'a [&'a Path],
+}
 const PAYLOAD: &[&str] = &[
     "bin/rex-gui",
     "bin/rex-tui",
@@ -41,18 +51,47 @@ const PAYLOAD: &[&str] = &[
 
 /// Whether the running `/usr/bin/rex-gui` belongs to the `rex-ox` package and
 /// an enabled Rex Ox APT source or DNF repository is configured for it.
-pub(super) fn from_repository(kind: &Kind) -> bool {
-    env::current_exe().is_ok_and(|exe| exe == Path::new(NATIVE_GUI))
-        && enrolled(kind, Path::new(APT_SOURCE), Path::new(DNF_REPO))
-        && package_owns_gui(kind)
+pub(super) fn from_repository(kind: &Kind, sandbox: bool) -> bool {
+    let Ok(exe) = env::current_exe() else { return false };
+    let overrides = DNF_OVERRIDES.map(Path::new);
+    let sources = Sources { apt: Path::new(APT_SOURCE), dnf: Path::new(DNF_REPO), dnf_overrides: &overrides };
+    from_repository_at(kind, sandbox, &exe, &sources, package_owns_gui)
 }
 
-fn enrolled(kind: &Kind, apt: &Path, dnf: &Path) -> bool {
+fn from_repository_at(
+    kind: &Kind,
+    sandbox: bool,
+    exe: &Path,
+    sources: &Sources,
+    owns: impl FnOnce(&Kind) -> bool,
+) -> bool {
+    !sandbox && exe == Path::new(NATIVE_GUI) && enrolled(kind, sources) && owns(kind)
+}
+
+fn enrolled(kind: &Kind, sources: &Sources) -> bool {
     match kind {
-        Kind::Dpkg => read_regular(apt, true).is_some_and(|text| apt_source_enabled(&text)),
-        Kind::Rpm => read_regular(dnf, true).is_some_and(|text| dnf_repo_enabled(&text)),
+        Kind::Dpkg => read_regular(sources.apt, true).is_some_and(|text| apt_source_enabled(&text)),
+        Kind::Rpm => read_regular(sources.dnf, true).is_some_and(|text| {
+            let overrides: Vec<_> =
+                dnf_override_files(sources.dnf_overrides).iter().filter_map(|path| read_regular(path, true)).collect();
+            dnf_repo_enabled(&text, &overrides)
+        }),
         _ => false,
     }
+}
+
+fn dnf_override_files(dirs: &[&Path]) -> Vec<PathBuf> {
+    let mut files = BTreeMap::<OsString, PathBuf>::new();
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if Path::new(&name).extension() == Some(OsStr::new("repo")) {
+                files.insert(name, entry.path());
+            }
+        }
+    }
+    files.into_values().collect()
 }
 
 fn apt_source_enabled(text: &[u8]) -> bool {
@@ -87,19 +126,21 @@ fn apt_source_enabled(text: &[u8]) -> bool {
     })
 }
 
-fn dnf_repo_enabled(text: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(text) else { return false };
-    let mut sections = Vec::<Vec<(String, String)>>::new();
+type Section = (String, Vec<(String, String)>);
+
+fn ini_sections(text: &[u8]) -> Option<Vec<Section>> {
+    let text = std::str::from_utf8(text).ok()?;
+    let mut sections = Vec::<Section>::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
             continue;
         }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            sections.push(Vec::new());
+        if let Some(id) = trimmed.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            sections.push((id.trim().to_owned(), Vec::new()));
             continue;
         }
-        let Some(section) = sections.last_mut() else { continue };
+        let Some((_, section)) = sections.last_mut() else { continue };
         if line.starts_with([' ', '\t']) {
             if let Some((_, value)) = section.last_mut() {
                 value.push(' ');
@@ -109,8 +150,19 @@ fn dnf_repo_enabled(text: &[u8]) -> bool {
             section.push((name.trim().to_owned(), value.trim().to_owned()));
         }
     }
-    sections.iter().any(|section| {
-        // A repeated option takes its last value.
+    Some(sections)
+}
+
+/// `overrides` are the drop-in files in the order DNF applies them.
+fn dnf_repo_enabled(repo: &[u8], overrides: &[Vec<u8>]) -> bool {
+    let Some(mut sections) = ini_sections(repo) else { return false };
+    for (id, fields) in overrides.iter().filter_map(|text| ini_sections(text)).flatten() {
+        for (_, section) in sections.iter_mut().filter(|(base, _)| *base == id) {
+            section.extend(fields.iter().cloned());
+        }
+    }
+    sections.iter().any(|(_, section)| {
+        // A repeated option takes its last value, so an override wins.
         let field = |name: &str| section.iter().rev().find(|(field, _)| field == name).map(|(_, value)| value.as_str());
         field("baseurl").is_some_and(|urls| {
             urls.split(|c: char| c == ',' || c.is_whitespace()).any(|url| url.trim_end_matches('/') == DNF_BASEURL)

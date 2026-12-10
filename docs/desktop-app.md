@@ -86,19 +86,29 @@ terminal. The installer checks the files before updating them.
 
 If you installed the `rex-ox` package from the Rex Ox APT or DNF
 repository, the notice says "Update Rex Ox with your system updater or
-package manager." It offers no command. A new release can reach the
-repository a few days after the notice first appears. Once the release is a
-week old, the notice says so and suggests checking your system updater. On
-the Debian and Fedora systems listed above it also offers **Copy update
-command**, so you can rerun the installer. **About Rex Ox** shows the same
-advice and lists the install method as a package from the Rex Ox
-repository.
+package manager." It offers no command. Your system updater may not list a
+new release until its next scheduled check, which can be a few days after
+the notice first appears. Once the release is 10 days old, the notice says
+it came out over a week ago. On Ubuntu, Debian and non-Atomic Fedora it
+tells you to run the update command in a terminal if your system updater
+doesn't offer the release, then restart Rex Ox, and it offers **Copy update
+command**. On other systems it tells you to check the updater for errors.
+**About Rex Ox** shows the same advice and lists the install method as a
+package from the Rex Ox repository.
+
+**Later** on the first repository notice hides it until the release is 10
+days old. The later notice then appears once, and **Later** on it hides
+that release for good.
 
 Rex Ox treats a package install as a repository install when the
 `rex-ox` package owns `/usr/bin/rex-gui` and an enabled Rex Ox source is
 configured: `/etc/apt/sources.list.d/rex-ox.sources` for a Debian package,
-or `/etc/yum.repos.d/rex-ox.repo` for an RPM. It reads those files and asks
-`dpkg-query` or `rpm` who owns the file. It does not run `apt` or `dnf`.
+or `/etc/yum.repos.d/rex-ox.repo` for an RPM. For an RPM it also applies
+the DNF drop-in files in `/usr/share/dnf5/repos.override.d` and
+`/etc/dnf/repos.override.d`, so a repository you turned off with
+`dnf config-manager setopt rex-ox.enabled=0` counts as off. It reads those
+files and asks `dpkg-query` or `rpm` who owns the file. It does not run
+`apt` or `dnf`.
 
 On all other copies that check automatically, the notice says "Update Rex Ox
 the same way you installed it." That includes exact-tag tarballs, other
