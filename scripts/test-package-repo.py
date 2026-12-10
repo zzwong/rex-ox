@@ -635,6 +635,29 @@ class AptTests(Fixture):
             self.assertEqual(gzip.decompress(indexes[prefix + ".gz"]), indexes[prefix])
             self.check_packages(indexes[prefix], arch)
 
+    def test_ignores_host_apt_configuration(self):
+        host = self.root / "host-apt"
+        fragments = host / "apt.conf.d"
+        fragments.mkdir(parents=True)
+        (host / "apt.conf").write_text('APT::FTPArchive::Release::Acquire-By-Hash "yes";\n')
+        (fragments / "99hostile").write_text('APT::FTPArchive::Packages::SHA256 "false";\n'
+                                             'APT::FTPArchive::Release::Default-Patterns "false";\n')
+        startup = self.root / "apt-startup.conf"
+        run = subprocess.run
+
+        def run_with_host_apt_config(args, *, env, **kwargs):
+            if args[0] == "apt-ftparchive":
+                # Substitute for /etc/apt without changing the real host config or APT's load order.
+                config = env.get("APT_CONFIG")
+                startup.write_text(f'Dir::Etc "{host}";\n' + (Path(config).read_text() if config else ""))
+                env = env | {"APT_CONFIG": str(startup)}
+            return run(args, env=env, **kwargs)
+
+        out = self.root / "hostile-out"
+        with patch.object(build.subprocess, "run", side_effect=run_with_host_apt_config):
+            build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, out)
+        self.assertEqual(self.tree(out), self.tree(self.out))
+
     def test_indexes_the_verified_copy_after_the_stage_changes(self):
         packages = self.verified(self.staged, self.plan)
         name = "rex-ox_1.11.0-1_amd64.deb"

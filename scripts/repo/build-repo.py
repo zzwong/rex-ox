@@ -259,13 +259,23 @@ def verify_stage(stage, plan, private):
     return packages
 
 
-def index_command(*args, cwd=None, data=None):
+def index_command(*args, cwd=None, data=None, apt_config=None):
     env = {"LC_ALL": "C", "TZ": "UTC", "PATH": os.environ.get("PATH", os.defpath)}
+    if apt_config is not None:
+        env["APT_CONFIG"] = apt_config
     result = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True,
                             stdin=None if data is not None else subprocess.DEVNULL)
     if result.returncode:
         raise ValueError(f"{args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout
+
+
+def apt_index_command(*args, cwd):
+    # APT_CONFIG is read early enough to prevent APT from loading apt.conf.d and apt.conf.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as config:
+        config.write('Dir::Etc::parts "/dev/null";\nDir::Etc::main "/dev/null";\n')
+        config.flush()
+        return index_command(*args, cwd=cwd, apt_config=config.name)
 
 
 def build_apt(packages, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
@@ -283,7 +293,7 @@ def build_apt(packages, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
             shutil.copyfile(package.path, apt / filename)
             expected.append([("architecture", arch), ("filename", filename.as_posix()), ("package", PRODUCT),
                              ("sha256", package.sha256), ("size", str(package.size)), ("version", f"{tag[1:]}-1")])
-        body = index_command(apt_ftparchive, "-a", arch, "packages", pool.as_posix(), cwd=apt)
+        body = apt_index_command(apt_ftparchive, "-a", arch, "packages", pool.as_posix(), cwd=apt)
         actual = [sorted((name.lower(), value.strip()) for name, value in INDEX_FIELDS.findall(stanza))
                   for stanza in body.decode("utf-8").strip().split("\n\n")]
         if sorted(actual) != sorted(expected):
@@ -299,7 +309,7 @@ def build_apt(packages, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
                 ("Components", APT_COMPONENT),
                 ("MD5", "false"), ("SHA1", "false"), ("SHA512", "false"), ("SHA256", "true"))
     options = [arg for key, value in settings for arg in ("-o", f"APT::FTPArchive::Release::{key}={value}")]
-    release = index_command(apt_ftparchive, *options, "release", dist.relative_to(apt).as_posix(), cwd=apt)
+    release = apt_index_command(apt_ftparchive, *options, "release", dist.relative_to(apt).as_posix(), cwd=apt)
     (dist / "Release").write_bytes(release)
 
 
