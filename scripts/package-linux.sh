@@ -94,6 +94,7 @@ test "$(grep -c '^<!-- package: omit -->$' README.md)" = \
 sed -e '/^<!-- package: omit -->$/,/^<!-- \/package: omit -->$/d' \
     -e 's|src="packaging/linux/\(icons/hicolor/256x256/apps/io\.github\.zzwong\.RexOx\.png\)"|src="../../\1"|' \
     -e "s|](docs/|]($source_url/docs/|g" \
+    -e "s|](packaging/|]($source_url/packaging/|g" \
     -e 's|](CONTRIBUTING\.md)|](#packaged-contribution-notes)|g' \
     -e 's|](SECURITY\.md)|](#packaged-security-policy)|g' \
     -e 's|](LICENSE)|](../../licenses/rex-ox/LICENSE)|g' \
