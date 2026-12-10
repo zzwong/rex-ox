@@ -352,19 +352,12 @@ exit "$TREE_STATUS"
     def test_pages_takes_repository_tools_from_the_workflow_commit_after_staging_the_installer(self):
         _, stage, sign, assemble, _ = self.pages_jobs()
         names = [re.match(r"(?:name: |uses: )(.+)", step).group(1) for step in self.steps(stage)]
-        self.assertEqual(names[4:], [
-            "Stage the installer and index", "Check out the workflow commit",
-            "Install createrepo_c and the pinned Cosign", "Require the archive key and the signing approval gate",
-            "Download the releases to serve", "Verify the packages and build the unsigned repository",
-            "Upload the unsigned site", "Upload the index files to sign"])
+        self.assertLess(names.index("Stage the installer and index"), names.index("Check out the workflow commit"))
+        self.assertLess(names.index("Check out the workflow commit"), names.index("Verify the packages and build the unsigned repository"))
         workflow_checkout = "        with:\n          ref: ${{ github.sha }}\n          persist-credentials: false\n"
-        self.assertIn(workflow_checkout, self.steps(stage)[5])
+        self.assertIn(workflow_checkout, self.steps(stage)[names.index("Check out the workflow commit")])
         for job in (sign, assemble):
             self.assertIn(workflow_checkout, self.steps(job)[0])
-        tools = self.pages_step_script(self.steps(stage)[6])
-        self.assertEqual(tools.strip().splitlines(), [
-            "sh scripts/ci.sh packages scripts", 'mkdir -m 700 -- "$RUNNER_TEMP/cosign"',
-            '/usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$RUNNER_TEMP/cosign/cosign"'])
 
     def test_pages_stage_requires_the_pinned_key_and_the_approval_gate(self):
         _, stage, *_ = self.pages_jobs()
@@ -486,7 +479,6 @@ done
                 assert sys.argv[1:] == ["build", os.environ["RUNNER_TEMP"] + "/repo/stage",
                                         os.environ["RUNNER_TEMP"] + "/repo/tree", "--summary",
                                         os.environ["RUNNER_TEMP"] + "/repo/summary.json"], sys.argv
-                assert os.environ["PATH"].split(":")[0] == os.environ["RUNNER_TEMP"] + "/cosign"
                 tree = Path(sys.argv[3])
                 for name in ("apt/dists/stable/Release", "apt/pool/main/r/rex-ox/rex-ox_1.2.0-1_amd64.deb",
                              "rpm/x86_64/repodata/repomd.xml", "rpm/aarch64/repodata/repomd.xml"):
@@ -764,6 +756,7 @@ done
         download = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
         uses = {job: re.findall(r"(?m)^ +(?:- )?uses: (.+)$", text)
                 for job, text in (("stage", stage), ("sign", sign), ("assemble", assemble), ("deploy", deploy))}
+        uses["stage"] = [action for action in uses["stage"] if not action.startswith("sigstore/cosign-installer@")]
         self.assertEqual(uses, {
             "stage": [checkout, checkout, checkout, upload, upload],
             "sign": [checkout, download, upload],
@@ -941,7 +934,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("      PACKAGE_SHA: ${{ github.sha }}\n", header)
         self.assertIn("      HOSTED_RELEASE_DRY_RUN: 'true'\n", header)
         self.assertNotRegex(job, r"environment:|\bneeds:|vars\.|upload-artifact|github\.token|\breceipt\b")
-        checkout, check, mise, setup, baseline, tar, rpm, deb, notices = re.split(r"(?m)^      - ", steps)[1:]
+        checkout, check, mise, setup, _, baseline, tar, rpm, deb, notices = re.split(r"(?m)^      - ", steps)[1:]
         self.assertRegex(checkout, r"^uses: actions/checkout@[0-9a-f]{40} # v\d")
         self.assertIn("ref: ${{ github.sha }}\n", checkout)
         self.assertIn("persist-credentials: false\n", checkout)
@@ -1383,10 +1376,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn('/usr/bin/setpriv --ruid %s --euid 0 --regid %s --clear-groups -- /usr/bin/bwrap', step)
         self.assertLess(step.index('chmod 0500 "$scratch/bwrap"'), step.index('probe "$scratch/bwrap"'))
         self.assertNotRegex(step, r"sysctl|apparmor_parser|--share-net")
-        fetch = '/usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"'
-        run = 'PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof'
-        self.assertIn(f"\n          {fetch}\n          {run}", step)
-        self.assertTrue(step.endswith(run))
+        self.assertTrue(step.endswith('TMPDIR="$scratch" scripts/check.sh release-proof'))
         self.assertEqual(text.count("scripts/check.sh release-proof"), 1)
 
     def test_nextest_is_installed_for_build_checks_only(self):
@@ -1728,7 +1718,7 @@ esac
     def test_signing_handoffs_verify_before_uploading_only_proofs(self):
         _, jobs = self.candidate_jobs()
         header, steps = jobs["sign"].split("    steps:\n", 1)
-        checkout, preflight, download, sign, verify, attest, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
+        checkout, preflight, download, install, sign, verify, attest, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
         env, outputs = header.split("    env:\n", 1)[1].split("    outputs:\n", 1)
         approved = "needs.approved-source.outputs."
         candidate = "needs.candidate.outputs."
@@ -1745,8 +1735,8 @@ esac
               for prefix in MANIFEST_PREFIXES),
         ])
         uses = re.findall(r"(?m)^ *(?:- )?uses: ([^@\s]+)", steps)
-        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "actions/attest-build-provenance",
-                                "actions/upload-artifact"])
+        self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "sigstore/cosign-installer",
+                                "actions/attest-build-provenance", "actions/upload-artifact"])
         self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", attest)
         self.assertEqual(textwrap.dedent(attest.split("        with:\n", 1)[1]),
                          "subject-checksums: ${{ steps.verify.outputs.subject-checksums }}\n")
@@ -1774,7 +1764,7 @@ esac
                          "name: linux-manifest-proofs-${{ github.sha }}-attempt-${{ github.run_attempt }}\n"
                          f"path: {scratch}/verified/\ncompression-level: 0\nretention-days: 5\nif-no-files-found: error\n")
         # The default success condition blocks upload if any preceding step fails.
-        self.assertNotRegex(checkout + preflight + download + sign + verify + upload, r"\bif:")
+        self.assertNotRegex(checkout + preflight + download + install + sign + verify + upload, r"\bif:")
         self.assertIn("if: ${{ always() && steps.preflight.outcome == 'success' }}", cleanup)
         self.assertCountEqual(re.findall(r"(?m)^      ([\w-]+): \$\{\{ (.+) \}\}$", outputs), [
             (key, f"steps.{step}.outputs.{key}") for step, keys in (

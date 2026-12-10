@@ -29,7 +29,6 @@ SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 import release_manifest  # noqa: E402
-import release_verify  # noqa: E402
 
 
 def load(name):
@@ -147,22 +146,11 @@ class Packages:
 # Runs build-repo.py's command line with only the Cosign calls stubbed, as Fixture does.
 DRIVER = """
 import importlib.util, sys
-from contextlib import contextmanager
-from pathlib import Path
 spec = importlib.util.spec_from_file_location("build_repo", sys.argv[1])
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
-verify = build.release_verify
-verify._require_blob_proof = lambda proof: {}
-verify._verify_blob_signature = lambda *args, **kwargs: None
-commit = sys.argv[2]
-verify.production_commit = lambda proof, tag: commit
-verify.check_expiry = lambda expires: None
-@contextmanager
-def pinned_cosign(**kwargs):
-    yield Path("/nonexistent/cosign")
-verify.pinned_cosign = pinned_cosign
-sys.argv = [sys.argv[1], *sys.argv[3:]]
+build.verify_blob = lambda *args, **kwargs: None
+sys.argv = sys.argv[1:]
 build.main()
 """
 
@@ -170,8 +158,7 @@ build.main()
 class Fixture(unittest.TestCase):
     """A private scratch directory that also receives the tools' temporary files.
 
-    Manifest parsing, the trust root pin and the package digest checks run
-    for real; only the Cosign calls are stubbed.
+    Manifest parsing and the package digest checks run for real.
     """
 
     @classmethod
@@ -185,13 +172,7 @@ class Fixture(unittest.TestCase):
         self.scratch = self.root / "tmp"
         self.scratch.mkdir()
         self.enterContext(patch.object(tempfile, "tempdir", str(self.scratch)))
-        self.cosign_calls = []
-        for name, value in (("_require_blob_proof", lambda proof: {}),
-                            ("_verify_blob_signature", lambda *args, **kwargs: self.cosign_calls.append(args[0])),
-                            ("production_commit", lambda proof, tag: COMMIT),
-                            ("check_expiry", lambda expires: None)):
-            self.enterContext(patch.object(release_verify, name, value))
-        self.trust = {"trusted_root": build.TRUSTED_ROOT.read_bytes(), "cosign": Path("/nonexistent/cosign")}
+        self.cosign_calls = self.enterContext(patch.object(build, "verify_blob"))
 
     def tearDown(self):
         self.assertEqual(list(self.scratch.iterdir()), [], "a temporary directory was left behind")
@@ -236,7 +217,7 @@ class Fixture(unittest.TestCase):
 
     def verified(self, stage, plan):
         private = Path(tempfile.mkdtemp(prefix="private-", dir=self.root))
-        return build.verify_stage(stage, plan, private, **self.trust)
+        return build.verify_stage(stage, plan, private)
 
     @staticmethod
     def tree(root):
@@ -608,7 +589,11 @@ class VerifyStageTests(Fixture):
 
     def test_checks_and_copies_every_package_the_plan_lists(self):
         packages = self.verify()
-        self.assertEqual(len(self.cosign_calls), 3 * 4 + 2)
+        self.assertEqual(self.cosign_calls.call_count, 3 * 4 + 2)
+        for call in self.cosign_calls.call_args_list:
+            manifest, bundle, tag, root = call.args
+            self.assertEqual((bundle.parent.name, bundle.name), (tag, manifest.name + build.PROOF_SUFFIX))
+            self.assertEqual(root, SCRIPTS / "release/sigstore-trusted-root.json")
         self.assertEqual(len(packages), 3 * 4 + 2)
         for (tag, name), package in packages.items():
             data = (self.staged / tag / name).read_bytes()
@@ -625,7 +610,7 @@ class VerifyStageTests(Fixture):
     def test_rejects_a_manifest_for_another_release(self):
         name = "rex-ox-{}-linux-arm64.deb-manifest-v1.json"
         shutil.copyfile(self.staged / "v1.10.0" / name.format("1.10.0"), self.staged / "v1.9.0" / name.format("1.9.0"))
-        with self.assertRaisesRegex(ValueError, "do not match this package"):
+        with self.assertRaisesRegex(ValueError, "does not match the requested release"):
             self.verify()
 
     def test_rejects_a_missing_proof(self):
@@ -633,9 +618,9 @@ class VerifyStageTests(Fixture):
         with self.assertRaisesRegex(ValueError, "v1.2.0 is missing rex-ox-1.2.0-linux-amd64"):
             self.verify()
 
-    def test_uses_the_production_trust_root(self):
-        self.trust["trusted_root"] += b" "
-        with self.assertRaisesRegex(ValueError, "policy is invalid"):
+    def test_rejects_a_failed_signature_check(self):
+        self.cosign_calls.side_effect = ValueError("The proof could not be verified.")
+        with self.assertRaisesRegex(ValueError, "proof could not be verified"):
             self.verify()
 
 
@@ -748,7 +733,7 @@ class TreeTests(Fixture):
         self.plan = select(FULL_LISTING, CONFIG)
         self.staged = self.stage(self.plan)
         self.out = self.root / "out"
-        self.summary = build.build_tree(self.staged, self.plan, CONFIG, self.out, **self.trust)
+        self.summary = build.build_tree(self.staged, self.plan, CONFIG, self.out)
 
     @staticmethod
     def revision(out, arch):
@@ -790,7 +775,7 @@ class TreeTests(Fixture):
             os.utime(path, (1_000_000_000, 1_000_000_000))
         time.sleep(1.1)
         again = self.root / "again"
-        summary = build.build_tree(moved, self.plan, CONFIG, again, **self.trust)
+        summary = build.build_tree(moved, self.plan, CONFIG, again)
         self.assertEqual(self.tree(again), self.tree(self.out))
         self.assertEqual(summary, self.summary)
 
@@ -798,7 +783,7 @@ class TreeTests(Fixture):
         config = {**CONFIG, "withdrawn": [{"tag": "v1.11.0", "withdrawn_at": "2027-03-10T00:00:00Z"}]}
         plan = select(FULL_LISTING, config)
         out = self.root / "withdrawn"
-        build.build_tree(self.stage(plan, name="stage-withdrawn"), plan, config, out, **self.trust)
+        build.build_tree(self.stage(plan, name="stage-withdrawn"), plan, config, out)
 
         def date(tree):
             line = next(line for line in (tree / "apt/dists/stable/Release").read_text().splitlines()
@@ -811,7 +796,7 @@ class TreeTests(Fixture):
 
     def test_refuses_metadata_that_does_not_list_the_verified_digests(self):
         private = Path(tempfile.mkdtemp(prefix="private-", dir=self.root))
-        packages = build.verify_stage(self.staged, self.plan, private, **self.trust)
+        packages = build.verify_stage(self.staged, self.plan, private)
         key = ("v1.10.0", "rex-ox-1.10.0-1.aarch64.rpm")
         packages[key] = packages[key]._replace(sha256="0" * 64)
         with self.assertRaisesRegex(ValueError, "aarch64 primary.xml does not list exactly the verified packages"):
@@ -847,7 +832,7 @@ class TreeTests(Fixture):
                                  str(listing_file)], capture_output=True, text=True, env=env)
         self.assertEqual(capped.returncode, 0, capped.stderr)
         self.assertEqual(tags(json.loads(capped.stdout)["current"]), ["v1.9.0", "v1.2.0"])
-        stubbed = [sys.executable, "-I", "-B", "-c", DRIVER, script, COMMIT, "build"]
+        stubbed = [sys.executable, "-I", "-B", "-c", DRIVER, script, "build"]
         out, summary = self.root / "cli-out", self.root / "summary.json"
         result = subprocess.run([*stubbed, str(self.staged), str(out), "--summary", str(summary)],
                                 capture_output=True, text=True, env=env)
@@ -871,10 +856,10 @@ class TreeTests(Fixture):
         package.write_bytes(package.read_bytes() + b"\0")
         out = self.root / "rejected"
         with self.assertRaisesRegex(ValueError, "digest does not match"):
-            build.build_tree(self.staged, self.plan, CONFIG, out, **self.trust)
+            build.build_tree(self.staged, self.plan, CONFIG, out)
         package.unlink()
         with self.assertRaisesRegex(ValueError, "v1.9.0 is missing rex-ox-1.9.0-1.aarch64.rpm"):
-            build.build_tree(self.staged, self.plan, CONFIG, out, **self.trust)
+            build.build_tree(self.staged, self.plan, CONFIG, out)
         self.assertFalse(out.exists())
         self.assertEqual(sorted(path.name for path in self.root.iterdir() if path.name.startswith(".")), [])
 

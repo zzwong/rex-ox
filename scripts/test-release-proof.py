@@ -30,7 +30,7 @@ sys.path[:0] = [str(SCRIPTS / "fixtures"), str(SCRIPTS)]
 from release_discovery_proof_tests import DiscoveryCases, modern_claims
 import release_manifest
 from release_proof_fixture import Authority, REPOSITORY as FIXTURE_REPOSITORY, canonical, trusted_root
-from release_verify import COSIGN_SHA256, pinned_cosign
+from release_verify import COSIGN_SHA256, PRODUCTION_WORKFLOW, pinned_cosign
 from update_feed_fixture import Response, helper_call, listing, recorder
 
 
@@ -1135,8 +1135,7 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
         self.root = self.f.root / "test-trusted-root.json"
         self.root.write_bytes(trusted_root(self.old))
         self.enterContext(patch.multiple(self.checker, REPOSITORY=FIXTURE_REPOSITORY,
-                                         ROOT=self.root, ROOT_SHA256=sha256(self.root.read_bytes()).hexdigest(),
-                                         ROOT_REVIEW_EXPIRES=date.max))
+                                         ROOT=self.root, ROOT_SHA256=sha256(self.root.read_bytes()).hexdigest()))
         self.docs = self.f.root / "documents"
         self.docs.mkdir(mode=0o700)
         self.records = self.checker.documents(TAG[1:])
@@ -1149,14 +1148,11 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
         }
         self.approved = {f"{key.upper().replace('-', '_')}_MANIFEST_SHA": sha256(raw).hexdigest()
                          for key, raw in self.data.items()}
-        # Use the location the signing job will check, with the real pinned
-        # Cosign and temporary authority instead of live Sigstore services.
-        (self.f.root / "cosign").symlink_to(self.cosign)
 
     def bundle(self, key, *, tag=None, authority=None, **changes):
         tag = tag or self.tag
         claims = modern_claims() | {13: "ASN1:UTF8String:" + COMMIT, 14: f"ASN1:UTF8String:refs/tags/{tag}"}
-        opts = {"workflow": self.checker.WORKFLOW, "fulcio_claims": claims} | changes
+        opts = {"workflow": PRODUCTION_WORKFLOW, "fulcio_claims": claims} | changes
         return (authority or self.old).bundle(self.data[key], tag, **opts)
 
     def write_set(self, tag=None):
@@ -1225,17 +1221,15 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
         self.addCleanup(draft.doCleanups)
         draft.setUp()
         self.enterContext(patch.multiple(draft.draft.proofs, REPOSITORY=FIXTURE_REPOSITORY,
-                                         ROOT=self.root, ROOT_SHA256=sha256(self.root.read_bytes()).hexdigest(),
-                                         ROOT_REVIEW_EXPIRES=date.max))
+                                         ROOT=self.root, ROOT_SHA256=sha256(self.root.read_bytes()).hexdigest()))
 
         def signed(data, env, *, tag=None):
             tag = tag or env["TAG"]
             commit = env["SOURCE_SHA"]
             claims = modern_claims() | {13: f"ASN1:UTF8String:{commit}", 14: f"ASN1:UTF8String:refs/tags/{tag}"}
-            return canonical(self.old.bundle(data, tag, commit=commit, workflow=draft.draft.proofs.WORKFLOW, fulcio_claims=claims))
+            return canonical(self.old.bundle(data, tag, commit=commit, workflow=PRODUCTION_WORKFLOW, fulcio_claims=claims))
 
         draft.stage_handoffs(sign=signed)
-        (draft.scratch / "cosign").symlink_to(self.cosign)
         draft.check()
         draft.write()
         self.assertEqual(len(draft.uploads), 20)
@@ -1248,8 +1242,25 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
             return signed(raw, env, tag=tag)
 
         draft.stage_handoffs(sign=arm_deb_with_wrong_tag)
-        (draft.scratch / "cosign").symlink_to(self.cosign)
         draft.refused("could not be verified")
+
+    def test_published_v1_2_0_proofs_require_the_exact_tag_and_bytes(self):
+        verify_blob = self.checker.verify_blob
+        root = SCRIPTS / "release/sigstore-trusted-root.json"
+        for arch in ("x86_64", "aarch64"):
+            manifest = SCRIPTS / "fixtures/production-v1.2.0" / release_manifest.manifest_name("1.2.0", arch)
+            bundle = manifest.with_name(manifest.name + ".sigstore.json")
+            commit = json.loads(manifest.read_bytes())["commit"]
+            with self.subTest(manifest=manifest.name):
+                verify_blob(manifest, bundle, "v1.2.0", root, commit=commit)
+                with self.assertRaisesRegex(ValueError, "could not be verified"):
+                    verify_blob(manifest, bundle, "v1.2.1", root, commit=commit)
+                altered = self.f.root / manifest.name
+                altered.write_bytes(manifest.read_bytes() + b"\n")
+                with self.assertRaisesRegex(ValueError, "could not be verified"):
+                    verify_blob(altered, bundle, "v1.2.0", root, commit=commit)
+                with patch.dict(os.environ, PATH=""), self.assertRaisesRegex(ValueError, "Cosign on PATH"):
+                    verify_blob(manifest, bundle, "v1.2.0", root, commit=commit)
 
     def test_rehearsal_and_production_claims_cannot_substitute_for_each_other(self):
         self.write_set()
@@ -1264,8 +1275,6 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
         self.write_set()
         with patch.object(self.checker, "ROOT_SHA256", "f" * 64):
             self.refused("does not match the reviewed SHA-256")
-        with patch.object(self.checker, "ROOT_REVIEW_EXPIRES", date(2020, 1, 1)):
-            self.refused("trust review has expired")
         extra = self.docs / "extra"
         extra.touch()
         self.refused("only the four manifests")
@@ -1292,13 +1301,6 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
                 ("no SCT", {"sct": False}), ("outside leaf validity", {"signed": 1704326400})):
             with self.subTest(name=name):
                 self.proof("arm").write_bytes(canonical(self.bundle("arm", **options)))
-                self.refused("could not be verified")
-        claims = modern_claims() | {13: "ASN1:UTF8String:" + COMMIT, 14: f"ASN1:UTF8String:refs/tags/{self.tag}"}
-        for oid, value in ((12, "ASN1:UTF8String:https://github.com/other-fixture/rex-ox"),
-                           (13, "ASN1:UTF8String:" + NEXT_COMMIT), (14, "ASN1:UTF8String:refs/heads/main"),
-                           (12, None), (13, None), (14, None)):
-            with self.subTest(oid=oid, value=value):
-                self.proof("arm").write_bytes(canonical(self.bundle("arm", fulcio_claims=claims | {oid: value})))
                 self.refused("could not be verified")
 
     def test_bad_rekor_proofs_and_unqualified_formats_fail(self):

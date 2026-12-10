@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise release admission, package qualification and immutable receipts offline."""
 
-from contextlib import chdir, contextmanager, redirect_stdout, suppress
+from contextlib import chdir, redirect_stdout, suppress
 import hashlib
 import importlib.util
 from io import BytesIO, StringIO
@@ -1149,47 +1149,44 @@ class DebBaselineTests(ScratchTest):
         deb_manifest = deb_manifest_name(version, arch)
         tar_manifest = manifest_name(version, host)
         published = {name: name.encode() for name in (
-            pins["deb"], pins["tar"], deb_manifest, tar_manifest,
-            f"{deb_manifest}.sigstore.json", f"{tar_manifest}.sigstore.json",
+            pins["deb"], pins["tar"], f"{deb_manifest}.sigstore.json", f"{tar_manifest}.sigstore.json",
         )}
         for kind in ("deb", "tar"):
             pins[f"{kind}_sha256"] = hashlib.sha256(published[pins[kind]]).hexdigest()
+
+        common = dict(version=version, commit=pins["commit"], min_glibc="2.39")
 
         def download(name, url, output, limit):
             self.assertEqual(url, f'https://github.com/zzwong/rex-ox/releases/download/{pins["tag"]}')
             if case == "missing bundle" and name == f"{deb_manifest}.sigstore.json":
                 raise ValueError(f"Could not download {name}.")
-            output.write_bytes(b"wrong bytes" if case == "wrong digest" and name == pins["deb"] else published[name])
+            if name == deb_manifest:
+                data = encode_deb_manifest(**common, arch=arch, sha256=pins["deb_sha256"],
+                                           tar_sha256="f" * 64 if case == "wrong signed tar digest" else pins["tar_sha256"])
+                if case == "wrong signed asset":
+                    data = data.replace(pins["deb"].encode(), other_deb.encode())
+            elif name == tar_manifest:
+                fields = common | ({"commit": "f" * 40} if case == "wrong commit" else {})
+                data = encode_manifest(**fields, arch=host, digests={"tar": pins["tar_sha256"], "rpm": "f" * 64})
+            else:
+                data = b"wrong bytes" if case == "wrong digest" and name == pins["deb"] else published[name]
+            output.write_bytes(data)
 
-        def authenticate(data, proof, policy, _root, _cosign, *, version, arch, kind, scratch_parent):
-            self.assertEqual((version, arch), (pins["tag"][1:], host))
-            self.assertEqual(policy["tags"], {pins["tag"]: pins["commit"]})
-            name = deb_manifest if kind == "deb" else tar_manifest
-            self.assertEqual((data, proof), (published[name], published[f"{name}.sigstore.json"]))
-            if case == "failed verification" and kind == "tar":
+        def authenticate(manifest, bundle, tag, root, *, commit):
+            self.assertEqual((tag, root, commit), (pins["tag"], deb_baseline.ROOT, pins["commit"]))
+            self.assertEqual(bundle.read_bytes(), published[f"{manifest.name}.sigstore.json"])
+            if case == "failed verification" and manifest.name == tar_manifest:
                 raise ValueError(verify.BUNDLE_ERROR)
-            commit = "f" * 40 if case == "wrong commit" and kind == "tar" else pins["commit"]
-            asset_name = other_deb if case == "wrong signed asset" and kind == "deb" else pins[kind]
-            asset = dict(kind=kind, name=asset_name, sha256=pins[f"{kind}_sha256"])
-            if kind == "deb":
-                tar_digest = "f" * 64 if case == "wrong signed tar digest" else pins["tar_sha256"]
-                return dict(commit=commit, purpose="debian-package", asset=asset, tar_sha256=tar_digest)
-            return dict(commit=commit, assets=[asset])
-
-        @contextmanager
-        def cosign(**_kwargs):
-            yield "fixture-cosign"
 
         for case, message in (("wrong digest", "SHA-256"), ("missing bundle", "Could not download"),
-                              ("wrong commit", "pinned commit"), ("failed verification", verify.BUNDLE_ERROR),
-                              ("wrong signed tar digest", "The signed Debian manifest does not match the pinned tarball"),
-                              ("wrong signed asset", "does not match the signed package record"), ("pass", None)):
+                              ("wrong commit", "does not match the requested release"), ("failed verification", verify.BUNDLE_ERROR),
+                              ("wrong signed tar digest", "source tarball checksum"),
+                              ("wrong signed asset", "package kind, name or checksum is invalid"), ("pass", None)):
             with self.subTest(case=case):
                 output = self.temp / arch / case
                 output.mkdir(parents=True)
                 with (patch.object(deb_baseline, "download", side_effect=download),
-                      patch.object(deb_baseline, "fetch_cosign"), patch.object(verify, "pinned_cosign", cosign),
-                      patch.object(verify, "verify_sigstore_bytes", side_effect=authenticate),
+                      patch.object(deb_baseline, "verify_blob", side_effect=authenticate),
                       patch.object(deb_baseline, "fetch_tag") as fetch_tag):
                     if message:
                         with self.assertRaises(ValueError) as error:
@@ -1525,14 +1522,11 @@ class SigningTests(ScratchTest):
         super().setUp()
         self.release = self.temp / "scripts/release"
         self.release.mkdir(parents=True)
-        for name in ("sign-manifests.sh", "check-proofs.py", "require-tag-ci.sh", "sigstore-trusted-root.json",
+        for name in ("sign-manifests.sh", "check-proofs.py", "require-tag-ci.sh", "sigstore.py", "sigstore-trusted-root.json",
                      "sigstore-signing-config.json"):
             shutil.copyfile(SCRIPTS / name, self.release / name)
         for module in ("release_verify", "release_manifest", "release_payload", "release_discovery_trust"):
             shutil.copyfile(SCRIPTS.parent / f"{module}.py", self.release.parent / f"{module}.py")
-        checker = self.release / "check-proofs.py"
-        entrypoint = 'if __name__ == "__main__":'
-        checker.write_text(checker.read_text().replace(entrypoint, f"ROOT_REVIEW_EXPIRES = date.max\n\n{entrypoint}"))
         self.mode, self.tag, self.sha = "rehearse", "rehearsal-linux-007", "a" * 40
         ref = f"refs/tags/{self.tag}"
         self.runner = self.temp / "runner"
@@ -1608,22 +1602,13 @@ set -eu
 [[ $1 == "$MODE" && $2 == "$SOURCE_SHA" && -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]
 [[ ! ${TAG_MOVED:-} ]] || { echo 'The live tag moved.' >&2; exit 1; }
 ''')
-        (self.release / "fetch-cosign.py").write_text('''
-from pathlib import Path
-import os
-import sys
-assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in os.environ
-out = Path(sys.argv[1])
-out.write_text(''' + repr('''#!/bin/bash
-set -eu
+        self.stub("cosign", r'''
 [[ $# == 10 && $1 == sign-blob && $2 == --yes && $3 == --signing-config && $4 == "$HOME/sigstore-signing-config.json" &&
    $5 == --trusted-root && $6 == "$HOME/sigstore-trusted-root.json" && $7 == --bundle && $8 == "${10}.sigstore.json" && $9 == -- ]]
 [[ $ACTIONS_ID_TOKEN_REQUEST_TOKEN == oidc-fixture && -z ${GH_TOKEN:-} && -z ${SIGSTORE_ID_TOKEN:-} ]]
 [[ $(stat -c %a .) == 700 && $(stat -c %a "${10}") == 400 && $(stat -c %a "$4") == 400 && $(stat -c %a "$6") == 400 ]]
 sha256sum -- "${10}" >> "$HOME/signed"
 printf '%s\\n' '{"verificationMaterial":{"tlogEntries":[{"logIndex":"12345","canonicalizedBody":"must-not-be-logged"}]}}' > "$8"
-''') + ''')
-out.chmod(0o500)
 ''')
 
     @staticmethod
@@ -1662,7 +1647,6 @@ out.chmod(0o500)
             self.assertFalse(self.recording.exists())
         if not success and operation == "sign":
             self.assertFalse((self.scratch / "documents").exists())
-            (self.scratch / "cosign").unlink(missing_ok=True)
         if not success:
             self.assertFalse((self.scratch / "verified").exists())
         return result
@@ -1679,8 +1663,7 @@ out.chmod(0o500)
                               [f"{hashlib.sha256(raw).hexdigest()}  {name}" for name, raw in self.docs.values()])
         for filename in ("sigstore-signing-config.json", "sigstore-trusted-root.json"):
             self.assertEqual((path / filename).read_bytes(), (self.release / filename).read_bytes())
-        # The recording signer never created the pinned executable or a valid bundle.
-        self.signing("verify", message="needs Cosign 3.1.6")
+        self.signing("verify", message="could not be verified")
 
     def test_missing_approval_flag_and_non_dispatch_context_stop_before_signing(self):
         for name, value in (("ACTIONS_ID_TOKEN_REQUEST_TOKEN", ""), ("ENABLE_REHEARSAL_SIGNING", ""),
@@ -1774,20 +1757,6 @@ out.chmod(0o500)
             with self.subTest(key=key):
                 self.make_archive({key: raw})
                 self.signing("sign", message=message, **{f"{key}_MANIFEST_SHA": hashlib.sha256(raw).hexdigest()})
-
-    def test_download_helper_rejects_a_substituted_executable(self):
-        self.stub("curl", '''
-while [[ $1 != --output ]]; do shift; done
-printf '#!/bin/bash\\ntouch "$HOME/bad-cosign-ran"\\n' > "$2"
-''')
-        output = self.scratch / "cosign"
-        result = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "fetch-cosign.py", output], env=self.env,
-                                cwd=self.cwd, capture_output=True, text=True, timeout=5)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("needs Cosign 3.1.6", result.stderr)
-        self.assertFalse(output.exists())
-        self.assertFalse((self.temp / "bad-cosign-ran").exists())
-
 
 def load_draft():
     spec = importlib.util.spec_from_file_location("assemble_draft", SCRIPTS / "assemble-draft.py")

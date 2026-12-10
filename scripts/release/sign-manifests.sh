@@ -143,7 +143,8 @@ case $1 in
            -d $scratch && ! -L $scratch && -O $scratch && $(stat -c %a -- "$scratch") == 700 ]] ||
             refuse 'Use the new private directory created by the signing job.'
         if [[ $1 == sign ]]; then
-            /usr/bin/python3 -I -B "$scripts/fetch-cosign.py" "$scratch/cosign"
+            cosign=$(type -P cosign) || refuse 'Install a supported Cosign on PATH before signing.'
+            cosign=$(realpath -- "$cosign")
             recheck_source_and_ci
             check_environment "$MODE" approved
             check_manifest_artifact
@@ -164,7 +165,7 @@ import os, sys
 keep = ("LC_ALL", "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "TMPDIR",
         "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 os.execve(sys.argv[1], sys.argv[1:], {key: os.environ[key] for key in keep})
-' "$scratch/cosign" sign-blob --yes --signing-config "$scratch/sigstore-signing-config.json" \
+' "$cosign" sign-blob --yes --signing-config "$scratch/sigstore-signing-config.json" \
                             --trusted-root "$scratch/sigstore-trusted-root.json" --bundle "$doc.sigstore.json" -- "$doc"
                     ) </dev/null >/dev/null 2>&1; then
                         refuse "Cosign did not produce a bundle for $doc. Check OIDC and Sigstore status, then review and approve a new candidate."

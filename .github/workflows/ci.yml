@@ -387,6 +387,11 @@ jobs:
           scripts/ci.sh start signed-install scripts/check.sh signed-install
           scripts/ci.sh start package-repo-test scripts/check.sh package-repo-test
 
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.scope.outputs.scope == 'full'
+        with:
+          cosign-release: v3.1.6
+
       - name: Test release proofs without network access
         if: steps.scope.outputs.scope == 'full'
         timeout-minutes: 10
@@ -421,8 +426,7 @@ jobs:
             echo 'Checking privileged Bubblewrap setup with an unprivileged sandbox process.'
             probe "$scratch/bwrap"
           fi
-          /usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$scratch/cosign"
-          PATH="$scratch:$PATH" TMPDIR="$scratch" scripts/check.sh release-proof
+          TMPDIR="$scratch" scripts/check.sh release-proof
 
       # Policy still runs after a failed script suite, but not after the
       # scope or toolchain failed, which would only add a misleading error.

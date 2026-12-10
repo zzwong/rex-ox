@@ -7,7 +7,7 @@
       release GitHub marks as latest; nothing newer is served.
   build-repo.py build STAGE OUT [--summary FILE]
       Verify every staged package against its Sigstore manifest with the
-      pinned Cosign and the production trust root, then write the unsigned
+      Cosign on PATH and the production trust root, then write the unsigned
       tree for STAGE/plan.json to OUT, which must not exist. Needs no network.
 
 STAGE holds plan.json and one directory per tag with the assets the plan
@@ -45,14 +45,14 @@ for directory in (HERE, SCRIPTS):
 import release_verify  # noqa: E402
 from repo_config import CONFIG, TAG, read_json, timestamp_epoch, version_key, withdrawn_times  # noqa: E402,F401
 from repo_config import load_config  # noqa: E402
-from release_manifest import _asset_name, _deb_asset_name, deb_manifest_name, manifest_name  # noqa: E402
+from release_manifest import DEB_ARCH, _asset_name, _deb_asset_name, deb_manifest_name, manifest_name, parse_deb_manifest, parse_manifest  # noqa: E402
+from release.sigstore import REPOSITORY, ROOT, verify_blob  # noqa: E402
 
-TRUSTED_ROOT = SCRIPTS / "release" / "sigstore-trusted-root.json"
 PRODUCT = "rex-ox"
 # (RPM and manifest architecture, Debian architecture)
 TARGETS = (("x86_64", "amd64"), ("aarch64", "arm64"))
 PROOF_SUFFIX = ".sigstore.json"
-RPM_BASEURL = f"https://github.com/{release_verify.PRODUCTION_REPOSITORY}/releases/download/"
+RPM_BASEURL = f"https://github.com/{REPOSITORY}/releases/download/"
 # apt refuses to update from a source whose Origin, Label, Suite or Codename
 # changed until the user accepts the change, so these stay fixed.
 APT_RELEASE = (("Origin", "Rex Ox"), ("Label", "Rex Ox"), ("Suite", "stable"), ("Codename", "stable"))
@@ -252,20 +252,27 @@ def snapshot(source, target):
         shutil.copyfileobj(stream, copy)
 
 
-def verify_stage(stage, plan, private, *, trusted_root, cosign):
+def verify_stage(stage, plan, private):
     """Copy each staged package into private and verify the copy against its manifest.
 
     Returns {(tag, name): Package}. Every later step reads only these
-    copies, so the bytes indexed are the bytes verified. trusted_root is the
-    bytes of scripts/release/sigstore-trusted-root.json and cosign the path
-    from release_verify.pinned_cosign().
+    copies, so the bytes indexed are the bytes verified.
     """
     packages = {}
     for tag in plan["downloads"]:
+        documents = Path(private) / "manifests" / tag
+        documents.mkdir(parents=True)
         for kind, arch, name, manifest in package_assets(tag, release_kinds(plan, tag)):
-            data = release_verify.verify_sigstore_manifest(
-                staged_file(stage, tag, manifest), staged_file(stage, tag, manifest + PROOF_SUFFIX), None,
-                trusted_root, cosign, version=tag[1:], arch=arch, kind=kind)
+            path, bundle = documents / manifest, documents / (manifest + PROOF_SUFFIX)
+            raw = release_verify._read_bounded(staged_file(stage, tag, path.name), release_verify.MAX_BYTES, "manifest")
+            proof = release_verify._read_bounded(staged_file(stage, tag, bundle.name), release_verify.MAX_BUNDLE_BYTES, "proof")
+            path.write_bytes(raw)
+            bundle.write_bytes(proof)
+            if kind == "deb":
+                data = parse_deb_manifest(raw, version=tag[1:], arch=DEB_ARCH[arch])
+            else:
+                data = parse_manifest(raw, version=tag[1:], arch=arch)
+            verify_blob(path, bundle, tag, ROOT, commit=data["commit"])
             record = release_verify.asset_record(data, kind)
             copy = Path(private) / ("deb" if kind == "deb" else f"rpm/{arch}") / tag / name
             snapshot(staged_file(stage, tag, name), copy)
@@ -458,7 +465,7 @@ def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_
         shutil.copytree(work / "repodata", Path(out) / "rpm" / arch / "repodata")
 
 
-def build_tree(stage, plan, config, out, *, trusted_root, cosign, dpkg_deb="dpkg-deb", createrepo_c="createrepo_c"):
+def build_tree(stage, plan, config, out, *, dpkg_deb="dpkg-deb", createrepo_c="createrepo_c"):
     """Verify the staged packages, write the unsigned tree to out, which must not exist, and return its summary."""
     check_plan(plan, config)
     out = Path(out)
@@ -467,7 +474,7 @@ def build_tree(stage, plan, config, out, *, trusted_root, cosign, dpkg_deb="dpkg
     tool = createrepo_version(createrepo_c)
     with ExitStack() as cleanup:
         private = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="rex-ox-repo-build-"))
-        packages = verify_stage(stage, plan, private, trusted_root=trusted_root, cosign=cosign)
+        packages = verify_stage(stage, plan, private)
         partial = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
         cleanup.callback(shutil.rmtree, partial, ignore_errors=True)
         build_apt(packages, plan, config, partial, dpkg_deb=dpkg_deb)
@@ -536,9 +543,7 @@ def main():
             print(json.dumps(select_releases(read_json(args.listing), config, latest=args.latest), indent=2))
             return
         plan = read_json(args.stage / "plan.json")
-        trusted_root = TRUSTED_ROOT.read_bytes()
-        with release_verify.pinned_cosign() as cosign:
-            summary = build_tree(args.stage, plan, config, args.out, trusted_root=trusted_root, cosign=cosign)
+        summary = build_tree(args.stage, plan, config, args.out)
         if args.summary:
             args.summary.write_text(json.dumps(summary, indent=2) + "\n")
         print_summary(summary)

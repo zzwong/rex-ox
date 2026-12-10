@@ -174,12 +174,13 @@ reviewed full lowercase commit SHA.
    was created. The signed proofs authenticate only the rehearsal tag.
 6. Before enabling production signing, check the proofs offline on clean
    x86-64 and AArch64 systems with networking disabled. Use the reviewed
-   source, system Python, and the
-   [pinned Cosign](#installing-a-binary-release). Download the unsigned
-   manifest artifact and verified proof artifact. Set `manifests` to a
-   directory containing only the four manifests and `proofs` to another
-   containing only their four bundles. Set `version` from the reviewed
-   workspace and use the `tag` and `sha` you dispatched:
+   source, system Python, and Cosign on `PATH`. Use a version that
+   supports the trusted root, bundle and GitHub workflow claim options in
+   `verify-blob`. Download the unsigned manifest artifact and verified
+   proof artifact. Set `manifests` to a private directory containing only
+   the four manifests and `proofs` to another containing only their four
+   bundles. Set `version` from the reviewed workspace and use the `tag`
+   and `sha` you dispatched:
 
    ```sh
    /usr/bin/python3 -I -B scripts/release/check-proofs.py verify \
@@ -209,8 +210,8 @@ Use this review in both modes:
    On each architecture, the Debian gate requires a fresh install and an
    upgrade on Ubuntu 24.04 and Debian 13, plus an Ubuntu regression check.
    Each package job fetches its baseline tarball and `.deb` and verifies
-   their signed manifests and bundles offline with pinned native Cosign
-   and Sigstore trust.
+   their signed manifests offline with native Cosign and the committed
+   Sigstore root.
 
    Check both `qualification.json` records against
    `scripts/release/deb-baseline-v2.json`. Require the same pinned tag and
@@ -414,9 +415,8 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    `assets`. Do not use the checksum files as pin sources.
 
    From the updated checkout, verify both sets of pins with the new
-   workspace version. Use an x86-64 or AArch64 host with system Python.
-   The fetch command uses pinned Cosign for the host architecture to
-   verify either package architecture. It checks the signed manifests,
+   workspace version. Use an x86-64 or AArch64 host with system Python
+   and Cosign on `PATH`. The fetch command checks the signed manifests,
    their bundles, the archive bytes and the peeled tag.
 
    ```sh
@@ -468,8 +468,10 @@ The workflow has four jobs:
    It selects the newest three releases at or above `floor` in
    `config.json`, skipping withdrawn releases and any release newer than
    the one GitHub marks as latest. It downloads their packages, manifests
-   and bundles, verifies each with pinned Cosign and builds the unsigned
-   `apt/` and `rpm/` trees. Its job summary lists everything you approve.
+   and bundles. It uses Cosign and the committed Sigstore root to verify
+   each manifest for its exact tag. It checks the packages' SHA-256 before
+   building the unsigned `apt/` and `rpm/` trees. Its job summary lists
+   everything you approve.
 2. **Approve and sign the repository indexes** (`sign-repo`) runs in the
    `repo-sign` environment. It downloads only `Release` and the two
    `repomd.xml` files, by artifact ID and digest. It rechecks their SHA-256
@@ -868,11 +870,11 @@ exact-tag installer for updates, `--status` and recovery.
 A system package install leaves per-user files in place and warns if they
 take precedence on `PATH`.
 
-The one-line installer has the same trust as a manual download from
-GitHub. It checks SHA-256 for every package it downloads and checks the
-manifest signature only when `cosign` is on `PATH`. With Cosign present,
-a failed signature check stops the install. For pinned tools and stricter
-offline verification, use the exact-tag installer below.
+You trust the one-line script you download and run. It checks SHA-256
+for every package it downloads. Without `cosign` on `PATH`, SHA-256 checks
+that the package matches the release manifest, but does not authenticate
+the publisher. With Cosign on `PATH`, the installer stops if signature
+verification fails or Cosign does not support the required options.
 
 #### Update or roll back a one-line install
 
@@ -1251,25 +1253,22 @@ expiry, so a path can go once every release that needs it has expired.
 
 ## Expiry, renewal and rotation
 
-The signing trust review and the tagged installer's verification policy
-both expire on 2027-06-01 at 00:00 UTC. A renewed installer does not
-manage installs made by an earlier tag's installer; users must keep
-the original installer for offline status and first-install recovery.
+Only the legacy exact-tag installer's verification policy expires on
+2027-06-01 at 00:00 UTC. Users must keep their original installer for
+its offline status and first-install recovery commands.
 
-Before expiry or a planned signer, workflow or root change, review the
-upstream Sigstore trust and signing service configuration. The tagged
-verifier does not refresh TUF metadata. `scripts/release/check-proofs.py`
-pins `sigstore-trusted-root.json` and `sigstore-signing-config.json` from
-`scripts/release/`. The config selects Fulcio v1 and Rekor v1 without a
-separate timestamp service. Check the published TUF targets, validity
-and pinned Cosign bytes before changing any pin. Update the pinned
-workflow identity if its path changes. For renewal, keep these inputs in
-sync:
+Release and repository verification use the committed
+`scripts/release/sigstore-trusted-root.json`. Cosign still checks Sigstore
+credential validity. The signing configuration selects Fulcio v1 and
+Rekor v1 without a separate timestamp service. Before a signer, workflow
+or root change, review the upstream Sigstore trust and signing service
+configuration and published TUF targets. Update the expected workflow
+identity if its path changes. Keep these inputs in sync:
 
 - `scripts/release_verify.py`: update `PRODUCTION_EXPIRES` and any changed
   root and verifier pins.
-- `scripts/release/check-proofs.py`: update `ROOT_REVIEW_EXPIRES` and any
-  changed digests.
+- `scripts/release/sigstore.py` and `scripts/release/check-proofs.py`:
+  update changed root and signing configuration digests.
 - `scripts/release/sigstore-discovery-v1.json`: update `expires` and any
   changed identity or root digest.
 - `scripts/release_enrollment.py`: update the discovery file digest in
@@ -1282,23 +1281,12 @@ sync:
 - `scripts/release/assemble-draft.py`: update the expiry date in the notes
   template.
 
-Check that the renewed verifier still verifies the pinned Debian upgrade
-baseline for both architectures. If it cannot, move both sets of pins to
-a published release that the renewed verifier can verify.
-Baseline verification stops at `PRODUCTION_EXPIRES`.
+Check both Debian upgrade baselines and every release the package
+repositories serve against the updated root. Dispatch Pages on `main`
+and approve it after the checks pass. The archive key does not expire.
 
-The Pages workflow verifies every release the package repositories serve
-with the same pins, and `scripts/repo/build-repo.py` stops at
-`PRODUCTION_EXPIRES`. Check that the renewed verifier still verifies the
-three releases the repositories serve, then dispatch the Pages workflow on
-`main` and approve it. If renewal is missed, every Pages run stops in
-`stage`. The live repositories stay as they are and enrolled machines
-keep working, but no new release or installer reaches the site. The
-archive key does not expire.
-
-Run a full signed rehearsal on both native targets. Publish before the
-cutoff. Do not extend expiry locally or take replacement trust inputs
-from assets.
+Run a full signed rehearsal on both native targets. Do not take
+replacement trust inputs from release assets.
 If you suspect a compromise, stop signing and installing, revoke affected
 access, and tell recipients which releases to avoid. Do not recover an
 install from known-compromised bytes.

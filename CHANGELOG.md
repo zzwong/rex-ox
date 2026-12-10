@@ -19,6 +19,7 @@ launch is source only; older entries describe development before that launch.
 
 - Run `install.sh --update` with your existing bin and data roots to move a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. There is no previous version until the next update.
 - The Nix recipe downloads a hash-pinned release tarball without requiring Cosign or a signature file.
+- Release builds and the package repositories verify exact-tag signatures with Cosign without requiring a project-pinned executable or stopping at a fixed calendar date.
 - **About Rex Ox** explains how to update your copy and what to do when an install stops or Rex Ox can't check for updates.
 - Release verification no longer needs the Python `cryptography` package. The exact-tag installer and the `rex-gui` update check (**Check for updates** in **About Rex Ox**) read the release certificate with the Python standard library.
 - `rex-gui` and `rex-tui` offer Rex API revisions r20 to r39, up from r20 to r31. They use r39 with Rex 1.0.2-snapshot.3099 and r37 with 1.0.2-preview.2, and still use r31 with stable 1.0.1. **Undo Close** keeps working on these servers: from r33 the clients ask Rex to hold a closed pane, tab or session for 60 seconds in the form those revisions expect.
