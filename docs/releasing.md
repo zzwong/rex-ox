@@ -576,8 +576,7 @@ newer. The installer checks the package digest and glibc floor and runs both
 clients with `--version` before selecting the install. It puts the client
 links in `~/.local/bin` (or `REX_OX_BIN`) and the desktop files under
 `~/.local/share` (or `XDG_DATA_HOME`). For a fresh install, choose roots
-with no other Rex Ox install. See
-[Check install ownership](building.md#check-install-ownership).
+with no other Rex Ox install.
 
 ### Verify a Sigstore release offline
 

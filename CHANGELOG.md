@@ -11,6 +11,10 @@ development before that launch.
 - `init.lua` and **Remote Control** can scroll the focused pane by any number of rows with `client.scroll.lines` and by part of a page with `client.scroll.pages`, under the Mac's names and arguments, such as `rex.bind("ctrl+shift+k", "client.scroll.lines", { count = -1 })`. A held key repeats them.
 - Testers can install a release candidate as a per-user tarball with `install.sh --tarball --version vX.Y.Z-rc.N`. Without `--version`, the installer still selects the latest stable release, including when **About Rex Ox** runs it.
 
+### Changed
+
+- `scripts/install-local.sh --status` and `python3 scripts/release_ownership.py` are removed. **About Rex Ox** shows how the running copy was installed. When a file the source installer does not own blocks the install, the installer names the file instead of printing package update advice or commands to move files aside.
+
 ## [1.3.1] - 2026-12-10
 
 ### Changed

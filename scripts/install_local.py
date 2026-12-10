@@ -42,14 +42,10 @@ def install(bin_dir, data_dir):
 
 
 def main(args):
-    roots = ownership.install_roots("source")
-    if args == ["--status"]:
-        ownership.print_status(*roots, source=True)
-    elif not args:
-        with ownership.install_lock():
-            install(*roots)
-    else:
-        raise ValueError("usage: install-local.sh [--status]")
+    if args:
+        raise ValueError("usage: install-local.sh")
+    with ownership.install_lock():
+        install(*ownership.install_roots())
 
 
 if __name__ == "__main__":
