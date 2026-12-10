@@ -185,34 +185,32 @@ class Fixture(unittest.TestCase):
         (stage / "plan.json").write_text(json.dumps(plan, indent=2))
         for tag, names in plan["downloads"].items():
             (stage / tag).mkdir()
-            for kind, arch, package, manifest in build.package_assets(tag, build.release_kinds(plan, tag)):
+            for kind, arch, package, _ in build.package_assets(tag):
                 if kind in real:
                     deb_arch = release_manifest.DEB_ARCH[arch]
                     source = self.packages.deb(tag[1:], deb_arch) if kind == "deb" else self.packages.rpm(tag[1:], arch)
                     shutil.copyfile(source, stage / tag / package)
                 else:
                     (stage / tag / package).write_bytes(f"synthetic {package}".encode())
-            self.write_manifests(stage, tag, build.release_kinds(plan, tag))
+            self.write_manifests(stage, tag)
             self.assertEqual(sorted(path.name for path in (stage / tag).iterdir()), names)
         return stage
 
     @staticmethod
-    def write_manifests(stage, tag, kinds):
+    def write_manifests(stage, tag):
         version = tag[1:]
         for arch, deb_arch in build.TARGETS:
             tarball = sha256(f"synthetic tarball {arch}".encode())
-            if "deb" in kinds:
-                package = stage / tag / release_manifest._deb_asset_name(version, deb_arch)
-                data = release_manifest.encode_deb_manifest(
-                    version=version, arch=deb_arch, commit=COMMIT, tar_sha256=tarball,
-                    sha256=sha256(package.read_bytes()), min_glibc="2.17")
-                (stage / tag / release_manifest.deb_manifest_name(version, deb_arch)).write_bytes(data)
-            if "rpm" in kinds:
-                package = stage / tag / release_manifest._asset_name("rpm", version, arch)
-                data = release_manifest.encode_manifest(
-                    version=version, arch=arch, commit=COMMIT, min_glibc="2.17",
-                    digests={"tar": tarball, "rpm": sha256(package.read_bytes())})
-                (stage / tag / release_manifest.manifest_name(version, arch)).write_bytes(data)
+            package = stage / tag / release_manifest._deb_asset_name(version, deb_arch)
+            data = release_manifest.encode_deb_manifest(
+                version=version, arch=deb_arch, commit=COMMIT, tar_sha256=tarball,
+                sha256=sha256(package.read_bytes()), min_glibc="2.17")
+            (stage / tag / release_manifest.deb_manifest_name(version, deb_arch)).write_bytes(data)
+            package = stage / tag / release_manifest._asset_name("rpm", version, arch)
+            data = release_manifest.encode_manifest(
+                version=version, arch=arch, commit=COMMIT, min_glibc="2.17",
+                digests={"tar": tarball, "rpm": sha256(package.read_bytes())})
+            (stage / tag / release_manifest.manifest_name(version, arch)).write_bytes(data)
         for manifest in (stage / tag).glob("*manifest-v1.json"):
             (stage / tag / (manifest.name + build.PROOF_SUFFIX)).write_text("{}\n")
 
@@ -233,37 +231,19 @@ class SelectionTests(unittest.TestCase):
     def test_keeps_the_newest_three_at_or_above_the_floor_in_version_order(self):
         extra = [release_entry("v1.12.0", draft=True), release_entry("v1.12.0", prerelease=True),
                  {**release_entry("v1.12.0"), "tag_name": "nightly"}]
-        plan = select(FULL_LISTING + extra, CONFIG)
+        releases = [entry for entry in FULL_LISTING if entry["tag_name"] != "v1.2.0"]
+        releases.append({**release_entry("v1.2.0"), "assets": []})
+        plan = select(releases + extra, CONFIG)
         self.assertEqual(plan["current"], [{"tag": tag, "published_at": PUBLISHED[tag]}
                                            for tag in ("v1.11.0", "v1.10.0", "v1.9.0")])
-        self.assertEqual(tags(plan["previous"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
         self.assertEqual(tags(plan["eligible"]), ["v1.11.0", "v1.10.0", "v1.9.0", "v1.2.0"])
-        self.assertEqual(sorted(plan["downloads"]), ["v1.10.0", "v1.11.0", "v1.2.0", "v1.9.0"])
-        self.assertEqual(len(plan["downloads"]["v1.11.0"]), 12)
-        # The release kept only for the previous generation needs its Debian packages alone.
-        self.assertEqual(plan["downloads"]["v1.2.0"], sorted([
-            "rex-ox_1.2.0-1_amd64.deb", "rex-ox_1.2.0-1_arm64.deb",
-            "rex-ox-1.2.0-linux-amd64.deb-manifest-v1.json", "rex-ox-1.2.0-linux-arm64.deb-manifest-v1.json",
-            "rex-ox-1.2.0-linux-amd64.deb-manifest-v1.json.sigstore.json",
-            "rex-ox-1.2.0-linux-arm64.deb-manifest-v1.json.sigstore.json"]))
+        self.assertEqual({tag: len(names) for tag, names in plan["downloads"].items()},
+                         {"v1.11.0": 12, "v1.10.0": 12, "v1.9.0": 12})
         build.check_plan(plan, CONFIG)
-
-    def test_previous_generation_follows_publication_order(self):
-        patch_release = {**release_entry("v1.9.1"), "published_at": "2027-03-09T08:00:00Z"}
-        plan = select(FULL_LISTING + [patch_release], CONFIG)
-        self.assertEqual(tags(plan["current"]), ["v1.11.0", "v1.10.0", "v1.9.1"])
-        # The patch release was published last, so the live tree before it held v1.9.0.
-        self.assertEqual(tags(plan["previous"]), ["v1.11.0", "v1.10.0", "v1.9.0"])
-        self.assertEqual(build.rfc2822(build.newest_epoch(plan, CONFIG)), "Tue, 09 Mar 2027 08:00:00 UTC")
-        build.check_plan(plan, CONFIG)
-        # A redeploy with nothing new still keeps the generation before the latest release.
-        plan = select(FULL_LISTING, CONFIG)
-        self.assertEqual(build.newest_epoch(plan, CONFIG), NEWEST_EPOCH)
 
     def test_serves_nothing_newer_than_the_latest_release(self):
         plan = build.select_releases(FULL_LISTING, CONFIG, latest="v1.10.0", now=NOW)
         self.assertEqual(tags(plan["current"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
-        self.assertEqual(tags(plan["previous"]), ["v1.9.0", "v1.2.0"])
         self.assertEqual(tags(plan["eligible"]), ["v1.10.0", "v1.9.0", "v1.2.0"])
         self.assertNotIn("v1.11.0", plan["downloads"])
         # The newer publication still counts, so Date never moves back when it becomes latest.
@@ -287,11 +267,11 @@ class SelectionTests(unittest.TestCase):
         pages = [FULL_LISTING[:2], FULL_LISTING[2:]]
         self.assertEqual(select(pages, CONFIG), select(FULL_LISTING, CONFIG))
 
-    def test_withdrawn_release_leaves_both_generations(self):
+    def test_withdrawn_release_is_not_downloaded(self):
         config = {**CONFIG, "withdrawn": [{"tag": "v1.10.0", "withdrawn_at": "2027-03-05T00:00:00Z"}]}
         plan = select(FULL_LISTING, config)
         self.assertEqual(tags(plan["current"]), ["v1.11.0", "v1.9.0", "v1.2.0"])
-        self.assertEqual(tags(plan["previous"]), ["v1.9.0", "v1.2.0"])
+        self.assertNotIn("v1.10.0", plan["downloads"])
         build.check_plan(plan, config)
         # A plan made before the withdrawal is refused once config.json withdraws the release.
         with self.assertRaisesRegex(ValueError, "v1.10.0 is below the floor or withdrawn"):
@@ -329,12 +309,6 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(tags(select(FULL_LISTING, {**config, "withdrawn": [
             {"tag": "v1.10.0", "withdrawn_at": "2027-06-01T00:00:00Z"}]})["current"]), ["v1.11.0", "v1.9.0", "v1.2.0"])
 
-    def test_first_publication_has_no_previous_generation(self):
-        plan = select(listing("v1.1.0", "v1.2.0"), CONFIG)
-        self.assertEqual(tags(plan["current"]), ["v1.2.0"])
-        self.assertEqual(plan["previous"], [])
-        build.check_plan(plan, CONFIG)
-
     def test_rejects_a_release_missing_one_of_its_four_packages(self):
         broken = [entry for entry in FULL_LISTING if entry["tag_name"] != "v1.10.0"]
         broken.append(release_entry("v1.10.0", drop=["rex-ox-1.10.0-1.aarch64.rpm"]))
@@ -361,11 +335,9 @@ class SelectionTests(unittest.TestCase):
         edits = {
             "does not match": [
                 lambda p: p["current"].reverse(),
-                lambda p: p["previous"].pop(0),
-                lambda p: p["previous"].__setitem__(0, {"tag": "v1.11.0", "published_at": PUBLISHED["v1.11.0"]}),
                 lambda p: p["downloads"]["v1.11.0"].pop(),
-                lambda p: p["previous"][0].update(published_at="2027-02-02T09:30:01Z"),
-                lambda p: p["eligible"].pop(),
+                lambda p: p["downloads"].update({"v1.2.0": ["rex-ox_1.2.0-1_amd64.deb"]}),
+                lambda p: p["eligible"].pop(0),
             ],
             "published after the latest publication": [lambda p: p.update(latest_publication="2027-03-02T11:59:59Z")],
             "not a UTC time": [lambda p: p.update(latest_publication="2027-03-02")],
@@ -581,12 +553,12 @@ class VerifyStageTests(Fixture):
 
     def test_checks_and_copies_every_package_the_plan_lists(self):
         packages = self.verify()
-        self.assertEqual(self.cosign_calls.call_count, 3 * 4 + 2)
+        self.assertEqual(self.cosign_calls.call_count, 3 * 4)
         for call in self.cosign_calls.call_args_list:
             manifest, bundle, tag, root = call.args
             self.assertEqual((bundle.parent.name, bundle.name), (tag, manifest.name + build.PROOF_SUFFIX))
             self.assertEqual(root, SCRIPTS / "release/sigstore-trusted-root.json")
-        self.assertEqual(len(packages), 3 * 4 + 2)
+        self.assertEqual(len(packages), 3 * 4)
         for (tag, name), package in packages.items():
             data = (self.staged / tag / name).read_bytes()
             self.assertEqual(package.path.read_bytes(), data)
@@ -606,8 +578,8 @@ class VerifyStageTests(Fixture):
             self.verify()
 
     def test_rejects_a_missing_proof(self):
-        (self.staged / "v1.2.0" / "rex-ox-1.2.0-linux-amd64.deb-manifest-v1.json.sigstore.json").unlink()
-        with self.assertRaisesRegex(ValueError, "v1.2.0 is missing rex-ox-1.2.0-linux-amd64"):
+        (self.staged / "v1.9.0" / "rex-ox-1.9.0-linux-amd64.deb-manifest-v1.json.sigstore.json").unlink()
+        with self.assertRaisesRegex(ValueError, r"v1\.9\.0 is missing rex-ox-1\.9\.0-linux-amd64"):
             self.verify()
 
     def test_rejects_a_failed_signature_check(self):
@@ -626,7 +598,7 @@ class AptTests(Fixture):
         build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, self.out)
         self.dist = self.out / "apt/dists/stable"
 
-    def check_packages(self, body, arch, versions, *, apt, staged):
+    def check_packages(self, body, arch):
         seen = []
         for stanza in body.decode().strip().split("\n\n"):
             fields = dict(line.split(":", 1) for line in stanza.splitlines() if not line.startswith((" ", "\t")))
@@ -636,47 +608,32 @@ class AptTests(Fixture):
             seen.append(version)
             filename = Path(fields["Filename"].strip())
             self.assertEqual(filename, Path(f"pool/main/r/rex-ox/{arch}/rex-ox_{version}_{arch}.deb"))
-            data = (apt / filename).read_bytes()
+            data = (self.out / "apt" / filename).read_bytes()
             self.assertEqual(len(data), int(fields["Size"]))
             self.assertEqual(sha256(data), fields["SHA256"].strip())
-            self.assertEqual(data, (staged / f"v{version.removesuffix('-1')}" / filename.name).read_bytes())
-        self.assertCountEqual(seen, versions)
+            self.assertEqual(data, (self.staged / f"v{version.removesuffix('-1')}" / filename.name).read_bytes())
+        self.assertCountEqual(seen, ["1.9.0-1", "1.10.0-1", "1.11.0-1"])
 
-    def check_by_hash(self, release, versions, *, served, staged, epoch):
-        dist = served / "apt/dists/stable"
-        headers, digests = release.read_text().split("\nSHA256:\n")
+    def test_current_indexes_resolve_to_verified_packages_for_each_architecture(self):
+        headers, digests = (self.dist / "Release").read_text().split("\nSHA256:\n")
         fields = dict(line.split(": ", 1) for line in headers.splitlines())
-        self.assertEqual(parsedate_to_datetime(fields.pop("Date")).timestamp(), epoch)
+        self.assertEqual(parsedate_to_datetime(fields.pop("Date")).timestamp(), NEWEST_EPOCH)
         self.assertEqual(fields, {"Origin": "Rex Ox", "Label": "Rex Ox", "Suite": "stable", "Codename": "stable",
-                                  "Architectures": "amd64 arm64", "Components": "main", "Acquire-By-Hash": "yes"})
+                                  "Architectures": "amd64 arm64", "Components": "main"})
         indexes = {}
         for row in digests.splitlines():
             digest, size, name = row.split()
-            data = (dist / Path(name).parent / "by-hash" / "SHA256" / digest).read_bytes()
+            data = (self.dist / name).read_bytes()
             self.assertEqual((sha256(data), len(data)), (digest, int(size)))
-            self.assertEqual(data, (release.parent / name).read_bytes())
             self.assertNotIn(name, indexes)
             indexes[name] = data
         self.assertEqual(set(indexes), {f"main/binary-{arch}/{name}"
                                        for arch in ("amd64", "arm64") for name in ("Packages", "Packages.gz")})
+        self.assertEqual(set(build.tree_files(self.dist)), {"Release", *indexes})
         for arch in ("amd64", "arm64"):
             prefix = f"main/binary-{arch}/Packages"
             self.assertEqual(gzip.decompress(indexes[prefix + ".gz"]), indexes[prefix])
-            self.check_packages(indexes[prefix], arch, versions, apt=served / "apt", staged=staged)
-
-    def test_current_indexes_resolve_to_verified_packages_for_each_architecture(self):
-        self.check_by_hash(self.dist / "Release", ["1.9.0-1", "1.10.0-1", "1.11.0-1"],
-                           served=self.out, staged=self.staged, epoch=NEWEST_EPOCH)
-
-    def test_previous_release_hashes_and_packages_still_resolve(self):
-        listing_before = [entry for entry in FULL_LISTING if entry["tag_name"] != "v1.11.0"]
-        earlier = build.select_releases(listing_before, CONFIG, latest="v1.10.0", now=NOW)
-        earlier_out = self.root / "earlier"
-        staged = self.stage(earlier, real=("deb",), name="stage-earlier")
-        build.build_apt(self.verified(staged, earlier), earlier, CONFIG, earlier_out)
-        # v1.2.0 fell out of the current selection, but clients using the earlier Release still need it.
-        self.check_by_hash(earlier_out / "apt/dists/stable/Release", ["1.2.0-1", "1.9.0-1", "1.10.0-1"],
-                           served=self.out, staged=staged, epoch=build.timestamp_epoch(PUBLISHED["v1.10.0"]))
+            self.check_packages(indexes[prefix], arch)
 
     def test_indexes_the_verified_copy_after_the_stage_changes(self):
         packages = self.verified(self.staged, self.plan)
@@ -698,13 +655,13 @@ class AptTests(Fixture):
     def test_rejects_a_package_whose_control_file_disagrees(self):
         name = "rex-ox_1.10.0-1_arm64.deb"
         shutil.copyfile(self.packages.deb("1.10.0", "arm64", control_version="1.10.1"), self.staged / "v1.10.0" / name)
-        self.write_manifests(self.staged, "v1.10.0", ("deb", "rpm"))
+        self.write_manifests(self.staged, "v1.10.0")
         with self.assertRaisesRegex(ValueError, "arm64 Packages index does not list exactly the verified packages"):
             build.build_apt(self.verified(self.staged, self.plan), self.plan, CONFIG, self.root / "rejected")
 
     def test_rejects_a_missing_package(self):
-        (self.staged / "v1.2.0" / "rex-ox_1.2.0-1_amd64.deb").unlink()
-        with self.assertRaisesRegex(ValueError, "v1.2.0 is missing rex-ox_1.2.0-1_amd64.deb"):
+        (self.staged / "v1.9.0" / "rex-ox_1.9.0-1_amd64.deb").unlink()
+        with self.assertRaisesRegex(ValueError, r"v1\.9\.0 is missing rex-ox_1\.9\.0-1_amd64\.deb"):
             self.verified(self.staged, self.plan)
 
 
@@ -799,8 +756,9 @@ class TreeTests(Fixture):
                          sha256((self.out / "apt/dists/stable/Release").read_bytes()))
         released = {item["path"]: item["release"] for item in self.summary["files"] if "release" in item}
         self.assertEqual(released["apt/pool/main/r/rex-ox/arm64/rex-ox_1.11.0-1_arm64.deb"], "v1.11.0")
-        self.assertEqual(released["apt/pool/main/r/rex-ox/arm64/rex-ox_1.2.0-1_arm64.deb"], "v1.2.0")
-        self.assertEqual(len(released), 8)
+        self.assertEqual(set(released.values()), {"v1.9.0", "v1.10.0", "v1.11.0"})
+        self.assertEqual(len(released), 6)
+        self.assertEqual(set(released), {path for path in build.tree_files(self.out) if path.startswith("apt/pool/")})
         self.assertTrue(self.summary["createrepo_c"])
         self.assertEqual(self.summary["date"], NEWEST_DATE)
 

@@ -84,30 +84,18 @@ def eligible(tag, config):
     return version_key(tag) >= version_key(config["floor"]) and tag not in withdrawn_times(config)
 
 
-def package_assets(tag, kinds=("deb", "rpm")):
+def package_assets(tag):
     """Yield (kind, manifest arch, package name, manifest name) for each package of a release."""
     version = tag[1:]
     for arch, deb_arch in TARGETS:
-        if "deb" in kinds:
-            yield "deb", arch, _deb_asset_name(version, deb_arch), deb_manifest_name(version, deb_arch)
-        if "rpm" in kinds:
-            yield "rpm", arch, _asset_name("rpm", version, arch), manifest_name(version, arch)
+        yield "deb", arch, _deb_asset_name(version, deb_arch), deb_manifest_name(version, deb_arch)
+        yield "rpm", arch, _asset_name("rpm", version, arch), manifest_name(version, arch)
 
 
-def release_kinds(plan, tag):
-    # Releases kept only for the previous generation's by-hash indexes need
-    # their Debian packages alone.
-    return ("deb", "rpm") if tag in [entry["tag"] for entry in plan["current"]] else ("deb",)
-
-
-def plan_downloads(plan):
-    downloads = {}
-    for tag in dict.fromkeys(entry["tag"] for entry in plan["current"] + plan["previous"]):
-        names = set()
-        for _, _, package, manifest in package_assets(tag, release_kinds(plan, tag)):
-            names.update((package, manifest, manifest + PROOF_SUFFIX))
-        downloads[tag] = sorted(names)
-    return downloads
+def plan_downloads(current):
+    return {tag: sorted(name for _, _, package, manifest in package_assets(tag)
+                        for name in (package, manifest, manifest + PROOF_SUFFIX))
+            for tag in (entry["tag"] for entry in current)}
 
 
 def plan_from_eligible(releases, config, latest_publication):
@@ -117,26 +105,17 @@ def plan_from_eligible(releases, config, latest_publication):
     release in the listing, eligible or not.
 
     "current" is the newest `keep` releases by version, newest first.
-    "previous" drops the most recently published eligible release before
-    applying `keep`. This estimates the prior selection from publication
-    order, without a record of which tag GitHub marked as latest then.
     """
     ordered = sorted(releases, key=version_key, reverse=True)
     if not ordered:
         raise ValueError(f"No published release at or above {config['floor']} can be served.")
-    keep = config["keep"]
-    latest = max(ordered, key=lambda tag: (timestamp_epoch(releases[tag]), version_key(tag)))
-
-    def entries(tags):
-        return [{"tag": tag, "published_at": releases[tag]} for tag in tags]
-
+    latest = max(ordered, key=lambda tag: timestamp_epoch(releases[tag]))
     if timestamp_epoch(latest_publication) < timestamp_epoch(releases[latest]):
         raise ValueError(f"{latest} was published after the latest publication time in the plan.")
-    plan = {"schema": 1, "latest_publication": latest_publication,
-            "eligible": entries(ordered), "current": entries(ordered[:keep]),
-            "previous": entries([tag for tag in ordered if tag != latest][:keep])}
-    plan["downloads"] = plan_downloads(plan)
-    return plan
+    entries = [{"tag": tag, "published_at": releases[tag]} for tag in ordered]
+    current = entries[:config["keep"]]
+    return {"schema": 1, "latest_publication": latest_publication,
+            "eligible": entries, "current": current, "downloads": plan_downloads(current)}
 
 
 def select_releases(listing, config, *, latest=None, now=None):
@@ -205,10 +184,9 @@ def select_releases(listing, config, *, latest=None, now=None):
 def check_plan(plan, config):
     """Reject a plan that config.json and select_releases would not have produced."""
     if (not isinstance(plan, dict)
-            or plan.keys() != {"schema", "latest_publication", "eligible", "current", "previous", "downloads"}
+            or plan.keys() != {"schema", "latest_publication", "eligible", "current", "downloads"}
             or type(plan["schema"]) is not int or plan["schema"] != 1):
-        raise ValueError("plan.json must have exactly schema 1, latest_publication, eligible, current, previous "
-                         "and downloads.")
+        raise ValueError("plan.json must have exactly schema 1, latest_publication, eligible, current and downloads.")
     timestamp_epoch(plan["latest_publication"])
     releases = {}
     if not isinstance(plan["eligible"], list):
@@ -260,7 +238,7 @@ def verify_stage(stage, plan, private):
     for tag in plan["downloads"]:
         documents = Path(private) / "manifests" / tag
         documents.mkdir(parents=True)
-        for kind, arch, name, manifest in package_assets(tag, release_kinds(plan, tag)):
+        for kind, arch, name, manifest in package_assets(tag):
             path, bundle = documents / manifest, documents / (manifest + PROOF_SUFFIX)
             raw = release_verify._read_bounded(staged_file(stage, tag, path.name), release_verify.MAX_BYTES, "manifest")
             proof = release_verify._read_bounded(staged_file(stage, tag, bundle.name), release_verify.MAX_BUNDLE_BYTES, "proof")
@@ -290,7 +268,10 @@ def index_command(*args, cwd=None, data=None):
     return result.stdout
 
 
-def apt_indexes(apt, served, packages, tags, *, apt_ftparchive):
+def build_apt(packages, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
+    apt = Path(out) / "apt"
+    dist = Path(out) / APT_DIST
+    tags = [entry["tag"] for entry in plan["current"]]
     for _, arch in TARGETS:
         pool = Path(APT_POOL) / arch
         (apt / pool).mkdir(parents=True)
@@ -299,11 +280,7 @@ def apt_indexes(apt, served, packages, tags, *, apt_ftparchive):
             name = _deb_asset_name(tag[1:], arch)
             filename = pool / name
             package = packages[tag, name]
-            target = served / filename
-            if not target.exists():
-                shutil.copyfile(package.path, target)
-            if apt != served:
-                os.link(target, apt / filename)
+            shutil.copyfile(package.path, apt / filename)
             expected.append([("architecture", arch), ("filename", filename.as_posix()), ("package", PRODUCT),
                              ("sha256", package.sha256), ("size", str(package.size)), ("version", f"{tag[1:]}-1")])
         body = index_command(apt_ftparchive, "-a", arch, "packages", pool.as_posix(), cwd=apt)
@@ -311,54 +288,19 @@ def apt_indexes(apt, served, packages, tags, *, apt_ftparchive):
                   for stanza in body.decode("utf-8").strip().split("\n\n")]
         if sorted(actual) != sorted(expected):
             raise ValueError(f"The {arch} Packages index does not list exactly the verified packages for {', '.join(tags)}.")
-        yield arch, (("Packages", body), ("Packages.gz", index_command("gzip", "-n", "-c", data=body)))
-
-
-def write_file(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "xb") as stream:
-        stream.write(data)
-
-
-def write_by_hash(directory, data):
-    digest = hashlib.sha256(data).hexdigest()
-    target = directory / "by-hash" / "SHA256" / digest
-    if not target.exists():
-        write_file(target, data)
-
-
-def build_apt(packages, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
-    """Write current indexes and rebuild by-hash indexes and pool files for both selections."""
-    apt = Path(out) / "apt"
-    dist = Path(out) / APT_DIST
-    dist.mkdir(parents=True)
-    current = [entry["tag"] for entry in plan["current"]]
-    previous = [entry["tag"] for entry in plan["previous"]]
-    for arch, variants in apt_indexes(apt, apt, packages, current, apt_ftparchive=apt_ftparchive):
         directory = dist / APT_COMPONENT / f"binary-{arch}"
-        for name, data in variants:
-            write_file(directory / name, data)
+        directory.mkdir(parents=True)
+        (directory / "Packages").write_bytes(body)
+        (directory / "Packages.gz").write_bytes(index_command("gzip", "-n", "-c", data=body))
 
-    # Scan before writing Release and by-hash files so the digest list covers only the current indexes.
+    # Scan before writing Release so it does not list itself.
     settings = (*APT_RELEASE, ("Date", rfc2822(newest_epoch(plan, config))),
                 ("Architectures", " ".join(arch for _, arch in TARGETS)),
-                ("Components", APT_COMPONENT), ("Acquire-By-Hash", "yes"),
-                # Advertise only the hash algorithm the by-hash directories serve.
+                ("Components", APT_COMPONENT),
                 ("MD5", "false"), ("SHA1", "false"), ("SHA512", "false"), ("SHA256", "true"))
     options = [arg for key, value in settings for arg in ("-o", f"APT::FTPArchive::Release::{key}={value}")]
     release = index_command(apt_ftparchive, *options, "release", dist.relative_to(apt).as_posix(), cwd=apt)
-    write_file(dist / "Release", release)
-    for _, arch in TARGETS:
-        directory = dist / APT_COMPONENT / f"binary-{arch}"
-        for name in ("Packages", "Packages.gz"):
-            write_by_hash(directory, (directory / name).read_bytes())
-
-    if previous:
-        # The older selection needs its own scan tree, but its URLs must still point into the served pool.
-        with tempfile.TemporaryDirectory(dir=apt) as older:
-            for arch, variants in apt_indexes(Path(older), apt, packages, previous, apt_ftparchive=apt_ftparchive):
-                for _, data in variants:
-                    write_by_hash(dist / APT_COMPONENT / f"binary-{arch}", data)
+    (dist / "Release").write_bytes(release)
 
 
 def createrepo_version(createrepo_c="createrepo_c"):
@@ -481,7 +423,7 @@ def sha256_file(path):
 
 def summarize(out, plan, config, tool):
     pool = {}
-    for entry in plan["current"] + plan["previous"]:
+    for entry in plan["current"]:
         for _, deb_arch in TARGETS:
             pool[f"apt/{APT_POOL}/{deb_arch}/{_deb_asset_name(entry['tag'][1:], deb_arch)}"] = entry["tag"]
     files = [{"path": path, "size": (Path(out) / path).stat().st_size, "sha256": sha256_file(Path(out) / path),
@@ -489,15 +431,13 @@ def summarize(out, plan, config, tool):
     by_path = {item["path"]: item["sha256"] for item in files}
     return {"date": rfc2822(newest_epoch(plan, config)),
             "current": [entry["tag"] for entry in plan["current"]],
-            "previous": [entry["tag"] for entry in plan["previous"]],
             "createrepo_c": tool,
             "signed": {path: by_path[path] for path in SIGNED_INDEXES},
             "files": files}
 
 
 def print_summary(summary):
-    print(f"Repository tree for {', '.join(summary['current'])}"
-          f" (previous generation: {', '.join(summary['previous']) or 'none'}).")
+    print(f"Repository tree for {', '.join(summary['current'])}.")
     print(f"Release Date and DNF revision: {summary['date']}.")
     print(f"DNF metadata from createrepo_c {summary['createrepo_c']}.")
     print("\nFiles to sign:\n")
