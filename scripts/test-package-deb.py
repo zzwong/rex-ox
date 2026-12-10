@@ -143,10 +143,10 @@ int main(void) {
         return {"name": self.archive.name, "sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
                 "min_glibc": self.floor}
 
-    def stage_package(self):
+    def stage_package(self, record=None):
         stage = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.work)))
         return deb.stage_package(stage, source=deb.ROOT, commit=self.commit, version=VERSION,
-                                 archive=self.archive, record=self.record())
+                                 archive=self.archive, record=record or self.record())
 
     def assert_payload(self, directory, files, *, source=None):
         self.assertEqual({path.name for path in directory.iterdir()}, {"usr"})
@@ -192,6 +192,15 @@ int main(void) {
             package, _ = self.stage_package()
         self.assertIs(verify.call_args.args[0], stage.call_args.args[0])
         self.assert_payload(package, files)
+
+    def test_rejects_a_changed_tarball_or_glibc_floor(self):
+        self.make_archive()
+        with self.assertRaisesRegex(ValueError, "measured glibc requirement"):
+            self.stage_package(self.record() | {"min_glibc": "2.1"})
+        with self.archive.open("ab") as archive:
+            archive.write(b"extra")
+        with self.assertRaisesRegex(ValueError, "digest does not match"):
+            self.stage_package(self.record() | {"sha256": "0" * 64})
 
     def test_rejects_missing_notice_and_unsafe_elf_paths(self):
         self.make_archive(omit=(payload_tests.NOTICES,))
