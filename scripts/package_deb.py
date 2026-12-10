@@ -1,20 +1,15 @@
-"""Wrap a signed, qualified x86-64 release archive in a local Debian package."""
+"""Wrap a qualified release archive in a Debian package."""
 
-import argparse
 import hashlib
 import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
-
-if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from release_manifest import GLIBC
 from release_payload import stage_payload
-from release_verify import asset_record, open_regular, verify_asset, verify_manifest
+from release_verify import open_regular, verify_asset
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,15 +32,6 @@ def run(*command, cwd=ROOT, text=True):
 
 def committed_file(source, commit, path):
     return run("git", "--no-replace-objects", "show", f"{commit}:{path}", cwd=source, text=False)
-
-
-def signed_inputs(args):
-    manifest = verify_manifest(args.manifest, args.signature, args.allowed_signers,
-                               version=args.version, arch=ARCH)
-    commit = run("git", "rev-parse", "HEAD").strip()
-    if commit != manifest["commit"]:
-        raise ValueError("Check out the commit recorded in the signed manifest.")
-    return commit, asset_record(manifest, "tar")
 
 
 def stage_package(work, *, source, commit, version, archive, record, arch=ARCH):
@@ -161,29 +147,3 @@ def wrap(*, source, commit, version, archive, record, output, arch=ARCH):
             run("dpkg-deb", "--root-owner-group", "--build", package, finished)
             destination.hardlink_to(finished)
     return destination
-
-
-def build(args):
-    commit, record = signed_inputs(args)
-    return wrap(source=ROOT, commit=commit, version=args.version, archive=args.archive, record=record,
-                output=args.output)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="expected numeric X.Y.Z without a leading v")
-    parser.add_argument("archive", type=Path)
-    parser.add_argument("manifest", type=Path)
-    parser.add_argument("signature", type=Path)
-    parser.add_argument("output", type=Path, help="existing output directory")
-    parser.add_argument("--allowed-signers", required=True, type=Path)
-    args = parser.parse_args()
-    os.umask(0o022)
-    try:
-        print(build(args))
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        sys.exit(f"package-deb: {error}")
-
-
-if __name__ == "__main__":
-    main()

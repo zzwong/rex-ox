@@ -4,61 +4,7 @@ If a release lists an amd64 or arm64 `.deb`, the
 [one-line installer](../../docs/releasing.md#one-line-install) installs
 and updates it. To check it by hand first, follow
 [Verify a Sigstore release offline](../../docs/releasing.md#verify-a-sigstore-release-offline).
-You do not need to rebuild it. The recipe below is for local packaging
-with OpenSSH signing inputs. It does not accept the public release's
-Sigstore bundle.
-
-## Local signed recipe
-
-Build an amd64 `rex-ox_X.Y.Z-1_amd64.deb` from an authenticated,
-notice-bearing release tarball. The wrapper preserves the tested client bytes
-and installs both executables under `/usr/bin`. It includes the desktop
-entry, hicolor icons, AppStream metadata and license texts. It runs without
-root and needs no Rust, Zig or network access.
-
-### Build
-
-Use a disposable native amd64 Ubuntu 24.04 or Debian 13 builder. Prepare
-`python3`, `git`, `openssh-client`, `binutils`, `dpkg`, `dpkg-dev`,
-`desktop-file-utils` and `appstream`, plus the target suite's packages for
-both binaries' linked libraries. `dpkg-shlibdeps` reads the builder's
-installed symbol and shlibs metadata. Changing the builder can change the
-minimum dependencies. Qualify the exact `.deb` you plan to use.
-
-Check out the full commit recorded in the signed manifest. Use the tarball
-from the successful package job, its signed v1 manifest, the detached
-signature and an independently trusted OpenSSH signer list. The principal is
-`rex-ox-release` and the signature namespace is `rex-ox-release-v1`. Keep the
-archive under your exclusive control while the wrapper verifies and stages it.
-For a private rehearsal, sign only the manifest from a verified, locally
-qualified handoff with a disposable key. In `TRUSTED_SIGNERS`, list the
-public key for `rex-ox-release` with `namespaces="rex-ox-release-v1"`.
-
-```sh
-mkdir -p target/debian
-scripts/package-deb.sh X.Y.Z rex-ox-X.Y.Z-linux-x86_64.tar.gz \
-    MANIFEST SIGNATURE target/debian --allowed-signers TRUSTED_SIGNERS
-dpkg-deb -I target/debian/rex-ox_X.Y.Z-1_amd64.deb
-dpkg-deb -c target/debian/rex-ox_X.Y.Z-1_amd64.deb
-```
-
-The wrapper checks the signature and the archive digest before staging,
-then compares the glibc floor across both ELF files with the signed floor.
-The generated `libc6` constraint is at least that floor and can be higher
-when the builder's symbol metadata requires it. The control file also
-declares runtime-loaded graphics and window libraries, Mesa providers,
-fonts and desktop and SSH helpers. The installed `copyright` file contains
-both the project license and the archive's third-party notices so their
-text survives a doc-path filter that keeps only `copyright`.
-
-### Check the wrapper
-
-Run `sh scripts/test-package-deb.sh --require-dpkg` in the disposable
-builder. The fixture test also needs `gcc`, `libc6-dev` and `zlib1g-dev`.
-It checks authenticated staging, dependency generation from both binaries,
-root ownership, the full payload, metadata and the control archive. Keep
-the source tarball hash, build commit, builder suite, measured glibc floor
-and resulting `.deb` hash with the test results.
+You do not need to rebuild it.
 
 ## Rehearse a Debian package candidate
 
@@ -83,7 +29,11 @@ requires the installed executables to change and the candidate Debian
 version to sort after the baseline.
 
 Use a disposable native Ubuntu 24.04 builder of the target architecture
-and the tools listed under **Build** to run the candidate path locally.
+to run the candidate path locally. Prepare `python3`, `git`, `binutils`,
+`dpkg`, `dpkg-dev`, `desktop-file-utils` and `appstream`, plus the
+packages for both binaries' linked libraries. To check the wrapper, run
+`sh scripts/test-package-deb.sh --require-dpkg`; its fixtures also need
+`gcc`, `libc6-dev` and `zlib1g-dev`.
 For the candidate tarball, check the producing checkout and its full
 commit, compute the archive SHA-256, and take `FLOOR` from the package
 build's `requires: glibc` line. Set `OUTPUT_DIR` to a private directory
@@ -143,8 +93,8 @@ guest state.
 
 ## Qualify the installed package
 
-Use this manual matrix to check packages built with the local signed
-recipe against the Rex preview and snapshot fixtures. It is separate
+Use this manual matrix to check packages built with the candidate
+wrapper against the Rex preview and snapshot fixtures. It is separate
 from the candidate rehearsal.
 
 Build and smoke-test two different versions of the x86-64 release tarball in
