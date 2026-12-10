@@ -177,7 +177,7 @@ def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, scr
             if expected is not None:
                 require_approved_digest(data, expected[f"{output_prefix(label)}_MANIFEST_SHA"])
             proof = _read_bounded(proofs / bundle.name, MAX_BUNDLE_BYTES, "proof")
-            # The tagged verifier accepts the Rekor v1 bundle without a timestamp service.
+            # Released installers verify only Rekor v1 bundles without timestamp authority data.
             if "timestampVerificationData" in _require_blob_proof(proof)["verificationMaterial"]:
                 raise ValueError(BUNDLE_ERROR)
             manifest.write_bytes(data)
