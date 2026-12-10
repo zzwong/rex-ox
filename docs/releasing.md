@@ -1139,9 +1139,14 @@ After **Restart Rex Ox**, try both clients, then click
 **Keep this version** or **Use previous version**. Both work offline.
 **Keep this version** deletes the releases the install no longer needs,
 the same way as `--confirm`.
-**About Rex Ox** also lists the matching recovery commands with your
-install roots. If an update stops partway, they finish the update or keep
-the earlier release. For installs made with the `v1.1.0` and `v1.2.0`
+You can close **About Rex Ox** while an install runs. The install
+continues, and the window shows its progress when you reopen it.
+**Cancel install** stops it until the switch starts.
+
+If an update stops partway, **About Rex Ox** offers **Finish update** and
+**Use previous version**, each only where the install's files still allow
+it. **About Rex Ox** also lists the matching recovery commands with your
+install roots. For installs made with the `v1.1.0` and `v1.2.0`
 installers, the commands name `install-release.sh`, because the recovery
 script those installers left in `.rex-ox-releases-v1` cannot read an
 updated store. After an update from **About Rex Ox** you have no copy of

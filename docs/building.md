@@ -493,13 +493,17 @@ For a completed signed install or enrollment fixture from
 for comparison. It does not grant permission to change the install.
 
 `recovery: verified` means the helper checked both roots and the recovery
-script against its build inputs. The public build offers guidance only. If
-its first install stops after preparation, use the original installer with
-`--recover` and the same roots. There is no previous release to roll back to.
-After `install-release.sh --update`, the guidance names the installer
-command to confirm or roll back. After an interrupted update, it says to
-run `install-release.sh --status` and follow its advice. Use the installer
-you updated with.
+script against its build inputs. On an exact-tag install, **About Rex Ox**
+can then check for a release and install it. See
+[Install a verified update from About Rex Ox](#install-a-verified-update-from-about-rex-ox).
+For every other install it offers guidance only. If a first install stops
+after preparation, use the original installer with `--recover` and the same
+roots. There is no previous release to roll back to. After an update,
+**About Rex Ox** offers **Keep this version** and **Use previous version**
+and lists the matching commands. After an interrupted update, it offers
+**Finish update** and **Use previous version** where the install's files
+still allow them. If you use the commands, use the installer you updated
+with.
 
 In a fixture build, `capabilities.recover` is true only when there is also
 an interrupted operation the verified script can finish with `--recover`.
@@ -532,16 +536,21 @@ inputs from settings, arguments, or environment variables.
 
 ### Install a verified update from About Rex Ox
 
-This path is only for enrolled test tarballs. Older builds use **About Rex**
-and **Restart Rex** for the window and button. Public builds do not check
-for or install releases from **About Rex Ox**.
+This path is for exact-tag tarball installs, and for enrolled test
+tarballs. [Update from About Rex Ox](releasing.md#update-from-about-rex-ox)
+lists what a public build needs. Older builds use **About Rex** and
+**Restart Rex** for the window and button, and the `v1.1.0` and `v1.2.0`
+apps cannot install updates.
 
 1. Open **About Rex Ox** and choose **Check for updates**. The app shows the
    running and offered versions before it downloads the package.
 2. Choose **Install update**. The app checks the offered release again and
-   switches both clients and their launcher together. **Cancel install**
+   switches both clients and their launcher together. **About Rex Ox** shows
+   the download, then the verification, then the switch. **Cancel install**
    can stop the install before the switch starts. If the switch has
-   started, wait for the result before doing anything else.
+   started, wait for the result before doing anything else. You can close
+   **About Rex Ox** while the install runs. The install continues, and the
+   window shows its progress when you reopen it.
 3. Choose **Later** to keep working. To reopen the app on the same
    desktop and profile, choose **Restart Rex Ox**, then **Restart now**.
    The confirmation starts on **Cancel**. Your Rex sessions and running
@@ -549,7 +558,8 @@ for or install releases from **About Rex Ox**.
    windows before restarting. If you used special launch options, close
    the app and reopen it the same way.
 4. Reopen `rex-tui` yourself. Try both clients before choosing **Keep this
-   version**. If the new clients fail, choose **Use previous version** or
+   version** in **About Rex Ox**. A notice reminds you after the restart.
+   If the new clients fail, choose **Use previous version** or
    run the offline rollback command shown in **About Rex Ox** before
    restarting. If the selected version cannot restart automatically, close
    the app and run `rex-gui` from this install. You can also open **Rex Ox**
@@ -560,21 +570,36 @@ for or install releases from **About Rex Ox**.
    earlier version, and **Copy rollback command** in case the switch is
    refused.
 
-Save the recovery command before restarting. The recovery script lives
-outside the selected version and finds both original roots. It can show
-`--status`, finish an interrupted switch with `--recover`, confirm with
-`--confirm`, or return to the earlier version with `--rollback`. No
-release requests or writable temporary directory are needed. If rollback
-cannot rename the selection, use `--previous-bin` to find both earlier
-executables and run them directly. If an install ends without an answer,
-check `--status` rather than trying it again.
+If an install stops partway, **About Rex Ox** says "An update was
+interrupted." Choose **Finish update** to complete it, or **Use previous
+version** to keep the earlier release. If the prepared files are missing or
+changed, only **Use previous version** is offered. If the earlier release
+is missing or changed, only **Finish update** is offered. If the install
+was already being canceled when it stopped, **Finish update** completes the
+cancellation and the earlier release stays selected. **About Rex Ox** then
+says which version is installed.
+
+Save the recovery command before restarting. On most installs the recovery
+script lives in `.rex-ox-releases-v1`, outside the selected version, and
+finds both original roots. On installs first made with the `v1.1.0` or
+`v1.2.0` installer, that script cannot read an updated store, so **About
+Rex Ox** lists `install-release.sh` commands with both roots set. Run them
+from a folder that holds `install-release.sh` for the release you updated
+to. Either script can show `--status`, finish an interrupted switch with
+`--recover`, confirm with `--confirm`, or return to the earlier version
+with `--rollback`. No release requests or writable temporary directory are
+needed. If rollback cannot rename the selection, use `--previous-bin` to
+find both earlier executables and run them directly. If an install ends
+without an answer, check `--status` rather than trying it again.
 
 Install locks coordinate update checks and installers. They do not protect
 against another program running as your user replacing install directories.
 
 Keep enough space for the compressed download, its unpacked files, and
-both clients' existing generations. The installer does not prune old
-generations. Back up both roots and your settings before testing. An update
+both clients' existing generations. **Keep this version** and
+`--confirm` delete the releases the install no longer needs. They keep the
+first release, the selected one and the one `--rollback` switches back to.
+Back up both roots and your settings before testing. An update
 cannot recover files from a failed disk or restore the identity of a
 replaced install directory.
 

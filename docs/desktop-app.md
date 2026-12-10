@@ -73,6 +73,14 @@ your **Notification position**. Choose **What's new** to open the release
 notes or **Later** to hide the notice until a newer release. The notice
 does not install updates.
 
+On an exact-tag tarball install that **About Rex Ox** can update, the
+notice also offers **Install update…**. It opens **About Rex Ox**, which
+checks and verifies the release before it offers **Install update**. See
+[Update from About Rex Ox](#update-from-about-rex-ox). The notice leaves
+when **About Rex Ox** opens. If the release is still not installed, the
+next daily check shows the notice again. The notice stays hidden while an
+install runs.
+
 **Copy update command** is available only for:
 
 - One-line installer tarballs using the bin and data roots selected at
@@ -112,9 +120,10 @@ files and asks `dpkg-query` or `rpm` who owns the file. It does not run
 `apt` or `dnf`.
 
 On all other copies that check automatically, the notice says "Update Rex Ox
-the same way you installed it." That includes exact-tag tarballs, other
-package installs such as Arch packages, and copies whose install type is
-unknown.
+the same way you installed it." That includes exact-tag tarballs that
+**About Rex Ox** cannot update, for example when Cosign is missing. It also
+includes other package installs such as Arch packages, and copies whose
+install type is unknown.
 
 Source installs, Nix, and Flatpak do not check automatically. Rex Ox needs
 system `python3` to look up its install status. If `python3` is missing or
@@ -132,6 +141,51 @@ General > App Version** and turn off **Check for updates automatically**.
 Rex Ox saves this setting. It does not affect the separate manual flow in
 **About Rex Ox**. See
 [how to update the copy you opened](building.md#check-the-copy-you-opened).
+
+## Update from About Rex Ox
+
+**About Rex Ox** shows how to update the copy you opened under **How to
+update**. On an exact-tag tarball install it can install the update. See
+[Update from About Rex Ox](releasing.md#update-from-about-rex-ox) in the
+release guide for what it needs and what it verifies.
+
+1. Choose **Check for updates**. If a newer release verifies, About shows
+   the running and offered versions and **Install update**.
+2. Choose **Install update**. About shows "Downloading version" with the
+   megabytes received, then "Verifying version", then "Installing
+   version". **Cancel install** stops the install until the switch starts.
+   While "Installing version" shows, wait for the result.
+3. Choose **Restart Rex Ox**, then **Restart now**, or choose **Later** to
+   keep working. Your sessions and a running `rex-tui` stay open.
+4. After the restart, try both clients. Then open **About Rex Ox** and
+   choose **Keep this version** or **Use previous version**. Both work
+   offline.
+
+The install belongs to the app, not to the window. You can close **About
+Rex Ox** while an install runs and reopen it to see the progress. If the
+install ends while About is closed, a notification in the workspace says
+whether the version was installed. Rex Ox runs one install at a time.
+Quitting Rex Ox cancels an install unless the switch has started.
+
+Rex Ox can't install another update until you keep the new version or go
+back. After a restart from **About Rex Ox**, a notice says "You're running
+Rex Ox" with the version. **About Rex Ox…** opens the window with both
+buttons. **Later** hides the notice until the next restart from **About
+Rex Ox**. This notice also appears when **Check for updates
+automatically** is off.
+
+If an update stops partway, **About Rex Ox** says "An update was
+interrupted." **Finish update** completes it. **Use previous version**
+keeps the earlier release. About offers only the choices the install's
+files still allow.
+
+When an install fails, About gives the reason: no connection, GitHub
+limiting downloads, a stopped or failed download, not enough disk space,
+an expired check, or a release or copy that changed. Nothing is switched,
+and you can check again. If About cannot tell whether the install
+finished, it asks you to reopen the window, which reads the install again.
+If the check finds another installer working on this copy, About says
+"Another install is running on this copy."
 
 ## Startup recovery
 
