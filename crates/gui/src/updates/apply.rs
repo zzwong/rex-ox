@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn the_helper_has_no_install_reply_without_a_line() {
-        let source = include_str!("../../../../scripts/release_apply_update.py");
+        let source = &install::tests::embedded_module("release_apply_update");
         let apply = &source[source.find("\ndef apply(").unwrap()..source.find("\nRESTART_PROTOCOL").unwrap()];
         let feed = source.lines().find(|line| line.starts_with("FEED_FAILURES = ")).unwrap();
         let mut kinds = quoted_after(apply, "\"kind\": \"");

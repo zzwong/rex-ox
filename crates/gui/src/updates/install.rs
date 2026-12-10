@@ -1140,6 +1140,32 @@ pub(super) mod tests {
         })
     }
 
+    /// The source of a helper module as compiled into this build, so a test
+    /// reads the replies the app can actually get. The renderer stores each
+    /// module as a Python bytes literal.
+    pub(in crate::updates) fn embedded_module(name: &str) -> String {
+        let program = std::str::from_utf8(HELPER).unwrap();
+        let opening = format!("    '{name}.py': b'");
+        let mut literal = program[program.find(&opening).unwrap() + opening.len()..].bytes();
+        let mut source = Vec::new();
+        loop {
+            match literal.next().unwrap() {
+                b'\'' => break,
+                b'\\' => match literal.next().unwrap() {
+                    b'n' => source.push(b'\n'),
+                    b't' => source.push(b'\t'),
+                    b'x' => {
+                        let digits = [literal.next().unwrap(), literal.next().unwrap()];
+                        source.push(u8::from_str_radix(std::str::from_utf8(&digits).unwrap(), 16).unwrap());
+                    }
+                    escaped => source.push(escaped),
+                },
+                byte => source.push(byte),
+            }
+        }
+        String::from_utf8(source).unwrap()
+    }
+
     pub(in crate::updates) fn decode(bytes: &[u8]) -> Option<Status> {
         Status::decode(bytes, FileId { device: 1, inode: 4 })
     }

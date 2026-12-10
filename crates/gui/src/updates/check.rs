@@ -624,8 +624,8 @@ mod tests {
         }
         // The feed's own failures and results, then what comparing a verified
         // release with the install can return.
-        let feed = include_str!("../../../../scripts/release_update_feed.py");
-        let status = include_str!("../../../../scripts/release_install_status.py");
+        let feed = &install::tests::embedded_module("release_update_feed");
+        let status = &install::tests::embedded_module("release_install_status");
         let compare = &status[status.find("\ndef compare_discovered(").unwrap()..];
         let compare = &compare[..compare[1..].find("\ndef ").unwrap()];
         let mut kinds = quoted_after(feed, "FeedError(\"");
