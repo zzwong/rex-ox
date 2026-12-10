@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """Produce and read manifests for qualified Linux release packages."""
 
-import argparse
 from collections.abc import Mapping
 import json
-import os
-from pathlib import Path
 import re
-import subprocess
-import sys
-import tempfile
 
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
-POSITIVE = r"[1-9][0-9]*"
 VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 GLIBC = rf"{NUMBER}\.{NUMBER}(?:\.{NUMBER})?"
 COMMIT = r"[a-f0-9]{40}"
@@ -181,58 +174,3 @@ def encode_deb_manifest(*, version, arch="amd64", commit, tar_sha256, sha256, mi
                              "commit": commit, "arch": arch, "tar_sha256": tar_sha256, "asset": asset})
     parse_deb_manifest(data, version=version, arch=arch)
     return data
-
-
-def _produce(output_dir):
-    env = os.environ
-    version, commit, target = env["VERSION"], env["PACKAGE_SHA"], env["PACKAGE_TARGET"]
-    arch = target.removeprefix("linux-")
-    if (not _matches(VERSION, version) or not _matches(COMMIT, commit) or arch not in KINDS
-            or target != f"linux-{arch}" or env["GITHUB_REF"] != f"refs/tags/v{version}"):
-        raise ValueError("Use the tagged checkout's version, full commit SHA and Linux target.")
-    requirement = re.fullmatch(rf"glibc ({GLIBC}) or newer", env["REQUIRES"])
-    if not requirement or not all(_matches(POSITIVE, env[key]) for key in ("PRODUCER_RUN", "PRODUCER_ATTEMPT")):
-        raise ValueError("Use the glibc requirement, run and attempt from the successful package job.")
-    output_dir = output_dir.resolve(strict=True)
-    handoffs = Path("target/release-assets").resolve()
-    if not output_dir.is_dir() or output_dir.is_relative_to(handoffs):
-        raise ValueError("Choose an existing output directory outside target/release-assets.")
-
-    # Keep the cache's exact file set and trust policy in the existing verifier.
-    verifier = Path(__file__).with_name("package-cache.py")
-    checked = subprocess.run([sys.executable, "-I", "-B", verifier, "verify-handoff"], capture_output=True)
-    if checked.returncode:
-        raise ValueError("The package handoff could not be verified. Check the restored files and package job outputs.")
-    # verify-handoff matched each complete checksum line against the files.
-    # The package cache belongs to the separate preview workflow, which only wraps x86-64 RPMs.
-    digests = {"tar": env["CHECKSUM"].split("  ", 1)[0]}
-    if arch == "x86_64":
-        digests["rpm"] = env["RPM_CHECKSUM"].split("  ", 1)[0]
-    data = encode_manifest(version=version, arch=arch, commit=commit, digests=digests, min_glibc=requirement[1])
-    path = output_dir / manifest_name(version, arch)
-    # Linking a finished file keeps partial writes private and preserves an existing manifest.
-    with tempfile.TemporaryDirectory(dir=output_dir) as staging:
-        staged = Path(staging) / path.name
-        staged.write_bytes(data)
-        path.hardlink_to(staged)
-    return path
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Write an unsigned manifest for one verified Linux release target.")
-    parser.add_argument("output_dir", type=Path, help="existing directory outside target/release-assets")
-    args = parser.parse_args()
-    try:
-        print(_produce(args.output_dir))
-    except KeyError as error:
-        sys.exit(f"Set {error.args[0]} from the tag run or the successful package job.")
-    except FileExistsError:
-        sys.exit("The manifest already exists. Choose an empty output location.")
-    except OSError:
-        sys.exit("Could not write the manifest. Check that the output directory exists and is writable.")
-    except ValueError as error:
-        sys.exit(str(error))
-
-
-if __name__ == "__main__":
-    main()
