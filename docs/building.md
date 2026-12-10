@@ -342,11 +342,6 @@ SHA-256 from the verified manifest or a trusted local build. The script
 uses the [Flatpak manifest](../packaging/flatpak/io.github.zzwong.RexOx.json).
 The bundle is not a release attachment.
 
-On x86-64 Linux, pass the build command to `scripts/build-linux-aarch64.sh`
-to cross-build in a container. The script uses Docker by default; set
-`CONTAINER_ENGINE=podman` to use Podman. Install the pinned Rust standard
-library for `aarch64-unknown-linux-gnu` and the pinned Zig toolchain first.
-
 `python3 -I -B scripts/test-release-generations.py` covers split mounts
 when `REX_TEST_DATA_MOUNT` names an empty private directory on a second
 filesystem. Use a private tmpfs of at most 32 MiB there to also test
