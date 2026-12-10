@@ -308,3 +308,51 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
             .unwrap();
     });
 }
+
+#[::core::prelude::v1::test]
+fn bold_text_follows_the_appearance_with_light_themes() {
+    use std::{cell::Cell, rc::Rc};
+
+    use ghostty_vt::{Terminal, style::RgbColor, terminal::Options};
+
+    use crate::settings::{BoldBright, ColorScheme};
+
+    let name = "bold_text_follows_the_appearance_with_light_themes";
+    crate::workspace::tests::with_test_workspace(module_path!(), name, |window, cx| {
+        window
+            .update(cx, |ws, _, cx| {
+                let mut tty = Terminal::new(Options { cols: 10, rows: 2, max_scrollback: 0 }).unwrap();
+                tty.vt_write(b"\x1b[1;31mA");
+                ws.terminals.install_fixture("pane", Pane::for_terminal(tty).unwrap());
+                ws.settings.color_scheme = ColorScheme::Auto;
+                ws.settings.bold_bright = BoldBright::LightThemes;
+                ws.system_dark = true;
+                ws.refresh_display_theme(cx);
+            })
+            .unwrap();
+        let notified = Rc::new(Cell::new(false));
+        let observed = notified.clone();
+        let entity = window.entity(cx).unwrap();
+        let _observer = cx.observe(&entity, move |_, _| observed.set(true));
+        let hex = |c: RgbColor| u32::from_be_bytes([0, c.r, c.g, c.b]);
+        for system_dark in [false, true, false] {
+            notified.set(false);
+            window
+                .update(cx, |ws, _, cx| {
+                    ws.system_dark = system_dark;
+                    // Only the appearance changes, so the theme stays and the window
+                    // repaints for the bold colors alone.
+                    ws.refresh_display_theme(cx);
+                    let mut t = ws.terminals.present("pane").unwrap();
+                    t.refresh();
+                    let palette = t.pane.terminal().unwrap().color_palette().unwrap().0;
+                    let (red, bright_red) = (hex(palette[1]), hex(palette[9]));
+                    assert_ne!(red, bright_red);
+                    let fg = t.frame.rows[0].spans[0].look.fg;
+                    assert_eq!(fg, if system_dark { red } else { bright_red }, "system_dark={system_dark}");
+                })
+                .unwrap();
+            assert!(notified.get(), "system_dark={system_dark} repaints the window");
+        }
+    });
+}
