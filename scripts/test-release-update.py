@@ -374,7 +374,10 @@ class ProductionUpdateTests(ProductionStore):
         self.assert_clients(NEXT)
         app = self.app_status()
         self.assert_production(app, NEXT, pending="unconfirmed")
-        self.assertIn("install-release.sh --confirm", app["guidance"])
+        self.assertIn("Try both clients.", app["guidance"])
+        self.assertIn("sh install-release.sh --confirm", app["guidance"])
+        self.assertIn("If the earlier version is still available, you can run sh install-release.sh --rollback",
+                      app["guidance"])
         status = self.status()
         self.assertIn(f"Selected release: v{NEXT}", status)
         self.assertIn(f"Updates must be newer than: v{NEXT}", status)
@@ -393,7 +396,7 @@ class ProductionUpdateTests(ProductionStore):
         # The first release keeps running until the user reopens it.
         app = self.app_status(previous / "rex-gui")
         self.assert_production(app, NEXT, running=BASE, pending="unconfirmed")
-        self.assertIn("reopen rex-gui", app["guidance"])
+        self.assertIn("Restart Rex Ox to open the installed version", app["guidance"])
         self.assertIn(f"Switched back to Rex Ox {BASE}", self.run_installer("--rollback", **offline).stdout)
         self.assert_clients(BASE)
         self.assert_production(self.app_status(), BASE, floor=NEXT)
@@ -578,7 +581,7 @@ class ProductionUpdateTests(ProductionStore):
                 app = self.app_status()
                 self.assertEqual((app["reason"], app["pending"], app["recovery"], app["actions"]),
                                  ("interrupted_install", "interrupted", "verified", []))
-                self.assertIn("install-release.sh --status", app["guidance"])
+                self.assertIn("sh install-release.sh --status", app["guidance"])
                 result = self.run_installer("--update", ok=False)
                 self.assertIn("An update was interrupted", result.stderr)
                 self.assertEqual(self.requested(), [])
@@ -1080,6 +1083,8 @@ class InAppUpdateTests(ProductionStore):
         finally:
             os.close(fd)
         self.assertEqual((reply["status"]["reason"], reply["result"]), ("install_busy", {"kind": "busy"}))
+        self.assertEqual(reply["status"]["guidance"],
+                         "Another update is running. Wait for it to finish, then reopen About Rex Ox.")
         self.assertEqual(self.call(image, apply=request)["kind"], "installed")
 
     def test_keep_this_version_succeeds_when_old_files_cannot_be_deleted(self):
@@ -1270,6 +1275,16 @@ class InAppUpdateTests(ProductionStore):
         self.assertEqual({path.name: path.read_bytes() for path in origin.iterdir()}, saved)
         self.assert_clients(NEXT)
 
+    def test_production_update_guidance_depends_on_the_running_build(self):
+        self.install()
+        manual = self.app_status()
+        self.assert_production(manual, BASE)
+        self.assertEqual(manual["guidance"], "This version of Rex Ox can't check for updates for your installation. "
+                                             "Look for a newer version on the Rex Ox releases page on GitHub.")
+        status = self.call(self.image())
+        self.assert_status(status, "discovery_ready", running=BASE, selected=BASE, pending="none", update=True)
+        self.assertEqual(status["guidance"], "Rex Ox can check GitHub for a newer version.")
+
     def test_missing_verifier_is_reported_before_any_request(self):
         self.install()
         self.publish(NEXT)
@@ -1296,7 +1311,8 @@ class InAppUpdateTests(ProductionStore):
         image = self.image()
         status = self.call(image, program=self.program(noexec=True))
         self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_unavailable", False))
-        self.assertIn("mounted noexec", status["guidance"])
+        self.assertEqual(status["guidance"], f"Rex Ox can't check releases because {self.snapshots} is mounted noexec. "
+                                             "Allow programs to run there, then check again.")
         self.assertEqual(self.call(image)["reason"], "discovery_ready")
         self.assertEqual(self.fetched(), [])
         self.assertEqual(self.tree(), before)
@@ -1314,7 +1330,7 @@ class InAppUpdateTests(ProductionStore):
         before = self.tree()
         status = self.call(image, program=expired)
         self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_unavailable", False))
-        self.assertIn("policy has expired", status["guidance"])
+        self.assertIn("too old to verify updates", status["guidance"])
         self.assertEqual(self.call(image, program=expired, apply=request), {"kind": "changed"})
         self.assertEqual(self.fetched(), [])
         self.assertEqual(self.tree(), before)

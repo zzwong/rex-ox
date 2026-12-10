@@ -238,7 +238,7 @@ def check_about(gui, pid):
     app_window(about, pid)
     activate(about)
     machine.wait_for_text(r"(?i)Install method:\s*Nix\b", timeout=30)
-    machine.wait_for_text(r"(?i)Upgrade through the Nix profile or system\s+configuration\s+that installed it", timeout=20)
+    machine.wait_for_text(r"(?i)You installed this copy with Nix\.\s+Update it the same way you installed it\.", timeout=20)
     texts = [" ".join(text.split()) for text in machine.get_screen_text_variants()]
     assert not any(re.search(r"(?i)check for updates|install update", text) for text in texts), texts
     key("Escape")

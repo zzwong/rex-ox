@@ -416,7 +416,7 @@ mod tests {
             ("pending", json!("busy")),
             ("recovery", json!("unverified")),
             ("capabilities", json!({"recover": false, "update": false})),
-            ("guidance", json!("Wait for the installer to finish, then reopen this window.")),
+            ("guidance", json!("Another update is running. Wait for it to finish, then reopen About Rex Ox.")),
         ] {
             busy[key] = value;
         }
@@ -435,7 +435,7 @@ mod tests {
         assert!(checked_reply(expected, reply, &mut None).publish(|status, outcome| {
             published = status.map(|status| outcome.message(&status));
         }));
-        assert_eq!(published.as_deref(), Some(install::UPDATE_RUNNING));
+        assert_eq!(published.as_deref(), Some("Another update is running. Try again when it finishes."));
     }
 
     #[test]

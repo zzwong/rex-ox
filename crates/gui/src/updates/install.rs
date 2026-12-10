@@ -1177,8 +1177,16 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
     #[test]
     fn repository_packages_name_the_system_updater() {
         for (kind, method, guidance) in [
-            ("dpkg", "Debian package", "Upgrade through apt or install a newer .deb with apt."),
-            ("rpm", "RPM package", "Upgrade through your package manager or install a newer RPM with it."),
+            (
+                "dpkg",
+                "Debian package",
+                "You have a Debian package. Update it with apt, or download a newer .deb and install it with apt.",
+            ),
+            (
+                "rpm",
+                "RPM package",
+                "You have an RPM package. Update it with your package manager, or use it to install a newer RPM.",
+            ),
         ] {
             let mut report = report();
             report["kind"] = json!(kind);
@@ -1289,9 +1297,11 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
         value["reason"] = json!("discovery_unavailable");
         value["capabilities"]["update"] = json!(false);
         assert!(decode(value.to_string().as_bytes()).is_some_and(|status| !status.can_check()));
-        // Production bootstrap trust is checked per install, so it is never "not approved".
-        value["reason"] = json!("discovery_not_approved");
-        assert!(decode(value.to_string().as_bytes()).is_none());
+        // A production install either has discovery trust or needs manual guidance.
+        for reason in ["discovery_not_approved", "fixture_enrollment"] {
+            value["reason"] = json!(reason);
+            assert!(decode(value.to_string().as_bytes()).is_none(), "{reason}");
+        }
     }
 
     #[test]

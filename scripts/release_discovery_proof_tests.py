@@ -289,16 +289,16 @@ class DiscoveryCases:
         for changes in ({"purpose": "bootstrap"}, {"expires": "2035-02-30"}, {"ref_rule": "refs/*"},
                         {"repository": "release-fixture/*"}, {"issuer": "https://issuer.example.invalid"},
                         {"workflow": ".github/workflows/*.yml"}):
-            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "policy is invalid"):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "can't verify updates for this copy"):
                 self.discover(data, proof, trust=self.discovery_trust(**changes))
         for replacement in (replace(trust, trusted_root=trusted_root(self.new)), replace(trust, policy=trust.policy + b"\n")):
-            with self.assertRaisesRegex(ValueError, "policy is invalid"):
+            with self.assertRaisesRegex(ValueError, "can't verify updates for this copy"):
                 self.discover(data, proof, trust=replacement)
         with self.assertRaises(ValueError) as expired:
             self.discover(data, proof, trust=self.discovery_trust(expires=datetime.now(timezone.utc).date().isoformat()))
         # An old copy shows this in About long after its release, so it names
         # what the user can do rather than who to ask.
-        self.assertEqual(str(expired.exception), "This copy's update policy has expired. "
+        self.assertEqual(str(expired.exception), "This copy is too old to verify updates. "
                                                  "Download a newer release of Rex Ox from its releases page.")
 
     def test_discovery_production_trust_cannot_be_replaced_at_runtime(self):
@@ -311,7 +311,7 @@ class DiscoveryCases:
                                      "COSIGN_TRUSTED_ROOT": str(root), "SIGSTORE_ROOT_FILE": str(root)}):
             for replacement in (replace(trust, profile="production"),
                                 replace(production_trust(), trusted_root=trust.trusted_root)):
-                with self.assertRaisesRegex(ValueError, "policy is not approved|policy is invalid"):
+                with self.assertRaisesRegex(ValueError, "isn't set up to verify updates|can't verify updates for this copy"):
                     self.discover(data, proof, trust=replacement)
             # Fixture-signed proofs, including rehearsal-style ones, never pass the production trust.
             with self.assertRaisesRegex(ValueError, "proof could not be verified"):

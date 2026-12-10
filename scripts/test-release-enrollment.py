@@ -417,7 +417,8 @@ class EnrollmentTests(unittest.TestCase):
                              ("unconfirmed_generation", "unconfirmed", "verified"))
             self.assertEqual(status["actions"], ["--confirm"])
             self.assertEqual(status["capabilities"], {"recover": False, "update": False})
-            self.assertIn("earlier release is missing or changed", status["guidance"])
+            self.assertEqual(status["guidance"], "The earlier version is missing or changed, so you can't go back. "
+                                                 "Try both clients before you keep this version.")
             self.run_offline("--confirm")
             self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["C"])
 
@@ -431,7 +432,7 @@ class EnrollmentTests(unittest.TestCase):
         # Recovery finishes the cancellation even if the discarded payload is gone.
         self.remove_target_client(admitted)
         status = self.assert_interrupted_status(trust, ["--recover"], True)
-        self.assertIn("finish cancelling", status["guidance"])
+        self.assertIn("finish canceling it and keep the earlier version", status["guidance"])
         self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
         self.run_offline("--recover")
         self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["A"])
@@ -441,7 +442,7 @@ class EnrollmentTests(unittest.TestCase):
         admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
         self.remove_target_client(admitted)
         status = self.assert_interrupted_status(trust, ["--rollback"], False)
-        self.assertIn("prepared release is missing or changed", status["guidance"])
+        self.assertEqual(status["guidance"], "The update files are missing or changed. You can use the earlier version.")
         self.run_offline("--rollback")
         self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["A"])
 
@@ -490,7 +491,7 @@ class EnrollmentTests(unittest.TestCase):
                 self.assertEqual(status["capabilities"], {"update": False, "recover": False})
                 self.assertEqual(status["recovery"], "unverified")
                 self.assertEqual(status["actions"], [])
-                self.assertIn("installer you last installed or updated with", status["guidance"])
+                self.assertIn("Use the installer you last used for this copy", status["guidance"])
                 if failure == "missing":
                     self.rescue.write_bytes(rescue)
                     self.rescue.chmod(0o500)
@@ -499,7 +500,7 @@ class EnrollmentTests(unittest.TestCase):
         trust, flags = self.discovery_inputs()
         bad = self.render_bound([*flags[:-1], sha256(self.trust.read_bytes()).hexdigest()], check=False)
         self.assertNotEqual(bad.returncode, 0)
-        self.assertIn("update policy is invalid", bad.stderr)
+        self.assertIn("Rex Ox can't verify updates for this copy", bad.stderr)
         self.render_bound(flags)
         self.install()
         record = json.loads(self.record.read_bytes())
@@ -522,7 +523,7 @@ class EnrollmentTests(unittest.TestCase):
             clock.now.side_effect = lambda tz: datetime(2040, 1, 1, tzinfo=tz)
             status = self.fixture_status(trust)
         self.assertFalse(status["capabilities"]["update"])
-        self.assertIn("expired", status["guidance"])
+        self.assertIn("too old to verify updates", status["guidance"])
         self.assertEqual(status["recovery"], "verified")
         self.installer.write_text(self.installer.read_text().replace(
             'def load_embedded(name):',
@@ -929,7 +930,7 @@ class EnrollmentTests(unittest.TestCase):
         self.assertEqual(status["capabilities"], {"recover": False, "update": False}, status)
         release = DiscoveredRelease(f"v{GEN['C']}", GEN["COMMIT"], ARCH, "a" * 64, "unused", "b" * 64,
                                     "2.17", discovery_policy_identity(trust))
-        with self.assertRaisesRegex(install_status.DiscoveryRefusal, "Could not verify the install records"):
+        with self.assertRaisesRegex(install_status.DiscoveryRefusal, "couldn't check how this copy was installed"):
             self.fixture_status(trust, release)
         self.assertEqual(self.referenced_state(), before)
 
@@ -1636,7 +1637,7 @@ class EnrollmentTests(unittest.TestCase):
                     self.assertEqual(status["recovery"], "unverified")
                     self.assertIsNone(status["identity"])
                     self.assertEqual(status["actions"], [])
-                    self.assertIn("installer you last installed or updated with", status["guidance"])
+                    self.assertIn("Run sh install-release.sh --status", status["guidance"])
                 result = self.offline("--recover", external=True, trace=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 trace = [line.removeprefix("after:").rsplit(":", 1)[0]
@@ -1747,7 +1748,7 @@ class EnrollmentTests(unittest.TestCase):
             if status["capabilities"]["recover"]:
                 self.assertEqual(status["recovery"], "verified")
                 self.assertEqual(status["actions"], ["--recover"])
-                self.assertIn("There is no earlier release", status["guidance"])
+                self.assertIn("no earlier version to go back to", status["guidance"])
             else:
                 self.assertEqual(status["actions"], [])
             if self.prep.exists():
@@ -2378,7 +2379,7 @@ class ProductionEnrollmentTests(unittest.TestCase):
         self.assertEqual((status["reason"], status["pending"], status["recovery"]),
                          ("interrupted_install", "interrupted", "verified"))
         self.assertEqual(status["actions"], [])
-        self.assertIn("original installer", status["guidance"])
+        self.assertIn("Run sh install-release.sh --recover", status["guidance"])
 
         # Move the clock past the policy expiry without requiring verifier tools or writable scratch.
         inputs = {"sigstore-root.json": (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes(),

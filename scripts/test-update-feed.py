@@ -131,7 +131,7 @@ class EmbeddedHelperTests(unittest.TestCase):
         self.assertEqual(vars(identity), PRODUCTION_DISCOVERY_BINDING)
         for discovery in ({**PRODUCTION_DISCOVERY_BINDING, "profile": "test"},
                           {**PRODUCTION_DISCOVERY_BINDING, "policy_sha256": "e" * 64}, None):
-            with self.subTest(discovery=discovery), self.assertRaisesRegex(ValueError, "approved update policy"):
+            with self.subTest(discovery=discovery), self.assertRaisesRegex(ValueError, "can't check for updates for this copy"):
                 require_policy_binding({"discovery": discovery}, production)
 
     def test_production_trust_takes_no_replacement_policy(self):
@@ -147,9 +147,9 @@ class EmbeddedHelperTests(unittest.TestCase):
         other = json.dumps(policy).encode()
         for replacement in (replace(approved, policy=other, approved_policy_sha256=sha256(other).hexdigest()),
                             trust.DiscoveryTrust("production", other, approved.trusted_root, None)):
-            with self.subTest(replacement.approved_policy_sha256), self.assertRaisesRegex(ValueError, "not approved"):
+            with self.subTest(replacement.approved_policy_sha256), self.assertRaisesRegex(ValueError, "isn't set up to verify updates"):
                 trust.discovery_policy_identity(replacement)
-        with self.assertRaisesRegex(ValueError, "policy is invalid"):
+        with self.assertRaisesRegex(ValueError, "can't verify updates for this copy"):
             trust.discovery_policy_identity(replace(approved, policy=other))
 
     def test_policy_expiry_reads_as_a_newer_release(self):
@@ -168,7 +168,7 @@ class EmbeddedHelperTests(unittest.TestCase):
         # it says what to do instead of whom to ask.
         with patch.object(trust, "datetime", Expired), self.assertRaises(ValueError) as expired:
             trust.discovery_policy_identity(approved)
-        self.assertEqual(str(expired.exception), "This copy's update policy has expired. "
+        self.assertEqual(str(expired.exception), "This copy is too old to verify updates. "
                                                  "Download a newer release of Rex Ox from its releases page.")
 
     def test_helper_checks_the_rendered_production_pins_at_startup(self):

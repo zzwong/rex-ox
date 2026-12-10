@@ -37,10 +37,10 @@ SYSTEM_ROOTS = tuple(Path(path) for path in (
     "/sys", "/usr", "/var/lib",
 ))
 GUIDANCE = {
-    "dpkg": "Upgrade through apt or install a newer .deb with apt.",
-    "rpm": "Upgrade through your package manager or install a newer RPM with it.",
-    "pacman": "Upgrade through pacman or install a newer package with pacman -U.",
-    "nix": "Upgrade through the Nix profile or system configuration that installed it.",
+    "dpkg": "You have a Debian package. Update it with apt, or download a newer .deb and install it with apt.",
+    "rpm": "You have an RPM package. Update it with your package manager, or use it to install a newer RPM.",
+    "pacman": "You have an Arch package. Update it with pacman, or use pacman -U to install a newer package file.",
+    "nix": "You installed this copy with Nix. Update it the same way you installed it.",
 }
 PACKAGE_QUERIES = (
     ("dpkg", ("dpkg-query", "-S")),

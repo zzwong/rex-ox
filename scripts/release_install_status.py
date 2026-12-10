@@ -41,33 +41,37 @@ PACKAGE_DATABASES = {
 DATABASE_FILES = {"dpkg": ("status",), "rpm": tuple(RPM_DATABASE_FILES.values()),
                   "pacman": ("local/ALPM_DB_VERSION",)}
 GUIDANCE = {
-    "architecture_mismatch": "Use an installation built for this machine's architecture.",
-    "fixture_enrollment": "Update checks are not enabled. Use the original trusted installer with your install paths.",
-    "fixture_discovery_ready": "Check GitHub for a newer Linux release.",
-    "discovery_ready": "Check GitHub for a newer Linux release.",
-    "production_enrollment": "Check GitHub for a newer Linux release. This copy does not check for updates automatically.",
-    "discovery_not_approved": "This build does not support the update policy for this copy. Use the original trusted installer.",
-    "install_busy": "Wait for the installer to finish, then reopen this window.",
-    "interrupted_install": ("The install did not finish. Use the trusted installer you last installed or updated with, and your install paths, "
-                            "to recover offline, or roll back if there is an earlier release."),
-    "invalid_enrollment": ("Could not verify the install records. Use the trusted installer you last installed or updated with, "
-                           "and your install paths."),
-    "rescue_unverified": ("The recovery script is missing or changed. Use the trusted installer you last installed or updated with, "
-                          "and your install paths."),
-    "unsupported_recovery": ("This copy uses an unsupported recovery format. Use the trusted installer you last installed or updated with, "
-                             "and your install paths."),
+    "architecture_mismatch": "This copy isn't supported on this computer. Look for a Rex Ox download for your computer.",
+    "fixture_enrollment": "This is a test install. It can't check for updates. Use the installer you used for this copy.",
+    "fixture_discovery_ready": "This is a test build. Use Check for updates to look for a test release.",
+    "discovery_ready": "Rex Ox can check GitHub for a newer version.",
+    "production_enrollment": ("This version of Rex Ox can't check for updates for your installation. "
+                              "Look for a newer version on the Rex Ox releases page on GitHub."),
+    "discovery_not_approved": "This is a test install. It can't check for updates. Use the installer you used for this copy.",
+    "install_busy": "Another update is running. Wait for it to finish, then reopen About Rex Ox.",
+    "interrupted_install": ("The install didn't finish. Run sh install-release.sh --status using the installer you last "
+                            "used for this copy and the same install locations. Follow the instructions it prints."),
+    "invalid_enrollment": ("Rex Ox couldn't check how this copy was installed. Use the installer you last used for this copy "
+                           "to check the install."),
+    "rescue_unverified": ("The files Rex Ox needs to fix an interrupted install are missing or changed. "
+                          "Use the installer you last used for this copy to check the install."),
+    "unsupported_recovery": ("Rex Ox can't repair this copy from About Rex Ox. "
+                             "Use the installer you last used for this copy to check the install."),
     "missing_receipt": "Could not identify this copy. Update it the same way you installed it.",
-    "mixed_ownership": "Check which package owns these files. Do not install over them.",
-    "nix_registration_unavailable": "Check this output through your local Nix installation.",
-    "package_database_unavailable": "Check the local package database before changing these files.",
-    "running_image_unavailable": "Close Rex Ox, then open the copy you want to check.",
-    "selector_changed": "The selected release changed during inspection. Check again.",
-    "source_rebuild": "Rebuild from source with scripts/install-local.sh and the original install roots.",
-    "stale_running_generation": ("To run the selected release, reopen rex-gui from this install or choose Rex Ox in your "
-                                 "launcher. Older versions may appear as Rex."),
-    "unconfirmed_generation": "Try both clients, then use the original trusted installer to confirm or roll back.",
-    "unenrolled_generation": "This copy is not set up for update checks. Use the original trusted installer.",
-    "unverified_provenance": "Use a trusted installer with empty roots, or back up the files before migrating.",
+    "mixed_ownership": "Some of these files belong to a system package. Check with your package manager before updating.",
+    "nix_registration_unavailable": "Rex Ox couldn't find this copy in Nix. Check how you installed it before updating.",
+    "package_database_unavailable": "Rex Ox couldn't check who installed these files. Check with your package manager before updating.",
+    "running_image_unavailable": "Rex Ox couldn't find the app file you opened. Close Rex Ox, then open the copy you want to check.",
+    "selector_changed": "The installed copy changed while Rex Ox was checking it. Check again.",
+    "source_rebuild": ("You built this copy from source. To update it, run scripts/install-local.sh from newer source code "
+                       "with the same install locations."),
+    "stale_running_generation": ("You're running a different version from the one that's installed. "
+                                 "Restart Rex Ox to open the installed version."),
+    "unconfirmed_generation": ("You haven't kept this update yet. Try both clients, then use the installer you last used for "
+                               "this copy to keep this version or go back."),
+    "unenrolled_generation": "This copy can't check for updates. Use the installer you used for this copy.",
+    "unverified_provenance": ("Rex Ox couldn't verify where this copy came from. Install a fresh copy in a new location, "
+                              "or back up your files before replacing this copy."),
 }
 
 
@@ -482,15 +486,16 @@ def intact_view_payload(install, key, queries, arch):
 
 def enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch):
     if prep is not None:
-        return ["--recover"], "The first install did not finish. Run the recovery command. There is no earlier release."
+        return ["--recover"], "The first install didn't finish. You can finish it, but there's no earlier version to go back to."
     target = plan["target"]
     if install.pointer(generations.CANCELLED) == target:
-        return ["--recover"], "Run the recovery command to finish cancelling the update and keep the earlier release."
+        return ["--recover"], ("The update stopped while it was being canceled. "
+                               "You can finish canceling it and keep the earlier version.")
     if selector["view"] != target and not intact_view_payload(install, target, queries, arch):
-        return ["--rollback"], "The prepared release is missing or changed. Roll back to keep the earlier release."
+        return ["--rollback"], "The update files are missing or changed. You can use the earlier version."
     if selector["view"] == target and not intact_view_payload(install, view["undo"], queries, arch):
-        return ["--recover"], "Run the recovery command to finish the update. The earlier release is missing or changed."
-    return ["--recover", "--rollback"], "The update did not finish. Recover to finish it, or roll back to use the earlier release."
+        return ["--recover"], "The earlier version is missing or changed. You can still finish the update."
+    return ["--recover", "--rollback"], "The update didn't finish. You can finish it or use the earlier version."
 
 
 def inspect_generation(status, path, info, install, key, queries, arch, bootstrap_policy_sha256, discovery_trust,
@@ -590,18 +595,20 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
             # Elsewhere the guidance names the installer commands instead.
             if trusted != initial["profile"] and (production or trusted is not None):
                 if prep is not None:
-                    status["guidance"] = ("Use the original installer with your install paths to recover offline. "
-                                          "There is no earlier release.")
+                    status["guidance"] = ("The first install didn't finish, and there's no earlier version. "
+                                          "Run sh install-release.sh --recover using the installer and locations you used "
+                                          "for this copy.")
                 elif interrupted:
-                    status["guidance"] = ("The update did not finish. Run install-release.sh --status with the "
-                                          "installer you updated with, then follow its advice.")
+                    status["guidance"] = ("The update didn't finish. Run sh install-release.sh --status using the installer "
+                                          "you updated with and the same install locations. Follow the instructions it prints.")
                 elif production:
                     # Other profiles keep their state's default guidance.
                     reason = "production_enrollment"
                     guidance = GUIDANCE["stale_running_generation"] + " " if view["object"] != key else ""
                     if view["confirm"] is not None:
-                        guidance += ("Try both clients, then run install-release.sh --confirm to keep this release, "
-                                     "or --rollback to switch back.")
+                        guidance += ("You haven't kept this update yet. Try both clients. Use the installer you updated with "
+                                     "and the same install locations. Run sh install-release.sh --confirm to keep this version. "
+                                     "If the earlier version is still available, you can run sh install-release.sh --rollback to go back.")
                     else:
                         guidance += GUIDANCE["production_enrollment"]
                     status["guidance"] = guidance
@@ -613,10 +620,10 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                 guidance = GUIDANCE[reason] + " " if reason == "stale_running_generation" else ""
                 if intact_view_payload(install, view["undo"], queries, arch):
                     commands.append("--rollback")
-                    guidance += "Try both clients, then run the confirm command or roll back."
+                    guidance += "You haven't kept this update yet. Try both clients, then choose whether to keep it or go back."
                 else:
-                    guidance += ("Try both clients, then run the confirm command. "
-                                 "The earlier release is missing or changed, so you cannot roll back.")
+                    guidance += ("The earlier version is missing or changed, so you can't go back. "
+                                 "Try both clients before you keep this version.")
                 status["guidance"] = guidance
             if reason == "unenrolled_generation":
                 reason = "fixture_enrollment"
@@ -685,7 +692,7 @@ def require_policy_binding(record, trust):
 
     identity = discovery_policy_identity(trust)
     if not generations.same_record(record["discovery"], vars(identity)):
-        raise ValueError("This copy does not match the approved update policy. Use the original trusted installer.")
+        raise ValueError("Rex Ox can't check for updates for this copy. Use the installer you used for this copy.")
     return identity
 
 
@@ -774,14 +781,14 @@ def check_discovered_release(fd, release, *, bootstrap_policy_sha256, discovery_
 def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release, rescue_digest, bootstrap_tags,
              launch_path, capture_publication, writer):
     status = {"schema": 1, "kind": "unknown", "reason": "invalid_install",
-              "guidance": "Could not verify these install files. Back them up or reinstall in a different location.",
+              "guidance": "Rex Ox couldn't check these files. Back them up or install a fresh copy in a different location.",
               "running_version": None, "selected_version": None, "pending": "unknown", "recovery": "unverified",
               "identity": None, "path_shadowed": None, "actions": [], "capabilities": {"update": False, "recover": False}}
     sandbox = flatpak_status()
     if sandbox:
         kind, reason = sandbox
-        guidance = ("Update Rex Ox through Flatpak." if kind == "flatpak" else
-                    "The Flatpak app could not be identified. Check the installation outside the sandbox.")
+        guidance = ("You installed this copy with Flatpak. Use Flatpak to update it." if kind == "flatpak" else
+                    "Rex Ox couldn't identify this Flatpak app. Check how you installed it before updating.")
         status.update(kind=kind, reason=reason, guidance=guidance, pending="none", recovery="not_applicable")
         return status
     try:

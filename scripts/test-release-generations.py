@@ -704,7 +704,7 @@ exec {shutil.which('install')} "$@"
             report = install_status.inspect(stream.fileno())
         self.assertEqual((report["kind"], report["pending"], report["reason"]),
                          ("unknown", "interrupted", "interrupted_install"))
-        self.assertIn("installer you last installed or updated with", report["guidance"])
+        self.assertIn("Run sh install-release.sh --status", report["guidance"])
         for field in ("identity", "running_version", "selected_version"):
             self.assertIsNone(report[field])
         self.assertEqual(report["capabilities"], {"update": False, "recover": False})
