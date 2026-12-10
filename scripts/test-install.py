@@ -59,6 +59,8 @@ elif name == "curl":
     log(url)
     assert args[0] == "-q" and not {"-L", "--location", "--location-trusted"}.intersection(args)
     status, value = json.loads(Path(os.environ["ROUTES"]).read_text()).get(url, [404, ""])
+    if status == 23:
+        sys.exit(23)
     if status == 200:
         Path(args[args.index("--output") + 1]).write_bytes(Path(value).read_bytes())
         if url.endswith(".tar.gz") and os.environ["LATE_COLLISION"] == "download":
@@ -333,14 +335,15 @@ class InstallTests(unittest.TestCase):
         manifest, sums, package = self.publish(LEGACY_TAG, arch="aarch64")
         result = self.run_installer(tag=LEGACY_TAG, os_id="fedora", arch="aarch64", force_sudo=True)
         self.assertIn(b"does not provide rex-ox-1.1.0-1.aarch64.rpm", result.stderr)
-        self.assert_selected(result, LEGACY_TAG)
+        first = self.assert_selected(result, LEGACY_TAG)
         self.assertEqual(self.requests, [asset_url(LEGACY_TAG, name) for name in
                                          (manifest, manifest + ".sigstore.json", sums, package)])
         self.assertEqual([event[0] for event in self.events], ["curl", "curl", "cosign", "curl", "curl", "mv"])
 
         # Keep the existing per-user install even when the upgrade adds an RPM.
         manifest, _, _ = self.publish(NEW_TAG, arch="aarch64", kind="rpm")
-        self.assert_selected(self.run_installer(tag=NEW_TAG, os_id="fedora", arch="aarch64"), NEW_TAG)
+        self.assert_selected(self.run_installer(tag=NEW_TAG, os_id="fedora", arch="aarch64"), NEW_TAG,
+                             previous=first)
         self.assertEqual(self.requests, [asset_url(NEW_TAG, name) for name in
                                          (manifest, manifest + ".sigstore.json", sums,
                                           "rex-ox-9.0.2-linux-aarch64.tar.gz")])
@@ -614,7 +617,7 @@ class InstallTests(unittest.TestCase):
         (self.tools / "cosign").unlink()
 
         self.publish(NEW_TAG)
-        second = self.assert_selected(self.run_installer(tag=NEW_TAG), NEW_TAG)
+        second = self.assert_selected(self.run_installer(tag=NEW_TAG), NEW_TAG, previous=first)
         self.assertNotEqual(second, first)
         self.assert_rename(second, first)
 
@@ -673,6 +676,7 @@ class InstallTests(unittest.TestCase):
             self.publish(tag)
         for rerun in (False, True):
             with self.subTest(rerun=rerun):
+                self.set_roots(self.home / f"bin {rerun}", self.home / f"data {rerun}")
                 first = self.assert_selected(self.run_installer(), TAG)
                 second = self.assert_selected(self.run_installer("--update", tag=NEW_TAG), NEW_TAG, previous=first)
                 self.run_installer("--update", tag=newer, late_collision="after-switch", error="")
@@ -689,6 +693,30 @@ class InstallTests(unittest.TestCase):
                     self.assertTrue((self.store / first).is_dir())
                     self.assertEqual(self.current.readlink(), Path(second))
                 self.run_installer("--rollback", tag=None, error="No previous tarball")
+
+    def test_plain_rerun_keeps_the_previous_release_and_refuses_an_older_one(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        first = self.assert_selected(self.run_installer(), TAG)
+        second = self.assert_selected(self.run_installer(tag=NEW_TAG), NEW_TAG, previous=first)
+        self.run_installer(tag=TAG, error="Rex Ox 9.0.1 is not newer than the installed version (9.0.2).")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.current.readlink(), Path(second))
+        self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), TAG), first)
+
+    def test_rerun_removes_a_stage_left_by_a_killed_install(self):
+        self.publish()
+        selected = self.assert_selected(self.run_installer(), TAG)
+        stage = self.data / ".rex-ox-stage.A1b2C3d4"
+        (stage / "bin").mkdir(parents=True)
+        (stage / "bin/rex-gui").write_text("Unpacked client\n")
+        unrelated = self.data / ".rex-ox-stage-notes"
+        unrelated.write_text("Keep this file.\n")
+        result = self.run_installer()
+        self.assertIn(b"already up to date", result.stderr)
+        self.assertEqual(self.assert_selected(result, TAG), selected)
+        self.assertFalse(os.path.lexists(stage))
+        self.assertEqual(unrelated.read_text(), "Keep this file.\n")
 
     def test_rollback_refuses_changed_previous_tarball(self):
         self.publish()
@@ -936,6 +964,12 @@ class InstallTests(unittest.TestCase):
             self.run_installer(error="Another Rex Ox install is using the data root")
         finally:
             os.close(fd)
+        self.assert_no_install()
+
+    def test_failed_download_write_names_the_directory(self):
+        manifest, _, _ = self.publish()
+        self.routes[asset_url(TAG, manifest)] = (23, "")
+        self.run_installer(error=f"Could not save {manifest} in {self.work.resolve()}. Check that it has free space.")
         self.assert_no_install()
 
     def test_redirect_allowlist(self):
