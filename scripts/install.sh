@@ -849,7 +849,7 @@ main() {
         rc=''
     else
         case $rc in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) die 'Choose an exact release candidate tag (vX.Y.Z-rc.N).' ;; esac
-        [ "$kind" = tar ] || die "Release candidates install only as per-user tarballs. Try one in empty test roots: REX_OX_BIN=DIR/bin XDG_DATA_HOME=DIR/share sh install.sh --tarball --version $tag"
+        [ "$kind" = tar ] || die "Pass --tarball to try a release candidate. In empty test roots: REX_OX_BIN=DIR/bin XDG_DATA_HOME=DIR/share sh install.sh --tarball --version $tag"
     fi
     for tool in uname awk grep id sha256sum realpath stat mktemp rm; do need "$tool"; done
     [ "$(uname -s)" = Linux ] || die 'This installer supports Linux only.'
@@ -926,7 +926,7 @@ main() {
     [ -z "$rc" ] || version=${version%-rc."$rc"}
     if [ "$tag" != "v$version${rc:+-rc.$rc}" ] || ! valid_version "$version"; then die 'Choose an exact tag (vX.Y.Z).'; fi
     if [ -n "$rc" ]; then
-        [ -z "$legacy_version" ] || die 'Update this exact-tag install to a stable release before trying a release candidate.'
+        [ -z "${legacy_version:-}" ] || die 'Update this exact-tag install to a stable release before trying a release candidate.'
         [ "$installed_version" != "$version" ] ||
             die "Rex Ox $version is already installed at these roots. Roll back or remove it before installing $tag."
     fi

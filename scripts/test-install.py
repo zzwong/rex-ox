@@ -663,6 +663,15 @@ class InstallTests(unittest.TestCase):
         self.run_installer("--tarball", tag="v9.0.2-rc.2", error="already installed")
         self.assertEqual(self.events, [])
         self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), TAG), first)
+        self.assertEqual(self.requests, [])
+
+    def test_plain_rerun_installs_a_candidate_and_keeps_the_stable_release(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer("--tarball"), TAG)
+        self.publish(RC_TAG)
+        self.assert_selected(self.run_installer("--tarball", tag=RC_TAG), NEW_TAG, previous=first)
+        self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), TAG), first)
+        self.assertEqual(self.requests, [])
 
     def test_release_candidate_refusals(self):
         self.publish()
@@ -680,11 +689,14 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.requests, [f"{REPO}/releases/latest"])
         self.assert_no_install()
 
-        # A plain rerun over an older stable install keeps it for --rollback.
-        first = self.assert_selected(self.run_installer("--tarball"), TAG)
+        # An exact-tag install moves to a stable release before it can try a candidate.
+        self.set_roots(self.home / "legacy bin", self.home / "legacy data")
+        self.legacy_fixture(LEGACY_TAG)
         self.publish(RC_TAG)
-        self.assert_selected(self.run_installer("--tarball", tag=RC_TAG), NEW_TAG, previous=first)
-        self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), TAG), first)
+        before = self.root_snapshot()
+        self.run_installer("--tarball", tag=RC_TAG, error="Update this exact-tag install")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.root_snapshot(), before)
 
     def assert_rename(self, new, old):
         [(args, former)] = self.renames
