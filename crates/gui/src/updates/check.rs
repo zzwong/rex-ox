@@ -153,7 +153,11 @@ const TIMED_OUT: &str = "The check took too long. Try again.";
 /// Hold the next check until the feed's retry time, as a limited check would.
 /// A check holds this lock for at most its own deadline, so waiting is short.
 pub(super) fn defer_checks(retry_at: u64) {
-    let mut retry_until = RETRY_UNTIL.lock().unwrap_or_else(PoisonError::into_inner);
+    hold(&mut RETRY_UNTIL.lock().unwrap_or_else(PoisonError::into_inner), retry_at);
+}
+
+/// Never shortens a hold another limited request already set.
+fn hold(retry_until: &mut Option<Instant>, retry_at: u64) {
     let until = Instant::now().checked_add(retry_delay(retry_at));
     *retry_until = (*retry_until).max(until);
 }
@@ -342,6 +346,18 @@ fn fixture_release() -> serde_json::Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_shorter_retry_never_replaces_a_longer_hold() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let mut retry_until = None;
+        hold(&mut retry_until, now + 600);
+        let long = retry_until.unwrap();
+        hold(&mut retry_until, now + 5);
+        assert_eq!(retry_until, Some(long));
+        hold(&mut retry_until, now + 1200);
+        assert!(retry_until.unwrap() > long);
+    }
 
     #[test]
     fn retry_hold_is_at_least_a_second_and_at_most_an_hour() {
