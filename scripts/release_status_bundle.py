@@ -2,6 +2,7 @@
 """Render the in-memory status program and its independently approved inputs."""
 
 from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 
@@ -12,9 +13,20 @@ from recovery_release import RECOVERY_MODULES, module_sources, render, reviewed_
 STATUS_MODULES = (*RECOVERY_MODULES, "release_verify", "release_discovery_trust", "release_install_status")
 
 
+REHEARSAL_MODULE = "release_rehearsal_trust"
+
+
+def rehearsal(inputs):
+    """Whether these test inputs verify updates against the release workflow's rehearsal tags."""
+    policy = inputs.get("discovery-policy.json")
+    return policy is not None and "sigstore-policy-v1.json" in inputs and json.loads(policy).get("profile") == "rehearsal"
+
+
 def status_sources(inputs):
     names = ("sigstore-policy-v1.json", "discovery-identity.json", "discovery-policy.json", "discovery-root.json")
-    return (module_sources(STATUS_MODULES) | {name: inputs[name] for name in names if name in inputs}
+    # Only a test rendering with the rehearsal policy carries its signer.
+    modules = (*STATUS_MODULES, REHEARSAL_MODULE) if rehearsal(inputs) else STATUS_MODULES
+    return (module_sources(modules) | {name: inputs[name] for name in names if name in inputs}
             | {"recovery-pins-v1": "\n".join(sorted(reviewed_recovery_digests())).encode("ascii")})
 
 
@@ -40,8 +52,14 @@ sys.modules["release_install_status"].embedded_main(sys.argv[1:], trusted_files)
 '''
 
 
+MAIN = b'sys.modules["release_install_status"].embedded_main'
+
+
 def status_program(inputs):
-    return render(ENTRY, status_sources(inputs) | module_sources(("release_update_feed", "release_apply_update")))
+    entry = ENTRY
+    if rehearsal(inputs):
+        entry = entry.replace(MAIN, f'load_embedded("{REHEARSAL_MODULE}")\n'.encode("ascii") + MAIN)
+    return render(entry, status_sources(inputs) | module_sources(("release_update_feed", "release_apply_update")))
 
 
 def production_inputs():

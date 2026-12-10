@@ -1,0 +1,21 @@
+{
+  "arch": "aarch64",
+  "assets": [
+    {
+      "kind": "tar",
+      "min_glibc": "2.39",
+      "name": "rex-ox-1.2.0-linux-aarch64.tar.gz",
+      "sha256": "2441d33513bbd0186c88e5cbd763df517d89a44954a3a6629250f7709f9bee97"
+    },
+    {
+      "kind": "rpm",
+      "min_glibc": "2.39",
+      "name": "rex-ox-1.2.0-1.aarch64.rpm",
+      "sha256": "aaa6a83da2a0e257eddf94f576db3e2a4101993fdd70939a70016423d2ec0dc8"
+    }
+  ],
+  "commit": "767389215d757dc9a7ad7b90f809ca8655383c02",
+  "product": "rex-ox",
+  "schema": 1,
+  "version": "1.2.0"
+}

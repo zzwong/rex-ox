@@ -273,12 +273,20 @@ def authorize_fixture(admitted, record):
         raise ValueError(enrollment.BLOCKED)
 
 
+def load_discovery():
+    discovery = load_embedded("release_discovery_trust")
+    if "release_rehearsal_trust.py" in trusted_files:
+        load_embedded("release_rehearsal_trust")
+    return discovery
+
+
 def fresh_discovery_binding():
     if DISCOVERY_BINDING is None:
         return None
-    discovery = load_embedded("release_discovery_trust")
+    discovery = load_discovery()
+    policy = trusted_files["discovery-policy.json"]
     identity = discovery.discovery_policy_identity(discovery.DiscoveryTrust(
-        "test", trusted_files["discovery-policy.json"], trusted_files["discovery-root.json"],
+        json.loads(policy)["profile"], policy, trusted_files["discovery-root.json"],
         DISCOVERY_BINDING["policy_sha256"]))
     if not generations.same_record(vars(identity), DISCOVERY_BINDING):
         raise ValueError(enrollment.BLOCKED)
@@ -402,7 +410,7 @@ def enroll_fixture(args, roots):
 
 def main(args):
     if args[:2] == ["--status", "--exe-fd"]:
-        load_embedded("release_discovery_trust")
+        load_discovery()
         load_embedded("release_install_status").embedded_main(args[1:], trusted_files)
         return
     roots = ownership.install_roots("tarball")

@@ -33,6 +33,33 @@ class DiscoveryTrust:
     trusted_root: bytes
     approved_policy_sha256: str | None
 
+    @property
+    def enrolled_profile(self):
+        """The profile an install verified with this trust is enrolled under."""
+        signer = SIGNERS.get(self.profile)
+        return self.profile if signer is None else signer.enrolled_profile
+
+
+@dataclass(frozen=True)
+class Signer:
+    """Which workflow signs a non-production profile's releases, and from which ref."""
+
+    repository: str
+    ref_rule: str
+    enrolled_profile: str
+
+    def check_policy(self, policy):
+        """Refuse a policy this signer cannot stand behind."""
+
+    def signing_ref(self, tag, leaf):
+        """The ref whose exact workflow identity Cosign must find in the leaf."""
+        return f"refs/tags/{tag}"
+
+
+# Private test builds render further signers in beside this module. A
+# release build's helper has only production trust and never loads them.
+SIGNERS = {"test": Signer("release-fixture/rex-ox", TAG_RULE, "test")}
+
 
 # The helper is rendered with the committed policy and root bytes, never a
 # path. This pin, not the caller, approves those bytes. It repeats the
@@ -69,14 +96,15 @@ def _matches(pattern, value):
 
 
 def _load_policy(trust):
+    signer = SIGNERS.get(trust.profile)
     if trust.profile == "production":
-        repository = "zzwong/rex-ox"
+        repository, rule = "zzwong/rex-ox", TAG_RULE
         # A caller cannot turn a replacement digest into production approval.
         # The pinned policy in turn pins the root's digest.
         if trust.approved_policy_sha256 != PRODUCTION_POLICY_SHA256:
             raise ValueError(NOT_APPROVED)
-    elif trust.profile == "test":
-        repository = "release-fixture/rex-ox"
+    elif signer is not None:
+        repository, rule = signer.repository, signer.ref_rule
     else:
         raise ValueError(POLICY_ERROR)
     if (not _bounded(trust.policy, MAX_BYTES) or not _bounded(trust.trusted_root, MAX_TRUSTED_ROOT_BYTES)
@@ -89,11 +117,13 @@ def _load_policy(trust):
                           "trusted_root_sha256"}
             or type(policy["schema"]) is not int or policy["schema"] != 1 or policy["purpose"] != "discovery"
             or policy["profile"] != trust.profile or policy["repository"] != repository
-            or policy["issuer"] != GITHUB_ACTIONS_ISSUER or policy["ref_rule"] != TAG_RULE
+            or policy["issuer"] != GITHUB_ACTIONS_ISSUER or policy["ref_rule"] != rule
             or not _matches(r"\.github/workflows/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.ya?ml", policy["workflow"])
             or policy["trusted_root_sha256"] != sha256(trust.trusted_root).hexdigest()
             or not _matches(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", policy["expires"])):
         raise ValueError(POLICY_ERROR)
+    if signer is not None:
+        signer.check_policy(policy)
     try:
         expires = date.fromisoformat(policy["expires"])
     except ValueError:
@@ -106,7 +136,7 @@ def _load_policy(trust):
 def discovery_policy_identity(trust):
     """Check the approved binding and return the identity to match against enrollment."""
     _load_policy(trust)
-    return PolicyIdentity(DISCOVERY_POLICY_ID, trust.profile, trust.approved_policy_sha256)
+    return PolicyIdentity(DISCOVERY_POLICY_ID, trust.enrolled_profile, trust.approved_policy_sha256)
 
 
 def _bounded(data, limit):
@@ -277,7 +307,8 @@ def verify_discovered_release(tag, arch, manifest, bundle, *, trust, search_path
         raise ValueError(BUNDLE_ERROR)
     leaf = _blob_leaf(bundle)
     repo = policy["repository"]
-    ref = f"refs/tags/{tag}"
+    signer = SIGNERS.get(trust.profile)
+    ref = f"refs/tags/{tag}" if signer is None else signer.signing_ref(tag, leaf)
     identity = f"https://github.com/{repo}/{policy['workflow']}@{ref}"
     with pinned_cosign(search_path=search_path, scratch_parent=scratch_parent) as cosign:
         _verify_blob_signature(manifest, bundle, trust.trusted_root, cosign,
@@ -290,4 +321,4 @@ def verify_discovered_release(tag, arch, manifest, bundle, *, trust, search_path
     tarball = asset_record(signed, "tar")
     return DiscoveredRelease(tag, commit, arch, sha256(manifest).hexdigest(), tarball["name"],
                              tarball["sha256"], tarball["min_glibc"],
-                             PolicyIdentity(DISCOVERY_POLICY_ID, trust.profile, trust.approved_policy_sha256))
+                             PolicyIdentity(DISCOVERY_POLICY_ID, trust.enrolled_profile, trust.approved_policy_sha256))

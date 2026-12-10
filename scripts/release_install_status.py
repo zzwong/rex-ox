@@ -590,7 +590,7 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                             selected_admission_sha256=enrollment.record_digest(admitted),
                             effective_floor=floor_identity(floor))
             recovery = "verified"
-            trusted = getattr(discovery_trust, "profile", None)
+            trusted = getattr(discovery_trust, "enrolled_profile", None)
             # A helper changes only installs enrolled under its own trust profile.
             # Elsewhere the guidance names the installer commands instead.
             if trusted != initial["profile"] and (production or trusted is not None):
@@ -916,7 +916,7 @@ def read_request(fd):
 
 def embedded_trust(trusted_files):
     """Return the discovery trust and bootstrap inputs this helper was rendered with, if any."""
-    from release_discovery_trust import DiscoveryTrust, PRODUCTION_POLICY_SHA256, production_discovery_trust
+    from release_discovery_trust import DiscoveryTrust, PRODUCTION_POLICY_SHA256, SIGNERS, production_discovery_trust
 
     binding = json.loads(trusted_files.get("discovery-identity.json", b"null"))
     policy, root = trusted_files.get("discovery-policy.json"), trusted_files.get("discovery-root.json")
@@ -934,7 +934,12 @@ def embedded_trust(trusted_files):
     bootstrap = trusted_files.get("sigstore-policy-v1.json")
     if binding["profile"] != "test" or bootstrap is None:
         return None, {}
-    return (DiscoveryTrust("test", policy, root, binding["policy_sha256"]),
+    # A test install's updates can come from another signer that the test
+    # renderer put beside this module. Only the fixture bootstrap selects one.
+    profile = json.loads(policy).get("profile")
+    if profile not in SIGNERS:
+        return None, {}
+    return (DiscoveryTrust(profile, policy, root, binding["policy_sha256"]),
             {"bootstrap_policy_sha256": hashlib.sha256(bootstrap).hexdigest(),
              "bootstrap_tags": json.loads(bootstrap)["tags"]})
 

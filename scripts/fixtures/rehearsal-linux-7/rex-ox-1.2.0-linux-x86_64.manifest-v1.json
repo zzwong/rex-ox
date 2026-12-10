@@ -1,0 +1,21 @@
+{
+  "arch": "x86_64",
+  "assets": [
+    {
+      "kind": "tar",
+      "min_glibc": "2.39",
+      "name": "rex-ox-1.2.0-linux-x86_64.tar.gz",
+      "sha256": "350b2634a289564836b571c1722a8aca4f9424c5eed2c9325b15f90674ceb8b7"
+    },
+    {
+      "kind": "rpm",
+      "min_glibc": "2.39",
+      "name": "rex-ox-1.2.0-1.x86_64.rpm",
+      "sha256": "0230e91fb316c4de57e6098301fadc6eb5bfad553cc61253f9b3c54ad64a4c28"
+    }
+  ],
+  "commit": "767389215d757dc9a7ad7b90f809ca8655383c02",
+  "product": "rex-ox",
+  "schema": 1,
+  "version": "1.2.0"
+}

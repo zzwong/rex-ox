@@ -13,7 +13,8 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 from recovery_release import MARKER, module_sources, recovery_bytes, render, reviewed_recovery_digests
 from release_enrollment import MAX_RESCUE, PRODUCTION_DISCOVERY_BINDING
-from release_discovery_trust import DiscoveryTrust, discovery_policy_identity
+from release_discovery_trust import SIGNERS, DiscoveryTrust, discovery_policy_identity
+import release_rehearsal_trust  # noqa: F401  # Registers the rehearsal signer for test helpers.
 from release_ownership import receipt_bytes
 from release_status_bundle import status_program, status_sources
 from release_verify import (GITHUB_ACTIONS_ISSUER, MAX_TRUSTED_ROOT_BYTES, PRODUCTION_EXPIRES, PRODUCTION_REPOSITORY,
@@ -120,7 +121,11 @@ def main():
                 sources["recovery-v1.sh"] = recovery_bytes()
                 if all(discovery):
                     discovery_policy, discovery_root = read_sigstore_trust(*discovery[:2])
-                    identity = discovery_policy_identity(DiscoveryTrust("test", discovery_policy, discovery_root,
+                    document = json.loads(discovery_policy)
+                    profile = document.get("profile") if isinstance(document, dict) else None
+                    if profile not in SIGNERS:
+                        raise ValueError("Use a test or rehearsal discovery policy for test enrollment.")
+                    identity = discovery_policy_identity(DiscoveryTrust(profile, discovery_policy, discovery_root,
                                                                        args.approved_discovery_sha256))
                     sources.update({"discovery-identity.json": receipt_bytes(vars(identity)),
                                     "discovery-policy.json": discovery_policy, "discovery-root.json": discovery_root})

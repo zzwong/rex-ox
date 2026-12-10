@@ -188,6 +188,32 @@ class EmbeddedHelperTests(unittest.TestCase):
             with self.subTest(name=name, value=value[:40]):
                 self.assertEqual(embedded_trust({**inputs, name: value}), (None, {}))
 
+    def test_release_renderings_never_carry_or_select_the_rehearsal_signer(self):
+        import release_discovery_trust as trust
+        from release_install_status import embedded_trust
+        import release_rehearsal_trust  # noqa: F401  # Registered as a test rendering would.
+
+        # The GUI's release helper and the public installer have no rehearsal code or identity.
+        for rendering in (status_program(production_inputs()), (SCRIPTS / "install-release.sh").read_bytes()):
+            self.assertNotIn(b"rehearsal", rendering)
+        policy = (SCRIPTS / "fixtures/rehearsal-discovery-policy.json").read_bytes()
+        rehearsal = {"discovery-identity.json": json.dumps({"policy_id": "sigstore-discovery-v1", "profile": "test",
+                                                            "policy_sha256": sha256(policy).hexdigest()}).encode(),
+                     "discovery-policy.json": policy, "discovery-root.json": production_inputs()["discovery-root.json"]}
+        bootstrap = {"sigstore-policy-v1.json": (SCRIPTS / "fixtures/release-proof-policy.json").read_bytes()}
+        # Without the fixture bootstrap, nothing renders or selects the signer.
+        self.assertNotIn(b"rehearsal_trust", status_program(rehearsal))
+        self.assertEqual(embedded_trust(rehearsal), (None, {}))
+        production = {**rehearsal, **bootstrap, "discovery-identity.json": production_inputs()["discovery-identity.json"]}
+        self.assertEqual(embedded_trust(production), (None, {}))
+        # A test rendering carries the signer, and its helper selects it only when it is loaded.
+        self.assertIn(b'load_embedded("release_rehearsal_trust")', status_program(rehearsal | bootstrap))
+        selected, _ = embedded_trust(rehearsal | bootstrap)
+        self.assertEqual((selected.profile, selected.enrolled_profile), ("rehearsal", "test"))
+        with patch.dict(trust.SIGNERS):
+            del trust.SIGNERS["rehearsal"]
+            self.assertEqual(embedded_trust(rehearsal | bootstrap), (None, {}))
+
 
 class ProductionVectorTests(unittest.TestCase):
     """The committed public proofs match the independently pinned baseline; the proof suite verifies them."""
@@ -754,7 +780,8 @@ class LocalComparisonTests(unittest.TestCase):
 
 
 proof = runpy.run_path(str(SCRIPTS / "test-release-proof.py"))
-from release_discovery_proof_tests import PolicyClock, modern_claims
+from release_discovery_proof_tests import (PRODUCTION_TAG, REHEARSAL_VECTORS, PolicyClock, modern_claims,
+                                           production_vector, rehearsal_trust)
 from release_proof_fixture import fixture_discovery_trust
 
 
@@ -1624,6 +1651,74 @@ _os.fsync = fail_selector_directory_flush
         self.assertEqual(reply["result"]["kind"], "changed")
         self.assertNotEqual(reply["status"]["identity"]["selector"], self.before["selector"])
         self.assertEqual(self.f.tree(), snapshot)
+
+
+
+@unittest.skipUnless(shutil.which("cosign"), "requires checksum-pinned Cosign 3.1.6")
+class RehearsalFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
+    """A test install bound to the rehearsal policy takes updates only from the release workflow's rehearsal tags."""
+
+    call, outcome, signed = EnrolledFeedTests.call, EnrolledFeedTests.outcome, EnrolledFeedTests.signed
+
+    @classmethod
+    def setUpClass(cls):
+        require_discovery_prerequisites()
+        super().setUpClass()
+
+    def setUp(self):
+        super().setUp()
+        self.server = self.enterContext(recorder())
+        helper = self.f.root / "rehearsal-helper.py"
+        self.trust = rehearsal_trust()
+        installer = self.render(*self.policy(tags={A: A_COMMIT}), enroll=True, discovery=self.trust,
+                                status_helper=helper)
+        self.signed(A)
+        result = self.run_install(installer, A)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.program = self.server.embed_transport(embed_package_evidence(helper.read_bytes(), self.f.root))
+        self.image = self.enterContext((self.f.bin / "rex-gui").open("rb"))
+
+    def test_rehearsal_install_verifies_the_release_workflows_rehearsal_proofs(self):
+        status = self.call()
+        self.assertEqual((status["reason"], status["capabilities"]["update"]), ("fixture_discovery_ready", True))
+        self.assertEqual(status["identity"]["enrollment"]["discovery"], {
+            "policy_id": "sigstore-discovery-v1", "profile": "test", "policy_sha256": self.trust.approved_policy_sha256})
+        self.before = status["identity"]
+        # The workflow's real proof verifies. Its 1.2.0 is below this install's floor.
+        routes(self.server, PRODUCTION_TAG, *production_vector(ARCH, REHEARSAL_VECTORS))
+        self.outcome("older")
+        # The same claims from the fixture CA, and a published release, are refused.
+        for tag, (manifest, bundle) in ((B, self.signed(B)), (PRODUCTION_TAG, production_vector(ARCH))):
+            with self.subTest(tag=tag):
+                routes(self.server, tag, manifest, bundle)
+                self.outcome("verification_failed")
+
+    def test_rehearsal_helper_offers_the_store_recovery_actions(self):
+        import release_enrollment as enrollment
+        import release_generations as generations
+        import release_payload as payload
+
+        # An update interrupted after its journal: this helper changes the
+        # install itself, as a fixture helper does, instead of naming an installer.
+        manifest, _, archive = self.release(tag=B, fulcio_claims=modern_claims())
+        origin = enrollment.Origin(B, ARCH, B_COMMIT, sha256(manifest.read_bytes()).hexdigest(),
+                                   sha256(archive.read_bytes()).hexdigest())
+        managed = generations.Install(self.f.bin, self.f.data)
+        with managed.open():
+            with archive.open("rb") as stream, managed.staging() as staging:
+                staged = payload.stage_payload(stream, staging, version=B[1:], arch=ARCH)
+                key = managed.seal(staged, B[1:], origin.tarball_sha256, ARCH, B_COMMIT)
+            admitted = enrollment.admission(managed, key, origin, self.trust.approved_policy_sha256)
+            enrollment.publish_record(managed, enrollment.admission_name(key), admitted)
+            enrollment.publish_record(managed, *enrollment.floor_binding(admitted))
+            base = managed.current()
+            target = managed.reserve_update(key, {"version": B[1:], "digest": origin.tarball_sha256},
+                                            ARCH, managed.view(base)["object"])
+            managed.journal(target, base=base)
+        status = self.call()
+        self.assertEqual((status["reason"], status["pending"]), ("interrupted_install", "interrupted"))
+        self.assertEqual(status["actions"], ["--recover", "--rollback"])
+        self.assertNotIn("install-release.sh", status["guidance"])
 
 
 if __name__ == "__main__":

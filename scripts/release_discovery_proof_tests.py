@@ -21,6 +21,10 @@ ARCH = "x86_64"
 
 PRODUCTION_VECTORS = Path(__file__).resolve().parent / "fixtures" / "production-v1.2.0"
 PRODUCTION_TAG = "v1.2.0"
+# The release workflow signed these from rehearsal-linux-7 for the 1.2.0 workspace version.
+REHEARSAL_VECTORS = Path(__file__).resolve().parent / "fixtures" / "rehearsal-linux-7"
+REHEARSAL_COMMIT = "767389215d757dc9a7ad7b90f809ca8655383c02"
+REHEARSAL_POLICY = Path(__file__).resolve().parent / "fixtures" / "rehearsal-discovery-policy.json"
 
 
 def production_trust():
@@ -31,9 +35,19 @@ def production_trust():
     return production_discovery_trust(inputs["discovery-policy.json"], inputs["discovery-root.json"])
 
 
-def production_vector(arch):
+def production_vector(arch, vectors=PRODUCTION_VECTORS):
     name = f"rex-ox-{PRODUCTION_TAG[1:]}-linux-{arch}.manifest-v1.json"
-    return (PRODUCTION_VECTORS / name).read_bytes(), (PRODUCTION_VECTORS / f"{name}.sigstore.json").read_bytes()
+    return (vectors / name).read_bytes(), (vectors / f"{name}.sigstore.json").read_bytes()
+
+
+def rehearsal_trust(*, root=None, **changes):
+    import release_rehearsal_trust  # noqa: F401  # Registers the signer, as a test helper rendering does.
+    from release_discovery_trust import DiscoveryTrust
+
+    policy = REHEARSAL_POLICY.read_bytes()
+    if changes:
+        policy = canonical(json.loads(policy) | changes)
+    return DiscoveryTrust("rehearsal", policy, root or production_trust().trusted_root, sha256(policy).hexdigest())
 
 
 class PolicyClock:
@@ -351,3 +365,56 @@ class DiscoveryCases:
             with self.assertRaisesRegex(ValueError, "could not be verified"):
                 discovery.verify_discovered_release(PRODUCTION_TAG, "x86_64", x86, x86_proof,
                                                     trust=self.discovery_trust())
+
+    def test_rehearsal_proofs_pass_only_the_rehearsal_trust(self):
+        import release_discovery_trust as discovery
+
+        rehearsal = rehearsal_trust()
+        vectors = {arch: production_vector(arch, REHEARSAL_VECTORS) for arch in ("x86_64", "aarch64")}
+        public = production_vector("x86_64")
+        with patch.object(discovery, "datetime", PolicyClock):
+            for arch, (manifest, proof) in vectors.items():
+                with self.subTest(arch=arch):
+                    # The listing names the version tag; the proof names the rehearsal ref.
+                    release = discovery.verify_discovered_release(PRODUCTION_TAG, arch, manifest, proof, trust=rehearsal)
+                    signed = json.loads(manifest)
+                    self.assertEqual((release.commit, release.tarball_sha256, release.manifest_sha256),
+                                     (REHEARSAL_COMMIT, signed["assets"][0]["sha256"], sha256(manifest).hexdigest()))
+                    # Installs enroll as test installs, bound to the rehearsal policy's digest.
+                    self.assertEqual(vars(release.policy), {"policy_id": "sigstore-discovery-v1", "profile": "test",
+                                                            "policy_sha256": sha256(rehearsal.policy).hexdigest()})
+                    self.assertEqual(release.policy, discovery.discovery_policy_identity(rehearsal))
+                    with self.assertRaisesRegex(ValueError, "could not be verified"):
+                        discovery.verify_discovered_release(PRODUCTION_TAG, arch, manifest, proof,
+                                                            trust=production_trust())
+                    with self.assertRaisesRegex(ValueError, "could not be verified"):
+                        discovery.verify_discovered_release(PRODUCTION_TAG, arch, manifest, proof,
+                                                            trust=self.discovery_trust())
+            x86, x86_proof = vectors["x86_64"]
+            for tag, arch, manifest, proof in (("v1.2.1", "x86_64", x86, x86_proof),
+                                               (PRODUCTION_TAG, "aarch64", x86, x86_proof),
+                                               (PRODUCTION_TAG, "x86_64", x86 + b" ", x86_proof),
+                                               (PRODUCTION_TAG, "x86_64", *public)):
+                with self.subTest(tag=tag, arch=arch), self.assertRaisesRegex(ValueError, "could not be verified|do not match"):
+                    discovery.verify_discovered_release(tag, arch, manifest, proof, trust=rehearsal)
+            with self.assertRaisesRegex(ValueError, "exact numeric release tag"):
+                discovery.verify_discovered_release("rehearsal-linux-7", "x86_64", x86, x86_proof, trust=rehearsal)
+
+    def test_rehearsal_trust_takes_only_the_public_root_and_release_workflow(self):
+        import release_discovery_trust as discovery
+
+        # A fixture certificate with every rehearsal claim, from the disposable CA.
+        claims = {12: "ASN1:UTF8String:https://github.com/zzwong/rex-ox",
+                  14: "ASN1:UTF8String:refs/tags/rehearsal-linux-3"}
+        forged = self.make_discovery_release(repo="zzwong/rex-ox", workflow=".github/workflows/release-linux.yml",
+                                             certificate_tag="rehearsal-linux-3", claims=claims)
+        fixture_root = self.discovery_trust().trusted_root
+        with patch.object(discovery, "datetime", PolicyClock):
+            with self.assertRaisesRegex(ValueError, "could not be verified"):
+                self.discover(*forged, trust=rehearsal_trust())
+            for changes in ({"trusted_root_sha256": sha256(fixture_root).hexdigest()},
+                            {"workflow": ".github/workflows/sign-release.yml"}, {"repository": "release-fixture/rex-ox"},
+                            {"ref_rule": "refs/tags/v*"}, {"profile": "test"}):
+                root = fixture_root if "trusted_root_sha256" in changes else None
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "can't verify updates for this copy"):
+                    self.discover(*forged, trust=rehearsal_trust(root=root, **changes))
