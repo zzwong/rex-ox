@@ -1,5 +1,0 @@
-Types: deb
-URIs: https://zzwong.github.io/rex-ox/apt
-Suites: stable
-Components: main
-Signed-By: /etc/apt/keyrings/rex-ox.asc

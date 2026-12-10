@@ -30,10 +30,6 @@ EXTERNAL_INPUTS = {
         "packaging/linux/icons/hicolor/256x256/apps/io.github.zzwong.RexOx.png",
     },
     "crates/gui/src/main.rs": {"crates/test_support/property.rs"},
-    "crates/gui/src/updates/install/notice_method/tests.rs": {
-        "packaging/repo/rex-ox.repo",
-        "packaging/repo/rex-ox.sources",
-    },
     "crates/gui/src/updates/listing.rs": {
         "crates/core/tests/fixtures/tls/ca/root.pem",
         "crates/core/tests/fixtures/tls/loopback.pem",
