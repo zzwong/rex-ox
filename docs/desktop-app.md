@@ -791,6 +791,18 @@ host. These take an argument:
 | `pane.split`, `pane.focus`, `pane.move` | `direction` | needs it |
 | `session.select` | `session_id`, optional `window_id` | needs `session_id` |
 | `client.mode.enter` | `name` | needs it |
+| `client.scroll.lines` | `count`, a whole number of rows; negative scrolls back | needs it |
+| `client.scroll.pages` | `count`, pages such as `0.5` for half a page, up to 1000 either way; negative scrolls back | needs it |
+
+**Scroll by Lines** and **Scroll by Pages** act on the focused pane, repeat
+while the key is held and have no palette row. A page is one row less than
+the pane's height, as for **Scroll Page Up**, and a fraction of a page
+rounds to the nearest row and moves at least one:
+
+```lua
+rex.bind("ctrl+shift+k", "client.scroll.lines", { count = -1 })
+rex.bind("ctrl+shift+u", "client.scroll.pages", { count = -0.5 })
+```
 
 `client.close` closes the focused pane, else the tab, else the window, for
 an `init.lua` written for the Mac; here **Close Pane** holds the key. **Find

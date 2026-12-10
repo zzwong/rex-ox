@@ -137,6 +137,10 @@ pub enum Run {
     TabUnread,
     /// Shows the tab its `index` argument numbers, counting from 1.
     GoToTab,
+    /// Scrolls the focused pane by its integer `count` of rows.
+    ScrollLines,
+    /// Scrolls the focused pane by its `count` of pages, such as `0.5`.
+    ScrollPages,
     /// Moves every pane of the tab its `window_id` argument names into the
     /// tab in front.
     MoveIntoCurrentTab,
@@ -269,6 +273,8 @@ impl Entry {
             | Run::OpenUrl
             | Run::CopyMode(..)
             | Run::GoToTab
+            | Run::ScrollLines
+            | Run::ScrollPages
             | Run::MoveIntoCurrentTab => None,
         }
     }
@@ -693,6 +699,15 @@ fn registry() -> Vec<Entry> {
             .pane()
             .named("client.scroll.bottom")
             .shortcut("client.scroll.bottom"),
+        // They need a count, so they have no row and no key of their own.
+        Entry::hidden("client.scroll.lines", "Scroll by Lines", Run::ScrollLines)
+            .pane()
+            .repeats()
+            .with_search_metadata("Pane", "scroll lines rows line by line up down back forward scrollback history"),
+        Entry::hidden("client.scroll.pages", "Scroll by Pages", Run::ScrollPages)
+            .pane()
+            .repeats()
+            .with_search_metadata("Pane", "scroll pages half page fraction up down back forward scrollback history"),
         row("Insert Path…", Command::InsertPath)
             .focused()
             .named("pane.insert_path")
@@ -1474,6 +1489,8 @@ mod tests {
         ("client.prompt.next", "Jump to Next Prompt"),
         ("client.scroll.page_up", "Scroll Page Up"),
         ("client.scroll.page_down", "Scroll Page Down"),
+        ("client.scroll.lines", "Scroll by Lines"),
+        ("client.scroll.pages", "Scroll by Pages"),
         ("client.scroll.top", "Scroll to Top"),
         ("client.scroll.bottom", "Scroll to Bottom"),
         ("client.quick_look", "Quick Look"),
