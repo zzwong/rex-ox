@@ -37,7 +37,7 @@ from release_manifest import KINDS, encode_manifest
 from release_ownership import DESKTOP, destinations, receipt_bytes, receipt_paths, record as write_v1_receipts
 import release_payload as payload
 from release_status_bundle import status_sources
-from release_verify import MAX_BUNDLE_BYTES, production_policy
+from release_verify import MAX_BUNDLE_BYTES, PRODUCTION_EXPIRES, production_policy
 
 
 TAG = f"v{GEN['A']}"
@@ -2233,13 +2233,13 @@ class ProductionEnrollmentTests(unittest.TestCase):
     def test_discovery_record_matches_the_reviewed_root_and_cutoff(self):
         data = (SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes()
         policy = json.loads(data)
-        proofs = runpy.run_path(str(SCRIPTS / "release/check-proofs.py"))
+        trust = runpy.run_path(str(SCRIPTS / "release/sigstore.py"))
         self.assertEqual(self.binding, {"policy_id": "sigstore-discovery-v1", "profile": policy["profile"],
                                         "policy_sha256": sha256(data).hexdigest()})
-        self.assertEqual(policy["trusted_root_sha256"], proofs["ROOT_SHA256"])
-        self.assertEqual(policy["trusted_root_sha256"], sha256(proofs["ROOT"].read_bytes()).hexdigest())
-        self.assertEqual(policy["expires"], proofs["ROOT_REVIEW_EXPIRES"].isoformat())
-        self.assertEqual((policy["repository"], policy["workflow"]), (proofs["REPOSITORY"], proofs["WORKFLOW"]))
+        self.assertEqual(policy["trusted_root_sha256"], trust["ROOT_SHA256"])
+        self.assertEqual(policy["trusted_root_sha256"], sha256(trust["ROOT"].read_bytes()).hexdigest())
+        self.assertEqual(policy["expires"], PRODUCTION_EXPIRES)
+        self.assertEqual((policy["repository"], policy["workflow"]), (trust["REPOSITORY"], trust["WORKFLOW"]))
         self.assertEqual(enrollment.MAX_ORIGIN_BUNDLE, MAX_BUNDLE_BYTES)
 
     def seal_release(self, version, label):

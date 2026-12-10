@@ -125,13 +125,15 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Install createrepo_c and the pinned Cosign
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        if: steps.source.outputs.publish == 'true'
+        with:
+          tool: cosign@3.1.6
+
+      - name: Install createrepo_c
         if: steps.source.outputs.publish == 'true'
         shell: bash
-        run: |
-          sh scripts/ci.sh packages scripts
-          mkdir -m 700 -- "$RUNNER_TEMP/cosign"
-          /usr/bin/python3 -I -B scripts/release/fetch-cosign.py "$RUNNER_TEMP/cosign/cosign"
+        run: sh scripts/ci.sh packages scripts
 
       - name: Require the archive key and the signing approval gate
         id: key
@@ -184,7 +186,7 @@ jobs:
           work="$RUNNER_TEMP/repo"
           site="$RUNNER_TEMP/pages"
           indexes="$RUNNER_TEMP/indexes"
-          PATH="$RUNNER_TEMP/cosign:$PATH" /usr/bin/python3 -I -B scripts/repo/build-repo.py build \
+          /usr/bin/python3 -I -B scripts/repo/build-repo.py build \
             "$work/stage" "$work/tree" --summary "$work/summary.json" > "$work/summary.md"
           mv -- "$work/tree/apt" "$work/tree/rpm" "$site/"
           cp -- packaging/repo/rex-ox-archive-key.asc packaging/repo/rex-ox.sources packaging/repo/rex-ox.repo "$site/"

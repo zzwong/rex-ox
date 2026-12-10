@@ -11,8 +11,9 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from release_manifest import DEB_ARCH, deb_manifest_name, manifest_name
+from release_manifest import DEB_ARCH, deb_manifest_name, manifest_name, parse_deb_manifest, parse_manifest
 import release_verify as verify
+from release.sigstore import ROOT, verify_blob
 
 
 PIN_FILE = HERE / "deb-baseline-v2.json"
@@ -56,10 +57,6 @@ def download(name, url, output, limit):
         raise ValueError(f"Could not download {name}.")
 
 
-def fetch_cosign(output):
-    subprocess.run([sys.executable, "-I", "-B", HERE / "fetch-cosign.py", output], check=True)
-
-
 def fetch_tag(pins):
     ref = f'refs/tags/{pins["tag"]}'
     subprocess.run(["git", "-c", "credential.helper=", "fetch", "--no-tags", "--depth=1",
@@ -88,22 +85,17 @@ def fetch(pins, output, arch):
             download(name, url, scratch / name, verify.MAX_BYTES)
             bundle = f"{name}.sigstore.json"
             download(bundle, url, scratch / bundle, verify.MAX_BUNDLE_BYTES)
-        fetch_cosign(scratch / "cosign")
-        root = verify._read_bounded(HERE / "sigstore-trusted-root.json", verify.MAX_TRUSTED_ROOT_BYTES, "trusted root")
-        policy = verify.sigstore_policy(verify.production_policy(tag, commit), root)
-        with verify.pinned_cosign(search_path=str(scratch), scratch_parent=scratch) as cosign:
-            for kind, name in documents.items():
-                manifest = verify.verify_sigstore_bytes(
-                    verify._read_bounded(scratch / name, verify.MAX_BYTES, "manifest"),
-                    verify._read_bounded(scratch / f"{name}.sigstore.json", verify.MAX_BUNDLE_BYTES, "proof"),
-                    policy, root, cosign, version=version, arch=tar_arch, kind=kind, scratch_parent=scratch,
-                )
-                if manifest["commit"] != commit:
-                    raise ValueError("The signed manifest does not match the pinned commit.")
-                if kind == "deb" and manifest["tar_sha256"] != pins["tar_sha256"]:
-                    raise ValueError("The signed Debian manifest does not match the pinned tarball SHA-256.")
-                with verify.open_regular(scratch / pins[kind]) as stream:
-                    verify.verify_asset(stream, pins[kind], verify.asset_record(manifest, kind))
+        for kind, name in documents.items():
+            path, bundle = scratch / name, scratch / f"{name}.sigstore.json"
+            data = verify._read_bounded(path, verify.MAX_BYTES, "manifest")
+            verify._read_bounded(bundle, verify.MAX_BUNDLE_BYTES, "proof")
+            verify_blob(path, bundle, tag, ROOT, commit=commit)
+            if kind == "deb":
+                manifest = parse_deb_manifest(data, version=version, arch=arch, commit=commit, tar_sha256=pins["tar_sha256"])
+            else:
+                manifest = parse_manifest(data, version=version, arch=tar_arch, commit=commit)
+            with verify.open_regular(scratch / pins[kind]) as stream:
+                verify.verify_asset(stream, pins[kind], verify.asset_record(manifest, kind))
         # Qualification compares the installed AppStream XML with the producing commit.
         fetch_tag(pins)
         for kind in documents:

@@ -247,8 +247,7 @@ def assemble(scratch, env):
             with path.open("xb") as stream:
                 stream.write(content)
             assets.append(Attachment(path, len(content), proofs.digest(content)))
-    proofs.verify_set(mode, tag, version, commit, manifests, bundles, expected=env,
-                      search_path=str(scratch), scratch_parent=scratch)
+    proofs.verify_set(mode, tag, version, commit, manifests, bundles, expected=env, scratch_parent=scratch)
 
     for source_receipt, *_ in handoffs:
         pairs, _ = receipt.handoff_limits(source_receipt, reading=True)

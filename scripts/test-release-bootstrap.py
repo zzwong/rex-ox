@@ -139,9 +139,8 @@ class BootstrapTests(unittest.TestCase):
     def test_canonical_policy_pins_exact_production_authority(self):
         root = (SCRIPTS / "release/sigstore-trusted-root.json").read_bytes()
         self.assertEqual(sha256(root).hexdigest(), verify.PRODUCTION_ROOT_SHA256)
-        cutoff = runpy.run_path(SCRIPTS / "release/check-proofs.py")["ROOT_REVIEW_EXPIRES"].isoformat()
+        cutoff = json.loads((SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes())["expires"]
         self.assertEqual(verify.PRODUCTION_EXPIRES, cutoff)
-        self.assertEqual(verify.PRODUCTION_EXPIRES, json.loads((SCRIPTS / "release/sigstore-discovery-v1.json").read_bytes())["expires"])
         model = {"schema": 1, "profile": "production", "expires": cutoff, "repository": "zzwong/rex-ox",
                  "workflows": [".github/workflows/release-linux.yml"], "tags": {TAG: COMMIT},
                  "trusted_root_sha256": verify.PRODUCTION_ROOT_SHA256}

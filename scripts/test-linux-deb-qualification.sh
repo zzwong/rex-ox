@@ -45,7 +45,7 @@ new_sha=$(git -C "$SOURCE" rev-parse HEAD)
 git -C "$SOURCE" tag --no-sign v0.9.3 "$new_sha"
 export OLD_SHA=$old_sha NEW_SHA=$new_sha
 mkdir "$SOURCE/scripts/release"
-cp -- "$here/release/deb_baseline.py" "$SOURCE/scripts/release/"
+cp -- "$here"/release/{deb_baseline,sigstore}.py "$SOURCE/scripts/release/"
 cp -- "$here"/{release_verify,release_manifest,release_payload}.py "$SOURCE/scripts/"
 python3 -I -B - "$work" <<'PY'
 import hashlib

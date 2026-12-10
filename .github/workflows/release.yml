@@ -62,6 +62,10 @@ jobs:
       - name: Install the pinned Rust toolchain, rust-docs and build dependencies
         run: bash scripts/release/build-hosted.sh setup
 
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cosign@3.1.6
+
       - name: Verify the published Debian upgrade baseline
         id: baseline
         run: |
@@ -282,6 +286,10 @@ jobs:
           scripts/native-release-cache.sh packages
           sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns \
             binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
+
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cosign@3.1.6
 
       - name: Verify the published baseline, build the candidate and test both in clean guests
         id: rehearsal

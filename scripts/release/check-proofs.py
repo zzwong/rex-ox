@@ -2,7 +2,6 @@
 """Check Linux release signing inputs and proofs. This is not an installer."""
 
 import argparse
-from datetime import date, datetime, timezone
 import hashlib
 from io import BytesIO
 import os
@@ -11,27 +10,21 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 from zipfile import BadZipFile, ZipFile, ZIP_STORED
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from release_discovery_trust import _blob_leaf, _verified_source_commit
 from release_manifest import COMMIT, DEB_ARCH, MAX_BYTES, SHA256, VERSION, deb_manifest_name, manifest_name, parse_deb_manifest, parse_manifest
 from release_verify import (
-    BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES, _json_object, _read_bounded,
-    _verify_blob_signature, github_workflow_options, pinned_cosign,
+    BUNDLE_ERROR, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES, SNAPSHOT_BASE, _json_object, _read_bounded, _require_blob_proof,
 )
+from release.sigstore import REPOSITORY, ROOT, ROOT_SHA256, verify_blob
 
-REPOSITORY = "zzwong/rex-ox"
-WORKFLOW = ".github/workflows/release-linux.yml"
-ROOT = Path(__file__).with_name("sigstore-trusted-root.json")
-ROOT_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
 # Sigstore TUF signing_config.v0.2.json (target SHA-256
 # 9711a6d5375706957a4859af31c5866a4474f81f0544f9f4b76c9c4f4c8a539c),
 # with tsaUrls and tsaConfig removed to request only Rekor v1 proofs.
 SIGNING_CONFIG = Path(__file__).with_name("sigstore-signing-config.json")
 SIGNING_CONFIG_SHA256 = "12c877c486ae518aa1fd8765bb6908233facfcce72a30a9dbaed25d3d3c813b6"
-# The first UTC date that requires a fresh review of this snapshot.
-ROOT_REVIEW_EXPIRES = date(2027, 6, 1)
 
 
 def digest(data):
@@ -39,8 +32,6 @@ def digest(data):
 
 
 def trusted_root():
-    if datetime.now(timezone.utc).date() >= ROOT_REVIEW_EXPIRES:
-        raise ValueError("The signing trust review has expired. Review and pin current Sigstore roots before signing or verifying.")
     root = _read_bounded(ROOT, MAX_TRUSTED_ROOT_BYTES, "trusted root")
     if digest(root) != ROOT_SHA256:
         raise ValueError("The Sigstore trusted root does not match the reviewed SHA-256.")
@@ -166,9 +157,8 @@ def proof_name(name):
     return name + ".sigstore.json"
 
 
-def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, search_path=None, scratch_parent=None):
-    ref = ref_for(mode, tag, version, sha)
-    root = trusted_root()
+def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, scratch_parent=SNAPSHOT_BASE):
+    ref_for(mode, tag, version, sha)
     records = documents(version)
     names = {name for name, _ in records.values()}
     proof_names = {proof_name(name) for name in names}
@@ -176,26 +166,24 @@ def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, sea
     for directory, files in file_sets:
         if directory.is_symlink() or set(os.listdir(directory)) != files:
             raise ValueError("Expected only the four manifests and their matching proofs in the supplied directories.")
-    identity = f"https://github.com/{REPOSITORY}/{WORKFLOW}@{ref}"
     verified = {}
-    with pinned_cosign(search_path=search_path, scratch_parent=scratch_parent) as cosign:
+    with tempfile.TemporaryDirectory(prefix="release-proof-", dir=scratch_parent) as directory:
+        scratch = Path(directory)
+        root = scratch / ROOT.name
+        root.write_bytes(trusted_root())
         for label, (name, arch) in records.items():
+            manifest, bundle = scratch / name, scratch / proof_name(name)
             data = _read_bounded(manifests / name, MAX_BYTES, "manifest")
             if expected is not None:
                 require_approved_digest(data, expected[f"{output_prefix(label)}_MANIFEST_SHA"])
-            proof = _read_bounded(proofs / proof_name(name), MAX_BUNDLE_BYTES, "proof")
-            try:
-                leaf = _blob_leaf(proof)
-            except ValueError:
-                raise ValueError(f"The proof for {name} could not be verified. Expected a Sigstore v0.3 blob bundle "
-                                 "with a leaf certificate, one Rekor v1 hashedrekord 0.0.1 entry, a signed entry timestamp, "
-                                 "and an inclusion proof with a signed checkpoint, without RFC 3161 data.") from None
-            _verify_blob_signature(data, proof, root, cosign, issuer=GITHUB_ACTIONS_ISSUER, identities=(identity,),
-                                   certificate_options=github_workflow_options(REPOSITORY, ref, sha),
-                                   scratch_parent=scratch_parent)
-            if _verified_source_commit(leaf, REPOSITORY, ref) != sha:
+            proof = _read_bounded(proofs / bundle.name, MAX_BUNDLE_BYTES, "proof")
+            # Released installers verify only Rekor v1 bundles without timestamp authority data.
+            if "timestampVerificationData" in _require_blob_proof(proof)["verificationMaterial"]:
                 raise ValueError(BUNDLE_ERROR)
-            verified[label] = (proof_name(name), proof, parse(data, version, sha, arch))
+            manifest.write_bytes(data)
+            bundle.write_bytes(proof)
+            verify_blob(manifest, bundle, tag, root, commit=sha, repository=REPOSITORY)
+            verified[label] = (bundle.name, proof, parse(data, version, sha, arch))
     require_deb_bindings({label: manifest for label, (_, _, manifest) in verified.items()})
     return verified
 
@@ -210,7 +198,7 @@ def subject_checksums(verified):
 
 def publish(scratch, env):
     docs = scratch / "documents"
-    verified = verify_set(*_run_source(env), docs, docs, expected=env, search_path=str(scratch), scratch_parent=scratch)
+    verified = verify_set(*_run_source(env), docs, docs, expected=env, scratch_parent=scratch)
     subjects = scratch / "package-checksums.txt"
     with subjects.open("x", encoding="ascii") as stream:
         stream.write(subject_checksums(verified))
@@ -232,7 +220,7 @@ def publish(scratch, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    verify = commands.add_parser("verify", help="verify the four local proofs offline with the pinned Sigstore root and Cosign")
+    verify = commands.add_parser("verify", help="verify the four local proofs offline with Cosign and the committed Sigstore root")
     verify.add_argument("mode", choices=("rehearse", "release"))
     verify.add_argument("tag", help="independently supplied exact tag")
     verify.add_argument("version", help="independently supplied workspace version")
