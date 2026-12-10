@@ -27,7 +27,6 @@ jobs:
       publish: ${{ steps.source.outputs.publish }}
       release: ${{ steps.source.outputs.release }}
       artifact: ${{ steps.source.outputs.artifact }}
-      fallback_sha: ${{ steps.installer.outputs.fallback_sha }}
     steps:
       - name: Check the publication source
         id: source
@@ -71,30 +70,14 @@ jobs:
           ref: ${{ steps.source.outputs.ref }}
           persist-credentials: false
 
-      - name: Check whether the release has the installer
-        id: installer
-        if: steps.source.outputs.publish == 'true' && github.event_name == 'workflow_dispatch'
-        shell: bash
-        env:
-          RELEASE_REF: ${{ steps.source.outputs.ref }}
-        run: |
-          entry=$(git ls-tree --full-tree HEAD -- scripts/install.sh)
-          if [[ -z $entry ]]; then
-            echo "$RELEASE_REF has no scripts/install.sh. Use the main commit from this dispatch ($GITHUB_SHA)."
-            printf 'fallback_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check out the dispatch commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.installer.outputs.fallback_sha != ''
-        with:
-          ref: ${{ steps.installer.outputs.fallback_sha }}
-          persist-credentials: false
-
       - name: Stage the installer and index
         if: steps.source.outputs.publish == 'true'
         shell: bash
         run: |
+          if [[ ! -f scripts/install.sh ]]; then
+            echo 'The release tag has no scripts/install.sh. Nothing was published.' >&2
+            exit 1
+          fi
           site="$RUNNER_TEMP/pages"
           mkdir -- "$site"
           cp -- scripts/install.sh "$site/install.sh"
@@ -132,19 +115,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           STAGED_RELEASE: ${{ needs.stage.outputs.release }}
-          STAGED_FALLBACK_SHA: ${{ needs.stage.outputs.fallback_sha }}
         run: |
           latest=$(gh api --hostname github.com repos/zzwong/rex-ox/releases/latest --jq '[.id, .tag_name] | join(":")')
           if [[ -z $STAGED_RELEASE || $latest != "$STAGED_RELEASE" ]]; then
             echo 'The staged release is no longer the latest release. Skip deployment.'
             exit 0
-          fi
-          if [[ -n $STAGED_FALLBACK_SHA ]]; then
-            main_sha=$(gh api --hostname github.com repos/zzwong/rex-ox/git/ref/heads/main --jq .object.sha)
-            if [[ $main_sha != "$STAGED_FALLBACK_SHA" ]]; then
-              echo 'The staged fallback is no longer the main tip. Skip deployment.'
-              exit 0
-            fi
           fi
           echo 'publish=true' >> "$GITHUB_OUTPUT"
 

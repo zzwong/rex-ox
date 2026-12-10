@@ -8,10 +8,9 @@ You do not need to rebuild it.
 
 ## Rehearse a Debian package candidate
 
-The `release-build` choice in **Linux package preview** runs Debian
-qualification on amd64 and arm64. Both use the same published baseline
-release. The Debian checks run only when the workspace version is newer
-than that release.
+**Linux package preview** runs Debian qualification on amd64 and arm64.
+Both use the same published baseline release. The Debian checks run only
+when the workspace version is newer than that release.
 
 After a pass, the job keeps `qualification.json` and named text files in
 `debian-rehearsal-evidence-attempt-<N>`, including the GUI library audit
