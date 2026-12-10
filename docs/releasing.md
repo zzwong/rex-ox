@@ -98,7 +98,7 @@ value `true` for the three toggles; leave them unset when not in use.
 | --- | --- |
 | `LINUX_CANDIDATE_PUBLIC_REF` | After privacy and redistribution review for the exact candidate, set `refs/tags/<tag>@<sha>` with its full lowercase commit SHA. |
 | `ENABLE_REHEARSAL_SIGNING` | For a signed rehearsal after configuring `rehearsal-sign`. |
-| `ENABLE_RELEASE_SIGNING` | For the release after a full signed rehearsal passes with the same `.github/`, `scripts/release/`, and `scripts/install-release.sh` as the release commit. |
+| `ENABLE_RELEASE_SIGNING` | For the release after a full signed rehearsal passes with the same `.github/` and `scripts/release/` as the release commit. |
 | `ENABLE_BINARY_DRAFTS` | For the release after the full signed rehearsal passes and `release-draft` is configured. Set it before dispatch. |
 
 Actions artifact uploads count as distribution. Record the review of the
@@ -146,17 +146,6 @@ reviewed full lowercase commit SHA.
    `### Added`, `### Changed`, `### Fixed`, `### Removed`,
    `### Deprecated` or `### Security` as subheadings. Use Markdown
    instead of raw HTML. HTML comments are allowed.
-
-   Review the installer and its inputs. From the reviewed checkout, set
-   `output` to a new path in a private directory and run:
-
-   ```sh
-   python3 -I -B scripts/make-release-installer.py --production "$output"
-   cmp "$output" scripts/install-release.sh
-   ```
-
-   If the files differ, review and commit the corrected installer before
-   tagging. The workflow does not generate a public installer attachment.
 2. Create and push the rehearsal tag, without force. With `origin` pointing
    to `zzwong/rex-ox`, run:
 
@@ -179,16 +168,10 @@ reviewed full lowercase commit SHA.
    Require verification of all four proofs. If signing fails, check the
    workflow log. If the bundle format changes, stop and qualify support on
    both native targets before enabling release signing.
-5. Require **Verify signed release inventory** to show the proposed notes
-   and all 20 attachments. Require **Qualify the native x86-64 recipient**,
-   **Qualify the native AArch64 recipient**, and
-   **Report complete release installer rehearsal** to pass for the same
-   inventory and attempt. Both native jobs check the committed installer
-   against a fresh render. They verify local packages and install the
-   native tarball with no external network, using a local download stand-in.
-   The rehearsal uses a test adapter for its signatures and checks that
-   the unmodified production verification rejects them. It cannot
-   authenticate a version tag and does not create a release or a draft.
+5. A signed rehearsal passes only when **Verify signed release inventory**
+   succeeds on the current run attempt. Check that its summary lists the
+   proposed notes and all 20 attachments and confirms no release or draft
+   was created. The signed proofs authenticate only the rehearsal tag.
 6. Before enabling production signing, check the proofs offline on clean
    x86-64 and AArch64 systems with networking disabled. Use the reviewed
    source, system Python, and the
@@ -269,9 +252,8 @@ that list only the tarball.
 ## Publish a signed binary release
 
 Use a new exact version tag on the reviewed commit on protected `main`.
-Never run this procedure on `v1.0.0`. Before tagging, repeat the
-installer check in [Rehearse the release](#rehearse-the-release). Merge the
-release change from [Choosing the version](#choosing-the-version) first.
+Never run this procedure on `v1.0.0`. Merge the release change from
+[Choosing the version](#choosing-the-version) before tagging.
 Set `tag` to the exact `vX.Y.Z` and `sha` to the reviewed full lowercase
 commit SHA. Before pushing the tag, check that the commit is on `main`
 and that its workspace version matches the tag:
@@ -288,7 +270,7 @@ Require this comparison to show no changes before proceeding:
 
 ```sh
 git diff --exit-code "$rehearsal_sha" "$sha" -- \
-    .github/ scripts/release/ scripts/install-release.sh
+    .github/ scripts/release/
 ```
 
 1. Complete the privacy and redistribution reviews. Create and push the
@@ -310,12 +292,9 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    attachment name, size and SHA-256. Review the recipient instructions
    against the tagged installer. If the instructions need a source
    change, stop rather than editing an unreviewed draft.
-3. Require **Qualify the native x86-64 recipient** and **Qualify the
-   native AArch64 recipient** to pass for this attempt and inventory.
-   Each recipient verifies its native tarball, RPM and `.deb`, then
-   installs the tarball from the local handoff with networking disabled.
-   The package jobs cover RPM and `.deb` installs. Approve **Approve and
-   create a Linux release draft** only after both recipient jobs pass.
+3. Approve **Approve and create a Linux release draft** only after
+   **Verify signed release inventory** passes for the current attempt
+   and you have reviewed its summary.
 4. Wait for successful read-back before opening the draft. The job
    downloads and hashes all 20 attachments by ID. The attachment set is
    two tarballs, two RPMs, two `.deb` packages, six single-package checksum
@@ -1262,9 +1241,8 @@ install a later release only while these formats stay compatible:
   `hashedrekord` entry that has an inclusion proof, as
   `scripts/release_verify.py` checks before it runs Cosign.
 
-The recipient jobs in the release workflow install the candidate with its
-own installer. No workflow run tests an earlier updater against new
-assets. Only a real release pair does that.
+No workflow run tests an earlier updater against new assets. Only a real
+release pair does that.
 
 To change any of them, add a compatibility path to the new release, such
 as publishing the earlier asset or format beside the new one. Keep it
@@ -1274,9 +1252,8 @@ expiry, so a path can go once every release that needs it has expired.
 ## Expiry, renewal and rotation
 
 The signing trust review and the tagged installer's verification policy
-both expire on 2027-06-01 at 00:00 UTC. Release mode refuses to run when
-fewer than 90 days remain before that cutoff. A renewed installer does
-not manage installs made by an earlier tag's installer; users must keep
+both expire on 2027-06-01 at 00:00 UTC. A renewed installer does not
+manage installs made by an earlier tag's installer; users must keep
 the original installer for offline status and first-install recovery.
 
 Before expiry or a planned signer, workflow or root change, review the
@@ -1319,9 +1296,9 @@ three releases the repositories serve, then dispatch the Pages workflow on
 keep working, but no new release or installer reaches the site. The
 archive key does not expire.
 
-Run a full signed rehearsal on both native targets and qualify the
-renewed installer on a new release tag. Publish before the cutoff.
-Do not extend expiry locally or take replacement trust inputs from assets.
+Run a full signed rehearsal on both native targets. Publish before the
+cutoff. Do not extend expiry locally or take replacement trust inputs
+from assets.
 If you suspect a compromise, stop signing and installing, revoke affected
 access, and tell recipients which releases to avoid. Do not recover an
 install from known-compromised bytes.

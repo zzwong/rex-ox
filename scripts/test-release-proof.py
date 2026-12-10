@@ -11,7 +11,6 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import shutil
 import signal
@@ -142,21 +141,18 @@ class ReleaseProofFixture:
         return output
 
     def release(self, *, tag=TAG, arch=ARCH, authority=None, changes=None, name=None, raw=None,
-                certificate_tag=None, change_payload=None, commit=None, archive_source=None, min_glibc="2.17",
+                certificate_tag=None, change_payload=None, commit=None, min_glibc="2.17",
                 rpm_sha256=None, tar_only=False, **claims):
         version = tag[1:]
         basename = f"rex-ox-{version}-linux-{arch}"
         archive = self.f.release / f"{basename}.tar.gz"
-        if archive_source is None:
-            files = legacy["PAYLOAD_FIXTURE"](arch)
-            if arch == ARCH:
-                for client in ("rex-gui", "rex-tui"):
-                    files[f"bin/{client}"] = (0o755, self.clients[tag])
-            if change_payload is not None:
-                change_payload(files)
-            generations["write_asset"](archive, basename, files)
-        else:
-            shutil.copyfile(archive_source, archive)
+        files = legacy["PAYLOAD_FIXTURE"](arch)
+        if arch == ARCH:
+            for client in ("rex-gui", "rex-tui"):
+                files[f"bin/{client}"] = (0o755, self.clients[tag])
+        if change_payload is not None:
+            change_payload(files)
+        generations["write_asset"](archive, basename, files)
         with archive.open("rb") as stream:
             digest = file_digest(stream, "sha256").hexdigest()
         assets = [{"kind": "tar", "name": name or archive.name, "sha256": digest,
@@ -216,9 +212,8 @@ if __name__ == "__main__":'''.encode("ascii")))
         return installer
 
     def load_production_script(self, script):
-        load = runpy.run_path(SCRIPTS / "release/test-rehearsal-bootstrap.py")["load_installer"]
-        with patch.dict(sys.modules):
-            return load(script.read_bytes())
+        load_installer = runpy.run_path(SCRIPTS / "test-release-bootstrap.py")["load_installer"]
+        return load_installer(script)
 
     @contextmanager
     def fixture_verification(self, installer):
@@ -1340,46 +1335,6 @@ class MaintainerProofTests(ReleaseProofFixture, unittest.TestCase):
                 self.refused("could not be verified")
 
 
-def native_recipient_tests(package, commit):
-    arch = os.uname().machine
-    name = re.fullmatch(rf"rex-ox-({release_manifest.VERSION})-linux-{arch}\.tar\.gz", package.name)
-    if not name or not package.is_file() or not re.fullmatch(release_manifest.COMMIT, commit):
-        sys.exit(f"Pass a Rex Ox tarball named rex-ox-X.Y.Z-linux-{arch}.tar.gz and its 40-character "
-                 "lowercase Git commit to --native-recipient.")
-    version = name[1]
-    tag = f"v{version}"
-
-    class NativeRecipientProofTests(ReleaseProofFixture, unittest.TestCase):
-        build_fixture_clients = False
-
-        def test_verify_and_enroll_local_package(self):
-            (self.f.tools / "uname").unlink()
-            (self.f.tools / "uname").symlink_to(shutil.which("uname"))
-            policy, root = self.policy(tags={tag: commit})
-            installer = self.render(policy, root, enroll=True)
-            # This test uses the recipient's glibc. It does not measure the package's glibc floor.
-            glibc = os.confstr("CS_GNU_LIBC_VERSION").split()[1]
-            manifest, bundle, archive = self.release(tag=tag, arch=arch, commit=commit, archive_source=package,
-                                                     min_glibc=glibc)
-            verified = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", version, arch, "tar",
-                                       manifest, bundle, archive, "--sigstore-policy", policy, "--trusted-root", root],
-                                      env=self.env, capture_output=True, text=True)
-            self.assertEqual(verified.returncode, 0, verified.stderr)
-            self.assertIn(f"Verified {archive.name}", verified.stdout)
-            installed = self.run_install(installer, tag, tag=tag)
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            self.assertEqual(self.f.requests(), [f"{tag} {asset.name}" for asset in (manifest, bundle, archive)])
-            self.assertTrue(self.stage.exists())
-            for client in ("rex-gui", "rex-tui"):
-                output = subprocess.check_output([self.f.bin / client, "--version"], env=self.env, text=True,
-                                                 stdin=subprocess.DEVNULL, timeout=10)
-                identity = re.fullmatch(rf"{client} {re.escape(version)} \(([0-9a-f]{{7,40}})\)\n", output)
-                self.assertIsNotNone(identity, output)
-                self.assertTrue(commit.startswith(identity[1]), output)
-
-    return unittest.defaultTestLoader.loadTestsFromTestCase(NativeRecipientProofTests)
-
-
 def archive_historical_sources(tmp):
     message = (f"The historical migration test needs commit {MIGRATION_BUILD}. "
                "Run scripts/check.sh release-proof-historical in a checkout that contains that commit and its scripts.")
@@ -1394,7 +1349,7 @@ def archive_historical_sources(tmp):
         sys.exit(f"{message}\nGit archive: {result.stderr.strip()}")
 
 
-def offline_suite(mode, native=None, test_args=()):
+def offline_suite(mode, test_args=()):
     with tempfile.TemporaryDirectory(prefix="proof-offline-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
         tmp = Path(tmp)
         if mode == "historical":
@@ -1412,19 +1367,11 @@ def offline_suite(mode, native=None, test_args=()):
                 cosign = stack.enter_context(pinned_cosign(scratch_parent=tmp.parent))
             except ValueError as error:
                 sys.exit(str(error))
-            return run_sandbox(bwrap, cosign, tmp, mode, native, test_args)
+            return run_sandbox(bwrap, cosign, tmp, mode, test_args)
 
 
-def run_sandbox(bwrap, cosign, tmp, mode, native, test_args):
-    mounts, suite_args = [], ["--offline-suite", mode]
-    if native:
-        package, commit = native
-        package = Path(package).absolute()
-        if not package.is_file():
-            sys.exit("Pass a local Rex Ox tarball to --native-recipient.")
-        sandbox_package = Path("/inputs") / package.name
-        mounts = ["--ro-bind", package, sandbox_package]
-        suite_args.extend(["--native-input", sandbox_package, commit])
+def run_sandbox(bwrap, cosign, tmp, mode, test_args):
+    suite_args = ["--offline-suite", mode]
     if test_args:
         suite_args.extend(["--", *test_args])
     dpkg = Path("/var/lib/dpkg")
@@ -1448,7 +1395,7 @@ def run_sandbox(bwrap, cosign, tmp, mode, native, test_args):
          "--ro-bind-try", "/var/lib/pacman", "/var/lib/pacman",
          "--ro-bind", SCRIPTS, "/scripts", "--ro-bind", SCRIPTS.parent / "packaging", "/packaging",
          "--ro-bind", SCRIPTS.parent / "LICENSE", "/LICENSE", "--ro-bind", cosign, "/tools/cosign",
-         *mounts, "--bind", tmp, "/var/tmp/proof", "--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin",
+         "--bind", tmp, "/var/tmp/proof", "--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin",
          "--setenv", "HOME", "/var/tmp/proof", "--setenv", "TMPDIR", "/var/tmp/proof",
          "--chdir", "/var/tmp/proof", "--", "/usr/bin/python3", "-I", "-B", f"/scripts/{Path(__file__).name}",
          *suite_args],
@@ -1495,16 +1442,13 @@ class ProofTestProgram(unittest.TestProgram):
             sys.exit("No release proof tests matched the selection.")
 
 
-def run_suite(mode, module, native=None, test_args=()):
+def run_suite(mode, module, test_args=()):
     if any(name != "lo" for _, name in socket.if_nameindex()):
         sys.exit("The release proof sandbox has an external network interface. "
                  "Run the tests with Bubblewrap network isolation enabled.")
-    if mode != "native-recipient" and os.uname().machine != ARCH:
-        sys.exit("The full proof suite and historical migration test require x86-64 Linux. "
-                 "To check a local tarball on AArch64 Linux, run "
-                 "python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT.")
-    suite = native_recipient_tests(Path(native[0]), native[1]) if native else selected_tests(mode, module)
-    result = ProofTestProgram(suite, module, test_args).result
+    if os.uname().machine != ARCH:
+        sys.exit("The release proof tests require x86-64 Linux.")
+    result = ProofTestProgram(selected_tests(mode, module), module, test_args).result
     return 0 if result.wasSuccessful() and result.testsRun > 0 and not result.skipped else 1
 
 
@@ -1516,17 +1460,10 @@ if __name__ == "__main__":
     modes.add_argument("--historical", action="store_const", const="historical", dest="mode",
                        help="test migration of an existing v1 tarball install; "
                             "requires the exact reviewed source commit and its scripts")
-    modes.add_argument("--native-recipient", nargs=2, metavar=("TARBALL", "COMMIT"),
-                       help="test offline verification and enrollment of a local tarball; "
-                            "pass the full Git commit used to build it")
-    modes.add_argument("--offline-suite", choices=("current", "historical", "native-recipient"), help=argparse.SUPPRESS)
-    parser.add_argument("--native-input", nargs=2, help=argparse.SUPPRESS)
+    modes.add_argument("--offline-suite", choices=("current", "historical"), help=argparse.SUPPRESS)
     args, test_args = parser.parse_known_args()
     if "--" in test_args:
         test_args.remove("--")
     if args.offline_suite:
-        if (args.offline_suite == "native-recipient") != bool(args.native_input):
-            parser.error("The native recipient check needs a tarball and its full source commit.")
-        sys.exit(run_suite(args.offline_suite, sys.modules[__name__], args.native_input, test_args))
-    sys.exit(offline_suite("native-recipient" if args.native_recipient else args.mode or "current",
-                           args.native_recipient, test_args))
+        sys.exit(run_suite(args.offline_suite, sys.modules[__name__], test_args))
+    sys.exit(offline_suite(args.mode or "current", test_args))
