@@ -1312,25 +1312,33 @@ class EnrollmentTests(unittest.TestCase):
         pruning = self.f.root / "pruning.sh"
         entry = "\ntry:\n    main(sys.argv"
         pruning.write_text(self.injected.read_text().replace(entry, PRUNE_HOOKS + entry))
-        keys, admitted = self.prune_fixture(trust)
-        env = {"HOME": self.env["HOME"], "PATH": str(self.f.root / "offline-tools"), "TMPDIR": "/dev/null",
-               "REX_OX_BIN": str(self.f.bin), "XDG_DATA_HOME": str(self.f.data), "REX_TEST_EVENTS": str(self.events),
-               "REX_TEST_STEP": "before:rmdir:stage:1", "REX_TEST_FAULT": "EACCES"}
-        result = SIGNED["run_install_command"](["/bin/sh", pruning, "--confirm"], cwd=self.f.root, env=env,
-                                               timeout=self.f.installer_timeout)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"Confirmed Rex Ox {GEN['C']}.", result.stdout)
-        self.assertIn("Run --confirm again later", result.stdout)
-        left = [name for name in os.listdir(self.store) if name.startswith("stage-")]
-        self.assertEqual(len(left), 1, left)
-        # Everything else was still deleted, and the install works.
-        self.assertNotIn(generations.CANCELLED, os.listdir(self.store))
-        status = self.fixture_status(trust)
-        self.assertEqual((status["reason"], status["selected_version"]), ("fixture_discovery_ready", GEN["C"]), status)
-        result = self.offline("--confirm")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("Run --confirm again later", result.stdout)
-        self.assert_pruned(keys, admitted, trust, selected=GEN["C"])
+        # One directory inside the loop, then the cancelled link that is removed before the loop starts.
+        for step, fault in (("before:rmdir:stage:1", "EACCES"), ("before:unlink:cancelled:1", "EIO")):
+            with self.subTest(step=step):
+                self.roots(f"undeletable-{fault}")
+                keys, admitted = self.prune_fixture(trust)
+                env = {"HOME": self.env["HOME"], "PATH": str(self.f.root / "offline-tools"), "TMPDIR": "/dev/null",
+                       "REX_OX_BIN": str(self.f.bin), "XDG_DATA_HOME": str(self.f.data),
+                       "REX_TEST_EVENTS": str(self.events), "REX_TEST_STEP": step, "REX_TEST_FAULT": fault}
+                result = SIGNED["run_install_command"](["/bin/sh", pruning, "--confirm"], cwd=self.f.root, env=env,
+                                                       timeout=self.f.installer_timeout)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"Confirmed Rex Ox {GEN['C']}.", result.stdout)
+                self.assertIn("Run --confirm again later", result.stdout)
+                left = [name for name in os.listdir(self.store) if name.startswith("stage-")]
+                if fault == "EACCES":
+                    # Everything else was still deleted.
+                    self.assertEqual(len(left), 1, left)
+                    self.assertNotIn(generations.CANCELLED, os.listdir(self.store))
+                else:
+                    self.assertIn(generations.CANCELLED, os.listdir(self.store))
+                status = self.fixture_status(trust)
+                self.assertEqual((status["reason"], status["selected_version"], status["pending"]),
+                                 ("fixture_discovery_ready", GEN["C"], "none"), status)
+                result = self.offline("--confirm")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Run --confirm again later", result.stdout)
+                self.assert_pruned(keys, admitted, trust, selected=GEN["C"])
 
     def test_interrupted_pruning_leaves_a_usable_store(self):
         trust, flags = self.discovery_inputs()
@@ -1360,7 +1368,7 @@ class EnrollmentTests(unittest.TestCase):
                   and not event.startswith(("before:unlink:cancelled:", "before:unlink:reserved-pointer:"))]
         links = [f"{when}:unlink:{name}:1" for name in ("cancelled", "reserved-pointer") for when in ("before", "after")]
         renames = [event for event in events if ":rename_noreplace:stage:" in event]
-        steps = [*links, renames[0], renames[1], inside[0], removed[0], removed[1], removed[-1]]
+        steps = [*links, *renames[:2], inside[0], "after:unlink:.files.json:1", removed[0], removed[1], removed[-1]]
         self.assertTrue(set(steps) <= set(events), (steps, events))
         for index, step in enumerate(steps):
             with self.subTest(step=step):
@@ -1368,6 +1376,9 @@ class EnrollmentTests(unittest.TestCase):
                 keys, admitted = self.prune_fixture(trust)
                 result = confirm(step)
                 self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
+                # A release leaves its own name before any of its files go.
+                self.assertEqual([path.name for path in self.store.glob("object-*")
+                                  if not (path / ".files.json").exists()], [])
                 status = self.fixture_status(trust)
                 self.assertEqual((status["reason"], status["recovery"], status["selected_version"]),
                                  ("fixture_discovery_ready", "verified", GEN["C"]), status)

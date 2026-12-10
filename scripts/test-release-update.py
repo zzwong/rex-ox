@@ -1025,6 +1025,41 @@ class InAppUpdateTests(ProductionStore):
         self.assert_no_staging()
         self.assertEqual(self.objects(), {BASE, NEXT})
 
+    def test_in_app_install_reuses_an_admitted_release_without_room_to_download_it(self):
+        self.install()
+        (base,) = self.store.glob("object-*")
+        selected = sum((base / name).lstat().st_size for name in json.loads((base / ".files.json").read_bytes())["files"])
+        self.publish(NEXT)
+        image = self.image()
+        status = self.call(image)
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        with self.assertRaises(AssertionError):
+            self.call(image, program=self.program(kill_after="admit"), apply=request)
+        status = self.call(image)
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        archive = f"v{NEXT}/{offer['asset_name']}"
+        self.fetched()
+        # Without the verifier margin, the room left is enough for Cosign but not for a download.
+        free = 2 * selected - 1
+        self.assertGreater(free, self.cosign.stat().st_size)
+        reply = self.call(image, program=self.program(free_bytes=free, verify_margin=0), apply=request)
+        self.assertEqual(reply["kind"], "installed", reply)
+        self.assertNotIn(archive, self.fetched())
+        self.assert_clients(NEXT)
+
+    def test_a_copy_running_from_a_release_left_in_staging_is_unavailable(self):
+        self.install()
+        image = (self.bin / "rex-gui").resolve()
+        obj = image.parent.parent
+        with image.open("rb") as running:
+            # Pruning renames a release before deleting it, and a file it cannot delete keeps it there.
+            obj.rename(self.store / "stage-0123456789abcdef")
+            status = self.app_status(running=running)
+        self.assertEqual((status["reason"], status["identity"]), ("running_image_unavailable", None))
+
     def test_in_app_install_checks_room_to_verify_before_any_request(self):
         # The padding makes the private Cosign copy the largest need, as with the real binary.
         self.cosign.write_bytes(self.cosign.read_bytes() + bytes(4 * 1000 * 1000))

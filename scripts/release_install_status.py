@@ -321,6 +321,9 @@ def locked_roots(bin_dir, data_dir):
 
 def generation_key(path):
     obj = path.parent.parent
+    if path.parent.name == "bin" and obj.name.startswith("stage-") and obj.parent.name == ownership.RELEASE_STORE:
+        # A pruned release is renamed to stage-* first, and stays there if a file cannot be deleted.
+        raise Refusal("running_image_unavailable")
     key = obj.name.removeprefix("object-")
     if (path.parent.name == "bin" and obj.name == f"object-{key}" and generations.valid_id(key)
             and obj.parent.name == ownership.RELEASE_STORE):
