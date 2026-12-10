@@ -61,6 +61,10 @@ pub(crate) struct Tarball {
     pub(crate) data: PathBuf,
     /// The `release.XXXXXXXX` directory the running client came from.
     pub(crate) release: OsString,
+    /// The release `current` selects.
+    pub(crate) selected: OsString,
+    /// The selected release records another one to switch back to.
+    pub(crate) previous: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +104,7 @@ impl RunningCopy {
     }
 
     /// What the update notice offers for this copy. `None` checks nothing.
-    pub(crate) fn notice_method(&self) -> Option<NoticeMethod> {
+    pub(in crate::updates) fn notice_method(&self) -> Option<NoticeMethod> {
         self.notice_method_at(default_roots().as_ref())
     }
 
@@ -110,8 +114,13 @@ impl RunningCopy {
                 Some(NoticeMethod::SystemUpdater { command: *installer })
             }
             Self::SystemPackage { installer: true, .. } => Some(NoticeMethod::InstallerCommand),
-            // The copied command updates the default roots only.
-            Self::SelectedTarball(tarball) if defaults == Some(&(tarball.bin.clone(), tarball.data.clone())) => {
+            // About Rex Ox passes the install's own roots to the installer.
+            Self::SelectedTarball(_) => Some(NoticeMethod::InApp),
+            // The installer's update command names no roots, and moves an
+            // exact-tag install to the one-line store only at the default ones.
+            Self::LegacyTarball { bin }
+                if defaults.is_some_and(|(default, data)| bin == default && adoptable(bin, data)) =>
+            {
                 Some(NoticeMethod::InstallerCommand)
             }
             // The update is installed; a restart opens it.
@@ -119,6 +128,16 @@ impl RunningCopy {
             _ => Some(NoticeMethod::OriginalMethod),
         }
     }
+}
+
+/// `install.sh` refuses to adopt an exact-tag install unless the marker in
+/// its bin root names exactly these roots.
+fn adoptable(bin: &Path, data: &Path) -> bool {
+    let (Some(bin_text), Some(data_text)) = (bin.to_str(), data.to_str()) else { return false };
+    let marker = serde_json::json!({ "schema": 2, "kind": "tarball", "bin": bin_text, "data": data_text });
+    read_regular(&bin.join(RECEIPT), false)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|record| record == marker)
 }
 
 /// The roots `install.sh` uses without `REX_OX_BIN` or `XDG_DATA_HOME`.
@@ -174,18 +193,49 @@ fn tarball(exe: &Path, image: &Path, uid: u32) -> Option<RunningCopy> {
     let release_dir = bin_dir.parent()?;
     let store = release_dir.parent()?;
     let release = release_dir.file_name()?;
-    if bin_dir.file_name() != Some(OsStr::new("bin")) || store.file_name() != Some(OsStr::new(STORE)) {
+    if bin_dir.file_name() != Some(OsStr::new("bin"))
+        || store.file_name() != Some(OsStr::new(STORE))
+        || !release_name(release)
+    {
         return None;
     }
-    let data = store.parent()?;
+    let mut tarball = store_at(store.parent()?, uid)?;
+    tarball.release = release.to_owned();
+    let running = !removed
+        && exe.canonicalize().is_ok_and(|path| path == exe)
+        && fs::metadata(exe)
+            .ok()
+            .zip(fs::metadata(image).ok())
+            .is_some_and(|(path, image)| (path.dev(), path.ino()) == (image.dev(), image.ino()));
+    Some(if running && tarball.selected == release {
+        RunningCopy::SelectedTarball(tarball)
+    } else {
+        RunningCopy::EarlierTarball(tarball)
+    })
+}
+
+impl Tarball {
+    /// The one-line install whose store is under `data`, as it stands now.
+    /// `release` names the selected release.
+    pub(crate) fn at(data: &Path) -> Option<Self> {
+        store_at(data, rustix::process::getuid().as_raw())
+    }
+
+    /// This install read again, for a step that acts on its selection.
+    pub(crate) fn reread(&self) -> Option<Self> {
+        Self::at(&self.data).filter(|now| now.bin == self.bin)
+    }
+}
+
+fn store_at(data: &Path, uid: u32) -> Option<Tarball> {
+    let store = data.join(STORE);
     let record = read_regular(&store.join("bin-root"), false)?;
     let bin = Path::new(OsStr::from_bytes(record.split(|&b| b == b'\n').next()?));
-    if !release_name(release)
-        || root_path(bin).as_deref() != Some(bin)
+    if root_path(bin).as_deref() != Some(bin)
         || root_path(data).as_deref() != Some(data)
         || bin == data
-        || bin.starts_with(store)
-        || ![bin, data, store].into_iter().all(|dir| safe_dir(dir, uid) && user_dir(dir, uid))
+        || bin.starts_with(&store)
+        || ![bin, data, &store].into_iter().all(|dir| safe_dir(dir, uid) && user_dir(dir, uid))
         || [bin, data].into_iter().any(|root| !absent(&root.join(RECEIPT)) || !absent(&root.join(LEGACY_STORE)))
     {
         return None;
@@ -194,18 +244,14 @@ fn tarball(exe: &Path, image: &Path, uid: u32) -> Option<RunningCopy> {
     if fs::read_link(bin.join("rex-gui")).ok()? != store.join("current/bin/rex-gui") {
         return None;
     }
-    let tarball = Tarball { bin: bin.to_owned(), data: data.to_owned(), release: release.to_owned() };
-    let running = !removed
-        && exe.canonicalize().is_ok_and(|path| path == exe)
-        && fs::metadata(exe)
-            .ok()
-            .zip(fs::metadata(image).ok())
-            .is_some_and(|(path, image)| (path.dev(), path.ino()) == (image.dev(), image.ino()));
-    Some(if running && selected.as_os_str() == release {
-        RunningCopy::SelectedTarball(tarball)
-    } else {
-        RunningCopy::EarlierTarball(tarball)
-    })
+    // install.sh keeps this link inside the selected release; --rollback consumes it.
+    let previous = fs::read_link(store.join(&selected).join(".previous")).is_ok_and(|name| {
+        release_name(name.as_os_str())
+            && name != selected
+            && fs::symlink_metadata(store.join(&name)).is_ok_and(|meta| meta.is_dir())
+    });
+    let selected = selected.into_os_string();
+    Some(Tarball { bin: bin.to_owned(), data: data.to_owned(), release: selected.clone(), selected, previous })
 }
 
 /// The installer's `mktemp release.XXXXXXXX` names, which `current` names relatively.

@@ -17,12 +17,6 @@ use rustix::{
 const DIRECTORY: &str = "rex-ox-update";
 
 pub(super) fn acquire(install_key: &str) -> io::Result<File> {
-    #[cfg(test)]
-    if let Some(lock) = super::test_feed::FIXTURE.with(|slot| {
-        slot.borrow().as_ref().map(|fixture| acquire_in(install_key, &fixture.lock_root, getuid().as_raw()))
-    }) {
-        return lock;
-    }
     let uid = getuid().as_raw();
     let var = |name: &str| std::env::var_os(name);
     if let Some(cache) = cache(var) {
@@ -50,15 +44,6 @@ fn parents(uid: u32, var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     let mut parents = vec![PathBuf::from(format!("/run/user/{uid}"))];
     parents.extend(cache(var));
     parents
-}
-
-/// The lock file a real check of this install would use, if one exists.
-#[cfg(test)]
-pub(super) fn lock_path(install_key: &str) -> Option<PathBuf> {
-    parents(getuid().as_raw(), |name| std::env::var_os(name))
-        .into_iter()
-        .map(|parent| parent.join(DIRECTORY).join(format!("{install_key}.lock")))
-        .find(|path| path.exists())
 }
 
 fn acquire_first(install_key: &str, parents: &[PathBuf], uid: u32) -> io::Result<File> {
@@ -182,6 +167,19 @@ mod tests {
         assert_eq!(acquire_first("1-2-3-4", &parents[..2], uid).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
+    fn after_lock_closes<T>(mut acquire: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match acquire() {
+                // Another test can be between fork and exec with a CLOEXEC copy.
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+    }
+
     #[test]
     fn refuses_nonprivate_directories_and_symlinks() {
         let temp = tempfile::tempdir().unwrap();
@@ -197,7 +195,7 @@ mod tests {
         assert_eq!(acquire("1-2-3-4").unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert!(acquire("1-2-3-5").is_ok());
         drop(lock);
-        super::super::after_lock_closes(|| acquire("1-2-3-4")).unwrap();
+        after_lock_closes(|| acquire("1-2-3-4")).unwrap();
 
         fs::remove_file(dir.join(name)).unwrap();
         symlink("missing", dir.join(name)).unwrap();

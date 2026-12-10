@@ -214,10 +214,7 @@ impl Workspace {
             .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
             .child(message);
         // The step that changes this copy leads when the card has one.
-        let primary = [Action::Install, Action::About]
-            .into_iter()
-            .find(|action| card.actions.contains(action))
-            .unwrap_or(Action::WhatsNew);
+        let primary = if card.actions.contains(&Action::Install) { Action::Install } else { Action::WhatsNew };
         let actions =
             div().flex().flex_wrap().justify_end().gap(px(6.)).children(card.actions.iter().copied().map(|action| {
                 let version = card.version.clone();
@@ -231,9 +228,8 @@ impl Workspace {
                     cx.listener(move |ws, _, window, cx| {
                         if notice::dispatch(window.window_handle(), action, &version, cx) {
                             match action {
-                                // About checks for a release only when the copy can
-                                // check. One that waits to be kept shows that step.
-                                Action::Install | Action::About => {
+                                // About checks for the release again before it offers to install it.
+                                Action::Install => {
                                     if ws.open_about_and_check(window, cx) {
                                         notice::retire(&version, cx);
                                         ws.surface.focus.focus(window, cx);
