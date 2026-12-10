@@ -93,33 +93,6 @@ running, until you restart into it.
 Close Rex Ox before you run the command in a terminal. The installer checks
 the files before updating them.
 
-If you installed the `rex-ox` package from the Rex Ox APT or DNF
-repository, the notice says "Update Rex Ox with your system updater or
-package manager." It offers no command. Your system updater may not list a
-new release until its next scheduled check, which can be a few days after
-the notice first appears. Once the release is 10 days old, the notice says
-it came out over a week ago. On Ubuntu, Debian and non-Atomic Fedora it
-tells you to run the update command in a terminal if your system updater
-doesn't offer the release, then restart Rex Ox, and it offers **Copy update
-command**. On other systems it tells you to check the updater for errors.
-**About Rex Ox** shows the same advice and lists the install method as a
-package from the Rex Ox repository.
-
-**Later** on the first repository notice hides it until the release is 10
-days old. The overdue notice then appears once, and **Later** on it hides
-that release for good.
-
-Rex Ox treats a copy as a repository install when it runs from
-`/usr/bin/rex-gui` and an enabled Rex Ox source is configured for the
-distribution: `/etc/apt/sources.list.d/rex-ox.sources` on Ubuntu or Debian,
-or `/etc/yum.repos.d/rex-ox.repo` on Fedora. On Fedora it also applies
-the DNF drop-in files in `/usr/share/dnf5/repos.override.d` and
-`/etc/dnf/repos.override.d`, so a repository you turned off with
-`dnf config-manager setopt rex-ox.enabled=0` counts as off. Override
-sections named with a glob, such as `[rex-*]`, are not applied. It reads only
-those files. It does not ask the package database who owns `rex-gui`, and it
-does not run `apt` or `dnf`.
-
 On all other copies that check automatically, the notice says "Update Rex Ox
 the same way you installed it." That includes exact-tag tarballs outside
 the default bin and data roots, other package installs such as Arch packages,

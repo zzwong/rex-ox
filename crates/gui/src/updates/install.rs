@@ -6,7 +6,6 @@ use std::path::Path;
 
 pub(crate) use notice_method::{Manager, RunningCopy, Tarball};
 
-pub(super) const SYSTEM_UPDATER: &str = "Update Rex Ox with your system updater or package manager.";
 pub(super) const UPDATE_COMMAND: &str = "curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,11 +14,6 @@ pub(super) enum NoticeMethod {
     InApp,
     InstallerCommand,
     OriginalMethod,
-    /// A package from the Rex Ox APT or DNF repository. `command` says whether
-    /// the installer's update command also applies to it.
-    SystemUpdater {
-        command: bool,
-    },
 }
 
 pub(super) fn version(value: &str) -> Option<[u64; 3]> {
@@ -72,12 +66,6 @@ impl RunningCopy {
     pub(crate) fn install_method(&self) -> &'static str {
         match self {
             Self::SelectedTarball(_) | Self::EarlierTarball(_) => "Linux tarball",
-            Self::SystemPackage { manager: Some(Manager::Apt), repository: true, .. } => {
-                "Debian package from the Rex Ox repository"
-            }
-            Self::SystemPackage { manager: Some(Manager::Dnf), repository: true, .. } => {
-                "RPM package from the Rex Ox repository"
-            }
             Self::SystemPackage { manager: Some(Manager::Apt), .. } => "Debian package",
             Self::SystemPackage { manager: Some(Manager::Dnf), .. } => "RPM package",
             Self::SystemPackage { manager: None, .. } => "System package",
@@ -94,12 +82,12 @@ impl RunningCopy {
     pub(crate) fn guidance(&self) -> &'static str {
         match self {
             Self::SelectedTarball(_) | Self::EarlierTarball(_) => "",
-            Self::SystemPackage { repository: false, installer: true, .. } | Self::LegacyTarball { .. }
+            Self::SystemPackage { installer: true, .. } | Self::LegacyTarball { .. }
                 if self.update_command().is_some() =>
             {
                 "Close Rex Ox, then run the update command in a terminal."
             }
-            Self::SystemPackage { .. } => SYSTEM_UPDATER,
+            Self::SystemPackage { .. } => "Update Rex Ox with your system updater or package manager.",
             Self::Source => {
                 "You built this copy from source. To update it, run scripts/install-local.sh from newer source code with the same install locations."
             }
