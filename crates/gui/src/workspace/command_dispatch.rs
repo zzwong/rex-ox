@@ -1126,7 +1126,8 @@ impl Workspace {
                     Command::ScrollPage(up) => t.scroll_page(up),
                     Command::ScrollLines(count) => t.scroll_rows(count as isize),
                     Command::ScrollPages(thousandths) => t.scroll_pages(thousandths),
-                    _ => t.scroll_edge(matches!(cmd, Command::ScrollEdge(true))),
+                    Command::ScrollEdge(top) => t.scroll_edge(top),
+                    _ => {}
                 }
                 t.refresh();
                 cx.notify();

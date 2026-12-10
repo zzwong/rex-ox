@@ -144,7 +144,13 @@ impl ClientActions {
             }
             Run::ScrollPages => {
                 let pages = scroll_count(args)?.as_f64().filter(|n| n.abs() <= MAX_SCROLL_PAGES)?;
-                Some(Command::ScrollPages((pages * 1000.0).round() as i32))
+                let thousandths = (pages * 1000.0).round() as i32;
+                // A count too small for a thousandth still asks to scroll.
+                Some(Command::ScrollPages(if thousandths == 0 && pages != 0.0 {
+                    pages.signum() as i32
+                } else {
+                    thousandths
+                }))
             }
             Run::MoveIntoCurrentTab => {
                 let window = args.and_then(|a| a["window_id"].as_str()).filter(|w| !w.is_empty())?;
@@ -1711,7 +1717,9 @@ mod tests {
             ("client.scroll.lines", json!({}), None),
             ("client.scroll.pages", json!({"count": -0.5}), Some(Command::ScrollPages(-500))),
             ("client.scroll.pages", json!({"count": 1}), Some(Command::ScrollPages(1000))),
-            ("client.scroll.pages", json!({"count": 0.0004}), Some(Command::ScrollPages(0))),
+            ("client.scroll.pages", json!({"count": 0.0004}), Some(Command::ScrollPages(1))),
+            ("client.scroll.pages", json!({"count": -0.0004}), Some(Command::ScrollPages(-1))),
+            ("client.scroll.pages", json!({"count": 0}), Some(Command::ScrollPages(0))),
             ("client.scroll.pages", json!({"count": -1000}), Some(Command::ScrollPages(-1_000_000))),
             ("client.scroll.pages", json!({"count": 1000.5}), None),
             ("client.scroll.pages", json!({"count": "0.5"}), None),
