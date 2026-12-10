@@ -14,7 +14,7 @@ import release_ownership as ownership
 
 
 def install(bin_dir, data_dir):
-    ownership.require_install("source", bin_dir, data_dir)
+    ownership.require_install(bin_dir, data_dir)
     repo = HERE.parent
     package = repo / "packaging/linux"
     version = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
@@ -37,7 +37,7 @@ def install(bin_dir, data_dir):
         entry.flush()
         subprocess.run(["install", "-DTm644", "--", entry.name, data_dir / ownership.DESKTOP], check=True)
     ownership.finish_desktop(data_dir, ownership.APP_ID, ownership.OLD_APP_ID)
-    ownership.record("source", bin_dir, data_dir, version)
+    ownership.record(bin_dir, data_dir, version)
     print("installed rex-gui and rex-tui")
 
 

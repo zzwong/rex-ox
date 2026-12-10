@@ -369,7 +369,6 @@ jobs:
         id: start-release-tests
         if: steps.scope.outputs.scope == 'full'
         run: |
-          scripts/ci.sh start release-generations scripts/check.sh release-generations
           scripts/ci.sh start python-types scripts/check.sh python-types
           scripts/ci.sh start linux-notices scripts/check.sh linux-notices
 
@@ -378,14 +377,10 @@ jobs:
         timeout-minutes: 25
         run: scripts/ci.sh wait packages
 
-      # The signed install tests run ssh-keygen, and the package repository
-      # test builds RPMs and DNF metadata.
-      - name: Start signed install and package repository tests
-        id: start-package-tests
+      # The package repository test builds RPMs and DNF metadata.
+      - name: Start package repository tests
         if: steps.scope.outputs.scope == 'full'
-        run: |
-          scripts/ci.sh start signed-install scripts/check.sh signed-install
-          scripts/ci.sh start package-repo-test scripts/check.sh package-repo-test
+        run: scripts/ci.sh start package-repo-test scripts/check.sh package-repo-test
 
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: steps.scope.outputs.scope == 'full'
@@ -478,7 +473,7 @@ jobs:
       - name: Wait for release script tests
         if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}
         timeout-minutes: 15
-        run: scripts/ci.sh wait signed-install release-generations python-types linux-notices
+        run: scripts/ci.sh wait python-types linux-notices
 
       - name: Summarize script tests
         if: ${{ !cancelled() && (steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full') }}

@@ -19,17 +19,6 @@ nextest() {
     cargo nextest run "${test_args[@]}" "${packages[@]}" -j 24 "${filter[@]}" "$@"
 }
 
-check_release_installer() (
-    scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-installer-drift.XXXXXX")
-    trap 'rm -rf -- "$scratch"' EXIT
-    python3 -I -B scripts/make-release-installer.py --production "$scratch/install-release.sh"
-    if ! cmp -s "$scratch/install-release.sh" scripts/install-release.sh; then
-        printf '%s\n' 'Regenerate the committed installer:' \
-            '  python3 -I -B scripts/make-release-installer.py --production install-release.new && mv install-release.new scripts/install-release.sh' >&2
-        return 1
-    fi
-)
-
 run_step() {
     local scope=${2:-full}
     local -a packages test_args=(--config .github/ci-test.toml --locked)
@@ -47,8 +36,6 @@ run_step() {
         release-script-test|release-script-test:core)
             for script in scripts/release/*.sh; do bash -n "$script"; done
             python3 -I -B scripts/test-release-manifest.py
-            python3 -I -B scripts/test-release-proof-prereqs.py
-            python3 -I -B scripts/test-update-feed.py
             python3 -I -B scripts/test-release-ownership.py
             python3 -I -B scripts/test-release-payload.py
             python3 -I -B scripts/test-smoke-linux-pixels.py
@@ -58,11 +45,7 @@ run_step() {
             else
                 echo 'Skipping Debian qualification tests: dpkg and dpkg-deb are required.'
             fi
-            sh -n scripts/install-release.sh
-            sh -n scripts/install-release.in.sh
-            check_release_installer
             if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi
-            python3 -I -B scripts/test-release-bootstrap.py
             python3 -I -B scripts/test-workflows.py
             python3 -I -B scripts/test-maintainer-release.py
             ;;
@@ -80,19 +63,6 @@ run_step() {
             fi
             ;;
         package-repo-test) python3 -I -B scripts/test-package-repo.py ;;
-        release-installer-drift) check_release_installer ;;
-        signed-install) sh scripts/test-signed-install.sh ;;
-        release-proof-historical) python3 -I -B scripts/test-release-proof.py --historical ;;
-        release-generations)
-            python3 -I -B scripts/test-release-generations.py
-            python3 -I -B scripts/test-release-enrollment.py
-            python3 -I -B scripts/test-release-update.py
-            ;;
-        release-generations:generations)
-            python3 -I -B scripts/test-release-generations.py
-            python3 -I -B scripts/test-release-update.py
-            ;;
-        release-generations:enrollment) python3 -I -B scripts/test-release-enrollment.py ;;
         linux-notices) python3 -I -B scripts/test-linux-notices.py ;;
         clippy) cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings ;;
         atlas) cargo test "${test_args[@]}" -p rex-gui --features terminal-bench-atlas --test atlas_stats ;;
@@ -162,22 +132,14 @@ run_local() {
     pids=() names=()
     CARGO_TARGET_DIR="$clippy_target" CARGO_BUILD_BUILD_DIR="$clippy_target" start_check clippy "$scope"
     if [[ $scope == full ]]; then
-        # The installer tests and the enrollment suite are the two longest
-        # script programs. With spare CPUs, each runs as its own job instead
-        # of after the programs it shares a CI step with.
-        local -a release_steps=(release-script-test release-generations)
+        # With spare CPUs, run the installer tests beside the other release
+        # script tests instead of in the same job.
+        local -a release_steps=(release-script-test)
         if (($(nproc) >= 8)); then
             release_steps=(release-script-test:core release-script-test:install)
-            # Both suites fill the one REX_TEST_DATA_MOUNT tmpfs until it is
-            # full, so they must not run at the same time.
-            if [[ -n ${REX_TEST_DATA_MOUNT:-} ]]; then
-                release_steps+=(release-generations)
-            else
-                release_steps+=(release-generations:generations release-generations:enrollment)
-            fi
         fi
         for step in lab-tests build-cache-test ci-script-test "${release_steps[@]}" \
-            signed-install package-repo-test python-types linux-notices; do
+            package-repo-test python-types linux-notices; do
             start_check "$step"
         done
     fi

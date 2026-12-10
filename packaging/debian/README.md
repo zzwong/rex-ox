@@ -29,9 +29,8 @@ signature and an independently trusted OpenSSH signer list. The principal is
 `rex-ox-release` and the signature namespace is `rex-ox-release-v1`. Keep the
 archive under your exclusive control while the wrapper verifies and stages it.
 For a private rehearsal, sign only the manifest from a verified, locally
-qualified handoff with a disposable key. See
-[Rehearse a signed tarball update](../../docs/building.md#rehearse-a-signed-tarball-update)
-for the test signer format.
+qualified handoff with a disposable key. In `TRUSTED_SIGNERS`, list the
+public key for `rex-ox-release` with `namespaces="rex-ox-release-v1"`.
 
 ```sh
 mkdir -p target/debian
@@ -83,10 +82,10 @@ artifact. Both artifacts expire after five days.
 
 Each job checks its baseline `.deb` and tarball against the architecture's
 SHA-256 pins in `scripts/release/deb-baseline-v2.json`. The verifier uses
-pinned native Cosign to check the signed manifests and their bundles. It
-also checks that the shared baseline tag peels to the pinned commit. Each
-upgrade row requires the installed executables to change and the
-candidate Debian version to sort after the baseline.
+Cosign to check the signed manifests and their bundles. It also checks
+that the shared baseline tag peels to the pinned commit. Each upgrade row
+requires the installed executables to change and the candidate Debian
+version to sort after the baseline.
 
 Use a disposable native Ubuntu 24.04 builder of the target architecture
 and the tools listed under **Build** to run the candidate path locally.

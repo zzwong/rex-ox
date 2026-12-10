@@ -116,7 +116,7 @@ receipt and backup details.
 If a [release](https://github.com/zzwong/rex-ox/releases) lists a package
 for your system, follow
 [Installing a binary release](releasing.md#installing-a-binary-release)
-for the tagged installer, verification prerequisites, and commands. See
+for the installer, verification prerequisites, and commands. See
 [Check install ownership](#check-install-ownership) before replacing an
 existing copy. `v1.0.0` is source only.
 
@@ -127,10 +127,11 @@ also need Bash, `cargo-nextest` (CI uses 0.9.152), Python 3.11 or later,
 `flock` (from `util-linux`), `jq`, `dbus-daemon`, and the OpenSSH client tools.
 Install `dpkg` and `dpkg-deb` to run the optional Debian qualification
 script test. The package repository tests also need `apt-ftparchive` (from
-`apt-utils`), `createrepo_c`, `rpm`, GnuPG, and `gzip`. Install `uv` to run `scripts/check.sh python-types`, which
-type-checks the installer's Python modules with a pinned `ty`; without `uv`
-the check is skipped, and CI always runs it. These checks do not need a Rex
-server, a desktop session, or CI credentials. The script defaults `TMPDIR`
+`apt-utils`), `createrepo_c`, `rpm`, GnuPG, and `gzip`. Install `uv` to run
+`scripts/check.sh python-types`, which type-checks the shared release modules
+and package repository scripts with a pinned `ty`; without `uv` the check is
+skipped, and CI always runs it. These checks do not need a Rex server, a
+desktop session, or CI credentials. The script defaults `TMPDIR`
 to `/var/tmp`. If you set it yourself, use a short, writable directory
 outside `/tmp` with no symlinks in its path.
 
@@ -143,14 +144,9 @@ release script tests, clippy, the atlas test, and the workspace tests. It
 uses Cargo's incremental builds. Clippy runs beside the tests in
 `target/clippy/` (about 2 GiB); with `CARGO_TARGET_DIR` set, it uses a
 `clippy/` subdirectory there instead. The script tests run beside both.
-With eight or more CPUs (as `nproc` reports), the installer tests, the
-generation and updater tests, and the enrollment tests each run as their own
-job, apart from the other release script tests. Their logs appear as
-`release-script-test:install`, `release-generations:generations` and
-`release-generations:enrollment`, and the rest appear as
-`release-script-test:core`. When `REX_TEST_DATA_MOUNT` is set, the
-generation and enrollment tests run one after the other in
-`release-generations`, because both fill that mount.
+With eight or more CPUs (as `nproc` reports), the installer tests run as
+`release-script-test:install` beside the other release script tests in
+`release-script-test:core`. With fewer CPUs, both run in `release-script-test`.
 Use `CARGO_BUILD_JOBS` to limit jobs per build on a shared or low-memory
 machine. To use the optional caches for one run:
 
@@ -171,7 +167,7 @@ On GitHub-hosted Ubuntu 24.04, two required jobs run the steps of
 checks: the vendored crate check, the scope input test, formatting, clippy,
 the atlas test and the workspace tests. The `dependencies` job runs the lab
 unit tests and the release script suites, including the offline release
-proof tests with Bubblewrap and the pinned Cosign. It installs its own Rust
+proof tests with Bubblewrap and Cosign. It installs its own Rust
 toolchain, OpenSSH and C toolchain, and does not restore the Rust build
 cache.
 
@@ -313,8 +309,8 @@ a check that the real build script refuses a tampered archive.
 
 ## Packaging and update rehearsal
 
-This section covers install ownership receipts, backup rules, and local
-signed-update rehearsal used when developing and testing installers.
+This section covers package checks, release proofs, and source install
+ownership receipts.
 
 To try a branch build in Actions, dispatch **Linux package preview** on
 that branch. Under **Package check to run on this branch**, choose
@@ -332,13 +328,6 @@ qualification on a protected tag.
 To compare build times, dispatch `release-build` on `main` the same day.
 Check the runner hardware in both job summaries before comparing times.
 
-`python3 -I -B scripts/test-release-generations.py` covers split mounts
-when `REX_TEST_DATA_MOUNT` names an empty private directory on a second
-filesystem. Use a private tmpfs of at most 32 MiB there to also test
-rollback on a full filesystem. With that tmpfs,
-`scripts/test-release-update.py` also checks that an update stops on a
-full disk.
-
 `scripts/package-linux.sh` links the bundled AWS-LC statically. Cargo
 refuses the build if an `[env]` entry in a Cargo `config.toml` sets
 `AWS_LC_SYS_USE_SYSTEM` or `AWS_LC_SYS_STATIC` (or a target-specific form)
@@ -346,32 +335,12 @@ to a plain string instead of a table. Remove those entries before packaging.
 
 ### Rehearse Sigstore verification offline
 
-Run `scripts/check.sh release-proof` from a public checkout on x86-64 Linux.
-You need Bubblewrap (`bwrap`), working user and network namespaces,
-OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), `dpkg-deb`, system
-Python, and the [pinned Cosign](releasing.md#installing-a-binary-release)
-on `PATH`.
-The suite checks bootstrap, discovery, generation changes, Debian package
-verification, and refusal cases with synthetic releases. Bubblewrap blocks
-external networking. The suite uses a clean home, disposable certificates,
-and local downloads in a temporary directory. It does not use forge
-credentials or a Rex server. The default `scripts/check.sh` does not run
-this suite. To run one case, pass its unittest name:
-
-```sh
-scripts/check.sh release-proof ReleaseProofTests.test_offline_asset_command
-```
-
-The x86-64 suite checks AArch64 asset selection without running AArch64
-clients.
-
-Run `scripts/check.sh release-proof-historical` on x86-64 Linux to test
-migration of an existing v1 tarball install. You need Git and a checkout
-that contains the exact reviewed source commit and its scripts. If those
-sources are missing, the command reports the required commit and stops.
-You do not need this check for a fresh binary install.
-
-These tests do not approve a production signer.
+Run `scripts/check.sh release-proof` on x86-64 Linux with system Python,
+OpenSSL, Cosign on `PATH`, and Bubblewrap (`bwrap`) with user and network
+namespaces enabled. The suite checks published release proofs against the
+expected tag and manifest bytes, and tests the signing handoff with
+synthetic proofs. It runs without network access, forge credentials or a
+Rex server. The default `scripts/check.sh` does not run this suite.
 
 ### Check install ownership
 
@@ -380,42 +349,29 @@ scripts/install-local.sh --status
 python3 -I -B scripts/release_ownership.py
 ```
 
-The first command checks the source installer destinations. The second checks
-the tarball destinations and accepts `--bin` and `--data` to inspect a
-different pair. Both commands are read-only. They report ownership for the
-chosen roots and which clients your shell finds on `PATH`. If the executables
-come from a package manager, follow its upgrade instructions. Rebuild a
-source install with `scripts/install-local.sh`.
+The first command checks the source installer destinations. The second
+checks the default tarball destinations and accepts `--bin` and `--data`
+to inspect a different pair. Both commands are read-only. They report
+ownership for the chosen roots and which clients your shell finds on
+`PATH`. If the executables come from a package manager, follow its
+upgrade instructions. Rebuild a source install with
+`scripts/install-local.sh`.
 
 The status check reads local package databases and recognizes Nix store
-paths. Source installs and signed tarball installs record ownership. A
-missing or mismatched receipt leaves ownership unknown. Checksum-only and
-manual installs do not write receipts. The release installer needs read
-permission on the bin and data directories so it can lock them.
+paths. A source install records its roots, version, and file hashes in
+matching `.rex-ox-install-v1.json` receipts. The source installer can
+reinstall an intact source install. If you back it up, keep both receipts
+with the binaries, launcher, icons, and installed legal files. Use the
+original bin and data paths if you restore it.
 
-If an installer reports a collision, choose different roots or back up and
-move the existing Rex Ox files before installing. For an unrecognized install
-without receipts, the source installer prints commands to move eligible files
-aside; review them before running them. It excludes package-owned files and
-files whose ownership cannot be determined. Resolve any interrupted update
-first. Use the original bin and data paths if you restore the backup.
-
-Back up the entire `.rex-ox-releases-v1` directory in the bin root
-whenever it exists, regardless of receipt schema. Preserve its symlinks
-and permissions, and restore it with the public files and receipts. It can
-hold the version and digest of a cancelled update even when the v1 files
-and receipts are still in place.
-
-- **v1 (source or signed tarball without generations):** Back up the regular
-  binaries, launcher, icons, and any installed legal files. Keep both
-  matching `.rex-ox-install-v1.json` receipts with them. The receipts identify
-  the roots, version, and hashes of the installed files. The source installer
-  can reinstall an intact source install.
-- **v2 (signed tarball with generations):** Back up both
-  `.rex-ox-install-v1.json` root markers and the public file links in both
-  roots. Preserve the symlinks rather than copying the files they point to.
-  The markers identify the roots; the private directory holds the version,
-  hashes, selected release, and earlier releases.
+The source installer refuses roots occupied by either tarball install
+store, even if the install is incomplete. Leave those files and links in
+place. Use different roots for a source install or follow the
+[tarball update instructions](releasing.md#update-or-roll-back-a-one-line-install).
+For an unrecognized install without receipts, the source installer may
+print commands to move eligible files aside. Review them before running
+them. It excludes package-owned files and files whose ownership cannot be
+determined.
 
 ### Check the copy you opened
 
@@ -426,111 +382,3 @@ app cannot identify the copy, use the installer you last installed or
 updated with, or your package manager.
 Automatic checks run separately and do not install releases. See
 [Update notices](desktop-app.md#update-notices) for details.
-
-From a trusted checkout, set `pid` to the process ID of a native `rex-gui`
-process in your namespace. Run this as the same user:
-
-```sh
-python3 -I -B scripts/release_install_status.py --exe-fd 3 3<"/proc/$pid/exe"
-```
-
-This reports JSON for the open executable, regardless of which copy comes
-first on `PATH` or which install roots the shell sets. The `kind`, `reason`,
-and `guidance` fields explain the result. For an intact receipt or release
-generation, `running_version` and `selected_version` show whether you need to
-reopen Rex Ox. The report uses `null` for versions it cannot establish.
-A `path_shadowed` warning does not change ownership of the running copy.
-
-The helper reads local files and checks the configured system package
-databases. It queries RPM through Bubblewrap with read-only mounts and no
-network. If Bubblewrap cannot run or a package database cannot answer a
-read-only query, the helper cannot rule out package ownership. It checks
-Nix output registration through the local Nix daemon.
-
-Do not use this command to inspect a Flatpak process from the host. The
-helper checks its own sandbox identity.
-
-`pending: busy` means an installer holds a bin or data root lock. The
-helper does not detect a source rebuild that holds only the HOME lock.
-An interrupted migration can report `pending: interrupted` before the
-installer has replaced the old entrypoints.
-
-The report's `identity` describes the files the helper checked. An intact
-v1 tarball receipt cannot tell you whether the original bytes were signed.
-For a completed signed install or enrollment fixture from
-[Rehearse Sigstore verification offline](#rehearse-sigstore-verification-offline),
-`identity.enrollment` shows its recorded origin. The identity is a snapshot
-for comparison. It does not grant permission to change the install. While
-an update is interrupted, `identity.plan` names that update's target, so a
-request made for one interrupted update can't settle a later one.
-
-`recovery: verified` means the helper checked both roots and the recovery
-script against its build inputs. If a first install stops after
-preparation, use the original installer with `--recover` and the same
-roots. There is no previous release to roll back to. For the other recovery
-commands, use the installer you updated with.
-
-In a fixture build, `capabilities.recover` is true only when there is also
-an interrupted operation the verified script can finish with `--recover`. If
-a cancellation is already recorded, that command completes the cancellation.
-If the prepared files are missing or changed, the helper offers `--rollback`
-instead. If the selected release needs confirmation and the previous release
-is missing or changed, the helper offers `--confirm` without `--rollback`.
-Run these with the trusted installer you last installed or updated with,
-with the original `REX_OX_BIN` and `XDG_DATA_HOME`. A first install has no
-previous release to roll back to. If a rollback rename is refused, see `--previous-bin` below.
-
-A fixture checker built with matching bootstrap and discovery inputs can
-report `capabilities.update: true` for a current, confirmed install with a
-valid policy and the local verification tools. This permits a check. It
-says nothing about whether a newer release exists. The helper reports the
-effective floor in `identity.effective_floor`, including after cancellation
-or rollback. The command above has no trusted discovery inputs and keeps
-update capability false. Status makes no release requests.
-
-### Rehearse a signed tarball update
-
-To update an install made with the exact-tag installer, see
-[Update an exact-tag install](releasing.md#update-an-exact-tag-install).
-These commands are only for local testing with signed fixtures. Run
-`sh scripts/test-signed-install.sh` for a complete test with disposable
-keys and a local download stand-in. To render a separate fixture installer,
-use `python3 -I -B scripts/make-release-installer.py TRUSTED_SIGNERS OUTPUT`.
-`TRUSTED_SIGNERS` is a trusted OpenSSH allowed-signers file for the
-`rex-ox-release` principal, restricted to the `rex-ox-release-v1`
-namespace. `OUTPUT` is a new shell script path. Sign the exact fixture
-manifest bytes in that namespace and keep the fixture separate from all
-release inputs.
-
-Set `TMPDIR` to a private directory outside `/tmp` for the lab check.
-`tools/lab/check-release-update.sh` takes a dedicated lab server, the
-generated installer, a local `curl` stand-in, two working fixture tags,
-a tag whose clients pass `--version` but fail to open, a private evidence
-directory, `x11` or `wayland`, and an optional API revision, in that order.
-Use absolute paths.
-
-With the fixture installer and a signed fixture installed:
-
-1. Run `sh /path/to/candidate.sh --update vX.Y.Z` in your test environment.
-   Use a tag you obtained independently for the first install. A valid
-   signature does not tell you if someone withheld a newer release.
-2. Open both clients again. The installer does not close or restart them,
-   touch your settings, or change the server or its sessions.
-3. If both clients work, run `sh /path/to/candidate.sh --confirm`. If one
-   does not open, run `sh /path/to/candidate.sh --rollback`, then open the
-   clients again. Rollback does not contact the network or let an older
-   release replace the newest one already verified.
-
-Use the same `REX_OX_BIN` and `XDG_DATA_HOME` for every command. `--status`
-normally reports the selected version. While a transaction needs recovery,
-it reports "An update was interrupted" instead. `--recover` can finish a
-prepared switch without downloading again. If `--confirm` finishes a switch,
-open both clients before running `--confirm` again. `--rollback` can cancel a
-prepared switch that has not happened yet. The installer still remembers the
-prepared release's version and digest. Use a newer tag to update again.
-
-If the disk refuses rollback even after you free space, `--previous-bin`
-prints the folder from which you can open both earlier clients directly,
-without changing any install files. A checksum-only or manually copied
-install cannot be converted; choose fresh roots or move the files aside
-first.

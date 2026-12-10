@@ -222,16 +222,12 @@ check_target_cache '' 1 'The build cache was not saved.'
 # failure, and return the first failure rather than the last script's result.
 export RUNNER_TEMP="$scratch/runner"
 check_background_scripts() {
-    scripts/ci.sh start signed-install sh -c 'echo signed fixture'
-    scripts/ci.sh start release-generations sh -c 'echo generations fixture; exit "$1"' sh "$1"
-    scripts/ci.sh start python-types sh -c 'echo types fixture'
+    scripts/ci.sh start python-types sh -c "echo types fixture; exit $1"
     scripts/ci.sh start linux-notices sh -c 'echo notices fixture'
     status=0
-    timeout 15s scripts/ci.sh wait signed-install release-generations python-types linux-notices >"$scratch/wait.log" 2>&1 || status=$?
+    timeout 15s scripts/ci.sh wait python-types linux-notices >"$scratch/wait.log" 2>&1 || status=$?
     if [ "$status" -eq "$1" ] &&
-        grep -Fxq 'signed fixture' "$scratch/wait.log" && grep -q '^ci.sh: signed-install .*exit status 0$' "$scratch/wait.log" &&
-        grep -Fxq 'generations fixture' "$scratch/wait.log" && grep -q "^ci.sh: release-generations .*exit status $1\$" "$scratch/wait.log" &&
-        grep -Fxq 'types fixture' "$scratch/wait.log" && grep -q '^ci.sh: python-types .*exit status 0$' "$scratch/wait.log" &&
+        grep -Fxq 'types fixture' "$scratch/wait.log" && grep -q "^ci.sh: python-types .*exit status $1\$" "$scratch/wait.log" &&
         grep -Fxq 'notices fixture' "$scratch/wait.log" && grep -q '^ci.sh: linux-notices .*exit status 0$' "$scratch/wait.log"; then
         printf 'ok   background scripts: exit %s\n' "$1"
     else
@@ -250,9 +246,7 @@ scripts/ci.sh summary | sed 's/| [0-9][0-9]* |$/| N |/' >"$scratch/summary.md"
 if [ "$(cat "$scratch/summary.md")" = '| Check | Result | Seconds |
 | --- | --- | ---: |
 | `linux-notices` | passed | N |
-| `python-types` | passed | N |
-| `release-generations` | failed (exit 23) | N |
-| `signed-install` | passed | N |
+| `python-types` | failed (exit 23) | N |
 | `stalled` | did not finish |  |' ]; then
     echo 'ok   background summary'
 else
