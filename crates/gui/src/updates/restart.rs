@@ -416,7 +416,7 @@ fn recovery_window(message: &'static str, command: Option<(String, bool)>, previ
     Application::with_platform(platform).run(move |cx| {
         let open = cx.open_window_sync(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.), px(300.)), cx))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.), px(380.)), cx))),
                 ..Default::default()
             },
             |window, cx| {
