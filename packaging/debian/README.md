@@ -65,13 +65,6 @@ qualification on amd64 and arm64. Both use the same published baseline
 release. The Debian checks run only when the workspace version is newer
 than that release.
 
-For a dedicated amd64 rehearsal, choose `debian-runtime` in
-**Linux package preview**. Use a branch with a numeric workspace version
-above the baseline tag and a matching `Cargo.lock`. The read-only job
-builds on native Ubuntu 24.04 amd64. It restores no Actions cache and does
-not sign or publish a package. It builds only the candidate and verifies
-the pinned published baseline offline.
-
 After a pass, the job keeps `qualification.json` and named text files in
 `debian-rehearsal-evidence-attempt-<N>`, including the GUI library audit
 from each fresh row. The record hashes the source files. Files named
