@@ -815,7 +815,7 @@ if _fixture["full_download"]:
             raise OSError(_errno.ENOSPC, "injected full disk")
 
     _output = _apply.CancellableOutput.__init__
-    _apply.CancellableOutput.__init__ = lambda self, output, cancelled: _output(self, _Full(), cancelled)
+    _apply.CancellableOutput.__init__ = lambda self, output, *rest: _output(self, _Full(), *rest)
 if _fixture["kill_after"]:
     _owner, _name = {"admit": (_enrollment, "admit"), "journal": (_generations.Install, "journal"),
                      "switch": (_generations.Install, "switch")}[_fixture["kill_after"]]

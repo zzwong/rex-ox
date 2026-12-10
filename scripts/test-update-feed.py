@@ -512,6 +512,21 @@ class ProgressRecordTests(unittest.TestCase):
             output.write(b"x" * 10)
         self.assertEqual(self.records(read), [(magic, writer.DOWNLOADING, done, 0) for done in (0, 10, 20)])
 
+    def test_a_failed_archive_write_is_not_counted_and_marks_a_full_disk(self):
+        class Failing:
+            def __init__(self, code):
+                self.code = code
+
+            def write(self, data):
+                raise OSError(self.code, "injected write error")
+
+        for code, full in ((errno.ENOSPC, True), (errno.EDQUOT, True), (errno.EIO, False)):
+            with self.subTest(code=errno.errorcode[code]):
+                output = writer.CancellableOutput(Failing(code), lambda: False, writer.Progress())
+                with self.assertRaises(OSError):
+                    output.write(b"x" * 10)
+                self.assertEqual((output.done, output.full), (0, full))
+
     def test_a_full_or_closed_pipe_never_stops_the_install(self):
         read, write = self.pipe()
         progress = writer.Progress(write)
