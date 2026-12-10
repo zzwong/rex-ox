@@ -95,7 +95,7 @@ Close `rex-gui` and `rex-tui`. In a private directory, download the installer fr
 curl -q -fsS -o install.sh https://raw.githubusercontent.com/{REPO}/refs/tags/{tag}/scripts/install.sh && sh install.sh --update --version {tag}
 ```
 
-This updates a one-line install or a Rex Ox `.deb` or RPM. It also moves a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. If you set `REX_OX_BIN` or `XDG_DATA_HOME` when you installed, set them the same way. If the installer reports that an exact-tag install did not finish, follow its message; only the `install-release.sh` from that install's original tag can finish it.
+This updates a one-line install, or a Rex Ox `.deb` or RPM on Ubuntu, Debian or Fedora. On other distributions, install the newer package with `apt` or `dnf` as described under **Install**. It also moves a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. If you set `REX_OX_BIN` or `XDG_DATA_HOME` when you installed, set them the same way. If the installer reports that an exact-tag install did not finish, follow its message; only the `install-release.sh` from that install's original tag can finish it.
 
 Keep `install.sh`. For a tarball install, `sh install.sh --rollback` with the same roots switches back to the previous release offline. Moving an exact-tag install saves no previous release, so there is nothing to roll back to until the next update.
 
