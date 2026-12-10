@@ -13,6 +13,7 @@ development before that launch.
 ### Fixed
 
 - With a Cosign older than 2.4.2 on `PATH`, the installer and **About Rex Ox** say that Cosign is too old and ask for 3.1.6 or newer. They used to report that the release manifest signature did not verify, which read like a tampered download.
+- `rex open` with a sign-in link opens the link in `rex-gui` with Rex 1.0.2-snapshot.3126 and newer. Those servers' `rex open` adds a `forward` argument that `rex-gui` did not declare, so the command failed. On a remote host the link opens as with older servers, without forwarding the redirect back.
 
 ## [1.3.0] - 2026-12-10
 

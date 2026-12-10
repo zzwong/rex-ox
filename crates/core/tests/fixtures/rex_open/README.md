@@ -1,12 +1,15 @@
 # `rex open` wire samples
 
-`requests.json` preserves the three `client.perform` events observed with the
+`requests.json` starts with three `client.perform` events observed with the
 snapshot.2683 CLI running in a lab pane whose owner was an attached app.
 The same shapes arrived with the app pinned to r24 and r25 against that
 snapshot, and at r24 against preview.25. The preview.25 CLI itself has no
 `open` command. rex-ox only advertises and accepts this action at r25 or newer.
 The live probe also attached the terminal data stream: it contained command
 echo and normal terminal output, not an open escape sequence.
+The fourth sample in `requests.json` is a sign-in link from the
+1.0.2-snapshot.3126 CLI, with the `forward` argument it adds for the
+redirect's loopback port.
 `no_context.json` records an explicit client target on a server with several
 sessions: the CLI left out both the session and block IDs.
 

@@ -248,7 +248,25 @@ impl ClientActions {
                 Some(optional_object_schema("mode", json!({"type": "string", "enum": ["light", "dark", "toggle"]})))
             }
             Run::Setting => crate::setting_actions::find(name).map(crate::setting_actions::Decl::schema),
-            Run::OpenUrl => Some(object_schema("url", json!({"type": "string"}))),
+            // `rex open` refuses arguments the declaration doesn't list, so a
+            // sign-in link's `forward` has to be declared to reach the window.
+            Run::OpenUrl => Some(json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "forward": {
+                        "type": "object",
+                        "properties": {
+                            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                            "host": {"type": "string"},
+                        },
+                        "required": ["port"],
+                        "additionalProperties": false,
+                    },
+                },
+                "required": ["url"],
+                "additionalProperties": false,
+            })),
             Run::Command(_) | Run::Mode | Run::Forward => None,
         }
     }
@@ -1475,7 +1493,18 @@ mod tests {
                 (
                     "client.url.open",
                     &json!({
-                        "type": "object", "properties": {"url": {"type": "string"}},
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "forward": {
+                                "type": "object",
+                                "properties": {
+                                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                                    "host": {"type": "string"},
+                                },
+                                "required": ["port"], "additionalProperties": false,
+                            },
+                        },
                         "required": ["url"], "additionalProperties": false,
                     })
                 ),
