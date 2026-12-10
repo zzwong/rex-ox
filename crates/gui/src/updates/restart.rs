@@ -34,6 +34,7 @@ pub(crate) const SUPERVISOR: &str = "--internal-update-supervisor";
 pub(crate) const CHILD: &str = "--internal-update-child";
 const READY: &[u8] = b"rex-update-ui-ready-v1\n";
 const READY_LIMIT: Duration = Duration::from_secs(15);
+const TITLE: &str = "Rex Ox update";
 
 #[derive(Clone, Default)]
 pub(crate) struct Restart(Rc<RefCell<Option<Gate>>>);
@@ -329,16 +330,22 @@ fn recovery_window(message: &'static str, command: Option<String>, previous: Opt
     }
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
-    // The height leaves room for a two-line result line, which appears after a click.
-    let height = 290.;
-    Application::with_platform(platform).run(move |cx| {
+    // The size includes the frame's 20 px drop shadow on each side and the
+    // title bar, and leaves room for a two-line result line, which appears
+    // after a click.
+    let window_size = size(px(500.), px(362.));
+    Application::with_platform(platform).with_assets(crate::icons::AppIcons).run(move |cx| {
         let open = cx.open_window_sync(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.), px(height)), cx))),
-                ..Default::default()
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
+                app_id: Some(crate::DESKTOP_APP_ID.into()),
+                icon: crate::icons::window_icon(cx.compositor_name()),
+                window_decorations: Some(WindowDecorations::Client),
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..gpui_kit::component::TitleBar::window_options()
             },
             |window, cx| {
-                window.set_window_title("Rex Ox update");
+                window.set_window_title(TITLE);
                 cx.new(|cx| RecoveryWindow::new(message, command, previous, window, cx))
             },
         );
@@ -372,12 +379,14 @@ impl RecoveryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Closing mid-rollback would quit before the result or the earlier client could show.
         let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            view.read_with(cx, |view, _| !matches!(view.previous, Previous::Running { .. })).unwrap_or(true)
-        });
+        window.on_window_should_close(cx, move |_, cx| view.read_with(cx, |view, _| view.closable()).unwrap_or(true));
         Self { message, command, previous: previous.map_or(Previous::Unavailable, Previous::Offered) }
+    }
+
+    /// Closing mid-rollback would quit before the result or the earlier client could show.
+    fn closable(&self) -> bool {
+        !matches!(self.previous, Previous::Running { .. })
     }
 
     fn use_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,10 +412,15 @@ impl RecoveryWindow {
 }
 
 impl Render for RecoveryWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::settings_window::kit::{ButtonStyle, dialog_button};
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::{
+            chrome::{client_frame_insets, frame_corner_radii, window_frame},
+            settings_window::kit::{ButtonStyle, dialog_button},
+        };
 
         let theme = crate::theme::Theme::kiln();
+        let decorations = window.window_decorations();
+        let radii = frame_corner_radii(decorations);
         let progress = match &self.previous {
             Previous::Running { .. } => Some("Changing the installed version…"),
             Previous::Finished(line) => Some(*line),
@@ -442,25 +456,47 @@ impl Render for RecoveryWindow {
             )
             .map_element(|d| d.debug_selector(|| "copy-recovery".into()))
         });
-        div()
+        let close = cx.listener(|view, _, window: &mut Window, _| {
+            if view.closable() {
+                window.remove_window();
+            }
+        });
+        let title_bar = crate::about::title_bar(Some(TITLE), "recovery-close", &theme, close, window, cx);
+        let content = div()
+            .id("recovery-window")
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .p(px(20.))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_br(radii.bottom_right)
+            .rounded_bl(radii.bottom_left)
             .bg(crate::theme::color(theme.chrome))
             .text_color(crate::theme::color(theme.text))
-            .child(self.message)
-            .child(if self.command.is_some() {
-                div().child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
-            } else {
-                // Nothing here can go back: the selection is settled, or its earlier version is gone.
+            .child(title_bar)
+            .child(
                 div()
-                    .debug_selector(|| "recovery-no-return".into())
-                    .child("Your sessions keep running. Try opening Rex Ox again.")
-            })
-            .children(progress)
-            .child(div().flex().gap(px(8.)).children(previous).children(copy))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .px(px(20.))
+                    .pt(px(8.))
+                    .pb(px(20.))
+                    .child(self.message)
+                    .child(if self.command.is_some() {
+                        div().child(
+                            "Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.",
+                        )
+                    } else {
+                        // Nothing here can go back: the selection is settled, or its earlier version is gone.
+                        div()
+                            .debug_selector(|| "recovery-no-return".into())
+                            .child("Your sessions keep running. Try opening Rex Ox again.")
+                    })
+                    .children(progress)
+                    .child(div().flex().gap(px(8.)).children(previous).children(copy)),
+            );
+        window_frame(content, &theme, decorations, client_frame_insets(decorations), window)
     }
 }
 

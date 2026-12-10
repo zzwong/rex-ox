@@ -355,21 +355,6 @@ impl AboutWindow {
         }
     }
 
-    fn render_close(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("about-close")
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(24.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .hover(|d| d.bg(kit::control_hover(theme)))
-            .on_click(cx.listener(|_, _, window, _| window.remove_window()))
-            .child(icon(IconName::X).text_color(color(theme.muted)))
-            .into_any_element()
-    }
-
     /// The advice above the install method.
     fn guidance(&self, cx: &App) -> &'static str {
         match &self.install {
@@ -683,6 +668,7 @@ impl Render for AboutWindow {
                 .into_any_element()
         });
 
+        let close = cx.listener(|_, _, window: &mut Window, _| window.remove_window());
         let content = div()
             .id("about-window")
             .key_context("RexAbout")
@@ -699,16 +685,7 @@ impl Render for AboutWindow {
             .text_color(color(theme.text))
             .font_family(".SystemUIFont")
             .text_size(px(13.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .h(px(32.0))
-                    .px(px(8.0))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(self.render_close(&theme, cx)),
-            )
+            .child(title_bar(None, "about-close", &theme, close, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -786,6 +763,53 @@ impl Render for AboutWindow {
 
         window_frame(content, &theme, decorations, insets, window)
     }
+}
+
+/// The top strip of a small window that draws its own frame: it moves the
+/// window and holds the close button, since GNOME draws neither.
+pub(crate) fn title_bar(
+    title: Option<&'static str>,
+    close_id: &'static str,
+    theme: &Theme,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    // Linux ignores drag areas. The move starts on the first motion after a
+    // press, as in the other windows' title bars.
+    let pressed = window.use_keyed_state("title-bar-press", cx, |_, _| false);
+    let (armed, released) = (pressed.clone(), pressed.clone());
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .h(px(32.0))
+        .px(px(8.0))
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| armed.write(cx, true))
+        .on_mouse_move(move |_, window, cx| {
+            if *pressed.read(cx) {
+                pressed.write(cx, false);
+                window.start_window_move();
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| released.write(cx, false))
+        .child(div().flex_1().pl(px(12.0)).font_weight(FontWeight::SEMIBOLD).children(title))
+        .child(
+            div()
+                .id(close_id)
+                .debug_selector(move || close_id.into())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(24.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(|d| d.bg(kit::control_hover(theme)))
+                .on_click(on_close)
+                .child(icon(IconName::X).text_color(color(theme.muted))),
+        )
 }
 
 /// Bring the same About window forward from any local entry point.
