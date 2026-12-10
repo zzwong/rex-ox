@@ -85,8 +85,19 @@ use_tarball() {
     select_package
 }
 
+check_cosign_version() {
+    cosign_version=$(cosign version 2>&1 | awk '$1 == "GitVersion:" { sub(/^v/, "", $2); print $2; exit }')
+    # A distribution build may not report a plain X.Y.Z. Let verify-blob decide then.
+    valid_version "$cosign_version" || return 0
+    # Cosign before 2.4.2 rejects --trusted-root with this bundle.
+    if older "$cosign_version" 2.4.2; then
+        die "Cosign $cosign_version is too old to check this release. Install Cosign 3.1.6 or newer, or remove cosign from PATH to install with the SHA-256 check only."
+    fi
+}
+
 verify_manifest() {
     if command -v cosign >/dev/null; then
+        check_cosign_version
         download "$manifest.sigstore.json" 1048576
         write_trusted_root > "$scratch/trusted-root.json"
         cosign verify-blob --bundle "$scratch/$manifest.sigstore.json" \
@@ -175,15 +186,19 @@ reported_version() {
     printf '%s\n' "${first_line%% *}"
 }
 
-require_newer() {
-    if ! awk -v installed="$1" -v requested="$version" 'BEGIN {
-        split(installed, a, "."); split(requested, b, ".")
+older() {
+    awk -v first="$1" -v second="$2" 'BEGIN {
+        split(first, a, "."); split(second, b, ".")
         for (i = 1; i <= 3; i++) {
             if (b[i]+0 > a[i]+0) exit 0
             if (b[i]+0 < a[i]+0) exit 1
         }
         exit 1
-    }'; then
+    }'
+}
+
+require_newer() {
+    if ! older "$1" "$version"; then
         die "Rex Ox $version is not newer than the installed version ($1)."
     fi
 }
