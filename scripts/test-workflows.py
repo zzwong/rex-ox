@@ -1804,7 +1804,7 @@ esac
     def test_signing_handoffs_verify_before_uploading_only_proofs(self):
         _, jobs = self.candidate_jobs()
         header, steps = jobs["sign"].split("    steps:\n", 1)
-        checkout, preflight, download, sign, report, verify, attest, rejected, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
+        checkout, preflight, download, sign, verify, attest, upload, cleanup = re.split(r"(?m)^      - ", steps)[1:]
         env, outputs = header.split("    env:\n", 1)[1].split("    outputs:\n", 1)
         approved = "needs.approved-source.outputs."
         candidate = "needs.candidate.outputs."
@@ -1822,12 +1822,11 @@ esac
         ])
         uses = re.findall(r"(?m)^ *(?:- )?uses: ([^@\s]+)", steps)
         self.assertEqual(uses, ["actions/checkout", "actions/download-artifact", "actions/attest-build-provenance",
-                                "actions/upload-artifact", "actions/upload-artifact"])
+                                "actions/upload-artifact"])
         self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", attest)
         self.assertEqual(textwrap.dedent(attest.split("        with:\n", 1)[1]),
                          "subject-checksums: ${{ steps.verify.outputs.subject-checksums }}\n")
         self.assertNotRegex(attest, r"\bif:|subject-path|subject-digest")
-        self.assertNotRegex(rejected, r"(?m)^        id:")  # Diagnostic uploads do not supply proof outputs.
         self.assertTrue(checkout.startswith("uses: actions/checkout@"))
         self.assertEqual(textwrap.dedent(checkout.split("        with:\n", 1)[1]),
                          "ref: ${{ github.sha }}\nfetch-depth: 0\npersist-credentials: false\n")
@@ -1845,7 +1844,6 @@ esac
                 self.assertTrue(step.endswith(f"        run: bash scripts/release/sign-manifests.sh {phase}{args}\n"))
                 if args:
                     self.assertIn(f"          SCRATCH: {scratch}\n", step)
-        self.assertIn("scripts/release/check-proofs.py report", report)
         self.assertIn("        id: upload\n", upload)
         self.assertIn("uses: actions/upload-artifact@", upload)
         self.assertEqual(textwrap.dedent(upload.split("        with:\n", 1)[1]),
@@ -1860,27 +1858,6 @@ esac
                 ("verify", tuple(f"{prefix}-proof-sha" for prefix in MANIFEST_PREFIXES)),
             ) for key in keys
         ])
-
-    def test_rehearsal_keeps_rejected_bundles_separate_from_proofs(self):
-        _, jobs = self.candidate_jobs()
-        steps = re.split(r"(?m)^      - ", jobs["sign"])[1:]
-        rejected, = (step for step in steps if "name: unverified-rehearsal-bundles-" in step)
-        self.assertIn("if: ${{ failure() && inputs.mode == 'rehearse' && steps.sign.outcome != 'skipped' && steps.verify.outcome != 'success' }}", rejected)
-        self.assertEqual(textwrap.dedent(rejected.split("        with:\n", 1)[1]),
-                         "name: unverified-rehearsal-bundles-${{ github.sha }}-attempt-${{ github.run_attempt }}\n"
-                         "path: ${{ steps.preflight.outputs.scratch }}/documents/*.sigstore.json\n"
-                         "retention-days: 5\nif-no-files-found: ignore\n")
-
-    def test_rehearsal_reports_bundle_format_even_if_signing_fails(self):
-        _, jobs = self.candidate_jobs()
-        steps = re.split(r"(?m)^      - ", jobs["sign"])[1:]
-        report, = (step for step in steps if "scripts/release/check-proofs.py report" in step)
-        self.assertEqual(re.findall(r"(?m)^        if: (.+)$", report), [
-            "${{ !cancelled() && inputs.mode == 'rehearse' && steps.preflight.outcome == 'success' }}",
-        ])
-        self.assertIn("          SCRATCH: ${{ steps.preflight.outputs.scratch }}\n", report)
-        command = '/usr/bin/python3 -I -B scripts/release/check-proofs.py report "$SCRATCH"'
-        self.assertTrue(report.endswith(f"        run: {command}\n"))
 
     def test_inventory_and_draft_restore_the_same_verified_handoffs(self):
         triggers, jobs = self.candidate_jobs()
