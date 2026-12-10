@@ -230,9 +230,9 @@ Run `check-installed-prompts.sh` in a disposable guest after installing the
 clients. Give it the absolute paths to the two installed executables, the
 expected version and commit, and a dedicated Rex fixture. The check accepts
 paths from a tarball prefix, package-owned files, or a Nix-style profile.
-Native Nix outputs have not been qualified. The check runs the supplied
-paths and blocks lookups of `rex-gui` and `rex-tui` on `PATH`. It does not
-install anything or check package ownership, dependencies, or launcher integration.
+The check runs the supplied paths and blocks lookups of `rex-gui` and
+`rex-tui` on `PATH`. It does not install anything or check package
+ownership, dependencies, or launcher integration.
 
 Build `lab_grid` with `cargo build --locked -p rex-tui --example lab_grid`.
 It reads the terminal grid that `rex-tui` sends to the PTY; it does not

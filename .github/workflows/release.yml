@@ -11,33 +11,17 @@ on:
           - native-arm
           - fedora-runtime
           - debian-runtime
-          - nixos-desktop
           - release-build
-      release_tag:
-        description: Published release tag for nixos-desktop (empty builds this branch)
-        type: string
-        required: false
 
 permissions:
   contents: read
   actions: read
 
 jobs:
-  reject-release-tag:
-    name: Reject a release tag for other package checks
-    if: inputs.qualification != 'nixos-desktop' && inputs.release_tag != ''
-    runs-on: ubuntu-24.04
-    permissions: {}
-    steps:
-      - name: Explain which check accepts a release tag
-        shell: bash
-        run: |
-          echo '::error::A published release tag is only supported with nixos-desktop. Clear the tag or select nixos-desktop.'
-          exit 1
 
   release-build:
     name: Release build dry run (${{ matrix.arch }})
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'release-build' && inputs.release_tag == ''
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'release-build'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -112,7 +96,7 @@ jobs:
 
   native-arm:
     name: Native AArch64 tarball rehearsal
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'native-arm' && inputs.release_tag == ''
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'native-arm'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     permissions:
@@ -185,7 +169,7 @@ jobs:
 
   fedora-runtime:
     name: Fedora 44 installed RPM rehearsal
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'fedora-runtime' && inputs.release_tag == ''
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'fedora-runtime'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -268,7 +252,7 @@ jobs:
 
   debian-runtime:
     name: Debian package candidate rehearsal (amd64)
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'debian-runtime' && inputs.release_tag == ''
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'debian-runtime'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -382,79 +366,3 @@ jobs:
           path: ${{ runner.temp }}/debian-rehearsal-failure/
           if-no-files-found: ignore
           retention-days: 5
-
-  nixos-desktop:
-    name: NixOS desktop qualification
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'nixos-desktop'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-    env:
-      CARGO_BUILD_JOBS: 2
-      TMPDIR: /var/tmp
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check the runner and probe KVM
-        run: |
-          . /etc/os-release
-          [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]]
-          sudo apt-get update
-          # Installers tagged before v1.3.0 read certificate claims with cryptography.
-          sudo apt-get install -y --no-install-recommends acl python3-cryptography
-          if [[ -c /dev/kvm ]]; then
-            sudo groupadd --system rex-nix-build
-            sudo useradd --system --gid rex-nix-build --shell /usr/sbin/nologin rex-nix-builder
-            sudo gpasswd -a rex-nix-builder rex-nix-build
-            sudo setfacl -m u:rex-nix-builder:rw /dev/kvm
-          fi
-          scripts/qualify-nixos.sh --preflight
-
-      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
-        if: inputs.release_tag == ''
-        with:
-          version: 2026.11.12
-          cache: false
-
-      - name: Install build dependencies and the pinned Rust toolchain
-        if: inputs.release_tag == ''
-        run: |
-          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          export PATH="$cargo_bin:$PATH"
-          scripts/ci.sh rust
-          rustup component add rust-docs
-          echo "$cargo_bin" >> "$GITHUB_PATH"
-          scripts/native-release-cache.sh packages
-
-      - name: Qualify the package in the NixOS guest
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          scratch=$(mktemp -d /var/tmp/rex-nixos-preview.XXXXXX)
-          trap 'rm -rf -- "$scratch"' EXIT
-          if [[ -n $RELEASE_TAG ]]; then
-            args=(--release-tag "$RELEASE_TAG")
-          else
-            export CARGO_TARGET_DIR="$scratch/target"
-            export CARGO_BUILD_BUILD_DIR="$scratch/build"
-            export XDG_CACHE_HOME="$scratch/cache"
-            unset CARGO_BUILD_TARGET
-            scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
-            version=$(scripts/package-linux.sh --version)
-            archive="$PWD/target/package/rex-ox-$version-linux-x86_64.tar.gz"
-            # The two Cargo trees are disposable. Make their space available to Nix.
-            rm -rf -- "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR"
-            args=(--archive "$archive")
-          fi
-          scripts/qualify-nixos.sh "${args[@]}" | tee "$scratch/qualification.log"
-          {
-            printf '### NixOS desktop qualification\n\n'
-            grep -E '^(Preview|Published release): ' "$scratch/qualification.log"
-            printf '\nPassed the offline Nix build, Unix and SSH client checks, and GTK file chooser checks on Xfce X11 with KVM.\n'
-          } >> "$GITHUB_STEP_SUMMARY"

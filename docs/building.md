@@ -319,15 +319,15 @@ signed-update rehearsal used when developing and testing installers.
 To try a branch build in Actions, dispatch **Linux package preview** on
 that branch. Under **Package check to run on this branch**, choose
 `native-arm` for the native AArch64 tarball, `fedora-runtime` for an
-installed x86-64 RPM runtime check, `debian-runtime` for the amd64 Debian
-install and upgrade matrix, or `nixos-desktop` for the local Nix recipe.
-Choose `release-build` to time the native release builds and check the
-RPMs and Debian packages without signing or uploading them. On both
-architectures, the Debian check requires a workspace version above the
-signed baseline. It checks fresh installs and upgrades on Ubuntu 24.04
-and Debian 13, plus package regression checks on Ubuntu 24.04.
-These checks build without restoring an Actions build or package cache.
-None publishes release assets or replaces qualification on a protected tag.
+installed x86-64 RPM runtime check, or `debian-runtime` for the amd64
+Debian install and upgrade matrix. Choose `release-build` to time the
+native release builds and check the RPMs and Debian packages without
+signing or uploading them. On both architectures, the Debian check
+requires a workspace version above the signed baseline. It checks fresh
+installs and upgrades on Ubuntu 24.04 and Debian 13, plus package
+regression checks on Ubuntu 24.04. These checks build without restoring an
+Actions build or package cache. None publishes release assets or replaces
+qualification on a protected tag.
 
 To compare build times, dispatch `release-build` on `main` the same day.
 Check the runner hardware in both job summaries before comparing times.

@@ -866,8 +866,7 @@ class WorkflowTests(unittest.TestCase):
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
         self.assertEqual(set(PUBLIC.iterdir()), {CI, PREVIEW, DISPATCH, PAGES})
-        for path, runners in ((CI, [runner] * 2),
-                              (PREVIEW, ["ubuntu-24.04", "${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 3)):
+        for path, runners in ((CI, [runner] * 2), (PREVIEW, ["${{ matrix.runner }}", "ubuntu-24.04-arm"] + ["ubuntu-24.04"] * 2)):
             text = path.read_text()
             with self.subTest(workflow=path.name):
                 self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
@@ -885,32 +884,20 @@ class WorkflowTests(unittest.TestCase):
     def test_manual_package_qualification_selectors_and_permissions(self):
         text = PREVIEW.read_text()
         triggers, jobs = text.split("\njobs:\n", 1)
-        self.assertEqual(re.findall(r"^      (\w+):$", triggers, re.M), ["qualification", "release_tag"])
+        self.assertIn("      qualification:\n", triggers)
         self.assertIn("        type: choice\n        default: release-build\n", triggers)
-        self.assertRegex(triggers, r"(?m)^      release_tag:\n        description: .+\n        type: string\n        required: false$")
-        self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M),
-                         ["native-arm", "fedora-runtime", "debian-runtime", "nixos-desktop", "release-build"])
         self.assertIn("\npermissions:\n  contents: read\n  actions: read\n", triggers)
+        selectors = re.findall(r"^          - (\S+)$", triggers, re.M)
         sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
         jobs = dict(zip(sections[1::2], sections[2::2], strict=True))
-        self.assertEqual(set(jobs), {"reject-release-tag", "native-arm", "fedora-runtime",
-                                     "debian-runtime", "nixos-desktop", "release-build"})
-        rejected = jobs.pop("reject-release-tag")
-        self.assertIn("    if: inputs.qualification != 'nixos-desktop' && inputs.release_tag != ''\n", rejected)
-        self.assertIn("    permissions: {}\n", rejected)
-        self.assertNotRegex(rejected, r"\bneeds:|\buses:")
-        script = textwrap.dedent(rejected.split("        run: |\n", 1)[1])
-        rejected_run = run(["bash", "-eo", "pipefail", "-c", script], inherit=True,
-                           capture_output=True, text=True, timeout=5)
-        self.assertEqual(rejected_run.returncode, 1, rejected_run.stderr)
-        self.assertIn("::error::A published release tag is only supported with nixos-desktop.", rejected_run.stdout)
-        for name, selector in (("native-arm", "native-arm"),
-                               ("fedora-runtime", "fedora-runtime"), ("debian-runtime", "debian-runtime"),
-                               ("nixos-desktop", "nixos-desktop"), ("release-build", "release-build")):
-            tag_gate = " && inputs.release_tag == ''" if selector != "nixos-desktop" else ""
+        native_runners = {"native-arm": "ubuntu-24.04-arm", "fedora-runtime": "ubuntu-24.04",
+                          "debian-runtime": "ubuntu-24.04", "release-build": "${{ matrix.runner }}"}
+        for name, runner in native_runners.items():
+            self.assertIn(name, selectors)
+            job = jobs[name]
             self.assertIn("    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'"
-                          f" && inputs.qualification == '{selector}'{tag_gate}\n", jobs[name])
-        for name, job in jobs.items():
+                          f" && inputs.qualification == '{name}'", job)
+            self.assertIn(f"    runs-on: {runner}\n", job)
             self.assertRegex(job, r"(?m)^    permissions:\n      contents: read\n    \S")
             self.assertNotRegex(job, r"actions/cache|GH_TOKEN|GITHUB_TOKEN|secrets\.|continue-on-error")
             if name != "debian-runtime":
@@ -924,23 +911,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("scripts/native-release-cache.sh packages", job)
             self.assertEqual(re.findall(r"scripts/native-release-cache\.sh (\w+)", job), ["packages"])
             self.assertIn("scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings", job)
-            if name != "nixos-desktop":
-                self.assertIn('scripts/linux-glibc-floor.sh', job)
-        nixos = jobs["nixos-desktop"]
-        self.assertIn("    name: NixOS desktop qualification\n", nixos)
-        self.assertIn("    runs-on: ubuntu-24.04\n", nixos)
-        self.assertIn("      contents: read\n", nixos)
-        self.assertIn("          persist-credentials: false\n", nixos)
-        self.assertNotRegex(nixos, r"restore-keys|cache: true|id-token:|: write|\bneeds:")
-        self.assertLess(nixos.index("scripts/qualify-nixos.sh --preflight"), nixos.index("scripts/package-linux.sh"))
-        self.assertEqual(nixos.count("if: inputs.release_tag == ''"), 2)
-        self.assertEqual({name for name, job in jobs.items() if "${{ inputs.release_tag }}" in job}, {"nixos-desktop"})
-        self.assertIn("RELEASE_TAG: ${{ inputs.release_tag }}", nixos)
-        self.assertIn('args=(--release-tag "$RELEASE_TAG")', nixos)
-        self.assertIn('args=(--archive "$archive")', nixos)
-        self.assertIn('scripts/qualify-nixos.sh "${args[@]}" | tee "$scratch/qualification.log"', nixos)
-        self.assertEqual(nixos.count("sudo setfacl"), 1)
-        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', nixos)
+            self.assertIn('scripts/linux-glibc-floor.sh', job)
         arm = jobs["native-arm"]
         self.assertIn('scripts/test-linux-package-runtime.sh --native --prepare "$triple"', arm)
         self.assertIn("env -u REX_OX_API_REVISION SMOKE_API_REVISION=31 scripts/test-linux-package-runtime.sh", arm)

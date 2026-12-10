@@ -1310,11 +1310,8 @@ install from known-compromised bytes.
   hardware rendering, broader distribution support or reproducible builds.
   The measured glibc floor describes the clients. The package managers
   also enforce system dependencies.
-- If a release lists the x86-64 tarball, its signed manifest, and its
-  Sigstore bundle, the [local Nix recipe](../packaging/nix/README.md) can
-  use them as inputs. Signed-input and signed-release desktop
-  qualification on NixOS need a published release. There is no Nix release
-  attachment or default pin.
+- The [local Nix recipe](../packaging/nix/README.md) uses a hash-pinned
+  x86-64 release tarball. Releases do not include a Nix package.
 - The [local Debian wrapper](../packaging/debian/README.md#local-signed-recipe)
   uses separate OpenSSH inputs, not the public Sigstore bundle.
 
