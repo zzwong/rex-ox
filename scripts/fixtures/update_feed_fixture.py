@@ -96,8 +96,8 @@ class Response:
 
 
 class Recorder(ThreadingHTTPServer):
-    def __init__(self):
-        super().__init__(("127.0.0.1", 0), Handler)
+    def __init__(self, port=0):
+        super().__init__(("127.0.0.1", port), Handler)
         self.routes = {}
         self.requests = []
         self.unexpected_methods = []
@@ -213,8 +213,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def recorder():
-    with Recorder() as server:
+def recorder(port=0):
+    # A lab GUI's helper was built with its port, so the lab passes that one.
+    with Recorder(port) as server:
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
         try:

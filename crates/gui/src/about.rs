@@ -900,7 +900,7 @@ impl Render for AboutWindow {
                     .child(scrollbars::vertical(&self.scroll, &theme)),
             );
 
-        window_frame(content, &theme, decorations, insets, window)
+        window_frame(crate::bounds::frames(content), &theme, decorations, insets, window)
     }
 }
 

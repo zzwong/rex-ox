@@ -490,6 +490,12 @@ fn button_inner(
             }
         }
     };
+    let id = id.into();
+    // A lab clicks dialog buttons where the window says they are.
+    let reported = match &id {
+        ElementId::Name(name) if in_dialog && crate::bounds::enabled() => Some(name.clone()),
+        _ => None,
+    };
     let button = div()
         .id(id)
         .role(Role::Button)
@@ -512,6 +518,10 @@ fn button_inner(
         .when(!enabled, |d| d.opacity(0.6))
         .children(icon.map(compact))
         .child(label.to_owned());
+    let button = match reported {
+        Some(name) => crate::bounds::watching(button, name),
+        None => button,
+    };
     Control::new(button, enabled)
 }
 

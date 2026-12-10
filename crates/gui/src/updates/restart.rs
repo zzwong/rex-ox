@@ -535,19 +535,21 @@ impl Render for RecoveryWindow {
             )
             .map_element(|d| d.debug_selector(|| "copy-recovery".into()))
         });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(20.))
-            .bg(crate::theme::color(theme.chrome))
-            .text_color(crate::theme::color(theme.text))
-            .child(self.message)
-            .child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
-            .children(progress)
-            .child(div().flex().gap(px(8.)).children(previous).children(copy))
-            .children(command.filter(|(_, installer)| *installer).map(|_| INSTALLER_FOLDER))
+        crate::bounds::frames(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(20.))
+                .bg(crate::theme::color(theme.chrome))
+                .text_color(crate::theme::color(theme.text))
+                .child(self.message)
+                .child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
+                .children(progress)
+                .child(div().flex().gap(px(8.)).children(previous).children(copy))
+                .children(command.filter(|(_, installer)| *installer).map(|_| INSTALLER_FOLDER)),
+        )
     }
 }
 
