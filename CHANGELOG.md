@@ -5,10 +5,6 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
-### Fixed
-
-- You can move **About Rex Ox** by dragging its top strip on desktops where Rex Ox draws its own window frame, such as GNOME on Wayland.
-
 ## [1.3.0] - 2026-12-10
 
 ### Added
@@ -33,6 +29,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- You can move **About Rex Ox** by dragging its top strip on desktops where Rex Ox draws its own window frame, such as GNOME on Wayland.
 - After **Close Session** and **Undo Close**, tabs and panes you didn't rename show the running program and folder again, such as "sh ~", instead of "Tab 2" and "Terminal".
 - Program icons in tabs, the sidebar, pane headers and **Go to Anything** look the same size. Marks with open shapes or wide wordmarks, such as Antigravity, Go and Nuxt, no longer look smaller than their neighbors, and solid square marks no longer look larger. A program's icon also keeps its size when its color artwork loads and when **Use color for tab icons** is off.
 - `rex-gui` no longer crashes when the Rex server reports a malformed activity or server start time, such as one with a non-ASCII character in its time zone offset. It ignores that time instead.
