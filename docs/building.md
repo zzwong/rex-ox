@@ -107,17 +107,32 @@ shows **Rex Ox** on `main` and **Rex** when you build `v1.0.0`. The script
 needs Python 3.11 or newer. Set `CARGO_INSTALL_ROOT` (or `CARGO_HOME`) to
 choose a different Cargo root, and `XDG_DATA_HOME` to choose where the
 launcher and icons go. See
-[Check install ownership](#check-install-ownership) for when the script
+[Source install ownership](#source-install-ownership) for when the script
 refuses to replace existing files.
+
+### Source install ownership
+
+A source install records its roots, version, and file hashes in
+matching `.rex-ox-install-v1.json` receipts. The source installer can
+reinstall an intact source install. If you back it up, keep both receipts
+with the binaries, launcher, icons, and installed legal files. Use the
+original bin and data paths if you restore it.
+
+The source installer refuses roots occupied by either tarball install
+store, even if the install is incomplete. Leave those files and links in
+place. Use different roots for a source install or follow the
+[tarball update instructions](releasing.md#update-or-roll-back-a-one-line-install).
+For any other file at a destination the receipts do not list, the source
+installer names the file and stops. Move it aside, or choose empty roots
+if a package manager installed it.
 
 ## Binary releases
 
 If a [release](https://github.com/zzwong/rex-ox/releases) lists a package
 for your system, follow
 [Installing a binary release](releasing.md#installing-a-binary-release)
-for the installer, verification prerequisites, and commands. See
-[Check install ownership](#check-install-ownership) before replacing an
-existing copy. `v1.0.0` is source only.
+for the installer, verification prerequisites, and commands. `v1.0.0` is
+source only.
 
 ## Local checks
 
@@ -334,22 +349,6 @@ namespaces enabled. The suite checks published release proofs against the
 expected tag and manifest bytes, and tests the signing handoff with
 synthetic proofs. It runs without network access, forge credentials or a
 Rex server. The default `scripts/check.sh` does not run this suite.
-
-### Check install ownership
-
-A source install records its roots, version, and file hashes in
-matching `.rex-ox-install-v1.json` receipts. The source installer can
-reinstall an intact source install. If you back it up, keep both receipts
-with the binaries, launcher, icons, and installed legal files. Use the
-original bin and data paths if you restore it.
-
-The source installer refuses roots occupied by either tarball install
-store, even if the install is incomplete. Leave those files and links in
-place. Use different roots for a source install or follow the
-[tarball update instructions](releasing.md#update-or-roll-back-a-one-line-install).
-For any other file at a destination the receipts do not list, including
-a copy from a package manager, the source installer names the file and
-stops. Move it aside or choose empty roots.
 
 ### Check the copy you opened
 

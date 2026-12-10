@@ -13,7 +13,7 @@ development before that launch.
 
 ### Changed
 
-- `scripts/install-local.sh` no longer has a `--status` option, and when a file it does not own blocks the install it names the file instead of printing commands to move files aside.
+- `scripts/install-local.sh --status` and `python3 scripts/release_ownership.py` are removed. **About Rex Ox** shows how the running copy was installed. When a file the source installer does not own blocks the install, the installer names the file instead of printing package update advice or commands to move files aside.
 
 ## [1.3.1] - 2026-12-10
 

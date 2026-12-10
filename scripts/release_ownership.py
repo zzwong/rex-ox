@@ -301,4 +301,3 @@ def finish_desktop(data_dir, *legacy_ids):
     ):
         if shutil.which(tool):
             subprocess.run([tool, flags, data_dir / target])
-

@@ -51,7 +51,7 @@ class ReleaseOwnershipTests(unittest.TestCase):
                     ownership.require_install(self.bin, self.data)
                 store.unlink()
 
-    def test_source_does_not_offer_to_move_orphaned_tarball_links(self):
+    def test_source_refuses_orphaned_tarball_links(self):
         self.write(self.bin / "rex-gui")
         link = self.bin / "rex-tui"
         for store in (".rex-ox-releases-v1/current/payload", ".rex-ox-installer-v1/current"):
