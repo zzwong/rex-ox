@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -26,6 +27,10 @@ BASELINE_COSIGN = Path("tools") / "cosign"
 COSIGN_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 TAR_ARCH = {deb: tar for tar, deb in DEB_ARCH.items()}
 PROVENANCE = "published signed release"
+# Warn in the job summary this many days before the baseline installer expires.
+EXPIRY_WARNING_DAYS = 60
+TAG_FETCH_ATTEMPTS = 3
+TAG_FETCH_DELAY = 10
 VERSION = r"(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})"
 
 
@@ -76,7 +81,9 @@ def fetch_cosign(output):
 
 def fetch_tag(pins):
     ref = f'refs/tags/{pins["tag"]}'
-    for attempt in range(3):
+    for attempt in range(TAG_FETCH_ATTEMPTS):
+        if attempt:
+            time.sleep(TAG_FETCH_DELAY * attempt)
         result = subprocess.run(["git", "-c", "credential.helper=", "fetch", "--no-tags", "--depth=1",
                                  "https://github.com/zzwong/rex-ox.git", f"{ref}:{ref}"], check=False)
         if result.returncode == 0:
@@ -161,13 +168,28 @@ def baseline_verifier(commit):
     return pins["COSIGN_VERSION"], pins["COSIGN_SHA256"], date.fromisoformat(pins["PRODUCTION_EXPIRES"])
 
 
+def warn_before_expiry(pins, expires, today):
+    days = (expires - today).days
+    if days > EXPIRY_WARNING_DAYS:
+        return
+    text = (f"The {pins['tag']} baseline installer stops verifying releases on {expires.isoformat()} UTC, "
+            f"in {days} days. Move the baseline to a newer release before then, or the release recipients fail.")
+    print(f"::warning title=Baseline expires in {days} days::{text}", flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as stream:
+            print(f"> [!WARNING]\n> {text}\n", file=stream)
+
+
 def baseline_cosign(pins, scratch, cosign):
     """Place the Cosign build that the baseline installer pins for this host in scratch/tools."""
     version, digests, expires = baseline_verifier(pins["commit"])
     # The baseline installer refuses to verify on or after its own expiry date.
-    if datetime.now(timezone.utc).date() >= expires:
+    today = datetime.now(timezone.utc).date()
+    if today >= expires:
         raise ValueError(f"The {pins['tag']} installer stopped verifying releases on {expires.isoformat()} UTC. "
                          "Move the baseline to a newer release.")
+    warn_before_expiry(pins, expires, today)
     machine = platform.machine()
     if machine not in COSIGN_ARCH or not re.fullmatch(r"[0-9a-f]{64}", digests.get(machine, "")):
         raise ValueError(f"The {pins['tag']} installer does not pin Cosign for this host.")

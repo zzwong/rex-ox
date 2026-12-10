@@ -2,6 +2,7 @@
 """Exercise release admission, package qualification and immutable receipts offline."""
 
 from contextlib import chdir, contextmanager, redirect_stdout, suppress
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 from io import BytesIO, StringIO
@@ -1237,6 +1238,7 @@ class DebBaselineTests(ScratchTest):
             results = [SimpleNamespace(returncode=128)] * failures + [SimpleNamespace(returncode=0)]
             with (self.subTest(failures=failures),
                   patch.object(deb_baseline.subprocess, "run", side_effect=results) as run,
+                  patch.object(deb_baseline.time, "sleep") as sleep,
                   patch.object(deb_baseline.subprocess, "check_output", return_value="a" * 40 + "\n") as peel):
                 if fetched:
                     deb_baseline.fetch_tag(pins)
@@ -1246,6 +1248,39 @@ class DebBaselineTests(ScratchTest):
                         deb_baseline.fetch_tag(pins)
                     peel.assert_not_called()
                 self.assertEqual(run.call_count, min(failures + 1, 3))
+                # A transient GitHub error gets time to clear before the next attempt.
+                self.assertEqual([call.args for call in sleep.call_args_list], [(10,), (20,)][:min(failures, 2)])
+
+    def test_baseline_expiry_warns_in_the_job_summary_from_60_days_before(self):
+        import deb_baseline
+        import release_verify as verify
+
+        today = datetime.now(timezone.utc).date()
+        machine = "x86_64"
+        cosign = self.temp / "restored-cosign"
+        cosign.write_bytes(b"Cosign fixture.\n")
+        pins = {"tag": "v1.2.0", "commit": "a" * 40}
+        for days, warned in ((61, False), (60, True), (1, True)):
+            scratch = self.temp / f"expiry-{days}"
+            scratch.mkdir()
+            summary = scratch / "summary.md"
+            summary.touch()
+            stdout = StringIO()
+            with (self.subTest(days=days),
+                  patch.dict(deb_baseline.os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                  patch.object(deb_baseline.platform, "machine", return_value=machine),
+                  patch.object(deb_baseline, "baseline_verifier",
+                               return_value=(verify.COSIGN_VERSION, verify.COSIGN_SHA256,
+                                             today + timedelta(days=days))),
+                  redirect_stdout(stdout)):
+                deb_baseline.baseline_cosign(pins, scratch, cosign)
+                expected = f"stops verifying releases on {(today + timedelta(days=days)).isoformat()} UTC, in {days} days"
+                if warned:
+                    self.assertIn(f"::warning title=Baseline expires in {days} days::", stdout.getvalue())
+                    self.assertIn(expected, summary.read_text())
+                    self.assertTrue(summary.read_text().startswith("> [!WARNING]\n"))
+                else:
+                    self.assertEqual((stdout.getvalue(), summary.read_text()), ("", ""))
 
     def test_tarball_baseline_keeps_its_signed_inputs_and_pinned_installer(self):
         import deb_baseline

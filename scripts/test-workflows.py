@@ -1998,8 +1998,8 @@ esac
         self.assertIn('"--clearenv", "--setenv", "PATH"', gate)
         self.assertIn('"--ro-bind", INSTALLER, "/release/install-release.sh"', gate)
         self.assertIn('"--ro-bind", baseline, "/baseline"', gate)
-        self.assertIn('(("test-rehearsal-bootstrap.py", ["--tmpfs", cryptography], 600),', gate)
-        self.assertIn('("test-baseline-update.py", [], 900))', gate)
+        self.assertIn('(("test-rehearsal-bootstrap.py", [], 600),', gate)
+        self.assertIn('["--ro-bind", cryptography, f"{BASELINE_PYTHON}/cryptography"], 900)):', gate)
         harness = GATES.with_name("test-rehearsal-bootstrap.py").read_text()
         self.assertIn('INSTALLER = Path("/release/install-release.sh")', harness)
         update = GATES.with_name("test-baseline-update.py").read_text()
@@ -2007,18 +2007,22 @@ esac
         self.assertIn('OFFLINE_PATH = "/usr/bin:/bin"', update)
         self.assertIn("installer_path, source, argv = bootstrap.INSTALLER, bootstrap.ASSETS, [\"--update\", tag]", update)
         self.assertIn("bootstrap.rehearsal_verifier(rehearsal_tag, version, commit)", update)
-        # Only the baseline child may import cryptography.
+        # Only the baseline child adds the real cryptography package to its path.
         baseline, candidate = update.split('    if role == "baseline":\n', 1)[1].split("    else:\n", 1)
         candidate = candidate.split("\n\n", 1)[0]
-        self.assertNotIn("cryptography", baseline)
-        self.assertIn('        sys.modules["cryptography"] = None\n', candidate)
-        self.assertLess(update.index('sys.modules["cryptography"] = None'),
+        self.assertIn("        sys.path.insert(0, str(BASELINE_PYTHON))\n", baseline)
+        self.assertNotIn("cryptography", candidate)
+        self.assertEqual(update.count("BASELINE_PYTHON"), 2)
+        self.assertLess(update.index("sys.path.insert(0, str(BASELINE_PYTHON))"),
                         update.index("installer = bootstrap.load_installer(raw)"))
+        # The update script refuses to run before it proves the candidate's Python lacks the package.
+        qualify = update.split("\ndef qualify(", 1)[1]
+        self.assertLess(qualify.index("The candidate must run without cryptography."), qualify.index("run(*CHILD"))
         self.assertIn('BASELINE_PATH = f"{BASELINE / deb_baseline.BASELINE_COSIGN.parent}:{OFFLINE_PATH}"', update)
         self.assertIn('run(*CHILD, "baseline", *common, path=f"{bin_dir}:{BASELINE_PATH}")', update)
         self.assertEqual(update.count("os.umask(0o077)"), 1)
 
-    def test_recipient_sandbox_hides_cryptography_from_the_candidate_install_only(self):
+    def test_recipient_sandbox_hides_cryptography_from_every_candidate_process(self):
         gates = self.load_recipient_gates()
         with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)
@@ -2036,17 +2040,34 @@ esac
                   patch.object(gates.os, "getuid", return_value=1001),
                   patch.object(gates.subprocess, "run", side_effect=run)):
                 gates.sandbox(scratch, "x86_64", "1.2.3", plan)
+            hidden = scratch / "hidden-cryptography"
+            self.assertEqual([path.name for path in hidden.iterdir()], ["__init__.py"])
+            # The stand-in fails a bare import and a submodule import alike, as a missing package does.
+            (scratch / "site").mkdir()
+            (scratch / "site/cryptography").symlink_to(hidden)
+            for statement in ("import cryptography", "from cryptography import x509",
+                              "import importlib; importlib.import_module('cryptography.x509')"):
+                result = subprocess.run([sys.executable, "-I", "-S", "-c",
+                                         f"import sys; sys.path.insert(0, {str(scratch / 'site')!r}); "
+                                         f"sys.modules.pop('cryptography', None); {statement}"],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, statement)
+                self.assertIn("ModuleNotFoundError: The recipient sandbox hides cryptography", result.stderr)
         tests = [call for call in calls if "--chdir" in call]
         self.assertEqual([Path(call[call.index("-B") + 1]).name for call in tests],
                          ["test-rehearsal-bootstrap.py", "test-baseline-update.py"])
         bootstrap, update = tests
-        self.assertEqual(bootstrap.count("--tmpfs"), 2)
-        self.assertEqual(bootstrap[bootstrap.index(package) - 1], "--tmpfs")
-        self.assertLess(bootstrap.index("/usr"), bootstrap.index(package))
-        self.assertLess(bootstrap.index(package), bootstrap.index("--clearenv"))
-        # Apart from the hidden package, both runs share one sandbox and differ only in the script.
-        split = update.index("--clearenv")
-        self.assertEqual(bootstrap[:-7], [*update[:split], "--tmpfs", package, *update[split:-7]])
+        for command in tests:
+            self.assertEqual(command.count(package), 1 + (command is update))
+            self.assertEqual(command[command.index(package) - 2:command.index(package)], ["--ro-bind", hidden])
+            self.assertLess(command.index("/usr"), command.index(package))
+            self.assertLess(command.index(package), command.index("--clearenv"))
+            self.assertNotIn("--tmpfs", command[command.index("/") + 1:])
+        # Both runs share one sandbox. The update run alone also mounts the real
+        # package where only its baseline child looks, and differs in the script.
+        split = bootstrap.index("--clearenv")
+        self.assertEqual(update[:-7], [*bootstrap[:split], "--ro-bind", package, "/baseline-python/cryptography",
+                                       *bootstrap[split:-7]])
         self.assertEqual(bootstrap[-6:], update[-6:])
 
     def load_recipient_gates(self):

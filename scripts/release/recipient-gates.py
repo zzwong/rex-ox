@@ -73,6 +73,13 @@ def record(env, filename, text):
         print(text, file=stream)
 
 
+# Mounted over the system package so that every candidate process, including
+# a bare `import cryptography`, behaves as if the package were not installed.
+HIDDEN_CRYPTOGRAPHY = ('raise ModuleNotFoundError("The recipient sandbox hides cryptography from the candidate.", '
+                       'name="cryptography")\n')
+BASELINE_PYTHON = "/baseline-python"
+
+
 def cryptography_package():
     """Find the system cryptography package that the baseline installer needs."""
     result = subprocess.run(["/usr/bin/python3", "-I", "-c", "import cryptography, os, sys; "
@@ -91,8 +98,10 @@ def sandbox(scratch, arch, version, plan):
     if baseline.is_symlink() or not baseline.is_dir():
         raise ValueError("Fetch the published baseline tarball and its installer before qualifying.")
     cryptography = cryptography_package()
-    for path in (asset_dir, x86_only, writable):
+    hidden = scratch / "hidden-cryptography"
+    for path in (asset_dir, x86_only, writable, hidden):
         path.mkdir(mode=0o700)
+    (hidden / "__init__.py").write_text(HIDDEN_CRYPTOGRAPHY, encoding="utf-8")
     x86_manifest = inventory.proofs.documents(version)["x86"][0]
     for asset in plan.assets:
         os.link(asset.path, asset_dir / asset.name)
@@ -125,18 +134,18 @@ def sandbox(scratch, arch, version, plan):
         "--ro-bind", INSTALLER, "/release/install-release.sh", "--ro-bind", scratch / "manifests", "/manifests",
         "--ro-bind", scratch / "proofs", "/proofs", "--ro-bind", asset_dir, "/assets",
         "--ro-bind", x86_only, "/x86-only", "--ro-bind", baseline, "/baseline",
-        "--bind", writable, "/var/tmp",
+        "--bind", writable, "/var/tmp", "--ro-bind", hidden, cryptography,
     ]
     command = ["--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin", "--setenv", "LC_ALL", "C",
                "--chdir", "/var/tmp", "--", "/usr/bin/python3", "-I", "-B"]
     # Install the candidate, then update the published baseline to it. Each
     # run uses its own install roots under the same private /var/tmp. Only the
-    # baseline installer may use cryptography: an empty mount replaces the
-    # package for the candidate's own run, and the update script blocks its
-    # import in the candidate's processes.
-    for script, hidden, timeout in (("test-rehearsal-bootstrap.py", ["--tmpfs", cryptography], 600),
-                                    ("test-baseline-update.py", [], 900)):
-        subprocess.run([*isolated, *hidden, *command, f"/scripts/release/{script}", plan.mode, plan.tag, version,
+    # baseline installer may use cryptography: the update script adds the real
+    # package from its own directory to the baseline child's path.
+    for script, extra, timeout in (("test-rehearsal-bootstrap.py", [], 600),
+                                   ("test-baseline-update.py",
+                                    ["--ro-bind", cryptography, f"{BASELINE_PYTHON}/cryptography"], 900)):
+        subprocess.run([*isolated, *extra, *command, f"/scripts/release/{script}", plan.mode, plan.tag, version,
                         plan.commit, arch, str(uid)], check=True, env=bare, stdin=subprocess.DEVNULL, timeout=timeout)
 
 

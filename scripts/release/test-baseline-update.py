@@ -40,6 +40,17 @@ CHILD = [sys.executable, "-I", "-B", __file__, "child"]
 PATH = os.environ.get("PATH", "")
 OFFLINE_PATH = "/usr/bin:/bin"
 BASELINE_PATH = f"{BASELINE / deb_baseline.BASELINE_COSIGN.parent}:{OFFLINE_PATH}"
+# The sandbox hides the system cryptography package from every process and
+# mounts it here. Only the baseline child, whose installer needs it, adds it.
+BASELINE_PYTHON = Path("/baseline-python")
+
+
+def has_cryptography():
+    try:
+        from cryptography import x509  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def baseline_inputs(arch):
@@ -56,11 +67,9 @@ def child(role, mode, rehearsal_tag, version, commit, arch, refuse):
     if role == "baseline":
         tag, _, tar = baseline_inputs(arch)
         installer_path, source, argv = BASELINE / deb_baseline.INSTALLER, BASELINE, [tag]
+        sys.path.insert(0, str(BASELINE_PYTHON))
+        require(has_cryptography(), "The baseline installer needs the system Python cryptography package.")
     else:
-        # The baseline installer needs cryptography. The candidate must work without it.
-        require(not any(name.partition(".")[0] == "cryptography" for name in sys.modules),
-                "The candidate child must start without cryptography.")
-        sys.modules["cryptography"] = None
         tag, tar = f"v{version}", manifest._asset_name("tar", version, arch)
         installer_path, source, argv = bootstrap.INSTALLER, bootstrap.ASSETS, ["--update", tag]
     metadata = manifest.manifest_name(tag[1:], arch)
@@ -124,6 +133,12 @@ def step(case, text):
 def qualify(mode, rehearsal_tag, version, commit, arch, uid):
     require(os.getuid() == os.geteuid() == uid != 0 and {name for _, name in socket.if_nameindex()} == {"lo"},
             "Use an unprivileged sandbox without external network interfaces.")
+    # Every candidate process, including the separate --status, --previous-bin,
+    # --rollback and --confirm runs, uses this same system Python.
+    probe = subprocess.run(["python3", "-I", "-c", "import cryptography"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60, env={"PATH": OFFLINE_PATH, "LC_ALL": "C"})
+    require(not has_cryptography() and probe.returncode != 0 and "ModuleNotFoundError" in probe.stderr,
+            "The candidate must run without cryptography. Hide the system package in the sandbox.")
     old_tag, old_commit, _ = baseline_inputs(arch)
     old, new = old_tag[1:], version
     require(manifest._version_key(new) > manifest._version_key(old), f"The candidate must be newer than {old_tag}.")

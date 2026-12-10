@@ -192,9 +192,10 @@ reviewed full lowercase commit SHA.
    `scripts/release/deb-baseline-v2.json` with that tag's own installer,
    updates it to the candidate with `--update`, rolls back offline,
    checks that the rolled-back version is refused, and confirms a second
-   update in new install roots. Only the baseline installer can load the
-   Python `cryptography` package. The candidate's installer runs without
-   it.
+   update in new install roots. The sandbox mounts a stand-in over the
+   Python `cryptography` package, so every candidate process, including
+   `--status`, `--rollback` and `--confirm`, runs as if it were not
+   installed. Only the baseline installer loads the real package.
    The rehearsal uses a test adapter for its signatures and checks that
    the unmodified production verification rejects them. It cannot
    authenticate a version tag and does not create a release or a draft.
@@ -454,8 +455,9 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    When its Cosign pin differs from the current one, `fetch-tarball`
    downloads and checks the baseline's own build. On and after the
    baseline's `PRODUCTION_EXPIRES`, `fetch-tarball` stops and both
-   recipient jobs fail, so no release can pass. Move the baseline to a
-   release whose trust lasts past the next planned release.
+   recipient jobs fail, so no release can pass. From 60 days before that
+   date, `fetch-tarball` adds a warning to the job summary. Move the
+   baseline to a release whose trust lasts past the next planned release.
 
    In each of `amd64` and
    `arm64`, set `deb` and `deb_sha256` from the Debian manifest's
