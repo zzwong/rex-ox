@@ -49,7 +49,7 @@ const fn titled(
 }
 
 pub(super) const AUTOMATIC_UPDATES_HELP: &str =
-    "Checks GitHub once a day for a newer Rex Ox release. It does not download or install updates.";
+    "Checks GitHub once a day for a newer Rex Ox release. It never downloads or installs an update.";
 pub(super) const LAST_TAB_CLOSING_HELP: &str = "Choose what happens when you close the last tab or its program exits.";
 pub(super) const TAB_ICON_COLOR_HELP: &str = "Show program logos in color. When color is off, use monochrome icons.";
 
