@@ -1338,11 +1338,8 @@ install from known-compromised bytes.
   use them as inputs. Signed-input and signed-release desktop
   qualification on NixOS need a published release. There is no Nix release
   attachment or default pin.
-- The [Arch recipe](../packaging/arch/README.md) needs repinning and local
-  qualification. There is no Arch release attachment or AUR package. The
-  [local Debian wrapper](../packaging/debian/README.md#local-signed-recipe)
-  uses separate OpenSSH inputs, not the public Sigstore bundle. There is
-  no Flatpak release attachment or package repository.
+- The [local Debian wrapper](../packaging/debian/README.md#local-signed-recipe)
+  uses separate OpenSSH inputs, not the public Sigstore bundle.
 
 ## Candidate privacy checklist
 

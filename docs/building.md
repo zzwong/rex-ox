@@ -335,13 +335,6 @@ publishes release assets or replaces qualification on a protected tag.
 To compare build times, dispatch `release-build` on `main` the same day.
 Check the runner hardware in both job summaries before comparing times.
 
-With Freedesktop Platform and SDK 26.08 installed, run
-`python3 -I -B scripts/package-flatpak.py TARBALL SHA256 OUTPUT_DIR` to
-build a local x86-64 Flatpak bundle from a verified tarball. Use the
-SHA-256 from the verified manifest or a trusted local build. The script
-uses the [Flatpak manifest](../packaging/flatpak/io.github.zzwong.RexOx.json).
-The bundle is not a release attachment.
-
 `python3 -I -B scripts/test-release-generations.py` covers split mounts
 when `REX_TEST_DATA_MOUNT` names an empty private directory on a second
 filesystem. Use a private tmpfs of at most 32 MiB there to also test
