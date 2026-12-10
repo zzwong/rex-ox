@@ -7,10 +7,12 @@ with REX_OX_TEST_STATUS_HELPER. The helper reaches the release listing and
 downloads through a loopback stand-in on PORT instead of GitHub. While
 OUT/free-space-bytes exists, the helper's free-space check reads the
 install's free space from it instead of the filesystem, so a lab can
-report a full disk without mounting one. With
---rehearsal, the helper verifies updates with the rehearsal discovery
-profile: the public Sigstore root and the release workflow's
-rehearsal-linux-<digits> tags.
+report a full disk without mounting one. The helper's dpkg ownership query
+reads an empty database in OUT/dpkg, because a host that isn't Debian can
+have dpkg installed with a database the helper refuses to trust. RPM and
+pacman queries use the host's databases. With --rehearsal, the helper
+verifies updates with the rehearsal discovery profile: the public Sigstore
+root and the release workflow's rehearsal-linux-<digits> tags.
 
 `add` packages two clients as a candidate tarball and signs its manifest
 with the disposable authority. `add --broken` makes a candidate whose
@@ -59,7 +61,7 @@ int main(int argc, char **argv) {
 }
 '''
 MAIN = b'sys.modules["release_install_status"].embedded_main'
-FREE_SPACE = '''
+LAB_HOOKS = '''
 _generations = sys.modules["release_generations"]
 _require_space = _generations.Install.require_space
 
@@ -73,6 +75,8 @@ def _lab_require_space(self, needed):
         raise _generations.InsufficientSpace(needed, free, self.bin)
 
 _generations.Install.require_space = _lab_require_space
+_status = sys.modules["release_install_status"]
+_status.PACKAGE_DATABASES["dpkg"] = (_status.Path({dpkg!r}),)
 '''
 CURL = '''#!/bin/sh
 set -eu
@@ -143,7 +147,10 @@ def prepare(args):
                     "--test-status-helper", out / "unrouted-helper.py", out / "installer.sh"], check=True)
     with Recorder(args.port) as transport:
         program = transport.embed_transport((out / "unrouted-helper.py").read_bytes())
-    program = program.replace(MAIN, FREE_SPACE.format(path=str(out / "free-space-bytes")).encode() + MAIN)
+    (out / "dpkg").mkdir()
+    (out / "dpkg/status").touch()
+    hooks = LAB_HOOKS.format(path=str(out / "free-space-bytes"), dpkg=str(out / "dpkg"))
+    program = program.replace(MAIN, hooks.encode() + MAIN)
     (out / "unrouted-helper.py").unlink()
     (out / "status-helper.py").write_bytes(program)
     tools = out / "tools"
