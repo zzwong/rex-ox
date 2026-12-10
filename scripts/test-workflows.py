@@ -814,6 +814,30 @@ def workflow_jobs(text):
     return header, dict(zip(sections[1::2], sections[2::2]))
 
 
+# A key line whose value is a literal or folded block scalar. YAML reads the
+# lines inside such a block as text, without escapes, keys or aliases.
+BLOCK_SCALAR = re.compile(r"""^(\s*)(?:- )?(?:[^#'"\s][^:#]*|"[^"]*"|'[^']*'):\s*[|>][-+0-9]*\s*(?:#.*)?$""")
+# Spellings a text check cannot read the way YAML does: escapes in double-quoted
+# scalars, anchors, aliases, tags and explicit "? " keys.
+YAML_INDIRECTION = re.compile(r"""\\|(?:^\s*(?:- )?|:\s+|[\[,]\s*|(?<![${])\{\s*)[&*!][^\s,\]}]|^\s*(?:- )?\?(?:\s|$)""")
+
+
+def yaml_indirection(text):
+    """Lines outside block scalars that YAML could read differently from their text."""
+    found, block = [], None
+    for number, line in enumerate(text.split("\n"), 1):
+        indent = len(line) - len(line.lstrip(" "))
+        if block is not None and (not line.strip() or indent > block):
+            continue
+        block = None
+        match = BLOCK_SCALAR.match(line)
+        if match:
+            block = len(match.group(1))
+        elif YAML_INDIRECTION.search(line):
+            found.append(f"{number}: {line.strip()}")
+    return found
+
+
 def signing_reach_violations(workflows):
     """Places outside pages.yml's sign-repo job that name an environment, a secret or the signing key."""
     found = []
@@ -853,6 +877,11 @@ class RepoRehearsalTests(unittest.TestCase):
     def test_rehearsal_is_dispatch_only_and_read_only(self):
         header, rehearse, upgrades = self.jobs()
         self.assertIn("\non:\n  workflow_dispatch:\n\npermissions: {}\n", header)
+        # Its own group: sharing github-pages would queue it behind a publication.
+        self.assertIn("\nconcurrency:\n  group: repo-rehearse-${{ github.ref }}\n  cancel-in-progress: true\n",
+                      header)
+        self.assertEqual(header.count("concurrency:"), 1)
+        self.assertNotIn("concurrency", rehearse + upgrades)
         triggers = header.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch"])
         self.assertNotIn("inputs:", triggers)
@@ -911,15 +940,26 @@ class RepoRehearsalTests(unittest.TestCase):
                      "Download the releases to serve"):
             with self.subTest(name):
                 self.assertEqual(self.named(rehearse, name), pages.step(pages_stage, f"name: {name}\n"))
-        # The build step differs only in the certificate it puts on the site.
-        committed = ('          cp -- packaging/repo/rex-ox-archive-key.asc packaging/repo/rex-ox.sources '
-                     'packaging/repo/rex-ox.repo "$site/"\n')
-        throwaway = ('          cp -- "$RUNNER_TEMP/throwaway/rex-ox-archive-key.asc" packaging/repo/rex-ox.sources '
-                     'packaging/repo/rex-ox.repo "$site/"\n')
+        # The build step differs only in these lines: the certificate it puts on
+        # the site, the installer source (a rehearsal has no fallback step) and
+        # the summary heading.
+        differences = (
+            ('          cp -- packaging/repo/rex-ox-archive-key.asc packaging/repo/rex-ox.sources '
+             'packaging/repo/rex-ox.repo "$site/"\n',
+             '          cp -- "$RUNNER_TEMP/throwaway/rex-ox-archive-key.asc" packaging/repo/rex-ox.sources '
+             'packaging/repo/rex-ox.repo "$site/"\n'),
+            ("          INSTALLER_SOURCE: ${{ steps.installer.outputs.fallback_sha || steps.source.outputs.ref }}\n",
+             "          INSTALLER_SOURCE: ${{ steps.source.outputs.ref }}\n"),
+            ("            printf '## Pages deployment for review\\n\\n'\n",
+             "            printf '## Repository rehearsal (nothing is deployed)\\n\\n'\n"),
+        )
         name = "Verify the packages and build the unsigned repository"
         published = pages.step(pages_stage, f"name: {name}\n")
-        self.assertEqual(published.count(committed), 1)
-        self.assertEqual(self.named(rehearse, name), published.replace(committed, throwaway))
+        for pages_line, rehearsal_line in differences:
+            self.assertEqual(published.count(pages_line), 1, pages_line)
+            published = published.replace(pages_line, rehearsal_line)
+        self.assertEqual(self.named(rehearse, name), published)
+        self.assertNotIn("steps.installer", REHEARSE.read_text())
         names = [re.match(r"(?:name: |uses: )(.+)", step).group(1) for step in self.steps(rehearse)]
         self.assertEqual(names, [
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "Find the latest release",
@@ -952,6 +992,39 @@ class RepoRehearsalTests(unittest.TestCase):
         self.assertEqual(uses, {
             "rehearse": [checkout, "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"],
             "upgrades": [checkout, "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"]})
+
+    def test_workflow_files_spell_every_key_and_value_literally(self):
+        files = sorted(path for path in (ROOT / ".github").rglob("*") if path.suffix in (".yml", ".yaml"))
+        self.assertIn(REHEARSE, files)
+        self.assertIn(ROOT / ".github/actions/build-release/action.yml", files)
+        for path in files:
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                self.assertEqual(yaml_indirection(path.read_text()), [])
+
+    def test_escaped_and_aliased_spellings_are_refused(self):
+        spellings = [
+            '    "\\x65nvironment": repo-sign\n', '    "\\u0065nvironment": repo-sign\n',
+            '    "\\U00000065nvironment": repo-sign\n', '    "environ\\x6dent":\n      name: repo-sign\n',
+            '    env:\n      KEY: "${{ \\x73ecrets.REPO_SIGNING_SUBKEY }}"\n',
+            '    env:\n      KEY: "${{ \\u0073ecrets.OTHER }}"\n',
+            '    env:\n      KEY: "${{ \\U00000073ecrets.OTHER }}"\n',
+            '    env:\n      KEY: "${{ secret\\u0073.OTHER }}"\n',
+            '    ? environment\n    : repo-sign\n', '    &key environment: repo-sign\n',
+            '    *key : repo-sign\n', '    environment: !!str repo-sign\n', '    env: {KEY: *key}\n',
+        ]
+        texts = {REHEARSE.name: ("    timeout-minutes: 30\n", REHEARSE.read_text()),
+                 CI.name: (None, CI.read_text())}
+        for name, (anchor, text) in texts.items():
+            anchor = anchor or re.search(r"(?m)^    runs-on: .+\n", text).group()
+            self.assertIn(anchor, text)
+            for added in spellings:
+                with self.subTest(workflow=name, added=added):
+                    self.assertNotEqual(yaml_indirection(text.replace(anchor, anchor + added, 1)), [])
+        # Shell escapes inside a run block are literal text to YAML and stay allowed.
+        block = REHEARSE.read_text().replace("          key=\"$RUNNER_TEMP/throwaway\"\n",
+                                             "          key=\"$RUNNER_TEMP/throwaway\"\n          printf '\\x65\\n'\n")
+        self.assertNotEqual(block, REHEARSE.read_text())
+        self.assertEqual(yaml_indirection(block), [])
 
     def test_only_the_pages_signing_job_names_the_signing_secret_or_environment(self):
         workflows = {path.name: path.read_text() for path in sorted(PUBLIC.iterdir())}

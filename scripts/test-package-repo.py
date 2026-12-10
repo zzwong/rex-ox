@@ -1291,6 +1291,18 @@ class UpgradeHarnessTests(unittest.TestCase):
                     # The refresh after the older generation is served must itself succeed.
                     self.assertTrue(case.steps[1].command.startswith("set -eu\n"))
                     self.assertTrue(case.steps[1].succeed)
+                    # Passing needs only the refresh and an upgrade that keeps the
+                    # candidate. What the client did with the older index is a note.
+                    self.assertEqual(case.steps[1].output, upgrades.installed(options["version_new"]))
+                    self.assertTrue(case.steps[1].notes)
+                    self.assertNotIn("would downgrade", case.steps[1].output)
+
+    def test_unsigned_reason_is_not_the_bad_signature_reason(self):
+        missing = "E: The repository 'http://127.0.0.1:8123/apt stable Release' is not signed."
+        refused = "E: The repository 'http://127.0.0.1:8123/apt stable InRelease' is not signed."
+        self.assertRegex(missing, upgrades.APT_UNSIGNED)
+        self.assertNotRegex(refused, upgrades.APT_UNSIGNED)
+        self.assertNotRegex(refused, upgrades.DNF_UNSIGNED)
 
     def test_steps_check_exit_status_output_and_requests(self):
         step = upgrades.Step({"tree": "new"}, "true", False, r"Hash Sum mismatch", r"^GET /redirected/\S+ 200$")
@@ -1302,12 +1314,14 @@ class UpgradeHarnessTests(unittest.TestCase):
         self.assertEqual(upgrades.check_step(step._replace(succeed=True), 1, "", log), "exited 1")
         self.assertEqual(upgrades.check_step(step, None, "timed out after 9 seconds", log), "timed out after 9 seconds")
         table = upgrades.format_table({("install", "debian-13"): "pass", ("future", "debian-13"): "FAIL"},
-                                      ["debian-13", "fedora-44"])
+                                      ["debian-13", "fedora-44"], [("install", "debian-13", "synthetic note")])
         self.assertEqual(table.splitlines(), [
             "| case                        | debian-13 | fedora-44 |",
             "| --------------------------- | --------- | --------- |",
-            "| fresh enrolment and install | pass      | n/a       |",
-            "| Release Date in the future  | FAIL      | n/a       |"])
+            "| fresh enrolment and install | pass*     | n/a       |",
+            "| Release Date in the future  | FAIL      | n/a       |",
+            "",
+            "* debian-13 install: synthetic note"])
 
 
 if __name__ == "__main__":

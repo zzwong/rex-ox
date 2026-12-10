@@ -536,6 +536,9 @@ dispatch it. Any branch works, so you can rehearse a change to
 gh workflow run repo-rehearse.yml --repo zzwong/rex-ox --ref main
 ```
 
+A new dispatch on the same branch cancels a rehearsal that is still
+running. Rehearsals never wait for, or hold up, a Pages publication.
+
 The `rehearse` job selects and downloads the same releases as `stage`,
 verifies them with pinned Cosign and builds the `apt/` and `rpm/` trees.
 `scripts/test-workflows.py` requires those steps to match `pages.yml`
@@ -543,6 +546,11 @@ line for line, except that the site gets the throwaway certificate. The
 job then signs `Release` and both `repomd.xml` files with
 `sign-repo.py --test-key`, deletes the secret subkey and verifies the
 signatures on the site.
+
+`sign-repo.py verify` can refuse a valid `InRelease` that a differently
+patched GnuPG build signed, because builds disagree on whether the
+extracted text keeps its trailing newline. Signing and verifying on one
+machine, as both workflows do, avoids this.
 
 The workflow cannot reach `repo-sign` or `REPO_SIGNING_SUBKEY`. It has
 no `environment:`, names no secret, and both jobs have only
@@ -603,11 +611,14 @@ The cases check that:
   both clients follow it and install, and they refuse an edited package
   at the redirect target.
 - `apt` refuses a `Release` dated a year ahead.
-- After the client has seen 9.2.0, serving the older, correctly signed
-  generation does not downgrade it. The repository has no `Valid-Until`,
-  so neither client refuses the older index. `apt` keeps its newer
-  index without an error. `dnf` accepts the older metadata and
-  `dnf upgrade` keeps 9.2.0, but `dnf distro-sync` would downgrade.
+- After the client has seen 9.2.0, the server returns the older,
+  correctly signed generation. The case passes when `apt-get update` or
+  `dnf makecache` succeeds and `apt-get upgrade` or `dnf upgrade` keeps
+  9.2.0 installed. The repository has no `Valid-Until`, so neither client
+  refuses the older index. What each client does with it appears as a note
+  under the table: `apt` keeps its newer index, while `dnf` accepts the
+  older metadata, and `dnf distro-sync` would downgrade to 9.1.0. A
+  client that starts refusing the older index still passes.
 
 Fedora sets `skip_if_unavailable=True`, which lets `dnf makecache` skip
 a repository it cannot verify and exit 0. Every `dnf` command in the

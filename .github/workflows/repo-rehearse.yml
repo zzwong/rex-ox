@@ -8,6 +8,12 @@ on:
 
 permissions: {}
 
+# A newer dispatch on the same ref supersedes a running rehearsal. Nothing it
+# makes outlives the run except the five-day artifact, so cancelling is safe.
+concurrency:
+  group: repo-rehearse-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rehearse:
     name: Build and sign with a throwaway key
@@ -114,7 +120,7 @@ jobs:
         shell: bash
         env:
           STAGED_RELEASE: ${{ steps.source.outputs.release }}
-          INSTALLER_SOURCE: ${{ steps.installer.outputs.fallback_sha || steps.source.outputs.ref }}
+          INSTALLER_SOURCE: ${{ steps.source.outputs.ref }}
           FINGERPRINT: ${{ steps.key.outputs.fingerprint }}
         run: |
           work="$RUNNER_TEMP/repo"
@@ -144,7 +150,7 @@ jobs:
           installer=$(sha256sum -- "$site/install.sh")
           # shellcheck disable=SC2016
           {
-            printf '## Pages deployment for review\n\n'
+            printf '## Repository rehearsal (nothing is deployed)\n\n'
             printf -- '- Installer: `scripts/install.sh` from `%s`, SHA-256 `%s`\n' "$INSTALLER_SOURCE" "${installer%% *}"
             printf -- '- Latest release: %s. The repository serves no release newer than it.\n' "${STAGED_RELEASE#*:}"
             printf -- '- Archive key fingerprint: `%s`\n\n' "$FINGERPRINT"

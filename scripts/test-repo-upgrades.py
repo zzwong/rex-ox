@@ -311,6 +311,7 @@ class Step(NamedTuple):
     succeed: bool
     output: str = ""     # regex the command output must match
     requests: str = ""   # regex one logged request ("GET /path 200") must match
+    notes: tuple = ()    # (regex, text): text is reported when the output matches; never a failure
 
 
 class Case(NamedTuple):
@@ -333,7 +334,10 @@ DNF_VERSION = "rpm -q --qf 'installed %{VERSION}-%{RELEASE}\\n' rex-ox"
 # Failure reasons for apt 2.7 with gpgv, apt 3.0 with sqv, and dnf5.
 APT_SIGNATURE = (r"NO_PUBKEY|BADSIG|signatures? (were|was) invalid|public key is not available"
                  r"|Missing key|[Bb]ad signature|Message has been manipulated")
-APT_UNSIGNED = r"is not signed"
+# apt 3.0.4 and 2.8.4 print "The repository '... stable InRelease' is not signed."
+# after a bad or unverifiable signature as well; only a missing signature
+# leaves apt reading Release.
+APT_UNSIGNED = r"The repository '[^']* Release' is not signed\."
 APT_HASH = r"Hash Sum mismatch|[Hh]ashes do not match"
 APT_FUTURE = r"not valid yet"
 APT_NOT_FOUND = r"404\s+Not Found"
@@ -384,12 +388,14 @@ def cases(family, *, version_old, version_new, trees, mirrors, assets):
         upgrade = f"{APT_UPDATE}\nDEBIAN_FRONTEND=noninteractive {APT} upgrade -y\n{APT_VERSION}"
         signature, unsigned, digest, not_found = APT_SIGNATURE, APT_UNSIGNED, APT_HASH, APT_NOT_FOUND
         packages, signed_tree, index_tree = "/apt/pool/*.deb", "tampered-release", "tampered-packages"
+        unsigned_request = r"^GET /apt/dists/stable/Release\.gpg 404$"
     else:
         enrol, update = dnf_enrol, f"{DNF} makecache --refresh"
         install = f"{DNF} install rex-ox\n{DNF_VERSION}"
         upgrade = f"{DNF} --refresh upgrade rex-ox\n{DNF_VERSION}"
         signature, unsigned, digest, not_found = DNF_SIGNATURE, DNF_UNSIGNED, DNF_CHECKSUM, DNF_NOT_FOUND
         packages, signed_tree, index_tree = f"{RELEASES}*.rpm", "tampered-repomd", "tampered-primary"
+        unsigned_request = r"^GET /rpm/[^/]+/repodata/repomd\.xml\.asc 404$"
     new = serve("new")
     result = [Case("install", (Step(serve("old" if version_old else "new"), f"{enrolled()}\n{install}", True,
                                     installed(version_old or version_new)),))]
@@ -401,28 +407,31 @@ def cases(family, *, version_old, version_new, trees, mirrors, assets):
         Case("wrong-key", (Step(new, enrolled("other"), False, signature),)),
         Case("tampered-signed", (Step(serve(signed_tree), enrolled(), False, signature),)),
         Case("tampered-index", (Step(serve(index_tree), enrolled(), False, digest),)),
-        Case("unsigned", (Step(serve("unsigned"), enrolled(), False, unsigned),)),
+        Case("unsigned", (Step(serve("unsigned"), enrolled(), False, unsigned, requests=unsigned_request),)),
     ]
     if version_old:
         # The previous, correctly signed generation, served after the client
-        # saw the candidate. The refresh must succeed: neither client refuses it.
+        # saw the candidate. Asserted: the refresh succeeds and an upgrade
+        # keeps the candidate. What each client did with the older index is
+        # reported as a note, so a client that starts refusing it still passes.
         if family == "apt":
-            replay = (f"set -eu\n{update}\n{APT} -s upgrade\n{APT_VERSION}\n"
+            replay = (f"set -eu\n{update}\nDEBIAN_FRONTEND=noninteractive {APT} upgrade -y\n{APT_VERSION}\n"
                       "apt-cache madison rex-ox | sed 's/^/listed /'")
-            listed = rf"(?m:^listed\s+rex-ox \|\s+{re.escape(version_new)} \|)"
             fetched = r"^GET /apt/dists/stable/InRelease 200$"
+            notes = ((rf"(?m:^listed\s+rex-ox \|\s+{re.escape(version_new)} \|)",
+                      f"apt kept the newer index: {version_new} is still listed"),)
         else:
-            # dnf accepts the older metadata. upgrade keeps the candidate;
-            # distro-sync would downgrade, so it only reports here.
             replay = (f"set -eu\n{update}\n{DNF} upgrade rex-ox\n{DNF_VERSION}\n"
                       f"dnf {DNF_OPTIONS} repoquery --available --qf 'listed %{{version}}-%{{release}}\\n' rex-ox\n"
                       f"dnf {DNF_OPTIONS} --assumeno distro-sync rex-ox "
                       "| sed -n 's/^ *Downgrading:.*/would downgrade/p'")
-            listed = rf"(?m:^listed {re.escape(version_old)}$)[\s\S]*(?m:^would downgrade$)"
             fetched = r"^GET /rpm/[^/]+/repodata/repomd\.xml 200$"
+            notes = ((rf"(?m:^listed {re.escape(version_old)}$)",
+                      f"dnf accepted the older metadata: only {version_old} is listed"),
+                     (r"(?m:^would downgrade$)", f"dnf distro-sync would downgrade to {version_old}"))
         result.append(Case("replay", (
             Step(new, f"{enrolled()}\n{install}", True, installed(version_new)),
-            Step(serve("old"), replay, True, rf"{installed(version_new)}[\s\S]*{listed}", requests=fetched))))
+            Step(serve("old"), replay, True, installed(version_new), requests=fetched, notes=notes))))
     if "future" in trees and family == "apt":
         result.append(Case("future", (Step(serve("future"), enrolled(), False, APT_FUTURE),)))
     if family == "apt" or assets:
@@ -448,7 +457,7 @@ CASE_LABELS = {
     "tampered-signed": "edited InRelease or repomd.xml",
     "tampered-index": "edited Packages or primary.xml",
     "unsigned": "signature missing",
-    "replay": "older generation replayed",
+    "replay": "older generation replayed: upgrade keeps candidate",
     "future": "Release Date in the future",
     "missing-package": "package answers 404",
     "edited-package": "package bytes edited",
@@ -457,14 +466,22 @@ CASE_LABELS = {
 }
 
 
-def format_table(results, distros):
-    """results maps (case, distro) to an outcome; a pair with no result is n/a."""
-    rows = [["case", *distros]] + [[label, *(results.get((case, distro), "n/a") for distro in distros)]
-                                   for case, label in CASE_LABELS.items()
-                                   if any((case, distro) in results for distro in distros)]
+def format_table(results, distros, notes=()):
+    """results maps (case, distro) to an outcome; a pair with no result is n/a.
+
+    notes lists (case, distro, text). A noted cell gets an asterisk, and the
+    notes follow the table. They describe behaviour; they are not results.
+    """
+    noted = {(case, distro) for case, distro, _ in notes}
+    rows = [["case", *distros]] + [
+        [label, *(results.get((case, distro), "n/a") + ("*" if (case, distro) in noted else "") for distro in distros)]
+        for case, label in CASE_LABELS.items() if any((case, distro) in results for distro in distros)]
     widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
     lines = ["| " + " | ".join(cell.ljust(width) for cell, width in zip(row, widths)) + " |" for row in rows]
     lines.insert(1, "| " + " | ".join("-" * width for width in widths) + " |")
+    if notes:
+        lines.append("")
+        lines += [f"* {distro} {case}: {text}" for case, distro, text in notes]
     return "\n".join(lines)
 
 
@@ -644,7 +661,8 @@ def build_in_container(podman, out, base_url):
 
 
 def run_case(podman, server, image, distro, case, trees, client, log, timeout):
-    transcript, outcome = [], None
+    """Run a case in a new container and return (why it failed or None, notes)."""
+    transcript, outcome, notes = [], None, []
     with podman.container(image, mounts=[(client, "/harness")]) as name:
         _, output = podman.exec(name, '. /etc/os-release; echo "$ID:$VERSION_ID"', 60)
         if output.strip() != OS_RELEASE[distro]:
@@ -657,11 +675,12 @@ def run_case(podman, server, image, distro, case, trees, client, log, timeout):
             transcript.append(f"## step {number}: serve {step.serve}\n$ {step.command}\n{output}\n[exit {status}]\n"
                               + "".join(f"  {method} {path} {code}\n" for method, path, code in requests))
             outcome = check_step(step, status, output, requests)
+            notes += [text for pattern, text in step.notes if re.search(pattern, output)]
             if outcome is not None:
                 outcome = f"step {number} {outcome}"
                 break
     log.write_text("\n".join(transcript))
-    return outcome
+    return outcome, notes
 
 
 def run_matrix(args, work):
@@ -670,7 +689,7 @@ def run_matrix(args, work):
         raise RuntimeError("Run on x86-64 or AArch64 Linux.")
     podman = Podman(args.podman, arch)
     build = load("build_repo", SCRIPTS / "repo" / "build-repo.py")
-    results, failures = {}, []
+    results, failures, notes = {}, [], []
     logs = work / "logs"
     logs.mkdir()
     with RepoServer() as server:
@@ -709,12 +728,13 @@ def run_matrix(args, work):
             for case in cases(family, version_old=version_old, version_new=version_new, trees=trees,
                               mirrors=bool(args.tree), assets=assets):
                 log = logs / f"{distro}-{case.name}.log"
-                outcome = run_case(podman, server, image, distro, case, trees, client, log, args.timeout)
+                outcome, noted = run_case(podman, server, image, distro, case, trees, client, log, args.timeout)
                 results[case.name, distro] = "pass" if outcome is None else "FAIL"
+                notes += [(case.name, distro, text) for text in noted]
                 print(f"{distro:13} {case.name:16} {outcome or 'pass'}", flush=True)
                 if outcome is not None:
                     failures.append(f"{distro} {case.name}: {outcome} (log: {log})")
-    return mode, arch, results, failures
+    return mode, arch, results, failures, notes
 
 
 def main():
@@ -738,12 +758,12 @@ def main():
     keep = args.keep
     try:
         try:
-            mode, arch, results, failures = run_matrix(args, work)
+            mode, arch, results, failures, notes = run_matrix(args, work)
         except (OSError, ValueError, KeyError, RuntimeError, ElementTree.ParseError,
                 subprocess.SubprocessError) as error:
             print(f"test-repo-upgrades: {error}", file=sys.stderr)
             sys.exit(2)
-        report = f"{mode} repository, {arch}\n\n{format_table(results, args.distro)}\n"
+        report = f"{mode} repository, {arch}\n\n{format_table(results, args.distro, notes)}\n"
         print("\n" + report)
         if args.results:
             args.results.write_text(report + "".join(f"\nFAIL {line}" for line in failures) + "\n")
