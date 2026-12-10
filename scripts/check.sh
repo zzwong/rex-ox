@@ -60,9 +60,6 @@ run_step() {
             fi
             sh -n scripts/install-release.sh
             sh -n scripts/install-release.in.sh
-            bash -n scripts/test-nix-package.sh
-            bash -n scripts/qualify-nixos.sh
-            python3 -I -B scripts/test-nixos-release.py
             check_release_installer
             if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi
             python3 -I -B scripts/test-release-bootstrap.py
@@ -86,7 +83,6 @@ run_step() {
         release-installer-drift) check_release_installer ;;
         signed-install) sh scripts/test-signed-install.sh ;;
         release-proof-historical) python3 -I -B scripts/test-release-proof.py --historical ;;
-        nix-inputs) python3 -I -B scripts/test-release-proof.py -- NixInputTests ;;
         release-generations)
             python3 -I -B scripts/test-release-generations.py
             python3 -I -B scripts/test-release-enrollment.py

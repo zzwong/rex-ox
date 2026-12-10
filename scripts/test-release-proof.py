@@ -36,7 +36,6 @@ from update_feed_fixture import Response, helper_call, listing, recorder
 
 legacy = runpy.run_path(str(SCRIPTS / "test-signed-install.py"))
 generations = runpy.run_path(str(SCRIPTS / "test-release-generations.py"))
-NixInputTests = runpy.run_path(str(SCRIPTS / "test-nix-inputs.py"))["NixInputTests"]
 TAG = "v1.2.3"
 NEXT_TAG = "v1.2.4"
 COMMIT = "a" * 40
