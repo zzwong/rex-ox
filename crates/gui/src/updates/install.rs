@@ -41,6 +41,8 @@ const INSTALL_LIMIT: Duration = Duration::from_secs(2 * 60 * 60 + 2 * 300);
 const RESTORE: &str = ".rex-ox-releases-v1/recovery-v1.sh";
 const INSTALLER: &str = "install-release.sh";
 pub(super) const SYSTEM_UPDATER: &str = "Update Rex Ox with your system updater or package manager.";
+/// The helper found the install locked by another writer, such as `install-release.sh --update`.
+pub(super) const UPDATE_RUNNING: &str = "Another update is running. Try again when it finishes.";
 // The recovery scripts the v1.1.0 and v1.2.0 installers wrote refuse a store
 // that a newer release updated.
 const LEGACY_RECOVERY: [&str; 2] = [

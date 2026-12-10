@@ -369,6 +369,8 @@ def _glibc_compatible(required):
 def check(fd, expected, *, retain_for_publication=None, **inputs):
     """Check from the last local identity, then compare under fresh shared locks."""
     prior = inspect(fd, **inputs)
+    if prior["reason"] == "install_busy":
+        return {"status": prior, "result": {"kind": "busy"}}
     if not prior["capabilities"]["update"]:
         return {"status": prior, "result": {"kind": "ineligible"}}
     if not same_record(prior["identity"], expected):
@@ -414,5 +416,5 @@ def check(fd, expected, *, retain_for_publication=None, **inputs):
     latest = inspect(fd, **inputs, compare_release=compare if release is not None else None,
                      capture_publication=capture if release is not None and retain_for_publication is not None else None)
     if not matches(latest):
-        result = {"kind": "changed"}
+        result = {"kind": "busy" if latest["reason"] == "install_busy" else "changed"}
     return {"status": latest, "result": result}

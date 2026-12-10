@@ -735,6 +735,18 @@ _verify.SNAPSHOT_BASE = _fixture["snapshots"]
 _verify.COSIGN_SHA256 = {_platform.machine(): _fixture["cosign_sha256"]}
 _status.FLATPAK_INFO = _status.Path(_fixture["root"]) / "no-flatpak-info"
 _status.ownership.PACKAGE_QUERIES = ()
+if _fixture["noexec"]:
+    import os as _os
+
+    _statvfs = _os.statvfs
+
+    def _noexec_scratch(path):
+        info = _statvfs(path)
+        if _os.fspath(path) != _fixture["snapshots"]:
+            return info
+        return type("statvfs", (), {"f_flag": info.f_flag | _os.ST_NOEXEC})
+
+    _os.statvfs = _noexec_scratch
 
 
 class _Clock:
@@ -839,12 +851,12 @@ class InAppUpdateTests(ProductionStore):
         self.children = self.root / "helper-children"
 
     def program(self, *, today=(2026, 12, 1), kill_after=None, refuse_check=False, free_bytes=None,
-                full_download=False, verify_margin=None, undeletable=False):
+                full_download=False, verify_margin=None, undeletable=False, noexec=False):
         fixture = {"snapshots": str(self.snapshots), "cosign_sha256": self.env["REX_TEST_COSIGN_SHA256"],
                    "root": str(self.root), "today": today, "children": str(self.children),
                    "key": self.key.hex(), "kill_after": kill_after, "refuse_check": refuse_check,
                    "free_bytes": free_bytes, "full_download": full_download, "verify_margin": verify_margin,
-                   "undeletable": undeletable}
+                   "undeletable": undeletable, "noexec": noexec}
         program = self.server.embed_transport(status_program(production_inputs()))
         marker = b'sys.modules["release_install_status"].embedded_main'
         hooks = HELPER_HOOKS.replace("@FIXTURE@", repr(json.dumps(fixture)))
@@ -993,6 +1005,15 @@ class InAppUpdateTests(ProductionStore):
             self.publish(version)
             self.assertEqual(self.install_in_app(version, image)["kind"], "installed")
             image = self.image((self.bin / "rex-gui").resolve())
+            if version == LAST:
+                # A stopped writer's scratch goes too, but every admission keeps its snapshots.
+                scratch = [f"plan-{'1' * 32}", f".enroll-{'2' * 32}", f".origin-{'3' * 32}", f"origin-{'4' * 32}"]
+                for name in scratch[:2]:
+                    (self.store / name).write_bytes(b"{}")
+                for name in scratch[2:]:
+                    (self.store / name).mkdir(mode=0o700)
+                    (self.store / name / enrollment.ORIGIN_MANIFEST).write_bytes(b"{}")
+                    (self.store / name).chmod(0o500)
             reply = self.select("--confirm", image)
             self.assert_status(reply["status"], "discovery_ready", running=version, selected=version, pending="none",
                                update=True)
@@ -1003,10 +1024,63 @@ class InAppUpdateTests(ProductionStore):
         kinds = [path.name.split("-")[0] for path in self.store.iterdir()]
         self.assertEqual({kind: kinds.count(kind) for kind in ("view", "ready", "admitted", "floor", "origin")},
                          {"view": 2, "ready": 1, "admitted": 4, "floor": 4, "origin": 4})
+        self.assertFalse([name for name in scratch if os.path.lexists(self.store / name)])
+        for path in self.store.glob("origin-*"):
+            self.assertTrue((self.store / enrollment.admission_name(path.name.removeprefix("origin-"))).exists())
         self.assertIn(f"Switched back to Rex Ox {LATER}", self.run_installer("--rollback").stdout)
         self.assert_clients(LATER)
         self.floor_after_rollback(LAST)
         self.assert_no_store_script()
+
+    def linked_home(self):
+        """Reach HOME through a symlink, as /home to /var/home does, and return its real path."""
+        real = self.root / "var-home" / "user"
+        real.mkdir(parents=True)
+        (self.root / "linked").symlink_to(real.parent)
+        self.home = self.root / "linked" / "user"
+        self.env["HOME"] = str(self.home)
+        return real
+
+    def test_a_symlink_above_home_does_not_stop_an_in_app_update(self):
+        self.linked_home()
+        self.install()
+        self.publish(NEXT)
+        self.assertEqual(self.install_in_app(NEXT)["kind"], "installed")
+        reply = self.select("--confirm", self.image((self.bin / "rex-gui").resolve()))
+        self.assert_status(reply["status"], "discovery_ready", running=NEXT, selected=NEXT, pending="none",
+                           update=True)
+
+    def test_an_update_another_installer_holds_is_busy(self):
+        real = self.linked_home()
+        self.install()
+        self.publish(NEXT)
+        self.serve()
+        image = self.image()
+        status, reply = self.check(image)
+        self.assertEqual(reply["result"]["kind"], "available", reply)
+        request = {"identity": status["identity"], "offer": reply["result"]["offer"],
+                   "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        before = self.tree()
+        # install-release.sh locks the home directory HOME resolves to, then each root.
+        for locked in (real, self.bin):
+            with self.subTest(locked=locked.name):
+                fd = os.open(locked, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    self.assertEqual(self.call(image, apply=request), {"kind": "busy"})
+                    self.assertEqual(self.call(image, select={"identity": status["identity"], "action": "--confirm"}),
+                                     {"kind": "busy"})
+                finally:
+                    os.close(fd)
+        self.assertEqual(self.tree(), before)
+        fd = os.open(self.bin, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            reply = self.call(image, expected=status["identity"])
+        finally:
+            os.close(fd)
+        self.assertEqual((reply["status"]["reason"], reply["result"]), ("install_busy", {"kind": "busy"}))
+        self.assertEqual(self.call(image, apply=request)["kind"], "installed")
 
     def test_keep_this_version_succeeds_when_old_files_cannot_be_deleted(self):
         self.install()
@@ -1211,6 +1285,19 @@ class InAppUpdateTests(ProductionStore):
         self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_unavailable", False))
         self.assertIn("Cosign 3.1.6", status["guidance"])
         self.assertEqual(reply["result"]["kind"], "ineligible")
+        self.assertEqual(self.fetched(), [])
+        self.assertEqual(self.tree(), before)
+
+    def test_a_noexec_scratch_directory_is_reported_before_any_request(self):
+        self.install()
+        self.publish(NEXT)
+        self.serve()
+        before = self.tree()
+        image = self.image()
+        status = self.call(image, program=self.program(noexec=True))
+        self.assertEqual((status["reason"], status["capabilities"]["update"]), ("discovery_unavailable", False))
+        self.assertIn("mounted noexec", status["guidance"])
+        self.assertEqual(self.call(image)["reason"], "discovery_ready")
         self.assertEqual(self.fetched(), [])
         self.assertEqual(self.tree(), before)
 

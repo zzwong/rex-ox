@@ -4,6 +4,7 @@
 import ast
 from copy import deepcopy
 from dataclasses import replace
+from datetime import date, datetime
 import errno
 import fcntl
 from hashlib import sha256
@@ -151,6 +152,24 @@ class EmbeddedHelperTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "policy is invalid"):
             trust.discovery_policy_identity(replace(approved, policy=other))
 
+    def test_policy_expiry_reads_as_a_newer_release(self):
+        import release_discovery_trust as trust
+
+        inputs = production_inputs()
+        approved = trust.production_discovery_trust(inputs["discovery-policy.json"], inputs["discovery-root.json"])
+        expires = date.fromisoformat(json.loads(approved.policy)["expires"])
+
+        class Expired:
+            @staticmethod
+            def now(tz):
+                return datetime(expires.year, expires.month, expires.day, tzinfo=tz)
+
+        # Every copy of this release shows this in About after the date, so
+        # it says what to do instead of whom to ask.
+        with patch.object(trust, "datetime", Expired), self.assertRaises(ValueError) as expired:
+            trust.discovery_policy_identity(approved)
+        self.assertEqual(str(expired.exception), "This copy's update policy has expired. "
+                                                 "Download a newer release of Rex Ox from its releases page.")
 
     def test_helper_checks_the_rendered_production_pins_at_startup(self):
         from release_install_status import embedded_trust
@@ -591,7 +610,17 @@ class LocalGateTests(unittest.TestCase):
                 with self.subTest(reason=reason, identity_present=identity is not None):
                     reply = self.check_state(False, reason, identity)
                     self.assertEqual(self.server.requests, [])
-                    self.assertEqual(reply["result"]["kind"], "ineligible")
+                    # Another installer's locks are a wait, not a refusal.
+                    self.assertEqual(reply["result"]["kind"], "busy" if reason == "install_busy" else "ineligible")
+
+    def test_an_installer_that_starts_during_the_check_is_busy(self):
+        self.server.requests.clear()
+        with patch.object(feed, "inspect", side_effect=[
+            {"capabilities": {"update": True}, "reason": "fixture_discovery_ready", "identity": self.expected},
+            {"capabilities": {"update": False}, "reason": "install_busy", "identity": None},
+        ]), patch.object(feed, "verify_discovered_release", side_effect=ValueError("fixture proof")):
+            reply = feed.check(3, self.expected, discovery_trust=None)
+        self.assertEqual(reply["result"], {"kind": "busy"})
 
     def test_eligible_unchanged_identity_reaches_the_recorded_metadata_only(self):
         reply = self.check_state(True, "fixture_discovery_ready", self.expected)
@@ -1183,7 +1212,7 @@ _writer.require_expected = settle
         root = os.open(self.f.bin, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.assertEqual(self.apply(request), {"kind": "failed"})
+            self.assertEqual(self.apply(request), {"kind": "busy"})
         finally:
             os.close(root)
         self.assertEqual(self.server.requests, [])
@@ -1391,14 +1420,14 @@ _os.fsync = fail_selector_directory_flush
         self.assertEqual(self.f.tree(), before)
         return reply
 
-    def assert_no_release_requests(self, reason, **kwargs):
+    def assert_no_release_requests(self, reason, *, result="ineligible", **kwargs):
         self.server.requests.clear()
         before = self.f.tree()
         reply = self.call(self.before, **kwargs)
         self.assertEqual(self.server.requests, [], reply)
         self.assertEqual(reply["status"]["reason"], reason, reply)
         self.assertFalse(reply["status"]["capabilities"]["update"], reply)
-        self.assertEqual(reply["result"]["kind"], "ineligible", reply)
+        self.assertEqual(reply["result"]["kind"], result, reply)
         self.assertIsNone(reply["publish_by_ns"], reply)
         self.assertEqual(self.f.tree(), before)
         return reply
@@ -1459,7 +1488,7 @@ _os.fsync = fail_selector_directory_flush
                 fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    reply = self.assert_no_release_requests("install_busy")
+                    reply = self.assert_no_release_requests("install_busy", result="busy")
                     self.assertEqual(reply["status"]["pending"], "busy")
                 finally:
                     os.close(fd)

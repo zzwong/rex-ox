@@ -46,8 +46,13 @@ def install_roots(expected):
 @contextmanager
 def writer(expected):
     bin_dir, data_dir = install_roots(expected)
-    home = Path.home()
-    if not home.is_absolute() or home == Path("/"):
+    try:
+        # install-release.sh locks HOME with its symlinks resolved, so lock
+        # the same directory. The roots are still opened without following any.
+        home = Path.home().resolve(strict=True)
+    except (OSError, RuntimeError, KeyError) as error:
+        raise Stop("changed") from error
+    if home == Path("/"):
         raise Stop("changed")
     install = generations.Install(bin_dir, data_dir)
     # A publisher may still be releasing locks after the GUI acknowledged
@@ -61,9 +66,11 @@ def writer(expected):
                 fcntl.flock(home_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 descriptors = stack.enter_context(root_descriptors(bin_dir, data_dir, exclusive=True, home_fd=home_fd))
             except (ValueError, BlockingIOError) as error:
-                if (not isinstance(error, BlockingIOError) and not isinstance(error.__cause__, BlockingIOError)
-                        or time.monotonic() >= deadline):
+                if not isinstance(error, BlockingIOError) and not isinstance(error.__cause__, BlockingIOError):
                     raise
+                if time.monotonic() >= deadline:
+                    # Another writer, such as install-release.sh --update, holds the locks.
+                    raise Stop("busy") from error
             else:
                 roots = {name: file_id(os.fstat(fd)) for name, fd in descriptors.items()}
                 if not generations.same_record(roots, expected["roots"]):

@@ -2,6 +2,7 @@
 """Report JSON install status for an inherited, open rex-gui executable."""
 
 import argparse
+from collections import Counter
 import configparser
 from contextlib import ExitStack, contextmanager, nullcontext
 import fcntl
@@ -138,9 +139,8 @@ def nix_owns(path):
     raise Refusal("nix_registration_unavailable")
 
 
-def no_package(manager, path, result):
+def absent_lines(manager, path):
     name = os.fsencode(path)
-    lines = [line for line in (result.stdout + result.stderr).splitlines() if line]
     expected = {
         "dpkg": b"dpkg-query: no path found matching pattern " + name,
         "rpm": b"file " + name + b" is not owned by any package",
@@ -150,7 +150,31 @@ def no_package(manager, path, result):
     if manager == "rpm":
         # RPM also uses this exact diagnostic for absent paths with no owner.
         absent.append(b"error: file " + name + b": No such file or directory")
-    return result.returncode == 1 and len(lines) == 1 and lines[0] in absent
+    return absent
+
+
+def output_lines(result):
+    return [line for stream in (result.stdout, result.stderr) for line in stream.splitlines() if line]
+
+
+def no_package(manager, path, result):
+    lines = output_lines(result)
+    return result.returncode == 1 and len(lines) == 1 and lines[0] in absent_lines(manager, path)
+
+
+def none_owned(manager, paths, result):
+    """Accept only one no-owner diagnostic per path. Anything else needs a query per path."""
+    # RPM and pacman exit with the number of paths they could not match.
+    lines = output_lines(result)
+    if result.returncode <= 0 or len(lines) != len(paths):
+        return False
+    remaining = Counter(lines)
+    for path in paths:
+        line = next((line for line in absent_lines(manager, path) if remaining[line]), None)
+        if line is None:
+            return False
+        remaining[line] -= 1
+    return True
 
 
 def run_tool(executable, *args, tool_path):
@@ -247,13 +271,16 @@ class PackageQueries:
                 raise Refusal("package_database_unavailable") from error
             self.commands.append((manager, (*command, *options, flag, "--")))
 
+    @staticmethod
+    def require_literal(manager, path):
+        if any(c in str(path) for c in "\n\r") or (manager == "dpkg" and any(c in str(path) for c in "[]*?\\")):
+            raise Refusal("package_database_unavailable")
+
     def owner(self, path):
         if path not in self.owners:
             found = []
             for manager, command in self.commands:
-                if any(c in str(path) for c in "\n\r") or (
-                        manager == "dpkg" and any(c in str(path) for c in "[]*?\\")):
-                    raise Refusal("package_database_unavailable")
+                self.require_literal(manager, path)
                 try:
                     result = run_tool(*command, path, tool_path=PACKAGE_TOOL_PATH)
                 except (OSError, subprocess.TimeoutExpired) as error:
@@ -269,7 +296,29 @@ class PackageQueries:
             self.owners[path] = found[0] if found else None
         return self.owners[path]
 
+    def prefetch(self, paths):
+        """Record paths as unowned with one query per database when none has an owner.
+
+        A store has dozens of files, and each query starts the package tool.
+        Any other answer leaves the paths to owner(), which names the owner.
+        """
+        paths = [path for path in dict.fromkeys(paths) if path not in self.owners]
+        if len(paths) < 2:
+            return
+        for manager, command in self.commands:
+            for path in paths:
+                self.require_literal(manager, path)
+            try:
+                result = run_tool(*command, *paths, tool_path=PACKAGE_TOOL_PATH)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise Refusal("package_database_unavailable") from error
+            if not none_owned(manager, paths, result):
+                return
+        self.owners.update(dict.fromkeys(paths))
+
     def require_unowned(self, paths):
+        paths = list(paths)
+        self.prefetch(paths)
         if any(self.owner(path) for path in paths):
             raise Refusal("mixed_ownership")
 

@@ -294,8 +294,12 @@ class DiscoveryCases:
         for replacement in (replace(trust, trusted_root=trusted_root(self.new)), replace(trust, policy=trust.policy + b"\n")):
             with self.assertRaisesRegex(ValueError, "policy is invalid"):
                 self.discover(data, proof, trust=replacement)
-        with self.assertRaisesRegex(ValueError, "policy has expired"):
+        with self.assertRaises(ValueError) as expired:
             self.discover(data, proof, trust=self.discovery_trust(expires=datetime.now(timezone.utc).date().isoformat()))
+        # An old copy shows this in About long after its release, so it names
+        # what the user can do rather than who to ask.
+        self.assertEqual(str(expired.exception), "This copy's update policy has expired. "
+                                                 "Download a newer release of Rex Ox from its releases page.")
 
     def test_discovery_production_trust_cannot_be_replaced_at_runtime(self):
         data, proof = self.make_discovery_release()
@@ -307,7 +311,7 @@ class DiscoveryCases:
                                      "COSIGN_TRUSTED_ROOT": str(root), "SIGSTORE_ROOT_FILE": str(root)}):
             for replacement in (replace(trust, profile="production"),
                                 replace(production_trust(), trusted_root=trust.trusted_root)):
-                with self.assertRaisesRegex(ValueError, "have not approved update checks|policy is invalid"):
+                with self.assertRaisesRegex(ValueError, "policy is not approved|policy is invalid"):
                     self.discover(data, proof, trust=replacement)
             # Fixture-signed proofs, including rehearsal-style ones, never pass the production trust.
             with self.assertRaisesRegex(ValueError, "proof could not be verified"):
