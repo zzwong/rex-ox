@@ -33,13 +33,8 @@ pub(crate) enum RunningCopy {
         manager: Option<Manager>,
         installer: bool,
     },
-    /// A copy from the exact-tag installer's store.
-    LegacyTarball {
-        bin: PathBuf,
-    },
     Source,
     Nix,
-    Flatpak,
     Other,
 }
 
@@ -71,9 +66,6 @@ struct System {
 
 impl RunningCopy {
     pub(crate) fn detect() -> Self {
-        if env::var_os("FLATPAK_ID").is_some() || !absent(Path::new("/.flatpak-info")) {
-            return Self::Flatpak;
-        }
         let Ok(exe) = fs::read_link("/proc/self/exe") else { return Self::Other };
         let system = System {
             defaults: default_roots(),
@@ -85,36 +77,23 @@ impl RunningCopy {
 
     /// What the update notice offers for this copy. `None` checks nothing.
     pub(in crate::updates) fn notice_method(&self) -> Option<NoticeMethod> {
-        self.notice_method_at(default_roots().as_ref())
+        // A copy in someone else's Flatpak may lag this release, so the notice stays quiet there.
+        if env::var_os("FLATPAK_ID").is_some() || !absent(Path::new("/.flatpak-info")) {
+            return None;
+        }
+        self.unsandboxed_notice_method()
     }
 
-    fn notice_method_at(&self, defaults: Option<&(PathBuf, PathBuf)>) -> Option<NoticeMethod> {
+    fn unsandboxed_notice_method(&self) -> Option<NoticeMethod> {
         match self {
             Self::SystemPackage { installer: true, .. } => Some(NoticeMethod::InstallerCommand),
             // About Rex Ox passes the install's own roots to the installer.
             Self::SelectedTarball(_) => Some(NoticeMethod::InApp),
-            // The installer's update command names no roots, and moves an
-            // exact-tag install to the one-line store only at the default ones.
-            Self::LegacyTarball { bin }
-                if defaults.is_some_and(|(default, data)| bin == default && adoptable(bin, data)) =>
-            {
-                Some(NoticeMethod::InstallerCommand)
-            }
             // The update is installed; a restart opens it.
-            Self::EarlierTarball(_) | Self::Source | Self::Nix | Self::Flatpak => None,
+            Self::EarlierTarball(_) | Self::Source | Self::Nix => None,
             _ => Some(NoticeMethod::OriginalMethod),
         }
     }
-}
-
-/// `install.sh` refuses to adopt an exact-tag install unless the marker in
-/// its bin root names exactly these roots.
-fn adoptable(bin: &Path, data: &Path) -> bool {
-    let (Some(bin_text), Some(data_text)) = (bin.to_str(), data.to_str()) else { return false };
-    let marker = serde_json::json!({ "schema": 2, "kind": "tarball", "bin": bin_text, "data": data_text });
-    read_regular(&bin.join(RECEIPT), false)
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|record| record == marker)
 }
 
 /// The roots `install.sh` uses without `REX_OX_BIN` or `XDG_DATA_HOME`.
@@ -136,9 +115,6 @@ fn classify(exe: &Path, image: &Path, system: &System) -> RunningCopy {
     let uid = rustix::process::getuid().as_raw();
     if let Some(copy) = tarball(exe, image, uid) {
         return copy;
-    }
-    if let Some(at) = exe.ancestors().find(|dir| dir.file_name() == Some(OsStr::new(LEGACY_STORE))) {
-        return RunningCopy::LegacyTarball { bin: at.parent().unwrap_or(at).to_owned() };
     }
     if source_build(exe) { RunningCopy::Source } else { RunningCopy::Other }
 }

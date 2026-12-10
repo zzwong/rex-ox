@@ -6,6 +6,10 @@ development before that launch.
 
 ## [Unreleased]
 
+### Changed
+
+- The update notice and **About Rex Ox** no longer offer **Copy update command** to exact-tag tarball installs. The installer moves only `v1.1.0` and `v1.2.0` exact-tag installs to the one-line layout, so for a later one Rex Ox now says to update it the same way you installed it.
+
 ### Fixed
 
 - With a Cosign older than 2.4.2 on `PATH`, the installer and **About Rex Ox** say that Cosign is too old and ask for 3.1.6 or newer. They used to report that the release manifest signature did not verify, which read like a tampered download.

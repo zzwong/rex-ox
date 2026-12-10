@@ -84,9 +84,6 @@ running, until you restart into it.
 
 **Copy update command** is available only for:
 
-- Exact-tag tarballs in the default bin and data roots, `~/.local/bin` and
-  `~/.local/share`. The update command moves them to the one-line
-  installer's layout.
 - `rex-ox` Debian packages on Ubuntu or Debian.
 - Native `rex-ox` RPM packages on non-Atomic Fedora.
 
@@ -94,13 +91,13 @@ Close Rex Ox before you run the command in a terminal. The installer checks
 the files before updating them.
 
 On all other copies that check automatically, the notice says "Update Rex Ox
-the same way you installed it." That includes exact-tag tarballs outside
-the default bin and data roots, other package installs such as Arch packages,
-and copies whose install type is unknown.
+the same way you installed it." That includes exact-tag tarballs, other
+package installs such as Arch packages, and copies whose install type is
+unknown.
 
-Source installs, Nix, and Flatpak do not check automatically. Rex Ox tells
-copies apart by the path of the running `rex-gui` and the installer's own
-records next to it.
+Source installs and Nix do not check automatically. Rex Ox tells copies
+apart by the path of the running `rex-gui` and the installer's own records
+next to it.
 
 Rex Ox checks about 30 seconds after you open it if no check completed in
 the past day. It then checks once a day while it runs and remembers the last

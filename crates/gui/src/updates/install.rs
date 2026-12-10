@@ -69,10 +69,8 @@ impl RunningCopy {
             Self::SystemPackage { manager: Some(Manager::Apt), .. } => "Debian package",
             Self::SystemPackage { manager: Some(Manager::Dnf), .. } => "RPM package",
             Self::SystemPackage { manager: None, .. } => "System package",
-            Self::LegacyTarball { .. } => "Exact-tag Linux tarball",
             Self::Source => "Source build",
             Self::Nix => "Nix",
-            Self::Flatpak => "Flatpak",
             Self::Other => "Unknown",
         }
     }
@@ -82,9 +80,7 @@ impl RunningCopy {
     pub(crate) fn guidance(&self) -> &'static str {
         match self {
             Self::SelectedTarball(_) | Self::EarlierTarball(_) => "",
-            Self::SystemPackage { installer: true, .. } | Self::LegacyTarball { .. }
-                if self.update_command().is_some() =>
-            {
+            Self::SystemPackage { installer: true, .. } if self.update_command().is_some() => {
                 "Close Rex Ox, then run the update command in a terminal."
             }
             Self::SystemPackage { .. } => "Update Rex Ox with your system updater or package manager.",
@@ -92,8 +88,7 @@ impl RunningCopy {
                 "You built this copy from source. To update it, run scripts/install-local.sh from newer source code with the same install locations."
             }
             Self::Nix => "You installed this copy with Nix. Update it the same way you installed it.",
-            Self::Flatpak => "You installed this copy with Flatpak. Use Flatpak to update it.",
-            Self::LegacyTarball { .. } | Self::Other => "Update Rex Ox the same way you installed it.",
+            Self::Other => "Update Rex Ox the same way you installed it.",
         }
     }
 
