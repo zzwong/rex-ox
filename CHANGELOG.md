@@ -1,7 +1,8 @@
 # Changelog
 
-User-visible changes in `rex-gui` and `rex-tui`, newest first. The public
-launch is source only; older entries describe development before that launch.
+User-visible changes in `rex-gui` and `rex-tui`, newest first. Version
+1.0.0 is the public launch and is source only. Entries before 1.0.0 describe
+development before that launch.
 
 ## [Unreleased]
 

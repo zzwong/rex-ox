@@ -449,7 +449,11 @@ then dispatch **Publish installer to GitHub Pages** on `main`. Check that
 the latest release does not offer the bad release. Machines that have it
 keep it: tarball users with a previous release can run
 `sh install.sh --rollback`, and package users downgrade with their package
-manager. Fix forward with a new version.
+manager. A tarball install with no previous release, such as a fresh
+install or one moved from an exact-tag install, refuses a rerun with an
+older `--version`. Remove that install as in
+[Remove a one-line tarball install](#remove-a-one-line-tarball-install),
+then install the earlier release. Fix forward with a new version.
 
 ## Installing a binary release
 

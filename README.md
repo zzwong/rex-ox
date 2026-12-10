@@ -96,11 +96,11 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh
 ```
 
-The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if `cosign` is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation. You also need a Rex server.
+The installer needs `curl` and `jq`. It uses a system package on Ubuntu, Debian, and Fedora on x86-64 and AArch64. It uses a per-user tarball on Fedora Atomic, on other glibc systems, and for older AArch64 releases without a native package. Replace `sh` in the command with `sh -s -- --tarball` to choose a per-user install. The installer checks SHA-256 and verifies the release manifest signature if Cosign 3.1.6 or newer is on `PATH`. It prints the versions of `rex-gui` and `rex-tui` after installation. You also need a Rex server.
 
 ### Update or roll back
 
-On a tarball install made with the one-line installer, open **About Rex Ox** and choose **Check for updates**, then **Install update**. See [Update from About Rex Ox](docs/desktop-app.md#update-from-about-rex-ox).
+On a tarball install made with the one-line installer, Rex Ox 1.3.0 and later can update itself: open **About Rex Ox** and choose **Check for updates**, then **Install update**. Older versions have no **Install update**; use the terminal command below. See [Update from About Rex Ox](docs/desktop-app.md#update-from-about-rex-ox).
 
 From a terminal, close both clients, then download the installer and update your existing install:
 
