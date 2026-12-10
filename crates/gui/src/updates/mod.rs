@@ -13,7 +13,7 @@ pub(crate) mod test_feed;
 pub(crate) mod writer;
 
 pub(crate) use check::{Cancellation, Outcome, check};
-pub(crate) use install::{Interrupted, Status, inspect};
+pub(crate) use install::{Interrupted, NoReturn, Status, inspect};
 
 #[cfg(test)]
 pub(crate) use check::fixture_offer;
@@ -39,6 +39,19 @@ pub(crate) fn fixture_restart_status() -> Status {
     let mut value = install::tests::report();
     value["reason"] = serde_json::json!("stale_running_generation");
     value["capabilities"]["update"] = serde_json::json!(false);
+    value["identity"]["selected_object"] = serde_json::json!("b".repeat(32));
+    value["selected_version"] = serde_json::json!("1.2.4");
+    install::tests::decode(value.to_string().as_bytes()).unwrap()
+}
+
+/// An installed update that waits for a restart and has not been kept.
+#[cfg(test)]
+pub(crate) fn fixture_unkept_restart_status() -> Status {
+    let mut value = install::tests::report();
+    value["reason"] = serde_json::json!("stale_running_generation");
+    value["pending"] = serde_json::json!("unconfirmed");
+    value["capabilities"]["update"] = serde_json::json!(false);
+    value["actions"] = serde_json::json!(["--confirm", "--rollback"]);
     value["identity"]["selected_object"] = serde_json::json!("b".repeat(32));
     value["selected_version"] = serde_json::json!("1.2.4");
     install::tests::decode(value.to_string().as_bytes()).unwrap()
@@ -71,4 +84,28 @@ pub(crate) fn fixture_interrupted_status(actions: &[&str]) -> Status {
     value["capabilities"] = serde_json::json!({"update": false, "recover": actions.contains(&"--recover")});
     value["actions"] = serde_json::json!(actions);
     install::tests::decode(value.to_string().as_bytes()).unwrap()
+}
+
+#[cfg(test)]
+fn fixture_finish_only_status(advice: &str) -> Status {
+    let mut value = install::tests::report();
+    value["reason"] = serde_json::json!("interrupted_install");
+    value["pending"] = serde_json::json!("interrupted");
+    value["capabilities"] = serde_json::json!({"update": false, "recover": true});
+    value["actions"] = serde_json::json!(["--recover"]);
+    value["guidance"] = serde_json::json!(advice);
+    install::tests::decode(value.to_string().as_bytes()).unwrap()
+}
+
+/// The first install into these folders stopped before it finished.
+#[cfg(test)]
+pub(crate) fn fixture_first_install_status() -> Status {
+    fixture_finish_only_status(install::FIRST_INSTALL_ADVICE)
+}
+
+/// An interrupted update that is already selected, with the earlier
+/// version's files missing.
+#[cfg(test)]
+pub(crate) fn fixture_no_return_status() -> Status {
+    fixture_finish_only_status(install::EARLIER_MISSING_ADVICE)
 }

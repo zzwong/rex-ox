@@ -464,6 +464,12 @@ enum Kind {
 pub(super) enum NoticeMethod {
     /// A copy that About Rex Ox can update.
     InApp,
+    /// A copy with an earlier update to restart into, keep, leave or finish
+    /// in About Rex Ox before it can take another. `installed` is the version
+    /// that waits for a restart, which the running client is not yet.
+    FinishFirst {
+        installed: Option<[u64; 3]>,
+    },
     InstallerCommand,
     OriginalMethod,
     /// A package from the Rex Ox APT or DNF repository. `command` says whether
@@ -564,7 +570,25 @@ pub(crate) struct Interrupted {
     pub(crate) finish: bool,
     /// Going back to the earlier version.
     pub(crate) previous: bool,
+    /// Why finishing is the only way out, when the helper says.
+    pub(crate) no_return: Option<NoReturn>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoReturn {
+    /// The first install into these folders stopped. There is no earlier version.
+    FirstInstall,
+    /// The update is already selected, and the earlier version's files are
+    /// missing or changed.
+    EarlierMissing,
+}
+
+// The status has no field for why `--recover` is the only action. The helper
+// says it in its advice, which these match word for word.
+pub(super) const FIRST_INSTALL_ADVICE: &str =
+    "The first install did not finish. Run the recovery command. There is no earlier release.";
+pub(super) const EARLIER_MISSING_ADVICE: &str =
+    "Run the recovery command to finish the update. The earlier release is missing or changed.";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -986,8 +1010,12 @@ impl Status {
         if self.reason == Reason::SandboxIdentityUnknown {
             return None;
         }
-        if self.updates_in_about() {
+        if self.can_check() {
             return Some(NoticeMethod::InApp);
+        }
+        if self.needs_restart() || self.can_keep() || self.interrupted().is_some() {
+            let installed = self.selected_version().filter(|_| self.needs_restart()).and_then(version);
+            return Some(NoticeMethod::FinishFirst { installed });
         }
         self.kind.notice_method(self.from_repository, |kind| notice_method::has_command(kind, self.from_repository))
     }
@@ -1013,6 +1041,11 @@ impl Status {
         self.running_version.as_deref()
     }
 
+    /// The version the install's launchers open, whichever one this client runs.
+    pub(super) fn installed_version(&self) -> Option<&str> {
+        self.selected_version.as_deref()
+    }
+
     pub(crate) fn needs_restart(&self) -> bool {
         self.recovery == Recovery::Verified && self.reason == Reason::StaleRunningGeneration
     }
@@ -1022,7 +1055,7 @@ impl Status {
     }
 
     /// The selected version is an update the user has not kept yet.
-    pub(super) fn unconfirmed(&self) -> bool {
+    pub(crate) fn unconfirmed(&self) -> bool {
         self.pending == Pending::Unconfirmed
     }
 
@@ -1038,16 +1071,16 @@ impl Status {
     /// How an interrupted update can be settled from About Rex Ox. `None`
     /// when nothing is interrupted, or when only the installer can settle it.
     pub(crate) fn interrupted(&self) -> Option<Interrupted> {
-        (self.pending == Pending::Interrupted && !self.actions.is_empty()).then(|| Interrupted {
-            finish: self.actions.contains(&Action::Recover),
-            previous: self.actions.contains(&Action::Rollback),
+        (self.pending == Pending::Interrupted && !self.actions.is_empty()).then(|| {
+            let finish = self.actions.contains(&Action::Recover);
+            let previous = self.actions.contains(&Action::Rollback);
+            let no_return = match self.guidance.as_str() {
+                FIRST_INSTALL_ADVICE => Some(NoReturn::FirstInstall),
+                EARLIER_MISSING_ADVICE => Some(NoReturn::EarlierMissing),
+                _ => None,
+            };
+            Interrupted { finish, previous, no_return: no_return.filter(|_| finish && !previous) }
         })
-    }
-
-    /// Whether About Rex Ox has this copy's next update step: a check, a
-    /// restart, keeping or leaving an update, or settling an interrupted one.
-    fn updates_in_about(&self) -> bool {
-        self.can_check() || self.needs_restart() || self.can_keep() || self.interrupted().is_some()
     }
 
     pub(super) fn identity(&self) -> Option<&Identity> {
@@ -1240,21 +1273,32 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
     }
 
     #[test]
-    fn copies_about_can_update_get_the_in_app_notice() {
+    fn only_a_copy_that_can_check_gets_the_in_app_notice() {
         use crate::updates::{
-            fixture_interrupted_status, fixture_restart_status, fixture_status, fixture_unconfirmed_status,
+            fixture_first_install_status, fixture_interrupted_status, fixture_restart_status, fixture_status,
+            fixture_unconfirmed_status,
         };
-        // A check, a restart, a version to keep, and an interrupted update
-        // are all steps About Rex Ox has buttons for.
+        assert_eq!(fixture_status().notice_method(), Some(NoticeMethod::InApp));
+        // About Rex Ox has the next step for these, but it is not a check.
+        // Only the copy that waits for a restart has installed a version its
+        // client does not run.
+        let restart = fixture_restart_status();
+        assert_eq!(restart.notice_method(), Some(NoticeMethod::FinishFirst { installed: Some([1, 2, 4]) }));
         for status in [
-            fixture_status(),
-            fixture_restart_status(),
             fixture_unconfirmed_status(true),
             fixture_unconfirmed_status(false),
             fixture_interrupted_status(&["--recover", "--rollback"]),
             fixture_interrupted_status(&["--rollback"]),
+            fixture_first_install_status(),
         ] {
-            assert_eq!(status.notice_method(), Some(NoticeMethod::InApp), "{:?} {:?}", status.reason, status.actions);
+            assert!(!status.can_check());
+            assert_eq!(
+                status.notice_method(),
+                Some(NoticeMethod::FinishFirst { installed: None }),
+                "{:?} {:?}",
+                status.reason,
+                status.actions
+            );
         }
         // An enrolled copy this build may not check keeps the general advice,
         // and so does an interrupted update only the installer can settle.
@@ -1274,17 +1318,45 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
 
     #[test]
     fn an_interrupted_update_reports_the_ways_out_the_helper_offers() {
-        use crate::updates::{fixture_interrupted_status, fixture_status, fixture_unconfirmed_status};
+        use crate::updates::{
+            fixture_first_install_status, fixture_interrupted_status, fixture_no_return_status, fixture_status,
+            fixture_unconfirmed_status,
+        };
         for (actions, finish, previous) in [
             (&["--recover", "--rollback"][..], true, true),
             (&["--recover"], true, false),
             (&["--rollback"], false, true),
         ] {
-            assert_eq!(fixture_interrupted_status(actions).interrupted(), Some(Interrupted { finish, previous }));
+            assert_eq!(
+                fixture_interrupted_status(actions).interrupted(),
+                Some(Interrupted { finish, previous, no_return: None })
+            );
         }
+        let only_finish = |no_return| Some(Interrupted { finish: true, previous: false, no_return: Some(no_return) });
+        assert_eq!(fixture_first_install_status().interrupted(), only_finish(NoReturn::FirstInstall));
+        assert_eq!(fixture_no_return_status().interrupted(), only_finish(NoReturn::EarlierMissing));
+        // The advice says why only while finishing is the one way out.
+        let mut both = report();
+        both["reason"] = json!("interrupted_install");
+        both["pending"] = json!("interrupted");
+        both["capabilities"] = json!({"update": false, "recover": true});
+        both["actions"] = json!(["--recover", "--rollback"]);
+        both["guidance"] = json!(EARLIER_MISSING_ADVICE);
+        assert_eq!(decode(both.to_string().as_bytes()).unwrap().interrupted().unwrap().no_return, None);
         // A rollback offered for an unconfirmed update is not an interruption.
         assert_eq!(fixture_unconfirmed_status(true).interrupted(), None);
         assert_eq!(fixture_status().interrupted(), None);
+    }
+
+    #[test]
+    fn the_helper_still_words_its_finish_only_advice_the_same_way() {
+        let source = embedded_module("release_install_status");
+        let actions = &source[source.find("\ndef enrollment_recovery_actions(").unwrap()..];
+        let actions = &actions[..actions.find("\n\n\n").unwrap()];
+        for advice in [FIRST_INSTALL_ADVICE, EARLIER_MISSING_ADVICE] {
+            assert!(actions.contains(&format!("return [\"--recover\"], \"{advice}\"")), "{advice}");
+        }
+        assert_eq!(actions.matches("return [\"--recover\"], ").count(), 3, "a new finish-only case needs its own line");
     }
 
     #[test]

@@ -58,7 +58,7 @@ enum Shown<'a> {
 }
 
 const UNCONFIRMED_ACTIONS: &[Action] = &[Action::About, Action::Later];
-const UNCONFIRMED_DETAIL: &str = "Try both clients, then keep this version or go back in About Rex Ox.";
+const UNCONFIRMED_DETAIL: &str = "Try both clients, then open About Rex Ox to keep this version or go back.";
 
 struct CheckTask {
     abort: AbortHandle,
@@ -96,6 +96,8 @@ impl Available {
         use self::Action::*;
         if self.method == NoticeMethod::InApp {
             &[WhatsNew, Install, Later]
+        } else if matches!(self.method, NoticeMethod::FinishFirst { .. }) {
+            &[WhatsNew, About, Later]
         } else if self.copy_command().is_some() {
             &[WhatsNew, Copy, Later]
         } else {
@@ -114,6 +116,7 @@ impl Available {
     fn detail(&self) -> &'static str {
         match self.method {
             NoticeMethod::InApp => "You can install it from About Rex Ox. Your sessions keep running.",
+            NoticeMethod::FinishFirst { .. } => "Finish the last update in About Rex Ox first.",
             NoticeMethod::InstallerCommand => "Close Rex Ox, then run the update command in a terminal.",
             NoticeMethod::OriginalMethod => "Update Rex Ox the same way you installed it.",
             NoticeMethod::SystemUpdater { .. } if !self.overdue => {
@@ -131,7 +134,8 @@ impl Available {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// Opens About Rex Ox, where an update the user has not kept is kept or left.
+    /// Opens About Rex Ox, where an update the user has not kept is kept or
+    /// left, and one that waits for a restart or stopped halfway is finished.
     About,
     WhatsNew,
     /// Opens About Rex Ox, which checks and verifies the release before it

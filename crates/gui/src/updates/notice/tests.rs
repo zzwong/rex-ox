@@ -438,7 +438,7 @@ fn the_keep_reminder_shows_ahead_of_an_offer_until_the_update_is_settled() {
             };
             let reminder = Some((
                 "You're running Rex Ox 1.2.3.".to_owned(),
-                "Try both clients, then keep this version or go back in About Rex Ox.",
+                "Try both clients, then open About Rex Ox to keep this version or go back.",
                 &[Action::About, Action::Later][..],
             ));
             view.update(|_, cx| {
@@ -487,6 +487,7 @@ fn the_keep_reminder_shows_ahead_of_an_offer_until_the_update_is_settled() {
                 (
                     crate::updates::apply::Result::fixture_selected(
                         crate::updates::apply::Select::Keep,
+                        &status,
                         crate::updates::fixture_status(),
                     ),
                     Some(("Rex Ox 99.0.1 is available.".to_owned(), INSTALL_DETAIL, INSTALL_ACTIONS)),
@@ -634,6 +635,82 @@ fn a_copy_about_can_update_is_offered_install_update() {
             assert!(!Available::new(release_at(published), method, now).actions().contains(&Action::Install));
         }
     }
+}
+
+const FINISH_FIRST_DETAIL: &str = "Finish the last update in About Rex Ox first.";
+const FINISH_FIRST_ACTIONS: &[Action] = &[Action::WhatsNew, Action::About, Action::Later];
+
+#[::core::prelude::v1::test]
+fn a_copy_with_an_update_to_finish_is_sent_to_about_without_install_update() {
+    let now = SystemTime::now();
+    for installed in [None, Some([99, 0, 0])] {
+        for published in [None, Some(now - DAY), Some(now - 30 * DAY)] {
+            let offer = Available::new(release_at(published), NoticeMethod::FinishFirst { installed }, now);
+            // About can't check for this copy yet, so nothing here says it installs.
+            assert_eq!(offer.actions(), FINISH_FIRST_ACTIONS);
+            assert_eq!(offer.detail(), FINISH_FIRST_DETAIL);
+            assert_eq!(offer.copy_command(), None);
+            assert!(!offer.early());
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn a_copy_waiting_for_a_restart_is_not_offered_the_version_it_installed() {
+    with_app("a_copy_waiting_for_a_restart_is_not_offered_the_version_it_installed", |app, window, rt| {
+        let mut feed = Feed::start(rt);
+        // The listing names 99.0.1, which this copy installed and has not restarted into.
+        feed.fixture.method = NoticeMethod::FinishFirst { installed: Some([99, 0, 1]) };
+        launch(app, rt, &feed, true);
+        advance(app, FIRST_CHECK);
+        assert_eq!(feed.requests(), 1);
+        let shown = |app: &mut TestApp| {
+            app.update(|cx| card(window.into(), cx).map(|card| (card.message, card.detail, card.actions)))
+        };
+        assert_eq!(shown(app), None, "the listed release is already installed");
+
+        // A release newer than the installed one is still news.
+        *feed.tag.lock().unwrap() = "v99.0.2";
+        let stamp = last_session::state_dir().unwrap().join("last-release-check");
+        let old = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - DAY - Duration::from_secs(1);
+        fs::write(&stamp, old.as_millis().to_string()).unwrap();
+        advance(app, DAY);
+        assert_eq!(feed.requests(), 2);
+        assert_eq!(
+            shown(app),
+            Some(("Rex Ox 99.0.2 is available.".to_owned(), FINISH_FIRST_DETAIL, FINISH_FIRST_ACTIONS))
+        );
+    });
+}
+
+#[::core::prelude::v1::test]
+fn about_rex_ox_on_an_offer_opens_about_and_dismisses_nothing() {
+    workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "about_rex_ox_on_an_offer_opens_about_and_dismisses_nothing",
+        |handle, view| {
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            view.update(|_, cx| {
+                install(false, rt.handle(), cx);
+                controller(cx).unwrap().update(cx, |notice, _| {
+                    let method = NoticeMethod::FinishFirst { installed: None };
+                    notice.offer = Some(Available::new(release_at(None), method, SystemTime::now()));
+                    notice.owner = Some(handle.into());
+                });
+                assert!(!dispatch(handle.into(), Action::Install, "99.0.1", cx), "the card has no install button");
+            });
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(view.debug_bounds(Action::Install.id()).is_none());
+            press(view, Action::About);
+            view.update(|window, cx| {
+                assert!(crate::about::is_open(cx), "About Rex Ox… opens About, which has the unfinished update");
+                assert!(card(handle.into(), cx).is_none());
+                assert!(!dismissed("99.0.1", false), "the release is offered again once the copy can take it");
+                let workspace = window.root::<workspace::Workspace>().flatten().unwrap();
+                assert!(workspace.read(cx).surface.focus.is_focused(window));
+            });
+        },
+    );
 }
 
 #[::core::prelude::v1::test]
