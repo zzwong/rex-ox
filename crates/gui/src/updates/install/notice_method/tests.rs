@@ -1,135 +1,180 @@
-use std::os::unix::fs::symlink;
-
-use sha2::{Digest, Sha256};
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
 
+/// A one-line tarball install at `bin` and `data`, as `install.sh` lays it out.
+fn install(bin: &Path, data: &Path, release: &str) -> PathBuf {
+    let store = data.join(STORE);
+    let gui = store.join(release).join("bin/rex-gui");
+    fs::create_dir_all(gui.parent().unwrap()).unwrap();
+    fs::write(&gui, b"Lab Alpha client").unwrap();
+    fs::create_dir_all(bin).unwrap();
+    fs::write(store.join("bin-root"), [bin.as_os_str().as_bytes(), b"\n"].concat()).unwrap();
+    symlink(release, store.join("current")).unwrap();
+    symlink(store.join("current/bin/rex-gui"), bin.join("rex-gui")).unwrap();
+    gui
+}
+
+fn system<'a>(defaults: Option<(PathBuf, PathBuf)>, os_release: &str, sources: Sources<'a>) -> System<'a> {
+    System { defaults, os_release: os_release.into(), atomic: false, sources }
+}
+
+fn no_sources(dir: &Path) -> Sources<'_> {
+    Sources { apt: dir, dnf: dir, dnf_overrides: &[] }
+}
+
 #[test]
-fn current_one_line_tarball_matches_the_marker_and_command_roots() {
+fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().canonicalize().unwrap();
-    let alias = home.join("home-alias");
-    symlink(&home, &alias).unwrap();
-    let roots = Roots::new(&alias, None, None).unwrap();
-    assert_eq!(roots.bin, home.join(".local/bin"));
-    assert_eq!(roots.store, home.join(".local/share").join(STORE));
-    let release = roots.store.join("release.a1B2c3D4");
-    let gui = release.join("bin/rex-gui");
-    let payload = release.join(".payload.sha256");
-    let mut record = String::new();
-    for item in PAYLOAD {
-        use std::fmt::Write;
-        let contents = format!("Lab Alpha: {item}\n");
-        let file = release.join(item);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, &contents).unwrap();
-        for byte in Sha256::digest(contents.as_bytes()) {
-            write!(&mut record, "{byte:02x}").unwrap();
-        }
-        writeln!(&mut record, "  {item}").unwrap();
-    }
-    fs::write(&payload, &record).unwrap();
-    fs::create_dir_all(&roots.bin).unwrap();
-    fs::write(roots.store.join("bin-root"), format!("{}\n", roots.bin.display())).unwrap();
-    symlink("release.a1B2c3D4", roots.store.join("current")).unwrap();
-    symlink(roots.store.join("current/bin/rex-gui"), roots.bin.join("rex-gui")).unwrap();
-    let running = roots.bin.join("rex-gui").canonicalize().unwrap();
-    assert_eq!(running, gui);
-    assert!(roots.is_one_line_tarball(&running));
-    assert!(!roots.is_one_line_tarball(&home.join(".rex-ox-releases-v1/object-123/bin/rex-gui")));
-    let other_installer = roots.bin.join(".rex-ox-install-v1.json");
-    fs::write(&other_installer, b"{}\n").unwrap();
-    assert!(!roots.is_one_line_tarball(&running), "the one-line installer refuses conflicting records");
-    fs::remove_file(other_installer).unwrap();
-    fs::remove_file(&payload).unwrap();
-    assert!(!roots.is_one_line_tarball(&running));
-    fs::write(&payload, &record).unwrap();
-    let conflict = roots.bin.join("rex-tui");
-    fs::write(&conflict, b"another copy").unwrap();
-    assert!(!roots.is_one_line_tarball(&running), "the command would refuse a conflicting destination");
-    fs::remove_file(conflict).unwrap();
-    let applications = roots.store.parent().unwrap().join("applications");
-    let moved = home.join("other-applications");
-    fs::create_dir(&moved).unwrap();
-    symlink(roots.store.join("current").join(PAYLOAD[2]), moved.join("io.github.zzwong.RexOx.desktop")).unwrap();
-    symlink(&moved, &applications).unwrap();
-    assert!(!roots.is_one_line_tarball(&running), "a destination behind a symlink is not safe");
-    fs::remove_file(applications).unwrap();
-    fs::remove_file(release.join("bin/rex-tui")).unwrap();
-    assert!(!roots.is_one_line_tarball(&running), "both clients must be present");
-    fs::write(release.join("bin/rex-tui"), b"Lab Alpha: bin/rex-tui\n").unwrap();
+    // Custom roots need not come from this process's environment.
+    let bin = home.join("Lab Alpha 100% bin");
+    let data = home.join("Lab Alpha data");
+    let gui = install(&bin, &data, "release.a1B2c3D4");
+    let system = system(None, "ID=ubuntu\n", no_sources(&home));
+    let tarball = Tarball { bin: bin.clone(), data: data.clone(), release: "release.a1B2c3D4".into() };
+    let copy = classify(&gui, &gui, &system);
+    assert_eq!(copy, RunningCopy::SelectedTarball(tarball.clone()));
+    assert_eq!(copy.notice_method_at(Some(&(bin.clone(), data.clone()))), Some(NoticeMethod::InstallerCommand));
+    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod), "the command names default roots");
 
-    let different_bin = home.join("alternate-bin");
-    let different_roots = Roots::new(&home, Some(different_bin.as_os_str()), None).unwrap();
-    assert!(!different_roots.is_one_line_tarball(&running));
-    let different_data = home.join("alternate-data");
-    let different_roots = Roots::new(&home, None, Some(different_data.as_os_str())).unwrap();
-    assert!(!different_roots.is_one_line_tarball(&running));
-    let different_current = roots.store.join("release.01234567/bin/rex-gui");
-    fs::create_dir_all(different_current.parent().unwrap()).unwrap();
-    fs::write(&different_current, b"Lab Alpha previous client").unwrap();
-    assert!(!roots.is_one_line_tarball(&different_current));
+    // Another file at the same path is not the running client.
+    let lookalike = home.join("lookalike");
+    fs::write(&lookalike, b"Lab Alpha other client").unwrap();
+    assert_eq!(classify(&gui, &lookalike, &system), RunningCopy::EarlierTarball(tarball.clone()));
+    let removed = PathBuf::from(format!("{} (deleted)", gui.display()));
+    assert_eq!(classify(&removed, &gui, &system), RunningCopy::EarlierTarball(tarball.clone()));
+    let store = data.join(STORE);
+    fs::remove_file(store.join("current")).unwrap();
+    symlink("release.01234567", store.join("current")).unwrap();
+    let earlier = classify(&gui, &gui, &system);
+    assert_eq!(earlier, RunningCopy::EarlierTarball(tarball));
+    assert_eq!(earlier.notice_method_at(Some(&(bin.clone(), data.clone()))), None);
 
-    fs::remove_file(roots.store.join("current")).unwrap();
-    symlink(roots.store.join("release.a1B2c3D4"), roots.store.join("current")).unwrap();
-    assert!(!roots.is_one_line_tarball(&running), "the installer expects a relative selector");
-    fs::remove_file(roots.store.join("current")).unwrap();
-    symlink("release.a1B2c3D4", roots.store.join("current")).unwrap();
-    fs::write(roots.store.join("bin-root"), b"/wrong/roots\n").unwrap();
-    assert!(!roots.is_one_line_tarball(&running));
+    let refused = |change: &dyn Fn(), undo: &dyn Fn(), why: &str| {
+        change();
+        assert_eq!(classify(&gui, &gui, &system), RunningCopy::Other, "{why}");
+        undo();
+        assert!(matches!(classify(&gui, &gui, &system), RunningCopy::EarlierTarball(_)), "{why}");
+    };
+    let bin_root = store.join("bin-root");
+    refused(
+        &|| fs::write(&bin_root, b"/var/tmp/lab-alpha-bin\n").unwrap(),
+        &|| fs::write(&bin_root, [bin.as_os_str().as_bytes(), b"\n"].concat()).unwrap(),
+        "bin-root names other roots",
+    );
+    refused(
+        &|| fs::write(bin.join(RECEIPT), b"{}").unwrap(),
+        &|| fs::remove_file(bin.join(RECEIPT)).unwrap(),
+        "exact-tag records at a root",
+    );
+    let set_mode = |mode| fs::set_permissions(&store, fs::Permissions::from_mode(mode)).unwrap();
+    refused(&|| set_mode(0o777), &|| set_mode(0o755), "a store other users can write");
+    let public = bin.join("rex-gui");
+    refused(
+        &|| {
+            fs::remove_file(&public).unwrap();
+            fs::write(&public, b"Lab Alpha other client").unwrap();
+        },
+        &|| {
+            fs::remove_file(&public).unwrap();
+            symlink(store.join("current/bin/rex-gui"), &public).unwrap();
+        },
+        "the public launcher is another file",
+    );
+    let current = store.join("current");
+    refused(
+        &|| {
+            fs::remove_file(&current).unwrap();
+            symlink(store.join("release.01234567"), &current).unwrap();
+        },
+        &|| {
+            fs::remove_file(&current).unwrap();
+            symlink("release.01234567", &current).unwrap();
+        },
+        "the installer writes a relative selector",
+    );
+    fs::remove_file(&bin_root).unwrap();
+    assert_eq!(classify(&gui, &gui, &system), RunningCopy::Other, "a store path without the installer's records");
 }
 
 #[test]
-fn native_command_matches_the_installer_distro_and_manager() {
+fn a_system_copy_follows_the_distribution_and_its_sources() {
     let fixture = tempfile::tempdir().unwrap();
-    let os_release = fixture.path().join("os-release");
-    let roots = Roots::new(fixture.path(), None, None).unwrap();
+    let home = fixture.path().canonicalize().unwrap();
+    let defaults = (home.join(".local/bin"), home.join(".local/share"));
+    let apt = home.join("rex-ox.sources");
+    fs::write(&apt, APT_DEFAULT).unwrap();
     let exe = Path::new(NATIVE_GUI);
-    for (text, atomic, deb, rpm) in [
-        ("NAME=Lab Alpha\nID=ubuntu\nID_LIKE=debian\n", false, true, false),
-        ("ID='debian'\n", false, true, false),
-        ("ID=\"fedora\"\n", false, false, true),
-        ("ID=fedora\n", true, false, false),
-        ("ID=arch\n", false, false, false),
-        ("ID=example\nID_LIKE=ubuntu debian\n", false, false, false),
-        ("ID=fedora-test\nID_LIKE=fedora\n", false, false, false),
-        ("ID=example\nID=debian\n", false, false, false),
-        ("ID=Debian\n", false, false, false),
-        ("ID=ubuntu \n", false, false, false),
-        ("ID_LIKE=fedora\n", false, false, false),
+    let package = |os_release: &str, atomic: bool, sources: Sources| {
+        let system = System { defaults: Some(defaults.clone()), os_release: os_release.into(), atomic, sources };
+        classify(exe, exe, &system)
+    };
+    let enrolled = || Sources { apt: &apt, dnf: &apt, dnf_overrides: &[] };
+    let missing = home.join("missing");
+    let standalone = || no_sources(&missing);
+    let copy = package("ID=ubuntu\n", false, enrolled());
+    assert_eq!(copy, RunningCopy::SystemPackage { manager: Some(Manager::Apt), repository: true, installer: true });
+    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::SystemUpdater { command: true }));
+    let copy = package("ID=ubuntu\n", false, standalone());
+    assert_eq!(copy, RunningCopy::SystemPackage { manager: Some(Manager::Apt), repository: false, installer: true });
+    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::InstallerCommand));
+    // The APT source does not enroll a DNF install.
+    let dnf = RunningCopy::SystemPackage { manager: Some(Manager::Dnf), repository: false, installer: true };
+    assert_eq!(package("ID=fedora\n", false, enrolled()), dnf);
+    let copy = package("ID=fedora\n", true, enrolled());
+    assert_eq!(copy, RunningCopy::SystemPackage { manager: None, repository: false, installer: false });
+    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod));
+    fs::create_dir_all(defaults.1.join(STORE)).unwrap();
+    symlink("possibly-missing", defaults.1.join(STORE).join("current")).unwrap();
+    let copy = package("ID=ubuntu\n", false, enrolled());
+    let selector = RunningCopy::SystemPackage { manager: Some(Manager::Apt), repository: true, installer: false };
+    assert_eq!(copy, selector, "a tarball selector wins");
+    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::SystemUpdater { command: false }));
+}
+
+#[test]
+fn nix_source_and_exact_tag_copies_are_told_apart_by_path() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().canonicalize().unwrap();
+    let system = system(None, "ID=ubuntu\n", no_sources(&home));
+    let nix = Path::new("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-rex-ox/bin/rex-gui");
+    assert_eq!(classify(nix, nix, &system), RunningCopy::Nix);
+    let build = home.join("rex-ox/target/release/rex-gui");
+    assert_eq!(classify(&build, &build, &system), RunningCopy::Source);
+    let legacy = home.join(".local/bin/.rex-ox-releases-v1/object-0123/bin/rex-gui");
+    let copy = classify(&legacy, &legacy, &system);
+    assert_eq!(copy, RunningCopy::LegacyTarball { bin: home.join(".local/bin") });
+    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod));
+    let local = home.join("opt/bin");
+    fs::create_dir_all(&local).unwrap();
+    let gui = local.join("rex-gui");
+    assert_eq!(classify(&gui, &gui, &system), RunningCopy::Other);
+    fs::write(local.join(RECEIPT), r#"{"schema": 1, "kind": "tarball"}"#).unwrap();
+    assert_eq!(classify(&gui, &gui, &system), RunningCopy::Other, "the old tarball receipt is not a source build");
+    fs::write(local.join(RECEIPT), r#"{"schema": 1, "kind": "source"}"#).unwrap();
+    let copy = classify(&gui, &gui, &system);
+    assert_eq!(copy, RunningCopy::Source);
+    assert_eq!(copy.notice_method_at(None), None);
+}
+
+#[test]
+fn the_package_manager_follows_the_installer_distro_rule() {
+    for (text, atomic, manager) in [
+        ("NAME=Lab Alpha\nID=ubuntu\nID_LIKE=debian\n", false, Some(Manager::Apt)),
+        ("ID='debian'\n", false, Some(Manager::Apt)),
+        ("ID=\"fedora\"\n", false, Some(Manager::Dnf)),
+        ("ID=fedora\n", true, None),
+        ("ID=arch\n", false, None),
+        ("ID=example\nID_LIKE=ubuntu debian\n", false, None),
+        ("ID=fedora-test\nID_LIKE=fedora\n", false, None),
+        ("ID=example\nID=debian\n", false, None),
+        ("ID=Debian\n", false, None),
+        ("ID=ubuntu \n", false, None),
+        ("ID_LIKE=fedora\n", false, None),
     ] {
-        fs::write(&os_release, text).unwrap();
-        let bytes = read_regular(&os_release, true).unwrap();
-        assert_eq!(roots.native_target(&Kind::Dpkg, exe, &bytes, atomic), deb, "{text}");
-        assert_eq!(roots.native_target(&Kind::Rpm, exe, &bytes, atomic), rpm, "{text}");
+        assert_eq!(installer_manager(text.as_bytes(), atomic), manager, "{text}");
     }
-    assert!(!roots.native_target(&Kind::Dpkg, Path::new("/opt/rex-gui"), b"ID=ubuntu\n", false));
-    fs::create_dir_all(&roots.store).unwrap();
-    symlink("possibly-missing", roots.store.join("current")).unwrap();
-    assert!(!roots.native_target(&Kind::Dpkg, exe, b"ID=ubuntu\n", false), "a tarball selector takes precedence");
-    assert!(!roots.native_target(&Kind::Rpm, exe, b"ID=fedora\n", false));
-}
-
-#[test]
-fn native_versions_must_be_accepted_by_the_installer() {
-    for (prefix, release) in [("installed\n", "1.2.3-1"), ("", "1.2.3")] {
-        assert!(native_version(format!("{prefix}{release}\n").as_bytes(), prefix.as_bytes()));
-        for unsupported in ["1:1.2.3-1", "1.02.3", "1.2.12345678901", "1.2.3~rc1", "junk", "1.2.3\n2.3.4"] {
-            assert!(!native_version(format!("{prefix}{unsupported}\n").as_bytes(), prefix.as_bytes()));
-        }
-    }
-    assert!(!native_version(b"half-configured\n1.2.3\n", b"installed\n"));
-    assert!(!native_version(b"some-other-package\n1.2.3\n", b"rex-ox\n"));
-}
-
-#[test]
-fn debian_owner_must_be_the_rex_ox_package() {
-    assert!(dpkg_owner(b"rex-ox: /usr/bin/rex-gui\n"));
-    assert!(dpkg_owner(b"rex-ox:amd64: /usr/bin/rex-gui\n"));
-    assert!(!dpkg_owner(b"lab-other: /usr/bin/rex-gui\n"));
-    assert!(!dpkg_owner(b"rex-ox-extra: /usr/bin/rex-gui\n"));
-    assert!(!dpkg_owner(b"rex-ox: /opt/rex-gui\n"));
-    assert!(!dpkg_owner(b"diversion by lab-other: /usr/bin/rex-gui\nrex-ox: /usr/bin/rex-gui\n"));
 }
 
 const APT_DEFAULT: &str = include_str!("../../../../../../packaging/repo/rex-ox.sources");
@@ -232,55 +277,30 @@ fn enrollment_reads_the_source_for_the_package_manager() {
     let etc = fixture.path().join("etc-overrides");
     let overrides = [usr.as_path(), etc.as_path()];
     let sources = Sources { apt: &apt, dnf: &dnf, dnf_overrides: &overrides };
-    assert!(!enrolled(&Kind::Dpkg, &sources), "no source file");
+    assert!(!enrolled(Manager::Apt, &sources), "no source file");
     fs::write(&apt, APT_DEFAULT).unwrap();
     fs::write(&dnf, DNF_DEFAULT).unwrap();
-    assert!(enrolled(&Kind::Dpkg, &sources));
-    assert!(enrolled(&Kind::Rpm, &sources));
-    for kind in [Kind::Pacman, Kind::Unknown, Kind::Unmanaged, Kind::Generation, Kind::Flatpak] {
-        assert!(!enrolled(&kind, &sources), "{kind:?}");
-    }
+    assert!(enrolled(Manager::Apt, &sources));
+    assert!(enrolled(Manager::Dnf, &sources));
     fs::create_dir_all(&etc).unwrap();
     fs::write(etc.join("99-config_manager.repo"), "[rex-ox]\nenabled=0\n").unwrap();
-    assert!(!enrolled(&Kind::Rpm, &sources), "dnf5 config-manager disabled it");
+    assert!(!enrolled(Manager::Dnf, &sources), "dnf5 config-manager disabled it");
     fs::create_dir_all(&usr).unwrap();
     fs::write(usr.join("99-config_manager.repo"), "[rex-ox]\nenabled=1\n").unwrap();
-    assert!(!enrolled(&Kind::Rpm, &sources), "the /etc file masks the vendor file of the same name");
+    assert!(!enrolled(Manager::Dnf, &sources), "the /etc file masks the vendor file of the same name");
     fs::write(etc.join("99-zz-lab.repo"), "[rex-ox]\nenabled=1\n").unwrap();
-    assert!(enrolled(&Kind::Rpm, &sources), "a later override re-enables it");
+    assert!(enrolled(Manager::Dnf, &sources), "a later override re-enables it");
     fs::remove_file(etc.join("99-config_manager.repo")).unwrap();
     fs::remove_file(etc.join("99-zz-lab.repo")).unwrap();
     fs::remove_file(&dnf).unwrap();
-    assert!(!enrolled(&Kind::Rpm, &sources), "an APT source does not enrol an RPM install");
+    assert!(!enrolled(Manager::Dnf, &sources), "an APT source does not enrol an RPM install");
     fs::create_dir(&dnf).unwrap();
-    assert!(!enrolled(&Kind::Rpm, &sources), "a directory is not a repository file");
+    assert!(!enrolled(Manager::Dnf, &sources), "a directory is not a repository file");
     fs::remove_dir(&dnf).unwrap();
     let managed = fixture.path().join("managed.repo");
     fs::write(&managed, DNF_DEFAULT).unwrap();
     symlink(&managed, &dnf).unwrap();
-    assert!(enrolled(&Kind::Rpm, &sources), "DNF follows a linked repository file");
+    assert!(enrolled(Manager::Dnf, &sources), "DNF follows a linked repository file");
     fs::write(&apt, APT_DEFAULT.replace("stable", "stable\nEnabled: no")).unwrap();
-    assert!(!enrolled(&Kind::Dpkg, &sources), "a disabled source is not enrolment");
-}
-
-#[test]
-fn repository_detection_needs_the_native_unsandboxed_package_copy() {
-    let fixture = tempfile::tempdir().unwrap();
-    let apt = fixture.path().join("rex-ox.sources");
-    let dnf = fixture.path().join("rex-ox.repo");
-    fs::write(&apt, APT_DEFAULT).unwrap();
-    fs::write(&dnf, DNF_DEFAULT).unwrap();
-    let sources = Sources { apt: &apt, dnf: &dnf, dnf_overrides: &[] };
-    let native = Path::new(NATIVE_GUI);
-    for kind in [Kind::Dpkg, Kind::Rpm] {
-        assert!(from_repository_at(&kind, false, native, &sources, |owner| *owner == kind));
-        assert!(!from_repository_at(&kind, false, native, &sources, |_| false), "another package owns the file");
-        let never = |_: &Kind| -> bool { panic!("ownership must not be queried") };
-        assert!(!from_repository_at(&kind, true, native, &sources, never), "sandbox");
-        assert!(!from_repository_at(&kind, false, Path::new("/opt/rex-ox/bin/rex-gui"), &sources, never), "exe");
-    }
-    let never = |_: &Kind| -> bool { panic!("ownership must not be queried") };
-    for kind in [Kind::Pacman, Kind::Unknown, Kind::Unmanaged, Kind::Generation, Kind::TarballV1, Kind::Flatpak] {
-        assert!(!from_repository_at(&kind, false, native, &sources, never), "{kind:?}");
-    }
+    assert!(!enrolled(Manager::Apt, &sources), "a disabled source is not enrolment");
 }

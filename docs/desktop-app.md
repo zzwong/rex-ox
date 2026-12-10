@@ -87,14 +87,14 @@ notice for a release it has installed and not yet restarted into.
 
 **Copy update command** is available only for:
 
-- One-line installer tarballs using the bin and data roots selected at
-  install time.
+- One-line installer tarballs in the default bin and data roots,
+  `~/.local/bin` and `~/.local/share`.
 - `rex-ox` Debian packages on Ubuntu or Debian.
 - Native `rex-ox` RPM packages on non-Atomic Fedora.
 
-Close Rex Ox before you run the command in a terminal. If you used custom
-install roots, use the same `REX_OX_BIN` and `XDG_DATA_HOME` in that
-terminal. The installer checks the files before updating them.
+Close Rex Ox before you run the command in a terminal. The installer checks
+the files before updating them. Rex Ox reads a tarball install's roots from
+the installer's records, not from its own environment.
 
 If you installed the `rex-ox` package from the Rex Ox APT or DNF
 repository, the notice says "Update Rex Ox with your system updater or
@@ -112,16 +112,16 @@ package from the Rex Ox repository.
 days old. The overdue notice then appears once, and **Later** on it hides
 that release for good.
 
-Rex Ox treats a package install as a repository install when the
-`rex-ox` package owns `/usr/bin/rex-gui` and an enabled Rex Ox source is
-configured: `/etc/apt/sources.list.d/rex-ox.sources` for a Debian package,
-or `/etc/yum.repos.d/rex-ox.repo` for an RPM. For an RPM it also applies
+Rex Ox treats a copy as a repository install when it runs from
+`/usr/bin/rex-gui` and an enabled Rex Ox source is configured for the
+distribution: `/etc/apt/sources.list.d/rex-ox.sources` on Ubuntu or Debian,
+or `/etc/yum.repos.d/rex-ox.repo` on Fedora. On Fedora it also applies
 the DNF drop-in files in `/usr/share/dnf5/repos.override.d` and
 `/etc/dnf/repos.override.d`, so a repository you turned off with
 `dnf config-manager setopt rex-ox.enabled=0` counts as off. Override
-sections named with a glob, such as `[rex-*]`, are not applied. It reads those
-files and asks `dpkg-query` or `rpm` who owns the file. It does not run
-`apt` or `dnf`.
+sections named with a glob, such as `[rex-*]`, are not applied. It reads only
+those files. It does not ask the package database who owns `rex-gui`, and it
+does not run `apt` or `dnf`.
 
 On all other copies that check automatically, the notice says "Update Rex Ox
 the same way you installed it." That includes exact-tag tarballs that
@@ -129,9 +129,11 @@ the same way you installed it." That includes exact-tag tarballs that
 includes other package installs such as Arch packages, and copies whose
 install type is unknown.
 
-Source installs, Nix, and Flatpak do not check automatically. Rex Ox needs
-system `python3` to look up its install status. If `python3` is missing or
-that lookup fails, Rex Ox skips the release check.
+Source installs, Nix, and Flatpak do not check automatically. Rex Ox tells
+copies apart by the path of the running `rex-gui` and the installer's own
+records next to it. Only an exact-tag tarball install needs system `python3`
+to look up its install status. If `python3` is missing there, or that lookup
+fails, Rex Ox skips the release check.
 
 Rex Ox checks about 30 seconds after you open it if no check completed in
 the past day. It then checks once a day while it runs and remembers the last

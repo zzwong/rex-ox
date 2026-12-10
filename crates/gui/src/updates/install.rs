@@ -25,6 +25,8 @@ use super::progress::{self, Progress};
 
 mod notice_method;
 
+pub(crate) use notice_method::RunningCopy;
+
 const PYTHON: &str = "/usr/bin/python3";
 const NIX_PYTHON: &str = "/run/current-system/sw/bin/python3";
 const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/install-status.py"));
@@ -56,7 +58,7 @@ pub(crate) fn inspect() -> Option<Status> {
     let mut status = Status::decode(&response, file_id).filter(|status| {
         !sandbox || matches!(status.reason, Reason::PackageManager | Reason::SandboxIdentityUnknown)
     })?;
-    status.from_repository = notice_method::from_repository(&status.kind, sandbox);
+    status.from_repository = matches!(RunningCopy::detect(), RunningCopy::SystemPackage { repository: true, .. });
     Some(status)
 }
 
@@ -479,21 +481,6 @@ pub(super) enum NoticeMethod {
     SystemUpdater {
         command: bool,
     },
-}
-
-impl Kind {
-    fn notice_method(&self, from_repository: bool, has_command: impl FnOnce(&Self) -> bool) -> Option<NoticeMethod> {
-        match self {
-            Self::Dpkg | Self::Rpm if from_repository => {
-                Some(NoticeMethod::SystemUpdater { command: has_command(self) })
-            }
-            Self::Dpkg | Self::Rpm | Self::Unknown | Self::Unmanaged => {
-                Some(if has_command(self) { NoticeMethod::InstallerCommand } else { NoticeMethod::OriginalMethod })
-            }
-            Self::Source | Self::Nix | Self::Flatpak => None,
-            _ => Some(NoticeMethod::OriginalMethod),
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -1040,7 +1027,8 @@ impl Status {
             let installed = self.selected_version().and_then(version);
             return Some(NoticeMethod::FinishFirst { installed });
         }
-        self.kind.notice_method(self.from_repository, |kind| notice_method::has_command(kind, self.from_repository))
+        // The exact-tag store can't take the one-line installer's command.
+        Some(NoticeMethod::OriginalMethod)
     }
 
     pub(crate) fn can_check(&self) -> bool {
@@ -1270,35 +1258,6 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
             None,
         )
         .unwrap()
-    }
-
-    #[test]
-    fn informational_checks_follow_the_install_kind() {
-        use Kind::*;
-        use NoticeMethod::*;
-        for kind in [Dpkg, Rpm, Unknown, Unmanaged] {
-            assert_eq!(kind.notice_method(false, |_| true), Some(InstallerCommand));
-            assert_eq!(kind.notice_method(false, |_| false), Some(OriginalMethod));
-        }
-        for kind in [Dpkg, Rpm] {
-            assert_eq!(kind.notice_method(true, |_| true), Some(SystemUpdater { command: true }));
-            assert_eq!(kind.notice_method(true, |_| false), Some(SystemUpdater { command: false }));
-        }
-        for kind in [Pacman, TarballV1, Generation] {
-            assert_eq!(kind.notice_method(false, |_| unreachable!()), Some(OriginalMethod));
-        }
-        for kind in [Source, Nix, Flatpak] {
-            assert_eq!(kind.notice_method(false, |_| unreachable!()), None);
-        }
-        let mut report = report();
-        report["kind"] = json!("unknown");
-        report["reason"] = json!("sandbox_identity_unknown");
-        report["recovery"] = json!("not_applicable");
-        report["capabilities"]["update"] = json!(false);
-        for field in ["identity", "path_shadowed", "running_version", "selected_version"] {
-            report[field] = Value::Null;
-        }
-        assert_eq!(decode(report.to_string().as_bytes()).unwrap().notice_method(), None);
     }
 
     #[test]

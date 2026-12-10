@@ -1,5 +1,5 @@
-//! Check whether the fixed one-line update command targets this copy, and
-//! whether the system updater updates it from the Rex Ox repository.
+//! Identify the running copy from its executable path and the installer's
+//! records. Nothing here runs Python, a package query or the copy itself.
 
 use std::{
     collections::BTreeMap,
@@ -7,17 +7,17 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read},
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
 };
 
-use rustix::fs::{Mode, OFlags, fcntl_setfl, open};
+use rustix::fs::{Mode, OFlags, open};
 
-use super::{Kind, read_payload, stop_helper, version, wait_until};
+use super::NoticeMethod;
 
 const STORE: &str = ".rex-ox-installer-v1";
+const LEGACY_STORE: &str = ".rex-ox-releases-v1";
+const RECEIPT: &str = ".rex-ox-install-v1.json";
 const NATIVE_GUI: &str = "/usr/bin/rex-gui";
 // The file names and URLs the installer and the README's manual setup write.
 const APT_SOURCE: &str = "/etc/apt/sources.list.d/rex-ox.sources";
@@ -28,55 +28,214 @@ const DNF_BASEURL: &str = "https://zzwong.github.io/rex-ox/rpm/$basearch";
 // A file in the later directory masks one with the same name in the earlier.
 const DNF_OVERRIDES: [&str; 2] = ["/usr/share/dnf5/repos.override.d", "/etc/dnf/repos.override.d"];
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RunningCopy {
+    /// The release a one-line tarball install selects.
+    SelectedTarball(Tarball),
+    /// An earlier release of a one-line tarball install, still running after
+    /// the install switched to another one.
+    EarlierTarball(Tarball),
+    /// `/usr/bin/rex-gui`. `manager` is the one the one-line installer uses
+    /// on this distribution, and `repository` an enabled Rex Ox APT source or
+    /// DNF repository for it. `installer` says that installer would update
+    /// the native package here.
+    SystemPackage {
+        manager: Option<Manager>,
+        repository: bool,
+        installer: bool,
+    },
+    /// A copy from the exact-tag installer's store.
+    LegacyTarball {
+        bin: PathBuf,
+    },
+    Source,
+    Nix,
+    Flatpak,
+    Other,
+}
+
+/// A one-line tarball install, with the roots its own records name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Tarball {
+    pub(crate) bin: PathBuf,
+    pub(crate) data: PathBuf,
+    /// The `release.XXXXXXXX` directory the running client came from.
+    pub(crate) release: OsString,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Manager {
+    Apt,
+    Dnf,
+}
+
 struct Sources<'a> {
     apt: &'a Path,
     dnf: &'a Path,
     dnf_overrides: &'a [&'a Path],
 }
-const PAYLOAD: &[&str] = &[
-    "bin/rex-gui",
-    "bin/rex-tui",
-    "share/applications/io.github.zzwong.RexOx.desktop",
-    "share/doc/rex-ox/THIRD-PARTY-NOTICES.txt",
-    "share/licenses/rex-ox/LICENSE",
-    "share/icons/hicolor/16x16/apps/io.github.zzwong.RexOx.png",
-    "share/icons/hicolor/24x24/apps/io.github.zzwong.RexOx.png",
-    "share/icons/hicolor/32x32/apps/io.github.zzwong.RexOx.png",
-    "share/icons/hicolor/48x48/apps/io.github.zzwong.RexOx.png",
-    "share/icons/hicolor/64x64/apps/io.github.zzwong.RexOx.png",
-    "share/icons/hicolor/128x128/apps/io.github.zzwong.RexOx.png",
-    "share/icons/hicolor/256x256/apps/io.github.zzwong.RexOx.png",
-    "share/icons/hicolor/512x512/apps/io.github.zzwong.RexOx.png",
-];
 
-/// Whether the running `/usr/bin/rex-gui` belongs to the `rex-ox` package and
-/// an enabled Rex Ox APT source or DNF repository is configured for it.
-pub(super) fn from_repository(kind: &Kind, sandbox: bool) -> bool {
-    let Ok(exe) = env::current_exe() else { return false };
-    let overrides = DNF_OVERRIDES.map(Path::new);
-    let sources = Sources { apt: Path::new(APT_SOURCE), dnf: Path::new(DNF_REPO), dnf_overrides: &overrides };
-    from_repository_at(kind, sandbox, &exe, &sources, package_owns_gui)
+/// What the classifier reads about the system, apart from the copy.
+struct System<'a> {
+    defaults: Option<(PathBuf, PathBuf)>,
+    os_release: Vec<u8>,
+    atomic: bool,
+    sources: Sources<'a>,
 }
 
-fn from_repository_at(
-    kind: &Kind,
-    sandbox: bool,
-    exe: &Path,
-    sources: &Sources,
-    owns: impl FnOnce(&Kind) -> bool,
-) -> bool {
-    !sandbox && exe == Path::new(NATIVE_GUI) && enrolled(kind, sources) && owns(kind)
+impl RunningCopy {
+    pub(crate) fn detect() -> Self {
+        if env::var_os("FLATPAK_ID").is_some() || !absent(Path::new("/.flatpak-info")) {
+            return Self::Flatpak;
+        }
+        let Ok(exe) = fs::read_link("/proc/self/exe") else { return Self::Other };
+        let overrides = DNF_OVERRIDES.map(Path::new);
+        let system = System {
+            defaults: default_roots(),
+            os_release: read_regular(Path::new("/etc/os-release"), true).unwrap_or_default(),
+            atomic: Path::new("/run/ostree-booted").exists(),
+            sources: Sources { apt: Path::new(APT_SOURCE), dnf: Path::new(DNF_REPO), dnf_overrides: &overrides },
+        };
+        classify(&exe, Path::new("/proc/self/exe"), &system)
+    }
+
+    /// What the update notice offers for this copy. `None` checks nothing.
+    pub(crate) fn notice_method(&self) -> Option<NoticeMethod> {
+        self.notice_method_at(default_roots().as_ref())
+    }
+
+    fn notice_method_at(&self, defaults: Option<&(PathBuf, PathBuf)>) -> Option<NoticeMethod> {
+        match self {
+            Self::SystemPackage { repository: true, installer, .. } => {
+                Some(NoticeMethod::SystemUpdater { command: *installer })
+            }
+            Self::SystemPackage { installer: true, .. } => Some(NoticeMethod::InstallerCommand),
+            // The copied command updates the default roots only.
+            Self::SelectedTarball(tarball) if defaults == Some(&(tarball.bin.clone(), tarball.data.clone())) => {
+                Some(NoticeMethod::InstallerCommand)
+            }
+            // The update is installed; a restart opens it.
+            Self::EarlierTarball(_) | Self::Source | Self::Nix | Self::Flatpak => None,
+            _ => Some(NoticeMethod::OriginalMethod),
+        }
+    }
 }
 
-fn enrolled(kind: &Kind, sources: &Sources) -> bool {
-    match kind {
-        Kind::Dpkg => read_regular(sources.apt, true).is_some_and(|text| apt_source_enabled(&text)),
-        Kind::Rpm => read_regular(sources.dnf, true).is_some_and(|text| {
+/// The roots `install.sh` uses without `REX_OX_BIN` or `XDG_DATA_HOME`.
+fn default_roots() -> Option<(PathBuf, PathBuf)> {
+    let home = PathBuf::from(env::var_os("HOME").filter(|home| !home.is_empty())?);
+    // The installer resolves the physical home, as on Fedora Atomic.
+    let home = home.canonicalize().unwrap_or(home);
+    Some((home.join(".local/bin"), home.join(".local/share")))
+}
+
+/// `exe` is the path the kernel reports for `image`, the running file.
+fn classify(exe: &Path, image: &Path, system: &System) -> RunningCopy {
+    if exe.starts_with("/nix/store") {
+        return RunningCopy::Nix;
+    }
+    if exe == Path::new(NATIVE_GUI) {
+        return system.package();
+    }
+    let uid = rustix::process::getuid().as_raw();
+    if let Some(copy) = tarball(exe, image, uid) {
+        return copy;
+    }
+    if let Some(at) = exe.ancestors().find(|dir| dir.file_name() == Some(OsStr::new(LEGACY_STORE))) {
+        return RunningCopy::LegacyTarball { bin: at.parent().unwrap_or(at).to_owned() };
+    }
+    if source_build(exe) { RunningCopy::Source } else { RunningCopy::Other }
+}
+
+impl System<'_> {
+    /// Judged by the path and the distribution alone: the package database
+    /// is not asked, so this never claims an install method it can't see.
+    fn package(&self) -> RunningCopy {
+        let manager = installer_manager(&self.os_release, self.atomic);
+        let repository = manager.is_some_and(|manager| enrolled(manager, &self.sources));
+        // An existing tarball selector takes precedence over the distro's package manager.
+        let tarball = self.defaults.as_ref().is_some_and(|(_, data)| !absent(&data.join(STORE).join("current")));
+        RunningCopy::SystemPackage { manager, repository, installer: manager.is_some() && !tarball }
+    }
+}
+
+/// `<data>/.rex-ox-installer-v1/release.XXXXXXXX/bin/rex-gui`, with the
+/// store's own records naming its roots.
+fn tarball(exe: &Path, image: &Path, uid: u32) -> Option<RunningCopy> {
+    // The kernel marks a running file whose name was removed.
+    let (exe, removed) = match exe.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+        Some(name) => (Path::new(OsStr::from_bytes(name)), true),
+        None => (exe, false),
+    };
+    if exe.file_name() != Some(OsStr::new("rex-gui")) {
+        return None;
+    }
+    let bin_dir = exe.parent()?;
+    let release_dir = bin_dir.parent()?;
+    let store = release_dir.parent()?;
+    let release = release_dir.file_name()?;
+    if bin_dir.file_name() != Some(OsStr::new("bin")) || store.file_name() != Some(OsStr::new(STORE)) {
+        return None;
+    }
+    let data = store.parent()?;
+    let record = read_regular(&store.join("bin-root"), false)?;
+    let bin = Path::new(OsStr::from_bytes(record.split(|&b| b == b'\n').next()?));
+    if !release_name(release)
+        || root_path(bin).as_deref() != Some(bin)
+        || root_path(data).as_deref() != Some(data)
+        || bin == data
+        || bin.starts_with(store)
+        || ![bin, data, store].into_iter().all(|dir| safe_dir(dir, uid) && user_dir(dir, uid))
+        || [bin, data].into_iter().any(|root| !absent(&root.join(RECEIPT)) || !absent(&root.join(LEGACY_STORE)))
+    {
+        return None;
+    }
+    let selected = fs::read_link(store.join("current")).ok().filter(|name| release_name(name.as_os_str()))?;
+    if fs::read_link(bin.join("rex-gui")).ok()? != store.join("current/bin/rex-gui") {
+        return None;
+    }
+    let tarball = Tarball { bin: bin.to_owned(), data: data.to_owned(), release: release.to_owned() };
+    let running = !removed
+        && exe.canonicalize().is_ok_and(|path| path == exe)
+        && fs::metadata(exe)
+            .ok()
+            .zip(fs::metadata(image).ok())
+            .is_some_and(|(path, image)| (path.dev(), path.ino()) == (image.dev(), image.ino()));
+    Some(if running && selected.as_os_str() == release {
+        RunningCopy::SelectedTarball(tarball)
+    } else {
+        RunningCopy::EarlierTarball(tarball)
+    })
+}
+
+/// The installer's `mktemp release.XXXXXXXX` names, which `current` names relatively.
+fn release_name(name: &OsStr) -> bool {
+    name.as_bytes()
+        .strip_prefix(b"release.")
+        .is_some_and(|suffix| suffix.len() == 8 && suffix.iter().all(u8::is_ascii_alphanumeric))
+}
+
+/// A cargo build, or a copy whose receipt says `scripts/install-local.sh`
+/// built it. The receipt is data; the copy is never run.
+fn source_build(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else { return false };
+    let profile = dir.file_name().is_some_and(|name| name == "debug" || name == "release");
+    if profile && dir.parent().and_then(Path::file_name) == Some(OsStr::new("target")) {
+        return true;
+    }
+    read_regular(&dir.join(RECEIPT), false)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|receipt| receipt["schema"] == 1 && receipt["kind"] == "source")
+}
+
+fn enrolled(manager: Manager, sources: &Sources) -> bool {
+    match manager {
+        Manager::Apt => read_regular(sources.apt, true).is_some_and(|text| apt_source_enabled(&text)),
+        Manager::Dnf => read_regular(sources.dnf, true).is_some_and(|text| {
             let overrides: Vec<_> =
                 dnf_override_files(sources.dnf_overrides).iter().filter_map(|path| read_regular(path, true)).collect();
             dnf_repo_enabled(&text, &overrides)
         }),
-        _ => false,
     }
 }
 
@@ -174,120 +333,6 @@ fn enabled(value: &str) -> bool {
     !["0", "no", "false", "off", "without", "disable"].iter().any(|off| value.eq_ignore_ascii_case(off))
 }
 
-/// `owned` says the caller already found that the `rex-ox` package owns the
-/// running `/usr/bin/rex-gui`.
-pub(super) fn has_command(kind: &Kind, owned: bool) -> bool {
-    let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) else { return false };
-    let Ok(exe) = env::current_exe() else { return false };
-    let Some(roots) =
-        Roots::new(Path::new(&home), env::var_os("REX_OX_BIN").as_deref(), env::var_os("XDG_DATA_HOME").as_deref())
-    else {
-        return false;
-    };
-    match kind {
-        Kind::Unknown | Kind::Unmanaged => roots.is_one_line_tarball(&exe),
-        Kind::Dpkg | Kind::Rpm => {
-            let os_release = read_regular(Path::new("/etc/os-release"), true).unwrap_or_default();
-            roots.native_target(kind, &exe, &os_release, Path::new("/run/ostree-booted").exists())
-                && (owned || package_owns_gui(kind))
-        }
-        _ => false,
-    }
-}
-
-struct Roots {
-    bin: PathBuf,
-    store: PathBuf,
-}
-
-impl Roots {
-    fn new(home: &Path, bin: Option<&OsStr>, data: Option<&OsStr>) -> Option<Self> {
-        // The command resolves the physical home for the default roots on Fedora Atomic.
-        let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
-        let default_bin = home.join(".local/bin");
-        let default_data = home.join(".local/share");
-        let bin = bin.filter(|path| !path.is_empty()).map_or(default_bin.as_path(), Path::new);
-        let data = data.filter(|path| !path.is_empty()).map_or(default_data.as_path(), Path::new);
-        Some(Self { bin: release_path(bin)?, store: release_path(data)?.join(STORE) })
-    }
-
-    fn is_one_line_tarball(&self, exe: &Path) -> bool {
-        if exe.file_name() != Some(OsStr::new("rex-gui"))
-            || !exe.starts_with(&self.store)
-            || self.store.parent() == Some(self.bin.as_path())
-            || self.bin.starts_with(&self.store)
-        {
-            return false;
-        }
-        let Ok(selected) = fs::read_link(self.store.join("current")) else { return false };
-        // The installer uses mktemp release.XXXXXXXX and a relative selector.
-        let Some(name) = selected.as_os_str().as_encoded_bytes().strip_prefix(b"release.") else { return false };
-        if name.len() != 8 || !name.iter().all(u8::is_ascii_alphanumeric) {
-            return false;
-        }
-        let release = self.store.join(selected);
-        let installed = release.join("bin/rex-gui");
-        let link = self.store.join("current/bin/rex-gui");
-        let data = self.store.parent().unwrap();
-        let uid = rustix::process::getuid().as_raw();
-        exe == installed
-            && exe.canonicalize().is_ok_and(|path| path == exe)
-            && [self.bin.as_path(), data, self.store.as_path(), release.as_path()]
-                .into_iter()
-                .all(|dir| safe_dir(dir, uid) && user_dir(dir, uid))
-            && [self.bin.as_path(), data]
-                .into_iter()
-                .all(|root| absent(&root.join(".rex-ox-install-v1.json")) && absent(&root.join(".rex-ox-releases-v1")))
-            && read_regular(&self.store.join("bin-root"), false).is_some_and(|record| {
-                record.split(|&b| b == b'\n').next() == Some(self.bin.as_os_str().as_encoded_bytes())
-            })
-            && fs::read_link(self.bin.join("rex-gui")).is_ok_and(|target| target == link)
-            && self.has_payload_layout(&release, data, uid)
-    }
-
-    fn has_payload_layout(&self, release: &Path, data: &Path, uid: u32) -> bool {
-        // Classify the layout without hashing the installation on every check.
-        // The installer verifies payload integrity when the user runs it.
-        let Some(record) = read_regular(&release.join(".payload.sha256"), false) else { return false };
-        PAYLOAD.iter().all(|item| {
-            let file = release.join(item);
-            let dest = if let Some(name) = item.strip_prefix("bin/") {
-                self.bin.join(name)
-            } else {
-                data.join(item.strip_prefix("share/").unwrap())
-            };
-            let recorded = record
-                .split(|&b| b == b'\n')
-                .filter(|line| {
-                    line.split_at_checked(66).is_some_and(|(prefix, name)| {
-                        name == item.as_bytes()
-                            && &prefix[64..] == b"  "
-                            && prefix[..64].iter().all(u8::is_ascii_hexdigit)
-                    })
-                })
-                .count()
-                == 1;
-            let parent = dest.parent().unwrap();
-            recorded
-                && file.is_file()
-                && file.canonicalize().is_ok_and(|path| path == file)
-                && !self.bin.starts_with(&dest)
-                && !data.starts_with(&dest)
-                && safe_dir(parent, uid)
-                && (absent(parent) || user_dir(parent, uid))
-                && (absent(&dest)
-                    || fs::read_link(&dest).is_ok_and(|target| target == self.store.join("current").join(item)))
-        })
-    }
-
-    fn native_target(&self, kind: &Kind, exe: &Path, os_release: &[u8], atomic: bool) -> bool {
-        // An existing tarball selector takes precedence over the distro's package manager.
-        exe == Path::new(NATIVE_GUI)
-            && installer_native_kind(os_release, atomic).as_ref() == Some(kind)
-            && absent(&self.store.join("current"))
-    }
-}
-
 fn safe_dir(dir: &Path, uid: u32) -> bool {
     // Walk from the root so a symlink never hides an unsafe ancestor.
     let mut path = PathBuf::from("/");
@@ -317,17 +362,11 @@ fn absent(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
-fn release_path(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute()
-        || path
-            .as_os_str()
-            .as_encoded_bytes()
-            .iter()
-            .any(|b| b.is_ascii_control() || matches!(b, b'\\' | b'"' | b'$' | b'`' | b'%'))
-    {
+/// Normalizes an absolute root like `realpath -ms`, without following symlinks.
+fn root_path(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || path.as_os_str().as_bytes().iter().any(u8::is_ascii_control) {
         return None;
     }
-    // Match realpath -ms: normalize dot components without following symlinks.
     let mut result = PathBuf::from("/");
     for component in path.components() {
         match component {
@@ -341,13 +380,13 @@ fn release_path(path: &Path) -> Option<PathBuf> {
     Some(result)
 }
 
-fn installer_native_kind(os_release: &[u8], atomic: bool) -> Option<Kind> {
+fn installer_manager(os_release: &[u8], atomic: bool) -> Option<Manager> {
     // Match install.sh's first ID assignment, not ID_LIKE or a distro family.
     let id = os_release.split(|&b| b == b'\n').find_map(|line| line.strip_prefix(b"ID="))?;
     let id: Vec<_> = id.split(|&b| b == b'=').next()?.iter().copied().filter(|b| !matches!(b, b'\'' | b'"')).collect();
     match id.as_slice() {
-        b"ubuntu" | b"debian" => Some(Kind::Dpkg),
-        b"fedora" if !atomic => Some(Kind::Rpm),
+        b"ubuntu" | b"debian" => Some(Manager::Apt),
+        b"fedora" if !atomic => Some(Manager::Dnf),
         _ => None,
     }
 }
@@ -365,82 +404,6 @@ fn read_regular(path: &Path, follow: bool) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     file.take(CAP + 1).read_to_end(&mut data).ok()?;
     (data.len() as u64 <= CAP).then_some(data)
-}
-
-fn package_owns_gui(kind: &Kind) -> bool {
-    // The install status helper reports the manager, not the owning package name.
-    match kind {
-        Kind::Dpkg => {
-            package_output(Command::new("/usr/bin/dpkg-query").args(["-S", "--", NATIVE_GUI]))
-                .is_some_and(|out| dpkg_owner(&out))
-                && package_output(Command::new("/usr/bin/dpkg-query").args([
-                    "-W",
-                    "-f=${db:Status-Status}\\n${Version}\\n",
-                    "--",
-                    "rex-ox",
-                ]))
-                .is_some_and(|out| native_version(&out, b"installed\n"))
-        }
-        Kind::Rpm => {
-            rpm_output(["-qf", "--qf", "%{NAME}\\n", "--", NATIVE_GUI]).is_some_and(|out| out == b"rex-ox\n")
-                && rpm_output(["-q", "--qf", "%{VERSION}\\n", "--", "rex-ox"])
-                    .is_some_and(|out| native_version(&out, b""))
-        }
-        _ => false,
-    }
-}
-
-fn rpm_output(args: [&str; 5]) -> Option<Vec<u8>> {
-    // RPM can write SQLite sidecars even for a query.
-    package_output(
-        Command::new("/usr/bin/bwrap")
-            .args(["--die-with-parent", "--ro-bind", "/", "/", "--unshare-net", "--", "/usr/bin/rpm", "--noplugins"])
-            .args(args),
-    )
-}
-
-fn native_version(output: &[u8], prefix: &[u8]) -> bool {
-    let Some(full) = output.strip_prefix(prefix).and_then(|out| out.strip_suffix(b"\n")) else { return false };
-    // install.sh takes the part before the package revision and accepts at most ten digits per component.
-    let Some(full) = std::str::from_utf8(full).ok().filter(|full| !full.chars().any(char::is_control)) else {
-        return false;
-    };
-    let upstream = full.split('-').next().unwrap();
-    version(upstream).is_some() && upstream.split('.').all(|part| part.len() <= 10)
-}
-
-fn dpkg_owner(output: &[u8]) -> bool {
-    let Some(owner) = output.strip_suffix(b": /usr/bin/rex-gui\n") else { return false };
-    owner == b"rex-ox"
-        || owner.strip_prefix(b"rex-ox:").is_some_and(|arch| {
-            !arch.is_empty() && arch.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-        })
-}
-
-fn package_output(command: &mut Command) -> Option<Vec<u8>> {
-    let mut child = command
-        .env_clear()
-        .env("HOME", "/")
-        .env("LC_ALL", "C")
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .ok()?;
-    let read = (|| -> io::Result<Option<Vec<u8>>> {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut pipe = child.stdout.take().expect("piped stdout");
-        fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
-        let data = read_payload(&mut pipe, &mut { deadline }, None, None)?;
-        let status = wait_until(&mut child, deadline, None)?;
-        Ok(status.success().then_some(data))
-    })();
-    if read.is_err() {
-        stop_helper(&mut child, false);
-    }
-    read.ok().flatten()
 }
 
 #[cfg(test)]

@@ -14,7 +14,11 @@ use super::{Available, NoticeMethod};
 use crate::{
     last_session,
     settings::Settings,
-    updates::{guard, inspect, install::version, listing},
+    updates::{
+        guard, inspect,
+        install::{RunningCopy, version},
+        listing,
+    },
 };
 
 const LOCK: &str = "release-listing";
@@ -57,7 +61,11 @@ fn install_method() -> Option<NoticeMethod> {
             _ => (),
         }
     }
-    inspect()?.notice_method()
+    match RunningCopy::detect() {
+        // Only the exact-tag install's own helper knows whether About can update it.
+        RunningCopy::LegacyTarball { .. } => inspect()?.notice_method(),
+        copy => copy.notice_method(),
+    }
 }
 
 async fn run(
