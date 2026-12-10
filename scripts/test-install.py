@@ -17,7 +17,7 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
 REPO = "https://github.com/zzwong/rex-ox"
-LEGACY_TAG, TAG, NEW_TAG = "v1.1.0", "v9.0.1", "v9.0.2"
+LEGACY_TAG, TAG, NEW_TAG, RC_TAG = "v1.1.0", "v9.0.1", "v9.0.2", "v9.0.2-rc.1"
 LEGACY_STORE, MARKER = ".rex-ox-releases-v1", ".rex-ox-install-v1.json"
 APP = "io.github.zzwong.RexOx"
 DESKTOP = f"share/applications/{APP}.desktop"
@@ -172,7 +172,7 @@ class InstallTests(unittest.TestCase):
         return path
 
     def publish(self, tag=TAG, *, arch="x86_64", kind="tar", broken=False, floor="2.34"):
-        version = tag[1:]
+        version = tag[1:].split("-rc.")[0]
         stem = f"rex-ox-{version}-linux-{arch}"
         manifest = f"{stem}.manifest-v1.json"
         manifest_arch = arch
@@ -636,6 +636,67 @@ class InstallTests(unittest.TestCase):
         second = self.assert_selected(self.run_installer(tag=NEW_TAG), NEW_TAG, previous=first)
         self.assertNotEqual(second, first)
         self.assert_rename(second, first)
+
+    def test_explicit_release_candidate_updates_a_stable_tarball(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer("--tarball"), TAG)
+        manifest, sums, package = self.publish(RC_TAG)
+        self.assertEqual(package, "rex-ox-9.0.2-linux-x86_64.tar.gz")
+        (self.tools / "cosign").symlink_to(self.mock)
+        self.run_installer("--tarball", "--update", tag=RC_TAG, cosign_status=1,
+                           error="manifest signature did not verify")
+        self.assertEqual(self.current.readlink(), Path(first))
+
+        result = self.run_installer("--tarball", "--update", tag=RC_TAG)
+        self.assert_selected(result, NEW_TAG, previous=first)
+        identity = self.events[2][1][self.events[2][1].index("--certificate-identity") + 1]
+        self.assertEqual(identity, f"{REPO}/.github/workflows/release-linux.yml@refs/tags/{RC_TAG}")
+        self.assertEqual(self.requests, [asset_url(RC_TAG, name) for name in
+                                         (manifest, manifest + ".sigstore.json", sums, package)])
+
+        # A second candidate reports the same version, so it must not replace the first.
+        self.publish("v9.0.2-rc.2")
+        self.run_installer("--tarball", "--update", tag="v9.0.2-rc.2", error="already installed")
+        self.assertEqual(self.events, [])
+        # A plain rerun reports the same version too, so it refuses instead of
+        # printing that the install is up to date.
+        self.run_installer("--tarball", tag="v9.0.2-rc.2", error="already installed")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), TAG), first)
+        self.assertEqual(self.requests, [])
+
+    def test_plain_rerun_installs_a_candidate_and_keeps_the_stable_release(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer("--tarball"), TAG)
+        self.publish(RC_TAG)
+        self.assert_selected(self.run_installer("--tarball", tag=RC_TAG), NEW_TAG, previous=first)
+        self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), TAG), first)
+        self.assertEqual(self.requests, [])
+
+    def test_release_candidate_refusals(self):
+        self.publish()
+        for tag in ("v9.0.2-rc.0", "v9.0.2-rc.01", "v9.0.2-rc.", "v9.0.2-rc.1x", "v9.0.2-rc.1000",
+                    "9.0.2-rc.1", "v09.0.2-rc.1", "v9.0.2-rc.1-rc.1", "v9.0.2-beta.1"):
+            with self.subTest(tag=tag):
+                self.run_installer("--tarball", tag=tag, error="Choose an exact")
+                self.assertEqual(self.events, [])
+        for os_id in ("ubuntu", "generic"):
+            with self.subTest(os_id=os_id):
+                self.run_installer(tag=RC_TAG, os_id=os_id, error=f"sh install.sh --tarball --version {RC_TAG}")
+                self.assertEqual(self.events, [])
+        self.routes[f"{REPO}/releases/latest"] = (302, f"{REPO}/releases/tag/{RC_TAG}")
+        self.run_installer("--tarball", tag=None, error="Choose an exact tag (vX.Y.Z).")
+        self.assertEqual(self.requests, [f"{REPO}/releases/latest"])
+        self.assert_no_install()
+
+        # An exact-tag install moves to a stable release before it can try a candidate.
+        self.set_roots(self.home / "legacy bin", self.home / "legacy data")
+        self.legacy_fixture(LEGACY_TAG)
+        self.publish(RC_TAG)
+        before = self.root_snapshot()
+        self.run_installer("--tarball", tag=RC_TAG, error="Update this exact-tag install")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.root_snapshot(), before)
 
     def assert_rename(self, new, old):
         [(args, former)] = self.renames

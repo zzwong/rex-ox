@@ -823,6 +823,7 @@ main() {
                     '       sh install.sh --rollback' \
                     'Install both Rex Ox clients from the latest GitHub release, or choose an exact tag.' \
                     'Use --tarball to install per user even on a system with a native package.' \
+                    'Testers can pass --tarball --version vX.Y.Z-rc.N to try a release candidate in test roots.' \
                     'Use --update to upgrade an existing install. For tarballs, it keeps the previous release.' \
                     'Use --rollback offline with the same install roots. Roll back system packages with apt or dnf.' \
                     'REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share.' \
@@ -840,6 +841,15 @@ main() {
     if [ "$mode" = rollback ]; then
         [ -z "$tag" ] || die '--rollback uses the saved release, not --version.'
         kind=tar
+    fi
+    # Only an explicit tag can select a candidate. It shares its package version
+    # with the final release, so it never replaces a system package.
+    rc=${tag##*-rc.}
+    if [ "$rc" = "$tag" ]; then
+        rc=''
+    else
+        case $rc in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) die 'Choose an exact release candidate tag (vX.Y.Z-rc.N).' ;; esac
+        [ "$kind" = tar ] || die "Pass --tarball to try a release candidate. In empty test roots: REX_OX_BIN=DIR/bin XDG_DATA_HOME=DIR/share sh install.sh --tarball --version $tag"
     fi
     for tool in uname awk grep id sha256sum realpath stat mktemp rm; do need "$tool"; done
     [ "$(uname -s)" = Linux ] || die 'This installer supports Linux only.'
@@ -913,7 +923,13 @@ main() {
     [ -n "$tag" ] || tag=$(latest_tag) || die 'Could not find the latest published release on GitHub.'
     case $tag in v1.0.0) die 'v1.0.0 is source only and has no Linux packages.' ;; esac
     version=${tag#v}
-    if [ "$tag" = "$version" ] || ! valid_version "$version"; then die 'Choose an exact tag (vX.Y.Z).'; fi
+    [ -z "$rc" ] || version=${version%-rc."$rc"}
+    if [ "$tag" != "v$version${rc:+-rc.$rc}" ] || ! valid_version "$version"; then die 'Choose an exact tag (vX.Y.Z).'; fi
+    if [ -n "$rc" ]; then
+        [ -z "${legacy_version:-}" ] || die 'Update this exact-tag install to a stable release before trying a release candidate.'
+        [ "$installed_version" != "$version" ] ||
+            die "Rex Ox $version is already installed at these roots. Roll back or remove it before installing $tag."
+    fi
     legacy_arm_tar=false
     if [ "$arch" = aarch64 ]; then
         case $version in 0.*|1.0.*|1.1.0) legacy_arm_tar=true ;; esac

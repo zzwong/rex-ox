@@ -9,6 +9,7 @@ development before that launch.
 ### Added
 
 - `init.lua` and **Remote Control** can scroll the focused pane by any number of rows with `client.scroll.lines` and by part of a page with `client.scroll.pages`, under the Mac's names and arguments, such as `rex.bind("ctrl+shift+k", "client.scroll.lines", { count = -1 })`. A held key repeats them.
+- Testers can install a release candidate as a per-user tarball with `install.sh --tarball --version vX.Y.Z-rc.N`. Without `--version`, the installer still selects the latest stable release, including when **About Rex Ox** runs it.
 
 ## [1.3.1] - 2026-12-10
 
