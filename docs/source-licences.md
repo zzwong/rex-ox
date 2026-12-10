@@ -7,12 +7,7 @@ distribution. Keep that notice intact in curated history. An author or
 committer name in Git is not a licence notice.
 
 A checkout or Git source archive includes the texts below. This does not
-require building either client or generating the Linux package notices. Check
-an unprefixed Git archive from the repository root:
-
-```sh
-git archive HEAD | python3 -I -B scripts/check-source-archive.py
-```
+require building either client or generating the Linux package notices.
 
 ## CI problem matcher
 

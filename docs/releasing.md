@@ -1362,8 +1362,7 @@ that you plan to publish:
   tokens, credentialed URLs, private names, paths, endpoints, logs and
   captures. Test the scanner in a scratch index with a key-shaped file
   and a synthetic absolute home path. Both must alert without printing
-  their contents. `scripts/check-source-archive.py` checks archive paths
-  and pinned asset hashes. It does not scan for secrets or identities.
+  their contents. This scan does not check pinned asset hashes.
 - Scan the selected history offline, including later renamed or deleted
   files. Inspect every reachable tree, commit and annotated tag message,
   plus author, committer and tagger identities for the same categories.
