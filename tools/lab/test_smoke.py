@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 import lab
 from gnome import Gnome
-from smoke import BoundsFile, Failed, Rect, Runner, Smoke, Step, app_steps, parse_line, run as run_smoke, tailscale_fixture
+from smoke import BoundsFile, Failed, Rect, Runner, Smoke, Step, app_steps, check_window_buttons, parse_line, run as run_smoke, tailscale_fixture
 
 
 class LineTests(unittest.TestCase):
@@ -349,6 +349,41 @@ class SmokeWindowTests(unittest.TestCase):
         self.assertEqual(settings_windows, [windows[:2], windows])
         self.assertEqual(windows[-1], (4, about))
         self.assertEqual(smoke.display.activate.call_args_list, [call(2), call(3), call(1), call(2)])
+
+
+class WindowButtonTests(unittest.TestCase):
+    sidebar = {"toggle-sidebar": Rect(29, 27, 24, 24), "sidebar-new-session": Rect(143, 769, 24, 24)}
+    header = {"pane-close:block:b1": Rect(1195, 32, 22, 22)}
+
+    def test_close_over_the_stage_shares_the_pane_header_row(self):
+        rows = {**self.sidebar, **self.header, "close": Rect(1225, 32, 22, 22)}
+        self.assertEqual(check_window_buttons(rows), {"close"})
+
+    def test_close_over_the_stage_off_the_header_row_fails(self):
+        rows = {**self.sidebar, **self.header, "close": Rect(1225, 28, 22, 22)}
+        with self.assertRaisesRegex(Failed, "Close Pane"):
+            check_window_buttons(rows)
+
+    def test_close_over_the_stage_with_no_pane_header_fails(self):
+        rows = {**self.sidebar, "close": Rect(1225, 32, 22, 22)}
+        with self.assertRaisesRegex(Failed, "no pane header"):
+            check_window_buttons(rows)
+
+    def test_a_button_in_the_sidebar_row_shares_it_with_the_toggle(self):
+        rows = {**self.sidebar, **self.header, "close": Rect(29, 28, 22, 22)}
+        rows["toggle-sidebar"] = Rect(61, 27, 24, 24)
+        self.assertEqual(check_window_buttons(rows), {"close"})
+        rows["close"] = Rect(29, 32, 22, 22)
+        with self.assertRaisesRegex(Failed, "Toggle Sidebar"):
+            check_window_buttons(rows)
+
+    def test_a_collapsed_sidebar_puts_every_button_on_the_header_row(self):
+        rows = {**self.header, "toggle-sidebar": Rect(33, 31, 24, 24), "min": Rect(33, 32, 22, 22),
+                "max": Rect(63, 32, 22, 22), "close": Rect(93, 32, 22, 22)}
+        self.assertEqual(check_window_buttons(rows), {"min", "max", "close"})
+
+    def test_no_window_buttons_pass_without_checks(self):
+        self.assertEqual(check_window_buttons({**self.sidebar, **self.header}), set())
 
 
 class TailscaleFixtureTests(unittest.TestCase):
