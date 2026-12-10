@@ -328,6 +328,12 @@ impl Workspace {
         self.toast = Some(Toast::message(text, danger));
     }
 
+    /// A toast that wraps instead of truncating, for a sentence the user
+    /// has to read to its end.
+    pub(crate) fn toast_wrapped(&mut self, text: impl Into<SharedString>, danger: bool) {
+        self.toast = Some(Toast { wrap: true, ..Toast::message(text, danger) });
+    }
+
     pub(crate) fn prune_toast(&mut self, now: Instant, lifetime: Duration) {
         self.question_notices.toast.take_if(|toast| now.duration_since(toast.start) > lifetime);
         self.toast.take_if(|toast| match toast.host_switch_seq {

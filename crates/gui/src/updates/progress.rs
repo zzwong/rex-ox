@@ -59,11 +59,10 @@ impl Progress {
         })
     }
 
-    /// Whole megabytes downloaded and expected, while the size is known.
-    pub(crate) fn download_megabytes(&self) -> Option<(u64, u64)> {
-        let total = self.total.filter(|_| self.phase == Phase::Downloading)?;
+    /// Whole megabytes done, and expected when the server announced a size.
+    pub(crate) fn megabytes(&self) -> (u64, Option<u64>) {
         let megabytes = |bytes: u64| (bytes + 500_000) / 1_000_000;
-        Some((megabytes(self.done), megabytes(total).max(1)))
+        (megabytes(self.done), self.total.map(|total| megabytes(total).max(1)))
     }
 }
 
@@ -128,9 +127,10 @@ mod tests {
         assert_eq!(parse(1, 7, 0), Some(Progress { phase: Phase::Downloading, done: 7, total: None }));
         assert_eq!(parse(2, 10, 10).map(|p| p.phase), Some(Phase::Verifying));
         assert_eq!(parse(3, 0, 0).map(|p| p.phase), Some(Phase::Switching));
-        assert_eq!(parse(1, 2_600_000, 48_200_000).unwrap().download_megabytes(), Some((3, 48)));
-        assert_eq!(parse(1, 0, 0).unwrap().download_megabytes(), None);
-        assert_eq!(parse(2, 10, 10).unwrap().download_megabytes(), None);
+        assert_eq!(parse(1, 2_600_000, 48_200_000).unwrap().megabytes(), (3, Some(48)));
+        assert_eq!(parse(1, 2_600_000, 0).unwrap().megabytes(), (3, None));
+        // A total under half a megabyte still reads as a size.
+        assert_eq!(parse(1, 0, 400_000).unwrap().megabytes(), (0, Some(1)));
     }
 
     #[test]

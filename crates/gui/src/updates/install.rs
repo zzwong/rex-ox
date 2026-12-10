@@ -462,6 +462,8 @@ enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NoticeMethod {
+    /// A copy that About Rex Ox can update.
+    InApp,
     InstallerCommand,
     OriginalMethod,
     /// A package from the Rex Ox APT or DNF repository. `command` says whether
@@ -553,6 +555,15 @@ impl Action {
             Self::Rollback => "--rollback",
         }
     }
+}
+
+/// The helper's offline actions for an interrupted update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Interrupted {
+    /// Finishing it: the switch, or a cancellation already recorded.
+    pub(crate) finish: bool,
+    /// Going back to the earlier version.
+    pub(crate) previous: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -975,6 +986,9 @@ impl Status {
         if self.reason == Reason::SandboxIdentityUnknown {
             return None;
         }
+        if self.updates_in_about() {
+            return Some(NoticeMethod::InApp);
+        }
         self.kind.notice_method(self.from_repository, |kind| notice_method::has_command(kind, self.from_repository))
     }
 
@@ -1007,8 +1021,33 @@ impl Status {
         self.reason == Reason::UnconfirmedGeneration && self.actions.contains(&Action::Confirm)
     }
 
+    /// The selected version is an update the user has not kept yet.
+    pub(super) fn unconfirmed(&self) -> bool {
+        self.pending == Pending::Unconfirmed
+    }
+
+    /// Another installer holds this copy's locks.
+    pub(super) fn busy(&self) -> bool {
+        self.pending == Pending::Busy
+    }
+
     pub(crate) fn can_roll_back(&self) -> bool {
         self.pending == Pending::Unconfirmed && self.actions.contains(&Action::Rollback)
+    }
+
+    /// How an interrupted update can be settled from About Rex Ox. `None`
+    /// when nothing is interrupted, or when only the installer can settle it.
+    pub(crate) fn interrupted(&self) -> Option<Interrupted> {
+        (self.pending == Pending::Interrupted && !self.actions.is_empty()).then(|| Interrupted {
+            finish: self.actions.contains(&Action::Recover),
+            previous: self.actions.contains(&Action::Rollback),
+        })
+    }
+
+    /// Whether About Rex Ox has this copy's next update step: a check, a
+    /// restart, keeping or leaving an update, or settling an interrupted one.
+    fn updates_in_about(&self) -> bool {
+        self.can_check() || self.needs_restart() || self.can_keep() || self.interrupted().is_some()
     }
 
     pub(super) fn identity(&self) -> Option<&Identity> {
@@ -1172,6 +1211,54 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
             report[field] = Value::Null;
         }
         assert_eq!(decode(report.to_string().as_bytes()).unwrap().notice_method(), None);
+    }
+
+    #[test]
+    fn copies_about_can_update_get_the_in_app_notice() {
+        use crate::updates::{
+            fixture_interrupted_status, fixture_restart_status, fixture_status, fixture_unconfirmed_status,
+        };
+        // A check, a restart, a version to keep, and an interrupted update
+        // are all steps About Rex Ox has buttons for.
+        for status in [
+            fixture_status(),
+            fixture_restart_status(),
+            fixture_unconfirmed_status(true),
+            fixture_unconfirmed_status(false),
+            fixture_interrupted_status(&["--recover", "--rollback"]),
+            fixture_interrupted_status(&["--rollback"]),
+        ] {
+            assert_eq!(status.notice_method(), Some(NoticeMethod::InApp), "{:?} {:?}", status.reason, status.actions);
+        }
+        // An enrolled copy this build may not check keeps the general advice,
+        // and so does an interrupted update only the installer can settle.
+        let mut unapproved = report();
+        unapproved["reason"] = json!("discovery_not_approved");
+        unapproved["capabilities"]["update"] = json!(false);
+        let mut installer_only = report();
+        installer_only["reason"] = json!("interrupted_install");
+        installer_only["pending"] = json!("interrupted");
+        installer_only["capabilities"]["update"] = json!(false);
+        for report in [unapproved, installer_only] {
+            let status = decode(report.to_string().as_bytes()).unwrap();
+            assert_eq!(status.notice_method(), Some(NoticeMethod::OriginalMethod), "{:?}", status.reason);
+            assert_eq!(status.interrupted(), None);
+        }
+    }
+
+    #[test]
+    fn an_interrupted_update_reports_the_ways_out_the_helper_offers() {
+        use crate::updates::{fixture_interrupted_status, fixture_status, fixture_unconfirmed_status};
+        for (actions, finish, previous) in [
+            (&["--recover", "--rollback"][..], true, true),
+            (&["--recover"], true, false),
+            (&["--rollback"], false, true),
+        ] {
+            assert_eq!(fixture_interrupted_status(actions).interrupted(), Some(Interrupted { finish, previous }));
+        }
+        // A rollback offered for an unconfirmed update is not an interruption.
+        assert_eq!(fixture_unconfirmed_status(true).interrupted(), None);
+        assert_eq!(fixture_status().interrupted(), None);
     }
 
     #[test]
