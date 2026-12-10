@@ -223,6 +223,17 @@ class BootstrapTests(unittest.TestCase):
         result = subprocess.run(["sh", truncated, "--help"], capture_output=True, env=env)
         self.assertEqual((result.returncode, result.stderr), (1, expected))
 
+    def test_help_prints_usage_and_the_source_only_refusal_writes_no_install_roots(self):
+        home = self.directory / "home"
+        home.mkdir()
+        env = {"PATH": os.defpath, "HOME": str(home)}
+        usage = subprocess.run(["sh", self.installer, "--help"], capture_output=True, text=True, env=env)
+        self.assertIn("Usage: sh install-release.sh", usage.stdout)
+        refusal = subprocess.run(["sh", self.installer, "v1.0.0"], capture_output=True, text=True, env=env)
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn("v1.0.0 is source only", refusal.stdout + refusal.stderr)
+        self.assertFalse((home / ".local").exists())
+
     def test_local_verification_checks_directory_before_reading_files(self):
         shared = self.directory / "shared"
         shared.mkdir()
