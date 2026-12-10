@@ -1,59 +1,39 @@
 #!/usr/bin/env bash
 # Run inside the disposable runtime container, not against a desktop server.
 set -euo pipefail
-mode=legacy
-if [[ ${1:-} == --native ]]; then
-    mode=native
-    shift
-fi
-if [[ $# != 4 && ( $mode == native || $# != 3 ) ]]; then
-    echo 'usage: smoke-linux-package.sh ARCHIVE VERSION COMMIT [TARGET]' >&2
-    echo '   or: smoke-linux-package.sh --native ARCHIVE VERSION COMMIT TARGET' >&2
+if [[ ${1:-} != --native || $# != 5 ]]; then
+    echo 'usage: smoke-linux-package.sh --native ARCHIVE VERSION COMMIT TARGET' >&2
     exit 2
 fi
+shift
 archive=$(realpath -e -- "$1")
 version=$2
 commit=$3
-target=${4-x86_64-unknown-linux-gnu}
+target=$4
 case $target in
     x86_64-unknown-linux-gnu) arch=x86_64; guest=amd64; machine='Advanced Micro Devices X86-64' ;;
     aarch64-unknown-linux-gnu) arch=aarch64; guest=arm64; machine=AArch64 ;;
     *) printf 'Unsupported runtime target: %s\n' "$target" >&2; exit 2 ;;
 esac
-client=()
-vulkan=()
 rex=${SMOKE_REX_BIN:-}
 revision=${SMOKE_API_REVISION:-${REX_OX_API_REVISION:-}}
-if [[ $mode == native ]]; then
-    foreign=$(dpkg --print-foreign-architectures)
-    if [[ $(uname -m) != "$arch" || $(dpkg --print-architecture) != "$guest" || -n $foreign ]]; then
-        printf 'Native smoke requires an %s guest with dpkg architecture %s and no foreign architectures.\n' "$arch" "$guest" >&2
-        exit 2
-    fi
-    if [[ $rex != /fixture/rex || ! -f $rex || ! -x $rex || -L $rex ]]; then
-        echo 'Mount the approved executable Rex fixture at /fixture/rex. Use test-linux-package-runtime.sh.' >&2
-        exit 2
-    fi
-    revision=${revision:-31}
-    driver=/usr/share/vulkan/icd.d/lvp_icd.$arch.json
-    if [[ ! -r $driver ]]; then
-        driver=/usr/share/vulkan/icd.d/lvp_icd.json
-    fi
-    [[ -r $driver ]] || { echo 'Missing native Mesa lavapipe ICD.' >&2; exit 2; }
-    vulkan=("VK_ICD_FILENAMES=$driver")
-    printf 'Native executor: linux/%s (%s), lavapipe: %s\n' "$guest" "$arch" "$driver"
-else
-    [[ $(uname -m) == x86_64 ]] || { echo 'The legacy runtime container must be x86_64.' >&2; exit 2; }
-    # The legacy fixture stays native even when the packaged clients run through QEMU.
-    : "${rex:?use test-linux-package-runtime.sh to provide a disposable server fixture}"
-    if [[ $guest == arm64 ]]; then
-        client=(qemu-aarch64 -L /)
-        qemu=$(qemu-aarch64 --version)
-        printf 'QEMU executor: %s\n' "${qemu%%$'\n'*}"
-    else
-        echo 'Legacy executor: linux/amd64 (direct)'
-    fi
+foreign=$(dpkg --print-foreign-architectures)
+if [[ $(uname -m) != "$arch" || $(dpkg --print-architecture) != "$guest" || -n $foreign ]]; then
+    printf 'Native smoke requires an %s guest with dpkg architecture %s and no foreign architectures.\n' "$arch" "$guest" >&2
+    exit 2
 fi
+if [[ $rex != /fixture/rex || ! -f $rex || ! -x $rex || -L $rex ]]; then
+    echo 'Mount the approved executable Rex fixture at /fixture/rex. Use test-linux-package-runtime.sh.' >&2
+    exit 2
+fi
+revision=${revision:-31}
+driver=/usr/share/vulkan/icd.d/lvp_icd.$arch.json
+if [[ ! -r $driver ]]; then
+    driver=/usr/share/vulkan/icd.d/lvp_icd.json
+fi
+[[ -r $driver ]] || { echo 'Missing native Mesa lavapipe ICD.' >&2; exit 2; }
+vulkan=("VK_ICD_FILENAMES=$driver")
+printf 'Native executor: linux/%s (%s), lavapipe: %s\n' "$guest" "$arch" "$driver"
 if [[ -n $revision && ! $revision =~ ^(2[0-9]|3[0-9])$ ]]; then
     echo 'SMOKE_API_REVISION must be between 20 and 39.' >&2
     exit 2
@@ -110,21 +90,19 @@ name="rex-ox-$version-linux-$arch"
 [[ ${archive##*/} == "$name.tar.gz" ]] || { printf 'Expected an archive named %s.tar.gz, got %s\n' "$name" "${archive##*/}" >&2; exit 1; }
 tar -xzf "$archive" -C "$root"
 pkg="$root/$name"
-if [[ $mode == native ]]; then
-    # Reject foreign payloads before host binfmt handlers could run them.
-    for binary in "$rex" "$pkg/bin/rex-gui" "$pkg/bin/rex-tui"; do
-        if ! LC_ALL=C readelf -h -- "$binary" | awk -F ': *' -v machine="$machine" '
-            /^ +Class:/   { elf64 = ($2 == "ELF64") }
-            /^ +Data:/    { little_endian = ($2 ~ /little endian$/) }
-            /^ +Type:/    { executable = ($2 ~ /^(DYN|EXEC) /) }
-            /^ +Machine:/ { native = ($2 == machine); headers++ }
-            END { exit !(headers == 1 && elf64 && little_endian && executable && native) }
-        '; then
-            printf 'Expected a little-endian %s ELF64 executable: %s\n' "$machine" "$binary" >&2
-            exit 1
-        fi
-    done
-fi
+# Reject foreign payloads before host binfmt handlers could run them.
+for binary in "$rex" "$pkg/bin/rex-gui" "$pkg/bin/rex-tui"; do
+    if ! LC_ALL=C readelf -h -- "$binary" | awk -F ': *' -v machine="$machine" '
+        /^ +Class:/   { elf64 = ($2 == "ELF64") }
+        /^ +Data:/    { little_endian = ($2 ~ /little endian$/) }
+        /^ +Type:/    { executable = ($2 ~ /^(DYN|EXEC) /) }
+        /^ +Machine:/ { native = ($2 == machine); headers++ }
+        END { exit !(headers == 1 && elf64 && little_endian && executable && native) }
+    '; then
+        printf 'Expected a little-endian %s ELF64 executable: %s\n' "$machine" "$binary" >&2
+        exit 1
+    fi
+done
 app=io.github.zzwong.RexOx
 # Neither the desktop session nor the caller's Rex settings should reach the test.
 lab=(env -i PATH=/usr/bin:/bin HOME="$root/home" SHELL=/bin/sh TERM=xterm-256color TMPDIR="$root"
@@ -135,7 +113,7 @@ if [[ -n ${REX_OX_API_REVISION:-} ]]; then clients_env+=("REX_OX_API_REVISION=$R
 mkdir -p "$root/home" "$root/config/rex-gui" "$root/data" "$root/state" "$root/cache"
 install -d -m700 "$root/run" "$root/rex-run"
 for app_bin in rex-gui rex-tui; do
-    actual=$("${clients_env[@]}" timeout -k 5s 30s "${client[@]}" "$pkg/bin/$app_bin" --version)
+    actual=$("${clients_env[@]}" timeout -k 5s 30s "$pkg/bin/$app_bin" --version)
     expected="$app_bin $version ($commit)"
     [[ $actual == "$expected" ]] || { printf 'Expected %s, got %s\n' "$expected" "$actual" >&2; exit 1; }
     printf '%s\n' "$actual"
@@ -232,7 +210,7 @@ pids+=("$server_pid")
 wait_for_socket "$socket" "$server_pid"
 
 start_relay tui
-"${clients_env[@]}" timeout -k 5s 60s "${client[@]}" "$pkg/bin/rex-tui" -S "$client_endpoint" probe
+"${clients_env[@]}" timeout -k 5s 60s "$pkg/bin/rex-tui" -S "$client_endpoint" probe
 check_revision tui
 
 rex_cli=("${lab[@]}" "$rex" -S "$endpoint" --autostart=false --timeout=2s)
@@ -266,7 +244,7 @@ done
 display=("DISPLAY=:$(< "$root/display")" XDG_SESSION_TYPE=x11)
 start_relay gui
 "${clients_env[@]}" "${display[@]}" "${vulkan[@]}" REX_GUI_MOTION=off \
-    "${client[@]}" "$pkg/bin/rex-gui" -S "$client_endpoint" release-smoke >"$root/gui.log" 2>&1 &
+    "$pkg/bin/rex-gui" -S "$client_endpoint" release-smoke >"$root/gui.log" 2>&1 &
 gui_pid=$!
 pids+=("$gui_pid")
 
@@ -301,7 +279,7 @@ check_revision gui
 echo 'Packaged rex-gui mapped a window and attached to the disposable session.'
 "${lab[@]}" "${display[@]}" xdotool windowfocus "$window"
 
-# QEMU may paint chrome long before terminal cells. Anchor both samples to
+# Chrome may paint long before terminal cells. Anchor both samples to
 # the shell's pattern and spend a single budget on baseline and marker.
 graphics_deadline=$((SECONDS + 120))
 frame_signature() {
