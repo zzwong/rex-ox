@@ -73,28 +73,25 @@ your **Notification position**. Choose **What's new** to open the release
 notes or **Later** to hide the notice until a newer release. The notice
 does not install updates.
 
-On an exact-tag tarball install that **About Rex Ox** can update, the notice
-also offers **Install update…**. It opens **About Rex Ox**, which checks and
-verifies the release before it offers **Install update**. See [Update from
-About Rex Ox](#update-from-about-rex-ox). The notice leaves when **About Rex
-Ox** opens. If the release is still not installed, the next daily check
-shows the notice again. The notice stays hidden while an install runs.
-
-If that install has an earlier update to restart into, keep, leave or
-finish, the notice says "Finish the last update in About Rex Ox first." It
-offers **About Rex Ox…** in place of **Install update…**. Rex Ox shows no
-notice for a release it has installed and not yet restarted into.
+On a tarball install made with the one-line installer, the notice also
+offers **Install update…**. It opens **About Rex Ox**, which checks for the
+release before it offers **Install update**. See [Update from About Rex
+Ox](#update-from-about-rex-ox). The notice leaves when **About Rex Ox**
+opens. If the release is still not installed, the next daily check shows
+the notice again. The notice stays hidden while an install runs. Rex Ox
+shows no notice while the install selects another release than the one
+running, until you restart into it.
 
 **Copy update command** is available only for:
 
-- One-line installer tarballs in the default bin and data roots,
-  `~/.local/bin` and `~/.local/share`.
+- Exact-tag tarballs in the default bin and data roots, `~/.local/bin` and
+  `~/.local/share`. The update command moves them to the one-line
+  installer's layout.
 - `rex-ox` Debian packages on Ubuntu or Debian.
 - Native `rex-ox` RPM packages on non-Atomic Fedora.
 
 Close Rex Ox before you run the command in a terminal. The installer checks
-the files before updating them. Rex Ox reads a tarball install's roots from
-the installer's records, not from its own environment.
+the files before updating them.
 
 If you installed the `rex-ox` package from the Rex Ox APT or DNF
 repository, the notice says "Update Rex Ox with your system updater or
@@ -124,16 +121,13 @@ those files. It does not ask the package database who owns `rex-gui`, and it
 does not run `apt` or `dnf`.
 
 On all other copies that check automatically, the notice says "Update Rex Ox
-the same way you installed it." That includes exact-tag tarballs that
-**About Rex Ox** cannot update, for example when Cosign is missing. It also
-includes other package installs such as Arch packages, and copies whose
-install type is unknown.
+the same way you installed it." That includes exact-tag tarballs outside
+the default bin and data roots, other package installs such as Arch packages,
+and copies whose install type is unknown.
 
 Source installs, Nix, and Flatpak do not check automatically. Rex Ox tells
 copies apart by the path of the running `rex-gui` and the installer's own
-records next to it. Only an exact-tag tarball install needs system `python3`
-to look up its install status. If `python3` is missing there, or that lookup
-fails, Rex Ox skips the release check.
+records next to it.
 
 Rex Ox checks about 30 seconds after you open it if no check completed in
 the past day. It then checks once a day while it runs and remembers the last
@@ -151,64 +145,47 @@ Rex Ox saves this setting. It does not affect the separate manual flow in
 ## Update from About Rex Ox
 
 **About Rex Ox** shows how to update the copy you opened under **How to
-update**. On an exact-tag tarball install it can install the update. See
-[Update from About Rex Ox](releasing.md#update-from-about-rex-ox) in the
-release guide for what it needs and what it verifies.
+update**. On a tarball install made with the one-line installer, it runs the
+installer for you. Rex Ox reads the install's bin and data directories from
+the installer's records, not from its own environment.
 
-1. Choose **Check for updates**. If a newer release verifies, About shows
-   the running and offered versions and **Install update**.
-2. Choose **Install update**. About shows "Downloading version" with the
-   megabytes received, then "Verifying version", then "Installing
-   version". **Cancel install** stops the install until the switch starts.
-   While "Installing version" shows, wait for the result.
+1. Choose **Check for updates**. If a newer release is out, About shows the
+   running and offered versions and **Install update**.
+2. Choose **Install update**. Rex Ox runs the copy of `install.sh` built
+   into it with `--update` for this install. About shows "Downloading
+   version", then "Installing version". The installer checks the release
+   as it does in a terminal and switches only as its last step. It checks
+   the release's signature when `cosign` is installed, and About says when
+   it wasn't checked.
 3. Choose **Restart Rex Ox**, then **Restart now**, or choose **Later** to
    keep working. Your sessions and a running `rex-tui` stay open.
-4. After the restart, try both clients. Then open **About Rex Ox** and
-   choose **Keep this version** or **Use previous version**. Both work
-   offline.
+
+When the installer has recorded the release it replaced, About also offers
+**Use previous version**. It runs `install.sh --rollback` from the copy
+built into Rex Ox, which works offline. If Rex Ox is running the newer
+version, restart it to use the earlier one.
 
 The install belongs to the app, not to the window. While another Rex Ox
 window is open, you can close **About Rex Ox** during an install and reopen
 it to see the progress. If **About Rex Ox** is the only window, closing it
-quits Rex Ox, and About says so. Quitting Rex Ox cancels an install unless
-the switch has started. Rex Ox runs one install at a time.
+quits Rex Ox, and About says so. The install keeps running after Rex Ox
+quits. Rex Ox runs one install at a time.
 
 If the install ends while About is closed, a notification in the workspace
-says that the version is installed, that the update didn't start or didn't
-finish, or that Rex Ox couldn't tell whether it finished. Open **About Rex
-Ox** to see which version is installed. A canceled install shows no
-notification.
+says that the version is installed or was already installed, that the
+update didn't start or didn't finish, or that Rex Ox couldn't tell whether
+it finished. Open **About Rex Ox** to see which version is installed.
 
-Rex Ox can't install another update until you keep the new version or go
-back. After a restart from **About Rex Ox**, a notice says "You're running
-Rex Ox" with the version. **About Rex Ox…** opens the window with both
-buttons. **Later** hides the notice until the next restart from **About
-Rex Ox**. This notice also appears when **Check for updates
-automatically** is off.
-
-If an update stops partway, **About Rex Ox** says "An update was
-interrupted." **Finish update** completes it. **Use previous version** keeps
-the earlier release. About offers only the choices the install's files still
-allow, and says when the earlier version is missing or changed. If the
-update was being canceled when it stopped, About says "An update stopped
-while it was being canceled." **Finish canceling** completes the
-cancellation, and About says "The update was canceled." with the version
-that is still installed. If a first install stopped, About says "The first
-install didn't finish." and offers only **Finish update**.
-
-The buttons run the installer's recovery actions. About lists the matching
-commands only when no button covers the step: when it can't restart Rex Ox
-itself, when it can't tell what a change did, or after a version change was
-refused.
-
-When an install fails, About gives the reason: no connection, GitHub
-limiting downloads, a stopped or failed download, not enough disk space,
-an expired check, or a release or copy that changed. Nothing is switched,
-and you can check again. If About cannot tell whether the install
+When an install fails, About shows the installer's reason. Nothing is
+switched, and you can check again. About also shows the update command and
+offers **Copy update command**. The command runs the installer from the
+project site in a terminal, which also covers a later release that the
+built-in installer refuses. If About cannot tell whether the install
 finished, it asks you to reopen the window, which reads the install again.
-If another installer or update holds this copy, a check, an install or a
-version change says "Another update is running. Try again when it
-finishes."
+
+If the updated `rex-gui` doesn't open after **Restart Rex Ox**, the **Rex
+Ox update** window offers **Use previous version** and **Copy rollback
+command**. The command needs a network connection.
 
 ## Startup recovery
 

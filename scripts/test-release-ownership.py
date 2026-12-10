@@ -647,7 +647,6 @@ touch %{buildroot}/usr/bin/rex-gui
         text = " ".join(section.split())
         self.assertIn("native `rex-gui` process in your namespace", text)
         self.assertIn("Do not use this command to inspect a Flatpak process from the host", text)
-        self.assertIn("run the helper inside the launching sandbox", text)
         self.assertIn("does not detect a source rebuild that holds only the HOME lock", text)
         self.populate("source")
         self.receipt("source")

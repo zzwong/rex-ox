@@ -268,7 +268,8 @@ fn with_remote_workspace_at(
 #[::core::prelude::v1::test]
 fn remote_control_and_palette_cannot_request_release_metadata() {
     with_remote_workspace_at("remote_control_and_palette_cannot_request_release_metadata", LOCAL, |owner, app| {
-        let mut feed = crate::updates::test_feed::Recorder::start();
+        // Any release check here fails the test.
+        crate::updates::CHECK_FIXTURE.set(Some(|| panic!("a remote call requested release metadata")));
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, mut events, mut peer) = rt.block_on(test_control_peer());
         let (_, settings, _) = grant_fixture();
@@ -293,7 +294,6 @@ fn remote_control_and_palette_cannot_request_release_metadata() {
                 &payload,
             ));
             app.update(|cx| owner.update(cx, |ws, window, cx| ws.on_event(event, window, cx)).unwrap());
-            feed.assert_idle(action);
             let reply = loop {
                 let request = receive(&rt, &mut peer);
                 // A palette refresh still uses Rex control, separate from the release feed.
@@ -337,7 +337,6 @@ fn remote_control_and_palette_cannot_request_release_metadata() {
                 })
                 .unwrap()
         });
-        feed.assert_idle("typing in the remotely opened Command Palette");
         app.update(|cx| {
             gpui_kit::AppContext::update_window(cx, owner.into(), |_, window, cx| {
                 window.draw(cx).clear(cx);
@@ -347,7 +346,6 @@ fn remote_control_and_palette_cannot_request_release_metadata() {
             .unwrap();
         });
         app.run_until_parked();
-        feed.assert_idle("activating the update query in the remotely opened Command Palette");
         assert_eq!(candidate, None, "the update query must not offer a palette command");
     });
 }

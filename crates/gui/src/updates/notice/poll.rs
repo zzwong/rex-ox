@@ -14,11 +14,7 @@ use super::{Available, NoticeMethod};
 use crate::{
     last_session,
     settings::Settings,
-    updates::{
-        guard, inspect,
-        install::{RunningCopy, version},
-        listing,
-    },
+    updates::{guard, install::RunningCopy, listing},
 };
 
 const LOCK: &str = "release-listing";
@@ -61,11 +57,7 @@ fn install_method() -> Option<NoticeMethod> {
             _ => (),
         }
     }
-    match RunningCopy::detect() {
-        // Only the exact-tag install's own helper knows whether About can update it.
-        RunningCopy::LegacyTarball { .. } => inspect()?.notice_method(),
-        copy => copy.notice_method(),
-    }
+    RunningCopy::detect().notice_method()
 }
 
 async fn run(
@@ -90,18 +82,8 @@ async fn run(
     Outcome {
         next: INTERVAL,
         replace_offer: reply.is_ok(),
-        offer: reply
-            .ok()
-            .flatten()
-            .filter(|release| !waits_for_restart(method, &release.version))
-            .map(|release| Available::new(release, method, SystemTime::now())),
+        offer: reply.ok().flatten().map(|release| Available::new(release, method, SystemTime::now())),
     }
-}
-
-/// The listing is compared with the version this client was built as. A copy
-/// that installed `offered` and has not restarted would be offered it again.
-fn waits_for_restart(method: NoticeMethod, offered: &str) -> bool {
-    matches!(method, NoticeMethod::FinishFirst { installed: Some(installed) } if version(offered) == Some(installed))
 }
 
 fn enabled_on_disk() -> bool {

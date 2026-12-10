@@ -32,11 +32,24 @@ fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
     let data = home.join("Lab Alpha data");
     let gui = install(&bin, &data, "release.a1B2c3D4");
     let system = system(None, "ID=ubuntu\n", no_sources(&home));
-    let tarball = Tarball { bin: bin.clone(), data: data.clone(), release: "release.a1B2c3D4".into() };
+    let mut tarball = Tarball {
+        bin: bin.clone(),
+        data: data.clone(),
+        release: "release.a1B2c3D4".into(),
+        selected: "release.a1B2c3D4".into(),
+        previous: false,
+    };
     let copy = classify(&gui, &gui, &system);
     assert_eq!(copy, RunningCopy::SelectedTarball(tarball.clone()));
-    assert_eq!(copy.notice_method_at(Some(&(bin.clone(), data.clone()))), Some(NoticeMethod::InstallerCommand));
-    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod), "the command names default roots");
+    assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::InApp), "About passes the install's own roots");
+    assert_eq!(Tarball::at(&data).unwrap().reread(), Some(tarball.clone()));
+
+    // install.sh --update records the release it replaced inside the new one.
+    let store = data.join(STORE);
+    fs::create_dir(store.join("release.01234567")).unwrap();
+    symlink("release.01234567", store.join("release.a1B2c3D4/.previous")).unwrap();
+    tarball.previous = true;
+    assert_eq!(classify(&gui, &gui, &system), RunningCopy::SelectedTarball(tarball.clone()));
 
     // Another file at the same path is not the running client.
     let lookalike = home.join("lookalike");
@@ -44,11 +57,11 @@ fn a_tarball_is_identified_by_its_own_records_and_the_running_file() {
     assert_eq!(classify(&gui, &lookalike, &system), RunningCopy::EarlierTarball(tarball.clone()));
     let removed = PathBuf::from(format!("{} (deleted)", gui.display()));
     assert_eq!(classify(&removed, &gui, &system), RunningCopy::EarlierTarball(tarball.clone()));
-    let store = data.join(STORE);
     fs::remove_file(store.join("current")).unwrap();
     symlink("release.01234567", store.join("current")).unwrap();
     let earlier = classify(&gui, &gui, &system);
-    assert_eq!(earlier, RunningCopy::EarlierTarball(tarball));
+    let switched = Tarball { selected: "release.01234567".into(), previous: false, ..tarball };
+    assert_eq!(earlier, RunningCopy::EarlierTarball(switched));
     assert_eq!(earlier.notice_method_at(Some(&(bin.clone(), data.clone()))), None);
 
     let refused = |change: &dyn Fn(), undo: &dyn Fn(), why: &str| {
@@ -146,6 +159,16 @@ fn nix_source_and_exact_tag_copies_are_told_apart_by_path() {
     let copy = classify(&legacy, &legacy, &system);
     assert_eq!(copy, RunningCopy::LegacyTarball { bin: home.join(".local/bin") });
     assert_eq!(copy.notice_method_at(None), Some(NoticeMethod::OriginalMethod));
+    let defaults = (home.join(".local/bin"), home.join(".local/share"));
+    assert_eq!(copy.notice_method_at(Some(&defaults)), Some(NoticeMethod::OriginalMethod), "no marker, no adoption");
+    let marker = |data: &Path| {
+        serde_json::json!({ "schema": 2, "kind": "tarball", "bin": defaults.0, "data": data }).to_string()
+    };
+    fs::create_dir_all(&defaults.0).unwrap();
+    fs::write(defaults.0.join(RECEIPT), marker(&home.join("Lab Alpha data"))).unwrap();
+    assert_eq!(copy.notice_method_at(Some(&defaults)), Some(NoticeMethod::OriginalMethod), "other data root");
+    fs::write(defaults.0.join(RECEIPT), marker(&defaults.1)).unwrap();
+    assert_eq!(copy.notice_method_at(Some(&defaults)), Some(NoticeMethod::InstallerCommand), "the command adopts it");
     let local = home.join("opt/bin");
     fs::create_dir_all(&local).unwrap();
     let gui = local.join("rex-gui");

@@ -39,6 +39,7 @@ EXTERNAL_INPUTS = {
         "crates/core/tests/fixtures/tls/loopback.pem",
         "crates/core/tests/fixtures/tls/loopback-key.pem",
     },
+    "crates/gui/src/updates/runner.rs": {"scripts/install.sh"},
     "crates/tui/build.rs": {"build/git_revision.rs"},
     "crates/tui/src/main.rs": {"crates/test_support/property.rs"},
 }

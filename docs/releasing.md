@@ -1071,8 +1071,7 @@ you rolled back from. It keeps a newer release that an interrupted update
 already downloaded, so `--update` can use that copy, and it deletes files
 left by interrupted downloads. The records of every release you installed
 stay, so `--update` still refuses those versions. A `rex-gui` still
-running from a deleted release keeps working, but its **About Rex Ox**
-cannot check the install until you reopen `rex-gui`. If `--confirm` stops
+running from a deleted release keeps working. If `--confirm` stops
 partway or cannot delete some files, the install still works and the next
 `--confirm` finishes the cleanup.
 
@@ -1088,56 +1087,6 @@ Use the installer you updated with for `--status`, `--confirm`,
 `--rollback` and `--recover`. After a rollback to 1.1.0 or 1.2.0,
 **About Rex Ox** in that version reports that it could not verify the
 install records.
-
-#### Update from About Rex Ox
-
-**About Rex Ox** can update an exact-tag install that the app recognizes
-as enrolled. It needs system Python and Cosign v3.1.6 on the `PATH` you
-started `rex-gui` from. If Cosign is missing, **About Rex Ox** says so.
-One-line installs, packages, Flatpak, Nix and source builds keep their
-own update method. If you're still running a copy installed by `v1.1.0` or
-`v1.2.0`, first update it with `install-release.sh --update`.
-
-Click **Check for updates**. Rex Ox reads the latest release from the
-GitHub API, downloads only its manifest and proof, and verifies them with
-the same signing identity and Sigstore root as the installer. If the
-release is newer than any release selected at these roots,
-**Install update** appears. Rex Ox then verifies the release again,
-downloads the package, checks its digest and installs it beside the
-running version, with the same records the installer writes.
-
-Rex Ox verifies the release with a private copy of Cosign in
-`.rex-ox-releases-v1` and deletes the copy before the download starts.
-Before it verifies, it checks that the disk that holds the install has
-room for the Cosign copy, and separately for about twice the size of the
-selected release. If either check fails, or if the disk fills up while
-Rex Ox verifies or downloads the release, the install stops with "Not
-enough disk space for the update." Nothing is switched.
-
-After **Restart Rex Ox**, try both clients, then click
-**Keep this version** or **Use previous version**. Both work offline.
-**Keep this version** deletes the releases the install no longer needs,
-the same way as `--confirm`.
-While another Rex Ox window is open, you can close **About Rex Ox**
-during an install. The install continues, and the window shows its
-progress when you reopen it. If **About Rex Ox** is the only window,
-closing it quits Rex Ox, which cancels an install that has not started its
-switch. **Cancel install** stops it until the switch starts.
-
-If an update stops partway, **About Rex Ox** offers **Finish update** and
-**Use previous version**, each only where the install's files still allow
-it. The buttons run the recovery actions. **About Rex Ox** lists the
-matching commands, with your install roots, only when no button covers the
-step: when it can't restart Rex Ox itself, when it can't tell what a change
-did, or after a version change was refused. For installs made with the
-`v1.1.0` and `v1.2.0` installers, the commands name `install-release.sh`,
-because the recovery script those installers left in `.rex-ox-releases-v1`
-cannot read an updated store. After an update from **About Rex Ox** you have
-no copy of that installer. Download `install-release.sh` for the release you
-updated to, as described in [Exact-tag installer](#exact-tag-installer), and
-run the commands from its directory. **About Rex Ox** itself does not run
-the recovery script in the store, so these installs can also keep or switch
-back from **About Rex Ox**.
 
 ### Verify a Sigstore release offline
 
@@ -1228,8 +1177,8 @@ signed manifest check or authenticates the installer or release notes.
 ## Update format compatibility
 
 An install updates with the code of the release it runs. From 1.3.0 on,
-`install-release.sh --update` and **Install update** in **About Rex Ox**
-install a later release only while these formats stay compatible:
+`install-release.sh --update` installs a later release only while these
+formats stay compatible:
 
 - The tarball's member list and modes, as `scripts/release_payload.py`
   checks them. A missing or extra file, or a different mode, fails the
