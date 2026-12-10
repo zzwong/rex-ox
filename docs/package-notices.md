@@ -54,8 +54,7 @@ another licence review. The tag includes `CC-BY-3.0`, `CC-BY-4.0`,
 files, and `FSL-1.1-MIT` for the Crush mask and colour file.
 `THIRD-PARTY-NOTICES.txt` carries the detailed artwork terms, including the
 Lua logo terms and terms specific to the retained masks. The tag does not
-assign a licence to undocumented artwork. The local Arch recipe needs a
-licence review when you repin it.
+assign a licence to undocumented artwork.
 
 For the terms carried directly in a clone or Git archive, including
 source-only files, see [Source licence and credits](source-licences.md).
