@@ -1161,8 +1161,14 @@ attachment, resume, forwarding or detach. An explicit SSH Agent setting in
 to a session.
 
 **Listeners created before attach.** Through `PaneSizing`, clients claim
-ownership only for individual terminal panes they present and size, never
-tunnel listeners on attach.
+ownership only for individual terminal panes they present and size
+(`rex-tui` in its active tab; `rex-gui` across its main window and any
+separate presenter window), never tunnel listeners on attach. In isolated
+labs qualified in `13d26fc2` at r20, r24, r25, r27, and 1.0.1, `rex-gui`
+(X11 and GNOME Wayland) and `rex-tui` left the peer as owner and addressee
+of the next connection request for a loopback TCP listener across attach,
+switch, and reconnect. That qualification did not cover remote transports,
+Unix-socket listeners, or SSH-agent listeners.
 
 On X11 at r28 and r29, both clients also forwarded a loopback URL from
 `rex open` while the peer listener was present. Neither created the forward
