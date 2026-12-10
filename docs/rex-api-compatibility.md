@@ -13,8 +13,10 @@ panel](desktop-app.md#startup-recovery) shows the server's range when it
 reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r31 with both clients. A client capped
 at r30 selects r30. Rex 1.0.2-snapshot.3099 advertises r0–r39 and selects
-r39; 1.0.2-preview.2 advertises r0–r37 and selects r37. Snapshot.2742
-selects r27, and **Settings** reports it as compatible with fewer features.
+r39; 1.0.2-preview.2 advertises r0–r37 and selects r37. A server that
+offers more than r39 selects r39: 1.0.2-snapshot.3126 advertises r0–r40,
+and both clients select r39. Snapshot.2742 selects r27, and **Settings**
+reports it as compatible with fewer features.
 **Settings** reports r31 and newer as fully compatible, because neither
 client uses anything added after r31.
 
@@ -1298,6 +1300,7 @@ floor.
 | `1.0.1` (stable) | `fd6318a2` | 0–31 | 27, 28, 29, 30, 31 |
 | `1.0.2-preview.2` | `08104eed` | 0–37 | 31, 32, 33, 37 |
 | `1.0.2-snapshot.3099` | `b634ebb2` | 0–39 | 31, 32, 33, 34, 35, 36, 37, 38, 39 |
+| `1.0.2-snapshot.3126` | `f6d2c5e3` | 0–40 | 39 |
 
 `snapshot.2819` is recorded here for two narrower scopes rather than a
 separate full client qualification: substitution probes at r20, r25, and r27
@@ -1345,6 +1348,15 @@ switched sessions and typed in a PTY at the same pins except r37. Checks
 against the 1.0.2 builds did not cover TLS, SSH, port forwards or Program
 Resume for either client.
 
+Both clients also selected r39 on snapshot.3126 without a cap. The control
+and terminal probe, the file transfer probe, both stall probes and the
+quiet-stream probe passed at r39. On X11 and headless GNOME Wayland,
+`rex-gui` passed the lab smoke test (32 of 32 steps). On X11 it also ran
+**Undo Close** for a tab and a session, an upload, and **Forward Port…**,
+and **Settings > Server** kept **Start Server** unavailable for this build.
+`rex-tui` attached, split, closed a pane and brought it back with
+**Undo close** in a PTY.
+
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
 bytes before and after half-close and left no detached block. The r30 GUI
@@ -1369,6 +1381,7 @@ server binary to probe and a fixture shell, then choose the expected revision.
 
 | Server | Default selection | Additional pins to check |
 | --- | ---: | --- |
+| snapshot.3126 | 39 | — |
 | snapshot.3099 | 39 | 32, 33, 36 |
 | preview.2 | 37 | — |
 | Stable 1.0.1 | 31 | 28, 29, 30 |
