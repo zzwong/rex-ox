@@ -11,8 +11,8 @@
       tree for STAGE/plan.json to OUT, which must not exist. Needs no network.
 
 STAGE holds plan.json and one directory per tag with the assets the plan
-lists under "downloads". The tree depends only on those files and
-config.json, so the same inputs give the same bytes.
+lists under "downloads". The build uses those files and config.json.
+Package indexes are generated with apt-ftparchive, gzip and createrepo_c.
 """
 
 import argparse
@@ -26,14 +26,12 @@ import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 from typing import NamedTuple
 import xml.etree.ElementTree as ElementTree
-import zlib
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -61,7 +59,7 @@ APT_COMPONENT = "main"
 APT_POOL = f"pool/{APT_COMPONENT}/r/{PRODUCT}"
 # The files sign-repo.py signs; its SIGNED table must name the same paths.
 SIGNED_INDEXES = (f"{APT_DIST}/Release", *(f"rpm/{arch}/repodata/repomd.xml" for arch, _ in TARGETS))
-CONTROL_FIELDS_ADDED = {"Filename", "Size", "MD5sum", "SHA1", "SHA256", "SHA512"}
+INDEX_FIELDS = re.compile(r"^(Architecture|Filename|Package|SHA256|Size|Version):([^\n]*)", re.I | re.M)
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 REPO_NS = {"repo": "http://linux.duke.edu/metadata/repo", "common": "http://linux.duke.edu/metadata/common"}
@@ -86,30 +84,18 @@ def eligible(tag, config):
     return version_key(tag) >= version_key(config["floor"]) and tag not in withdrawn_times(config)
 
 
-def package_assets(tag, kinds=("deb", "rpm")):
+def package_assets(tag):
     """Yield (kind, manifest arch, package name, manifest name) for each package of a release."""
     version = tag[1:]
     for arch, deb_arch in TARGETS:
-        if "deb" in kinds:
-            yield "deb", arch, _deb_asset_name(version, deb_arch), deb_manifest_name(version, deb_arch)
-        if "rpm" in kinds:
-            yield "rpm", arch, _asset_name("rpm", version, arch), manifest_name(version, arch)
+        yield "deb", arch, _deb_asset_name(version, deb_arch), deb_manifest_name(version, deb_arch)
+        yield "rpm", arch, _asset_name("rpm", version, arch), manifest_name(version, arch)
 
 
-def release_kinds(plan, tag):
-    # Releases kept only for the previous generation's by-hash indexes need
-    # their Debian packages alone.
-    return ("deb", "rpm") if tag in [entry["tag"] for entry in plan["current"]] else ("deb",)
-
-
-def plan_downloads(plan):
-    downloads = {}
-    for tag in dict.fromkeys(entry["tag"] for entry in plan["current"] + plan["previous"]):
-        names = set()
-        for _, _, package, manifest in package_assets(tag, release_kinds(plan, tag)):
-            names.update((package, manifest, manifest + PROOF_SUFFIX))
-        downloads[tag] = sorted(names)
-    return downloads
+def plan_downloads(current):
+    return {tag: sorted(name for _, _, package, manifest in package_assets(tag)
+                        for name in (package, manifest, manifest + PROOF_SUFFIX))
+            for tag in (entry["tag"] for entry in current)}
 
 
 def plan_from_eligible(releases, config, latest_publication):
@@ -119,26 +105,17 @@ def plan_from_eligible(releases, config, latest_publication):
     release in the listing, eligible or not.
 
     "current" is the newest `keep` releases by version, newest first.
-    "previous" is the set the repository served before the latest
-    publication among all eligible releases, which need not be the highest
-    version.
     """
     ordered = sorted(releases, key=version_key, reverse=True)
     if not ordered:
         raise ValueError(f"No published release at or above {config['floor']} can be served.")
-    keep = config["keep"]
-    latest = max(ordered, key=lambda tag: (timestamp_epoch(releases[tag]), version_key(tag)))
-
-    def entries(tags):
-        return [{"tag": tag, "published_at": releases[tag]} for tag in tags]
-
+    latest = max(ordered, key=lambda tag: timestamp_epoch(releases[tag]))
     if timestamp_epoch(latest_publication) < timestamp_epoch(releases[latest]):
         raise ValueError(f"{latest} was published after the latest publication time in the plan.")
-    plan = {"schema": 1, "latest_publication": latest_publication,
-            "eligible": entries(ordered), "current": entries(ordered[:keep]),
-            "previous": entries([tag for tag in ordered if tag != latest][:keep])}
-    plan["downloads"] = plan_downloads(plan)
-    return plan
+    entries = [{"tag": tag, "published_at": releases[tag]} for tag in ordered]
+    current = entries[:config["keep"]]
+    return {"schema": 1, "latest_publication": latest_publication,
+            "eligible": entries, "current": current, "downloads": plan_downloads(current)}
 
 
 def select_releases(listing, config, *, latest=None, now=None):
@@ -207,10 +184,9 @@ def select_releases(listing, config, *, latest=None, now=None):
 def check_plan(plan, config):
     """Reject a plan that config.json and select_releases would not have produced."""
     if (not isinstance(plan, dict)
-            or plan.keys() != {"schema", "latest_publication", "eligible", "current", "previous", "downloads"}
+            or plan.keys() != {"schema", "latest_publication", "eligible", "current", "downloads"}
             or type(plan["schema"]) is not int or plan["schema"] != 1):
-        raise ValueError("plan.json must have exactly schema 1, latest_publication, eligible, current, previous "
-                         "and downloads.")
+        raise ValueError("plan.json must have exactly schema 1, latest_publication, eligible, current and downloads.")
     timestamp_epoch(plan["latest_publication"])
     releases = {}
     if not isinstance(plan["eligible"], list):
@@ -262,7 +238,7 @@ def verify_stage(stage, plan, private):
     for tag in plan["downloads"]:
         documents = Path(private) / "manifests" / tag
         documents.mkdir(parents=True)
-        for kind, arch, name, manifest in package_assets(tag, release_kinds(plan, tag)):
+        for kind, arch, name, manifest in package_assets(tag):
             path, bundle = documents / manifest, documents / (manifest + PROOF_SUFFIX)
             raw = release_verify._read_bounded(staged_file(stage, tag, path.name), release_verify.MAX_BYTES, "manifest")
             proof = release_verify._read_bounded(staged_file(stage, tag, bundle.name), release_verify.MAX_BUNDLE_BYTES, "proof")
@@ -283,101 +259,58 @@ def verify_stage(stage, plan, private):
     return packages
 
 
-def gzip_stored(data):
-    """Gzip with stored deflate blocks.
-
-    zlib and zlib-ng compress the same input to different bytes, so a
-    compressed Packages.gz would make Release depend on the build host.
-    Packages is a few kilobytes, so storing it costs nothing that matters.
-    """
-    header = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
-    blocks = []
-    for start in range(0, max(len(data), 1), 0xFFFF):
-        chunk = data[start:start + 0xFFFF]
-        final = start + 0xFFFF >= len(data)
-        blocks.append(struct.pack("<BHH", final, len(chunk), len(chunk) ^ 0xFFFF) + chunk)
-    return header + b"".join(blocks) + struct.pack("<II", zlib.crc32(data), len(data) & 0xFFFFFFFF)
-
-
-def control_fields(text):
-    fields = {}
-    for line in text.splitlines():
-        if line and not line[0].isspace():
-            name, separator, value = line.partition(":")
-            if not separator or name in fields:
-                raise ValueError(f"Unreadable control field line: {line!r}.")
-            fields[name] = value.strip()
-    return fields
-
-
-def deb_stanza(package, name, *, version, deb_arch, dpkg_deb):
-    result = subprocess.run([dpkg_deb, "-f", str(package.path)], capture_output=True, stdin=subprocess.DEVNULL,
-                            env={"LC_ALL": "C", "PATH": os.environ.get("PATH", os.defpath)})
+def index_command(*args, cwd=None, data=None, apt_config=None):
+    env = {"LC_ALL": "C", "TZ": "UTC", "PATH": os.environ.get("PATH", os.defpath)}
+    if apt_config is not None:
+        env["APT_CONFIG"] = apt_config
+    result = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True,
+                            stdin=None if data is not None else subprocess.DEVNULL)
     if result.returncode:
-        raise ValueError(f"dpkg-deb could not read {name}: {result.stderr.decode(errors='replace').strip()}")
-    control = result.stdout.decode("utf-8").rstrip("\n")
-    fields = control_fields(control)
-    expected = {"Package": PRODUCT, "Version": f"{version}-1", "Architecture": deb_arch}
-    for field, value in expected.items():
-        if fields.get(field) != value:
-            raise ValueError(f"{name} has {field} {fields.get(field)!r}, not {value!r}.")
-    if fields.keys() & CONTROL_FIELDS_ADDED:
-        raise ValueError(f"{name} has archive fields in its control file.")
-    return f"{control}\nFilename: {APT_POOL}/{name}\nSize: {package.size}\nSHA256: {package.sha256}\n"
+        raise ValueError(f"{args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
 
 
-def packages_indexes(packages, tags, *, dpkg_deb):
-    """Return {Debian architecture: Packages bytes} with releases oldest first."""
-    indexes = {}
-    for _, deb_arch in TARGETS:
-        stanzas = []
-        for tag in sorted(tags, key=version_key):
-            name = _deb_asset_name(tag[1:], deb_arch)
-            stanzas.append(deb_stanza(packages[tag, name], name, version=tag[1:], deb_arch=deb_arch,
-                                      dpkg_deb=dpkg_deb))
-        indexes[deb_arch] = "\n".join(stanzas).encode("utf-8")
-    return indexes
+def apt_index_command(*args, cwd):
+    # APT_CONFIG is read early enough to prevent APT from loading apt.conf.d and apt.conf.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as config:
+        config.write('Dir::Etc::parts "/dev/null";\nDir::Etc::main "/dev/null";\n')
+        config.flush()
+        return index_command(*args, cwd=cwd, apt_config=config.name)
 
 
-def write_file(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "xb") as stream:
-        stream.write(data)
-
-
-def build_apt(packages, plan, config, out, *, dpkg_deb="dpkg-deb"):
-    """Write apt/ under out: Packages for the current releases, by-hash copies for both generations."""
-    current = [entry["tag"] for entry in plan["current"]]
-    previous = [entry["tag"] for entry in plan["previous"]]
+def build_apt(packages, plan, config, out, *, apt_ftparchive="apt-ftparchive"):
+    apt = Path(out) / "apt"
     dist = Path(out) / APT_DIST
-    listed = []
-    for generation, tags in (("current", current), ("previous", previous)):
-        if not tags:
-            continue
-        for deb_arch, body in packages_indexes(packages, tags, dpkg_deb=dpkg_deb).items():
-            directory = dist / APT_COMPONENT / f"binary-{deb_arch}"
-            for name, data in (("Packages", body), ("Packages.gz", gzip_stored(body))):
-                digest = hashlib.sha256(data).hexdigest()
-                by_hash = directory / "by-hash" / "SHA256" / digest
-                if not by_hash.exists():
-                    write_file(by_hash, data)
-                if generation == "current":
-                    write_file(directory / name, data)
-                    listed.append((f"{APT_COMPONENT}/binary-{deb_arch}/{name}", digest, len(data)))
-    for tag in current:
-        for _, deb_arch in TARGETS:
-            name = _deb_asset_name(tag[1:], deb_arch)
-            target = Path(out) / "apt" / APT_POOL / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(packages[tag, name].path, target)
-    lines = [f"{name}: {value}" for name, value in APT_RELEASE]
-    lines += [f"Date: {rfc2822(newest_epoch(plan, config))}",
-              f"Architectures: {' '.join(deb_arch for _, deb_arch in TARGETS)}",
-              f"Components: {APT_COMPONENT}",
-              "Acquire-By-Hash: yes",
-              "SHA256:"]
-    lines += [f" {digest} {size:>16} {path}" for path, digest, size in sorted(listed)]
-    write_file(dist / "Release", ("\n".join(lines) + "\n").encode("ascii"))
+    tags = [entry["tag"] for entry in plan["current"]]
+    for _, arch in TARGETS:
+        pool = Path(APT_POOL) / arch
+        (apt / pool).mkdir(parents=True)
+        expected = []
+        for tag in tags:
+            name = _deb_asset_name(tag[1:], arch)
+            filename = pool / name
+            package = packages[tag, name]
+            shutil.copyfile(package.path, apt / filename)
+            expected.append([("architecture", arch), ("filename", filename.as_posix()), ("package", PRODUCT),
+                             ("sha256", package.sha256), ("size", str(package.size)), ("version", f"{tag[1:]}-1")])
+        body = apt_index_command(apt_ftparchive, "-a", arch, "packages", pool.as_posix(), cwd=apt)
+        actual = [sorted((name.lower(), value.strip()) for name, value in INDEX_FIELDS.findall(stanza))
+                  for stanza in body.decode("utf-8").strip().split("\n\n")]
+        if sorted(actual) != sorted(expected):
+            raise ValueError(f"The {arch} Packages index does not list exactly the verified packages for {', '.join(tags)}.")
+        directory = dist / APT_COMPONENT / f"binary-{arch}"
+        directory.mkdir(parents=True)
+        (directory / "Packages").write_bytes(body)
+        (directory / "Packages.gz").write_bytes(index_command("gzip", "-n", "-c", data=body))
+
+    # Scan before writing Release so it does not list itself.
+    settings = (*APT_RELEASE, ("Date", rfc2822(newest_epoch(plan, config))),
+                ("Architectures", " ".join(arch for _, arch in TARGETS)),
+                ("Components", APT_COMPONENT),
+                ("MD5", "false"), ("SHA1", "false"), ("SHA512", "false"), ("SHA256", "true"))
+    options = [arg for key, value in settings for arg in ("-o", f"APT::FTPArchive::Release::{key}={value}")]
+    release = apt_index_command(apt_ftparchive, *options, "release", dist.relative_to(apt).as_posix(), cwd=apt)
+    (dist / "Release").write_bytes(release)
 
 
 def createrepo_version(createrepo_c="createrepo_c"):
@@ -433,6 +366,15 @@ def primary_locations(repodata):
     return locations
 
 
+def generate_rpm_metadata(packages_dir, destination, *, epoch, baseurl=None, createrepo_c="createrepo_c"):
+    """Write repodata/ under destination for the RPMs in packages_dir."""
+    destination.mkdir(parents=True, exist_ok=True)
+    # createrepo_c 0.x defaults to writing sqlite databases with build-time content.
+    options = ["--baseurl", baseurl] if baseurl is not None else []
+    index_command(createrepo_c, "--quiet", "--no-database", "--revision", str(epoch), "--set-timestamp-to-revision",
+                  "--outputdir", str(destination), *options, str(packages_dir))
+
+
 def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_c"):
     """Write rpm/<arch>/repodata/ under out, pointing each package at its release download.
 
@@ -441,7 +383,6 @@ def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_
     The private copies get the tree's Date instead.
     """
     epoch = newest_epoch(plan, config)
-    env = {"LC_ALL": "C", "TZ": "UTC", "PATH": os.environ.get("PATH", os.defpath)}
     for arch, _ in TARGETS:
         # Each release downloads from its own tag directory, and xml:base is
         # one value per repository, so the tag is part of the href.
@@ -452,20 +393,13 @@ def build_rpm(packages, plan, config, out, private, *, createrepo_c="createrepo_
             package = packages[entry["tag"], name]
             os.utime(package.path, (epoch, epoch))
             expected.add((RPM_BASEURL, f"{entry['tag']}/{name}", package.sha256))
-        # No sqlite databases: 1.x omits them by default and 0.x writes them
-        # with build-time content.
-        result = subprocess.run(
-            [createrepo_c, "--quiet", "--no-database", "--revision", str(epoch), "--set-timestamp-to-revision",
-             "--baseurl", RPM_BASEURL, str(work)],
-            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
-        if result.returncode:
-            raise ValueError(f"createrepo_c failed for {arch}: {result.stderr.strip()}")
-        if sorted(primary_locations(work / "repodata")) != sorted(expected):
+        destination = Path(out) / "rpm" / arch
+        generate_rpm_metadata(work, destination, epoch=epoch, baseurl=RPM_BASEURL, createrepo_c=createrepo_c)
+        if sorted(primary_locations(destination / "repodata")) != sorted(expected):
             raise ValueError(f"The {arch} primary.xml does not list exactly the verified packages.")
-        shutil.copytree(work / "repodata", Path(out) / "rpm" / arch / "repodata")
 
 
-def build_tree(stage, plan, config, out, *, dpkg_deb="dpkg-deb", createrepo_c="createrepo_c"):
+def build_tree(stage, plan, config, out, *, apt_ftparchive="apt-ftparchive", createrepo_c="createrepo_c"):
     """Verify the staged packages, write the unsigned tree to out, which must not exist, and return its summary."""
     check_plan(plan, config)
     out = Path(out)
@@ -477,7 +411,7 @@ def build_tree(stage, plan, config, out, *, dpkg_deb="dpkg-deb", createrepo_c="c
         packages = verify_stage(stage, plan, private)
         partial = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
         cleanup.callback(shutil.rmtree, partial, ignore_errors=True)
-        build_apt(packages, plan, config, partial, dpkg_deb=dpkg_deb)
+        build_apt(packages, plan, config, partial, apt_ftparchive=apt_ftparchive)
         build_rpm(packages, plan, config, partial, private, createrepo_c=createrepo_c)
         partial.chmod(0o755)
         partial.rename(out)
@@ -501,21 +435,19 @@ def summarize(out, plan, config, tool):
     pool = {}
     for entry in plan["current"]:
         for _, deb_arch in TARGETS:
-            pool[f"apt/{APT_POOL}/{_deb_asset_name(entry['tag'][1:], deb_arch)}"] = entry["tag"]
+            pool[f"apt/{APT_POOL}/{deb_arch}/{_deb_asset_name(entry['tag'][1:], deb_arch)}"] = entry["tag"]
     files = [{"path": path, "size": (Path(out) / path).stat().st_size, "sha256": sha256_file(Path(out) / path),
               **({"release": pool[path]} if path in pool else {})} for path in tree_files(out)]
     by_path = {item["path"]: item["sha256"] for item in files}
     return {"date": rfc2822(newest_epoch(plan, config)),
             "current": [entry["tag"] for entry in plan["current"]],
-            "previous": [entry["tag"] for entry in plan["previous"]],
             "createrepo_c": tool,
             "signed": {path: by_path[path] for path in SIGNED_INDEXES},
             "files": files}
 
 
 def print_summary(summary):
-    print(f"Repository tree for {', '.join(summary['current'])}"
-          f" (previous generation: {', '.join(summary['previous']) or 'none'}).")
+    print(f"Repository tree for {', '.join(summary['current'])}.")
     print(f"Release Date and DNF revision: {summary['date']}.")
     print(f"DNF metadata from createrepo_c {summary['createrepo_c']}.")
     print("\nFiles to sign:\n")

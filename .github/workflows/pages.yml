@@ -130,7 +130,7 @@ jobs:
         with:
           tool: cosign@3.1.6
 
-      - name: Install createrepo_c
+      - name: Install package repository tools
         if: steps.source.outputs.publish == 'true'
         shell: bash
         run: sh scripts/ci.sh packages scripts

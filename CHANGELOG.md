@@ -29,6 +29,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- APT repository indexes now list downloadable packages for the requested architecture.
 - `rex-gui` no longer crashes when the Rex server reports a malformed activity or server start time, such as one with a non-ASCII character in its time zone offset. It ignores that time instead.
 - Hovering a tab's close button, in the toolbar or the sidebar, now turns it red like a pane's **Close** button. The **Close?** confirmation is unchanged.
 - After **Close Session** and **Undo Close**, tabs and panes you didn't rename show the running program and folder again, such as "sh ~", instead of "Tab 2" and "Terminal".

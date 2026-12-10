@@ -407,7 +407,8 @@ exit "$TREE_STATUS"
             fixtures = Path(temp) / "bin"
             fixtures.mkdir()
             listing = [self.listing("v1.1.0", "v1.2.0", "v1.3.0")[:2],
-                       self.listing("v1.1.0", "v1.2.0", "v1.3.0", "v1.4.0", "v1.5.0", prerelease={"v1.5.0"})[2:]]
+                       self.listing("v1.1.0", "v1.2.0", "v1.3.0", "v1.4.0", "v1.5.0", "v1.6.0",
+                                    prerelease={"v1.6.0"})[2:]]
             (fixtures / "listing.json").write_text(json.dumps(listing))
             gh = fixtures / "gh"
             gh.write_text(f'''#!/bin/bash
@@ -434,8 +435,8 @@ done
             env = {"PATH": tool_path(fixtures, inherit=True), "GITHUB_OUTPUT": str(Path(temp) / "output"),
                    "GH_TOKEN": "fixture", "LIST_STATUS": "0"}
             for latest, served, status in (("v1.3.0", ["v1.2.0", "v1.3.0"], 0),
-                                           ("v1.4.0", ["v1.2.0", "v1.3.0", "v1.4.0"], 0),
-                                           ("v1.5.0", [], 1)):
+                                           ("v1.5.0", ["v1.3.0", "v1.4.0", "v1.5.0"], 0),
+                                           ("v1.6.0", [], 1)):
                 with self.subTest(latest=latest):
                     shutil.rmtree(runner_temp, ignore_errors=True)
                     runner_temp.mkdir()
@@ -444,7 +445,7 @@ done
                         cwd=ROOT, timeout=30)
                     self.assertEqual(result.returncode, status, result.stderr)
                     if status:
-                        self.assertIn("no published release v1.5.0", result.stderr)
+                        self.assertIn("no published release v1.6.0", result.stderr)
                         continue
                     stage_dir = runner_temp / "repo/stage"
                     plan = json.loads((stage_dir / "plan.json").read_text())
@@ -485,7 +486,7 @@ done
                     (tree / name).parent.mkdir(parents=True, exist_ok=True)
                     (tree / name).write_text("synthetic " + name + "\\n")
                 Path(sys.argv[5]).write_text("{}\\n")
-                print("Repository tree for v1.2.0 (previous generation: none).")
+                print("Repository tree for v1.2.0.")
             ''')
             runner_temp = Path(temp) / "runner"
             (runner_temp / "repo/stage").mkdir(parents=True)
