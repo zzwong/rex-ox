@@ -208,7 +208,8 @@ class MissingPrerequisite(ValueError):
 
 def _check_cosign(copy=None, *, search_path=None):
     path = shutil.which("cosign", path=search_path)
-    message = f"Release verification needs Cosign {COSIGN_VERSION}. Install the reviewed Linux build before trying again."
+    message = (f"Rex Ox needs Cosign {COSIGN_VERSION} to check releases. Install the official Linux download of Cosign "
+               "and make sure it's on your PATH before trying again.")
     expected = COSIGN_SHA256.get(platform.machine())
     if path is None or expected is None:
         raise MissingPrerequisite("cosign_unavailable", message)

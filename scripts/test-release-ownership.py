@@ -236,8 +236,9 @@ esac
                 self.write(stub, ("#!/bin/sh\nset -eu\n" + query).encode(), 0o755)
                 kind, detail = ownership.inspect(self.bin, self.data)
                 self.assertEqual((kind, detail), ("package manager", ownership.GUIDANCE[manager]))
-                with self.assertRaisesRegex(ValueError, "Upgrade"):
+                with self.assertRaises(ValueError) as refusal:
                     ownership.require_install("tarball", self.bin, self.data)
+                self.assertEqual(str(refusal.exception), detail)
                 if manager == "dpkg":
                     (self.bin / "rex-tui").unlink()
                     self.write(self.bin / "rex-tui", mode=0o755)
@@ -255,8 +256,9 @@ esac
             (self.bin / name).symlink_to(output / "bin" / name)
         with patch.object(ownership, "NIX_STORE", store):
             self.assertEqual(ownership.inspect(self.bin, self.data), ("package manager", ownership.GUIDANCE["nix"]))
-            with self.assertRaisesRegex(ValueError, "Nix profile"):
+            with self.assertRaises(ValueError) as refusal:
                 ownership.require_install("source", self.bin, self.data)
+            self.assertEqual(str(refusal.exception), ownership.GUIDANCE["nix"])
         self.assertFalse(self.data.exists())
 
     def test_path_shadowing_is_separate_from_selected_root_ownership(self):

@@ -97,7 +97,7 @@ class ReleaseProofDriverTests(unittest.TestCase):
     def test_unpinned_cosign_is_not_run(self):
         result = self.run_check("release-proof")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"Release verification needs Cosign {release_verify.COSIGN_VERSION}", result.stderr)
+        self.assertIn(f"Rex Ox needs Cosign {release_verify.COSIGN_VERSION}", result.stderr)
         self.assertFalse(self.git_calls.exists())
         self.assertFalse(self.bwrap_calls.exists())
         self.assertFalse((self.root / "cosign.called").exists())

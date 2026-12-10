@@ -18,8 +18,8 @@ import release_verify
 DISCOVERY_POLICY_ID = "sigstore-discovery-v1"
 TAG_RULE = "refs/tags/v*"
 NEWER_RELEASE = "Download a newer release of Rex Ox from its releases page."
-POLICY_ERROR = f"This copy's update policy is invalid. {NEWER_RELEASE}"
-NOT_APPROVED = f"This copy's update policy is not approved. {NEWER_RELEASE}"
+POLICY_ERROR = f"Rex Ox can't verify updates for this copy. {NEWER_RELEASE}"
+NOT_APPROVED = f"This copy isn't set up to verify updates. {NEWER_RELEASE}"
 DETAILS_ERROR = "The signed release details do not match this package. Check the exact tag and architecture."
 FULCIO_OID = "1.3.6.1.4.1.57264.1"
 
@@ -99,7 +99,7 @@ def _load_policy(trust):
     except ValueError:
         raise ValueError(POLICY_ERROR) from None
     if datetime.now(timezone.utc).date() >= expires:
-        raise ValueError(f"This copy's update policy has expired. {NEWER_RELEASE}")
+        raise ValueError(f"This copy is too old to verify updates. {NEWER_RELEASE}")
     return policy
 
 
@@ -228,8 +228,8 @@ def require_discovery_prerequisites(*, search_path=None):
     except OSError:
         noexec = False
     if noexec:
-        raise MissingPrerequisite("scratch_noexec", f"Release checks need to run programs from {scratch}, but it "
-                                  "is mounted noexec. Allow programs to run there, then check again.")
+        raise MissingPrerequisite("scratch_noexec", f"Rex Ox can't check releases because {scratch} is mounted noexec. "
+                                  "Allow programs to run there, then check again.")
 
 
 def _verified_source_commit(leaf, repository, ref):
