@@ -170,6 +170,19 @@ wrap('rmdir', lambda path: str(path))
 '''
 
 
+def leave_writer_scratch(store):
+    """Leave what a writer stopped mid-publication would: a plan, a record, and origin snapshots."""
+    names = [f"plan-{'1' * 32}", f".enroll-{'2' * 32}", f".origin-{'3' * 32}", f"origin-{'4' * 32}"]
+    for name in names[:2]:
+        (store / name).write_bytes(b"{}")
+        (store / name).chmod(0o400)
+    for name in names[2:]:
+        (store / name).mkdir(mode=0o700)
+        (store / name / enrollment.ORIGIN_MANIFEST).write_bytes(b"{}")
+        (store / name).chmod(0o500)
+    return names
+
+
 class EnrollmentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -486,7 +499,7 @@ class EnrollmentTests(unittest.TestCase):
         trust, flags = self.discovery_inputs()
         bad = self.render_bound([*flags[:-1], sha256(self.trust.read_bytes()).hexdigest()], check=False)
         self.assertNotEqual(bad.returncode, 0)
-        self.assertIn("update trust policy is invalid", bad.stderr)
+        self.assertIn("update policy is invalid", bad.stderr)
         self.render_bound(flags)
         self.install()
         record = json.loads(self.record.read_bytes())
@@ -1279,6 +1292,7 @@ class EnrollmentTests(unittest.TestCase):
     def test_only_a_settled_selection_is_pruned(self):
         trust, managed = self.bound_install()
         leftover = Path(tempfile.mkdtemp(prefix="stage-", dir=self.store))
+        scratch = leave_writer_scratch(self.store)
         _, target = self.journal_fixture_update(managed, GEN["B"], trust)
         record = json.loads(self.record.read_bytes())
         with managed.open():
@@ -1289,8 +1303,10 @@ class EnrollmentTests(unittest.TestCase):
         result = self.offline("--confirm")
         self.assertIn("Interrupted update finished", result.stdout)
         self.assertTrue(leftover.exists())
+        self.assertTrue(all(os.path.lexists(self.store / name) for name in scratch))
         self.run_offline("--confirm")
         self.assertFalse(leftover.exists())
+        self.assertFalse([name for name in scratch if os.path.lexists(self.store / name)])
 
     def test_confirm_keeps_a_cancellation_above_the_selection(self):
         trust, managed = self.bound_install()

@@ -26,6 +26,7 @@ enum Reply {
     TimedOut,
     DownloadFailed,
     InsufficientSpace,
+    Busy,
     Unknown,
 }
 
@@ -96,6 +97,7 @@ fn outcome(reply: Option<Reply>, status: Option<Status>, success: &'static str) 
                     | Reply::TimedOut
                     | Reply::DownloadFailed
                     | Reply::InsufficientSpace
+                    | Reply::Busy
             )
         );
     let message = if status.is_some() {
@@ -115,6 +117,7 @@ fn outcome(reply: Option<Reply>, status: Option<Status>, success: &'static str) 
             Some(Reply::InsufficientSpace) => {
                 "Not enough disk space for the update. Nothing was switched. Free some space, then check again."
             }
+            Some(Reply::Busy) => install::UPDATE_RUNNING,
             _ => {
                 "Couldn't confirm whether the update finished. Reopen About Rex Ox to check. Don't try the install again yet."
             }
@@ -229,6 +232,15 @@ mod tests {
             assert!(serde_json::from_str::<Reply>(bad).is_err(), "{bad}");
         }
         assert!(outcome(Some(Reply::Unknown), None, "").refresh_required);
+    }
+
+    #[test]
+    fn another_running_update_is_its_own_reply_and_needs_no_refresh() {
+        let reply: Reply = serde_json::from_str(r#"{"kind":"busy"}"#).expect("reply");
+        let result = outcome(Some(reply), None, "");
+        assert_eq!(result.message, install::UPDATE_RUNNING);
+        assert!(!result.refresh_required);
+        assert!(!result.changed);
     }
 
     #[test]

@@ -58,6 +58,7 @@ struct Reply {
 enum ResultKind {
     Available { offer: Box<Release> },
     Current { tag: String },
+    Busy,
     Changed,
     Conflict,
     Incompatible,
@@ -289,6 +290,7 @@ fn checked_reply(expected: Arc<Status>, reply: install::FencedReply, retry_until
         return Checked::text(FAILED);
     }
     let outcome = match result {
+        ResultKind::Busy => Outcome::text(install::UPDATE_RUNNING),
         ResultKind::Ineligible | ResultKind::Changed => Outcome::text(CHANGED),
         _ if status.check_identity() != expected.check_identity() => Outcome::text(CHANGED),
         ResultKind::Available { offer } if valid_release(&offer, &status) => {
@@ -404,6 +406,36 @@ mod tests {
             fs::create_dir(dir.path().join(name)).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn another_running_update_answers_the_check() {
+        let mut busy = install::tests::report();
+        for (key, value) in [
+            ("reason", json!("install_busy")),
+            ("pending", json!("busy")),
+            ("recovery", json!("unverified")),
+            ("capabilities", json!({"recover": false, "update": false})),
+            ("guidance", json!("Wait for the installer to finish, then reopen this window.")),
+        ] {
+            busy[key] = value;
+        }
+        for key in ["identity", "running_version", "selected_version", "path_shadowed"] {
+            busy[key] = serde_json::Value::Null;
+        }
+        let (publication, _peer) = UnixStream::pair().unwrap();
+        let reply = install::FencedReply {
+            bytes: serde_json::to_vec(&json!({"status": busy, "result": {"kind": "busy"}, "publish_by_ns": null}))
+                .unwrap(),
+            file_id: install::FileId { device: 1, inode: 4 },
+            publication,
+        };
+        let expected = Arc::new(crate::updates::fixture_status());
+        let mut published = None;
+        assert!(checked_reply(expected, reply, &mut None).publish(|status, outcome| {
+            published = status.map(|status| outcome.message(&status));
+        }));
+        assert_eq!(published.as_deref(), Some(install::UPDATE_RUNNING));
     }
 
     #[test]
@@ -616,9 +648,8 @@ mod tests {
         // Only this test knew the temporary install roots, and all its children have exited.
         let status = install::tests::decode(report_in(dir.path()).to_string().as_bytes()).unwrap();
         let key = status.check_identity().unwrap().install_key();
-        let uid = rustix::process::getuid().as_raw();
-        let name = format!("rex-ox-update-{uid}-{key}.lock");
-        fs::remove_file(Path::new(&format!("/var/tmp/rex-ox-update-{uid}")).join(name)).unwrap();
+        let lock = guard::lock_path(&key).unwrap();
+        fs::remove_file(lock).unwrap();
         assert_eq!(concurrent_listings, 1);
         for output in contenders.into_iter().chain([after]) {
             let output = output.unwrap();

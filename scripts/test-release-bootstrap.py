@@ -20,7 +20,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import release_discovery_trust as discovery
-from release_install_status import no_package
+from release_install_status import PackageQueries, Refusal, no_package, none_owned
 import release_verify as verify
 
 sys.path.insert(0, str(SCRIPTS / "fixtures"))
@@ -345,19 +345,22 @@ class BootstrapTests(unittest.TestCase):
                      tools["rpm"], "--noplugins")
 
         def query(*args, tool_path):
-            path = args[-1]
             if args == (*rpm_query, "--eval", "%{_dbpath}\n%{_db_backend}"):
                 return subprocess.CompletedProcess(args, 0, os.fsencode(rpm) + b"\nsqlite\n", b"")
-            if args[:-1] == dpkg_query:
-                if manager == "dpkg" and path == owned:
-                    return subprocess.CompletedProcess(args, 0, f"lab-file-owner: {path}\n".encode(), b"")
-                diagnostic = f"dpkg-query: no path found matching pattern {path}"
-            else:
-                self.assertEqual(args[:-1], (*rpm_query, "--dbpath", rpm, "-qf", "--"))
-                if manager == "rpm" and path == owned:
-                    return subprocess.CompletedProcess(args, 0, b"lab-file-owner-1.0-1.noarch\n", b"")
-                diagnostic = f"file {path} is not owned by any package"
-            return subprocess.CompletedProcess(args, 1, b"", f"{diagnostic}\n".encode())
+            # Both tools answer each path in turn and exit nonzero if any has no owner.
+            cut = len(args) - args[::-1].index("--")
+            tool, paths = ("dpkg" if args[:cut] == dpkg_query else "rpm"), args[cut:]
+            if tool == "rpm":
+                self.assertEqual(args[:cut], (*rpm_query, "--dbpath", rpm, "-qf", "--"))
+            found, missing = b"", b""
+            for path in paths:
+                if manager == tool and path == owned:
+                    found += f"lab-file-owner: {path}\n".encode() if tool == "dpkg" else b"lab-file-owner-1.0-1.noarch\n"
+                elif tool == "dpkg":
+                    missing += f"dpkg-query: no path found matching pattern {path}\n".encode()
+                else:
+                    missing += f"file {path} is not owned by any package\n".encode()
+            return subprocess.CompletedProcess(args, missing.count(b"\n"), found, missing)
 
         with (patch.object(status.shutil, "which", side_effect=lambda name, **_: tools.get(name)),
               patch.object(status, "PACKAGE_DATABASES", {"dpkg": (dpkg,), "rpm": (rpm,)}),
@@ -383,6 +386,51 @@ class BootstrapTests(unittest.TestCase):
             owned = None
             alias.return_value = True
             module.require_empty(managed)
+
+    def test_one_query_answers_for_paths_no_package_owns(self):
+        paths = [Path(f"/example/store/file-{n}") for n in range(40)]
+        owned = paths[7]
+        calls = []
+
+        def query(*args, tool_path):
+            calls.append(args)
+            out = b"".join(b"lab-owner 1.0\n" for path in args[2:] if path == owned)
+            err = b"".join(b"error: No package owns " + os.fsencode(path) + b"\n" for path in args[2:] if path != owned)
+            return subprocess.CompletedProcess(args, err.count(b"\n"), out, err)
+
+        def queries():
+            result = object.__new__(PackageQueries)
+            result.commands, result.owners = [("pacman", ("pacman", "--"))], {}
+            return result
+
+        with patch("release_install_status.run_tool", side_effect=query):
+            owned = None
+            queries().require_unowned(paths + paths[:3])
+            self.assertEqual(len(calls), 1)
+
+            # An owner, or any output the batch does not account for, needs a query per path.
+            owned = paths[7]
+            calls.clear()
+            with self.assertRaises(Refusal) as refused:
+                queries().require_unowned(paths)
+            self.assertEqual((refused.exception.reason, len(calls)), ("mixed_ownership", 1 + 8))
+            calls.clear()
+            owned = None
+            checker = queries()
+            with patch("release_install_status.output_lines", side_effect=lambda result: [b"warning"] + [
+                    line for stream in (result.stdout, result.stderr) for line in stream.splitlines()]):
+                with self.assertRaises(Refusal) as refused:
+                    checker.require_unowned(paths[:2])
+            self.assertEqual((refused.exception.reason, len(calls)), ("package_database_unavailable", 2))
+            self.assertEqual(checker.owners, {})
+
+        for result in (subprocess.CompletedProcess([], 0, b"", b""), subprocess.CompletedProcess([], 2, b"", b"x\ny\n")):
+            self.assertFalse(none_owned("pacman", paths[:2], result))
+        both = b"".join(b"error: No package owns " + os.fsencode(path) + b"\n" for path in paths[:2])
+        self.assertTrue(none_owned("pacman", paths[:2], subprocess.CompletedProcess([], 2, b"", both)))
+        self.assertFalse(none_owned("pacman", paths[:2], subprocess.CompletedProcess([], 0, b"", both)))
+        self.assertFalse(none_owned("pacman", paths[:2], subprocess.CompletedProcess([], 2, b"", both.replace(
+            b"file-1", b"file-0"))))
 
     def test_rpm_distinguishes_absent_paths_from_database_errors(self):
         name = Path("/example/bin/rex-gui")

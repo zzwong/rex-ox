@@ -483,7 +483,35 @@ def prune(install, record):
             older = False
         if not older:
             keep.add(f"object-{key}")
-    return install.prune(keep)
+    complete = install.prune(keep)
+    return prune_leftovers(install) and complete
+
+
+def prune_leftovers(install):
+    """Delete scratch that a stopped writer left, and snapshots no admission names.
+
+    The caller holds the store lock, so no writer is between creating one of
+    these names and renaming or deleting it. An origin directory is published
+    just before its admission, so one without an admission was never used.
+    """
+    with os.scandir(install.fd) as entries:
+        found = {entry.name: entry.is_dir(follow_symlinks=False) for entry in entries}
+    complete = True
+    for name, is_dir in found.items():
+        kind, _, key = name.partition("-")
+        if not generations.valid_id(key):
+            continue
+        try:
+            if kind in ("plan", ".enroll", ".origin"):
+                generations.remove_entry(install.fd, name, is_dir)
+            elif kind == "origin" and is_dir and admission_name(key) not in found:
+                staged = "stage-" + generations.identifier()
+                generations.rename_noreplace(name, staged, src_dir_fd=install.fd, dst_dir_fd=install.fd)
+                generations.remove_entry(install.fd, staged, True)
+        except OSError:
+            complete = False
+    install.sync()
+    return complete
 
 
 def validate_initial(install, digest, *, authorize=None, verify_payload=True):

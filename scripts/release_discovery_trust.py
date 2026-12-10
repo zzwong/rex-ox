@@ -4,19 +4,22 @@ from base64 import b64decode
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from hashlib import sha256
+import os
 import re
 
 from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_manifest
 from release_verify import (BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES,
                             PRODUCTION_OWNER_ID, PRODUCTION_REPOSITORY, PRODUCTION_REPOSITORY_ID,
-                            PRODUCTION_RUNNER_ENVIRONMENT, _check_cosign, _json_object, _require_blob_proof,
-                            _verify_blob_signature, asset_record, pinned_cosign)
+                            PRODUCTION_RUNNER_ENVIRONMENT, MissingPrerequisite, _check_cosign, _json_object,
+                            _require_blob_proof, _verify_blob_signature, asset_record, pinned_cosign)
+import release_verify
 
 
 DISCOVERY_POLICY_ID = "sigstore-discovery-v1"
 TAG_RULE = "refs/tags/v*"
-POLICY_ERROR = "The update trust policy is invalid. Get a reviewed copy from the release maintainers."
-NOT_APPROVED = "Release maintainers have not approved update checks for this install."
+NEWER_RELEASE = "Download a newer release of Rex Ox from its releases page."
+POLICY_ERROR = f"This copy's update policy is invalid. {NEWER_RELEASE}"
+NOT_APPROVED = f"This copy's update policy is not approved. {NEWER_RELEASE}"
 DETAILS_ERROR = "The signed release details do not match this package. Check the exact tag and architecture."
 FULCIO_OID = "1.3.6.1.4.1.57264.1"
 
@@ -96,7 +99,7 @@ def _load_policy(trust):
     except ValueError:
         raise ValueError(POLICY_ERROR) from None
     if datetime.now(timezone.utc).date() >= expires:
-        raise ValueError("The update trust policy has expired. Get a newer reviewed copy from the release maintainers.")
+        raise ValueError(f"This copy's update policy has expired. {NEWER_RELEASE}")
     return policy
 
 
@@ -217,6 +220,16 @@ def _extension_values(leaf):
 def require_discovery_prerequisites(*, search_path=None):
     """Check local dependencies without running Cosign or writing a snapshot."""
     _check_cosign(search_path=search_path)
+    # Checks run their private Cosign copy from here. On a noexec mount it
+    # cannot start, which would otherwise read as a release that failed to verify.
+    scratch = release_verify.SNAPSHOT_BASE
+    try:
+        noexec = os.statvfs(scratch).f_flag & os.ST_NOEXEC
+    except OSError:
+        noexec = False
+    if noexec:
+        raise MissingPrerequisite("scratch_noexec", f"Release checks need to run programs from {scratch}, but it "
+                                  "is mounted noexec. Allow programs to run there, then check again.")
 
 
 def _verified_source_commit(leaf, repository, ref):
