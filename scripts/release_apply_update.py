@@ -7,6 +7,7 @@ from hashlib import sha256
 import io
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
 import tempfile
@@ -21,7 +22,10 @@ from release_manifest import VERSION
 import release_ownership as ownership
 import release_payload as payload
 from release_update_feed import Feed, FeedError, _glibc_compatible
-from release_verify import verify_asset
+from release_verify import MAX_COSIGN_BYTES, verify_asset
+
+
+VERIFY_MARGIN = 16 * 1000 * 1000
 
 
 class Stop(ValueError):
@@ -109,6 +113,27 @@ def private_stage(install, prefix):
 def unexpired(deadline):
     if type(deadline) is not int or not 0 < deadline - time.monotonic_ns() <= 300_000_000_000:
         raise Stop("expired")
+
+
+def require_update_space(install, expected, offer, launch_path):
+    """Refuse before verification copies Cosign into the store.
+
+    The copy is gone before the download starts, so the two never need room
+    together. The margin covers the proof and the verifier's scratch files.
+    """
+    cosign = shutil.which("cosign", path=launch_path)
+    try:
+        needed = min(os.stat(cosign).st_size, MAX_COSIGN_BYTES) + VERIFY_MARGIN if cosign else 0
+    except OSError:
+        needed = 0
+    arch = expected["effective_floor"]["arch"]
+    floor = enrollment.floor_name(arch, offer["tag"][1:], offer["tarball_sha256"])
+    try:
+        os.stat(floor, dir_fd=install.fd, follow_symlinks=False)
+    except FileNotFoundError:
+        # No earlier attempt admitted this release, so it will be downloaded.
+        needed = max(needed, install.update_space(expected["selected_object"]))
+    install.require_space(needed)
 
 
 def no_space(error):
@@ -207,7 +232,7 @@ def prepare(install, expected, record, release, transport, cancelled, manifest, 
         if signed:
             reuse_snapshots(install, admitted, manifest, bundle)
         return admitted["object"], floor
-    install.require_space(expected["selected_object"])
+    install.require_space(install.update_space(expected["selected_object"]))
     with private_stage(install, "stage-") as staging, tempfile.TemporaryFile(dir=staging) as archive:
         output = CancellableOutput(archive, cancelled, progress)
         try:
@@ -254,6 +279,7 @@ def apply(fd, request, *, cancelled, retain=None, progress=None, **inputs):
             tag, arch = offer["tag"], expected["effective_floor"]["arch"]
             if not enrollment.matches(rf"v{VERSION}", tag) or len(tag) > 63 or arch != offer["arch"]:
                 raise Stop("changed")
+            require_update_space(install, expected, offer, inputs.get("launch_path"))
             # The manifest and its proof, redirects included, share this budget.
             transport = Feed(seconds=150)
             manifest, proof = transport.tag_metadata(tag, arch)

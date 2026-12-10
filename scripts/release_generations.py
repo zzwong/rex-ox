@@ -733,8 +733,8 @@ class Install:
         else:
             print(f"Rex Ox {installed['version']} is ready." if recovered else "No interrupted update to finish.")
 
-    def require_space(self, selected):
-        """Refuse an update the store's filesystem cannot hold before downloading it.
+    def update_space(self, selected):
+        """Return the free space an update needs for its download and unpacked copy.
 
         The signed manifest names no sizes. A new release is close to the size
         of the selected one, and its archive is smaller than its files (36 MB
@@ -742,14 +742,16 @@ class Install:
         the download and the unpacked copy, with room for a release that grows
         by about half. A release that outgrows this stops when the disk fills.
         """
-        assert self.fd is not None
         root = self.store / f"object-{selected}"
         size = 0
         for name in self.object(selected, verify=False)["files"]:
             path = root / name
             with directory(path.parent) as fd:
                 size += os.lstat(path.name, dir_fd=fd).st_size
-        needed = min(2 * size, payload.MAX_ARCHIVE_BYTES + payload.MAX_PAYLOAD_BYTES)
+        return min(2 * size, payload.MAX_ARCHIVE_BYTES + payload.MAX_PAYLOAD_BYTES)
+
+    def require_space(self, needed):
+        assert self.fd is not None
         info = os.fstatvfs(self.fd)
         if info.f_bavail * info.f_frsize < needed:
             raise InsufficientSpace(needed, info.f_bavail * info.f_frsize, self.bin)
@@ -757,19 +759,30 @@ class Install:
     def prune(self, keep):
         """Delete every view, reservation and object not in keep, and leftover staging.
 
-        Nothing reads an entry that keep omits, so an interrupted prune leaves
-        a usable store and the next prune finishes it.
+        Nothing reads an entry that keep omits. A release is renamed to stage-*
+        in one step before its files go, so an interrupted prune never leaves
+        a partly deleted release under its own name. Return False if an entry
+        could not be deleted; the next prune tries it again.
         """
         assert self.fd is not None
         with os.scandir(self.fd) as entries:
             found = {entry.name: entry.is_dir(follow_symlinks=False) for entry in entries}
+        complete = True
         for name, is_dir in found.items():
             kind, _, key = name.partition("-")
-            if (kind == "ready" and valid_id(key) and f"view-{key}" not in keep
-                    or kind in ("view", "object") and valid_id(key) and name not in keep
-                    or kind in ("stage", "verify") and key):
-                remove_entry(self.fd, name, is_dir)
+            try:
+                if kind == "ready" and valid_id(key) and f"view-{key}" not in keep:
+                    os.unlink(name, dir_fd=self.fd)
+                elif kind in ("view", "object") and valid_id(key) and name not in keep:
+                    staged = "stage-" + identifier()
+                    rename_noreplace(name, staged, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+                    remove_entry(self.fd, staged, is_dir)
+                elif kind in ("stage", "verify") and key:
+                    remove_entry(self.fd, name, is_dir)
+            except OSError:
+                complete = False
         self.sync()
+        return complete
 
     def previous(self):
         # Read-only fallback for a filesystem that refuses even a reserved rename.

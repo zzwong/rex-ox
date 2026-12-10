@@ -1094,8 +1094,8 @@ left by interrupted downloads. The records of every release you installed
 stay, so `--update` still refuses those versions. A `rex-gui` still
 running from a deleted release keeps working, but its **About Rex Ox**
 cannot check the install until you reopen `rex-gui`. If `--confirm` stops
-partway, the install still works and the next `--confirm` finishes the
-cleanup.
+partway or cannot delete some files, the install still works and the next
+`--confirm` finishes the cleanup.
 
 If an update stops partway, `--status` reports that an update was
 interrupted. Run `--recover` to finish it, or `--rollback` to keep the
@@ -1127,10 +1127,13 @@ release is newer than any release selected at these roots,
 downloads the package, checks its digest and installs it beside the
 running version, with the same records the installer writes.
 
-If the disk that holds the install does not have about twice the size of
-the running release free, or fills up while Rex Ox verifies or downloads
-the release, the install stops with "Not enough disk space for the
-update." Nothing is switched.
+Rex Ox verifies the release with a private copy of Cosign in
+`.rex-ox-releases-v1` and deletes the copy before the download starts.
+Before it verifies, it checks that the disk that holds the install has
+room for the Cosign copy, and separately for about twice the size of the
+selected release. If either check fails, or if the disk fills up while
+Rex Ox verifies or downloads the release, the install stops with "Not
+enough disk space for the update." Nothing is switched.
 
 After **Restart Rex Ox**, try both clients, then click
 **Keep this version** or **Use previous version**. Both work offline.

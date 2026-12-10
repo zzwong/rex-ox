@@ -1292,6 +1292,46 @@ class EnrollmentTests(unittest.TestCase):
         self.run_offline("--confirm")
         self.assertFalse(leftover.exists())
 
+    def test_confirm_keeps_a_cancellation_above_the_selection(self):
+        trust, managed = self.bound_install()
+        b, target = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--rollback", "--confirm")
+        self.assertEqual((self.store / generations.CANCELLED).readlink(), Path(f"view-{target}"))
+        self.assertTrue((self.store / f"object-{b['object']}").exists())
+        status = self.fixture_status(trust)
+        self.assertEqual((status["selected_version"], status["identity"]["effective_floor"]["version"]),
+                         (GEN["A"], GEN["B"]), status)
+        release = DiscoveredRelease(b["tag"], b["commit"], ARCH, b["manifest_sha256"], "unused", b["tarball_sha256"],
+                                    "2.17", discovery_policy_identity(trust))
+        with self.assertRaisesRegex(ValueError, "already verified"):
+            self.fixture_status(trust, release)
+
+    def test_confirm_succeeds_when_some_old_files_cannot_be_deleted(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        pruning = self.f.root / "pruning.sh"
+        entry = "\ntry:\n    main(sys.argv"
+        pruning.write_text(self.injected.read_text().replace(entry, PRUNE_HOOKS + entry))
+        keys, admitted = self.prune_fixture(trust)
+        env = {"HOME": self.env["HOME"], "PATH": str(self.f.root / "offline-tools"), "TMPDIR": "/dev/null",
+               "REX_OX_BIN": str(self.f.bin), "XDG_DATA_HOME": str(self.f.data), "REX_TEST_EVENTS": str(self.events),
+               "REX_TEST_STEP": "before:rmdir:stage:1", "REX_TEST_FAULT": "EACCES"}
+        result = SIGNED["run_install_command"](["/bin/sh", pruning, "--confirm"], cwd=self.f.root, env=env,
+                                               timeout=self.f.installer_timeout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Confirmed Rex Ox {GEN['C']}.", result.stdout)
+        self.assertIn("Run --confirm again later", result.stdout)
+        left = [name for name in os.listdir(self.store) if name.startswith("stage-")]
+        self.assertEqual(len(left), 1, left)
+        # Everything else was still deleted, and the install works.
+        self.assertNotIn(generations.CANCELLED, os.listdir(self.store))
+        status = self.fixture_status(trust)
+        self.assertEqual((status["reason"], status["selected_version"]), ("fixture_discovery_ready", GEN["C"]), status)
+        result = self.offline("--confirm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Run --confirm again later", result.stdout)
+        self.assert_pruned(keys, admitted, trust, selected=GEN["C"])
+
     def test_interrupted_pruning_leaves_a_usable_store(self):
         trust, flags = self.discovery_inputs()
         self.render_bound(flags)
@@ -1319,7 +1359,8 @@ class EnrollmentTests(unittest.TestCase):
         inside = [event for event in events if event.startswith("before:unlink:")
                   and not event.startswith(("before:unlink:cancelled:", "before:unlink:reserved-pointer:"))]
         links = [f"{when}:unlink:{name}:1" for name in ("cancelled", "reserved-pointer") for when in ("before", "after")]
-        steps = [*links, inside[0], removed[0], removed[1], removed[-1]]
+        renames = [event for event in events if ":rename_noreplace:stage:" in event]
+        steps = [*links, renames[0], renames[1], inside[0], removed[0], removed[1], removed[-1]]
         self.assertTrue(set(steps) <= set(events), (steps, events))
         for index, step in enumerate(steps):
             with self.subTest(step=step):

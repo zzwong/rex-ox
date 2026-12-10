@@ -452,13 +452,14 @@ def prune(install, record):
     selection or a newer cancellation reaches with their objects and floors,
     and each release admitted above the floor, which an interrupted update
     reuses. Admission, floor and origin records stay: they hold the replay floor.
+    Return False if some files could not be deleted.
     """
     if install.plan() is not None:
-        return
+        return True
     current = install.current()
     views = validate_referenced_views(install, record, current, None)
     if views.current["confirm"] is not None:
-        return
+        return True
     cancelled = install.pointer(generations.CANCELLED)
     if cancelled is not None and (generations.version_key(install.view(cancelled)["floor"]["version"])
                                   < generations.version_key(views.current["floor"]["version"])):
@@ -482,7 +483,7 @@ def prune(install, record):
             older = False
         if not older:
             keep.add(f"object-{key}")
-    install.prune(keep)
+    return install.prune(keep)
 
 
 def validate_initial(install, digest, *, authorize=None, verify_payload=True):
@@ -737,7 +738,13 @@ def offline(install, action, digest, *, rescue=None, authorize=None):
     else:
         install.offline(action)
         if action == "--confirm":
-            prune(install, record)
+            try:
+                complete = prune(install, record)
+            except OSError:
+                complete = False
+            # The selection is already confirmed. The next --confirm retries the cleanup.
+            if not complete:
+                print("Some older release files could not be deleted. Run --confirm again later to remove them.")
 
 
 def rescue_main(script, digest, args):

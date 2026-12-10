@@ -32,6 +32,7 @@ import release_discovery_trust as discovery
 import release_enrollment as enrollment
 import release_install_status as install_status
 from release_manifest import KINDS, encode_manifest
+from release_apply_update import VERIFY_MARGIN
 from release_ownership import CLIENTS
 import release_verify as verify
 from release_status_bundle import production_inputs, status_program
@@ -489,6 +490,7 @@ class ProductionUpdateTests(ProductionStore):
                     self.publish(LATER, listed=False)
                 self.run_installer("--update", f"v{LATER}")
                 self.run_installer("--confirm")
+                self.assert_legacy_refuses(tag)
                 self.assert_clients(LATER)
                 self.assertEqual(sha256(rescue.read_bytes()).hexdigest(), recovery)
 
@@ -792,6 +794,18 @@ if _fixture["refuse_check"]:
 if _fixture["free_bytes"] is not None:
     import types as _types
     _generations.os.fstatvfs = lambda fd: _types.SimpleNamespace(f_bavail=_fixture["free_bytes"], f_frsize=1)
+if _fixture["verify_margin"] is not None:
+    sys.modules["release_apply_update"].VERIFY_MARGIN = _fixture["verify_margin"]
+if _fixture["undeletable"]:
+    import errno as _errno
+    _rmdir = _generations.os.rmdir
+
+    def _refuse_rmdir(path, *args, **kwargs):
+        if str(path).startswith("stage-"):
+            raise PermissionError(_errno.EACCES, "injected undeletable directory", path)
+        return _rmdir(path, *args, **kwargs)
+
+    _generations.os.rmdir = _refuse_rmdir
 if _fixture["full_download"]:
     import errno as _errno
     _apply = sys.modules["release_apply_update"]
@@ -825,11 +839,12 @@ class InAppUpdateTests(ProductionStore):
         self.children = self.root / "helper-children"
 
     def program(self, *, today=(2026, 12, 1), kill_after=None, refuse_check=False, free_bytes=None,
-                full_download=False):
+                full_download=False, verify_margin=None, undeletable=False):
         fixture = {"snapshots": str(self.snapshots), "cosign_sha256": self.env["REX_TEST_COSIGN_SHA256"],
                    "root": str(self.root), "today": today, "children": str(self.children),
                    "key": self.key.hex(), "kill_after": kill_after, "refuse_check": refuse_check,
-                   "free_bytes": free_bytes, "full_download": full_download}
+                   "free_bytes": free_bytes, "full_download": full_download, "verify_margin": verify_margin,
+                   "undeletable": undeletable}
         program = self.server.embed_transport(status_program(production_inputs()))
         marker = b'sys.modules["release_install_status"].embedded_main'
         hooks = HELPER_HOOKS.replace("@FIXTURE@", repr(json.dumps(fixture)))
@@ -993,6 +1008,52 @@ class InAppUpdateTests(ProductionStore):
         self.floor_after_rollback(LAST)
         self.assert_no_store_script()
 
+    def test_keep_this_version_succeeds_when_old_files_cannot_be_deleted(self):
+        self.install()
+        self.publish(NEXT)
+        image = self.image()
+        self.assertEqual(self.install_in_app(NEXT, image)["kind"], "installed")
+        image = self.image((self.bin / "rex-gui").resolve())
+        status = self.call(image)
+        reply = self.call(image, program=self.program(undeletable=True),
+                          select={"identity": status["identity"], "action": "--confirm"})
+        self.assertEqual(reply["kind"], "selected", reply)
+        self.assert_status(reply["status"], "discovery_ready", running=NEXT, selected=NEXT, pending="none",
+                           update=True)
+        self.assertTrue([path for path in self.store.iterdir() if path.name.startswith("stage-")])
+        self.assertNotIn("Run --confirm again later", self.run_installer("--confirm").stdout)
+        self.assert_no_staging()
+        self.assertEqual(self.objects(), {BASE, NEXT})
+
+    def test_in_app_install_checks_room_to_verify_before_any_request(self):
+        # The padding makes the private Cosign copy the largest need, as with the real binary.
+        self.cosign.write_bytes(self.cosign.read_bytes() + bytes(4 * 1000 * 1000))
+        self.env["REX_TEST_COSIGN_SHA256"] = sha256(self.cosign.read_bytes()).hexdigest()
+        cosign = self.cosign.stat().st_size
+        self.install()
+        (base,) = self.store.glob("object-*")
+        selected = sum((base / name).lstat().st_size for name in json.loads((base / ".files.json").read_bytes())["files"])
+        self.assertLess(2 * selected, cosign)
+        self.publish(NEXT)
+        image = self.image()
+        status = self.call(image)
+        self.serve()
+        offer = self.call(image, expected=status["identity"])["result"]["offer"]
+        request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        before = self.tree()
+        # A negative margin cancels the Cosign share, leaving only the download estimate to refuse.
+        for options in ({"free_bytes": cosign + VERIFY_MARGIN - 1},
+                        {"free_bytes": 2 * selected - 1, "verify_margin": -cosign}):
+            with self.subTest(**options):
+                self.fetched()
+                self.assertEqual(self.call(image, program=self.program(**options), apply=request),
+                                 {"kind": "insufficient_space"})
+                self.assertEqual(self.fetched(), [])
+                self.assertEqual(self.tree(), before)
+        reply = self.call(image, program=self.program(free_bytes=cosign + VERIFY_MARGIN), apply=request)
+        self.assertEqual(reply["kind"], "installed", reply)
+        self.assert_clients(NEXT)
+
     def test_full_disk_stops_an_in_app_install_before_switching(self):
         self.install()
         self.publish(NEXT)
@@ -1030,13 +1091,15 @@ class InAppUpdateTests(ProductionStore):
         request = {"identity": status["identity"], "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
         archive = f"v{NEXT}/{offer['asset_name']}"
         filler = self.bin.parent / "filler"
+        # The verifier margin alone is half this filesystem, so only the download estimate is checked here.
+        program = self.program(verify_margin=0)
         try:
             for leave, downloaded in ((2 * selected + 512 * 1024, True), (0, False)):
                 with self.subTest(leave=leave):
                     self.fill(filler, leave=leave)
                     before = self.tree()
                     self.fetched()
-                    self.assertEqual(self.call(image, apply=request), {"kind": "insufficient_space"})
+                    self.assertEqual(self.call(image, program=program, apply=request), {"kind": "insufficient_space"})
                     self.assertEqual(archive in self.fetched(), downloaded)
                     self.assertEqual(self.tree(), before)
             result = self.run_installer("--update", f"v{NEXT}", ok=False)

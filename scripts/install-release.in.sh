@@ -347,7 +347,7 @@ def stage_release(managed, record, release, data, bundle, selected_object):
         if stored != data:
             raise ValueError(refused)
         return admitted["object"], floor
-    managed.require_space(selected_object)
+    managed.require_space(managed.update_space(selected_object))
     # Download and unpack inside the store, so sealing renames the payload
     # into place on the same filesystem.
     with managed.staging() as staging:
@@ -476,7 +476,7 @@ if __name__ == "__main__":
     except FileNotFoundError as error:
         sys.exit(f"install-release: Missing required file or directory: {error.filename}")
     except OSError as error:
-        if error.errno == errno.ENOSPC:
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
             sys.exit("install-release: The disk is full. Free space, then run --status.")
         sys.exit("install-release: Could not read or save an install file. Check your install paths.")
     except KeyError as error:
