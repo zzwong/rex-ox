@@ -17,6 +17,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Changed
 
+- Run `install.sh --update` with your existing bin and data roots to move a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. There is no previous version until the next update.
 - The Nix recipe downloads a hash-pinned release tarball without requiring Cosign or a signature file.
 - **About Rex Ox** explains how to update your copy and what to do when an install stops or Rex Ox can't check for updates.
 - Release verification no longer needs the Python `cryptography` package. The exact-tag installer and the `rex-gui` update check (**Check for updates** in **About Rex Ox**) read the release certificate with the Python standard library.
