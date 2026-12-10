@@ -142,12 +142,7 @@ fn the_restart_request_carries_whether_the_update_is_unconfirmed() {
         let status = install::tests::decode(report.to_string().as_bytes()).unwrap();
         assert!(status.needs_restart());
         assert_eq!(status.unconfirmed(), unconfirmed);
-        let request = Request {
-            expected: status.identity().unwrap(),
-            image: FileId { device: 1, inode: 2 },
-            rollback: rollback_command(&status),
-            unconfirmed: status.unconfirmed(),
-        };
+        let request = Request::new(&status, status.identity().unwrap(), FileId { device: 1, inode: 2 });
         let sent: Request<Identity> = serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
         assert_eq!(sent.unconfirmed, unconfirmed);
         assert_eq!(sent.rollback.is_some(), unconfirmed, "only an unconfirmed update has a rollback to offer");

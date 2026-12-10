@@ -390,6 +390,9 @@ fn install_update_opens_about_and_returns_focus_to_the_workspace() {
     );
 }
 
+const INSTALL_DETAIL: &str = "You can install it from About Rex Ox. Your sessions keep running.";
+const INSTALL_ACTIONS: &[Action] = &[Action::WhatsNew, Action::Install, Action::Later];
+
 fn press(view: &mut VisualTestContext, action: Action) {
     view.update(|window, cx| window.draw(cx).clear(cx));
     let at = view.debug_bounds(action.id()).unwrap_or_else(|| panic!("{action:?} is not shown")).center();
@@ -461,6 +464,26 @@ fn the_keep_reminder_shows_ahead_of_an_offer_until_the_update_is_settled() {
             }));
             view.update(|_, cx| settled(None, cx));
             assert_eq!(shown(view).map(|card| card.0).as_deref(), Some("Rex Ox 99.0.1 is available."));
+
+            // A version change that was refused answers nothing; one that went through does.
+            remind(view);
+            let writer = view.update(|_, cx| writer::writer(cx));
+            let status = Arc::new(crate::updates::fixture_unconfirmed_status(true));
+            for (result, left) in [
+                (crate::updates::apply::Result::lost_selection(), reminder.clone()),
+                (
+                    crate::updates::apply::Result::fixture_selected(
+                        crate::updates::apply::Select::Keep,
+                        crate::updates::fixture_status(),
+                    ),
+                    Some(("Rex Ox 99.0.1 is available.".to_owned(), INSTALL_DETAIL, INSTALL_ACTIONS)),
+                ),
+            ] {
+                let finish = writer.update(view, |writer, cx| writer.hold_selection(status.clone(), cx)).unwrap();
+                finish.send(result).unwrap();
+                crate::updates::writer::tests::settle(view, &writer);
+                assert_eq!(shown(view), left);
+            }
 
             // The reminder is about an installed update, so it outlives the automatic check.
             remind(view);

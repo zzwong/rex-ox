@@ -64,6 +64,12 @@ struct Request<I> {
     unconfirmed: bool,
 }
 
+impl<'a> Request<&'a Identity> {
+    fn new(status: &Status, expected: &'a Identity, image: FileId) -> Self {
+        Self { expected, image, rollback: rollback_command(status), unconfirmed: status.unconfirmed() }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Target {
@@ -124,9 +130,7 @@ pub(crate) fn start(status: &Status, Prepared(image): Prepared, cx: &mut App) ->
     if restart.0.borrow().is_some() {
         return Err(FAILED);
     }
-    let rollback = rollback_command(status);
-    let unconfirmed = status.unconfirmed();
-    let request = serde_json::to_vec(&Request { expected, image, rollback, unconfirmed }).map_err(|_| FAILED)?;
+    let request = serde_json::to_vec(&Request::new(status, expected, image)).map_err(|_| FAILED)?;
     if request.len() > 16 * 1024 {
         return Err(FAILED);
     }
