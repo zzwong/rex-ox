@@ -57,6 +57,9 @@ pub(crate) struct Result {
     pub(crate) status: Option<Status>,
     pub(crate) message: &'static str,
     pub(crate) refresh_required: bool,
+    /// The helper refused before writing because the install no longer
+    /// matched the request.
+    pub(crate) changed: bool,
     publication: Option<Publication>,
 }
 
@@ -117,7 +120,8 @@ fn outcome(reply: Option<Reply>, status: Option<Status>, success: &'static str) 
             }
         }
     };
-    Result { status, message, refresh_required, publication: None }
+    let changed = status.is_none() && matches!(reply, Some(Reply::Changed));
+    Result { status, message, refresh_required, changed, publication: None }
 }
 
 fn deliver_fenced(

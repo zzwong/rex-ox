@@ -342,16 +342,17 @@ fn rollback_command(status: &Status) -> Option<(String, bool)> {
 }
 
 /// Where to run a rollback command that names `install-release.sh`.
-const INSTALLER_FOLDER: &str = "Run it in the folder that holds install-release.sh for the version you updated to. \
+const INSTALLER_FOLDER: &str = "The copied command runs install-release.sh. \
+     Run it in the folder that holds install-release.sh for the version you updated to. \
      If you don't have that file, download it for that version first.";
 
 /// Selects the earlier release again and opens its client. `Err` is the
 /// line the recovery window shows instead.
 type Rollback = Box<dyn FnOnce() -> Result<(), &'static str> + Send>;
 
-const PREVIOUS_UNCHECKED: &str = "Couldn't check this copy of Rex Ox. Nothing was changed.";
-const PREVIOUS_CHANGED: &str = "The installed version changed after the restart. Nothing was changed here.";
-const PREVIOUS_FAILED: &str = "Couldn't switch to the earlier version. Nothing was changed.";
+const PREVIOUS_UNCHECKED: &str = "Couldn't check this copy of Rex Ox. Nothing was switched.";
+const PREVIOUS_CHANGED: &str = "The installed version changed after the restart. Nothing was switched.";
+const PREVIOUS_FAILED: &str = "Couldn't switch to the earlier version. Nothing was switched.";
 const PREVIOUS_UNKNOWN: &str =
     "Couldn't confirm whether the earlier version is installed. Open Rex Ox from your launcher to check.";
 const PREVIOUS_INSTALLED: &str = "The earlier version is installed. Open Rex Ox from your launcher.";
@@ -374,10 +375,18 @@ fn use_previous(expected: &Identity, mut update: Option<Child>) -> Result<(), &'
     });
     let selected = match reply {
         Some(apply::Result { status: Some(status), .. }) => status,
+        Some(result) if result.changed => return Err(PREVIOUS_CHANGED),
         Some(result) if !result.refresh_required => return Err(PREVIOUS_FAILED),
         _ => return Err(PREVIOUS_UNKNOWN),
     };
+    // Roll back even while the newer client may still be starting: it keeps
+    // running its own release, and only the launch below would be taken over.
     open_previous(selected.identity().ok_or(PREVIOUS_INSTALLED)?, update.as_mut())
+}
+
+/// Whether the window's line reports a rollback that already happened.
+fn rolled_back(line: &str) -> bool {
+    matches!(line, PREVIOUS_INSTALLED | PREVIOUS_UPDATE_OPEN)
 }
 
 fn open_previous(selected: &Identity, update: Option<&mut Child>) -> Result<(), &'static str> {
@@ -413,15 +422,17 @@ fn recovery_window(message: &'static str, command: Option<(String, bool)>, previ
     }
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
+    // Leave room for a two-line result line under the buttons' row.
+    let height = if command.as_ref().is_some_and(|(_, installer)| *installer) { 360. } else { 270. };
     Application::with_platform(platform).run(move |cx| {
         let open = cx.open_window_sync(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.), px(380.)), cx))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(460.), px(height)), cx))),
                 ..Default::default()
             },
             |window, cx| {
                 window.set_window_title("Rex Ox update");
-                cx.new(|_| RecoveryWindow::new(message, command, previous))
+                cx.new(|cx| RecoveryWindow::new(message, command, previous, window, cx))
             },
         );
         if open.is_err() {
@@ -447,7 +458,18 @@ enum Previous {
 }
 
 impl RecoveryWindow {
-    fn new(message: &'static str, command: Option<(String, bool)>, previous: Option<Rollback>) -> Self {
+    fn new(
+        message: &'static str,
+        command: Option<(String, bool)>,
+        previous: Option<Rollback>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Closing mid-rollback would quit before the result or the earlier client could show.
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            view.read_with(cx, |view, _| !matches!(view.previous, Previous::Running { .. })).unwrap_or(true)
+        });
         Self { message, command, previous: previous.map_or(Previous::Unavailable, Previous::Offered) }
     }
 
@@ -495,7 +517,10 @@ impl Render for RecoveryWindow {
             )
             .map_element(|d| d.debug_selector(|| "recovery-previous".into()))
         });
-        let copy = self.command.as_ref().map(|(command, _)| {
+        // After the rollback the command has nothing left to roll back.
+        let command =
+            self.command.as_ref().filter(|_| !matches!(self.previous, Previous::Finished(line) if rolled_back(line)));
+        let copy = command.map(|(command, _)| {
             let command = command.clone();
             let style = if previous.is_some() { ButtonStyle::Neutral } else { ButtonStyle::Primary };
             dialog_button(
@@ -520,9 +545,9 @@ impl Render for RecoveryWindow {
             .text_color(crate::theme::color(theme.text))
             .child(self.message)
             .child("Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.")
-            .children(self.command.as_ref().filter(|(_, installer)| *installer).map(|_| INSTALLER_FOLDER))
             .children(progress)
             .child(div().flex().gap(px(8.)).children(previous).children(copy))
+            .children(command.filter(|(_, installer)| *installer).map(|_| INSTALLER_FOLDER))
     }
 }
 

@@ -123,6 +123,44 @@ fn identity(report: &serde_json::Value) -> Identity {
     serde_json::from_value(report["identity"].clone()).unwrap()
 }
 
+/// Stands in for the compiled-in helper until dropped. Each request mode
+/// (`""` for a status read) prints its own raw reply, and every call is logged.
+struct FakeHelper {
+    log: std::path::PathBuf,
+}
+
+impl FakeHelper {
+    fn new(replies: &[(&str, String)], scratch: &Path) -> Self {
+        let log = scratch.join("helper-calls");
+        let replies: std::collections::HashMap<_, _> = replies.iter().cloned().collect();
+        let program = format!(
+            "import json, sys\n\
+             replies = json.loads({replies:?})\n\
+             mode = next((a for a in sys.argv if a.endswith('-fd') and a != '--exe-fd'), '')\n\
+             with open({log:?}, 'a') as calls:\n    calls.write(mode + '\\n')\n\
+             sys.stdout.write(replies.get(mode, ''))\n",
+            replies = serde_json::to_string(&replies).unwrap(),
+            log = log.to_str().unwrap(),
+        );
+        let fixture = crate::updates::test_feed::Fixture {
+            program: std::sync::Arc::from(program.into_bytes()),
+            lock_root: scratch.to_owned(),
+        };
+        crate::updates::test_feed::FIXTURE.with(|slot| assert!(slot.replace(Some(fixture)).is_none()));
+        Self { log }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.log).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+}
+
+impl Drop for FakeHelper {
+    fn drop(&mut self) {
+        crate::updates::test_feed::FIXTURE.with(|slot| slot.take());
+    }
+}
+
 #[::core::prelude::v1::test]
 fn use_previous_rolls_back_only_the_selection_the_helper_still_offers() {
     let failed = failed_restart_report();
@@ -132,20 +170,30 @@ fn use_previous_rolls_back_only_the_selection_the_helper_still_offers() {
     let mut moved = failed_restart_report();
     moved["identity"]["selector"]["inode"] = serde_json::json!(6);
     // Another install rolled back or switched again after the restart failed.
-    for (fresh, expected) in [(&settled, &failed), (&moved, &failed)] {
-        let mut feed = crate::updates::test_feed::Recorder::with_status(fresh.clone());
-        assert_eq!(use_previous(&identity(expected), None), Err(PREVIOUS_CHANGED));
-        feed.assert_idle("a refused rollback");
+    for fresh in [settled, moved] {
+        let scratch = tempfile::tempdir().unwrap();
+        let helper = FakeHelper::new(&[("", fresh.to_string())], scratch.path());
+        assert_eq!(use_previous(&identity(&failed), None), Err(PREVIOUS_CHANGED));
+        assert_eq!(helper.calls(), [""], "a refused rollback asks the helper to write nothing");
     }
 }
 
 #[::core::prelude::v1::test]
-fn use_previous_reports_a_helper_refusal() {
+fn use_previous_names_each_helper_refusal() {
     let report = failed_restart_report();
-    let mut feed = crate::updates::test_feed::Recorder::with_status(report.clone());
-    // The synthetic install roots do not exist, so the helper's writer refuses before any change.
-    assert_eq!(use_previous(&identity(&report), None), Err(PREVIOUS_FAILED));
-    feed.assert_idle("a rollback");
+    let envelope = |kind: &str| serde_json::json!({"reply": {"kind": kind}, "publish_by_ns": null}).to_string();
+    for (reply, line) in [
+        (envelope("failed"), PREVIOUS_FAILED),
+        (envelope("changed"), PREVIOUS_CHANGED),
+        (envelope("unknown"), PREVIOUS_UNKNOWN),
+        // No reply at all leaves the outcome unknown.
+        (String::new(), PREVIOUS_UNKNOWN),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let helper = FakeHelper::new(&[("", report.to_string()), ("--select-fd", reply.clone())], scratch.path());
+        assert_eq!(use_previous(&identity(&report), None), Err(line), "{reply:?}");
+        assert_eq!(helper.calls(), ["", "--select-fd"], "{reply:?}");
+    }
 }
 
 fn click(view: &mut VisualTestContext, selector: &'static str) {
@@ -177,14 +225,21 @@ fn recovery_window(
         counted.fetch_add(1, Ordering::SeqCst);
         result
     });
-    let handle = app.open_window(size(px(460.), px(380.)), |_, _| {
+    let handle = app.open_window(size(px(460.), px(360.)), |window, cx| {
         RecoveryWindow::new(
             "Couldn't open the installed version of Rex Ox. The update is not confirmed.",
-            Some(("/var/tmp/Lab Alpha/recovery-v1.sh --rollback".into(), false)),
+            Some(("/var/tmp/Lab Alpha/install-release.sh --rollback".into(), true)),
             Some(previous),
+            window,
+            cx,
         )
     });
     (handle, runs)
+}
+
+fn shown(view: &mut VisualTestContext, selector: &'static str) -> bool {
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.debug_bounds(selector).is_some()
 }
 
 #[::core::prelude::v1::test]
@@ -203,7 +258,7 @@ fn a_refused_rollback_keeps_the_rollback_command() {
     let mut app = TestAppContext::single();
     let (handle, runs) = recovery_window(&mut app, Err(PREVIOUS_FAILED));
     let mut view = VisualTestContext::from_window(handle.into(), &app);
-    assert!(view.debug_bounds("copy-recovery").is_some());
+    assert!(shown(&mut view, "copy-recovery"));
     click(&mut view, "recovery-previous");
     app.run_until_parked();
     assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -211,18 +266,32 @@ fn a_refused_rollback_keeps_the_rollback_command() {
         .update(&mut app, |view, _, _| assert!(matches!(view.previous, Previous::Finished(PREVIOUS_FAILED))))
         .unwrap();
     let mut view = VisualTestContext::from_window(handle.into(), &app);
-    view.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(view.debug_bounds("recovery-previous").is_none(), "a refused rollback is not offered again");
-    assert!(view.debug_bounds("copy-recovery").is_some(), "the rollback command stays as the fallback");
+    assert!(!shown(&mut view, "recovery-previous"), "a refused rollback is not offered again");
+    assert!(shown(&mut view, "copy-recovery"), "the rollback command stays as the fallback");
 }
 
 #[::core::prelude::v1::test]
-fn a_second_click_while_rolling_back_does_not_interrupt_it() {
+fn a_finished_rollback_drops_the_rollback_command() {
+    for line in [PREVIOUS_INSTALLED, PREVIOUS_UPDATE_OPEN] {
+        let mut app = TestAppContext::single();
+        let (handle, _) = recovery_window(&mut app, Err(line));
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
+        click(&mut view, "recovery-previous");
+        app.run_until_parked();
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
+        assert!(!shown(&mut view, "copy-recovery"), "{line}");
+        assert!(!shown(&mut view, "recovery-previous"), "{line}");
+    }
+}
+
+#[::core::prelude::v1::test]
+fn a_second_click_or_close_while_rolling_back_does_not_interrupt_it() {
     let mut app = TestAppContext::single();
     let (handle, runs) = recovery_window(&mut app, Err(PREVIOUS_INSTALLED));
     let mut view = VisualTestContext::from_window(handle.into(), &app);
     click(&mut view, "recovery-previous");
     click(&mut view, "recovery-previous");
+    assert!(!view.simulate_close(), "the window stays open until the rollback reports");
     handle
         .update(&mut app, |view, window, cx| {
             assert!(matches!(view.previous, Previous::Running { .. }));
@@ -236,27 +305,8 @@ fn a_second_click_while_rolling_back_does_not_interrupt_it() {
     handle
         .update(&mut app, |view, _, _| assert!(matches!(view.previous, Previous::Finished(PREVIOUS_INSTALLED))))
         .unwrap();
-}
-
-/// Answer every helper request with `reply` until dropped.
-struct FakeHelper;
-
-impl FakeHelper {
-    fn reply(reply: &serde_json::Value, scratch: &Path) -> Self {
-        let program = format!("import sys\nsys.stdout.write({:?})\n", reply.to_string());
-        let fixture = crate::updates::test_feed::Fixture {
-            program: std::sync::Arc::from(program.into_bytes()),
-            lock_root: scratch.to_owned(),
-        };
-        crate::updates::test_feed::FIXTURE.with(|slot| assert!(slot.replace(Some(fixture)).is_none()));
-        Self
-    }
-}
-
-impl Drop for FakeHelper {
-    fn drop(&mut self) {
-        crate::updates::test_feed::FIXTURE.with(|slot| slot.take());
-    }
+    let mut view = VisualTestContext::from_window(handle.into(), &app);
+    assert!(view.simulate_close(), "the window closes once the result is shown");
 }
 
 #[::core::prelude::v1::test]
@@ -282,7 +332,8 @@ fn the_earlier_client_opens_only_from_its_own_verified_image() {
     }))
     .unwrap();
     let other = id(&bin.join("rex-gui"));
-    let _helper = FakeHelper::reply(&serde_json::json!({"kind": "ready", "image": other}), dir.path());
+    let ready = serde_json::json!({"kind": "ready", "image": other}).to_string();
+    let _helper = FakeHelper::new(&[("--restart-fd", ready)], dir.path());
     assert!(verified_entry(&selected, other).is_ok(), "only the image check stands in the way");
     assert!(open_selected(&selected).is_err(), "a verified image that is not this client must not open");
     assert_eq!(open_previous(&selected, None), Err(PREVIOUS_INSTALLED));
