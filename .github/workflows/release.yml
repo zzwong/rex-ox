@@ -2,13 +2,6 @@ name: Linux package preview
 
 on:
   workflow_dispatch:
-    inputs:
-      qualification:
-        description: Package check to run on this branch
-        type: choice
-        default: release-build
-        options:
-          - release-build
 
 permissions:
   contents: read
@@ -18,7 +11,7 @@ jobs:
 
   release-build:
     name: Release build dry run (${{ matrix.arch }})
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'release-build'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

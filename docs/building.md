@@ -311,15 +311,15 @@ This section covers package checks, release proofs, and source install
 ownership receipts.
 
 To check a branch build in Actions, dispatch **Linux package preview**
-on that branch and choose `release-build`. It builds on both architectures
-and checks the RPMs and Debian packages without signing or uploading them.
+on that branch. It builds on both architectures and checks the RPMs and
+Debian packages without signing or uploading them.
 The Debian check requires a workspace version above the signed baseline.
 It checks fresh installs and upgrades on Ubuntu 24.04 and Debian 13, plus
 package regression checks on Ubuntu 24.04. These checks do not restore an
 Actions build or package cache. They do not publish release assets or
 replace qualification on a protected tag.
 
-To compare build times, dispatch `release-build` on `main` the same day.
+To compare build times, dispatch it on `main` the same day.
 Check the runner hardware in both job summaries before comparing times.
 
 `scripts/package-linux.sh` links the bundled AWS-LC statically. Cargo

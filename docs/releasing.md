@@ -332,8 +332,8 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    Pages workflow deploys the one-line installer from the published tag
    when that release is the latest. To deploy manually, run
    **Publish installer to GitHub Pages** from `main`
-   (`gh workflow run pages.yml --ref main`). It uses the latest release's
-   tag, or `main` if that tag has no installer.
+   (`gh workflow run pages.yml --ref main`). It publishes the installer
+   from the latest release's tag and fails if that tag has none.
 7. Check the published release by tag:
 
    ```sh
