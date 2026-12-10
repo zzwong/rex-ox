@@ -530,6 +530,14 @@ works the same as `--update`. It keeps the selected release for rollback
 and refuses an older release. Use `--rollback` to go back. A rerun over a
 damaged install replaces it without saving a rollback copy.
 
+To test a release candidate, run `scripts/install.sh` from the
+candidate's tag with `--tarball --version vX.Y.Z-rc.N`. Use empty test
+roots, or run it over an older tarball install: it keeps that install
+for `--rollback`. Only an explicit tag selects a candidate, and without
+`--version` the installer always selects the latest stable release. A
+candidate reports the same version as its final release. Roll back or
+remove it before you install another candidate or that final release.
+
 #### Remove a one-line tarball install
 
 Close both clients. Use the data root you installed into: `XDG_DATA_HOME`
