@@ -25,8 +25,8 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 jobs=${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-jobs
 
-# OpenSSH runs the release verifier tests and the client's SSH tests. GPUI
-# links the windowing, font and Vulkan libraries.
+# OpenSSH runs the client's SSH tests. GPUI links the windowing, font and
+# Vulkan libraries.
 packages="build-essential clang cmake pkg-config openssh-client
 libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
 libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxcb1-dev
@@ -223,9 +223,8 @@ fetch_packages() {
     return "$status"
 }
 
-# The script suites need OpenSSH for the release verifier tests, a C
-# toolchain for the release fixtures, and rpmbuild, apt-ftparchive,
-# createrepo_c and GnuPG for the package repository test, not the GPUI libraries.
+# Install the packaging tools without pulling in the GPUI libraries.
+# The repository tests build RPMs and signed package indexes.
 script_packages="build-essential openssh-client rpm apt-utils createrepo-c gpg gpg-agent"
 
 cmd_packages() {

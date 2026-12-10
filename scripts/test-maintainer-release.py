@@ -1525,7 +1525,7 @@ class SigningTests(ScratchTest):
         for name in ("sign-manifests.sh", "check-proofs.py", "require-tag-ci.sh", "sigstore.py", "sigstore-trusted-root.json",
                      "sigstore-signing-config.json"):
             shutil.copyfile(SCRIPTS / name, self.release / name)
-        for module in ("release_verify", "release_manifest", "release_payload", "release_discovery_trust"):
+        for module in ("release_verify", "release_manifest", "release_payload"):
             shutil.copyfile(SCRIPTS.parent / f"{module}.py", self.release.parent / f"{module}.py")
         self.mode, self.tag, self.sha = "rehearse", "rehearsal-linux-007", "a" * 40
         ref = f"refs/tags/{self.tag}"
@@ -2143,7 +2143,8 @@ class DraftTests(DraftFixture):
             f"## What's new\n\n{self.changes}\n\n## Install\n\n"
             "The one-line command installs the latest release, which may differ from this release. "
             "It needs `curl` and `jq`. It checks the manifest signature only if Cosign is on `PATH`. "
-            "To install this exact release, follow [Verify before installing](#verify-before-installing).\n\n"
+            "To install this exact release, use the tag-pinned command below, or verify a package first under "
+            "[Verify before installing](#verify-before-installing).\n\n"
             "```sh\ncurl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh\n```\n"
         ))
         for label, command in (
@@ -2156,30 +2157,6 @@ class DraftTests(DraftFixture):
         self.assertIn("| Minimum client glibc |", checks)
         for text in (self.approved, "v1.0.0` is source only", "2.38", "2.39", "Fedora 44", "Debian 13",
                      "package regression checks on Ubuntu 24.04",
-                     "Do not follow redirects or pipe the script into a shell",
-                     "You trust GitHub and the project account that controls the tagged source.",
-                     "The installer script is unsigned.",
-                     "Signatures identify the workflow that signed the manifests.",
-                     "They cannot tell you whether the project account is compromised.",
-                     "Release notes remain editable even on immutable releases",
-                     "verifies the Sigstore proof for `.github/workflows/release-linux.yml` at `refs/tags/v1.2.3` in `zzwong/rex-ox`",
-                     "takes the source commit from the verified certificate, checks that the signed manifest carries that commit",
-                     "checks Cosign's SHA-256 pin before running a private copy",
-                     "Verification needs writable scratch space under `/var/tmp` that allows executables to run.",
-                     "Starting on 2027-06-01 (00:00 UTC), this installer stops new installs and package verification",
-                     "Do not install a package with the `v1.0.0` checksum installer or the checksum files alone",
-                     "strips proxy variables", "Keep `install-release.sh` from `v1.2.3`",
-                     "sh install-release.sh v1.2.3", "sh install-release.sh --status", "sh install-release.sh --recover",
-                     "You or root must own the directory, its parent directories, and the three regular files.",
-                     "Neither the directory nor the files may be group- or world-writable",
-                     "any shared writable parent must have the sticky bit set",
-                     "The path must be absolute with no symlinks or `..`",
-                     "keep the file unchanged between verification and installation",
-                     "sh install-release.sh --verify-only v1.2.3 /absolute/path/to/downloads tar",
-                     'sh install-release.sh --verify-only v1.2.3 "$directory" rpm &&\n'
-                     '    sudo dnf install "$directory/rex-ox-1.2.3-1.$(uname -m).rpm"',
-                     'sh install-release.sh --verify-only v1.2.3 "$directory" deb &&\n'
-                     '    sudo apt install "$directory/rex-ox_1.2.3-1_$(dpkg --print-architecture).deb"',
                      "| Package | File (`PACKAGE`) | Signed manifest (`MANIFEST`) |\n|---|---|---|\n",
                      "| `rex-ox-1.2.3-linux-x86_64.tar.gz` | `rex-ox-1.2.3-linux-x86_64.manifest-v1.json` |",
                      "| `rex-ox-1.2.3-linux-aarch64.tar.gz` | `rex-ox-1.2.3-linux-aarch64.manifest-v1.json` |",
@@ -2197,10 +2174,6 @@ class DraftTests(DraftFixture):
                 self.assertIn(f"| {arch} Debian package | {glibc} | Fresh install and upgrade from the signed `{tag}` "
                               "release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |", checks)
         self.assertNotIn("skipped", checks.lower())
-        self.assertEqual([line for line in verify.splitlines() if line.startswith("curl ")], [
-            'curl -q --proto \'=https\' --tlsv1.2 -fO '
-            '"https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags/v1.2.3/scripts/install-release.sh"',
-        ])
         for text in ("fixture-token", str(self.temp), "package-receipt.json", "qualification.json", "actions/runs",
                      "example.invalid", "SHA256SUMS", ".sha256", "sha256sum", "rex-ox-install.sh",
                      "sigstore-policy-v1.json", "release authority", "trust record"):

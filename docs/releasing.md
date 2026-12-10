@@ -247,8 +247,6 @@ now require a tarball, RPM, `.deb` and Debian qualification record. The
 arm64 `.deb` uses its own Debian manifest. The AArch64 RPM uses the
 AArch64 tarball manifest, which now lists both packages. The workflow
 checks that each Debian manifest names the SHA-256 of the matching tarball.
-The exact-tag installer can still read older, signed AArch64 manifests
-that list only the tarball.
 
 ## Publish a signed binary release
 
@@ -291,8 +289,9 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    In **Verify signed release inventory**, check the tag, source SHA, CI
    run and attempt, build attempt, proposed title and notes, and each
    attachment name, size and SHA-256. Review the recipient instructions
-   against the tagged installer. If the instructions need a source
-   change, stop rather than editing an unreviewed draft.
+   against `docs/releasing.md` and `scripts/install.sh` at the tag. If the
+   instructions need a source change, stop rather than editing an unreviewed
+   draft.
 3. Approve **Approve and create a Linux release draft** only after
    **Verify signed release inventory** passes for the current attempt
    and you have reviewed its summary.
@@ -326,7 +325,7 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    ```
 
    Download the installer over HTTPS using the URL in the notes. Compare
-   it to `scripts/install-release.sh` in the reviewed checkout. Download
+   it to `scripts/install.sh` in the reviewed checkout. Download
    the draft packages, manifests and bundles with authenticated access.
    Run the [offline verification checks](#verify-a-sigstore-release-offline)
    on the corresponding architectures without installing the packages.
@@ -354,9 +353,9 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    Require `true` and a successful verification. Open the release page
    without signing in and check the asset list, tagged installer URL and
    download instructions. On clean x86-64 and AArch64 systems without
-   GitHub credentials, download the installer from the tag and run
-   `sh install-release.sh "$tag"` into empty roots. Then run
-   `sh install-release.sh --status` with the same roots. On each
+   GitHub credentials, download `install.sh` from the tag. With Cosign
+   on `PATH`, run `sh install.sh --tarball --version "$tag"` into empty
+   roots and check both installed clients with `--version`. On each
    architecture, also download the native RPM and `.deb` with their
    manifests and bundles and run
    the [offline verification checks](#verify-a-sigstore-release-offline)
@@ -864,11 +863,9 @@ through `v1.1.0` without that package, a plain install falls back to a
 per-user tarball. Pass `--tarball` to choose a per-user install. Fedora
 Atomic uses a tarball by default. Tarball installs need the runtime
 libraries listed below. If both installed clients match the requested
-version, the installer skips the package download. It stops a tarball
-install if it finds an exact-tag install at those roots. Use the
-exact-tag installer for updates, `--status` and recovery.
-A system package install leaves per-user files in place and warns if they
-take precedence on `PATH`.
+version, the installer skips the package download. A system package
+install leaves per-user files in place and warns if they take precedence
+on `PATH`.
 
 You trust the one-line script you download and run. It checks SHA-256
 for every package it downloads. Without `cosign` on `PATH`, SHA-256 checks
@@ -897,6 +894,9 @@ The installer checks both new clients before switching them and the
 desktop files together. It keeps the previously selected release. If a
 download, verification or staging step fails, the old release stays
 selected.
+
+For an existing exact-tag tarball install from `v1.1.0` or `v1.2.0`, use
+[Update an exact-tag install](#update-an-exact-tag-install).
 
 Keep the downloaded script. To switch back without a network connection,
 close both clients and run this command with the same roots:
@@ -930,174 +930,48 @@ files in the bin and data roots. To switch to a system package, run the
 one-line installer again without `--tarball` after removing these links
 and the release store.
 
-### Exact-tag installer
-
-If a [release](https://github.com/zzwong/rex-ox/releases) lists a package
-for your system, verify it before installing. `v1.0.0` is source only.
-Do not use the `v1.0.0` checksum installer. `SHA256SUMS`,
-`SHA256SUMS-aarch64` and the `.sha256` files check download integrity only.
-They do not authenticate a package. The packages contain both clients and
-no Rex server.
-
-In an empty directory only you can change, download the installer from
-the exact tag over HTTPS. Replace `vX.Y.Z` with the tag of your release:
-
-```sh
-tag=vX.Y.Z
-source=https://raw.githubusercontent.com/zzwong/rex-ox/refs/tags
-curl -q --proto '=https' --tlsv1.2 -fO "$source/$tag/scripts/install-release.sh"
-```
-
-Stop if the download fails. Do not follow redirects or pipe this exact-tag
-installer into a shell. You trust GitHub and the project account that
-controls the tagged source. The installer script is unsigned. Signatures
-identify the workflow that signed the manifests. They cannot tell you
-whether the project account is compromised. Release notes remain editable
-even on immutable releases and can direct you to different downloads.
-Follow the tagged source above if the notes differ. Starting on
-2027-06-01 (00:00 UTC), this installer stops new installs and package
-verification. Use a newer release or
-[build from source](building.md#building).
-
-Use system Python 3.11 or later. The installers from `v1.1.0` and `v1.2.0`
-also need the system Python `cryptography` package, because their verifier
-imports it. The verifier needs writable scratch space under `/var/tmp` that
-allows executables to run. Install [Cosign v3.1.6][cosign] on `PATH` as
-`cosign`: use `cosign-linux-amd64` on x86-64 and `cosign-linux-arm64` on
-AArch64. The installer checks the SHA-256 of the native Cosign binary and
-runs only a private copy of the pinned bytes. The clients do not need
-Cosign.
-
-[cosign]: https://github.com/sigstore/cosign/releases/tag/v3.1.6
-
-For a fresh tarball install, continue to
-[Install a fresh tarball](#install-a-fresh-tarball). To move an existing
-exact-tag install to a newer release, see
-[Update an exact-tag install](#update-an-exact-tag-install). To verify a
-tarball offline or install an RPM or `.deb`, skip to
-[Verify a Sigstore release offline](#verify-a-sigstore-release-offline).
-
 ### Install a fresh tarball
 
-For either architecture, install `curl` and the clients' system runtime
-libraries: Fontconfig, X11 and XCB, xkbcommon, Wayland, EGL and the Vulkan
-loader. The installer runs both clients with `--version` before selecting
-an install. It needs direct HTTPS access and does not use proxy variables.
-On systems with an RPM database, the ownership check needs working
-Bubblewrap (`bwrap`). The installer stops if a system package owns
-`rex-gui` or `rex-tui`. Check that package in your package manager. For
-a fresh tarball, use bin and data roots with no existing Rex Ox install,
-and run as your user:
+Install `curl`, `jq`, and the clients' system runtime libraries:
+Fontconfig, X11 and XCB, xkbcommon, Wayland, EGL and the Vulkan loader.
+In a private directory, download `install.sh` and run it as your user:
 
 ```sh
-sh install-release.sh "$tag"
+curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
+    sh install.sh --tarball
 ```
 
-The installer checks the manifest signature, package digest and glibc
-floor before installing both clients in `~/.local/bin` (or `REX_OX_BIN`).
-It puts the launcher, icons and legal files under `~/.local/share` (or
-`XDG_DATA_HOME`). It does not take over an install made by another
-installer. Choose different roots, or back up and move that install
-first. See [Check install ownership](building.md#check-install-ownership).
-
-Keep the installer you installed with, even if the install stopped
-partway, and use the original bin and data roots. After an update, use
-the installer you updated with instead. See
-[Update an exact-tag install](#update-an-exact-tag-install). Check status
-first. Run recovery only if the first install stopped after preparation:
-
-```sh
-sh install-release.sh --status
-sh install-release.sh --recover
-```
-
-Neither command needs Cosign or a network connection, even after expiry.
-A first install has no previous release to roll back to.
+Add `--version vX.Y.Z` to select a tag. `v1.0.0` is source only. Have
+Cosign on `PATH` if you want the installer to verify the manifest
+signature, or [verify the package offline](#verify-a-sigstore-release-offline).
+The installer checks the package digest and glibc floor and runs both
+clients with `--version` before selecting the install. It puts the client
+links in `~/.local/bin` (or `REX_OX_BIN`) and the desktop files under
+`~/.local/share` (or `XDG_DATA_HOME`). For a fresh install, choose roots
+with no other Rex Ox install. See
+[Check install ownership](building.md#check-install-ownership).
 
 ### Update an exact-tag install
 
-You can update an exact-tag install to a newer release in the same roots.
-This includes installs made with the `v1.1.0` and `v1.2.0` installers.
-Download `install-release.sh` as described above from a release whose
-`sh install-release.sh --help` lists `--update`. It needs the same
-prerequisites as a fresh install, including Python, `curl`, and Cosign
-v3.1.6 on `PATH`. It does not need the Python `cryptography` package,
-which the `v1.1.0` and `v1.2.0` installers still need. Use the same
-`REX_OX_BIN` and `XDG_DATA_HOME` as the first install:
+Use `install.sh --update` with the original `REX_OX_BIN` and
+`XDG_DATA_HOME` to move an intact `v1.1.0` or `v1.2.0` exact-tag tarball
+install to a newer release. Follow
+[Update or roll back a one-line install](#update-or-roll-back-a-one-line-install).
+The first update that adopts an exact-tag install does not save a
+rollback copy.
 
-```sh
-sh install-release.sh --update
-```
-
-Without a tag, `--update` reads the latest release from the GitHub API. To
-choose a release, pass its tag: `--update vX.Y.Z`. The installer checks for
-Cosign before it downloads anything. It verifies the new manifest the same
-way as a fresh install and checks its glibc floor. Then it downloads the
-package, checks its digest and runs both clients with `--version`. It
-installs the new release beside the selected one and switches to it.
-
-Before it downloads the package, the installer checks for about twice the
-size of the selected release free on the disk that holds the bin root.
-The package and its unpacked files are both kept there until the switch.
-If there is less, `--update` stops, says how much space it needs and
-changes nothing.
-
-The installer refuses a release that is not newer than the newest release
-selected at these roots, including one you rolled back from. An
-interrupted update that you stop with `--rollback` also counts. A run
-that stops before it starts switching does not: it has only downloaded
-and checked the release, and `--update` can use that copy. If the release
-is already selected, nothing changes.
-
-Close and reopen both clients to try the new release. Then keep it or
-switch back to the previous release:
-
-```sh
-sh install-release.sh --confirm
-sh install-release.sh --rollback
-```
-
-Until you run one of them, `--update` refuses to start another update.
-Neither command needs Cosign or a network connection. `--rollback` also
-works after `--confirm`, until the next update. It does not restore
-settings or session state. If the disk is too full to switch back,
-`sh install-release.sh --previous-bin` prints the directory that holds the
-previous clients.
-
-`--confirm` deletes the releases the install no longer needs. It keeps
-the first release you installed, the selected release and the release
-`--rollback` switches back to. After a rollback it also keeps the release
-you rolled back from. It keeps a newer release that an interrupted update
-already downloaded, so `--update` can use that copy, and it deletes files
-left by interrupted downloads. The records of every release you installed
-stay, so `--update` still refuses those versions. A `rex-gui` still
-running from a deleted release keeps working. If `--confirm` stops
-partway or cannot delete some files, the install still works and the next
-`--confirm` finishes the cleanup.
-
-If an update stops partway, `--status` reports that an update was
-interrupted. Run `--recover` to finish it, or `--rollback` to keep the
-earlier release. `--update` does not start another update until you do.
-
-Each install keeps the recovery script its first installer wrote in
-`.rex-ox-releases-v1`. The `v1.1.0` and `v1.2.0` installers, and the
-recovery scripts they wrote, cannot read an install after an update, even
-after `--rollback` to their own release. They stop without changing it.
-Use the installer you updated with for `--status`, `--confirm`,
-`--rollback` and `--recover`. After a rollback to 1.1.0 or 1.2.0,
-**About Rex Ox** in that version reports that it could not verify the
-install records.
+If the original first install stopped after preparation, run the saved
+`install-release.sh` from its original tag with `--recover` and the same
+roots before trying `install.sh --update`. If the newer installer refuses
+an unrecognized store, leave it in place and choose empty roots.
 
 ### Verify a Sigstore release offline
 
 Download the package, its manifest and `<manifest>.sigstore.json` from
-that release into one directory. Replace `/absolute/path/to/downloads`
-with its full path. The table uses `X.Y.Z` for the version in `tag`:
-
-```sh
-version=${tag#v}
-directory=/absolute/path/to/downloads
-```
+that release into a private directory. Get `sigstore-trusted-root.json`
+from `scripts/release/` in the reviewed tagged source, not from the
+release assets. Use Cosign 3.1.6 and `jq`. The table uses `X.Y.Z`
+for the version in `tag`.
 
 | Format | Package | Manifest |
 | --- | --- | --- |
@@ -1108,54 +982,31 @@ directory=/absolute/path/to/downloads
 | Ubuntu 24.04 or Debian 13 amd64 package | `rex-ox_X.Y.Z-1_amd64.deb` | `rex-ox-X.Y.Z-linux-amd64.deb-manifest-v1.json` |
 | Ubuntu 24.04 or Debian 13 arm64 package | `rex-ox_X.Y.Z-1_arm64.deb` | `rex-ox-X.Y.Z-linux-arm64.deb-manifest-v1.json` |
 
-Use the installer and prerequisites above. Use three regular files and
-an absolute directory path without symlinks or `..`. You or root must own
-the directory, its parent directories, and the three files. Neither the
-directory nor the files may be writable by group or others, and any
-shared writable parent must have the sticky bit set. The installer
-selects the native architecture and `--verify-only` installs nothing.
-Verify a tarball before unpacking it:
+In the download directory, set `tag` to the expected release tag, and
+set `package` and `manifest` to the filenames from the matching row. Set
+`root` to the path to the trusted root from the tagged source. Run:
 
 ```sh
-sh install-release.sh --verify-only "$tag" "$directory" tar
+cosign verify-blob --trusted-root "$root" --bundle "$manifest.sigstore.json" \
+    --certificate-identity "https://github.com/zzwong/rex-ox/.github/workflows/release-linux.yml@refs/tags/$tag" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$manifest" &&
+    expected=$(jq -er --arg name "$package" '
+        [(.assets // [.asset])[] | select(.name == $name)]
+        | select(length == 1) | .[0].sha256 | select(test("^[0-9a-f]{64}$"))' "$manifest") &&
+    actual=$(sha256sum -- "$package") && test "${actual%% *}" = "$expected" &&
+    printf '%s\n' 'Package SHA-256 matches the signed manifest.'
 ```
 
-For an RPM or `.deb`, run only the matching block. The package manager
-opens the file again. Keep the verified file unchanged until the package
-manager installs it:
+Stop if the final match message does not appear. SHA-256 alone checks
+integrity, not the publisher. A tarball proof does not authenticate a
+`.deb`; verify the Debian manifest and bundle separately.
 
-```sh
-sh install-release.sh --verify-only "$tag" "$directory" rpm &&
-    sudo dnf install "$directory/rex-ox-${version}-1.$(uname -m).rpm"
-```
-
-```sh
-deb_arch=$(dpkg --print-architecture)
-sh install-release.sh --verify-only "$tag" "$directory" deb &&
-    sudo apt install "$directory/rex-ox_${version}-1_$deb_arch.deb"
-```
-
-The package manager can need network access to install dependencies. It
-puts both clients under `/usr/bin` and desktop files under `/usr/share`.
-A per-user install can still take precedence. Use the package manager for
-upgrades and removal.
-
-In a sandbox without `/var/tmp`, append `--snapshot-dir DIR` after the
-package kind. Use an existing private absolute directory with space for
-Cosign that allows executables to run. The same path and ownership
-restrictions apply, and other users must not be able to replace any path
-component.
-
-The installer uses its embedded Sigstore root, GitHub Actions issuer and
-exact certificate identity for `zzwong/rex-ox`,
-`.github/workflows/release-linux.yml` and `refs/tags/vX.Y.Z`. It checks
-source repository and owner IDs, the GitHub-hosted runner claim, and the
-source commit against the signed manifest. It does not look up the live
-tag or download trust files. It requires a Sigstore v0.3 blob bundle with
-one Rekor v1 `hashedrekord` 0.0.1 entry, a valid signed entry timestamp
-and an inclusion proof with a signed checkpoint. The verifier rejects
-Rekor v2 and RFC 3161 material. A tarball proof does not authenticate a
-`.deb`; the `.deb` needs its own manifest and proof.
+Keep the package unchanged between verification and use. For an RPM,
+run `sudo dnf install "./$package"`; for a `.deb`, run
+`sudo apt install "./$package"`. The package manager can need network
+access for dependencies. It puts the clients under `/usr/bin` and
+desktop files under `/usr/share`. A per-user install can still take
+precedence on `PATH`.
 
 ### Check GitHub attestations (optional)
 
@@ -1176,35 +1027,14 @@ signed manifest check or authenticates the installer or release notes.
 
 ## Update format compatibility
 
-An install updates with the code of the release it runs. From 1.3.0 on,
-`install-release.sh --update` installs a later release only while these
-formats stay compatible:
+Keep the schema-1 manifests, architecture-specific asset names and
+checksums, tarball layout, and Sigstore proofs compatible with
+`scripts/install.sh`. The installer selects the named asset from the
+matching manifest and checks its digest against the release checksum.
+Before changing a format, check that supported installers can read the
+new release or keep publishing the compatible format.
 
-- The tarball's member list and modes, as `scripts/release_payload.py`
-  checks them. A missing or extra file, or a different mode, fails the
-  update.
-- The manifest schema: schema 1 with its exact fields, and the asset
-  kinds and their order in `KINDS` in `scripts/release_manifest.py`.
-- The asset names. `scripts/release_update_feed.py` requires exactly the
-  tarball, its `.manifest-v1.json` and the manifest's `.sigstore.json` for
-  the architecture in the latest release's listing.
-- The Sigstore bundle shape: a v0.3 bundle with a certificate and one
-  `hashedrekord` entry that has an inclusion proof, as
-  `scripts/release_verify.py` checks before it runs Cosign.
-
-No workflow run tests an earlier updater against new assets. Only a real
-release pair does that.
-
-To change any of them, add a compatibility path to the new release, such
-as publishing the earlier asset or format beside the new one. Keep it
-until no supported updater needs it. An updater stops at its policy
-expiry, so a path can go once every release that needs it has expired.
-
-## Expiry, renewal and rotation
-
-Only the legacy exact-tag installer's verification policy expires on
-2027-06-01 at 00:00 UTC. Users must keep their original installer for
-its offline status and first-install recovery commands.
+## Renewal and rotation
 
 Release and repository verification use the committed
 `scripts/release/sigstore-trusted-root.json`. Cosign still checks Sigstore
@@ -1214,21 +1044,9 @@ or root change, review the upstream Sigstore trust and signing service
 configuration and published TUF targets. Update the expected workflow
 identity if its path changes. Keep these inputs in sync:
 
-- `scripts/release_verify.py`: update `PRODUCTION_EXPIRES` and any changed
-  root and verifier pins.
 - `scripts/release/sigstore.py` and `scripts/release/check-proofs.py`:
   update changed root and signing configuration digests.
-- `scripts/release/sigstore-discovery-v1.json`: update `expires` and any
-  changed identity or root digest.
-- `scripts/release_enrollment.py`: update the discovery file digest in
-  `PRODUCTION_DISCOVERY_BINDING`. This does not enable public update checks.
-- `scripts/recovery-pins-v1.txt`: if the rendered recovery script changes,
-  add its reviewed digest and keep earlier pins.
-- `scripts/install-release.sh`: regenerate the installer.
 - `scripts/install.sh`: update the embedded root and signer if they change.
-- `docs/releasing.md`: update the expiry date in this guide.
-- `scripts/release/assemble-draft.py`: update the expiry date in the notes
-  template.
 
 Check both Debian upgrade baselines and every release the package
 repositories serve against the updated root. Dispatch Pages on `main`

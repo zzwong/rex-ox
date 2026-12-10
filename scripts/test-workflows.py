@@ -1128,9 +1128,8 @@ fi
         self.assertIn("steps.scope.outputs.scope != 'full'", text)
         self.assertIn("steps.scope.outputs.deps == 'false'", text)
 
-    # With eight or more CPUs, two CI steps run locally as two jobs each.
-    SPLIT = {"release-script-test": ["release-script-test:core", "release-script-test:install"],
-             "release-generations": ["release-generations:generations", "release-generations:enrollment"]}
+    # With eight or more CPUs, run the installer tests beside the other release script tests.
+    SPLIT = {"release-script-test": ["release-script-test:core", "release-script-test:install"]}
 
     def test_local_and_ci_use_the_same_checks(self):
         checks = CI.read_text()
@@ -1138,16 +1137,12 @@ fi
         background = re.findall(r"^ +(?:run: )?scripts/ci\.sh start (\S+) scripts/check\.sh \1$", checks, re.M)
         self.assertCountEqual(foreground + background, [
             "lab-tests", "vendored", "scope-inputs", "fmt", "build-cache-test", "ci-script-test", "release-script-test",
-            "signed-install", "package-repo-test", "release-generations", "python-types", "linux-notices", "clippy",
-            "atlas", "test",
+            "package-repo-test", "python-types", "linux-notices", "clippy", "atlas", "test",
         ])
         split = [part for step in foreground + background for part in self.SPLIT.get(step, [step])]
-        # Both suites fill the one data mount, so a set mount keeps them in one job.
-        mount = [part for step in foreground + background
-                 for part in (self.SPLIT[step] if step == "release-script-test" else [step])]
-        for cpus, data_mount, steps in ((8, "", split), (32, "", split), (32, "/fixture-mount", mount)):
-            with self.subTest(cpus=cpus, data_mount=data_mount):
-                result, _ = self.run_local_checks(cpus=cpus, data_mount=data_mount)
+        for cpus, steps in ((7, foreground + background), (8, split), (32, split)):
+            with self.subTest(cpus=cpus):
+                result, _ = self.run_local_checks(cpus=cpus)
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), steps)
         result, cargo = self.run_local_checks()
@@ -1168,13 +1163,11 @@ fi
                     self.assertEqual(cargo, ["fmt:fixture-target:fixture-build"])
                 else:
                     # A failure must not prevent collecting the offline test logs.
-                    self.assertIn("==> release-generations", result.stdout)
+                    self.assertIn("==> release-script-test", result.stdout)
 
     def test_split_local_steps_run_every_program_once_and_report_failures(self):
         for name, script in (("release-script-test:install", "scripts/test-install.py"),
-                             ("release-generations:generations", "scripts/test-release-generations.py"),
-                             ("release-generations:generations", "scripts/test-release-update.py"),
-                             ("release-generations:enrollment", "scripts/test-release-enrollment.py")):
+                             ("release-script-test:core", "scripts/test-release-manifest.py")):
             with self.subTest(step=name):
                 result, _ = self.run_local_checks(cpus=32, fail_python=script)
                 self.assertEqual(result.returncode, 24, result.stdout)
@@ -1187,10 +1180,6 @@ fi
         self.assertIn("if [[ $1 == release-script-test ]]; then python3 -I -B scripts/test-install.py; fi", together)
         self.assertEqual(together.count("scripts/test-install.py"), 1)
         self.assertIn("python3 -I -B scripts/test-install.py", body("release-script-test:install"))
-        def programs(name):
-            return [line.strip() for line in body(name).splitlines() if line.strip()]
-        self.assertCountEqual(programs("release-generations:generations") + programs("release-generations:enrollment"),
-                              programs("release-generations"))
 
     def test_scoped_local_checks_use_the_ci_steps(self):
         for scope, steps, commands in (
@@ -1215,7 +1204,7 @@ fi
         self.assertIn(f"if: {lab}\n", scripts["Start lab unit tests"])
         self.assertIn(f"if: ${{{{ !cancelled() && ({lab}) }}}}\n", scripts["lab unit tests"])
         for name in ("Start offline script tests", "Start package setup", "Script test packages",
-                     "Start signed install and package repository tests", "Start release script tests"):
+                     "Start package repository tests", "Start release script tests"):
             self.assertIn("if: steps.scope.outputs.scope == 'full'\n", scripts[name])
         for name in ("build-cache script", "CI script tests", "Release script tests"):
             self.assertIn("if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}\n", scripts[name])
@@ -1232,7 +1221,7 @@ fi
                          "        if: steps.scope.outputs.replay == 'true'\n"
                          "        run: sh scripts/verify-vendor-replay.sh --fetch\n")
 
-    def run_local_checks(self, fail="", args=(), cpus=4, fail_python="", data_mount=""):
+    def run_local_checks(self, fail="", args=(), cpus=4, fail_python=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             mock_bin = root / "bin"
@@ -1242,7 +1231,6 @@ fi
             sh.chmod(0o755)
             python = mock_bin / "python3"
             python.write_text('''#!/bin/sh
-if [ "$3" = scripts/make-release-installer.py ]; then exec "$REAL_PYTHON" "$@"; fi
 if [ -n "$FAIL_PYTHON" ] && [ "$3" = "$FAIL_PYTHON" ]; then exit 24; fi
 exit 0
 ''')
@@ -1276,8 +1264,8 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
             log = root / "cargo.log"
             env = {
                 "PATH": tool_path(mock_bin, inherit=True), "CARGO_LOG": str(log), "FAIL_CARGO": fail,
-                "FAIL_PYTHON": fail_python, "REX_TEST_DATA_MOUNT": data_mount, "TREE": str(tree),
-                "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build", "REAL_PYTHON": sys.executable,
+                "FAIL_PYTHON": fail_python, "TREE": str(tree),
+                "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build",
             }
             result = run([str(ROOT / "scripts/check.sh"), *args], env, inherit=True, cwd=root, text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
@@ -1336,7 +1324,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         _, text = self.ci_jobs()
         start = text.split("- name: Start release script tests\n", 1)[1].split("\n\n", 1)[0]
         wait = text.split("- name: Wait for release script tests\n", 1)[1].split("\n\n", 1)[0]
-        packaged = text.split("- name: Start signed install and package repository tests\n", 1)[1]
+        packaged = text.split("- name: Start package repository tests\n", 1)[1]
         packaged = packaged.split("\n\n", 1)[0]
         setup = "run: scripts/ci.sh start packages scripts/ci.sh packages scripts"
         self.assertLess(text.index(setup), text.index("scripts/ci.sh rust"))
@@ -1346,16 +1334,14 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertLess(text.index(packaged), text.index("      - name: Test release proofs without network access\n"))
         self.assertLess(text.index("cargo deny --locked check"), text.index(wait))
         self.assertLess(text.index(wait), text.index("      - name: Summarize script tests\n"))
-        self.assertIn("id: start-package-tests", packaged)
-        for name in ("signed-install", "package-repo-test"):
-            self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", packaged)
-            self.assertNotIn(name, start)
+        self.assertIn("run: scripts/ci.sh start package-repo-test scripts/check.sh package-repo-test", packaged)
+        self.assertNotIn("package-repo-test", start)
         self.assertIn("id: start-release-tests", start)
         self.assertIn("if: steps.scope.outputs.scope == 'full'", start)
         self.assertIn("if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}", wait)
-        for name in ("release-generations", "python-types", "linux-notices"):
+        for name in ("python-types", "linux-notices"):
             self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", start)
-        self.assertIn("run: scripts/ci.sh wait signed-install release-generations python-types linux-notices", wait)
+        self.assertIn("run: scripts/ci.sh wait python-types linux-notices", wait)
 
     def test_required_checks_run_portable_release_proofs_at_full_scope(self):
         text = CI.read_text()
@@ -1422,7 +1408,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
     def test_script_suites_run_beside_the_rust_checks(self):
         checks, dependencies = self.ci_jobs()
         suites = {"lab-tests", "build-cache-test", "ci-script-test", "release-script-test",
-                  "signed-install", "package-repo-test", "release-generations", "python-types", "linux-notices"}
+                  "package-repo-test", "python-types", "linux-notices"}
         started = set(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh \1$", dependencies, re.M))
         self.assertEqual(started, suites)
         self.assertEqual(re.findall(r"scripts/ci\.sh start (\S+) scripts/check\.sh", checks), [])

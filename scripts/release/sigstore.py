@@ -13,7 +13,7 @@ ROOT_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
 def verify_blob(manifest, bundle, tag, root, *, commit=None, repository=REPOSITORY):
     cosign = shutil.which("cosign")
     if cosign is None:
-        raise ValueError("Install a supported Cosign on PATH to verify release manifests.")
+        raise ValueError("Install Cosign 3.1.6 on PATH to verify release manifests.")
     ref = f"refs/tags/{tag}"
     claims = ["--certificate-github-workflow-repository", repository, "--certificate-github-workflow-ref", ref]
     if commit is not None:

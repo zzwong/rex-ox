@@ -11,8 +11,8 @@ Unpack [Nixpkgs](https://github.com/NixOS/nixpkgs) at the revision in
 `NIXPKGS` to the absolute path to that tree. This is the only recipe
 argument. Nix checks the tree against the pinned NAR hash and downloads
 the release tarball at the version in `pins.nix`. It checks the SHA-256
-of the compressed tarball before unpacking it. You do not need Cosign,
-signature files, or `install-release.sh` to build the package.
+of the compressed tarball before unpacking it. You do not need Cosign or
+signature files to build the package.
 
 ```sh
 out=$(nix-build packaging/nix/default.nix --argstr nixpkgsPath "$NIXPKGS" --no-out-link)

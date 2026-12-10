@@ -143,7 +143,7 @@ case $1 in
            -d $scratch && ! -L $scratch && -O $scratch && $(stat -c %a -- "$scratch") == 700 ]] ||
             refuse 'Use the new private directory created by the signing job.'
         if [[ $1 == sign ]]; then
-            cosign=$(type -P cosign) || refuse 'Install a supported Cosign on PATH before signing.'
+            cosign=$(type -P cosign) || refuse 'Install Cosign 3.1.6 on PATH before signing.'
             cosign=$(realpath -- "$cosign")
             recheck_source_and_ci
             check_environment "$MODE" approved

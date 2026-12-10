@@ -27,7 +27,7 @@ ICONS = tuple(f"{HICOLOR}/{size}x{size}/apps/{APP_ID}.png" for size in (16, 24, 
 LEGAL = ("doc/rex-ox/THIRD-PARTY-NOTICES.txt", "licenses/rex-ox/LICENSE")
 DATA_FILES = {"source": (DESKTOP, *ICONS), "tarball": (DESKTOP, *ICONS, *LEGAL)}
 RECEIPT = ".rex-ox-install-v1.json"
-RELEASE_STORE = ".rex-ox-releases-v1"
+TARBALL_STORES = (".rex-ox-releases-v1", ".rex-ox-installer-v1")
 MAX_RECEIPT_BYTES = 64 * 1024
 SHA256 = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
@@ -215,11 +215,12 @@ def validate_identity(kind, version, digest):
     raise ValueError("Invalid install archive digest.")
 
 
-def record(kind, bin_dir, data_dir, version, digest=None):
-    validate_identity(kind, version, digest)
+def record(bin_dir, data_dir, version):
+    kind = "source"
+    validate_identity(kind, version, None)
     contents = receipt_bytes({
         "schema": 1, "kind": kind, "bin": str(bin_dir), "data": str(data_dir), "version": version,
-        "archive_sha256": digest, "files": hashes(kind, bin_dir, data_dir),
+        "archive_sha256": None, "files": hashes(kind, bin_dir, data_dir),
     })
     if len(contents) > MAX_RECEIPT_BYTES:
         raise ValueError("Install receipt exceeds the size limit.")
@@ -253,6 +254,24 @@ def occupied_path(bin_dir, data_dir):
     return None
 
 
+def occupied_tarball_path(bin_dir, data_dir):
+    for root in (bin_dir, data_dir):
+        for name in TARBALL_STORES:
+            if name in root.parts:
+                return root
+            if os.path.lexists(root / name):
+                return root / name
+    # A public link can outlive its store or point into a different root.
+    for path in inventory(bin_dir, data_dir).values():
+        try:
+            target = path.readlink()
+        except OSError:
+            continue
+        if any(name in target.parts for name in TARBALL_STORES):
+            return path
+    return None
+
+
 def inspect(bin_dir, data_dir, *, source=False):
     """Classify explicit install roots independently of which clients win on PATH."""
     managers = [package_owner(bin_dir / name) for name in CLIENTS]
@@ -261,16 +280,15 @@ def inspect(bin_dir, data_dir, *, source=False):
         if managers[0] == managers[1]:
             return "package manager", guidance
         return "unknown", f"Mixed client ownership. {guidance}"
+    tarball_path = occupied_tarball_path(bin_dir, data_dir)
+    if tarball_path is not None:
+        detail = f"Managed tarball store or link at {tarball_path}. Leave it in place."
+        if source:
+            detail += " Choose empty bin and data roots for the source install."
+        return "release store", detail
     try:
         directory(bin_dir)
         directory(data_dir)
-        if os.path.lexists(bin_dir / RELEASE_STORE):
-            import release_generations
-            state = release_generations.inspect(bin_dir, data_dir)
-            if state is not None:
-                return state
-            if source:
-                return "release store", "These roots contain a release store. " + MIGRATION
         if any(os.path.lexists(path) for path in receipt_paths(bin_dir, data_dir)):
             receipt = read_receipt(bin_dir, data_dir)
             label = "source/local" if receipt["kind"] == "source" else "managed user tarball"
@@ -292,23 +310,16 @@ def require_owned_roots(bin_dir, data_dir):
         raise ValueError("Choose separate bin and data roots for the install receipts.")
 
 
-def require_destinations(kind, bin_dir, data_dir):
-    for path in (*destinations(kind, bin_dir, data_dir).values(), *receipt_paths(bin_dir, data_dir)):
+def require_destinations(bin_dir, data_dir):
+    for path in (*destinations("source", bin_dir, data_dir).values(), *receipt_paths(bin_dir, data_dir)):
         if bin_dir.is_relative_to(path) or data_dir.is_relative_to(path):
             raise ValueError(f"Install roots overlap a file destination: {path}")
         user_directory(path.parent)
-    if bin_dir != data_dir and data_dir.is_relative_to(bin_dir / RELEASE_STORE):
-        raise ValueError("Choose a data root outside the release storage directory.")
 
 
-def require_roots(kind, bin_dir, data_dir):
+def require_roots(bin_dir, data_dir):
     require_owned_roots(bin_dir, data_dir)
-    if kind == "tarball":
-        cargo_bin, _ = install_roots("source")
-        if any(root.is_relative_to(cargo_root) for root in (bin_dir, data_dir)
-               for cargo_root in (cargo_bin.parent, Path.home() / ".cargo")):
-            raise ValueError("Choose release install roots outside Cargo's install directories.")
-    require_destinations(kind, bin_dir, data_dir)
+    require_destinations(bin_dir, data_dir)
 
 
 def backup_owner(path):
@@ -384,23 +395,22 @@ def backup_guidance(bin_dir, data_dir):
     return "\n".join(lines)
 
 
-def require_install(kind, bin_dir, data_dir, *, allow_update=False):
-    label, detail = inspect(bin_dir, data_dir, source=kind == "source")
+def require_install(bin_dir, data_dir):
+    label, detail = inspect(bin_dir, data_dir, source=True)
     if label in ("package manager", "unknown", "release store"):
-        if (kind == "source" and label == "unknown"
-                and not any(os.path.lexists(path) for path in (*receipt_paths(bin_dir, data_dir), bin_dir / RELEASE_STORE))):
-            guidance = backup_guidance(bin_dir, data_dir)
-            if guidance:
-                detail += "\n" + guidance
+        if label == "unknown":
+            tarball_path = occupied_tarball_path(bin_dir, data_dir)
+            if tarball_path is not None:
+                detail += f"\nManaged tarball store or link at {tarball_path}. Leave it in place. Choose empty bin and data roots."
+            elif not any(os.path.lexists(path) for path in receipt_paths(bin_dir, data_dir)):
+                guidance = backup_guidance(bin_dir, data_dir)
+                if guidance:
+                    detail += "\n" + guidance
         raise ValueError(detail)
-    require_roots(kind, bin_dir, data_dir)
-    if label == "empty" or (kind == "source" and label == "source/local"):
+    require_roots(bin_dir, data_dir)
+    if label in ("empty", "source/local"):
         return label
-    if kind == "tarball" and allow_update and label == "managed user tarball":
-        return label
-    if label == "source/local":
-        raise ValueError("These roots belong to a source install. Rebuild it with scripts/install-local.sh. " + MIGRATION)
-    raise ValueError("These roots belong to a managed user tarball. " + MIGRATION)
+    raise ValueError("These roots belong to a managed user tarball. Leave it in place and choose empty bin and data roots.")
 
 
 def print_status(bin_dir, data_dir, *, source=False):
@@ -461,15 +471,6 @@ def finish_desktop(data_dir, *legacy_ids):
     ):
         if shutil.which(tool):
             subprocess.run([tool, flags, data_dir / target])
-
-
-def warn_shadowing(bin_dir):
-    for name in CLIENTS:
-        found = shutil.which(name)
-        if found is None:
-            print(f"note: {bin_dir} is not on PATH")
-        elif absolute(found) != bin_dir / name:
-            print(f"note: {found} comes first on PATH for {name}")
 
 
 def main() -> None:
