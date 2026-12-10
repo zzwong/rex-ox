@@ -19,7 +19,6 @@ import tempfile
 
 
 APP_ID = "io.github.zzwong.RexOx"
-OLD_APP_ID = "io.github.zzwong.RexLinux"
 CLIENTS = ("rex-gui", "rex-tui")
 DESKTOP = f"applications/{APP_ID}.desktop"
 HICOLOR = "icons/hicolor"
@@ -241,7 +240,6 @@ def inventory(bin_dir, data_dir):
     return {
         **destinations("tarball", bin_dir, data_dir),
         "bin/rex-linux": bin_dir / "rex-linux",
-        f"data/applications/{OLD_APP_ID}.desktop": data_dir / f"applications/{OLD_APP_ID}.desktop",
     }
 
 
