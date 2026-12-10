@@ -236,12 +236,18 @@ impl Terminal {
     }
 
     fn query(&self) -> io::Result<(Vec<u8>, StartupInput, Option<Instant>)> {
+        self.query_within(QUERY_TIMEOUT, COLOR_REPLY_GRACE)
+    }
+
+    /// `timeout` bounds the whole query. `grace` is how long a color reply
+    /// may trail the device attributes.
+    fn query_within(&self, timeout: Duration, grace: Duration) -> io::Result<(Vec<u8>, StartupInput, Option<Instant>)> {
         let query = format!("\x1b[?u{SYNC_QUERY}{}", color_query());
         (&self.output).write_all(query.as_bytes())?;
 
         // The input reader is stopped. Keep anything but complete query replies
         // for that reader, including a key or paste split across the handoff.
-        let query_deadline = Instant::now() + QUERY_TIMEOUT;
+        let query_deadline = Instant::now() + timeout;
         let mut deadline = query_deadline;
         let mut attributes = false;
         let mut background = false;
@@ -267,7 +273,7 @@ impl Terminal {
                 let is_da = frame.starts_with(b"\x1b[?") && answered(frame);
                 if is_da && !attributes {
                     attributes = true;
-                    deadline = deadline.min(at + COLOR_REPLY_GRACE);
+                    deadline = deadline.min(at + grace);
                 }
                 let reply = is_da || startup_reply(frame);
                 if reply {
@@ -440,35 +446,56 @@ mod tests {
         );
     }
 
+    fn pipe() -> (File, File) {
+        let mut fds = [-1; 2];
+        // SAFETY: pipe2 writes two owned descriptors into fds.
+        unsafe {
+            assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1]))
+        }
+    }
+
+    fn unread(file: &File) -> libc::c_int {
+        let mut count = 0;
+        // SAFETY: FIONREAD writes one c_int for a live descriptor.
+        assert_eq!(unsafe { libc::ioctl(file.as_raw_fd(), libc::FIONREAD, &mut count) }, 0);
+        count
+    }
+
     #[test]
     fn startup_keeps_a_background_reply_after_device_attributes() {
-        let (mut master, slave) = pty();
-        let mut terminal = Terminal {
-            input: slave.try_clone().unwrap(),
-            output: slave,
-            original: None,
-            installed: 0,
-            synchronized: false,
-            rich_output: false,
-        };
-        terminal.raw().unwrap();
+        // Pipes, unlike a pty, show written bytes to FIONREAD at once, so the
+        // host can tell when the query has read the device attributes.
+        let (input, mut to_input) = pipe();
+        let (mut from_output, output) = pipe();
+        let pending = input.try_clone().unwrap();
+        let terminal =
+            Terminal { input, output, original: None, installed: 0, synchronized: false, rich_output: false };
         let paste = b"\x1b[200~\x1b[?0u\x1b]11;rgb:f/f/f\x07\x1b[201~";
         let invalid = b"\x1b]11;not-a-color\x07";
         let host = std::thread::spawn(move || {
             let mut query = vec![0; format!("\x1b[?u{SYNC_QUERY}{}", color_query()).len()];
-            master.read_exact(&mut query).unwrap();
+            from_output.read_exact(&mut query).unwrap();
             assert!(query.ends_with(b"\x1b[c"));
-            master.write_all(paste).unwrap();
-            master.write_all(b"\x1b[?1;2c").unwrap();
-            master.write_all(invalid).unwrap();
-            std::thread::sleep(Duration::from_millis(25));
-            master.write_all(b"\x1b]11;rgb:2525/2929/3232\x1b\\").unwrap();
-            master
+            to_input.write_all(paste).unwrap();
+            to_input.write_all(b"\x1b[?1;2c").unwrap();
+            to_input.write_all(invalid).unwrap();
+            // Send the background only once the query has read everything
+            // before it, so it arrives inside the grace window.
+            while unread(&pending) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            to_input.write_all(b"\x1b]11;rgb:2525/2929/3232\x1b\\").unwrap();
+            to_input
         });
+        // Bounds far past any scheduling delay, so only the early return on
+        // the background reply can end the query in time.
+        let grace = Duration::from_secs(60);
         let start = Instant::now();
-        let (replies, typeahead, background_pending_until) = terminal.query().unwrap();
-        assert!(background_pending_until.is_none());
+        let (replies, typeahead, background_pending_until) = terminal.query_within(2 * grace, grace).unwrap();
         let wait = start.elapsed();
+        assert!(background_pending_until.is_none());
+        assert!(wait < grace, "waited {wait:?}, the whole grace window, for the late background");
         use crate::input::{Input, InputTarget};
         use crossterm::event::Event;
 
@@ -477,10 +504,9 @@ mod tests {
             events.into_iter().map(|event| event.input).collect::<Vec<_>>(),
             [Input::Event(Event::Paste("\x1b[?0u\x1b]11;rgb:f/f/f\x07".into())), Input::Osc("11;not-a-color".into())]
         );
-        let _master = host.join().unwrap();
+        let _input = host.join().unwrap();
         assert!(!kitty_keyboard(&replies));
         assert_eq!(parse_theme(&replies).unwrap()["background"], "252932");
-        assert!(wait < Duration::from_millis(90), "waited {wait:?} for the late background");
     }
 
     #[test]

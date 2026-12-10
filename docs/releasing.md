@@ -1237,6 +1237,33 @@ The second checks build provenance from **Linux release candidate** on
 the exact source ref and rejects rehearsal refs. Neither replaces the
 signed manifest check or authenticates the installer or release notes.
 
+## Update format compatibility
+
+An install updates with the code of the release it runs. From 1.3.0 on,
+`install-release.sh --update` and **Install update** in **About Rex Ox**
+install a later release only while these formats stay compatible:
+
+- The tarball's member list and modes, as `scripts/release_payload.py`
+  checks them. A missing or extra file, or a different mode, fails the
+  update.
+- The manifest schema: schema 1 with its exact fields, and the asset
+  kinds and their order in `KINDS` in `scripts/release_manifest.py`.
+- The asset names. `scripts/release_update_feed.py` requires exactly the
+  tarball, its `.manifest-v1.json` and the manifest's `.sigstore.json` for
+  the architecture in the latest release's listing.
+- The Sigstore bundle shape: a v0.3 bundle with a certificate and one
+  `hashedrekord` entry that has an inclusion proof, as
+  `scripts/release_verify.py` checks before it runs Cosign.
+
+The recipient jobs in the release workflow install the candidate with its
+own installer. No workflow run tests an earlier updater against new
+assets. Only a real release pair does that.
+
+To change any of them, add a compatibility path to the new release, such
+as publishing the earlier asset or format beside the new one. Keep it
+until no supported updater needs it. An updater stops at its policy
+expiry, so a path can go once every release that needs it has expired.
+
 ## Expiry, renewal and rotation
 
 The signing trust review and the tagged installer's verification policy
