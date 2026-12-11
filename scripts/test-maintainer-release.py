@@ -2232,26 +2232,27 @@ class DraftTests(DraftFixture):
             self.draft.notes("v1.2.3", "1.2.3", self.approved, x86, arm, self.changes)
 
     def test_v1_0_0_is_source_only_in_shell_and_create_transport(self):
-        ref = "refs/tags/v1.0.0"
-        env = self.env | dict(ENABLE_BINARY_DRAFTS="true", TAG="v1.0.0", VERSION="1.0.0", GITHUB_REF=ref,
-                              GITHUB_WORKFLOW_REF=f"{self.inputs.REPO}/{self.inputs.WORKFLOW}@{ref}",
-                              GITHUB_JOB="draft", PROOF_ATTEMPT="2", REVIEW_SHA="a" * 64)
         message = "v1.0.0 is source only. Do not create a binary draft for this tag."
-        result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(message, result.stderr)
-        plan = self.draft.Draft(False, "v1.0.0", self.approved, "Rex Ox v1.0.0", "Synthetic source release notes", ())
-        with self.assertRaisesRegex(ValueError, "other than v1.0.0"):
-            self.draft.proofs.ref_for("v1.0.0-rc.1", "1.0.0", self.approved)
 
         def unexpected(*args, **kwargs):
             self.fail("Source-only tag reached the release write path.")
 
-        with self.assertRaisesRegex(ValueError, re.escape(message)):
-            self.api.write_and_audit(self.api.GitHubReleaseAPI(env), plan, last_check=unexpected, open_asset=unexpected,
-                                     hash_stream=unexpected, record_id=unexpected, confirm_source=unexpected, report_success=unexpected)
-        self.assertFalse(self.queries.exists())
-        self.assertEqual(self.requests, [])
+        for tag in ("v1.0.0", "v1.0.0-rc.1"):
+            with self.subTest(tag=tag):
+                ref = f"refs/tags/{tag}"
+                env = self.env | dict(ENABLE_BINARY_DRAFTS="true", TAG=tag, VERSION="1.0.0", GITHUB_REF=ref,
+                                      GITHUB_WORKFLOW_REF=f"{self.inputs.REPO}/{self.inputs.WORKFLOW}@{ref}",
+                                      GITHUB_JOB="draft", PROOF_ATTEMPT="2", REVIEW_SHA="a" * 64)
+                result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                plan = self.draft.Draft("-rc." in tag, tag, self.approved, f"Rex Ox {tag}", "Synthetic source release notes", ())
+                with self.assertRaisesRegex(ValueError, re.escape(message)):
+                    self.api.write_and_audit(self.api.GitHubReleaseAPI(env), plan, last_check=unexpected, open_asset=unexpected,
+                                             hash_stream=unexpected, record_id=unexpected, confirm_source=unexpected,
+                                             report_success=unexpected)
+                self.assertFalse(self.queries.exists())
+                self.assertEqual(self.requests, [])
 
     def test_refuses_existing_drafts_or_releases_on_later_authenticated_pages(self):
         self.check()

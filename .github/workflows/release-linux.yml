@@ -330,7 +330,7 @@ jobs:
       vars.ENABLE_BINARY_DRAFTS == 'true' && needs.proof-check.outputs.draft-ready == 'true' &&
       github.repository == 'zzwong/rex-ox' && github.event_name == 'workflow_dispatch' &&
       github.ref_type == 'tag' && github.ref_protected && startsWith(github.ref, 'refs/tags/v') &&
-      github.ref != 'refs/tags/v1.0.0' && needs.proof-check.outputs.attempt == github.run_attempt
+      needs.proof-check.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:

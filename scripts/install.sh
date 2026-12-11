@@ -1396,7 +1396,7 @@ main() {
     fi
 
     [ -n "$tag" ] || tag=$(latest_tag) || die 'Could not find the latest published release on GitHub.'
-    case $tag in v1.0.0) die 'v1.0.0 is source only and has no Linux packages.' ;; esac
+    case $tag in v1.0.0|v1.0.0-rc.*) die 'v1.0.0 is source only and has no Linux packages.' ;; esac
     version=${tag#v}
     [ -z "$rc" ] || version=${version%-rc."$rc"}
     if [ "$tag" != "v$version${rc:+-rc.$rc}" ] || ! valid_version "$version"; then die 'Choose an exact tag (vX.Y.Z).'; fi

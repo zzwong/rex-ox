@@ -126,7 +126,7 @@ def require_attachment(record, asset):
 
 
 def write_and_audit(api, plan, *, last_check, open_asset, hash_stream, record_id, confirm_source, report_success):
-    if plan.tag == "v1.0.0":
+    if plan.tag.startswith("v1.0.0"):
         raise ValueError("v1.0.0 is source only. Do not create a binary draft for this tag.")
     creating, identifier = False, None
     try:

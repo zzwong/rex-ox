@@ -146,9 +146,10 @@ reviewed full lowercase commit SHA.
    The workflow signs under `release-sign` with the candidate's own ref
    and creates the draft with `prerelease: true` and `make_latest`
    `false`.
-6. Confirm that release immutability is still enabled and choose
-   **Publish release**. The Pages workflow skips prereleases. Check that
-   GitHub did not make the candidate latest:
+6. Confirm that release immutability is still enabled. Leave
+   **Set as a pre-release** selected and choose **Publish release**. The
+   Pages workflow skips prereleases. Check that GitHub did not make the
+   candidate latest:
 
    ```sh
    gh release view "$tag" --repo zzwong/rex-ox \
@@ -157,8 +158,10 @@ reviewed full lowercase commit SHA.
    ```
 
    Require `isPrerelease: true`, `isDraft: false` and the previous
-   stable tag as latest. If GitHub reports the candidate as latest, mark
-   the previous release as latest at once, as in
+   stable tag as latest. Pages, the default installer and the desktop
+   update checks reject a candidate tag returned as latest. They do not
+   fall back, so stable discovery can fail until you mark the previous
+   release as latest, as in
    [If a published release is bad](#if-a-published-release-is-bad).
 7. On x86-64 and AArch64, set `REX_OX_BIN` and `XDG_DATA_HOME` to empty
    test roots and install the previous release's tarball. Install the
@@ -242,6 +245,9 @@ git diff --exit-code "$candidate_sha" "$sha" -- \
     .github/ scripts/release/
 ```
 
+The candidate qualifies only what it built. The final commit, installer
+and packages can differ, so the release gets its own install checks.
+
 1. Complete the privacy and redistribution reviews. Create and push the
    tag, wait for tag CI, check that both variables are still set and
    dispatch as in steps 3 and 4 of the candidate procedure.
@@ -313,14 +319,13 @@ git diff --exit-code "$candidate_sha" "$sha" -- \
 
    Require `true` and a successful verification. Open the release page
    without signing in and check the asset list, tagged installer URL and
-   download instructions. On a clean x86-64 system without GitHub
-   credentials, download `install.sh` from the tag. With Cosign on
-   `PATH`, run `sh install.sh --tarball --version "$tag"` into empty
-   roots and check both installed clients with `--version`. The candidate
-   test covered AArch64, and step 5 verified the native packages offline.
-   Hold the announcement if any check fails. GitHub's release attestation
-   covers the tag and assets, not the editable release notes or the
-   installer downloaded separately.
+   download instructions. On clean x86-64 and AArch64 systems without
+   GitHub credentials, download `install.sh` from the tag. With Cosign
+   on `PATH`, run `sh install.sh --tarball --version "$tag"` into empty
+   roots and check both installed clients with `--version`. Step 5
+   verified the native packages offline. Hold the announcement if any
+   check fails. GitHub's release attestation covers the tag and assets,
+   not the editable release notes or the installer downloaded separately.
 8. After these checks pass, delete the release variables:
 
    ```sh

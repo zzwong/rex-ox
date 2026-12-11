@@ -3,7 +3,7 @@ set +x
 set -euo pipefail
 umask 077
 
-if [[ ${TAG:-} == v1.0.0 ]]; then
+if [[ ${TAG:-} == v1.0.0* ]]; then
     echo 'Create draft: v1.0.0 is source only. Do not create a binary draft for this tag.' >&2
     exit 1
 fi

@@ -794,7 +794,7 @@ esac
                       "vars.ENABLE_BINARY_DRAFTS == 'true'", "needs.proof-check.outputs.draft-ready == 'true'",
                       "github.repository == 'zzwong/rex-ox'",
                       "github.event_name == 'workflow_dispatch'", "github.ref_type == 'tag'", "github.ref_protected",
-                      "startsWith(github.ref, 'refs/tags/v')", "github.ref != 'refs/tags/v1.0.0'",
+                      "startsWith(github.ref, 'refs/tags/v')",
                       "needs.proof-check.outputs.attempt == github.run_attempt"):
             self.assertIn(guard, draft.split("    runs-on:", 1)[0])
         self.assertIn("environment:\n      name: release-draft", draft)
