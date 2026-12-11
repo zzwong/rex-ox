@@ -629,11 +629,22 @@ async fn attempt_with_shell(
             InitialSession::Create(name) => {
                 use session::create::CreateSession;
 
-                let folder =
-                    if matches!(retry, RetryTarget::Original(Opening::NewSession)) { shell.folder } else { None };
-                let (cwd, fallback) = super::shell_creation::resolve_new_session_folder(folder).await;
+                let launch = match &retry {
+                    RetryTarget::Original(Opening::NewSession(launch)) => Some(&**launch),
+                    _ => None,
+                };
+                // A command from the command line replaces Startup command.
+                let argv = launch.and_then(|launch| launch.command.as_deref()).or(shell.argv);
+                // The command line's folder was checked before the window opened.
+                let (cwd, fallback) = match launch.and_then(|launch| launch.cwd.clone()) {
+                    Some(cwd) => (Some(cwd), None),
+                    None => {
+                        let folder = if launch.is_some() { shell.folder } else { None };
+                        super::shell_creation::resolve_new_session_folder(folder).await
+                    }
+                };
                 notice = fallback.map(StartupNotice::SessionFolderFallback);
-                let input = CreateSession::shell_in(name, shell.argv, cwd.as_deref());
+                let input = CreateSession::shell_in(name, argv, cwd.as_deref());
                 phase = Phase::Create;
                 let mut target = progress.begin(Unconfirmed::Create)?;
                 let created = async { ctl.prepare_creation(connection)?.with(input).session_id().await }.await;

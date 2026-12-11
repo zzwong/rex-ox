@@ -351,7 +351,7 @@ fn unanswered_or_unidentified_create_cannot_be_retried() {
         anyhow::Error::new(Unanswered { waited: Duration::from_secs(1) }),
         session::create::MalformedCreateReply::for_operation::<session::create::CreateSession>().into(),
     ] {
-        let mut target = RetryTarget::Original(Opening::NewSession);
+        let mut target = RetryTarget::Original(Opening::NewSession(Box::default()));
         let err = target.created(Err(err)).unwrap_err();
         let failure = StartupFailure::classify(&err, Phase::Create, target);
         let ui = failure.presentation("Lab", "https://lab.invalid", false);
@@ -385,7 +385,7 @@ fn transferred_tab_keeps_its_exact_target_and_warning_on_retry() {
 
 #[::core::prelude::v1::test]
 fn suspension_freezes_the_retry_target_before_or_after_a_mutation() {
-    let fresh = RetryTarget::Original(Opening::NewSession);
+    let fresh = RetryTarget::Original(Opening::NewSession(Box::default()));
     let mut before = PendingAttach::new(fresh.clone());
     before.suspend();
     assert!(before.progress.begin(Unconfirmed::Create).is_err());
@@ -916,10 +916,10 @@ async fn respond(peer: &mut super::super::tests::TestPeer, request: Value, resul
 async fn new_window_uses_the_default_folder_but_startup_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().to_str().unwrap();
-    for opening in [Opening::NewSession, Opening::Pick(None)] {
+    for opening in [Opening::NewSession(Box::default()), Opening::Pick(None)] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let expected = (opening == Opening::NewSession).then_some(folder);
+        let expected = matches!(opening, Opening::NewSession(_)).then_some(folder);
         let server = async {
             let mut peer = accept_test_peer(&listener, false).await;
             let req = request(&mut peer, "session.bootstrap").await;
@@ -948,6 +948,69 @@ async fn new_window_uses_the_default_folder_but_startup_does_not() {
 }
 
 #[::core::prelude::v1::test]
+fn a_launch_sends_its_command_folder_and_title_with_the_first_terminal() {
+    use crate::launch_request::Shell;
+
+    let startup = vec!["/bin/zsh".to_owned(), "-l".to_owned()];
+    let command = vec!["sh".to_owned(), "-c".to_owned(), "echo ready; exec sleep 600".to_owned()];
+    let default_dir = tempfile::tempdir().unwrap();
+    let default_folder = default_dir.path().to_str().unwrap();
+    let cases = [
+        // -e replaces Startup command and starts in the folder it was given.
+        (
+            Shell { command: Some(command.clone()), cwd: Some("/lab/alpha".into()), label: None, launched: true },
+            Some(json!(command)),
+            Some("/lab/alpha"),
+            None,
+        ),
+        // --dir alone keeps Startup command, as any new terminal does.
+        (Shell { cwd: Some("/lab/beta".into()), ..Shell::default() }, Some(json!(startup)), Some("/lab/beta"), None),
+        // Without --dir, Default folder applies as for any new window.
+        (
+            Shell { label: Some("Lab Gamma".into()), ..Shell::default() },
+            Some(json!(startup)),
+            Some(default_folder),
+            Some("Lab Gamma"),
+        ),
+    ];
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        for (shell, argv, cwd, label) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                let req = request(&mut peer, "session.bootstrap").await;
+                respond(&mut peer, req, json!({"attach_all":{"sessions":[{"session_id":"old","label":"main"}]}})).await;
+                let req = request(&mut peer, "session.create").await;
+                let payload = &req["payload"];
+                let options = &payload["initial_windows"][0]["layout"]["block"]["options"];
+                assert_eq!(options.get("command"), argv.as_ref());
+                assert_eq!(options.get("cwd").and_then(Value::as_str), cwd);
+                assert_eq!(payload.get("label").and_then(Value::as_str), label);
+                respond(&mut peer, req, json!({"session_id":"new"})).await;
+                let req = request(&mut peer, "session.attach").await;
+                respond(&mut peer, req, json!({"view":{}})).await;
+                peer
+            };
+            let client = async {
+                let target = Progress::new(RetryTarget::Original(Opening::NewSession(Box::new(shell))));
+                let shell = StartupShell { argv: Some(&startup), folder: Some(default_folder) };
+                let (attachment, notice) = attempt_with_shell(&endpoint, None, target, shell, &mut None).await.unwrap();
+                assert!(notice.is_none());
+                assert_eq!(attachment.session_id, "new");
+                attachment.ctl.close();
+            };
+            tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(server, client);
+            })
+            .await
+            .unwrap();
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn create_reply_without_a_usable_id_suppresses_startup_retry() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
@@ -966,7 +1029,7 @@ fn create_reply_without_a_usable_id_suppresses_startup_retry() {
                 assert!(matches!(closed, Some(Ok(Message::Close(_)))));
             };
             let client = async {
-                let target = Progress::new(RetryTarget::Original(Opening::NewSession));
+                let target = Progress::new(RetryTarget::Original(Opening::NewSession(Box::default())));
                 let Err(failure) = attempt(&endpoint, None, target, None, &mut None).await else {
                     panic!("create was confirmed")
                 };
@@ -1020,7 +1083,7 @@ fn assert_retry_keeps_exact_target(create: bool) {
             retry
         };
         let client = async {
-            let opening = if create { Opening::NewSession } else { Opening::Restore("confirmed".into()) };
+            let opening = if create { Opening::NewSession(Box::default()) } else { Opening::Restore("confirmed".into()) };
             let first = Progress::new(RetryTarget::Original(opening));
             let Err(failure) = attempt(&endpoint, None, first, None, &mut None).await else { panic!("first attach did not fail") };
             let expected = if create {

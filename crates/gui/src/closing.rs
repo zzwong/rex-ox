@@ -36,20 +36,28 @@ const TYPED_WAIT: Duration = Duration::from_secs(5);
 /// comparable within that session, so this is reset when switching away.
 #[derive(Debug, Default)]
 pub struct Ends {
-    exited: bool,
+    /// The pane whose program ended, if its end can be the user's.
+    exited: Option<String>,
     typed: Option<(String, Instant)>,
     checked: Option<u64>,
+    /// The block a window was opened to run, whose exit is the end the
+    /// user asked for, typed or not.
+    launched: Option<String>,
 }
 
 impl Ends {
+    pub fn launched(&mut self, block: &str) {
+        self.launched = Some(block.to_owned());
+    }
+
     pub fn child_exited(&mut self, block: &str) {
-        if self.typed.as_ref().is_some_and(|(b, _)| b == block) {
-            self.exited = true;
+        if self.typed.as_ref().is_some_and(|(b, _)| b == block) || self.launched.as_deref() == Some(block) {
+            self.exited = Some(block.to_owned());
         }
     }
 
     pub fn typed(&mut self, block: &str, now: Instant) {
-        self.exited = false;
+        self.exited = None;
         match &mut self.typed {
             Some((b, at)) if b == block => *at = now,
             typed => *typed = Some((block.to_owned(), now)),
@@ -59,21 +67,19 @@ impl Ends {
     /// A fresh read can skip revisions. An exit can only explain an adjacent
     /// transition from the one tab containing just that block to no tabs.
     fn exited_here(&self, previous: &Value, session: &str, revision: u64, now: Instant) -> bool {
-        self.exited
+        let Some(block) = self.exited.as_deref() else { return false };
+        let typed =
+            self.typed.as_ref().is_some_and(|(b, at)| b == block && now.saturating_duration_since(*at) < TYPED_WAIT);
+        let mut windows = session::windows(previous);
+        let Some(window) = windows.next() else { return false };
+        let mut blocks = session::window_blocks(window);
+        (typed || self.launched.as_deref() == Some(block))
             && previous["session_id"].as_str() == Some(session)
             && previous["revision"].as_u64().and_then(|r| r.checked_add(1)) == Some(revision)
-            && self.typed.as_ref().is_some_and(|(block, at)| {
-                if now.saturating_duration_since(*at) >= TYPED_WAIT {
-                    return false;
-                }
-                let mut windows = session::windows(previous);
-                let Some(window) = windows.next() else { return false };
-                let mut blocks = session::window_blocks(window);
-                window["window_id"].is_string()
-                    && windows.next().is_none()
-                    && blocks.next().is_some_and(|b| b["block_id"].as_str() == Some(block.as_str()))
-                    && blocks.next().is_none()
-            })
+            && window["window_id"].is_string()
+            && windows.next().is_none()
+            && blocks.next().is_some_and(|b| b["block_id"].as_str() == Some(block))
+            && blocks.next().is_none()
     }
 
     /// Only check an empty revision once, even if cleanup cannot proceed.
@@ -138,11 +144,14 @@ impl Socket {
     }
 
     pub(crate) async fn has_other_session(&self, session: &str) -> bool {
-        self.call("session.list", json!({})).await.is_ok_and(|list| {
-            list["sessions"]
-                .as_array()
-                .is_some_and(|entries| entries.iter().filter_map(|s| s["session_id"].as_str()).any(|id| id != session))
-        })
+        self.other_session(session).await == Some(true)
+    }
+
+    /// `None` when the list can't be read, which is not the same as no other.
+    pub(crate) async fn other_session(&self, session: &str) -> Option<bool> {
+        let list = self.call("session.list", json!({})).await.ok()?;
+        let entries = list["sessions"].as_array()?;
+        Some(entries.iter().filter_map(|s| s["session_id"].as_str()).any(|id| id != session))
     }
 }
 
@@ -181,34 +190,68 @@ pub(crate) struct EmptyCleanup {
     revision: u64,
     replies: mpsc::UnboundedSender<Msg>,
     permit: ImplicitEnd,
+    /// The window was opened for this session's program and ends with it,
+    /// even where Close session keeps the host's last session.
+    closes_window: bool,
+    /// Cleared when the session was the host's last as its program ended,
+    /// so a session made later is no reason to end this one.
+    may_destroy: bool,
 }
 
 impl EmptyCleanup {
     pub(crate) fn new(revision: u64, replies: mpsc::UnboundedSender<Msg>, permit: ImplicitEnd) -> Self {
-        Self { revision, replies, permit }
+        Self { revision, replies, permit, closes_window: false, may_destroy: true }
+    }
+
+    pub(crate) fn closing_window(mut self, closes_window: bool) -> Self {
+        self.closes_window = closes_window;
+        self
+    }
+
+    pub(crate) fn closes_window(&self) -> bool {
+        self.closes_window
+    }
+
+    pub(crate) fn keeping_session(mut self) -> Self {
+        self.may_destroy = false;
+        self
     }
 
     pub(crate) async fn run(self, socket: &Socket, session: &str, connection: u64) {
         let payload = json!({"session_id": session});
-        if self.permit.allowed()
-            && socket.has_other_session(session).await
-            // A detached program has no tab and doesn't advance the view
-            // revision. A plain destroy would permanently kill it, too.
-            && socket.call("session.list_blocks", payload.clone()).await.is_ok_and(|v| no_live_blocks(&v))
-            && socket.still_empty_at(session, self.revision).await
+        if !self.permit.allowed() {
+            return;
+        }
+        let Some(other) = socket.other_session(session).await else { return };
+        let destroy = other && self.may_destroy;
+        if !destroy && !self.closes_window {
+            return;
+        }
+        // A detached program has no tab and doesn't advance the view
+        // revision. A plain destroy would permanently kill it, too.
+        if !socket.call("session.list_blocks", payload.clone()).await.is_ok_and(|v| no_live_blocks(&v))
+            || !socket.still_empty_at(session, self.revision).await
         {
-            // No qualified Rex API revision offers an atomic check-and-end.
-            // A new tab or detached pane can appear between the last read and destroy.
-            let answer = self.permit.submit(|| {
-                let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
-                socket.request("session.destroy", payload)
+            return;
+        }
+        if !destroy {
+            let session = session.to_owned();
+            self.permit.submit(|| {
+                let _ = self.replies.send(Msg::LaunchSessionKept { connection, session, revision: self.revision });
             });
-            if let Some(answer) = answer
-                && let Err(e) = answer.await
-            {
-                let _ = self.replies.send(Msg::Status(format!("session.destroy: {e:#}")));
-                let _ = self.replies.send(Msg::SessionKept { connection, session: session.to_owned() });
-            }
+            return;
+        }
+        // No qualified Rex API revision offers an atomic check-and-end.
+        // A new tab or detached pane can appear between the last read and destroy.
+        let answer = self.permit.submit(|| {
+            let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
+            socket.request("session.destroy", payload)
+        });
+        if let Some(answer) = answer
+            && let Err(e) = answer.await
+        {
+            let _ = self.replies.send(Msg::Status(format!("session.destroy: {e:#}")));
+            let _ = self.replies.send(Msg::SessionKept { connection, session: session.to_owned() });
         }
     }
 }
@@ -579,10 +622,14 @@ impl Workspace {
             return;
         }
         let (Some(connection), Some(attachments)) = (self.close_connection(), self.attachments.clone()) else { return };
-        if !self.sessions.entries.iter().any(|entry| entry.id != session) {
+        // Close session keeps the host's last session, though a window
+        // opened for its program still closes.
+        let closes_window = self.closes_with(&session);
+        if !closes_window && !self.sessions.entries.iter().any(|entry| entry.id != session) {
             return;
         }
-        let cleanup = EmptyCleanup::new(revision, self.msg_tx.clone(), self.implicit_end.clone());
+        let cleanup =
+            EmptyCleanup::new(revision, self.msg_tx.clone(), self.implicit_end.clone()).closing_window(closes_window);
         self.rt.spawn(async move {
             if let Ok(mut tx) = attachments.begin(connection).await {
                 tx.cleanup_after_hold(&session, cleanup).await;
@@ -735,6 +782,38 @@ mod tests {
         assert_eq!(ends.cleanup_revision(&keep, "work", &empty, &single, now), None);
         assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now), Some(11));
         assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now), None, "matched once");
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_launched_command_ending_counts_without_typing() {
+        let now = Instant::now();
+        let permit = ImplicitEnd::new(LastTabClosing::CloseSession);
+        let keep = ImplicitEnd::new(LastTabClosing::KeepSession);
+        let single = view(10, vec![tab("tab-a", &["pane-a"])]);
+        let empty = view(11, vec![]);
+        let mut ends = Ends::default();
+        ends.launched("pane-a");
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now), None, "a transfer isn't an exit");
+        ends.child_exited("pane-a");
+        assert_eq!(ends.cleanup_revision(&keep, "work", &empty, &single, now), None);
+        let two_panes = view(10, vec![tab("tab-a", &["pane-a", "pane-b"])]);
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &two_panes, now), None);
+        assert_eq!(ends.cleanup_revision(&permit, "work", &empty, &single, now + 10 * TYPED_WAIT), Some(11));
+    }
+
+    #[::core::prelude::v1::test]
+    fn another_panes_exit_is_not_credited_to_the_launched_pane() {
+        let now = Instant::now();
+        let permit = ImplicitEnd::new(LastTabClosing::CloseSession);
+        let mut ends = Ends::default();
+        ends.launched("pane-a");
+        ends.typed("pane-b", now);
+        ends.child_exited("pane-b");
+        // pane-b is gone; moving the still-running pane-a away empties the session.
+        let single = view(12, vec![tab("tab-a", &["pane-a"])]);
+        assert_eq!(ends.cleanup_revision(&permit, "work", &view(13, vec![]), &single, now), None);
+        ends.child_exited("pane-a");
+        assert_eq!(ends.cleanup_revision(&permit, "work", &view(13, vec![]), &single, now), Some(13));
     }
 
     #[::core::prelude::v1::test]

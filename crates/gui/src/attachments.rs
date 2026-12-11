@@ -498,8 +498,14 @@ impl Transaction<'_> {
         if self.has_hold(session) {
             // If it was the only session when the shell exited, don't turn a
             // new session created during the hold into a reason to close it.
-            if self.socket.has_other_session(session).await {
-                self.leases.empty_after_exit.insert(session.to_owned(), cleanup);
+            match self.socket.other_session(session).await {
+                Some(true) => {
+                    self.leases.empty_after_exit.insert(session.to_owned(), cleanup);
+                }
+                Some(false) if cleanup.closes_window() => {
+                    self.leases.empty_after_exit.insert(session.to_owned(), cleanup.keeping_session());
+                }
+                _ => {}
             }
         } else {
             cleanup.run(&self.socket, session, self.socket.connection).await;

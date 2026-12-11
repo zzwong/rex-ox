@@ -27,7 +27,7 @@ fn disconnected_exact_choice_overrides_suspended_work_and_survives_deferred_reop
                 for (case, suspended) in [
                     None,
                     Some(Opening::Pick(None)),
-                    Some(Opening::NewSession),
+                    Some(Opening::NewSession(Box::default())),
                     Some(Opening::Transferred { id: "moved".into(), tab: "tab".into(), name: "work".into() }),
                 ]
                 .into_iter()

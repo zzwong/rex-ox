@@ -207,6 +207,28 @@ fn workspace_case_with(
         mpsc::UnboundedReceiver<Msg>,
     ) + 'static,
 ) {
+    workspace_case_then(name, endpoint, prepare, run, |_, _, _| {});
+}
+
+/// `after` runs once the case's update and the work it deferred are done,
+/// with whatever the case returned.
+fn workspace_case_then<R: 'static>(
+    name: &str,
+    endpoint: Option<&'static str>,
+    prepare: impl FnOnce(Control) -> Control + 'static,
+    run: impl FnOnce(
+        &mut Workspace,
+        &mut Window,
+        &mut Context<Workspace>,
+        &tokio::runtime::Runtime,
+        TcpListener,
+        TestPeer,
+        mpsc::UnboundedReceiver<control::Event>,
+        mpsc::UnboundedReceiver<Msg>,
+    ) -> R
+    + 'static,
+    after: impl FnOnce(R, WindowHandle<Workspace>, &mut App) + 'static,
+) {
     with_test_workspace(module_path!(), name, move |_, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
@@ -214,15 +236,16 @@ fn workspace_case_with(
         let window = open_test_workspace_at(rt.handle(), endpoint.unwrap_or(&transport), app);
         let (ctl, events, peer) = rt.block_on(connect_test_peer(&listener));
         let ctl = prepare(ctl);
-        window
+        let result = window
             .update(app, |ws, window, cx| {
                 install_creation_peer(ws, &rt, &ctl);
                 ws.bind_clipboard("fixture-run", ctl.connection(), cx);
                 let (tx, rx) = mpsc::unbounded_channel();
                 ws.msg_tx = tx;
-                run(ws, window, cx, &rt, listener, peer, events, rx);
+                run(ws, window, cx, &rt, listener, peer, events, rx)
             })
             .unwrap();
+        after(result, window, app);
         ctl.close();
     });
 }
@@ -256,6 +279,212 @@ fn missing_shown_session_probes_once_and_ignores_late_absence_after_switch() {
             assert!(rt.block_on(timeout_request(&mut peer)).is_none());
         },
     );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fresh {
+    /// The server still lists another session.
+    Other,
+    /// The launch session is the host's last one.
+    Last,
+    /// The last session, but a detached program still runs in it.
+    Detached,
+    /// The launched pane was moved to another session, shown in this
+    /// window, and exits there as its last tab.
+    Moved,
+}
+
+#[::core::prelude::v1::test]
+fn a_command_exit_without_typing_ends_its_session_when_another_remains() {
+    assert_command_exit_cleanup(
+        "a_command_exit_without_typing_ends_its_session_when_another_remains",
+        true,
+        Fresh::Other,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_command_exit_in_the_last_session_closes_only_the_window() {
+    assert_command_exit_cleanup("a_command_exit_in_the_last_session_closes_only_the_window", false, Fresh::Last);
+}
+
+#[::core::prelude::v1::test]
+fn a_command_exit_closes_only_the_window_when_the_other_session_just_ended() {
+    assert_command_exit_cleanup(
+        "a_command_exit_closes_only_the_window_when_the_other_session_just_ended",
+        true,
+        Fresh::Last,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_command_exit_keeps_the_window_while_a_detached_program_runs() {
+    assert_command_exit_cleanup(
+        "a_command_exit_keeps_the_window_while_a_detached_program_runs",
+        false,
+        Fresh::Detached,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_launched_pane_moved_to_another_session_ends_nothing_there() {
+    assert_command_exit_cleanup("a_launched_pane_moved_to_another_session_ends_nothing_there", true, Fresh::Moved);
+}
+
+/// `cached_other`: the window's session list still shows another session.
+fn assert_command_exit_cleanup(name: &str, cached_other: bool, fresh: Fresh) {
+    let run = move |ws: &mut Workspace,
+                    window: &mut Window,
+                    cx: &mut Context<Workspace>,
+                    rt: &tokio::runtime::Runtime,
+                    listener: TcpListener,
+                    _: TestPeer,
+                    _: mpsc::UnboundedReceiver<control::Event>,
+                    mut rx: mpsc::UnboundedReceiver<Msg>| {
+        let shell = crate::launch_request::Shell {
+            command: Some(vec!["htop".into()]),
+            cwd: Some("/lab/alpha".into()),
+            launched: true,
+            ..Default::default()
+        };
+        assert_eq!(ClosesWith::for_opening(&Opening::NewSession(Box::default())), ClosesWith::Never);
+        // A blank --title leaves every value empty but is still a launch.
+        let blank = crate::launch_request::Shell { launched: true, ..Default::default() };
+        assert_eq!(ClosesWith::for_opening(&Opening::NewSession(Box::new(blank))), ClosesWith::Created);
+        ws.start_opening(Opening::NewSession(Box::new(shell)));
+        let view_of = |session: &str, revision: u64, windows: Value| json!({"session_id":session, "revision":revision, "windows":windows});
+        let view = |revision: u64, windows: Value| view_of("launched", revision, windows);
+        let one = view(5, json!([{"window_id":"tab", "layers":[{"blocks":[{"block_id":"pane"}]}]}]));
+        let launched = json!({"session_id":"launched", "label":"Lab Alpha"});
+        let other = json!({"session_id":"other", "label":"Lab Beta"});
+        let others: Vec<Value> = if cached_other { vec![other.clone()] } else { Vec::new() };
+        let (mut peer, attached) = rt.block_on(async {
+            let server = async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                let rpc = request(&mut peer).await;
+                assert_eq!(rpc["method"], "session.bootstrap");
+                answer(&mut peer, &rpc, json!({"payload":{"attach_all":{"sessions":others}}})).await;
+                let rpc = request(&mut peer).await;
+                assert_eq!(rpc["method"], "session.create");
+                answer(&mut peer, &rpc, json!({"payload":{"session_id":"launched"}})).await;
+                let rpc = request(&mut peer).await;
+                assert_eq!(rpc["method"], "session.attach");
+                answer(&mut peer, &rpc, json!({"payload":{"view":one}})).await;
+                peer
+            };
+            tokio::join!(server, message(&mut rx))
+        });
+        assert!(matches!(attached, Msg::Attached { .. }));
+        ws.on_msg(attached, cx);
+        assert_eq!(ws.shown_id(), "launched");
+        assert_eq!(ws.closes_with_session, ClosesWith::Session { id: "launched".into(), block: Some("pane".into()) });
+        let mut listed = vec![SessionEntry { id: "launched".into(), label: "Lab Alpha".into() }];
+        if cached_other {
+            listed.push(SessionEntry { id: "other".into(), label: "Lab Beta".into() });
+        }
+        assert!(ws.sessions.load(listed, 2, ws.sessions.epoch()));
+        // The emptied session: the launch session, or where its pane went.
+        let (emptied, revision) = if fresh == Fresh::Moved {
+            let pane = json!([{"window_id":"moved", "layers":[{"blocks":[{"block_id":"pane"}]}]}]);
+            assert!(install_test_switch(ws, "other", view_of("other", 7, pane), cx));
+            ("other", 8)
+        } else {
+            ("launched", 6)
+        };
+        while rx.try_recv().is_ok() {}
+        // Long after the last key press: only the launch makes this exit the user's.
+        ws.on_block_event(1, &json!({"name":"child_exited", "block_id":"pane"}), (0, Instant::now(), window), cx);
+        assert!(ws.apply_view(view_of(emptied, revision, json!([]))));
+        let sessions: Vec<Value> =
+            [launched].into_iter().chain(matches!(fresh, Fresh::Other | Fresh::Moved).then_some(other)).collect();
+        let blocks =
+            if fresh == Fresh::Detached { json!([{"block_id":"helper", "placement":"detached"}]) } else { json!([]) };
+        let (methods, kept) = rt.block_on(async {
+            let (mut methods, mut kept) = (Vec::new(), None);
+            let _ = timeout(Duration::from_millis(600), async {
+                loop {
+                    tokio::select! {
+                        msg = rx.recv() => {
+                            if let Some(msg @ Msg::LaunchSessionKept { .. }) = msg {
+                                kept = Some(msg);
+                            }
+                        }
+                        rpc = request(&mut peer) => {
+                            let method = rpc["method"].as_str().unwrap().to_owned();
+                            let reply = match method.as_str() {
+                                "session.list" => json!({"sessions":sessions}),
+                                "session.list_blocks" => json!({"blocks":blocks}),
+                                "session.view" => view_of(emptied, revision, json!([])),
+                                _ => json!({}),
+                            };
+                            answer(&mut peer, &rpc, json!({"payload":reply})).await;
+                            methods.push(method);
+                        }
+                    }
+                }
+            })
+            .await;
+            (methods, kept)
+        });
+        if fresh != Fresh::Moved {
+            assert!(methods.iter().any(|m| m == "session.list_blocks"), "the fresh checks ran: {methods:?}");
+        }
+        assert_eq!(methods.iter().any(|m| m == "session.destroy"), fresh == Fresh::Other, "{methods:?}");
+        assert_eq!(kept.is_some(), fresh == Fresh::Last);
+        if let Some(Msg::LaunchSessionKept { connection, session, revision }) = kept {
+            assert_eq!(revision, 6);
+            // A close checked against another empty revision is stale.
+            let stale = Msg::LaunchSessionKept { connection, session: session.clone(), revision: revision + 1 };
+            ws.on_msg(stale, cx);
+            assert!(ws.closes_with("launched"));
+            ws.on_msg(Msg::LaunchSessionKept { connection, session, revision }, cx);
+        }
+        fresh == Fresh::Last
+    };
+    workspace_case_then(
+        name,
+        None,
+        |ctl| ctl,
+        run,
+        |closes, window, app| {
+            // Close Window runs as deferred work, after the case's update.
+            let open = window.update(app, |_, _, _| ()).is_ok();
+            assert_eq!(open, !closes, "the window is open: {open}");
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_window_opened_for_a_command_closes_with_its_session() {
+    assert_closed_session_successor("a_window_opened_for_a_command_closes_with_its_session", true);
+}
+
+#[::core::prelude::v1::test]
+fn another_window_replaces_its_closed_last_session() {
+    assert_closed_session_successor("another_window_replaces_its_closed_last_session", false);
+}
+
+fn assert_closed_session_successor(name: &str, closes: bool) {
+    workspace_case(name, move |ws, _, cx, rt, _, mut peer, _, mut rx| {
+        let session = ws.shown_id().to_owned();
+        if closes {
+            ws.closes_with_session = ClosesWith::Session { id: session.clone(), block: None };
+        }
+        assert!(ws.sessions.load(Vec::new(), 1, ws.sessions.epoch()));
+        ws.check_shown();
+        let probe = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        rt.block_on(gone(&mut peer, &probe));
+        let reply = rt.block_on(message(&mut rx));
+        assert!(matches!(&reply, Msg::Probed { session: id, gone: true, .. } if id == &session));
+        ws.on_msg(reply, cx);
+        let next = rt.block_on(timeout_request(&mut peer));
+        if closes {
+            assert!(next.is_none(), "a closing window replaced its session: {next:?}");
+            assert_eq!(ws.closes_with_session, ClosesWith::Never);
+        } else {
+            assert_eq!(next.unwrap()["method"], "session.create");
+        }
+    });
 }
 
 #[::core::prelude::v1::test]

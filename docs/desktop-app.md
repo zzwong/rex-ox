@@ -13,6 +13,8 @@ rex-gui --new-process     # open a separate process using session restore
 rex-gui work              # a session by label, ID, or ID suffix
 rex-gui -S rex.example.test  # replace with your Rex server's address
 rex-gui --settings themes # open standalone Settings at Themes
+rex-gui -e htop           # a new window whose first terminal runs htop
+rex-gui --dir=/srv/lab    # a new window with a shell in /srv/lab
 rex-gui --version         # version and build commit, e.g. rex-gui 0.1.0 (a488720)
 ```
 
@@ -65,6 +67,60 @@ it fits on the current display. Wayland also restores maximized or full
 screen mode. On X11, a maximized or full screen window reopens at its last
 known normal size. Your desktop still places the window and can adjust its
 size to fit. **Settings** and **About Rex Ox** do not change the saved size.
+
+### Running a command or opening a folder
+
+`rex-gui -e COMMAND [ARGUMENT...]` opens a new window on a new session on
+This Computer. Its first terminal runs the command with those arguments,
+without a shell, in the folder you ran `rex-gui` from. Everything after
+`-e` belongs to the command, including options such as `--version`. The
+command replaces **Startup command** for that terminal.
+
+`--dir=FOLDER` starts the first terminal in `FOLDER`. A relative folder is
+resolved against the folder you ran `rex-gui` from. Without `-e`, the
+terminal runs your usual shell, or **Startup command** when it is set.
+`--title=TITLE` names the new session. Both also accept the value as the
+next argument, as in `--dir FOLDER`. With `--title` alone, the terminal
+starts in **Default folder** when it is set.
+
+Each of these launches is a separate `rex-gui` process, as with
+`--new-process`, and never raises another window instead. If the folder
+does not exist or is a file, `rex-gui` prints the folder and stops before
+it opens a window or creates anything. These options open sessions on This
+Computer only: `rex-gui` refuses them with a session name, with
+`--settings`, or when `-S`, `REX_SERVER` or `REX_SOCKET` names another
+server.
+
+When the command exits, its pane closes as **Closing last tab** in
+**Settings > Interface > Closing tabs** says. If the first view the window
+receives includes the launched pane, its exit can count as closing the last
+tab even when you did not type into it. A window opened with any of these
+options ends with its session: when the session closes, the window closes
+too, instead of showing another session. With **Closing last tab** set to
+**Close session**, if the app confirms that the exit left the host's only
+session empty with no detached programs, the window closes and leaves that
+session on the server. If the session stays open with no tabs, the window
+shows **New Tab** and **Close Session**. If other tabs remain, the window
+continues to show them. These windows do not change the session that a
+later `rex-gui` launch reopens.
+
+The desktop entry declares `X-TerminalArgExec=-e`, `X-TerminalArgDir=--dir=`
+and `X-TerminalArgTitle=--title=`. Desktops and launchers that follow the
+proposed `xdg-terminal-exec` specification can then use Rex Ox as the
+default terminal, for example `xdg-terminal-exec --dir=FOLDER htop`. To
+choose it there, put `io.github.zzwong.RexOx.desktop` first in
+`~/.config/xdg-terminals.list`.
+
+Known limits: `--hold` and `--app-id` are not supported, so
+`xdg-terminal-exec` leaves them out for Rex Ox. A missing folder is
+reported on standard error only, which a desktop launch does not show. `~`
+in a folder is not expanded unless your shell expands it. The command runs
+with the Rex server's environment, including its `PATH`, not the
+environment `rex-gui` was started with, so a program found only through the
+launcher's `PATH` fails to start. If the first view lacks the launched
+pane, for example because the command ended before the window attached, its
+untyped exit does not close the session or the window. `rex-tui` does not
+take these options.
 
 ## Update notices
 
@@ -1773,8 +1829,9 @@ server's default folder. If the selected folder is unavailable, the session
 opens in the server's default folder and the app shows a notice. If the
 folder check outlasts the time allowed for switching hosts, no session is
 created and the app says so. New tabs, splits and floating panes still
-inherit the source terminal's folder when available. The setting does not
-change remote sessions or `rex-tui`.
+inherit the source terminal's folder when available. `rex-gui -e` and
+`--dir` start in their own folder instead. The setting does not change
+remote sessions or `rex-tui`.
 
 In a key binding or script, use
 `client.setting.terminal.new_sessions.default_folder` with a string
