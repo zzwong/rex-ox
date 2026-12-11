@@ -1,24 +1,9 @@
 //! Desktop text preference, independent of the display's pixel scale.
 
-use std::{process::Stdio, time::Duration};
-
 use gpui_kit::{App, Global};
-use rustix::{
-    io::Errno,
-    process::{self, Signal},
-};
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::Command,
-    runtime::Handle,
-    sync::watch,
-};
+use tokio::{runtime::Handle, sync::watch};
 
-use crate::settings::SidebarTextSize;
-
-const SCHEMA: &str = "org.gnome.desktop.interface";
-const TEXT_SCALE: &str = "text-scaling-factor";
-const ANIMATIONS: &str = "enable-animations";
+use crate::{gsettings, settings::SidebarTextSize};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct DesktopTextSize(f32);
@@ -45,7 +30,11 @@ impl Default for DesktopTextSize {
 
 pub(crate) fn install(runtime: &Handle, cx: &mut App) {
     let (send, mut changes) = watch::channel(DesktopTextSize::default());
-    runtime.spawn(watch_preference(TEXT_SCALE, send, DesktopTextSize::from_factor));
+    runtime.spawn(gsettings::watch(gsettings::INTERFACE, "text-scaling-factor", move |value| {
+        if let Some(next) = value.and_then(DesktopTextSize::from_factor) {
+            send.send_replace(next);
+        }
+    }));
     cx.spawn(async move |cx| {
         while changes.changed().await.is_ok() {
             let next = *changes.borrow_and_update();
@@ -57,73 +46,6 @@ pub(crate) fn install(runtime: &Handle, cx: &mut App) {
         }
     })
     .detach();
-}
-
-pub(crate) fn install_motion(runtime: &Handle, cx: &mut App) {
-    use crate::motion::Style;
-    let (send, mut changes) = watch::channel(Style::Natural);
-    runtime.spawn(watch_preference(ANIMATIONS, send, |value| match value.trim() {
-        "true" => Some(Style::Natural),
-        "false" => Some(Style::Off),
-        _ => None,
-    }));
-    cx.spawn(async move |cx| {
-        while changes.changed().await.is_ok() {
-            let style = *changes.borrow_and_update();
-            cx.update(|cx| cx.set_global(crate::motion::SystemMotion(style)));
-        }
-    })
-    .detach();
-}
-
-fn gsettings(verb: &str, key: &str) -> Command {
-    let mut cmd = Command::new("gsettings");
-    cmd.args([verb, SCHEMA, key]).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    cmd
-}
-
-fn monitor_command(key: &str) -> Command {
-    let mut cmd = gsettings("monitor", key);
-    cmd.stdout(Stdio::piped());
-    let parent = process::getpid();
-    // Linux ties this signal to the spawning thread. The app spawns the monitor
-    // on a fixed Tokio worker that stays alive until the runtime shuts down.
-    // SAFETY: The hook only calls prctl and getppid and converts raw errno
-    // values without allocating.
-    unsafe {
-        cmd.pre_exec(move || {
-            process::set_parent_process_death_signal(Some(Signal::KILL))?;
-            // Refuse to exec if the parent died before the signal was armed.
-            if process::getppid() != Some(parent) {
-                return Err(Errno::SRCH.into());
-            }
-            Ok(())
-        });
-    }
-    cmd
-}
-
-async fn watch_preference<T>(key: &str, updates: watch::Sender<T>, parse: impl Fn(&str) -> Option<T>) {
-    // Subscribe before taking the initial reading; the monitor only reports changes.
-    let mut monitor = monitor_command(key).spawn().ok();
-    let initial = tokio::time::timeout(Duration::from_secs(2), gsettings("get", key).output()).await;
-    if let Ok(Ok(output)) = initial
-        && output.status.success()
-        && let Some(value) = parse(&String::from_utf8_lossy(&output.stdout))
-    {
-        updates.send_replace(value);
-    }
-    if let Some(read) = monitor.as_mut().and_then(|child| child.stdout.take()) {
-        let mut lines = BufReader::new(read).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some((name, value)) = line.split_once(':')
-                && name == key
-                && let Some(value) = parse(value)
-            {
-                updates.send_replace(value);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

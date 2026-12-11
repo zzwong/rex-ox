@@ -22,6 +22,10 @@ development before that launch.
 - **About Rex Ox** follows the Mac app's About window: the version and Rex Server version under the icon, a **What's new** link, and one update card with a short title, the next step as a button at its right, and the reason under **Restart Rex Ox** when it is unavailable. The window takes its content's height. The commit and API revisions are no longer shown; **Copy Version Info** and **Copy Debug Info** still include them. The **Project changelog** link in About and **Settings** is now **What's new**.
 - The Nix recipe packages Rex Ox 1.3.1.
 
+### Fixed
+
+- Rex Ox follows the desktop's **Reduced Motion** preference and GNOME's separate animations switch without restarting.
+
 ## [1.3.1] - 2026-12-10
 
 ### Changed

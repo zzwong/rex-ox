@@ -1718,6 +1718,30 @@ pub(crate) fn test_workspace_root_at(
 }
 
 #[::core::prelude::v1::test]
+fn workspace_restores_its_animation_style_when_desktop_motion_returns() {
+    use crate::settings::AnimationStyle;
+
+    with_test_clipboard_workspace_configured(
+        module_path!(),
+        "workspace_restores_its_animation_style_when_desktop_motion_returns",
+        |child, _| {
+            child.env_remove("REX_GUI_MOTION");
+        },
+        |workspace, app| {
+            app.update(|cx| {
+                workspace.update(cx, |ws, _, _| ws.settings.animation_style = AnimationStyle::Snappy).unwrap();
+            });
+            let transitions =
+                [(Style::Natural, Style::Snappy), (Style::Off, Style::Off), (Style::Natural, Style::Snappy)];
+            for (system, expected) in transitions {
+                app.update(|cx| cx.set_global(SystemMotion(system)));
+                app.read(|cx| assert_eq!(workspace.read(cx).unwrap().motion, expected, "system motion: {system:?}"));
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn notification_preflight_keeps_old_attention_and_owns_its_connecting_notice() {
     with_activity_workspace("notification_preflight_keeps_old_attention_and_owns_its_connecting_notice", |ws, cx| {
         ws.update(cx, |ws, _, _| {

@@ -645,11 +645,15 @@ away. The toolbar-to-sidebar transition and the sidebar's selection highlight
 slide in Natural and snap in Snappy or Off. The selection in a menu or a
 list is on its row at once. The toolbar tab's hover fill fades only in
 Natural; an ordinary hover does not select the tab. `REX_GUI_MOTION` sets
-the motion to `natural`, `snappy` (the default), or `off`. Rex Ox turns
-this motion off when GNOME's `org.gnome.desktop.interface enable-animations`
-key is false. To change this desktop preference, run
-`gsettings set org.gnome.desktop.interface enable-animations false`, then
-restart Rex Ox. Rex Ox does not yet read GNOME's **Reduced Motion** switch.
+the motion to `natural`, `snappy` (the default), or `off`.
+
+The desktop's **Reduced Motion** preference takes priority over both
+`REX_GUI_MOTION` and **Animation style**. Rex Ox uses the desktop portal
+when it supplies the preference, or GNOME's **Reduced Motion** switch
+otherwise. GNOME's `org.gnome.desktop.interface enable-animations` key
+also turns motion off when it is false. Changes apply without a restart.
+See [Accessibility](#reduce-motion-and-change-contrast) for
+**High Contrast**.
 
 ### Copy, clipboard and OSC 52
 
@@ -1611,18 +1615,21 @@ or **Show Previous Tab**.
 
 ### Reduce motion and change contrast
 
-Choose **Off** under **Settings > Interface > Animation style**, or start
-with `REX_GUI_MOTION=off rex-gui`. See [Motion](#motion) for the GNOME
-setting Rex Ox follows.
+In GNOME, turn on **Settings > Accessibility > Seeing > Reduced Motion**
+to turn off Rex Ox motion without restarting. You can also choose **Off**
+under **Settings > Interface > Animation style**, or start with
+`REX_GUI_MOTION=off rex-gui`. See [Motion](#motion) for how Rex Ox combines
+these settings and GNOME's separate animations setting.
 
 Also turn off **Play animation on copy**. Find it under
 **Settings > Terminal > Selection**. This stops the sweep. After an
 explicit copy, the confirmation still rises and fades.
 
-Rex Ox does not follow GNOME's **High Contrast** switch. For higher
-contrast, select a high-contrast theme with **Change Theme** in the
-palette or under **Settings > Themes**. If you don't have one,
-[import one](#import-and-migration).
+**Known limits:** Rex Ox does not follow the desktop's **High Contrast**
+preference yet. For higher contrast, select a high-contrast theme with
+**Change Theme** in the palette or under **Settings > Themes**. If you don't
+have one, [import one](#import-and-migration). Outside GNOME, Rex Ox needs
+the desktop portal to report **Reduced Motion**.
 
 ## Settings from the palette and keys
 

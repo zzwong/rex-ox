@@ -641,7 +641,7 @@ impl SettingsWindow {
                             sw.data.animation_style = AnimationStyle::ALL[idx];
                             // Workspaces apply this when they adopt the saved
                             // settings; a Settings-only launch has none.
-                            crate::scrollbars::follow_motion(sw.search_motion(), cx);
+                            crate::scrollbars::follow_motion(sw.data.animation_style, cx);
                             sw.save_and_notify(cx);
                         }),
                     ),

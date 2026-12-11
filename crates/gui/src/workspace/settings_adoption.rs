@@ -4,8 +4,6 @@ use gpui_kit::{prelude::*, *};
 use rex_core::session;
 use serde_json::Value;
 
-use crate::motion::Style;
-
 use super::{Link, Msg, NotificationRaise, Workspace, activate_notification_window, workspace_windows};
 
 #[cfg(test)]
@@ -448,12 +446,8 @@ impl Workspace {
         crate::updates::notice::set_enabled(self.settings.check_for_updates_automatically, cx);
         self.refresh_question_permission(cx);
         use_ssh_agent(&self.settings);
-        self.motion = crate::motion::chosen(
-            Style::system(),
-            std::env::var("REX_GUI_MOTION").ok().as_deref(),
-            self.settings.animation_style,
-        );
-        crate::scrollbars::follow_motion(self.motion, cx);
+        self.refresh_motion(cx);
+        crate::scrollbars::follow_motion(self.settings.animation_style, cx);
         crate::settings_window::kit::set_icon_style(self.settings.icon_style, cx);
         self.keys = crate::keybind::Keymap::new(&self.settings.shortcuts);
         self.fetch_keymap();

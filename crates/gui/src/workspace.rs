@@ -30,7 +30,7 @@ use crate::{
     attachments::{Attachments, ShownCheck, ShownLease},
     commands::Fold,
     drag_resize::DragUpdate,
-    motion::{Feel, Spring, Style},
+    motion::{self, Feel, Spring, Style, SystemMotion},
     theme::{Theme, alpha, color},
 };
 
@@ -935,6 +935,15 @@ pub fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
 }
 
 impl Workspace {
+    fn refresh_motion(&mut self, cx: &mut App) -> bool {
+        let next = motion::configured(self.settings.animation_style, cx);
+        if next == self.motion {
+            return false;
+        }
+        self.motion = next;
+        true
+    }
+
     fn walkthrough_on_open(opening: &Opening) -> bool {
         // The walkthrough must not take over a window opened on an explicit session.
         !matches!(opening, Opening::Pick(Some(_)) | Opening::Exact(_)) && !crate::settings::Settings::file_exists()
@@ -1161,12 +1170,14 @@ impl Workspace {
 
         window.set_rem_size(px(14.0));
         crate::settings_window::kit::set_icon_style(settings.icon_style, cx);
-        let motion = crate::motion::chosen(
-            Style::system(),
-            std::env::var("REX_GUI_MOTION").ok().as_deref(),
-            settings.animation_style,
-        );
-        crate::scrollbars::follow_motion(motion, cx);
+        let motion = motion::configured(settings.animation_style, cx);
+        crate::scrollbars::follow_motion(settings.animation_style, cx);
+        cx.observe_global::<SystemMotion>(|ws, cx| {
+            if ws.refresh_motion(cx) {
+                cx.notify();
+            }
+        })
+        .detach();
         match settings.host_name(&server) {
             None => window.set_window_title(crate::DESKTOP_APP_NAME),
             Some(name) => window.set_window_title(&format!("{} — {name}", crate::DESKTOP_APP_NAME)),
