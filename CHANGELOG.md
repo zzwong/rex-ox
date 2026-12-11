@@ -45,6 +45,7 @@ development before that launch.
 - Scroll bars in `rex-gui` stay hidden until you scroll, then fade out about a second after scrolling stops. Move the pointer to a list's edge to show its scroll bar and drag it. With **Animation style** set to **Off**, scroll bars disappear without fading.
 - The window's **Minimize**, **Maximize** and **Close** buttons now line up with the pane header buttons: the same size, the same distance from the window edge, and the same row when they sit beside a pane header. Hovering the window's **Close** shows the same red wash as a pane's **Close**.
 - Hovering a tab's close button, in the toolbar or the sidebar, now turns it red like a pane's **Close** button. The **Close?** confirmation is unchanged.
+- **About Rex Ox** explains how to update your copy and what to do when an install stops or Rex Ox can't check for updates.
 - The Nix recipe downloads a hash-pinned release tarball without requiring Cosign or a signature file.
 - `rex-gui` uses GPUI 0.3.16. Building from source needs Rust 1.100.1, which `rustup` installs from `rust-toolchain.toml`.
 - The automatic update check keeps its lock in `/run/user/<uid>` instead of `/var/tmp`, where another local user could create it first and block your checks.

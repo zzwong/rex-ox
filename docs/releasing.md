@@ -4,8 +4,6 @@ Use this guide to qualify and publish a release or to
 [install a signed binary package](#installing-a-binary-release). For a
 source build, see [Installing and building](building.md).
 
-`v1.0.0` is source only and has no binary packages.
-
 ## Choosing the version
 
 The workspace shares one version across `rex-gui`, `rex-tui` and
@@ -32,6 +30,7 @@ Merge that change before tagging.
 Use the [**Linux release candidate**][release-workflow] workflow in
 `zzwong/rex-ox`. Pushing a tag runs CI only. Dispatch the workflow
 explicitly on the tag to build a candidate. It never publishes a release.
+`v1.0.0` is source only and has no binary packages.
 
 [release-workflow]: ../.github/workflows/release-linux.yml
 
