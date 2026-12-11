@@ -1319,8 +1319,9 @@ shows an error instead of opening a port on this computer.
 Automatic forwards open the link through a `rex-….localhost` name and a
 local port. This keeps the path, query and fragment, but changes the host
 name the browser sends. HTTPS certificates and services that require the
-original host name may not work. This also applies to forwards from
-`rex open`.
+original host name may not work. A localhost link from `rex open` works the
+same way. A sign-in link from `rex open` keeps its port and opens unchanged;
+see [Open URLs and files from a Rex terminal](#open-urls-and-files-from-a-rex-terminal).
 
 A link to any other scheme, such as `ssh://host`, launches whichever app
 is registered for it. Any program in a terminal can print one, so **Links
@@ -1353,6 +1354,35 @@ Hosts**. Unsaved hosts can still open a link if you choose **Open Link**.
 `rex open` takes only `http`, `https` and `file` targets; links to apps and
 `mailto:` are refused, whatever **Links that open apps** says or the trusted
 links hold.
+
+A program on a remote host can sign in through your browser with `rex open`,
+for example with `BROWSER=rex-open`. Its sign-in page redirects the browser
+back to `http://localhost:PORT/…`, where the program listens on the remote
+host. With Rex 1.0.2-snapshot.3126 or newer, `rex open` tells `rex-gui`
+which port that is and whether a program in the same terminal listens on it.
+When one does and the link redirects to that port, `rex-gui` always asks,
+even for an allowed host. The prompt says that the port on this computer
+forwards to the program on the host. After **Open Link**, `rex-gui` listens
+on the same port on this computer's loopback address, forwards it to the
+program's loopback address on the host and opens the sign-in link unchanged.
+The forward is listed in **Forward Port…**, where you can stop it. Five
+seconds after the first connection that sent data has ended, it stops
+listening, and it closes once its connections finish. Without a callback, it
+closes after 10 minutes. A second approved request reuses the forward only
+if it is still listening, its grace period has not started, and the bind
+address and dial target match. Reuse restarts the 10-minute limit.
+Otherwise, `rex-gui` replaces the forward if it can bind the requested port.
+If the port is already in use on this computer, including on `::1` for a
+`localhost` redirect, even when the request would reuse a forward, `rex-gui`
+shows an error and does not open the link. Ports below 1024 and programs
+that listen on a non-loopback address are refused. Without a listener
+reported by `rex open`, or without a matching loopback redirect in the
+link's query, `rex-gui` handles the link as before. It does not start a
+sign-in forward. The same holds on a server reached through a Unix socket.
+
+While the forward is open, the page the link opens can send requests to that
+port, and they reach the program on the host. `rex-tui` does not start
+sign-in forwards.
 
 `rex open FILE` downloads a regular file to your Downloads directory and
 opens it with the desktop's default app. `rex-gui` asks before downloading
@@ -1448,7 +1478,7 @@ without its arguments.
 | Source | Ordinary Remote Control | Script questions | `rex open` (r25+) |
 | --- | --- | --- | --- |
 | You, in the window | Set host permissions, **Startup command** and **Links that open apps**; send input, copy and paste, confirm transfers, switch hosts and start forwards. | Open, answer or dismiss a question. Allow future questions with a host setting or the notice for an unsaved attachment. | Approve or cancel requests that ask. |
-| An allowed host, with **Remote Control** on | Change exposed settings such as appearance, link gestures and **SSH agent** selection, but not the grants, **Startup command** or **Links that open apps**. **Send Key** and text **Paste into Pane** target the focused pane; **Copy from Pane** and copy-mode yank actions (**Yank Copy Mode Selection**, **Yank to End of Line in Copy Mode**) can write the clipboard. Upload and download are refused; **Insert File…** opens a local chooser. Host actions stay on the sending server; **Forward Port…** opens a picker, not a tunnel. | Needs its own **Allow script questions** permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. Remote files always ask. |
+| An allowed host, with **Remote Control** on | Change exposed settings such as appearance, link gestures and **SSH agent** selection, but not the grants, **Startup command** or **Links that open apps**. **Send Key** and text **Paste into Pane** target the focused pane; **Copy from Pane** and copy-mode yank actions (**Yank Copy Mode Selection**, **Yank to End of Line in Copy Mode**) can write the clipboard. Upload and download are refused; **Insert File…** opens a local chooser. Host actions stay on the sending server; **Forward Port…** opens a picker, not a tunnel. | Needs its own **Allow script questions** permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. A sign-in forward, which listens on a port the request names, always asks. Remote files always ask. |
 | An unallowed host, or **Remote Control** off | No ordinary actions, including input, transfers, clipboard actions or navigation. | Can still ask if independently allowed; otherwise the question is declined. | Remote links ask before opening or forwarding a port. Remote files always ask. On This Computer, the CLI must belong to the window's user. |
 | Terminal output | Cannot invoke actions. OSC 52 can write, not read, the clipboard from the focused pane in the active window with no blocking overlay. A link needs a local gesture and follows the terminal link policy. | Only a control request can ask a question. | Printed links and escape sequences cannot create an open request or a forward. |
 | A stale connection | Deferred dispatch rechecks the window, host grant and destination; replies stay on the original socket. | Expired or stale calls are dropped. Answers recheck permission and stay on the original socket. Switching sessions on the same connection keeps the question. | Checks the connection and session again before acting on approval and before opening. If a link skipped the question, the host must still be allowed. The server must accept the reply before the desktop opens the target. |

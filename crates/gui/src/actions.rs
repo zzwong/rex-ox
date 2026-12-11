@@ -291,6 +291,8 @@ impl ClientActions {
                         "properties": {
                             "port": {"type": "integer", "minimum": 1, "maximum": 65535},
                             "host": {"type": "string"},
+                            "address": {"type": "string"},
+                            "pid": {"type": "integer"},
                         },
                         "required": ["port"],
                         "additionalProperties": false,
@@ -1582,6 +1584,8 @@ mod tests {
                                 "properties": {
                                     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
                                     "host": {"type": "string"},
+                                    "address": {"type": "string"},
+                                    "pid": {"type": "integer"},
                                 },
                                 "required": ["port"], "additionalProperties": false,
                             },

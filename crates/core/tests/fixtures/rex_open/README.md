@@ -9,7 +9,9 @@ The live probe also attached the terminal data stream: it contained command
 echo and normal terminal output, not an open escape sequence.
 The fourth sample in `requests.json` is a sign-in link from the
 1.0.2-snapshot.3126 CLI, with the `forward` argument it adds for the
-redirect's loopback port.
+redirect's loopback port. In the fifth, a program in the same terminal
+already listened on that port, so `forward` also names the address it
+listened on and its process ID.
 `no_context.json` records an explicit client target on a server with several
 sessions: the CLI left out both the session and block IDs.
 

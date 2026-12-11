@@ -53,7 +53,11 @@ pub struct Request<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Forward<'a> {
     pub port: u16,
+    /// The redirect's host, such as `localhost`.
     pub host: Option<&'a str>,
+    /// The address a program in the terminal listens on for the redirect,
+    /// present when `rex open` found one.
+    pub address: Option<&'a str>,
 }
 
 impl<'a> Forward<'a> {
@@ -62,11 +66,11 @@ impl<'a> Forward<'a> {
         let Some(value) = value else { return Some(None) };
         let forward = value.as_object()?;
         let port = forward.get("port")?.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|&port| port != 0)?;
-        let host = match forward.get("host") {
-            None => None,
-            Some(host) => Some(host.as_str()?),
+        let text = |key| match forward.get(key) {
+            None => Some(None),
+            Some(value) => value.as_str().map(Some),
         };
-        Some(Some(Self { port, host }))
+        Some(Some(Self { port, host: text("host")?, address: text("address")? }))
     }
 }
 
@@ -107,13 +111,20 @@ mod tests {
     fn only_r25_admits_the_open_event() {
         let events: Vec<Value> =
             serde_json::from_str(include_str!("../tests/fixtures/rex_open/requests.json")).unwrap();
-        assert_eq!(events.len(), 4);
-        let sign_in = Forward { port: 48642, host: Some("localhost") };
+        assert_eq!(events.len(), 5);
+        let sign_in = |address| Forward { port: 48642, host: Some("localhost"), address };
         for (ev, (url, forward)) in events.iter().zip([
             ("https://example.invalid/login", None),
             ("http://localhost:48642/check?q=1", None),
             ("file:///srv/fixture/notes.txt", None),
-            ("https://example.invalid/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A48642%2Fcallback", Some(sign_in)),
+            (
+                "https://example.invalid/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A48642%2Fcallback",
+                Some(sign_in(None)),
+            ),
+            (
+                "https://example.invalid/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A48642%2Fcallback",
+                Some(sign_in(Some("127.0.0.1"))),
+            ),
         ]) {
             assert_eq!(ev["type"], "event");
             assert_eq!(ev["payload"]["type"], "client_perform_requested");
@@ -133,13 +144,17 @@ mod tests {
     }
 
     #[test]
-    fn forward_needs_a_port_and_a_string_host() {
+    fn forward_needs_a_port_and_string_addresses() {
         let events: Vec<Value> =
             serde_json::from_str(include_str!("../tests/fixtures/rex_open/requests.json")).unwrap();
         let payload = &events[3]["payload"]["payload"];
         for (forward, expected) in [
-            (json!({"port": 1}), Some(Forward { port: 1, host: None })),
-            (json!({"port": 65535, "host": "::1"}), Some(Forward { port: 65535, host: Some("::1") })),
+            (json!({"port": 1}), Some(Forward { port: 1, host: None, address: None })),
+            (json!({"port": 65535, "host": "::1"}), Some(Forward { port: 65535, host: Some("::1"), address: None })),
+            (
+                json!({"port": 48642, "host": "localhost", "address": "::1", "pid": 264}),
+                Some(Forward { port: 48642, host: Some("localhost"), address: Some("::1") }),
+            ),
             (json!(null), None),
             (json!(48642), None),
             (json!({}), None),
@@ -149,6 +164,7 @@ mod tests {
             (json!({"port": "48642"}), None),
             (json!({"port": 48642, "host": 1}), None),
             (json!({"port": 48642, "host": null}), None),
+            (json!({"port": 48642, "address": 1}), None),
         ] {
             let mut p = payload.clone();
             p["args"]["forward"] = forward;

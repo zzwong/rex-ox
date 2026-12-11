@@ -1075,8 +1075,33 @@ See the [scrubbed wire samples](../crates/core/tests/fixtures/rex_open/README.md
 
 `rex open` checks the request against the arguments the app declares.
 From 1.0.2-snapshot.3126, a sign-in link adds `forward` with the loopback
-`port` and `host` its redirect returns to. `rex-gui` declares `forward` and
-opens the link as before, without forwarding the redirect.
+`port` and `host` its redirect returns to. When a program in the same
+terminal already listens on that port, `forward` also carries `address`, the
+address the program listens on, and the program's `pid`. The CLI waits for
+the client's reply and then exits. It sends nothing when the sign-in
+completes, and the server sends no event when the program stops listening,
+so the client decides when to close the forward.
+
+`rex-gui` starts a sign-in forward only on a server reached over the
+network, when `forward` has `address` and one decoded query value of the
+link is a loopback URL on `forward.port`. It listens on that URL's loopback
+address. For `localhost` it listens on `127.0.0.1` and refuses the port if
+`::1` holds it, also when the request would reuse a forward. Its dial block
+connects to `address`, which must be a loopback or unspecified address. When
+present, `forward.host` must be `localhost` or a loopback IP address.
+Unspecified addresses, including IPv4-mapped ones, dial loopback. The link
+opens unchanged after a prompt, even for an allowed host. Five seconds after
+the first connection that sent data has ended, the forward stops listening,
+and it closes once its connections finish, or after 10 minutes. A second
+approved request reuses the forward only if it is still listening, its grace
+period has not started, and the bind address and dial target match. Reuse
+restarts the 10-minute limit. Otherwise, `rex-gui` replaces the forward if
+it can bind the requested port. `rex-gui` refuses ports below 1024 and a
+port already in use on this computer. Without a listener reported by
+`rex open`, or without a matching loopback redirect in the link's query,
+`rex-gui` handles the link as before. It does not start a sign-in forward.
+This was checked at r39 and r40 on 1.0.2-snapshot.3126, in an X11 lab whose
+server ran in its own network namespace behind a TCP relay.
 
 The snapshot does not attest which command sent the request. `rex-gui` checks
 for a Rex CLI connected to the server's Unix socket, and for the same Unix

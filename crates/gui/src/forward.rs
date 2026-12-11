@@ -29,8 +29,39 @@ pub(crate) struct Forward {
 pub(crate) struct OpenForward {
     pub host: String,
     pub port: u16,
-    pub name: String,
+    pub kind: OpenKind,
     pub _attachment: crate::attachments::ForwardAttachment,
+}
+
+pub(crate) enum OpenKind {
+    /// A loopback link, opened under its own `.localhost` name.
+    Link { name: String },
+    /// A sign-in link's redirect, on the same port here as on the server.
+    SignIn {
+        bind: std::net::IpAddr,
+        /// Counts the requests that restarted its time limit.
+        limit: u64,
+        /// The limit ran out while a request held the forward, which closes
+        /// it unless that request restarts the limit.
+        expired: bool,
+    },
+}
+
+/// What makes two automatic forwards the same. A sign-in forward is known by
+/// the port it holds here, which a link forward never chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenKey<'a> {
+    Link(&'a str, u16),
+    SignIn(u16),
+}
+
+impl OpenForward {
+    fn key(&self) -> OpenKey<'_> {
+        match self.kind {
+            OpenKind::Link { .. } => OpenKey::Link(&self.host, self.port),
+            OpenKind::SignIn { .. } => OpenKey::SignIn(self.port),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,11 +87,11 @@ fn manual_slot(forwards: impl ExactSizeIterator<Item = bool>) -> ManualSlot {
     if len < MAX_FORWARDS { ManualSlot::Start } else { oldest_open.map_or(ManualSlot::Full, ManualSlot::Evict) }
 }
 
-fn open_slot<'a>(forwards: impl ExactSizeIterator<Item = Option<(&'a str, u16)>>, host: &str, port: u16) -> OpenSlot {
+fn open_slot<'a>(forwards: impl ExactSizeIterator<Item = Option<OpenKey<'a>>>, key: OpenKey) -> OpenSlot {
     let len = forwards.len();
     let mut oldest_open = None;
     for (i, target) in forwards.enumerate().filter_map(|(i, target)| Some((i, target?))) {
-        if target == (host, port) {
+        if target == key {
             return OpenSlot::Reuse(i);
         }
         oldest_open.get_or_insert(i);
@@ -152,8 +183,8 @@ impl Picker {
 }
 
 impl Workspace {
-    pub(crate) fn open_forward_slot(&self, host: &str, port: u16) -> OpenSlot {
-        open_slot(self.forwards.iter().map(|f| f.open.as_ref().map(|f| (f.host.as_str(), f.port))), host, port)
+    pub(crate) fn open_forward_slot(&self, key: OpenKey) -> OpenSlot {
+        open_slot(self.forwards.iter().map(|f| f.open.as_ref().map(OpenForward::key)), key)
     }
 
     fn manual_slot(&self) -> ManualSlot {
@@ -491,21 +522,32 @@ mod tests {
     #[::core::prelude::v1::test]
     fn reuses_the_same_open_destination_even_at_capacity() {
         let mut forwards = [None; MAX_FORWARDS];
-        forwards[2] = Some(("127.0.0.1", 8080));
-        forwards[4] = Some(("::1", 8080));
-        let choose = |host, port| open_slot(forwards.into_iter(), host, port);
-        assert_eq!(choose("127.0.0.1", 8080), OpenSlot::Reuse(2));
-        assert_eq!(choose("::1", 8080), OpenSlot::Reuse(4));
-        assert_eq!(choose("::1", 8081), OpenSlot::Replace(2));
+        forwards[2] = Some(OpenKey::Link("127.0.0.1", 8080));
+        forwards[4] = Some(OpenKey::Link("::1", 8080));
+        forwards[6] = Some(OpenKey::SignIn(8080));
+        let choose = |key| open_slot(forwards.into_iter(), key);
+        assert_eq!(choose(OpenKey::Link("127.0.0.1", 8080)), OpenSlot::Reuse(2));
+        assert_eq!(choose(OpenKey::Link("::1", 8080)), OpenSlot::Reuse(4));
+        assert_eq!(choose(OpenKey::Link("::1", 8081)), OpenSlot::Replace(2));
+        assert_eq!(choose(OpenKey::SignIn(8080)), OpenSlot::Reuse(6));
+        assert_eq!(choose(OpenKey::SignIn(8081)), OpenSlot::Replace(2));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_link_forward_and_a_sign_in_forward_never_share_a_slot() {
+        let link = [Some(OpenKey::Link("localhost", 48642))];
+        assert_eq!(open_slot(link.into_iter(), OpenKey::SignIn(48642)), OpenSlot::Create);
+        let sign_in = [Some(OpenKey::SignIn(48642))];
+        assert_eq!(open_slot(sign_in.into_iter(), OpenKey::Link("localhost", 48642)), OpenSlot::Create);
     }
 
     #[::core::prelude::v1::test]
     fn only_open_forwards_can_be_replaced_and_oldest_goes_first() {
         let mut forwards = [None; MAX_FORWARDS];
-        let choose = |rows: &[Option<(&str, u16)>]| open_slot(rows.iter().copied(), "localhost", 8082);
+        let choose = |rows: &[Option<OpenKey>]| open_slot(rows.iter().copied(), OpenKey::Link("localhost", 8082));
         assert_eq!(choose(&forwards), OpenSlot::Full);
-        forwards[5] = Some(("localhost", 8080));
-        forwards[8] = Some(("localhost", 8081));
+        forwards[5] = Some(OpenKey::Link("localhost", 8080));
+        forwards[8] = Some(OpenKey::SignIn(8081));
         assert_eq!(choose(&forwards[..MAX_FORWARDS - 1]), OpenSlot::Create);
         assert_eq!(choose(&forwards), OpenSlot::Replace(5));
     }
