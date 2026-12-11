@@ -1631,9 +1631,11 @@ folder for the first terminal in a new session on This Computer, including
 when you use **New Window**. Choose a folder or enter its path if it isn't
 listed. A leading `~` means your home folder. Clear the path to use the
 server's default folder. If the selected folder is unavailable, the session
-opens in the server's default folder and the app shows a notice. New tabs,
-splits and floating panes still inherit the source terminal's folder when
-available. The setting does not change remote sessions or `rex-tui`.
+opens in the server's default folder and the app shows a notice. If the
+folder check outlasts the time allowed for switching hosts, no session is
+created and the app says so. New tabs, splits and floating panes still
+inherit the source terminal's folder when available. The setting does not
+change remote sessions or `rex-tui`.
 
 In a key binding or script, use
 `client.setting.terminal.new_sessions.default_folder` with a string
