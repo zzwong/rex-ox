@@ -1,4 +1,5 @@
-//! **Start Server** for This Computer's default socket.
+//! **Start Server** for This Computer's default socket, and for an `ssh://`
+//! host's default socket (see `ssh`).
 //!
 //! Settings offers Start only after a status check found no listener at
 //! `rex_core::server::local_socket()`, the socket folder is private, and a
@@ -8,6 +9,7 @@
 //! CLI can only replace the app's own socket.
 
 mod guard;
+pub(crate) mod ssh;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -91,6 +93,29 @@ impl Launcher {
     }
 }
 
+/// What a confirmed **Start Server** would run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Plan {
+    Local { launcher: Launcher, socket: PathBuf },
+    Ssh(ssh::Checked),
+}
+
+impl Plan {
+    pub(crate) fn build(&self) -> &str {
+        match self {
+            Self::Local { launcher, .. } => &launcher.build,
+            Self::Ssh(checked) => &checked.build,
+        }
+    }
+
+    pub(crate) fn launcher_path(&self) -> String {
+        match self {
+            Self::Local { launcher, .. } => launcher.path.display().to_string(),
+            Self::Ssh(checked) => checked.launcher.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Unavailable {
     NotThisComputer,
@@ -103,6 +128,19 @@ pub(crate) enum Unavailable {
     UnknownBuild,
     Unqualified(String),
     Checking,
+    /// The SSH host isn't Linux, or its `rex` isn't a Linux build.
+    NotLinux,
+    /// The SSH login user's runtime folder is missing or not private.
+    RuntimeDirectory,
+    /// A process still listens on the socket path after its file was deleted.
+    UnlinkedListener,
+    /// The host's logind ends a login's processes when the login closes.
+    KillsLoginProcesses,
+    /// ssh couldn't run the check; the message is ssh's.
+    HostUnreachable(String),
+    /// The check's answer wasn't in the expected form.
+    HostAnswer,
+    CheckingHost,
     /// A start in this app finished after this offer was made, possibly in
     /// another Settings window.
     Stale,
@@ -139,12 +177,25 @@ impl Unavailable {
             Self::UnknownBuild => "Could not read the rex executable's version.".into(),
             Self::Unqualified(build) => format!("Rex {build} isn't qualified for Start Server."),
             Self::Checking => "Checking the rex executable…".into(),
+            Self::NotLinux => "Works only for Linux hosts with a Linux build of Rex.".into(),
+            Self::RuntimeDirectory => {
+                "The login user's runtime folder on the host is missing, or others can write to it.".into()
+            }
+            Self::UnlinkedListener => UNLINKED_LISTENER.into(),
+            Self::KillsLoginProcesses => "The host stops a login's processes when the login ends \
+                                          (KillUserProcesses=yes), so a server started over SSH would stop at once."
+                .into(),
+            Self::HostUnreachable(why) => why.clone(),
+            Self::HostAnswer => "Couldn't read the host's answer to the Start Server check.".into(),
+            Self::CheckingHost => "Checking the host over SSH…".into(),
             Self::Stale => "Another Start Server attempt finished. Refresh to check the server.".into(),
         }
     }
 }
 
 const OCCUPIED: &str = "Something already owns the server socket. Start Server won't replace it.";
+const UNLINKED_LISTENER: &str =
+    "A Rex server is still running without its socket. Start Server won't start a second one.";
 
 /// Why a confirmed start did not end with the started server answering.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,6 +208,16 @@ pub(crate) enum Failure {
     Exit(Option<i32>),
     TimedOut,
     Unconfirmed,
+    /// ssh failed while the launcher may have run; the message is ssh's.
+    Ssh(String),
+    /// Another Start Server holds the socket folder's lock on the host.
+    Busy,
+    /// The socket folder on the host isn't a private folder of the login user.
+    Folder,
+    /// The launcher was still running on the host when ssh was stopped.
+    StillRunning,
+    /// The host didn't say whether the launcher ran.
+    NoAnswer,
     /// The placeholder could not be removed safely and may still be at
     /// `socket`.
     Left {
@@ -184,9 +245,7 @@ impl Failure {
     pub(crate) fn message(&self) -> String {
         match self {
             Self::Occupied => OCCUPIED.into(),
-            Self::UnlinkedListener => {
-                "A Rex server is still running without its socket. Start Server won't start a second one.".into()
-            }
+            Self::UnlinkedListener => UNLINKED_LISTENER.into(),
             Self::Guard => "Could not claim the server socket. Nothing was started.".into(),
             Self::Changed => "The rex executable changed after it was checked. Nothing was started.".into(),
             Self::Spawn => "Could not run rex server start.".into(),
@@ -199,6 +258,19 @@ impl Failure {
             Self::Unconfirmed => {
                 "Could not confirm that the server Start Server launched is answering. Refresh to check.".into()
             }
+            Self::Ssh(why) => format!("{why} The server may still start. Refresh to check."),
+            Self::Busy => "Another Start Server is still running on the host. Refresh to check.".into(),
+            Self::Folder => {
+                "The socket folder on the host isn't a folder you own that others can't write to. Nothing was \
+                 started."
+                    .into()
+            }
+            Self::StillRunning => format!(
+                "rex server start was still running on the host after {} seconds. It keeps running there and may \
+                 still start the server. Refresh to check.",
+                LAUNCH_WITHIN.as_secs()
+            ),
+            Self::NoAnswer => "The host didn't say whether rex server start ran. Refresh to check.".into(),
             Self::Left { socket } => format!(
                 "Start Server couldn't safely remove its placeholder socket, so it may still be at {}. If Refresh \
                  shows No listener and Start Server says something owns the socket, delete that file, then Refresh.",
@@ -234,7 +306,31 @@ fn sandboxed() -> bool {
 }
 
 fn private_directory(dir: &Path, euid: u32) -> bool {
-    fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && meta.uid() == euid && meta.mode() & 0o022 == 0)
+    fs::symlink_metadata(dir).is_ok_and(|meta| private(meta.is_dir(), meta.uid(), meta.mode(), euid))
+}
+
+/// A real folder owned by `euid` that its group and others can't write to.
+fn private(is_dir: bool, uid: u32, mode: u32, euid: u32) -> bool {
+    is_dir && uid == euid && mode & 0o022 == 0
+}
+
+/// Why a launcher file isn't trusted: it must be a regular executable file
+/// owned by `euid` or root, without set-id bits, that group and others can't
+/// write to.
+fn untrusted(is_file: bool, uid: u32, mode: u32, euid: u32) -> Option<Untrusted> {
+    Some(if !is_file {
+        Untrusted::NotAFile
+    } else if mode & 0o100 == 0 {
+        Untrusted::NotExecutable
+    } else if mode & 0o6000 != 0 {
+        Untrusted::SetId
+    } else if uid != 0 && uid != euid {
+        Untrusted::ForeignOwner
+    } else if mode & 0o022 != 0 {
+        Untrusted::Writable
+    } else {
+        return None;
+    })
 }
 
 fn euid() -> u32 {
@@ -259,20 +355,10 @@ pub(crate) fn precheck(endpoint: &str, this_computer: &str) -> Result<PathBuf, U
 
 fn trusted_file(path: &Path, euid: u32) -> Result<FileId, Unavailable> {
     let meta = fs::symlink_metadata(path).map_err(|_| Unavailable::NoLauncher)?;
-    let why = if !meta.is_file() {
-        Untrusted::NotAFile
-    } else if meta.mode() & 0o100 == 0 {
-        Untrusted::NotExecutable
-    } else if meta.mode() & 0o6000 != 0 {
-        Untrusted::SetId
-    } else if meta.uid() != 0 && meta.uid() != euid {
-        Untrusted::ForeignOwner
-    } else if meta.mode() & 0o022 != 0 {
-        Untrusted::Writable
-    } else {
-        return Ok(FileId::of(&meta));
-    };
-    Err(Unavailable::UntrustedLauncher(why))
+    match untrusted(meta.is_file(), meta.uid(), meta.mode(), euid) {
+        Some(why) => Err(Unavailable::UntrustedLauncher(why)),
+        None => Ok(FileId::of(&meta)),
+    }
 }
 
 fn locate(seen: Option<&Seen>, search: Option<&OsStr>, euid: u32) -> Result<(PathBuf, FileId), Unavailable> {

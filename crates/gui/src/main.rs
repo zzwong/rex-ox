@@ -288,6 +288,7 @@ fn main() -> Result<ExitCode> {
         if let Some(asks) = askpass::listen(&handle) {
             askpass::route(asks, cx);
         }
+        rex_core::ssh::set_no_server_hint("Start it from Settings > Server");
         let initial_settings = settings::Settings::load();
         if let Some(section) = settings_section {
             scrollbars::follow_motion(initial_settings.animation_style, cx);

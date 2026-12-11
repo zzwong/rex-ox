@@ -355,7 +355,11 @@ pub async fn agent_status(socket: Option<&std::path::Path>) -> AgentStatus {
 }
 
 fn command(args: &[String]) -> Command {
-    let mut cmd = Command::new(program());
+    command_for(&program(), args)
+}
+
+fn command_for(program: &str, args: &[String]) -> Command {
+    let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::null()).kill_on_drop(true);
     if let Some(agent) = agent_socket() {
         cmd.env("SSH_AUTH_SOCK", agent);
@@ -894,11 +898,179 @@ pub fn trust(checked: CheckedHostKeys) -> Result<()> {
     Ok(())
 }
 
+/// No Rex server answered through a working forward: most often there's no
+/// server at that socket. It is the context of the connection error, so a
+/// client can tell this case apart with `downcast_ref`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoServer {
+    host: String,
+    socket: Option<String>,
+}
+
+impl NoServer {
+    /// Whether the address named no socket, so the server was looked for at
+    /// the login user's default socket.
+    pub fn at_default_socket(&self) -> bool {
+        self.socket.is_none()
+    }
+
+    /// The host as messages name it.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+}
+
+/// What a client that can start a server on the host suggests instead of a
+/// terminal, such as a settings page. Unset, the message names only the
+/// `rex server start` command.
+static NO_SERVER_HINT: OnceLock<&'static str> = OnceLock::new();
+
+/// Sets the first suggestion in [`NoServer`]'s message for an address
+/// without a socket, such as "Start it from Settings > Server".
+pub fn set_no_server_hint(hint: &'static str) {
+    let _ = NO_SERVER_HINT.set(hint);
+}
+
+impl fmt::Display for NoServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let host = &self.host;
+        match (&self.socket, NO_SERVER_HINT.get()) {
+            (Some(at), _) => {
+                write!(f, "No Rex server answered at {at} on {host}. Start one there with rex server start.")
+            }
+            (None, Some(hint)) => write!(
+                f,
+                "No Rex server answered at its default socket on {host}. {hint}, or run rex server start there."
+            ),
+            (None, None) => write!(
+                f,
+                "No Rex server answered at its default socket on {host}. Start one there with rex server start."
+            ),
+        }
+    }
+}
+
 /// Explains a connection through a working forward that the server never
-/// answered: most often there's no server at that socket.
+/// answered.
 pub fn no_server(t: &SshTarget, err: anyhow::Error) -> anyhow::Error {
-    let at = t.socket.as_deref().unwrap_or("its default socket");
-    err.context(anyhow!("No Rex server answered at {at} on {}. Start one there with rex server start.", t.name()))
+    err.context(NoServer { host: t.name().to_owned(), socket: t.socket.clone() })
+}
+
+/// What a fixed command left behind.
+#[derive(Debug)]
+pub struct FixedOutput {
+    /// Standard output, up to the limit given to [`run_fixed`].
+    pub stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// `None` when ssh was stopped at the time limit.
+    pub status: Option<std::process::ExitStatus>,
+}
+
+impl FixedOutput {
+    /// ssh's own failure, read from its exit status 255 or the time limit.
+    /// ssh also exits 255 when the remote command does or dies from a signal,
+    /// so a command whose status matters should print it instead.
+    pub fn ssh_error(&self, t: &SshTarget) -> Option<SshError> {
+        match self.status {
+            None => Some(t.error(SshProblem::TimedOut)),
+            Some(status) if status.code() == Some(255) => {
+                Some(t.error(classify(&String::from_utf8_lossy(&self.stderr))))
+            }
+            Some(_) => None,
+        }
+    }
+}
+
+/// Options for a fixed command's login that the user's ssh config must not
+/// change: no forwards to collide with or leave behind, no terminal, no
+/// agent or display for the command to inherit, and no configured remote
+/// command, which ssh refuses beside a command-line one. The login may
+/// reuse a running connection master but never becomes one, so its options
+/// don't outlive it in the user's other sessions.
+const FIXED_OPTIONS: [&str; 12] = [
+    "-o",
+    "ClearAllForwardings=yes",
+    "-o",
+    "RequestTTY=no",
+    "-o",
+    "ForwardAgent=no",
+    "-o",
+    "ForwardX11=no",
+    "-o",
+    "RemoteCommand=none",
+    "-o",
+    "ControlMaster=no",
+];
+
+/// Runs `command` on the host in a new ssh login with the forward's options
+/// and known hosts, with `input` on its standard input. It may ask for a
+/// password or passphrase as the forward does. The command is fixed text:
+/// values travel on standard input, never in the command line, which the
+/// login shell parses. Output is read as it arrives, up to `limit` bytes of
+/// each stream, so what the command printed before ssh was stopped at
+/// `within` is kept. An error here means ssh didn't run; see
+/// [`FixedOutput::ssh_error`] for ssh's own failures.
+pub async fn run_fixed(
+    t: &SshTarget,
+    command: &'static str,
+    input: &[u8],
+    within: Duration,
+    limit: usize,
+) -> Result<FixedOutput> {
+    run_fixed_with(&program(), t, command, input, within, limit).await
+}
+
+async fn read_capped(stream: Option<impl tokio::io::AsyncRead + Unpin>, buf: &mut Vec<u8>, limit: usize) {
+    let Some(mut stream) = stream else { return };
+    let mut chunk = [0u8; 4096];
+    // Keep draining past the limit so the command never blocks on a full pipe.
+    while let Ok(n) = stream.read(&mut chunk).await
+        && n > 0
+    {
+        let room = limit.saturating_sub(buf.len());
+        buf.extend_from_slice(&chunk[..n.min(room)]);
+    }
+}
+
+async fn run_fixed_with(
+    program: &str,
+    t: &SshTarget,
+    command: &'static str,
+    input: &[u8],
+    within: Duration,
+    limit: usize,
+) -> Result<FixedOutput> {
+    use tokio::io::AsyncWriteExt;
+    let mut args: Vec<String> = FIXED_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
+    args.extend(t.base_args());
+    args.extend(["--".into(), t.dest.clone(), command.into()]);
+    let mut child = command_for(program, &args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| failed(t, e))?;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let write = async {
+        if let Some(mut stdin) = stdin {
+            // The command may exit without reading; that is its answer.
+            let _ = stdin.write_all(input).await;
+        }
+    };
+    let run = async {
+        tokio::join!(write, read_capped(stdout, &mut out, limit), read_capped(stderr, &mut err, limit));
+        child.wait().await
+    };
+    let result = tokio::time::timeout(within, run).await;
+    let status = match result {
+        Ok(status) => Some(status.map_err(|e| failed(t, e))?),
+        Err(_) => {
+            let _ = child.start_kill();
+            None
+        }
+    };
+    Ok(FixedOutput { stdout: out, stderr: err, status })
 }
 
 #[cfg(test)]
@@ -1141,6 +1313,70 @@ mod tests {
         assert!(REMOTE_RUNTIME_DIR.ends_with('\''));
         assert_eq!(REMOTE_RUNTIME_DIR.matches('\'').count(), 2);
         assert!(!REMOTE_RUNTIME_DIR.contains('\\'));
+    }
+
+    #[test]
+    fn no_server_is_typed_and_keeps_its_terminal_hint_without_a_client_hint() {
+        // The hint is process-wide and no core test sets it, as rex-tui never does.
+        let default = SshTarget::parse("fixture@build-01.example.invalid").unwrap();
+        let named = SshTarget::parse("build-01.example.invalid/var/tmp/lab.sock").unwrap();
+        let err = no_server(&default, anyhow!("handshake failed")).context("connect");
+        let found = err.downcast_ref::<NoServer>().expect("typed through outer context");
+        assert!(found.at_default_socket());
+        assert_eq!(
+            found.to_string(),
+            "No Rex server answered at its default socket on build-01.example.invalid. Start one there with rex server start."
+        );
+        let err = no_server(&named, anyhow!("handshake failed"));
+        assert!(!err.downcast_ref::<NoServer>().unwrap().at_default_socket());
+        assert!(
+            err.to_string().starts_with("No Rex server answered at /var/tmp/lab.sock on build-01.example.invalid.")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fixed_command_reads_its_input_and_reports_ssh_failures_apart() {
+        let dir = std::env::temp_dir().join(format!("rex-core-run-fixed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("ssh");
+        // Stands in for ssh: records its options, runs the last argument with
+        // sh, or fails as ssh does.
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/args\"\nfor last; do :; done\ncase \"$last\" in fail) echo 'ssh: connect to host x port 22: Connection refused' >&2; exit 255;; esac\nexec sh -c \"$last\"\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = SshTarget::parse("build-01.example.invalid").unwrap();
+        let program = fake.to_str().unwrap();
+        let input = b"alpha\n";
+        let second = Duration::from_secs(5);
+        let out = run_fixed_with(program, &t, "read -r line; echo got=$line; exit 3", input, second, 64).await.unwrap();
+        assert_eq!(out.stdout, b"got=alpha\n");
+        assert_eq!(out.status.unwrap().code(), Some(3));
+        assert!(out.ssh_error(&t).is_none());
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        for option in [
+            "ClearAllForwardings=yes",
+            "RequestTTY=no",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "RemoteCommand=none",
+            "ControlMaster=no",
+        ] {
+            assert!(args.contains(&format!("-o {option}")), "{args}");
+        }
+        let out = run_fixed_with(program, &t, "fail", input, second, 64).await.unwrap();
+        assert_eq!(out.ssh_error(&t).unwrap().problem, SshProblem::Refused);
+        // Output is capped, and what came before the time limit is kept.
+        let out = run_fixed_with(program, &t, "head -c 100000 /dev/zero; echo; sleep 5", input, second / 10, 64)
+            .await
+            .unwrap();
+        assert_eq!(out.stdout.len(), 64);
+        assert_eq!(out.status, None);
+        assert_eq!(out.ssh_error(&t).unwrap().problem, SshProblem::TimedOut);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

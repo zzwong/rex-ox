@@ -275,6 +275,9 @@ impl StartupFailure {
             (Kind::TooOld(lo, hi), String::new())
         } else if let ProbeError::InvalidCertificate(cert) = probe {
             (Kind::Certificate, cert.detail().to_owned())
+        } else if let Some(none) = e.downcast_ref::<rex_core::ssh::NoServer>() {
+            // Built from the host's checked display name, not peer text.
+            (Kind::Other, none.to_string())
         } else if let Some(ssh) = e.downcast_ref::<SshError>() {
             let (kind, reason) = match &ssh.problem {
                 SshProblem::UnknownHostKey => (
@@ -739,6 +742,17 @@ impl Workspace {
         self.falls_back = false;
         self.control_state.begin_retry();
         Some(retry)
+    }
+
+    /// Retries a failed startup attach to `endpoint`, as **Retry** does, once
+    /// **Start Server** found a server answering there.
+    pub(crate) fn retry_after_server_start(&mut self, endpoint: &str, cx: &mut Context<Self>) {
+        if rex_core::server::same_server(self.endpoint(), endpoint)
+            && let Some(retry) = self.claim_startup_retry()
+        {
+            self.start_attach(retry);
+            cx.notify();
+        }
     }
 
     pub(crate) fn startup_failure_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {

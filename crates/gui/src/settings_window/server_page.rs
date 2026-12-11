@@ -2,10 +2,7 @@
 //! control socket, gates local server and Tailscale changes behind confirmation
 //! sheets, and edits this client's label.
 
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant, SystemTime},
-};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::{prelude::*, *};
 use rex_core::{
@@ -24,14 +21,14 @@ use super::{
     model::{
         Modal, Page, Section, ServerAction, ServerCheckFailure, ServerCompatibility, ServerLiveInfo, ServerLiveLoad,
         ServerSnapshot, StartOffer, format_server_uptime, next_server_uptime_update, server_confirm_copy,
-        stop_server_target,
+        ssh_start_message, stop_server_target,
     },
     pages_core::detail_kv,
     server_binary::read_local_installation,
 };
 use crate::{
     glyphs::{self, Glyph, Grid},
-    server_start::{self, Failure, Launcher},
+    server_start::{self, Failure, Launcher, Plan},
     theme::{Theme, alpha, color},
     workspace::write_explicit_clipboard,
 };
@@ -39,6 +36,20 @@ use crate::{
 const CHECKING_SERVER_STATUS: &str = "Checking…";
 const STARTING_SERVER: &str = "Starting…";
 const CONFIRM_POLL: Duration = Duration::from_millis(200);
+const FOUND_SERVER: &str = "Another Rex server was already answering at the socket, so Start Server didn't start one.";
+const OTHER_SERVER: &str = "A Rex server is answering, but Start Server couldn't confirm it's the one it started.";
+
+/// Which server answered after a start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answered {
+    /// The server this start launched.
+    Ours,
+    /// A server that was already at the socket, so nothing was launched.
+    Found,
+    /// A server the launch may or may not have started: its build or start
+    /// time didn't match.
+    Other,
+}
 
 enum ServerOpResult {
     Stopped,
@@ -142,6 +153,61 @@ async fn read_started(
     ctl.close();
     // Allow the close frame to flush before the runtime drops so the server
     // doesn't hold the short-lived client waiting to reconnect.
+    tokio::time::sleep(Duration::from_millis(140)).await;
+    result
+}
+
+/// Runs the launcher once on an SSH host, then waits for a server to answer
+/// through the forward. The [`Answered`] value says which server answered:
+/// [`Answered::Found`] when one was already at the socket and nothing ran,
+/// [`Answered::Ours`] when it reports the checked build and started after
+/// the launch by the host's clock, and [`Answered::Other`] otherwise.
+async fn start_and_confirm_ssh(
+    checked: &server_start::ssh::Checked,
+    endpoint: &str,
+    background: &BackgroundExecutor,
+    launched_tx: futures::channel::oneshot::Sender<()>,
+) -> Result<(ServerLiveInfo, Answered), Failure> {
+    let launched = match server_start::ssh::launch(checked, server_start::LAUNCH_WITHIN).await {
+        Ok(launched) => launched,
+        Err(Failure::Occupied) => {
+            // Something took the path after the check. Report a server that
+            // answers there rather than a bare refusal.
+            let found = tokio::time::timeout(server_start::CONFIRM_WITHIN, read_status(endpoint, background)).await;
+            return match found {
+                Ok(Ok(info)) => Ok((info, Answered::Found)),
+                _ => Err(Failure::Occupied),
+            };
+        }
+        Err(failure) => return Err(failure),
+    };
+    let _ = launched_tx.send(());
+    let deadline = Instant::now() + server_start::CONFIRM_WITHIN;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Ok(Ok(info)) = tokio::time::timeout(left, read_status(endpoint, background)).await {
+            let answered = answered_after_launch(&info, &checked.build, &launched);
+            return Ok((info, answered));
+        }
+        if Instant::now() + CONFIRM_POLL >= deadline {
+            return Err(Failure::Unconfirmed);
+        }
+        tokio::time::sleep(CONFIRM_POLL).await;
+    }
+}
+
+/// Whether the server that answered after a launch is the one it started.
+fn answered_after_launch(info: &ServerLiveInfo, build: &str, launched: &server_start::ssh::Launched) -> Answered {
+    let ours = info.running_version() == Some(build)
+        && crate::activity::parse_rfc3339(&info.status.started_at).is_some_and(|at| launched.started(at));
+    if ours { Answered::Ours } else { Answered::Other }
+}
+
+async fn read_status(endpoint: &str, background: &BackgroundExecutor) -> anyhow::Result<ServerLiveInfo> {
+    let (ctl, _events) = Control::connect_as(endpoint, "rex-gui").await?;
+    let result = read_live_info(&ctl, background).await;
+    ctl.close();
+    // Allow the close frame to flush before the runtime drops.
     tokio::time::sleep(Duration::from_millis(140)).await;
     result
 }
@@ -388,10 +454,27 @@ impl SettingsWindow {
     }
 
     /// Decides what **Start Server** offers after a status check. Only a
-    /// **No listener** result at This Computer's default socket can lead to an
+    /// **No listener** result at This Computer's default socket, or a **No
+    /// server** result for an `ssh://` host without a socket, can lead to an
     /// enabled button, and only once a qualified launcher is identified.
     /// `flights` is `Flight::finished()` when the status check began.
     fn offer_server_start(&mut self, flights: u64, cx: &mut Context<Self>) {
+        if server_start::ssh::target(&self.server.local_endpoint).is_some() {
+            let stopped = matches!(
+                self.server_state.load,
+                ServerLiveLoad::Unavailable { reason: ServerCheckFailure::NoServer, .. }
+            );
+            self.server_state.start = if stopped {
+                let endpoint = self.server.local_endpoint.clone();
+                self.identify_start_plan(flights, cx, move || {
+                    Box::pin(async move { server_start::ssh::check(&endpoint).await.map(Plan::Ssh) })
+                });
+                StartOffer::Unavailable(server_start::Unavailable::CheckingHost)
+            } else {
+                StartOffer::DEFAULT
+            };
+            return;
+        }
         let this_computer = server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).is_some();
         let stopped = matches!(
             self.server_state.load,
@@ -405,28 +488,45 @@ impl SettingsWindow {
             match server_start::precheck(&self.server.local_endpoint, &self.local_server) {
                 Err(why) => StartOffer::Unavailable(why),
                 Ok(socket) => {
-                    self.identify_server_launcher(socket, flights, cx);
+                    self.identify_start_plan(flights, cx, move || {
+                        Box::pin(async move {
+                            server_start::identify().await.map(|launcher| Plan::Local { launcher, socket })
+                        })
+                    });
                     StartOffer::Unavailable(server_start::Unavailable::Checking)
                 }
             }
         };
     }
 
-    fn identify_server_launcher(&mut self, socket: PathBuf, flights: u64, cx: &mut Context<Self>) {
+    fn identify_start_plan(
+        &mut self,
+        flights: u64,
+        cx: &mut Context<Self>,
+        identify: impl FnOnce() -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Plan, server_start::Unavailable>> + Send>,
+        > + Send
+        + 'static,
+    ) {
         let seq = self.server_state.op_seq;
         let endpoint = self.server.local_endpoint.clone();
-        let rx = run_detached(|| Box::pin(server_start::identify()), Err(server_start::Unavailable::UnknownBuild));
+        let rx = run_detached(identify, Err(server_start::Unavailable::UnknownBuild));
         cx.spawn(async move |this, cx| {
             let result = rx.await.unwrap_or(Err(server_start::Unavailable::UnknownBuild));
             let _ = this.update(cx, |sw, cx| {
                 if sw.server.local_endpoint != endpoint
                     || sw.server_state.op_seq != seq
-                    || sw.server_state.start != StartOffer::Unavailable(server_start::Unavailable::Checking)
+                    || !matches!(
+                        sw.server_state.start,
+                        StartOffer::Unavailable(
+                            server_start::Unavailable::Checking | server_start::Unavailable::CheckingHost
+                        )
+                    )
                 {
                     return;
                 }
                 sw.server_state.start = match result {
-                    Ok(launcher) => StartOffer::Ready { launcher, socket, flights },
+                    Ok(plan) => StartOffer::Ready { plan, flights },
                     Err(why) => StartOffer::Unavailable(why),
                 };
                 cx.notify();
@@ -452,13 +552,19 @@ impl SettingsWindow {
         if self.server_state.busy.is_some() {
             return;
         }
-        let StartOffer::Ready { launcher, socket, flights } = self.server_state.start.clone() else {
+        let StartOffer::Ready { plan, flights } = self.server_state.start.clone() else {
             self.modal = None;
             cx.notify();
             return;
         };
 
-        if server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).as_ref() != Some(&socket) {
+        let current = match &plan {
+            Plan::Local { socket, .. } => {
+                server_start::default_endpoint(&self.server.local_endpoint, &self.local_server).as_ref() == Some(socket)
+            }
+            Plan::Ssh(checked) => checked.is_for(&self.server.local_endpoint),
+        };
+        if !current {
             self.modal = None;
             self.server_state.start = StartOffer::Unavailable(server_start::Unavailable::NotThisComputer);
             cx.notify();
@@ -506,7 +612,16 @@ impl SettingsWindow {
             run_detached(
                 move || {
                     Box::pin(async move {
-                        let result = start_and_confirm(&launcher, &socket, &endpoint, &background, launched_tx).await;
+                        let result = match &plan {
+                            Plan::Local { launcher, socket } => {
+                                start_and_confirm(launcher, socket, &endpoint, &background, launched_tx)
+                                    .await
+                                    .map(|info| (info, Answered::Ours))
+                            }
+                            Plan::Ssh(checked) => {
+                                start_and_confirm_ssh(checked, &endpoint, &background, launched_tx).await
+                            }
+                        };
                         // The next start may begin once this one has fully finished.
                         drop(flight);
                         result
@@ -526,7 +641,7 @@ impl SettingsWindow {
         &mut self,
         endpoint: &str,
         seq: u64,
-        result: Result<ServerLiveInfo, Failure>,
+        result: Result<(ServerLiveInfo, Answered), Failure>,
         cx: &mut Context<Self>,
     ) {
         if self.server.local_endpoint != endpoint || self.server_state.op_seq != seq {
@@ -534,9 +649,21 @@ impl SettingsWindow {
         }
         self.server_state.busy = None;
         match result {
-            Ok(info) => {
+            Ok((info, answered)) => {
                 self.apply_live_server_info(info, cx);
-                self.toast("Started the Rex server", cx);
+                match answered {
+                    Answered::Ours => self.toast("Started the Rex server", cx),
+                    Answered::Found => self.server_state.last_error = Some(FOUND_SERVER.to_owned()),
+                    Answered::Other => self.server_state.last_error = Some(OTHER_SERVER.to_owned()),
+                }
+                // A window that couldn't attach to this server tries again,
+                // as its Retry does.
+                let endpoint = endpoint.to_owned();
+                cx.defer(move |cx| {
+                    for ws in crate::workspace::workspace_windows(cx) {
+                        let _ = ws.update(cx, |ws, _, cx| ws.retry_after_server_start(&endpoint, cx));
+                    }
+                });
             }
             Err(failure) => {
                 self.server_state.start = StartOffer::Failed;
@@ -547,7 +674,9 @@ impl SettingsWindow {
     }
 
     fn open_server_confirm(&mut self, action: ServerAction, window: &mut Window, cx: &mut Context<Self>) {
-        if !server::is_local(&self.server.local_endpoint) {
+        let ssh_start = action == ServerAction::Start
+            && matches!(self.server_state.start, StartOffer::Ready { plan: Plan::Ssh(_), .. });
+        if !server::is_local(&self.server.local_endpoint) && !ssh_start {
             self.toast("Server settings can only be changed on the local socket.", cx);
             return;
         }
@@ -787,9 +916,16 @@ impl SettingsWindow {
             .into_any_element();
 
         let start = &self.server_state.start;
-        let start_shown = local
-            && (matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. })
-                || matches!(start, StartOffer::Launching | StartOffer::Confirming | StartOffer::Failed));
+        let start_running = matches!(start, StartOffer::Launching | StartOffer::Confirming | StartOffer::Failed);
+        let start_shown = if server_start::ssh::target(&srv.local_endpoint).is_some() {
+            start_running
+                || matches!(
+                    self.server_state.load,
+                    ServerLiveLoad::Unavailable { reason: ServerCheckFailure::NoServer, .. }
+                )
+        } else {
+            local && (matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. }) || start_running)
+        };
         let start_ready = matches!(start, StartOffer::Ready { flights, .. } if server_start::Flight::current(*flights));
         let start_note = match start {
             StartOffer::Unavailable(why) => Some(why.message()),
@@ -1061,7 +1197,9 @@ impl SettingsWindow {
             div().flex().items_center().gap(px(6.0)).children(copy_button).child(pair_button),
             theme,
         );
-        let pairing_note = if !local {
+        let pairing_note = if !local && server_start::ssh::target(&srv.local_endpoint).is_some() {
+            "Connected to an SSH host. Apart from Start Server, server and Tailscale controls require a local socket."
+        } else if !local {
             "Connected to a remote host. Server and Tailscale controls require a local socket."
         } else if !server_running {
             "Pairing is unavailable until this app connects to the server."
@@ -1334,7 +1472,14 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let endpoint = &self.server.local_endpoint;
-        let (title, confirm_label, is_danger, message) = server_confirm_copy(action, endpoint);
+        let (title, confirm_label, is_danger, mut message) = server_confirm_copy(action, endpoint);
+        let start_plan = match &self.server_state.start {
+            StartOffer::Ready { plan, .. } if action == ServerAction::Start => Some(plan),
+            _ => None,
+        };
+        if let Some(Plan::Ssh(checked)) = start_plan {
+            message = ssh_start_message(&checked.host, &checked.socket);
+        }
 
         let mut body = div()
             .flex()
@@ -1344,11 +1489,11 @@ impl SettingsWindow {
 
         match action {
             ServerAction::Start => {
-                if let StartOffer::Ready { launcher, .. } = &self.server_state.start {
+                if let Some(plan) = start_plan {
                     body = body.child(div().text_size(px(11.5)).text_color(color(theme.muted)).child(format!(
                         "Rex {} · {}",
-                        launcher.build,
-                        launcher.path.display()
+                        plan.build(),
+                        plan.launcher_path()
                     )));
                 }
             }
@@ -1584,6 +1729,30 @@ mod listener_render_tests {
             whoami: None,
             installed: None,
         }))
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_the_checked_build_started_after_the_launch_is_ours() {
+        let launched = server_start::ssh::Launched::at(1796900000);
+        let info = |version: &str, started_at: &str| ServerLiveInfo {
+            status: ServerStatus::parse(&json!({"started_at": started_at})),
+            version: Some(rex_core::session::ServerVersion::parse(&json!({"rex_version": version}))),
+            negotiated_revision: Some(31),
+            whoami: None,
+            installed: None,
+        };
+        let after = "2026-12-10T10:53:21Z";
+        assert_eq!(answered_after_launch(&info("1.0.1", after), "1.0.1", &launched), Answered::Ours);
+        assert_eq!(answered_after_launch(&info("1.0.1", "2026-12-10T10:53:20Z"), "1.0.1", &launched), Answered::Ours);
+        for (version, started_at) in
+            [("1.0.2-snapshot.3099", after), ("", after), ("1.0.1", "2026-12-10T10:53:19Z"), ("1.0.1", "")]
+        {
+            assert_eq!(
+                answered_after_launch(&info(version, started_at), "1.0.1", &launched),
+                Answered::Other,
+                "{version} {started_at}"
+            );
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -1884,6 +2053,116 @@ exit 64
                 wait_for(app, &mut window, |sw| {
                     sw.server_state.start == StartOffer::Unavailable(Unavailable::Occupied)
                 });
+            },
+        );
+    }
+
+    /// Stands in for ssh: answers the Start Server check with `answer` from
+    /// its folder and fails like ssh for anything else, such as a forward.
+    const FAKE_SSH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+for last; do :; done
+case "$last" in
+  *version_exit*) echo "$last" >> "$dir/checks.log"; exec cat "$dir/answer" ;;
+esac
+echo 'ssh: connect to host build-01.example.invalid port 22: Connection refused' >&2
+exit 255
+"#;
+
+    fn ssh_answer(launcher_mode: &str) -> String {
+        format!(
+            "rex-start-check\nos=Linux\nuid=1001\nnow=1796900000\nruntime=/run/user/1001\n\
+             runtime_dir=directory/1001/700/42/1/2\nfolder=absent\nsocket=absent\nlistener=no\n\
+             launcher=/home/lab-alpha/.local/bin/rex\nlauncher_file=regular file/1001/{launcher_mode}/42/3/4\n\
+             kill_user_processes=no\nversion_exit=0\nversion\n\
+             {{\"rex_version\": \"1.0.1\", \"platform\": \"linux_amd64\", \"api_revision\": 31}}"
+        )
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_ssh_host_without_a_socket_offers_start_only_after_no_server() {
+        with_test_clipboard_workspace_configured(
+            module_path!(),
+            "an_ssh_host_without_a_socket_offers_start_only_after_no_server",
+            |child, home| {
+                let fake = home.join("fake");
+                std::fs::create_dir_all(&fake).unwrap();
+                std::fs::write(fake.join("ssh"), FAKE_SSH).unwrap();
+                std::fs::set_permissions(fake.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::write(fake.join("answer"), ssh_answer("755")).unwrap();
+                child.env("REX_SSH_COMMAND", fake.join("ssh"));
+            },
+            |_, app| {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap();
+                let host = "ssh://lab-alpha@build-01.example.invalid";
+                let mut window = open(app, host);
+                wait_for(app, &mut window, |sw| sw.server_state.busy.is_none());
+                let failure = |reason| ServerLiveLoad::Unavailable { reason, message: String::new() };
+                window.update(|sw, _, cx| {
+                    sw.local_server = "/var/tmp/lab-alpha/local.sock".into();
+                    for reason in [ServerCheckFailure::Unverified, ServerCheckFailure::TimedOut] {
+                        sw.server_state.load = failure(reason);
+                        sw.offer_server_start(server_start::Flight::finished(), cx);
+                        assert_eq!(sw.server_state.start, StartOffer::DEFAULT, "{reason:?}");
+                    }
+                    sw.server_state.load = failure(ServerCheckFailure::NoServer);
+                    sw.offer_server_start(server_start::Flight::finished(), cx);
+                    assert_eq!(sw.server_state.start, StartOffer::Unavailable(Unavailable::CheckingHost));
+                });
+                wait_for(app, &mut window, |sw| matches!(sw.server_state.start, StartOffer::Ready { .. }));
+                window.update(|sw, window, cx| {
+                    let StartOffer::Ready { plan: Plan::Ssh(checked), .. } = &sw.server_state.start else {
+                        panic!("{:?}", sw.server_state.start)
+                    };
+                    assert_eq!(checked.host, "build-01.example.invalid");
+                    assert_eq!(checked.socket, "/run/user/1001/rex/server.sock");
+                    assert_eq!(checked.build, "1.0.1");
+                    // Start opens its confirmation even though the endpoint isn't a Unix socket.
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, Some(Modal::ConfirmServer(ServerAction::Start)));
+                    sw.modal = None;
+                    let theme = sw.theme.clone();
+                    let _ = sw.render_server_page(&theme, cx);
+                });
+                assert_eq!(std::fs::read_to_string(home.join("fake/checks.log")).unwrap().lines().count(), 1);
+
+                // A launcher others can write to keeps the button disabled with the reason.
+                std::fs::write(home.join("fake/answer"), ssh_answer("757")).unwrap();
+                window.update(|sw, _, cx| sw.offer_server_start(server_start::Flight::finished(), cx));
+                wait_for(app, &mut window, |sw| {
+                    sw.server_state.start
+                        == StartOffer::Unavailable(Unavailable::UntrustedLauncher(server_start::Untrusted::Writable))
+                });
+
+                // An address that names a socket never offers Start.
+                window.update(|sw, window, cx| {
+                    sw.server.local_endpoint = format!("{host}/run/user/1001/rex/server.sock");
+                    sw.server_state.load = failure(ServerCheckFailure::NoServer);
+                    sw.offer_server_start(server_start::Flight::finished(), cx);
+                    assert_eq!(sw.server_state.start, StartOffer::Unavailable(Unavailable::NotThisComputer));
+                    sw.open_server_confirm(ServerAction::Start, window, cx);
+                    assert_eq!(sw.modal, None);
+                    let theme = sw.theme.clone();
+                    let _ = sw.render_server_page(&theme, cx);
+                });
+                app.run_until_parked();
+                assert_eq!(std::fs::read_to_string(home.join("fake/checks.log")).unwrap().lines().count(), 2);
+
+                // A server that answers but isn't confirmed as the one started says so.
+                window.update(|sw, _, cx| {
+                    let endpoint = sw.server.local_endpoint.clone();
+                    let seq = sw.server_state.op_seq;
+                    let info = ServerLiveInfo {
+                        status: rex_core::session::ServerStatus::parse(&json!({"started_at": "2026-12-10T10:53:19Z"})),
+                        version: None,
+                        negotiated_revision: Some(31),
+                        whoami: None,
+                        installed: None,
+                    };
+                    sw.finish_server_start(&endpoint, seq, Ok((info, Answered::Other)), cx);
+                    assert_eq!(sw.server_state.last_error.as_deref(), Some(OTHER_SERVER));
+                });
+                app.run_until_parked();
             },
         );
     }

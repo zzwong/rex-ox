@@ -787,6 +787,8 @@ impl ServerLiveInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerCheckFailure {
     NoListener,
+    /// An SSH forward worked but no Rex server answered through it.
+    NoServer,
     AccessDenied,
     TimedOut,
     Incompatible(Option<u64>),
@@ -795,6 +797,9 @@ pub enum ServerCheckFailure {
 
 impl ServerCheckFailure {
     pub fn from_error(err: &anyhow::Error) -> Self {
+        if err.downcast_ref::<rex_core::ssh::NoServer>().is_some() {
+            return Self::NoServer;
+        }
         if matches!(server::unix_connect_error_kind(err), Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused)) {
             return Self::NoListener;
         }
@@ -823,6 +828,7 @@ impl ServerLiveLoad {
             Self::Ready(_) => "Running",
             Self::Unavailable { reason, .. } => match reason {
                 ServerCheckFailure::NoListener => "No listener",
+                ServerCheckFailure::NoServer => "No server",
                 ServerCheckFailure::AccessDenied => "Access denied",
                 ServerCheckFailure::TimedOut => "Timed out",
                 ServerCheckFailure::Incompatible(_) => "Incompatible server",
@@ -836,6 +842,16 @@ impl ServerLiveLoad {
             && matches!(ssh.problem, SshProblem::ChangedHostKey | SshProblem::RevokedHostKey)
         {
             return Self::Unavailable { reason: ServerCheckFailure::Unverified, message: ssh.to_string() };
+        }
+        if let Some(none) = err.downcast_ref::<rex_core::ssh::NoServer>() {
+            // Settings > Server is where this shows, so it doesn't send the
+            // user there; Start Server's own note follows it.
+            let message = if none.at_default_socket() {
+                format!("No Rex server answered at its default socket on {}.", none.host())
+            } else {
+                none.to_string()
+            };
+            return Self::Unavailable { reason: ServerCheckFailure::NoServer, message };
         }
         let reason = ServerCheckFailure::from_error(err);
         let message = control::handshake_failure_detail(err).unwrap_or_else(|| match reason {
@@ -903,8 +919,7 @@ impl ServerCompatibility {
 pub enum StartOffer {
     Unavailable(server_start::Unavailable),
     Ready {
-        launcher: server_start::Launcher,
-        socket: PathBuf,
+        plan: server_start::Plan,
         /// `server_start::Flight::finished()` when the status check that led
         /// to this offer began.
         flights: u64,
@@ -984,6 +999,11 @@ pub fn stop_server_target(endpoint: &str, session_count: Option<u64>) -> String 
         Some(count) => format!("{path} · {count} active sessions"),
         None => format!("{path} · Session count unavailable"),
     }
+}
+
+/// The **Start Server** confirmation for an SSH host.
+pub fn ssh_start_message(host: &str, socket: &str) -> String {
+    format!("Start a Rex server on {host} at {socket}. Nothing already at that path will be replaced.")
 }
 
 /// Title, primary button label, danger/primary style, and explanation of the mutation.
@@ -2533,6 +2553,27 @@ mod tests {
         );
         assert_eq!(stop_server_target(endpoint, Some(1)), "/run/user/1000/rex/test.sock · 1 active session");
         assert_eq!(stop_server_target(endpoint, Some(2)), "/run/user/1000/rex/test.sock · 2 active sessions");
+    }
+
+    #[test]
+    fn no_server_over_ssh_has_its_own_status_and_message() {
+        let target = rex_core::ssh::SshTarget::parse("lab-alpha@build-01.example.invalid").unwrap();
+        let err = rex_core::ssh::no_server(&target, anyhow::anyhow!("handshake failed")).context("connect");
+        assert_eq!(ServerCheckFailure::from_error(&err), ServerCheckFailure::NoServer);
+        let load = ServerLiveLoad::from_error(&err);
+        assert_eq!(load.label(), "No server");
+        let ServerLiveLoad::Unavailable { message, .. } = load else { panic!("{load:?}") };
+        assert_eq!(message, "No Rex server answered at its default socket on build-01.example.invalid.");
+    }
+
+    #[test]
+    fn ssh_start_copy_names_the_host_and_socket() {
+        let message = ssh_start_message("build-01.example.invalid", "/run/user/1001/rex/server.sock");
+        assert_eq!(
+            message,
+            "Start a Rex server on build-01.example.invalid at /run/user/1001/rex/server.sock. Nothing already at that \
+             path will be replaced."
+        );
     }
 
     #[test]
