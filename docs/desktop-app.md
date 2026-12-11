@@ -421,11 +421,11 @@ sidebar. Swipe toward its edge to hide it and away from the edge to show it.
 In **Settings > Interface > Window**, **Use a gesture to toggle the sidebar**
 applies to Left and Right layouts and offers Swipe (hold Alt to scroll
 content), Alt-swipe (hold Alt to toggle the sidebar), and Off. Under
-**Settings > Interface > Gestures**, **Use trackpad gestures** is on by
-default; turn it off to disable both gestures. Spread over a pane to zoom it
-and pinch to restore it. Programs that take over terminal scrolling keep
-receiving their scroll input. On X11, the gesture requires a touchpad that
-advertises its touch or gesture capability through XInput 2.
+**Settings > Interface > Keyboard and trackpad**, **Use trackpad gestures**
+is on by default; turn it off to disable both gestures. Spread over a pane
+to zoom it and pinch to restore it. Programs that take over terminal
+scrolling keep receiving their scroll input. On X11, the gesture requires a
+touchpad that advertises its touch or gesture capability through XInput 2.
 
 To bring back the name Rex generated for a session, open **Rename Session**
 from the **Command Palette** and click **Restore Generated Name**, or select
@@ -901,6 +901,32 @@ rounds to the nearest row and moves at least one:
 ```lua
 rex.bind("ctrl+shift+k", "client.scroll.lines", { count = -1 })
 rex.bind("ctrl+shift+u", "client.scroll.pages", { count = -0.5 })
+```
+
+**Show Key Hints** (`client.key_hints.show`) shows the keys you can press
+next, and what each one runs, in the card the leader key uses. Bound to a
+single key, it lists the available first keys in the current modes. In a
+sequence, choose a key from the card to run its action or continue the
+sequence. A key that starts a longer sequence reads **More keys…**. The
+card shows even with **Show key sequence hints** off in **Settings**. A
+fresh non-modifier key press, including Tab, closes the card. A click
+outside an open popover or a keymap reload also closes it. Holding the key
+that opened it leaves it open.
+
+**Highlight Next List Row** and **Highlight Previous List Row**
+(`client.list.next`, `client.list.previous`) move the highlight in the
+**Command Palette**, **Go to Anything…**, **Change Session…** and the
+palette's pickers. They also work in the **Activity** popover's filter,
+not in the sidebar's **Activity** list. They repeat while the key is held
+and have no palette row. With **Vim motions in list search fields** on,
+under **Settings > Interface > Keyboard and trackpad**, Ctrl+J and Ctrl+K
+move the highlight in the same lists. It is off by default, and Ctrl+J and
+Ctrl+K then do nothing in those fields.
+
+```lua
+rex.bind("ctrl+b>shift+/", "client.key_hints.show")
+rex.bind("ctrl+alt+j", "client.list.next")
+rex.bind("ctrl+alt+k", "client.list.previous")
 ```
 
 `client.close` closes the focused pane, else the tab, else the window, for

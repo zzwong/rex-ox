@@ -1141,6 +1141,21 @@ fn registry() -> Vec<Entry> {
             .with_search_metadata("Keys", "mode exit leave quit all key table escape")
             .app()
             .shortcut("client.mode.exit_all"),
+        Entry::hidden(crate::hints::SHOW_KEY_HINTS, "Show Key Hints", Run::Command(Command::ShowKeyHints))
+            .with_search_metadata("Keys", "keys hints which key sequence prefix shortcuts bindings help cheat sheet")
+            .app(),
+        Entry::hidden("client.list.next", "Highlight Next List Row", Run::Command(Command::HighlightListRow(true)))
+            .repeats()
+            .with_search_metadata("Keys", "list row item next down move highlight select switcher palette vim j")
+            .app(),
+        Entry::hidden(
+            "client.list.previous",
+            "Highlight Previous List Row",
+            Run::Command(Command::HighlightListRow(false)),
+        )
+        .repeats()
+        .with_search_metadata("Keys", "list row item previous up move highlight select switcher palette vim k")
+        .app(),
         Entry {
             scope: Scope::KeyOnly,
             ..Entry::hidden(KEY_FORWARD, "Send Key to Server", Run::Forward)
@@ -1522,6 +1537,9 @@ mod tests {
         ("client.mode.enter", "Enter Mode"),
         ("client.mode.exit", "Exit Mode"),
         ("client.mode.exit_all", "Exit All Modes"),
+        ("client.list.next", "Highlight Next List Row"),
+        ("client.list.previous", "Highlight Previous List Row"),
+        ("client.key_hints.show", "Show Key Hints"),
         // Find
         ("client.find.open", "Find…"),
         ("client.find.next", "Find Next"),

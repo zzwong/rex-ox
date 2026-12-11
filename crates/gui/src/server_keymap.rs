@@ -193,6 +193,59 @@ impl ServerKeymap {
         self.modes.iter().find(|m| m.name == name)
     }
 
+    /// The keys that can follow the keys typed so far, each with the binding
+    /// [`Self::resolve`] would pick for it, searched through the modes the
+    /// same way.
+    pub fn next_keys<'a>(&'a self, state: &KeyState, performs: impl Fn(&str) -> bool) -> Vec<NextKey<'a>> {
+        let len = state.pending.len();
+        let follows = |keys: &[Chord]| keys.len() > len && state.pending.iter().zip(keys).all(|(p, k)| p.matches(k));
+        let escape = KeyPress::bare_escape();
+        // Escape that leaves the top mode or meets a block never reaches a
+        // binding further down, whichever spelling either one uses.
+        let mut escape_stops = false;
+        let mut taken: Vec<&Chord> = Vec::new();
+        let mut next = Vec::new();
+        let layers = state.modes.iter().rev().map(|entry| Some(entry.name.as_str())).chain(std::iter::once(None));
+        for (index, name) in layers.enumerate() {
+            let mode = name.and_then(|name| self.mode(name));
+            // An idle Escape the top mode neither binds nor blocks leaves that
+            // mode, so a binding for it further down never runs.
+            if index == 0 && name.is_some() && len == 0 && escape.is_bare_escape() {
+                let blocks =
+                    mode.is_some_and(|mode| mode.blocked.iter().any(|b| b.len() == 1 && escape.matches(&b[0])));
+                let binds = mode.is_some()
+                    && self.bindings.iter().any(|b| {
+                        b.mode.as_deref() == name && escape.matches(&b.keys[0]) && self.available(b, &performs)
+                    });
+                escape_stops = !blocks && !binds;
+            }
+            if name.is_some() && mode.is_none() {
+                continue;
+            }
+            for b in self.bindings.iter().filter(|b| b.mode.as_deref() == name && follows(&b.keys)) {
+                let key = &b.keys[len];
+                // Chords are compared, not presses, so a physical and a logical
+                // spelling of the same key each get a row.
+                if self.available(b, &performs) && !taken.contains(&key) && !(escape_stops && escape.matches(key)) {
+                    taken.push(key);
+                    next.push(NextKey { key, binding: b, more: b.keys.len() > len + 1 });
+                }
+            }
+            if let Some(mode) = mode {
+                if mode.exclusive {
+                    break;
+                }
+                // A blocked key never reaches the layers below.
+                let blocked = mode.blocked.iter().filter(|b| b.len() == len + 1 && follows(b)).map(|b| &b[len]);
+                for key in blocked {
+                    escape_stops |= escape.matches(key);
+                    taken.push(key);
+                }
+            }
+        }
+        next
+    }
+
     /// What a key does. `performs` says whether this client can perform a
     /// client action; any other name is the server's to run.
     pub fn resolve(&self, state: &mut KeyState, press: &KeyPress, performs: impl Fn(&str) -> bool) -> Outcome {
@@ -244,14 +297,7 @@ impl ServerKeymap {
                 };
             }
             let blocked = mode.is_some_and(|mode| mode.blocked.iter().any(|b| b.len() == len && matches_prefix(b)));
-            if index == 0
-                && entry.is_some()
-                && len == 1
-                && !blocked
-                && press.logical().is_some_and(|key| {
-                    key.logical_key() == Some("escape") && !(key.ctrl || key.alt || key.shift || key.sup)
-                })
-            {
+            if index == 0 && entry.is_some() && len == 1 && !blocked && press.is_bare_escape() {
                 state.exit();
                 return Outcome::Swallow;
             }
@@ -269,6 +315,15 @@ impl ServerKeymap {
         }
         if last_blocked { Outcome::Blocked } else { Outcome::Pass }
     }
+}
+
+/// A key that can come next, and the binding that would take it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NextKey<'a> {
+    pub key: &'a Chord,
+    pub binding: &'a Binding,
+    /// The binding waits for more keys after this one.
+    pub more: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -793,6 +848,53 @@ mod tests {
         st.enter("nav", false);
         assert_eq!(map.resolve(&mut st, &escape, performs), Outcome::Blocked);
         assert_eq!(mode_names(&st), ["resize", "nav"]);
+
+        let listed = |st: &KeyState| {
+            let esc = Chord::parse("Escape").unwrap();
+            map.next_keys(st, performs)
+                .iter()
+                .filter(|k| *k.key == esc)
+                .map(|k| k.binding.action.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(listed(&st).is_empty(), "a blocked Escape goes to the terminal");
+        st.exit_all();
+        assert_eq!(listed(&st), ["client.tab.next"]);
+        st.enter("pick", false);
+        assert_eq!(listed(&st), ["pane.zoom"]);
+        for name in ["resize", "vi", "missing"] {
+            st.enter(name, false);
+            assert!(listed(&st).is_empty(), "Escape leaves {name} instead of running the binding below");
+            st.exit();
+        }
+
+        // A press carries Escape by name and by position, so a binding for
+        // either spelling loses to leaving the mode.
+        st.exit_all();
+        map.bindings.retain(|b| b.action != "client.tab.next");
+        map.bindings.push(Binding {
+            keys: vec![key("[Escape]")],
+            action: "client.tab.previous".to_owned(),
+            args: None,
+            mode: None,
+            source: BindingSource::Other,
+        });
+        let at_escape = |st: &KeyState| {
+            map.next_keys(st, performs).iter().filter(|k| KeyPress::bare_escape().matches(k.key)).count()
+        };
+        assert_eq!(at_escape(&st), 1);
+        st.enter("resize", false);
+        assert_eq!(at_escape(&st), 0, "the physical binding never runs while Escape leaves the mode");
+        assert_eq!(map.resolve(&mut st, &KeyPress::bare_escape(), performs), Outcome::Swallow);
+        assert!(st.modes.is_empty());
+        assert_eq!(map.resolve(&mut st, &KeyPress::bare_escape(), performs), run("client.tab.previous"));
+
+        // nav blocks Escape by name; the press is blocked whichever spelling
+        // the binding below uses.
+        st.enter("nav", false);
+        assert_eq!(at_escape(&st), 0, "a blocked Escape never reaches the physical binding");
+        assert_eq!(map.resolve(&mut st, &KeyPress::bare_escape(), performs), Outcome::Blocked);
+        assert_eq!(mode_names(&st), ["nav"]);
     }
 
     #[test]
@@ -958,5 +1060,62 @@ mod tests {
         assert!(st.pending.is_empty());
         assert_eq!(map.resolve(&mut st, &b, performs), Outcome::Wait { mode: None });
         assert_eq!(map.resolve(&mut st, &logical("d"), performs), run("client.tab.new"));
+    }
+
+    fn next(map: &ServerKeymap, st: &KeyState) -> Vec<(String, String, bool)> {
+        map.next_keys(st, performs).iter().map(|n| (n.key.hint(), n.binding.action.clone(), n.more)).collect()
+    }
+
+    fn owned(rows: &[(&str, &str, bool)]) -> Vec<(String, String, bool)> {
+        rows.iter().map(|(k, a, more)| ((*k).to_owned(), (*a).to_owned(), *more)).collect()
+    }
+
+    #[test]
+    fn key_hints_list_what_can_follow_the_keys_typed() {
+        let map = ServerKeymap::parse(&json!({
+            "bindings": [
+                {"keys": ["ctrl+b", "c"], "action": "client.tab.new"},
+                {"keys": ["ctrl+b", "shift+/"], "action": "client.key_hints.show"},
+                {"keys": ["ctrl+b", "c"], "action": "pane.zoom"},
+                {"keys": ["ctrl+b", "u"], "action": "pane.unknown"},
+                {"keys": ["ctrl+b", "g", "g"], "action": "client.scroll.top"},
+                {"keys": ["ctrl+b", "g", "e"], "action": "client.scroll.bottom"},
+                {"keys": ["ctrl+a", "x"], "action": "pane.zoom"},
+            ],
+        }));
+        let mut st = KeyState::default();
+        assert_eq!(map.resolve(&mut st, &logical("ctrl+b"), performs), Outcome::Wait { mode: None });
+        // The first binding for a key wins, as when the key is pressed, and
+        // one this client can't perform is skipped.
+        assert_eq!(
+            next(&map, &st),
+            owned(&[
+                ("C", "client.tab.new", false),
+                ("Shift+/", "client.key_hints.show", false),
+                ("G", "client.scroll.top", true),
+            ]),
+        );
+        assert_eq!(map.resolve(&mut st, &logical("g"), performs), Outcome::Wait { mode: None });
+        assert_eq!(next(&map, &st), owned(&[("G", "client.scroll.top", false), ("E", "client.scroll.bottom", false)]));
+    }
+
+    #[test]
+    fn key_hints_follow_the_modes_in_effect() {
+        let map = ServerKeymap::parse(&json!({
+            "bindings": [
+                {"keys": ["h"], "action": "pane.split.right", "mode": "resize"},
+                {"keys": ["x"], "action": "client.tab.next"},
+                {"keys": ["h"], "action": "client.tab.previous"},
+                {"keys": ["n"], "action": "client.tab.new"},
+                {"keys": ["j"], "action": "pane.zoom", "mode": "vi"},
+            ],
+            "modes": [{"name": "resize", "blocked": [["x"]]}, {"name": "vi", "exclusive": true}],
+        }));
+        let mut st = KeyState::default();
+        st.enter("resize", false);
+        // The mode's own key hides the global one; a blocked key is not listed.
+        assert_eq!(next(&map, &st), owned(&[("H", "pane.split.right", false), ("N", "client.tab.new", false)]));
+        st.enter("vi", false);
+        assert_eq!(next(&map, &st), owned(&[("J", "pane.zoom", false)]));
     }
 }

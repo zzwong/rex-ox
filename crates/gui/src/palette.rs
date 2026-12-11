@@ -606,6 +606,13 @@ pub(crate) enum QuickSwitch {
     Activity,
 }
 
+/// Whether `k` is a bare Ctrl chord that **Vim motions in list search
+/// fields** gives to the list it filters, when `on`.
+pub(crate) fn vim_motion(k: &Keystroke, on: bool) -> bool {
+    let m = &k.modifiers;
+    on && m.control && !m.alt && !m.shift && !m.platform
+}
+
 impl Workspace {
     pub(crate) fn has_script_question_card(&self) -> bool {
         self.palette.as_ref().is_some_and(|p| p.prompt.is_some())
@@ -1599,6 +1606,11 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if let Some(Command::HighlightListRow(down)) = cmd {
+            self.highlight_list_row(down, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if let Some(
             cmd @ (Command::OpenPalette
             | Command::OpenSessions
@@ -1620,14 +1632,31 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        let vim = self.settings.vim_list_motions;
         let Some(p) = self.palette.as_mut() else { return };
-        if !p.list_key(k) {
+        if !p.list_key(k, vim) {
             return;
         }
         p.keyboard_pointer = Some(window.mouse_position());
         self.preview_selected(cx);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Moves the highlight in the list that is open: the palette's, in any
+    /// of its lists and pickers, **Change Session…**'s or Activity's.
+    pub fn highlight_list_row(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let by = if down { 1 } else { -1 };
+        if self.switcher_is_open() {
+            self.switcher_highlight(by, window, cx);
+        } else if let Some(p) = self.palette.as_mut() {
+            p.move_selection(by);
+            p.keyboard_pointer = Some(window.mouse_position());
+            self.preview_selected(cx);
+            cx.notify();
+        } else if self.activity_panel.is_some() {
+            self.activity_move(by, cx);
+        }
     }
 
     /// A key in the Change Keybinding step: arrows and Enter choose a key
@@ -1640,7 +1669,7 @@ impl Workspace {
         }
         if plain && matches!(k.key.as_str(), "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "tab") {
             let Some(p) = self.palette.as_mut() else { return true };
-            if p.list_key(k) {
+            if p.list_key(k, false) {
                 p.keyboard_pointer = Some(window.mouse_position());
                 cx.notify();
             }

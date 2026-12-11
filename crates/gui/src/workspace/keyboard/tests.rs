@@ -227,3 +227,271 @@ fn plain_ctrl_keys_stay_with_the_terminal() {
     assert_eq!(press("c", true, false), None);
     assert_eq!(press("pagedown", true, false), Some(Command::NextTab));
 }
+
+#[::core::prelude::v1::test]
+fn show_key_hints_lists_the_next_keys_and_keeps_the_sequence_waiting() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "show_key_hints_lists_the_next_keys_and_keeps_the_sequence_waiting",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.take_keymap(&json!({"bindings": [
+                        {"keys": ["ctrl+b", "shift+/"], "action": crate::hints::SHOW_KEY_HINTS},
+                        {"keys": ["ctrl+b", "x"], "action": "client.mode.exit_all"},
+                    ]}));
+                    let mut key = |text: &'static str, ws: &mut Workspace| {
+                        let ev = KeyDownEvent {
+                            keystroke: Keystroke::parse(text).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        let press = KeyPress::new(&ev.keystroke, None).unwrap();
+                        matches!(ws.server_key(&ev, None, Some(&press), false, window, cx), ServerKey::Taken)
+                    };
+                    assert!(key("ctrl-b", ws));
+                    assert!(ws.key_hints.is_none());
+                    assert!(key("shift-/", ws));
+                    let hints = ws.key_hints.clone().expect("the card is up");
+                    assert_eq!(hints.typed, ["Ctrl+B"]);
+                    assert_eq!(
+                        hints.keys,
+                        [
+                            ("Shift+/".to_owned(), "Show Key Hints".to_owned()),
+                            ("X".to_owned(), "Exit All Modes".to_owned()),
+                        ]
+                    );
+                    assert_eq!(ws.key_state.pending.len(), 1, "the sequence still waits for its next key");
+                    assert!(key("x", ws));
+                    assert!(ws.key_state.pending.is_empty());
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn show_key_hints_keeps_the_one_shot_mode_it_lists() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "show_key_hints_keeps_the_one_shot_mode_it_lists",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let keymap = json!({
+                        "bindings": [
+                            {"keys": ["ctrl+b"], "action": "client.mode.enter", "args": {"name": "prefix", "once": true}},
+                            {"keys": ["shift+/"], "action": crate::hints::SHOW_KEY_HINTS, "mode": "prefix"},
+                            {"keys": ["x"], "action": "client.mode.enter", "args": {"name": "next"}, "mode": "prefix"},
+                        ],
+                        "modes": [{"name": "prefix"}, {"name": "next"}],
+                    });
+                    ws.take_keymap(&keymap);
+                    let mut key = |text: &'static str, ws: &mut Workspace| {
+                        let ev = KeyDownEvent {
+                            keystroke: Keystroke::parse(text).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        let press = KeyPress::new(&ev.keystroke, None).unwrap();
+                        matches!(ws.server_key(&ev, None, Some(&press), false, window, cx), ServerKey::Taken)
+                    };
+                    let modes = |ws: &Workspace| ws.key_state.modes.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+                    assert!(key("ctrl-b", ws));
+                    assert!(key("shift-/", ws));
+                    assert_eq!(modes(ws), ["prefix"], "the one-shot mode outlasts its hints");
+                    let hints = ws.key_hints.clone().expect("the card is up");
+                    assert!(hints.keys.iter().any(|(key, what)| key == "X" && what == "Enter Mode: next"));
+                    assert!(key("x", ws), "a key the card lists still runs in the mode");
+                    assert_eq!(modes(ws), ["next"]);
+
+                    assert!(key("ctrl-b", ws));
+                    assert!(key("shift-/", ws));
+                    ws.take_keymap(&keymap);
+                    assert!(ws.key_hints.is_none(), "a new keymap takes down rows from the old one");
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn show_key_hints_closes_on_a_fresh_press_or_tab_but_not_a_repeat() {
+    use gpui_kit::{Action, PlatformInput};
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "show_key_hints_closes_on_a_fresh_press_or_tab_but_not_a_repeat",
+        |workspace, cx| {
+            let open_card = |cx: &mut App| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.take_keymap(&json!({
+                            "bindings": [
+                                {"keys": ["ctrl+b", "shift+/"], "action": crate::hints::SHOW_KEY_HINTS},
+                                {"keys": ["ctrl+b", "tab"], "action": "client.mode.enter", "args": {"name": "next"}},
+                            ],
+                            "modes": [{"name": "next"}],
+                        }));
+                        for text in ["ctrl-b", "shift-/"] {
+                            let ev = KeyDownEvent {
+                                keystroke: Keystroke::parse(text).unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            };
+                            let press = KeyPress::new(&ev.keystroke, None).unwrap();
+                            ws.server_key(&ev, None, Some(&press), false, window, cx);
+                        }
+                        assert!(ws.key_hints.is_some());
+                    })
+                    .unwrap();
+            };
+            let key_down = |text: &'static str, is_held: bool, cx: &mut App| {
+                cx.update_window(workspace.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let keystroke = Keystroke::parse(text).unwrap();
+                    window.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held, prefer_character_input: false }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            };
+            let card_up = |cx: &mut App| workspace.update(cx, |ws, _, _| ws.key_hints.is_some()).unwrap();
+
+            open_card(cx);
+            key_down("shift-/", true, cx);
+            assert!(card_up(cx), "holding the key that opened the card leaves it up");
+            key_down("shift", false, cx);
+            assert!(card_up(cx), "a modifier alone leaves it up");
+            key_down("tab", false, cx);
+            assert!(!card_up(cx), "Tab closes it like any other key");
+
+            open_card(cx);
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.dispatch_action(crate::workspace::SendTab.boxed_clone(), cx);
+            })
+            .unwrap();
+            assert!(!card_up(cx), "the Tab action closes it before any key listener runs");
+        },
+    );
+}
+
+fn send_key(workspace: WindowHandle<Workspace>, text: &'static str, cx: &mut App) {
+    use gpui_kit::PlatformInput;
+    cx.update_window(workspace.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+        let keystroke = Keystroke::parse(text).unwrap();
+        window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }),
+            cx,
+        );
+    })
+    .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn tab_from_a_terminal_completes_the_sequence_the_card_lists() {
+    use ghostty_vt::{Terminal, terminal::Options};
+
+    use crate::workspace::tests::{focused_pane_view, install_test_mirror, mark_test_attached, show_test_snapshot};
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "tab_from_a_terminal_completes_the_sequence_the_card_lists",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.take_keymap(&json!({
+                        "bindings": [
+                            {"keys": ["ctrl+b", "shift+/"], "action": crate::hints::SHOW_KEY_HINTS},
+                            {"keys": ["ctrl+b", "tab"], "action": "client.mode.enter", "args": {"name": "next"}},
+                        ],
+                        "modes": [{"name": "next"}],
+                    }));
+                    show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
+                    mark_test_attached(ws);
+                    let terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
+                    install_test_mirror(ws, "b1", rex_core::pane::Pane::for_terminal(terminal).unwrap());
+                    ws.surface.focus.focus(window, cx);
+                })
+                .unwrap();
+            send_key(workspace, "ctrl-b", cx);
+            send_key(workspace, "shift-/", cx);
+            workspace
+                .update(cx, |ws, _, _| {
+                    let hints = ws.key_hints.as_ref().expect("the card is up");
+                    assert!(hints.keys.iter().any(|(key, _)| key == "Tab"), "{:?}", hints.keys);
+                })
+                .unwrap();
+            send_key(workspace, "tab", cx);
+            workspace
+                .update(cx, |ws, _, _| {
+                    let modes = ws.key_state.modes.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+                    assert_eq!(modes, ["next"], "Tab ran the binding the card listed");
+                    assert!(ws.key_state.pending.is_empty());
+                    assert!(ws.key_hints.is_none());
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_click_or_a_mode_change_closes_the_card() {
+    use gpui_kit::{MouseButton, MouseDownEvent, PlatformInput};
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "a_click_or_a_mode_change_closes_the_card",
+        |workspace, cx| {
+            let card = || crate::hints::KeyHints {
+                at: std::time::Instant::now(),
+                typed: Vec::new(),
+                keys: vec![("X".to_owned(), "Enter Mode: next".to_owned())],
+            };
+            workspace
+                .update(cx, |ws, _, _| {
+                    ws.settings.toolbar_behavior = crate::settings::ToolbarBehavior::AlwaysShow;
+                    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    ws.motion = crate::motion::Style::Off;
+                })
+                .unwrap();
+            // Empty space in the sidebar's top row takes a right-click for the
+            // toolbar menu and stops it there; try a few places along it.
+            let mut found = false;
+            'grid: for y in [4., 10., 20., 30., 40.] {
+                for x in [10., 30., 60., 120., 200., 400.] {
+                    workspace.update(cx, |ws, _, _| ws.key_hints = Some(card())).unwrap();
+                    cx.update_window(workspace.into(), |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Right,
+                                position: gpui_kit::point(gpui_kit::px(x), gpui_kit::px(y)),
+                                modifiers: Default::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                    let (menu, card_up) =
+                        workspace.update(cx, |ws, _, _| (ws.surface.menu.is_some(), ws.key_hints.is_some())).unwrap();
+                    if menu {
+                        assert!(!card_up, "a right-click on the toolbar closes the card");
+                        found = true;
+                        break 'grid;
+                    }
+                }
+            }
+            assert!(found, "no press reached the toolbar's empty space");
+            workspace
+                .update(cx, |ws, _, _| {
+                    ws.key_hints = Some(card());
+                    ws.mode_action(crate::actions::MODE_ENTER, Some(&json!({"name": "next"})));
+                    assert!(ws.key_hints.is_none(), "rows from the old modes go");
+                })
+                .unwrap();
+        },
+    );
+}

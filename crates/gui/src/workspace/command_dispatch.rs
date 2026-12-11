@@ -58,6 +58,10 @@ pub enum Command {
     LessOpaque,
     /// Show the keys that can follow, and take the next one.
     Leader,
+    /// Show the keys that can follow the server keymap's keys typed so far.
+    ShowKeyHints,
+    /// Move the highlight in the open list one row down, or up.
+    HighlightListRow(bool),
     ChooseTheme,
     ApplyNamedTheme(String),
     Find,
@@ -543,6 +547,7 @@ impl Workspace {
             Command::Leader => {
                 let at = Instant::now();
                 self.leader = Some(at);
+                self.key_hints = None;
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(LEADER_WAIT).await;
                     let _ = this.update(cx, |ws, cx| {
@@ -555,6 +560,8 @@ impl Workspace {
                 .detach();
                 cx.notify();
             }
+            Command::ShowKeyHints => self.show_key_hints(cx),
+            Command::HighlightListRow(down) => self.highlight_list_row(down, window, cx),
             other => self.command(other, cx),
         }
     }
@@ -565,6 +572,7 @@ impl Workspace {
         }
         use crate::anything::Aim;
         self.leader = None;
+        self.key_hints = None;
         // These commands derive a mutation from the stage's pane or tab. Don't
         // capture that address until the same fence used for typing clears.
         if self.main_window_input_pending()
@@ -811,6 +819,8 @@ impl Workspace {
             | Command::MoreOpaque
             | Command::LessOpaque
             | Command::Leader
+            | Command::ShowKeyHints
+            | Command::HighlightListRow(_)
             | Command::ChooseTheme
             | Command::ApplyNamedTheme(_)
             | Command::MovePaneToTab

@@ -1507,6 +1507,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "toolbar_behavior",
     "toolbar_layout",
     "trackpad_gestures",
+    "vim_list_motions",
     "working_rule",
 ];
 
@@ -1608,6 +1609,9 @@ pub struct Settings {
     /// or the sidebar's title row.
     pub show_back_forward_buttons: bool,
     pub trackpad_gestures: bool,
+    /// Ctrl+J and Ctrl+K move the highlight in the palette's lists, Change
+    /// Session and Activity, rather than reaching the search field.
+    pub vim_list_motions: bool,
     /// A launch that names no server and no session opens the host and
     /// session last on screen.
     pub reopen_last_session: bool,
@@ -1750,6 +1754,7 @@ impl Default for Settings {
             preserve_sidebar_width: true,
             show_back_forward_buttons: false,
             trackpad_gestures: true,
+            vim_list_motions: false,
             reopen_last_session: true,
 
             startup_command: String::new(),
@@ -1908,6 +1913,7 @@ impl Settings {
         s.preserve_sidebar_width = v["preserve_sidebar_width"].as_bool().unwrap_or(s.preserve_sidebar_width);
         s.show_back_forward_buttons = v["show_back_forward_buttons"].as_bool().unwrap_or(s.show_back_forward_buttons);
         s.trackpad_gestures = v["trackpad_gestures"].as_bool().unwrap_or(s.trackpad_gestures);
+        s.vim_list_motions = v["vim_list_motions"].as_bool().unwrap_or(s.vim_list_motions);
         s.reopen_last_session = v["reopen_last_session"].as_bool().unwrap_or(s.reopen_last_session);
 
         if let Some(value) = v.get("startup_command") {

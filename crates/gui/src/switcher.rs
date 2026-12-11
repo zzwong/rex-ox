@@ -134,7 +134,8 @@ impl Workspace {
                     cx.stop_propagation();
                     return;
                 }
-                ws.switcher_key(&event.keystroke, gpui_linux::last_key_held(), window, cx);
+                let physical = crate::keys::current_physical();
+                ws.switcher_key(&event.keystroke, physical, gpui_linux::last_key_held(), window, cx);
             }
         });
         let key_subscription = cx.intercept_keystrokes(key_subscription);
@@ -574,7 +575,14 @@ impl Workspace {
         }
     }
 
-    fn switcher_key(&mut self, k: &Keystroke, held: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn switcher_key(
+        &mut self,
+        k: &Keystroke,
+        physical: Option<crate::keys::Physical>,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(s) = self.switcher.as_ref().filter(|s| !s.reveal.closing) else { return };
         match s.shortcuts.dispatch(k) {
             NumberedKey::Select(key) => {
@@ -590,7 +598,7 @@ impl Workspace {
             }
             NumberedKey::Unbound => {}
         }
-        match self.keys.lookup(k) {
+        match switcher_shortcut(k, physical, &self.keys) {
             Some(
                 cmd @ (Command::NewSession | Command::OpenSessions | Command::OpenPalette | Command::OpenAnything),
             ) if held && !crate::commands::repeats(&cmd) => {}
@@ -602,6 +610,7 @@ impl Workspace {
                     self.activate_picker_entry(entry, PickerSurface::Popover, window, cx);
                 }
             }
+            Some(Command::HighlightListRow(down)) => self.switcher_highlight(if down { 1 } else { -1 }, window, cx),
             Some(cmd @ (Command::OpenSessions | Command::OpenPalette | Command::OpenAnything)) => {
                 self.close_switcher(window, cx);
                 if cmd != Command::OpenSessions {
@@ -627,6 +636,8 @@ impl Workspace {
             "up" => (-1, true),
             "n" if k.modifiers.control => (1, true),
             "p" if k.modifiers.control => (-1, true),
+            "j" if crate::palette::vim_motion(k, self.settings.vim_list_motions) => (1, true),
+            "k" if crate::palette::vim_motion(k, self.settings.vim_list_motions) => (-1, true),
             "pagedown" => (6, false),
             "pageup" => (-6, false),
             _ => return,
@@ -636,6 +647,15 @@ impl Workspace {
         }
         self.switcher_move_by(by, wrap, cx);
         cx.stop_propagation();
+    }
+
+    /// Moves the highlight from the keyboard, so the pointer resting over a
+    /// row doesn't take it back.
+    pub fn switcher_highlight(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = self.switcher.as_mut() {
+            s.keyboard_pointer = Some(window.mouse_position());
+        }
+        self.switcher_move(by, cx);
     }
 
     pub fn switcher_move(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -652,8 +672,61 @@ impl Workspace {
         cx.notify();
     }
 }
+/// The list row actions follow the binding that wins the press, physical or
+/// logical, as they do in the palette; the switcher's other keys keep their
+/// logical lookup.
+fn switcher_shortcut(
+    k: &Keystroke,
+    physical: Option<crate::keys::Physical>,
+    keys: &crate::keybind::Keymap,
+) -> Option<Command> {
+    match (crate::workspace::shortcut_with_physical(k, physical, keys), keys.lookup(k)) {
+        (Some(cmd @ Command::HighlightListRow(_)), _) => Some(cmd),
+        (_, Some(Command::HighlightListRow(_))) => None,
+        (_, logical) => logical,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn list_row_bindings_reach_the_switcher_by_physical_or_logical_key() {
+        use gpui_kit::{Keystroke, Modifiers};
+        use serde_json::json;
+
+        use crate::{keybind::Keymap, server_keymap::ServerKeymap, workspace::Command};
+        let map = ServerKeymap::parse(&json!({"bindings": [
+            {"keys": ["ctrl+alt+[KeyJ]"], "action": "client.list.next"},
+            {"keys": ["ctrl+alt+k"], "action": "client.list.previous"},
+            {"keys": ["ctrl+z"], "action": "client.palette.toggle"},
+        ]}));
+        let keys = Keymap::from_server(&map, &crate::actions::ClientActions::new());
+        let stroke = |key: &str| Keystroke {
+            modifiers: Modifiers { control: true, alt: true, ..Modifiers::default() },
+            key: key.into(),
+            key_char: None,
+        };
+        let on_key_j = Some(crate::keys::test_physical("key_j", false, Some('x')));
+        assert_eq!(super::switcher_shortcut(&stroke("x"), on_key_j, &keys), Some(Command::HighlightListRow(true)));
+        assert_eq!(super::switcher_shortcut(&stroke("x"), None, &keys), None);
+        assert_eq!(super::switcher_shortcut(&stroke("k"), None, &keys), Some(Command::HighlightListRow(false)));
+        let ctrl_z = Keystroke { modifiers: Modifiers { control: true, ..Modifiers::default() }, ..stroke("z") };
+        assert_eq!(super::switcher_shortcut(&ctrl_z, None, &keys), Some(Command::OpenPalette));
+
+        let shadowed = ServerKeymap::parse(&json!({"bindings": [
+            {"keys": ["ctrl+alt+[KeyX]"], "action": "client.tab.new"},
+            {"keys": ["ctrl+alt+j"], "action": "client.list.next"},
+        ]}));
+        let keys = Keymap::from_server(&shadowed, &crate::actions::ClientActions::new());
+        let j_on_key_x = Some(crate::keys::test_physical("key_x", false, Some('j')));
+        assert_eq!(
+            super::switcher_shortcut(&stroke("j"), j_on_key_x, &keys),
+            None,
+            "the earlier physical binding wins, so the shadowed list action doesn't run"
+        );
+        assert_eq!(super::switcher_shortcut(&stroke("j"), None, &keys), Some(Command::HighlightListRow(true)));
+    }
+
     use super::{Entry, HostSnapshot, HostState, IconName, SessionEntry};
 
     pub(super) fn entry(id: &str, label: &str) -> SessionEntry {

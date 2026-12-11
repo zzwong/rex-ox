@@ -554,6 +554,12 @@ impl Workspace {
 
     fn activity_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
+        let shortcut = shortcut_with_physical(k, keys::current_physical(), &self.keys);
+        if let Some(Command::HighlightListRow(down)) = shortcut {
+            self.activity_move(if down { 1 } else { -1 }, cx);
+            cx.stop_propagation();
+            return;
+        }
         // The filter owns the keys, including shortcuts that leave it open.
         if let Some(cmd) = activity_shortcut(k, keys::current_physical(), &self.keys, true) {
             if !matches!(cmd, Command::DismissNotice | Command::ShowActivity) {
@@ -571,6 +577,8 @@ impl Workspace {
             }
             "down" => 1,
             "up" => -1,
+            "j" if crate::palette::vim_motion(k, self.settings.vim_list_motions) => 1,
+            "k" if crate::palette::vim_motion(k, self.settings.vim_list_motions) => -1,
             _ => return,
         };
         self.activity_move(by, cx);
@@ -1211,6 +1219,40 @@ mod tests {
             cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
             assert!(scroll.offset().y < px(0.0));
             assert!(workspace.update(cx, |ws, _, _| ws.activity_open()).unwrap());
+        });
+    }
+
+    #[test]
+    fn enter_bound_to_a_list_row_action_moves_the_filter_highlight_without_accepting() {
+        let name = "enter_bound_to_a_list_row_action_moves_the_filter_highlight_without_accepting";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            cx.update(|_, cx| crate::workspace::bind_keys(cx));
+            open_popover(workspace, cx);
+            let start = workspace
+                .update(cx, |ws, window, cx| {
+                    let map = ServerKeymap::parse(&json!({"bindings": [
+                        {"keys": ["enter"], "action": "client.list.next"},
+                    ]}));
+                    ws.keys = Keymap::from_server(&map, &ws.actions);
+                    let panel = ws.activity_panel.as_ref().unwrap();
+                    assert!(
+                        gpui_kit::Focusable::focus_handle(panel.filter.read(cx), cx).is_focused(window),
+                        "the filter has focus"
+                    );
+                    panel.selected
+                })
+                .unwrap();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            });
+            workspace
+                .update(cx, |ws, _, _| {
+                    let panel = ws.activity_panel.as_ref().filter(|p| !p.reveal.closing);
+                    let panel = panel.expect("Enter moved the highlight instead of opening the row");
+                    assert_eq!(panel.selected, start + 1);
+                })
+                .unwrap();
         });
     }
 

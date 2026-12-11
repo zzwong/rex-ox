@@ -304,6 +304,22 @@ impl KeyPress {
         self.logical.as_ref()
     }
 
+    /// Escape with no modifiers, by name and by position, as a keyboard
+    /// reports it.
+    pub fn bare_escape() -> Self {
+        Self {
+            logical: Chord::parse("Escape"),
+            physical: Some(Chord::from_physical("escape", false, &Modifiers::default())),
+        }
+    }
+
+    /// With nothing typed, a bare Escape leaves the top mode unless that mode
+    /// binds or blocks it.
+    pub fn is_bare_escape(&self) -> bool {
+        self.logical()
+            .is_some_and(|key| key.logical_key() == Some("escape") && !(key.ctrl || key.alt || key.shift || key.sup))
+    }
+
     fn candidates(&self) -> impl Iterator<Item = &Chord> {
         self.logical.iter().chain(self.physical.iter())
     }

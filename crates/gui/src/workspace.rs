@@ -588,6 +588,8 @@ pub struct Workspace {
     pub renamed: Option<(String, Instant)>,
     /// When the leader key was pressed; the next key picks a command.
     pub leader: Option<Instant>,
+    /// The card **Show Key Hints** raised, until the next key or click.
+    pub key_hints: Option<crate::hints::KeyHints>,
     pub activity: crate::activity::Activity,
     /// A finish or failure in each tab not yet looked at. Rex drops a
     /// command's records once the shell's prompt is back, so the badge
@@ -655,6 +657,7 @@ pub struct Workspace {
     pub activity_grouping: crate::activity::Grouping,
     pub tab_menu: Option<crate::tab_menu::TabMenu>,
     _tab_menu_keys: Subscription,
+    _list_row_keys: Subscription,
     pub settings_window: Option<WindowHandle<crate::settings_window::SettingsWindow>>,
     /// The server's own version, read once the connection is up.
     pub server_version: Option<rex_core::session::ServerVersion>,
@@ -1372,6 +1375,7 @@ impl Workspace {
             focus_navigation: Default::default(),
             renamed: None,
             leader: None,
+            key_hints: None,
             activity: Default::default(),
             outcomes: HashMap::new(),
             session_outcomes: HashMap::new(),
@@ -1421,6 +1425,7 @@ impl Workspace {
             activity_grouping: Default::default(),
             tab_menu: None,
             _tab_menu_keys: Self::intercept_tab_menu_keys(window, cx),
+            _list_row_keys: Self::intercept_list_row_keys(window, cx),
             settings_window: None,
             server_version: None,
             onboarding_steps: HashMap::new(),

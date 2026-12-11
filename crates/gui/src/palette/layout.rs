@@ -102,8 +102,10 @@ impl Palette {
 
     /// Keys that move through the list. False for anything else, which is
     /// the field's.
-    pub(super) fn list_key(&mut self, k: &Keystroke) -> bool {
+    /// With `vim`, Ctrl+J and Ctrl+K move the highlight as well.
+    pub(super) fn list_key(&mut self, k: &Keystroke, vim: bool) -> bool {
         let ctrl = k.modifiers.control;
+        let vim = super::vim_motion(k, vim);
         match k.key.as_str() {
             "down" => self.move_selection(1),
             "up" => self.move_selection(-1),
@@ -119,6 +121,8 @@ impl Palette {
             "pageup" | "pagedown" => self.move_page(k.key == "pagedown"),
             "n" if ctrl => self.move_selection(1),
             "p" if ctrl => self.move_selection(-1),
+            "j" if vim => self.move_selection(1),
+            "k" if vim => self.move_selection(-1),
             "tab" => self.move_selection(if k.modifiers.shift { -1 } else { 1 }),
             _ => return false,
         }

@@ -44,6 +44,7 @@ use crate::{
 };
 
 const STARTUP_COMMAND_APPLY: &str = "term-startup-command-apply";
+const VIM_LIST_MOTIONS_HELP: &str = "Ctrl+J and Ctrl+K move the highlight in the Command Palette, its pickers, Go to Anything, Change Session and the Activity filter.";
 
 fn tab_icon_preview(theme: &Theme, data: &Settings, step: Pixels) -> AnyElement {
     let git = Some(TabMark::Known(Program::Git));
@@ -599,9 +600,26 @@ impl SettingsWindow {
             col = col.child(kit::section_heading("Window", true, theme)).child(kit::card(theme, window_rows));
         }
 
-        col = col.child(kit::section_heading("Gestures", true, theme)).child(kit::card(
+        col = col.child(kit::section_heading("Keyboard and trackpad", true, theme)).child(kit::card(
             theme,
             vec![
+                self.row(
+                    "Vim motions in list search fields",
+                    Some(VIM_LIST_MOTIONS_HELP),
+                    self.toggle_switch(
+                        "if-vim-list-motions",
+                        "Vim motions in list search fields",
+                        self.data.vim_list_motions,
+                        theme,
+                        cx,
+                        cx.listener(|sw, _, _, cx| {
+                            sw.data.vim_list_motions = !sw.data.vim_list_motions;
+                            sw.save_and_notify(cx);
+                        }),
+                    ),
+                    theme,
+                )
+                .into_any_element(),
                 self.row(
                     "Use trackpad gestures",
                     Some("Swipe to toggle the sidebar, spread two fingers to zoom a pane, and pinch to restore it."),

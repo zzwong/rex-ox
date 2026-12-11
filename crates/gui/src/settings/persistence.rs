@@ -514,6 +514,12 @@ impl Settings {
         );
         set_or_remove(
             map,
+            "vim_list_motions",
+            self.vim_list_motions != def.vim_list_motions,
+            json!(self.vim_list_motions),
+        );
+        set_or_remove(
+            map,
             "reopen_last_session",
             self.reopen_last_session != def.reopen_last_session,
             json!(self.reopen_last_session),
