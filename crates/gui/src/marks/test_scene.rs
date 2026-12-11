@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     DevicePixels, HeadlessAppContext, HeadlessAtlas, MonochromeSprite, NoopTextSystem, PlatformAtlas,
-    PlatformHeadlessRenderer, PolychromeSprite, PrimitiveBatch, Quad, Scene, Size, Window,
+    PlatformHeadlessRenderer, PlatformTextSystem, PolychromeSprite, PrimitiveBatch, Quad, Scene, Size, Window,
 };
 
 pub(crate) struct PaintedScene {
@@ -17,8 +17,12 @@ pub(crate) struct SceneProbe(Rc<Cell<Option<PaintedScene>>>);
 
 impl SceneProbe {
     pub(crate) fn app(&self) -> HeadlessAppContext {
+        self.app_with_text_system(Arc::new(NoopTextSystem))
+    }
+
+    pub(crate) fn app_with_text_system(&self, text: Arc<dyn PlatformTextSystem>) -> HeadlessAppContext {
         let probe = self.clone();
-        HeadlessAppContext::with_platform(Arc::new(NoopTextSystem), Arc::new(crate::icons::AppIcons), move || {
+        HeadlessAppContext::with_platform(text, Arc::new(crate::icons::AppIcons), move || {
             Ok(Some(Box::new(Renderer { atlas: Arc::default(), probe: probe.clone() })))
         })
     }

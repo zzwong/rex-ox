@@ -858,23 +858,23 @@ fn row(
             dots
         }))
         .child(title)
-        .children(
-            item.detail
-                .clone()
-                .map(|d| div().text_size(px(12.0)).text_color(soft(theme.faint, 0.7)).truncate().child(d)),
-        )
-        .child(div().flex_1())
+        // The detail fills the spacer's remaining width instead of competing with the title.
+        .child(div().flex_1().min_w_0().when_some(item.detail.as_deref(), |d, detail| {
+            d.text_size(px(12.0)).text_color(soft(theme.faint, 0.7)).truncate().child(detail.to_owned())
+        }))
         .children(unavailable.filter(|_| reason_line.is_none()).or(item.tail.as_deref()).map(|t| {
             let size = if unavailable.is_some() { 11.0 } else { 12.0 };
             div().text_size(px(size)).text_color(soft(theme.muted, 0.8)).child(t.to_owned())
         }))
         .children(place.and_then(|p| crate::anything::trail(p, lit, theme, look)))
-        .children(
-            item.keys
-                .as_deref()
-                .filter(|_| unavailable.is_none())
-                .map(|k| div().text_size(px(12.0)).text_color(soft(theme.muted, 0.8)).child(k.to_owned())),
-        )
+        .children(item.keys.as_deref().filter(|_| unavailable.is_none()).map(|k| {
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(12.0))
+                .text_color(soft(theme.muted, 0.8))
+                .child(k.to_owned())
+        }))
         .when(item.current, |d| d.child(compact(IconName::Check).text_color(soft(theme.text, 1.0))))
         .when(item.action.opens_step(), |d| d.child(compact(IconName::ChevronRight).text_color(soft(theme.muted, 0.9))))
 }
@@ -914,28 +914,28 @@ fn glyph(g: Glyph, lit: bool, theme: &Theme) -> impl IntoElement {
 fn highlighted(title: &str, m: &Match, theme: &Theme, lit: bool) -> impl IntoElement {
     let base = if lit { theme.on_accent() } else { color(theme.text) };
     let hit_color = if lit { theme.on_accent() } else { color(theme.accent) };
-    let mut runs = Vec::new();
-    let mut run = String::new();
-    let mut on = false;
-    for (i, ch) in title.chars().enumerate() {
-        let hit = m.positions.contains(&i);
-        if hit != on && !run.is_empty() {
-            runs.push((std::mem::take(&mut run), on));
+    let hit = HighlightStyle { color: Some(hit_color), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+    let mut ranges: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    for (i, (start, ch)) in title.char_indices().enumerate() {
+        if !m.positions.contains(&i) {
+            continue;
         }
-        on = hit;
-        run.push(ch);
+        let end = start + ch.len_utf8();
+        if let Some((range, _)) = ranges.last_mut()
+            && range.end == start
+        {
+            range.end = end;
+        } else {
+            ranges.push((start..end, hit));
+        }
     }
-    if !run.is_empty() {
-        runs.push((run, on));
-    }
-    div().flex().flex_row().min_w_0().whitespace_nowrap().font_weight(FontWeight::MEDIUM).children(
-        runs.into_iter().map(move |(text, hit)| {
-            div()
-                .text_color(if hit { hit_color } else { base })
-                .when(hit, |d| d.font_weight(FontWeight::BOLD))
-                .child(text)
-        }),
-    )
+    // Shape one line so the ellipsis applies to the title, not to each highlighted run.
+    div()
+        .min_w_0()
+        .truncate()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(base)
+        .child(StyledText::new(title.to_owned()).with_highlights(ranges))
 }
 
 #[cfg(test)]

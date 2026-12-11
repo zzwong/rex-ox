@@ -32,6 +32,7 @@ development before that launch.
 
 ### Fixed
 
+- Palette row titles no longer overlap their details, including **Stop Forwarding** in **Forward Port…**. The detail shortens first, and titles that still don't fit end in an ellipsis.
 - Rex Ox follows the desktop's **Reduced Motion** preference and GNOME's separate animations switch without restarting.
 
 ## [1.3.1] - 2026-12-10
