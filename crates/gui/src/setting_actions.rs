@@ -1420,7 +1420,7 @@ pub static DECLS: &[Decl] = &[
                 settings.new_session_default_folder = parse_new_session_default_folder(folder)?.to_owned();
                 Ok(())
             },
-            empty: "Home directory",
+            empty: crate::settings::SERVER_DEFAULT_FOLDER_LABEL,
             filled: "Custom folder",
             set_title: "Set Folder",
             required: true,

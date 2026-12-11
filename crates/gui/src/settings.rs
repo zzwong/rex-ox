@@ -1362,6 +1362,8 @@ pub const OPACITY: std::ops::RangeInclusive<f32> = 0.3..=1.0;
 pub const TAB_ICON_LIMIT: u8 = 5;
 const VERTICAL_TAB_ICON_LIMIT: u8 = 3;
 
+pub(crate) const SERVER_DEFAULT_FOLDER_LABEL: &str = "Server default";
+
 /// Normalize the saved text without expanding `~` or checking the filesystem.
 pub(crate) fn parse_new_session_default_folder(input: &str) -> Result<&str, &'static str> {
     if input.contains('\0') {
@@ -1607,7 +1609,7 @@ pub struct Settings {
     // Terminal (+ Advanced Font subpage)
     /// Editable executable and arguments for new local terminals; empty uses the default shell.
     pub startup_command: String,
-    /// Working directory for new local sessions; empty uses the server default.
+    /// Working directory for new local sessions; empty uses the server's default folder.
     pub new_session_default_folder: String,
     pub font_style: FontStyle,
     /// An installed face of `font_family`, which draws the terminal when it

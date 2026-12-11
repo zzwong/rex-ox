@@ -1,9 +1,6 @@
-use std::path::Path;
-
 use serde_json::json;
 
 use super::{oldest_session, startup_argv_for};
-use crate::settings::expand_home_path;
 use crate::workspace::{
     Command, Msg, Ordered,
     tests::{
@@ -88,17 +85,6 @@ fn startup_command_is_selected_by_destination_not_socket_transport() {
     }
     assert_eq!(startup_argv_for(local, local, "  "), None);
     assert_eq!(startup_argv_for(local, local, "'"), None);
-}
-
-#[::core::prelude::v1::test]
-fn expands_only_a_leading_home_directory_marker() {
-    let home = Some(Path::new("/lab/home"));
-    for (value, expected) in [("~", "/lab/home"), ("~//Lab Alpha", "/lab/home/Lab Alpha"), ("/lab/~", "/lab/~")] {
-        assert_eq!(expand_home_path(value, home).as_deref(), Some(Path::new(expected)));
-    }
-    for value in ["~/Lab Alpha", "~other", "project"] {
-        assert_eq!(expand_home_path(value, None), None);
-    }
 }
 
 #[::core::prelude::v1::test]

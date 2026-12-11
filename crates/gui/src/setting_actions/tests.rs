@@ -579,7 +579,7 @@ fn new_session_default_folder_action_is_refused_by_remote_control() {
     let payload = json!({"action": NEW_SESSION_DEFAULT_FOLDER_ACTION, "args": {"value": "~/Lab Projects"}});
     assert_eq!(
         check(&payload, &shown, &crate::actions::ClientActions::new(), true),
-        Err(Refusal::new(Code::Refused, "Change Default folder from the workspace or Settings."))
+        Err(Refusal::new(Code::Refused, "Change New Session Default Folder from the workspace or Settings."))
     );
 }
 
@@ -659,11 +659,25 @@ fn startup_command_action_validates_before_mutating_and_does_not_echo_values() {
     let error = decl.apply(&mut settings, Some(&bad_value)).unwrap_err();
     assert!(!error.contains("private argument"));
     assert_eq!(settings.startup_command, command);
-    let wrong_type = json!(["private argument"]);
-    assert!(!decl.apply(&mut settings, Some(&wrong_type)).unwrap_err().contains("private argument"));
+    assert_eq!(
+        decl.apply(&mut settings, Some(&json!(["private argument"]))).unwrap_err(),
+        "Startup Command needs a text value"
+    );
+    assert_eq!(settings.startup_command, command);
     decl.apply(&mut settings, Some(&json!(" \t"))).unwrap();
     assert!(settings.startup_command.is_empty());
     assert_eq!(decl.state(&settings), "Default login shell");
+}
+
+#[::core::prelude::v1::test]
+fn startup_command_action_rejects_objects_without_clearing_the_command() {
+    let decl = find(STARTUP_COMMAND_ACTION).unwrap();
+    let before = Settings { startup_command: "echo 'lab alpha'".to_owned(), ..Settings::default() };
+    let mut settings = before.clone();
+    for object in [json!({}), json!({"command": "echo 'lab beta'"})] {
+        assert_eq!(decl.apply(&mut settings, Some(&object)).unwrap_err(), "Startup Command needs a text value");
+        assert_eq!(settings, before);
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -685,6 +699,7 @@ fn new_session_default_folder_action_validates_before_mutating() {
     assert!(decl.typed("/lab\n").unwrap().is_empty());
     decl.apply(&mut settings, Some(&json!(" \t"))).unwrap();
     assert_eq!(settings, Settings::default());
+    assert_eq!(decl.state(&settings), "Server default");
 }
 
 #[::core::prelude::v1::test]

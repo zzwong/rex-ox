@@ -407,9 +407,9 @@ pub(super) async fn resolve_new_session_folder(folder: Option<&str>) -> (Option<
     } else {
         None
     };
-    let notice = cwd
-        .is_none()
-        .then(|| format!("Default folder “{folder}” isn’t available. The session starts in your home folder."));
+    let notice = cwd.is_none().then(|| {
+        format!("Default folder “{folder}” isn’t available. The session starts in the server's default folder.")
+    });
     (cwd, notice)
 }
 

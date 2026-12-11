@@ -850,6 +850,17 @@ fn new_session_default_folder_normalizes_only_supported_paths() {
 }
 
 #[test]
+fn expands_only_a_leading_home_directory_marker() {
+    let home = Some(Path::new("/lab/home"));
+    for (value, expected) in [("~", "/lab/home"), ("~//Lab Alpha", "/lab/home/Lab Alpha"), ("/lab/~", "/lab/~")] {
+        assert_eq!(expand_home_path(value, home).as_deref(), Some(Path::new(expected)));
+    }
+    for value in ["~/Lab Alpha", "~other", "project"] {
+        assert_eq!(expand_home_path(value, None), None);
+    }
+}
+
+#[test]
 fn settings_ignore_an_invalid_new_session_default_folder_without_dropping_other_settings() {
     assert!(Settings::parse("{}").new_session_default_folder.is_empty());
     for value in [json!("relative"), json!("/lab\0"), json!("/lab\ndata"), json!(["/lab"]), Value::Null] {

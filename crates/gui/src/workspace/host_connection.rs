@@ -35,6 +35,9 @@ pub fn host_switch_error_toast(host_name: &str, error: &rex_core::session::HostS
         rex_core::session::HostSwitchError::Connect(err) => {
             format!("Could not connect to {host_name}: {}", err.label())
         }
+        rex_core::session::HostSwitchError::FolderCheckTimedOut => {
+            "The default folder check timed out. No session was created.".into()
+        }
         rex_core::session::HostSwitchError::CreateFailed => format!("Could not create session on {host_name}"),
         rex_core::session::HostSwitchError::CreateUnconfirmed => {
             format!("{host_name} did not confirm the new session (outcome unknown)")

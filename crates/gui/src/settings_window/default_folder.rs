@@ -22,8 +22,8 @@ use crate::{
 };
 
 pub(super) const DEFAULT_FOLDER_BUTTON: &str = "term-default-folder";
-pub(super) const DEFAULT_FOLDER_CAPTION: &str = "New tabs and splits start in the source pane's folder. A folder that \
-    doesn't exist on a host, such as a remote one, falls back to that host's home folder.";
+pub(super) const DEFAULT_FOLDER_CAPTION: &str =
+    "Applies to new sessions on This Computer. New tabs and splits start in the source pane's folder.";
 const HOME: &str = "default-folder-home";
 const CANCEL: &str = "default-folder-cancel";
 const APPLY: &str = "default-folder-apply";
@@ -67,15 +67,19 @@ fn list_folders(draft: &str, home: Option<&Path>) -> Vec<Folder> {
         .take(MAX_ENTRIES_TO_SCAN)
         .filter_map(Result::ok)
         .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if name.starts_with('.') {
+                return None;
+            }
             let path = entry.path();
             if !path.is_dir() {
                 return None;
             }
-            Some(Folder { name: entry.file_name().into_string().ok()?, path: display_path(&path)? })
+            Some((name.to_lowercase(), Folder { name, path: display_path(&path)? }))
         })
         .collect();
-    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    parent.into_iter().chain(entries.into_iter().take(MAX_FOLDERS)).collect()
+    entries.sort_unstable_by(|(a_key, a), (b_key, b)| (a_key, &a.name).cmp(&(b_key, &b.name)));
+    parent.into_iter().chain(entries.into_iter().take(MAX_FOLDERS).map(|(_, folder)| folder)).collect()
 }
 
 fn folder_row(index: usize) -> ElementId {
@@ -310,6 +314,24 @@ mod tests {
         std::fs::write(projects.join("notes.txt"), "Fixture").unwrap();
         let rows = list_folders("~/Lab Projects", Some(home.path()));
         assert_eq!(rows.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["~", "~/Lab Projects/Lab Alpha"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn default_folder_picker_skips_dot_folders_and_sorts_before_limiting() {
+        let home = tempfile::tempdir().unwrap();
+        for i in 0..MAX_FOLDERS {
+            std::fs::create_dir(home.path().join(format!(".hidden-{i:02}"))).unwrap();
+            std::fs::create_dir(home.path().join(format!("Lab {i:02}"))).unwrap();
+        }
+        std::fs::create_dir(home.path().join("alpha")).unwrap();
+
+        let rows = list_folders("~", Some(home.path()));
+        assert_eq!(rows.len(), MAX_FOLDERS + 1);
+        assert_eq!(rows[0].name, "Parent folder");
+        assert_eq!(rows[1].name, "alpha");
+        for (i, folder) in rows[2..].iter().enumerate() {
+            assert_eq!(folder.name, format!("Lab {i:02}"));
+        }
     }
 
     #[::core::prelude::v1::test]

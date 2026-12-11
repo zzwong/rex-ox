@@ -1598,7 +1598,7 @@ switch independently of those per-status options.
 | **SSH agent** | `system`, a named agent such as `1password`, or `custom` to open its editor | Opens the chooser without cycling |
 | **Agent socket** | a path, or `""` for the agent in `SSH_AUTH_SOCK` | Opens the input step |
 | **Startup command** | an executable and quoted arguments, or `""` for the default login shell | Opens the input step |
-| **Default folder** | an absolute path, `~` or a path starting with `~/`, or `""` to clear | Requires `value` |
+| **Default folder** | an absolute path, `~` or a path starting with `~/`, or `""` to clear | Runs nothing |
 
 The Linux terminal can draw color emoji from installed bitmap and COLRv0
 fonts and from COLRv1 fonts such as Fedora's Noto Color Emoji. It tries
@@ -1630,10 +1630,10 @@ the window.
 folder for the first terminal in a new session on This Computer, including
 when you use **New Window**. Choose a folder or enter its path if it isn't
 listed. A leading `~` means your home folder. Clear the path to use the
-server's default. If the selected folder is unavailable,
-the session starts in your home folder and the app shows a notice. New
-tabs, splits and floating panes still inherit the source terminal's folder
-when available. The setting does not change remote sessions or `rex-tui`.
+server's default folder. If the selected folder is unavailable, the session
+opens in the server's default folder and the app shows a notice. New tabs,
+splits and floating panes still inherit the source terminal's folder when
+available. The setting does not change remote sessions or `rex-tui`.
 
 In a key binding or script, use
 `client.setting.terminal.new_sessions.default_folder` with a string

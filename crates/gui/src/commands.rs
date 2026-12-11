@@ -800,7 +800,7 @@ fn registry() -> Vec<Entry> {
             crate::setting_actions::STARTUP_COMMAND_ACTION,
         ),
         set(
-            Refused("Change Default folder from the workspace or Settings."),
+            Refused("Change New Session Default Folder from the workspace or Settings."),
             crate::setting_actions::NEW_SESSION_DEFAULT_FOLDER_ACTION,
         ),
         set(App, "client.setting.terminal.typography.font"),

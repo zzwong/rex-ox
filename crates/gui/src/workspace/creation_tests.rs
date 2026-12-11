@@ -1311,7 +1311,13 @@ fn missing_session_folder_is_omitted_and_named_in_a_notice() {
             });
             ws.on_msg(rt.block_on(message(&mut rx)), cx);
             let toast = ws.toast.as_ref().unwrap();
-            assert!(toast.wrap && toast.text.contains(&missing));
+            assert!(toast.wrap);
+            assert_eq!(
+                toast.text.as_ref(),
+                format!(
+                    "Default folder “{missing}” isn’t available. The session starts in the server's default folder."
+                )
+            );
             let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
             assert_eq!(attach["method"], "session.attach");
             assert_eq!(attach["payload"]["session_id"], "new");

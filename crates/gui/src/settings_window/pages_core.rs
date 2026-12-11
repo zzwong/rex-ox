@@ -32,9 +32,9 @@ use crate::{
     settings::{
         CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, FONT_SIZE_STEP, FONT_SIZES, FontFace,
         FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor, IconStyle,
-        LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, LastTabClosing, OPACITY, PaneProgress, ShellIconTheme, SidebarTextSize,
-        TAB_ICON_LIMIT, TabIconColor, TerminalAnchoring, ToolbarBehavior, ToolbarLayout, pane_fade_at_stop,
-        pane_fade_stop, pane_fade_stops,
+        LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, LastTabClosing, OPACITY, PaneProgress, SERVER_DEFAULT_FOLDER_LABEL,
+        ShellIconTheme, SidebarTextSize, TAB_ICON_LIMIT, TabIconColor, TerminalAnchoring, ToolbarBehavior,
+        ToolbarLayout, pane_fade_at_stop, pane_fade_stop, pane_fade_stops,
     },
     shell_command::parse_startup_command,
     stage::{FONT_FAMILY, FONT_SIZE, Metrics, set_span},
@@ -2009,7 +2009,7 @@ impl SettingsWindow {
 
     fn new_sessions_section(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.data.new_session_default_folder.as_str();
-        let shown = if path.is_empty() { "~" } else { path };
+        let shown = if path.is_empty() { SERVER_DEFAULT_FOLDER_LABEL } else { path };
         let hover = kit::control_hover(theme);
         let picker = div()
             .id(DEFAULT_FOLDER_BUTTON)
