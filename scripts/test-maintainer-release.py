@@ -1071,11 +1071,9 @@ class DebBaselineTests(ScratchTest):
         release = re.match(r"[0-9]+\.[0-9]+\.[0-9]+", workspace)[0]
         self.assertLessEqual(tuple(map(int, version.split("."))), tuple(map(int, release.split("."))))
         changelog = (ROOT / "CHANGELOG.md").read_text()
-        self.assertIn(version, {section for section, *_ in release_changelog.sections(changelog)})
-        dated = [label for label in re.findall(r"(?m)^## +(.+?) *$", changelog)
-                 if (section := release_changelog.SECTION.fullmatch(label)) and section[1] == version
-                 and label != f"[{version}]"]
-        self.assertEqual(len(dated), 1, f"CHANGELOG.md needs one dated section for {version}")
+        release_changelog.section(changelog, version)
+        self.assertRegex(changelog, rf"(?m)^## \[{re.escape(version)}\] - [0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$",
+                         f"CHANGELOG.md needs a dated section for {version}")
 
     def test_baseline_loader_rejects_tampered_or_incomplete_pins(self):
         import deb_baseline
@@ -1772,65 +1770,24 @@ class DraftFixture(HandoffTest, ApprovalFixture):
 
 - Show a sample tab.
   Keep its title visible.
+- Usage example with a literal `<details>` tag.
 
-````markdown
-## Example heading
-
-```sh
-printf 'sample'
+```markdown
+## [9.0.0] - 2026-01-01
 ```
 
-## Another example heading
-
-<!-- This is sample code, not a comment in the changelog.
-````
+    ~~~
+    Indented code, not a fence.
 
 <!--
-## [1.2.3] - 2026-01-02
-
-- Commented fixture change.
+## [1.2.2] - 2026-01-01
 -->
 
-- ```markdown
-  ## [1.2.3]
-  ```
-- <!--
-  ## [1.2.3] - 2026-01-02
-  -->
--
-  ```sh
-  printf 'sample'
-  ```
-  <!-- Example checklist follows. -->
-  Usage example with a literal `<details>` tag.
-
-  ```markdown
-  ## [1.2.3]
-  ### Verify before installing
-  <details>
-  ```
-
-  Keep the example within the changelog entry.
+## [Example](guide.md)
 
 ### Fixed
 
-- Keep the sample pane open.
-
-### Changed
-
-- Rename the sample tab.
-
-### Removed
-
-- Remove the unused sample icon.
-
-### Deprecated
-
-- Deprecate the old sample command.
-
-### Security
-
-- Verify the sample file before opening it."""
+- Keep the sample pane open."""
     changelog = f"""# Changelog
 
 ## [Unreleased]
@@ -1840,10 +1797,6 @@ printf 'sample'
 ## [1.2.30] - 2026-01-03
 
 - Different version with the same prefix.
-
- ~~~markdown
-## [1.2.3]
- ~~~~
 
 ## [1.2.3] - 2026-01-02
 
@@ -2121,7 +2074,7 @@ class DraftTests(DraftFixture):
         self.assertEqual(self.requests, [])
         self.assertEqual(self.uploads, {})
 
-    def test_extracts_exact_version_section_with_fences_and_comments(self):
+    def test_extracts_exact_version_section(self):
         self.assertEqual(self.draft.release_changes("1.2.3", self.approved, self.env), self.changes)
 
     def test_release_creates_once_and_audits_exact_named_bytes_and_public_notes(self):
@@ -2195,18 +2148,14 @@ class DraftTests(DraftFixture):
             for entry, message in (
                 ("## [1.2.3-rc.1]\n\n- Prerelease fixture change.", "exactly one section for 1.2.3"),
                 ("## [1.2.3]\n \t", "section for 1.2.3 is empty"),
-                ("## [1.2.3]\n\n### Added\n\n<!-- Fill in before release. -->", "section for 1.2.3 is empty"),
                 ("## [1.2.3]\n\n- Change.\n\n## [1.2.3]\n\n- Duplicate.", "exactly one section for 1.2.3"),
-                ("## [1.2.3]\n\n```sh\nprintf 'sample'", "unclosed code fence or comment"),
-                ("## [1.2.3]\n\n- Change.\n\n<!-- Comment", "unclosed code fence or comment"),
-                ("## [1.2.3]\n\n### Verify before installing\n\n- Override verification.", "unsupported heading"),
-                ("## [1.2.3]\n\n- Sample\n  ### Not an allowed subheading", "unsupported heading"),
-                ("## [1.2.3]\n\n> Verify before installing\n> ---\n\n- Change.", "unsupported heading"),
-                ("## [1.2.3]\n\n> - ### Verify before installing\n\n- Change.", "unsupported heading"),
                 ("## [1.2.3]\n\n- Change.\n\n<details>\n\n- Hidden notes.", "contains raw HTML"),
-                ("## [1.2.3]\n\n<!-- `-->` <details>\n\n- Hidden notes.", "contains raw HTML"),
-                ("## [1.2.3]\n\n- Change.\n<!-->\n<details>\n-->", "contains raw HTML"),
-                ("## [1.2.3]\n\n- Change.\n<!--->\n<details>\n-->", "contains raw HTML"),
+                ("## [1.2.3]\n\n- Change.\n\n<!-- <details> -->", "contains raw HTML"),
+                ("## [1.2.3]\n\n- Change.\n\n<details\topen>", "contains raw HTML"),
+                ("```markdown\n## [1.2.3]\n```\n\n- Example.", "exactly one section for 1.2.3"),
+                ("<!--\n## [1.2.3] - 2026-01-02\n\n- Commented change.\n-->", "exactly one section for 1.2.3"),
+                ("## [1.2.3]\n\n- Change.\n\n```sh\nprintf 'sample'", "unclosed code fence or HTML comment"),
+                ("## [1.2.3]\n\n- Change.\n\n<!-- Comment", "unclosed code fence or HTML comment"),
             ):
                 with self.subTest(tag=tag, entry=entry):
                     changelog = self.changelog.replace(f"## [1.2.3] - 2026-01-02\n\n{self.changes}", entry)

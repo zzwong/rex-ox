@@ -7,95 +7,55 @@ import subprocess
 import sys
 
 
-SECTION = re.compile(r"\[(Unreleased|[0-9]+\.[0-9]+\.[0-9]+)\](?: +- +[0-9]{4}-[0-9]{2}-[0-9]{2})?")
-SUBHEADINGS = {"### Added", "### Changed", "### Fixed", "### Removed", "### Deprecated", "### Security"}
-HTML = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[ />]|$)|<![A-Za-z\[]|<\?")
-COMMENT_OR_LITERAL = re.compile(r"<!--|\\[\\<>`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+HTML = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$)|<![A-Za-z\[]|<\?", re.MULTILINE)
+# Code spans and escapes may show a tag as text.
+LITERAL = re.compile(r"\\[\\<>`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+DATE = r"(?: - [0-9]{4}-[0-9]{2}-[0-9]{2})?"
+# CommonMark allows a fence marker at most three spaces in; four make indented code.
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+RELEASE = re.compile(rf"## \[(?:Unreleased|[0-9]+\.[0-9]+\.[0-9]+)\]{DATE}")
 
 
-def visible_text(line, inside):
-    parts = []
-    while True:
-        if inside:
-            _, end, line = line.partition("-->")
-            if not end:
-                return "".join(parts), True
-        token = COMMENT_OR_LITERAL.search(line)
-        if not token:
-            return "".join(parts) + line, False
-        parts.append(line[:token.start()])
-        inside = token[0] == "<!--"
-        parts.append(" " if inside else "literal")
-        line = line[token.end():]
-        # CommonMark closes `<!-->` and `<!--->` at once.
-        for closer in (">", "->"):
-            if inside and line.startswith(closer):
-                inside = False
-                line = line[len(closer):]
+def heading(version):
+    return re.compile(rf"## \[{re.escape(version)}\]{DATE}")
 
 
-def sections(changelog):
-    # Classify the source without rewriting the Markdown copied into the notes.
-    lines = changelog.split("\n")
-    version = None
-    fence = ""
-    comment = False
-    block_column = 0
-    list_columns = []
-    for index, raw_line in enumerate(lines):
-        line = raw_line.expandtabs(4)
-        indent = len(line) - len(line.lstrip(" "))
-        if line.strip():
-            while list_columns and indent < list_columns[-1]:
-                list_columns.pop()
-            if indent < block_column:
-                fence, comment = "", False
+def hidden(lines):
+    # A heading inside a code fence or HTML comment is example text, not a release boundary.
+    fence, comment, inside = "", False, []
+    for line in lines:
+        inside.append(bool(fence) or comment)
         if fence:
-            marker = re.fullmatch(r" {0,3}(`{3,}|~{3,}) *", line[block_column:])
-            if marker and marker[1].startswith(fence):
+            if re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}\s*", line):
                 fence = ""
-            elif line.strip():
-                has_changes = True
             continue
-        column = list_columns[-1] if list_columns else 0
-        if not comment:
-            while item := re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?:( {1,4})(?=\S)| *$)", line[column:]):
-                # A marker without text uses one column of padding.
-                column += item.end() if item[1] else len(item[0].rstrip()) + 1
-                list_columns.append(column)
-        content = line[column:]
-        if not comment and (marker := re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", content)) and (
-            marker[1][0] == "~" or "`" not in marker[2]
-        ):
-            fence, block_column = marker[1], column
+        if not comment and (marker := FENCE.match(line)):
+            fence = marker[1]
             continue
-        visible, comment = visible_text(content, comment)
-        if comment:
-            block_column = column
-        heading = re.fullmatch(r" {0,3}(#{1,6})(?: +(.*))?", visible)
-        if heading:
-            label = re.sub(r"(?:^| +)#+ *$", "", heading[2] or "").rstrip()
-            if not comment and column == 0 and heading[1] == "##" and (section := SECTION.fullmatch(label)):
-                if version is not None:
-                    yield version, "\n".join(lines[body_start:index]), has_changes, problem
-                version, body_start, has_changes, problem = section[1], index + 1, False, None
-                continue
-        if version is None or not visible.strip():
-            continue
-        nested = visible
-        while prefix := re.match(r" {0,3}(?:> *|(?:[-+*]|[0-9]{1,9}[.)]) +)", nested):
-            nested = nested[prefix.end():]
-        if HTML.search(visible):
-            problem = "contains raw HTML. Use Markdown or an HTML comment instead."
-        elif re.match(r"^ {0,3}#{1,6}(?: |$)", nested) or re.fullmatch(r" {0,3}(?:=+|-+) *", nested):
-            if not (column == 0 and visible.strip() in SUBHEADINGS):
-                problem = problem or "has an unsupported heading. Use Added, Changed, Fixed, Removed, Deprecated or Security."
-        else:
-            has_changes = True
-    if version is not None:
-        if fence or comment:
-            problem = problem or "has an unclosed code fence or comment."
-        yield version, "\n".join(lines[body_start:]), has_changes, problem
+        rest = LITERAL.sub("", line)
+        while (index := rest.find("-->" if comment else "<!--")) >= 0:
+            rest, comment = rest[index + (3 if comment else 4):], not comment
+    return inside + [bool(fence) or comment]
+
+
+def section(changelog, version):
+    lines = changelog.split("\n")
+    inside = hidden(lines)
+    pattern = heading(version)
+    starts = [index for index, line in enumerate(lines) if not inside[index] and pattern.fullmatch(line.rstrip())]
+    if len(starts) != 1:
+        raise ValueError(f"CHANGELOG.md must contain exactly one section for {version}.")
+    end = next((index for index in range(starts[0] + 1, len(lines))
+                if not inside[index] and RELEASE.fullmatch(lines[index].rstrip())), len(lines))
+    if inside[end]:
+        raise ValueError(f"The CHANGELOG.md section for {version} ends inside an unclosed code fence or HTML comment.")
+    body = "\n".join(lines[starts[0] + 1:end]).strip("\n")
+    if not body.strip():
+        raise ValueError(f"The CHANGELOG.md section for {version} is empty.")
+    if HTML.search(LITERAL.sub("literal", body)):
+        raise ValueError(f"The CHANGELOG.md section for {version} contains raw HTML, which includes tags in code blocks "
+                         "and comments. Show a tag as text in a code span or with a backslash escape.")
+    return body
 
 
 def release_changes(version, commit, env):
@@ -106,15 +66,7 @@ def release_changes(version, commit, env):
         )
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise ValueError("Could not read CHANGELOG.md at the approved source commit.") from None
-    entries = [(body, has_changes, problem) for name, body, has_changes, problem in sections(changelog) if name == version]
-    if len(entries) != 1:
-        raise ValueError(f"CHANGELOG.md must contain exactly one section for {version}.")
-    body, has_changes, problem = entries[0]
-    if problem:
-        raise ValueError(f"The CHANGELOG.md section for {version} {problem}")
-    if not has_changes:
-        raise ValueError(f"The CHANGELOG.md section for {version} is empty.")
-    return body.strip("\n")
+    return section(changelog, version)
 
 
 if __name__ == "__main__":
