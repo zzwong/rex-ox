@@ -124,6 +124,10 @@ elif name == "tar":
         sys.exit(0)
     os.execv(os.environ["TAR"], [name, *args])
 elif name == "rm":
+    if os.environ["LATE_COLLISION"] == "new-file-during-link-removal" and args == [
+        "-f", "--", str(Path(os.environ["REX_OX_BIN"]) / "rex-gui")
+    ]:
+        (Path(os.environ["CURRENT"]).parent / "late-notes.txt").write_text("Keep these notes.")
     if os.environ["LATE_COLLISION"] == "store-rename" and args[:2] != ["-f", "--"]:
         log(args)
         sys.exit("Synthetic refusal to start recursive deletion")
@@ -329,9 +333,9 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(any(self.data.glob(".rex-ox-stage.*")))
         return result
 
-    def interrupt_install(self):
+    def interrupt_install(self, *, state_home=None):
         before = set(self.data.glob(".rex-ox-stage.*"))
-        self.run_installer(late_collision="after-extract", error="", keep_stages=True)
+        self.run_installer(late_collision="after-extract", error="", keep_stages=True, state_home=state_home)
         [stage] = set(self.data.glob(".rex-ox-stage.*")) - before
         self.assertTrue((stage / ".transaction").is_file())
         return stage
@@ -915,19 +919,19 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(stage.exists())
         self.assert_no_install()
 
-    def test_install_names_but_keeps_a_pending_uninstall(self):
+    def test_install_prunes_a_pending_uninstall(self):
         self.publish()
-        self.run_installer()
-        stage = self.interrupt_removal()
-        before = {p: v for p, v in self.root_snapshot().items() if p.is_relative_to(stage)}
-        result = self.run_installer("--tarball", keep_stages=True)
-        self.assertIn(b"Pending uninstall at " + os.fsencode(stage), result.stderr)
-        self.assertIn(b"Rerun --uninstall with these roots", result.stderr)
-        self.assertEqual({p: v for p, v in self.root_snapshot().items() if p.is_relative_to(stage)}, before)
-        self.assert_selected(result, TAG)
-        self.run_installer("--uninstall", tag=None)
-        self.assertFalse(stage.exists())
-        self.assert_no_install()
+        for data in (self.data, self.home):
+            with self.subTest(data=data):
+                self.set_roots(self.home / f"bin {data.name}", data)
+                self.run_installer()
+                stage = self.interrupt_removal()
+                result = self.run_installer("--tarball", keep_stages=True)
+                self.assertFalse(stage.exists(), result.stderr.decode())
+                self.assertNotIn(b"Rerun --uninstall", result.stderr)
+                self.assert_selected(result, TAG)
+                self.run_installer("--uninstall", tag=None)
+                self.assert_no_install()
 
     def test_uninstall_clears_empty_unrecognized_wrappers(self):
         stages = (self.data / ".rex-ox-stage.A1b2C3d4", self.data / ".rex-ox-stage.uninstall.A1b2C3d4")
@@ -994,6 +998,25 @@ class InstallTests(unittest.TestCase):
         self.run_installer("--uninstall", tag=None)
         self.assert_no_install()
 
+    def test_uninstall_reports_partial_progress_when_the_moved_store_has_new_entries(self):
+        self.publish()
+        self.run_installer()
+        result = self.run_installer("--uninstall", tag=None, late_collision="new-file-during-link-removal",
+                                    error="has unrecognized entries")
+        [trash] = self.data.glob(".rex-ox-stage.uninstall.*")
+        notes = trash / "store/late-notes.txt"
+        self.assertIn(os.fsencode(notes), result.stderr)
+        self.assertIn(os.fsencode(f"Removed the install links and moved the store to {trash}. "
+                                  "Move the named entries out, then rerun --uninstall."), result.stderr)
+        self.assertNotIn(b"Nothing was removed", result.stderr)
+        self.assertFalse(self.store.exists())
+        self.assertTrue(all(not os.path.lexists(link) for link in self.destinations().values()))
+        self.assertEqual(notes.read_text(), "Keep these notes.")
+        self.run_installer("--uninstall", tag=None, error="has unrecognized entries")
+        notes.rename(self.work / notes.name)
+        self.run_installer("--uninstall", tag=None)
+        self.assertFalse(trash.exists())
+
     def test_uninstall_cleans_up_a_failed_stage_record_write(self):
         self.publish()
         self.run_installer()
@@ -1038,9 +1061,12 @@ class InstallTests(unittest.TestCase):
         notes = stage / "store/notes.txt"
         notes.write_text("Unrelated files\n")
         before = self.root_snapshot()
-        result = self.run_installer("--uninstall", tag=None, error="has unrecognized entries")
-        self.assertIn(os.fsencode(notes), result.stderr)
-        self.assertEqual(self.root_snapshot(), before)
+        for mode in ("--uninstall", "--tarball"):
+            with self.subTest(mode=mode):
+                result = self.run_installer(mode, tag=TAG if mode == "--tarball" else None,
+                                            error="has unrecognized entries", keep_stages=True)
+                self.assertIn(os.fsencode(notes), result.stderr)
+                self.assertEqual(self.root_snapshot(), before)
         notes.unlink()
         self.run_installer("--uninstall", tag=None)
         self.assertFalse(stage.exists())
@@ -1107,7 +1133,7 @@ class InstallTests(unittest.TestCase):
         self.publish()
         self.run_installer()
         trash = self.interrupt_removal()
-        stale = self.interrupt_install()
+        stale = self.interrupt_install(state_home="relative/state")
         shutil.rmtree(self.bin)
         mount_query = self.tools / "findmnt"
         mount_query.rename(self.tools / "findmnt.real")
@@ -1338,7 +1364,7 @@ class InstallTests(unittest.TestCase):
         self.publish()
         self.run_installer()
         stage = self.interrupt_removal()
-        stale = self.interrupt_install()
+        stale = self.interrupt_install(state_home="relative/state")
         version = self.native_bin / "version"
         version.write_text(TAG[1:])
         before = self.root_snapshot()
@@ -1441,6 +1467,29 @@ class InstallTests(unittest.TestCase):
         self.assertIn(os.fsencode(unrelated), result.stderr)
         self.assertFalse(os.path.lexists(stage))
         self.assertEqual(notes.read_text(), "Keep this file.\n")
+
+    def test_install_update_and_rollback_keep_a_recorded_stage_with_a_relative_state_root(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        stage = self.interrupt_install()
+
+        def stage_snapshot():
+            return {path: value for path, value in self.root_snapshot().items() if path.is_relative_to(stage)}
+
+        before = stage_snapshot()
+
+        def run_with_relative_state(mode, tag):
+            result = self.run_installer(mode, tag=tag, state_home="relative/state", keep_stages=True)
+            self.assertIn(os.fsencode(f"Left {stage} in place: XDG_STATE_HOME is relative."), result.stderr)
+            self.assertEqual(stage_snapshot(), before)
+            return result
+
+        first = self.assert_selected(run_with_relative_state("--tarball", TAG), TAG)
+        self.assert_selected(run_with_relative_state("--update", NEW_TAG), NEW_TAG, previous=first)
+        self.assertEqual(self.assert_selected(run_with_relative_state("--rollback", None), TAG), first)
+        self.run_installer("--uninstall", tag=None, state_home=self.home / "state")
+        self.assertFalse(stage.exists())
+        self.assert_no_install()
 
     def test_rollback_refuses_changed_previous_tarball(self):
         self.publish()

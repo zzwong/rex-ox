@@ -277,7 +277,7 @@ safe_dir() (
     safe_dir "${parent:-/}"
     exists "$1" || return 0
     [ -d "$1" ] && [ ! -L "$1" ] || die "Expected a directory without symlinks at $1."
-    if [ "$mode" = uninstall ] && ! [ -x "$1" ]; then die "Cannot search the directory at $1. Nothing was removed."; fi
+    if [ "$mode" = uninstall ] && ! [ -x "$1" ]; then die "Cannot search the directory at $1."; fi
     access=$(stat -c '%u %a' -- "$1") || die "Could not check directory permissions at $1."
     owner=${access% *} permissions=0${access#* }
     [ "$owner" = "$uid" ] || [ "$owner" = 0 ] || die "Directory belongs to another user: $1"
@@ -369,8 +369,8 @@ lock_tarball_roots() {
             exec 8< "$data"
             flock -n 8 || die 'Another Rex Ox install is using the data root.'
             data_locked=yes
-        elif [ "$mode" = uninstall ]; then
-            # Uninstall can prune with the already-held home lock.
+        else
+            # The home or bin lock already covers this data directory.
             data_locked=yes
         fi
     fi
@@ -835,11 +835,12 @@ check_profile_links() (
     done
 )
 
+absolute_state_path() {
+    case ${XDG_STATE_HOME:-} in ''|/*) return 0 ;; *) return 1 ;; esac
+}
+
 check_state_path() {
-    case ${XDG_STATE_HOME:-} in
-        ''|/*) ;;
-        *) die 'XDG_STATE_HOME must be an absolute path. Set it to the state directory the clients used.' ;;
-    esac
+    absolute_state_path || die 'XDG_STATE_HOME must be an absolute path. Set it to the state directory the clients used.'
 }
 
 check_uninstall_tree() (
@@ -926,7 +927,7 @@ uninstall_tarball() {
         python3 -I -B -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$store" "$trash/store"
     fi || die "Could not move the tarball store at $store for removal."
     tree=$(recorded_stage_tree "$trash") || die "The staging directory changed at $trash."
-    check_stage "$trash" "$tree"
+    check_stage "$trash" "$tree" moved
     rm -rf --one-file-system -- "$trash/store" || die "Could not remove the tarball store at $trash/store. Rerun --uninstall."
     discard_stage "$trash"
     say "Removed the one-line tarball install at $store and its remaining install links."
@@ -1173,16 +1174,6 @@ report_unrecognized_stages() (
     done
 )
 
-report_pending_uninstall() (
-    for stage in "$data"/.rex-ox-stage.uninstall.????????; do
-        exists "$stage" || continue
-        need tail
-        if recorded_stage_tree "$stage" >/dev/null; then
-            say "Pending uninstall at $stage. Rerun --uninstall with these roots to finish removal."
-        fi
-    done
-)
-
 pending_uninstall() (
     [ -n "$data_locked" ] || return 1
     for stage in "$data"/.rex-ox-stage.uninstall.????????; do
@@ -1193,6 +1184,12 @@ pending_uninstall() (
 
 check_stage() (
     stage=$1 tree=$2
+    if [ "${3:-}" = moved ]; then
+        # Preserve errexit in nested checks by reporting partial progress on exit.
+        trap 'if [ "$?" -ne 0 ]; then
+            say "Removed the install links and moved the store to $stage. Move the named entries out, then rerun --uninstall."
+        fi' EXIT
+    fi
     need rmdir
     user_dir "$stage"
     resolved_home=$(realpath -e -- "$HOME") || die 'Could not resolve HOME.'
@@ -1201,13 +1198,13 @@ check_stage() (
     check_uninstall_tree "$stage"
     for entry in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
         exists "$entry" || continue
-        case $entry in "$stage/.transaction"|"$stage/$tree") ;; *) die "Unrecognized entry: $entry. Nothing was removed." ;; esac
+        case $entry in "$stage/.transaction"|"$stage/$tree") ;; *) die "Unrecognized entry: $entry" ;; esac
     done
     if [ -d "$stage/$tree" ]; then
         inventory_mode=paths
         case ${stage##*/} in .rex-ox-stage.uninstall.*) inventory_mode=inodes ;; esac
         check_inventory "$stage/$tree" "$inventory_mode" tail -n +8 -- "$stage/.transaction" ||
-            die "The stage at $stage has unrecognized entries. Nothing was removed."
+            die "The stage at $stage has unrecognized entries."
     fi
 )
 
@@ -1221,8 +1218,11 @@ prune_stages() (
     # Check all candidates under the data-root lock before deleting any of them.
     [ -n "$data_locked" ] || return 0
     for stage in "$data"/.rex-ox-stage.*; do
-        case ${stage##*/} in .rex-ox-stage.uninstall.*) [ "$mode" = uninstall ] || continue ;; esac
         tree=$(recorded_stage_tree "$stage") || continue
+        if [ "$mode" != uninstall ] && ! absolute_state_path; then
+            say "Left $stage in place: XDG_STATE_HOME is relative."
+            continue
+        fi
         check_stage "$stage" "$tree"
         set -- "$@" "$stage"
     done
@@ -1364,8 +1364,6 @@ main() {
         warn_tarball_path
         return
     fi
-    report_pending_uninstall
-
     for tool in getconf curl jq; do need "$tool"; done
     if command -v cosign >/dev/null; then need cat; fi
     libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || die 'Rex Ox needs glibc. Musl is not supported.'

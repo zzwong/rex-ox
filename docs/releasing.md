@@ -548,8 +548,10 @@ system package, see [Manual install](../README.md#manual-install).
 
 Rerun `--uninstall` with the same roots if removal is interrupted, even
 after a reboot. Uninstall finishes removing a staged store if the remaining
-entries still match the installer's record. A new install names pending
-uninstall stages and leaves them for `--uninstall` to finish.
+entries still match the installer's record. A tarball install, update or
+rollback also removes stages that pass these checks. If `XDG_STATE_HOME`
+is relative, these commands name the recorded stages, leave them in
+place and continue.
 
 Uninstall clears empty staging wrappers. It names unrecognized stages
 with contents and leaves them in place. It keeps the directories that held
@@ -566,7 +568,10 @@ with `--update` first.
 Uninstall refuses removal before changing public links if the release
 store contains unexpected entries or changed payload files. It names
 those entries. It also refuses if ownership records are missing or a
-release pointer is invalid. Leave the store in place.
+release pointer is invalid. Leave the store in place. If a check fails
+after the installer removes the links and moves the store to a staging
+directory, it reports that path. Move any named unexpected entries out
+of the staging directory before rerunning `--uninstall`.
 
 ### Install a fresh tarball
 
