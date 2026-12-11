@@ -54,9 +54,9 @@ cargo build --locked -p rex-gui -p rex-tui
 ```
 
 Both commands print the client name, Cargo package version, and source
-commit. Check that both the version and commit match the tag or checkout
-you built. The first build needs network access for Cargo's locked registry
-and Git dependencies.
+commit, then the libghostty-vt version. Check that both the version and
+commit match the tag or checkout you built. The first build needs network
+access for Cargo's locked registry and Git dependencies.
 On Linux, `ghostty-vt-sys` builds `libghostty-vt` 1.1.0 with Zig, from the
 copy in `vendor/ghostty-vt-sys`. For the pinned release, it downloads the
 source and Zig dependency tarballs from `release.files.ghostty.org` and

@@ -193,7 +193,9 @@ def version(lab, log, binary, name, expected_version, expected_commit):
         lab.interrupt.check()
         actual = output([binary, "--version"], lab.env()).strip()
         print(actual, file=log)
-    match = re.fullmatch(rf"{name} {re.escape(expected_version)} \(([0-9a-f]{{7,40}})\)", actual)
+    # Releases before the libghostty-vt suffix end at the commit.
+    match = re.fullmatch(rf"{name} {re.escape(expected_version)} \(([0-9a-f]{{7,40}})\)(?: libghostty-vt [0-9][-+.0-9A-Za-z]*)?",
+                         actual)
     if not match or not expected_commit.startswith(match[1]):
         raise Failed(f"{name} did not report the expected version and commit. Check the file and try again.")
     with binary.open("rb") as stream:

@@ -15,14 +15,16 @@ rex-gui -S rex.example.test  # replace with your Rex server's address
 rex-gui --settings themes # open standalone Settings at Themes
 rex-gui -e htop           # a new window whose first terminal runs htop
 rex-gui --dir=/srv/lab    # a new window with a shell in /srv/lab
-rex-gui --version         # version and build commit, e.g. rex-gui 0.1.0 (a488720)
+rex-gui --version         # versions and build commit
 ```
 
 `--settings [SECTION]` opens standalone Settings instead of a workspace; it
 defaults to General. `--settings=SECTION` also works. This is different from
 the lab launcher's JSON `--settings` option.
 
-`--version` (`-V`) opens no window and reads no settings. The commit is
+`--version` (`-V`) opens no window and reads no settings. It prints the
+version, build commit and the libghostty-vt release built into the client,
+such as `rex-gui 0.1.0 (a488720) libghostty-vt 1.1.0`. The commit is
 followed by `modified` when the tree had uncommitted changes. A substituted
 Git archive supplies the abbreviated commit; an export without Git metadata
 or a valid archive revision reports `unknown`. **Copy Version Info** adds
@@ -170,7 +172,8 @@ Rex Ox saves this setting. It does not affect the separate manual flow in
 
 ## Update from About Rex Ox
 
-**About Rex Ox** shows the version you opened and the Rex Server version.
+**About Rex Ox** shows the version you opened, its libghostty-vt version
+and the Rex Server version.
 **Copy Version Info** adds the commit and the API revisions. Below them, a
 card shows how to update the copy you opened, with the next step as a
 button at its right. Its last line names the install method. On a tarball

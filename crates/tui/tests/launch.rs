@@ -639,3 +639,14 @@ async fn connection_failures_name_the_server_by_its_label() {
         assert!(!stderr.contains("SYNTHETIC"), "{endpoint}: {stderr}");
     }
 }
+
+#[test]
+fn version_names_the_linked_libghostty_vt() {
+    let output =
+        std::process::Command::new(env!("CARGO_BIN_EXE_rex-tui")).arg("--version").env_clear().output().unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let library = format!(") libghostty-vt {}\n", ghostty_vt::build_info::version_string().unwrap());
+    assert!(text.starts_with(concat!("rex-tui ", env!("CARGO_PKG_VERSION"), " (")), "{text:?}");
+    assert!(text.ends_with(&library) && text.lines().count() == 1, "{text:?}");
+}

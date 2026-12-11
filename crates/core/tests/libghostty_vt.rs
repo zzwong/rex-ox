@@ -12,6 +12,28 @@ fn links_libghostty_vt_1_1() {
     assert_eq!((build_info::major_version().unwrap(), build_info::minor_version().unwrap()), (1, 1));
 }
 
+/// What both clients print and About Rex Ox shows is what the linked library
+/// says, and that is the release Cargo resolved: the vendored build script
+/// refuses a crate version whose build metadata differs from the source it
+/// builds.
+#[test]
+fn the_reported_version_is_the_linked_one() {
+    let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap();
+    let pinned = lock
+        .split("[[package]]")
+        .find(|package| package.contains("name = \"ghostty-vt-sys\"\n"))
+        .and_then(|package| package.split_once("+ghostty-vt."))
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(version, _)| version)
+        .expect("Cargo.lock pins ghostty-vt-sys with its libghostty-vt release");
+    assert_eq!(build_info::version_string().unwrap(), pinned);
+    assert_eq!(rex_core::version::libghostty_vt(), pinned);
+    assert_eq!(
+        rex_core::version::report("rex-tui", "0.1.0 (a488720)"),
+        format!("rex-tui 0.1.0 (a488720) libghostty-vt {pinned}")
+    );
+}
+
 fn terminal_after(steps: &[&[u8]]) -> Terminal {
     let mut t = Terminal::new(Options { cols: 40, rows: 10, ..Default::default() }).unwrap();
     for step in steps {

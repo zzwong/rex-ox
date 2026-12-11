@@ -194,7 +194,7 @@ fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             Parsed::Version => {
-                println!("rex-gui {}", rex_core::build_version!());
+                println!("{}", rex_core::version::report("rex-gui", &rex_core::build_version!()));
                 return Ok(ExitCode::SUCCESS);
             }
             Parsed::Run(cli) => cli,
