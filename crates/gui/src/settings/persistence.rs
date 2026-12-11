@@ -104,11 +104,11 @@ pub(super) fn write_root(path: &Path, root: &mut Map<String, Value>) -> io::Resu
         root.entry(SCRIPT_QUESTIONS_VERSION).or_insert(json!(1));
         remote_control::mark_new_profile(root);
     }
-    // Keep the old fade for rollback, but record both effective opacities so
-    // even a reset to the default takes precedence over it on the next read.
+    // Keep the old fade for rollback. Fill in missing opacity keys without
+    // normalizing existing values on an unrelated save.
     let (content, surface) = inactive_opacities(root);
-    root.insert("inactive_content_opacity".into(), json!(content));
-    root.insert("inactive_surface_opacity".into(), json!(surface));
+    root.entry("inactive_content_opacity").or_insert(json!(content));
+    root.entry("inactive_surface_opacity").or_insert(json!(surface));
     let mut tmp = tempfile::NamedTempFile::new_in(settings_dir(path))?;
     serde_json::to_writer_pretty(&mut tmp, root)?;
     writeln!(tmp)?;

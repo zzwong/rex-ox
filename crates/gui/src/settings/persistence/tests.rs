@@ -68,6 +68,26 @@ fn migrated_opacities_leave_the_legacy_fade_for_rollback() {
     );
 }
 
+#[test]
+fn saving_a_shortcut_preserves_existing_opacity_and_fills_in_the_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"pane_fade":"surface","pane_fade_amount":25,"inactive_content_opacity":110}"#).unwrap();
+    let base = Settings::load_from_path(&path);
+    assert_eq!((base.inactive_content_opacity, base.inactive_surface_opacity), (100, 75));
+    let mut edited = base.clone();
+    set_shortcut(&mut edited, "pane.float", Some(&["Alt+F"]));
+    edited.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(
+        raw_settings(&path),
+        json!({
+            "pane_fade": "surface", "pane_fade_amount": 25,
+            "inactive_content_opacity": 110, "inactive_surface_opacity": 75,
+            "shortcuts": {"pane.float": "Alt+F"},
+        })
+    );
+}
+
 /// One key is saved the way older builds read it, a string, so a file
 /// this build writes with one key per action still loads in v0.1.4; a
 /// list only appears for an action with several keys or none.
