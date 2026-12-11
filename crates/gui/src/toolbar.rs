@@ -763,6 +763,11 @@ impl Workspace {
         self.toolbar.pane_drop.watch(row, DropPart::Row(tab))
     }
 
+    /// A visible close button on a sidebar row blocks the row's drop, as on a pill.
+    pub(crate) fn watch_pane_drop_close<T: ParentElement>(&self, button: T, tab: String) -> T {
+        self.toolbar.pane_drop.watch_close(button, tab, true)
+    }
+
     /// Paints after the sidebar's rows, so the outline is on top of them.
     pub(crate) fn pane_drop_row_preview(&self, accent: u32, cx: &Context<Self>) -> impl IntoElement + use<> {
         pane_drop::preview(accent, cx)

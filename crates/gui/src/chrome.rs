@@ -8,6 +8,7 @@ mod frame;
 mod hover;
 mod notices;
 mod sidebar_list;
+pub(crate) use sidebar_list::ROW_RADIUS as SIDEBAR_ROW_RADIUS;
 pub(crate) mod sidebar_resize;
 mod sidebar_ui;
 pub(crate) mod tab_drag;

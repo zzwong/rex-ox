@@ -28,6 +28,8 @@ const SIDE_INSET: f32 = 8.0;
 pub(super) const ROW_PAD: f32 = 10.0;
 pub(super) const ROW_GAP: f32 = 8.0;
 pub(crate) const ROW_INSET_Y: f32 = 2.0;
+/// A row's corners, which a pane drop's outline follows.
+pub(crate) const ROW_RADIUS: f32 = 7.0;
 /// Space above the sidebar's first row. The rows sit below it in the flow;
 /// the highlight, placed absolutely, adds it itself.
 const LIST_TOP: f32 = ROW_INSET_Y;
@@ -886,6 +888,8 @@ impl Workspace {
                         });
                         rows.push(
                             self.row(&tkey, theme, if is_active { 0.0 } else { hover }, row_h)
+                                // Before the row's children, so its close button is on top of it.
+                                .when(pane_drag, |d| self.watch_pane_drop_row(d, wid.clone()))
                                 .role(Role::TreeItem)
                                 .aria_label(m.tab.name.clone())
                                 // While the filter owns the keys, selection describes what Enter will open.
@@ -928,7 +932,6 @@ impl Workspace {
                                     }),
                                 )
                                 .child(control)
-                                .when(pane_drag, |d| self.watch_pane_drop_row(d, wid.clone()))
                                 .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
                                     if ws.tab_reorder.suppress_click(ev) {
                                         return;
@@ -1314,7 +1317,7 @@ impl Workspace {
                 .flex_row()
                 .items_center()
                 .gap(px(ROW_GAP))
-                .rounded(px(7.0))
+                .rounded(px(ROW_RADIUS))
                 .bg(alpha(theme.raised, 0.7 * hover))
                 .cursor_pointer()
                 .on_hover(hover_tracker(key_owned))

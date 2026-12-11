@@ -356,6 +356,8 @@ impl Workspace {
         if hover == 0.0 {
             return (slot.into_any_element(), width);
         }
+        let drop_target = (self.pane_drag_captures_pointer() && host.is_current && session == self.shown_id())
+            .then(|| tab.to_owned());
         let (host, session, tab) = (host.clone(), session.to_owned(), tab.to_owned());
         let tip_key = key.clone();
         let probed = SharedString::from(key.clone());
@@ -374,6 +376,7 @@ impl Workspace {
                 d.bg(alpha(theme.danger, 0.16)).text_color(color(theme.danger)).text_size(px(11.0)).child("Close?")
             })
             .when(!armed, |d| d.child(compact(IconName::X)))
+            .when_some(drop_target, |d, tab| self.watch_pane_drop_close(d, tab))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|ws, _, window, cx| {

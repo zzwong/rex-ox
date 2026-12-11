@@ -12,8 +12,6 @@ use crate::{
 };
 
 pub(super) const PLACEHOLDER_WIDTH: f32 = 100.0;
-/// The sidebar's tab rows are rounded less than the strip's pills.
-const ROW_RADIUS: f32 = 7.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PaneDropStripHit {
@@ -113,7 +111,7 @@ impl PaneDropStrip {
         let areas = self.0.borrow();
         let Some(area) = preview_area(&areas, &hit, window.mouse_position()) else { return };
         let placeholder = hit == PaneDropStripHit::NewTab;
-        let radius = if matches!(area.part, Part::Row(_)) { ROW_RADIUS } else { PILL_H / 2.0 };
+        let radius = if matches!(area.part, Part::Row(_)) { crate::chrome::SIDEBAR_ROW_RADIUS } else { PILL_H / 2.0 };
         let bounds = if placeholder {
             Bounds::new(
                 point(area.bounds.left(), area.bounds.center().y - px(PILL_H / 2.0)),
@@ -245,6 +243,21 @@ mod tests {
         ] {
             assert_eq!(at(x, y), None, "{x}, {y}");
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_rows_visible_close_button_blocks_its_drop() {
+        let list = rect(0.0, 40.0, 220.0, 100.0);
+        let strip = layout([
+            (Part::Row("first".into()), rect(8.0, 42.0, 200.0, 28.0), list),
+            (Part::Close("first".into()), rect(180.0, 47.0, 18.0, 18.0), list),
+            (Part::Row("second".into()), rect(8.0, 72.0, 200.0, 28.0), list),
+        ]);
+        let at = |x, y| strip.hit(point(px(x), px(y)));
+        assert_eq!(at(189.0, 56.0), None);
+        assert_eq!(at(170.0, 56.0), Some(PaneDropStripHit::Tab("first".into())));
+        assert_eq!(at(203.0, 56.0), Some(PaneDropStripHit::Tab("first".into())));
+        assert_eq!(at(189.0, 80.0), Some(PaneDropStripHit::Tab("second".into())));
     }
 
     #[::core::prelude::v1::test]
