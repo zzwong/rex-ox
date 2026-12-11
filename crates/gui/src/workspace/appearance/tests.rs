@@ -339,10 +339,9 @@ fn bold_text_follows_the_appearance_with_light_themes() {
             notified.set(false);
             window
                 .update(cx, |ws, _, cx| {
-                    ws.system_dark = system_dark;
-                    // Only the appearance changes, so the theme stays and the window
-                    // repaints for the bold colors alone.
-                    ws.refresh_display_theme(cx);
+                    // The path the system's appearance signal takes, which has to
+                    // reach the panes and repaint the window.
+                    ws.system_appearance_changed(system_dark, cx);
                     let mut t = ws.terminals.present("pane").unwrap();
                     t.refresh();
                     let palette = t.pane.terminal().unwrap().color_palette().unwrap().0;
