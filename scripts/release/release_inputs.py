@@ -128,9 +128,10 @@ def check_script(env, name, *args, message, output=None):
 def check_source(env, scratch):
     with tempfile.TemporaryDirectory(dir=scratch) as temp:
         output = Path(temp) / "source"
-        check_script(env, "approved-source.sh", env["MODE"], env["SOURCE_SHA"], output=output,
+        check_script(env, "approved-source.sh", env["SOURCE_SHA"], output=output,
                      message="Could not verify the live tag, reviewed source on main, or workspace version.")
-        expected = f"tag={env['TAG']}\nversion={env['VERSION']}\nsha={env['SOURCE_SHA']}\n"
+        prerelease = str(env["TAG"] != f"v{env['VERSION']}").lower()
+        expected = f"tag={env['TAG']}\nversion={env['VERSION']}\nprerelease={prerelease}\nsha={env['SOURCE_SHA']}\n"
         if output.read_text(encoding="ascii") != expected:
             raise ValueError("The admitted tag, workspace version or source commit changed.")
 

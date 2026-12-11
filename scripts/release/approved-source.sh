@@ -2,8 +2,8 @@
 set -euo pipefail
 
 refuse() { echo "$*" >&2; exit 1; }
-[[ $# == 2 ]] || refuse 'Usage: approved-source.sh MODE SHA'
-mode=$1 sha=$2
+[[ $# == 1 ]] || refuse 'Usage: approved-source.sh SHA'
+sha=$1
 repo=zzwong/rex-ox
 ref=${GITHUB_REF:-}
 number='(0|[1-9][0-9]{0,9})'
@@ -11,13 +11,9 @@ number='(0|[1-9][0-9]{0,9})'
 [[ ${GITHUB_SERVER_URL:-} == https://github.com && ${GITHUB_REPOSITORY:-} == "$repo" &&
    ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REF_PROTECTED:-} == true ]] ||
     refuse 'Dispatch this workflow on a protected tag in zzwong/rex-ox.'
-case $mode in
-    rehearse) [[ $ref =~ ^refs/tags/rehearsal-linux-[0-9]{1,64}$ ]] ||
-        refuse 'Rehearse on a rehearsal-linux-<digits> tag.' ;;
-    release) [[ $ref =~ ^refs/tags/v$number\.$number\.$number$ && $ref != refs/tags/v1.0.0 ]] ||
-        refuse 'Release on a canonical version tag other than v1.0.0.' ;;
-    *) refuse 'Choose rehearse or release.' ;;
-esac
+# A candidate tag uses the same number rules as install.sh.
+[[ $ref =~ ^refs/tags/v$number\.$number\.$number(-rc\.[1-9][0-9]{0,2})?$ && $ref != refs/tags/v1.0.0 ]] ||
+    refuse 'Use a canonical version tag vX.Y.Z or candidate tag vX.Y.Z-rc.N other than v1.0.0.'
 [[ ${GITHUB_WORKFLOW_REF:-} == "$repo/.github/workflows/release-linux.yml@$ref" ]] ||
     refuse 'The release workflow must run from the selected tag.'
 [[ $sha =~ ^[0-9a-f]{40}$ && $sha == "${GITHUB_SHA:-}" && $sha == "${GITHUB_WORKFLOW_SHA:-}" ]] ||
@@ -69,7 +65,7 @@ if not isinstance(version, str) or not re.fullmatch(rf"{number}\.{number}\.{numb
     sys.exit(1)
 print(version)
 ') || refuse 'The selected commit has no canonical workspace version in Cargo.toml.'
-[[ $mode == rehearse || $tag == "v$version" ]] || refuse 'The workspace version does not match the release tag.'
+[[ ${tag%-rc.*} == "v$version" ]] || refuse 'The workspace version does not match the release tag.'
 source_dir=$(dirname -- "${BASH_SOURCE[0]}")
 baseline=$(git show "$sha:scripts/release/deb-baseline-v2.json" | python3 -I -B -c '
 import sys
@@ -84,4 +80,5 @@ except ValueError as error:
 dpkg --compare-versions "$version" gt "${baseline#v}" ||
     refuse "The candidate version must sort after the pinned Debian upgrade baseline ($baseline)."
 python3 -I -B "$source_dir/release_changelog.py" "$version" "$sha"
-printf 'tag=%s\nversion=%s\nsha=%s\n' "$tag" "$version" "$sha" >> "$GITHUB_OUTPUT"
+[[ $tag == "v$version" ]] && prerelease=false || prerelease=true
+printf 'tag=%s\nversion=%s\nprerelease=%s\nsha=%s\n' "$tag" "$version" "$prerelease" "$sha" >> "$GITHUB_OUTPUT"

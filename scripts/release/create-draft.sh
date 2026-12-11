@@ -7,7 +7,7 @@ if [[ ${TAG:-} == v1.0.0 ]]; then
     echo 'Create draft: v1.0.0 is source only. Do not create a binary draft for this tag.' >&2
     exit 1
 fi
-if [[ $# != 1 || ${MODE:-} != release || ${ENABLE_BINARY_DRAFTS:-} != true ]]; then
+if [[ $# != 1 || ${ENABLE_BINARY_DRAFTS:-} != true ]]; then
     echo 'Create draft: Use the approved release job on a version tag with ENABLE_BINARY_DRAFTS=true.' >&2
     exit 1
 fi

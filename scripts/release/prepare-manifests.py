@@ -127,7 +127,7 @@ def summarize(summary, handoffs, written):
     source = handoffs[0][0]
     print("## Unsigned Linux release manifests\n", file=summary)
     print("Both package handoffs passed verification. Nothing was signed or released.\n", file=summary)
-    print(f'Source: `{source["ref"]}` at `{source["commit"]}` ({source["mode"]}).', file=summary)
+    print(f'Source: `{source["ref"]}` at `{source["commit"]}`.', file=summary)
     print(f'Tag CI run {source["ci_run"]}, attempt {source["ci_attempt"]}. '
           f'Build run {source["build_run"]}, attempt {source["build_attempt"]}.\n', file=summary)
     print("| Architecture | Artifact ID | Artifact SHA-256 | Receipt SHA-256 | Minimum glibc |", file=summary)

@@ -111,15 +111,16 @@ class ApprovalFixture(ScratchTest):
         self.approved = self.git("rev-parse", "HEAD")
         self.git("tag", "-am", "release", "v1.2.3")
         self.git("tag", "v1.2.4")
-        self.git("tag", "rehearsal-linux-007")
+        self.git("tag", "v1.2.4-rc.1")
+        self.git("tag", "v1.2.3-rc.7")
         (self.repo / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3\\n"\n')
         self.git("commit", "-qam", "invalid workspace version")
         self.later = self.git("rev-parse", "HEAD")
-        self.git("tag", "rehearsal-linux-9")
+        self.git("tag", "v1.2.3-rc.9")
         self.git("checkout", "-qb", "outside-main")
         self.git("commit", "-qm", "outside main", "--allow-empty")
         self.outside = self.git("rev-parse", "HEAD")
-        self.git("tag", "rehearsal-linux-8")
+        self.git("tag", "v1.2.3-rc.8")
         self.cwd = self.temp / "checkout"
         self.git("clone", "-q", str(self.repo), str(self.cwd))
         self.git("checkout", "--quiet", "--detach", self.approved, root=self.cwd)
@@ -149,14 +150,14 @@ exit "${BRANCH_STATUS:-0}"
         return subprocess.check_output([self.real_git, "-C", str(root or self.repo), *args],
                                        env=self.env, text=True).strip()
 
-    def dispatch(self, mode="release", tag="v1.2.3", sha=None, *, success=True, **overrides):
+    def dispatch(self, tag="v1.2.3", sha=None, *, success=True, **overrides):
         sha = sha or self.approved
         ref = f"refs/tags/{tag}"
         self.env |= {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "zzwong/rex-ox",
                      "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_PROTECTED": "true",
                      "GITHUB_REF": ref, "GITHUB_WORKFLOW_REF": f"zzwong/rex-ox/.github/workflows/release-linux.yml@{ref}",
                      "GITHUB_SHA": sha, "GITHUB_WORKFLOW_SHA": sha} | overrides
-        return self.invoke("approved-source.sh", mode, sha, success=success)
+        return self.invoke("approved-source.sh", sha, success=success)
 
 
 class ApprovalTests(ApprovalFixture):
@@ -165,10 +166,10 @@ class ApprovalTests(ApprovalFixture):
         (self.cwd / "CHANGELOG.md").write_text("not the committed changelog\n")
         (self.cwd / BASELINE_FILE).write_text("not the committed baseline pins\n")
         output = Path(self.env["GITHUB_OUTPUT"])
-        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
+        for tag, prerelease in (("v1.2.3", "false"), ("v1.2.3-rc.7", "true")):
             with self.subTest(tag=tag):
-                self.dispatch(mode, tag)
-                self.assertEqual(output.read_text(), f"tag={tag}\nversion=1.2.3\nsha={self.approved}\n")
+                self.dispatch(tag)
+                self.assertEqual(output.read_text(), f"tag={tag}\nversion=1.2.3\nprerelease={prerelease}\nsha={self.approved}\n")
                 output.unlink()
 
     def test_only_exact_protected_dispatch_context_is_admitted(self):
@@ -181,21 +182,16 @@ class ApprovalTests(ApprovalFixture):
             with self.subTest(field=field, value=value):
                 self.dispatch(success=False, **{field: value})
 
-    def test_ref_mode_version_and_sha_validation(self):
-        cases = (("release", "v1.2.3", self.approved[:12], "full lowercase"),
-                 ("release", "v1.2.3", "A" * 40, "full lowercase"),
-                 ("release", "v1.0.0", self.approved, "canonical version tag"),
-                 ("release", "v01.2.3", self.approved, "canonical version tag"),
-                 ("release", "v1.2.3-rc.1", self.approved, "canonical version tag"),
-                 ("release", "v1.2.4", self.approved, "version does not match"),
-                 ("release", "v9.9.9", self.approved, "live tag"),
-                 ("release", "rehearsal-linux-007", self.approved, "canonical version tag"),
-                 ("rehearse", "v1.2.3", self.approved, "rehearsal-linux-<digits>"),
-                 ("rehearse", "rehearsal-linux-1/2", self.approved, "rehearsal-linux-<digits>"),
-                 ("preview", "v1.2.3", self.approved, "Choose rehearse or release"))
-        for mode, tag, sha, message in cases:
-            with self.subTest(mode=mode, tag=tag, sha=sha):
-                self.assertIn(message, self.dispatch(mode, tag, sha, success=False).stderr)
+    def test_ref_version_and_sha_validation(self):
+        cases = (("v1.2.3", self.approved[:12], "full lowercase"), ("v1.2.3", "A" * 40, "full lowercase"),
+                 ("v1.2.4", self.approved, "version does not match"),
+                 ("v1.2.4-rc.1", self.approved, "version does not match"), ("v9.9.9", self.approved, "live tag"))
+        cases += tuple((tag, self.approved, "canonical version tag") for tag in (
+            "v1.0.0", "v01.2.3", "v1.2.3-rc.0", "v1.2.3-rc.01", "v1.2.3-rc.1000", "v1.2.3-rc1", "v1.2.3-beta.1",
+            "rehearsal-linux-007"))
+        for tag, sha, message in cases:
+            with self.subTest(tag=tag, sha=sha):
+                self.assertIn(message, self.dispatch(tag, sha, success=False).stderr)
 
     def test_workflow_checkout_and_live_tag_are_independently_pinned(self):
         self.assertIn("selected commit with full history", self.dispatch(sha=self.later, success=False).stderr)
@@ -207,23 +203,23 @@ class ApprovalTests(ApprovalFixture):
 
     def test_main_ancestry_and_manifest_are_checked_at_the_pinned_commit(self):
         self.git("checkout", "-q", "--detach", self.outside, root=self.cwd)
-        result = self.dispatch("rehearse", "rehearsal-linux-8", self.outside, success=False)
+        result = self.dispatch("v1.2.3-rc.8", self.outside, success=False)
         self.assertIn("on current main", result.stderr)
         self.git("checkout", "-q", "--detach", self.later, root=self.cwd)
-        result = self.dispatch("rehearse", "rehearsal-linux-9", self.later, success=False)
+        result = self.dispatch("v1.2.3-rc.9", self.later, success=False)
         self.assertIn("no canonical workspace version", result.stderr)
 
-    def test_refuses_rehearsal_at_the_baseline_version(self):
+    def test_refuses_a_candidate_at_the_baseline_version(self):
         self.git("switch", "-q", "main")
         version = baseline_pins("amd64")["tag"][1:]
         (self.repo / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
         self.git("commit", "-qam", "equal to baseline")
         equal = self.git("rev-parse", "HEAD")
-        self.git("tag", "rehearsal-linux-10")
-        self.git("fetch", "-q", "origin", "main", "refs/tags/rehearsal-linux-10", root=self.cwd)
+        self.git("tag", f"v{version}-rc.10")
+        self.git("fetch", "-q", "origin", "main", f"refs/tags/v{version}-rc.10", root=self.cwd)
         self.git("checkout", "-q", "--detach", equal, root=self.cwd)
         self.env["BRANCH_RESPONSE"] = json.dumps(self.branch | {"commit": {"sha": equal}})
-        result = self.dispatch("rehearse", "rehearsal-linux-10", equal, success=False)
+        result = self.dispatch(f"v{version}-rc.10", equal, success=False)
         self.assertIn("must sort after the pinned Debian upgrade baseline", result.stderr)
 
     def test_rejects_invalid_committed_arm64_pins_even_with_valid_worktree_pins(self):
@@ -235,12 +231,12 @@ class ApprovalTests(ApprovalFixture):
         path.write_text(json.dumps(pins))
         self.git("commit", "-qam", "wrong architecture in baseline pins")
         invalid = self.git("rev-parse", "HEAD")
-        self.git("tag", "rehearsal-linux-10")
-        self.git("fetch", "-q", "origin", "main", "refs/tags/rehearsal-linux-10", root=self.cwd)
+        self.git("tag", "v1.2.3-rc.10")
+        self.git("fetch", "-q", "origin", "main", "refs/tags/v1.2.3-rc.10", root=self.cwd)
         self.git("checkout", "-q", "--detach", invalid, root=self.cwd)
         (self.cwd / BASELINE_FILE).write_text(SYNTHETIC_BASELINE_JSON)
         self.env["BRANCH_RESPONSE"] = json.dumps(self.branch | {"commit": {"sha": invalid}})
-        result = self.dispatch("rehearse", "rehearsal-linux-10", invalid, success=False)
+        result = self.dispatch("v1.2.3-rc.10", invalid, success=False)
         self.assertIn("selected commit has no valid Debian upgrade baseline pins", result.stderr)
 
     def test_requires_exact_protected_live_main_metadata(self):
@@ -264,19 +260,19 @@ class ApprovalTests(ApprovalFixture):
 
     def test_shallow_checkout_is_refused(self):
         self.cwd = self.temp / "shallow"
-        self.git("-c", "advice.detachedHead=false", "clone", "-q", "--depth=1", "--branch=rehearsal-linux-007",
+        self.git("-c", "advice.detachedHead=false", "clone", "-q", "--depth=1", "--branch=v1.2.3-rc.7",
                  self.repo.as_uri(), str(self.cwd))
-        self.assertIn("full history", self.dispatch("rehearse", "rehearsal-linux-007", success=False).stderr)
+        self.assertIn("full history", self.dispatch("v1.2.3-rc.7", success=False).stderr)
 
 
 class ApprovalMissingChangesTests(ApprovalFixture):
     changelog = "# Changelog\n\n## [Unreleased]\n\n- Show the fixture release.\n"
 
-    def test_missing_version_section_stops_release_and_rehearsal(self):
+    def test_missing_version_section_stops_release_and_candidate(self):
         (self.cwd / "CHANGELOG.md").write_text(ApprovalFixture.changelog, encoding="utf-8")
-        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
-            with self.subTest(mode=mode):
-                result = self.dispatch(mode, tag, success=False)
+        for tag in ("v1.2.3", "v1.2.3-rc.7"):
+            with self.subTest(tag=tag):
+                result = self.dispatch(tag, success=False)
                 self.assertIn("CHANGELOG.md must contain exactly one section for 1.2.3", result.stderr)
 
 
@@ -337,7 +333,7 @@ class HandoffTest(ScratchTest):
         self.enterContext(patch.object(deb_baseline, "PIN_FILE", pin_file))
         self.env |= {"PACKAGE_SHA": "a" * 40, "GITHUB_SHA": "a" * 40, "GITHUB_WORKFLOW_SHA": "a" * 40,
                      "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2", "VERSION": "1.2.3", "GLIBC": "2.39",
-                     "CI_RUN": "123", "CI_ATTEMPT": "4", "MODE": "release", "TAG": "v1.2.3",
+                     "CI_RUN": "123", "CI_ATTEMPT": "4", "TAG": "v1.2.3",
                      "GITHUB_REF": "refs/tags/v1.2.3"}
 
     @staticmethod
@@ -420,7 +416,7 @@ class ReceiptTests(HandoffTest):
         for field, value in (("GITHUB_RUN_ID", "146"), ("GITHUB_RUN_ATTEMPT", "1"), ("GITHUB_RUN_ATTEMPT", "3"),
                              ("PACKAGE_SHA", "c" * 40), ("GITHUB_WORKFLOW_SHA", "d" * 40),
                              ("CI_RUN", "257"), ("CI_ATTEMPT", "3"), ("CI_ATTEMPT", "5"),
-                             ("GITHUB_REF", "refs/tags/v1.2.4"), ("MODE", "rehearse"),
+                             ("GITHUB_REF", "refs/tags/v1.2.4"), ("TAG", "v1.2.3-rc.1"),
                              ("VERSION", "1.2.4"), ("ARCH", "x86_64"), ("RECEIPT_SHA", "e" * 64)):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 receipt.verify(self.package, self.env | {field: value})
@@ -559,7 +555,7 @@ class ReceiptTests(HandoffTest):
         raw = evidence.read_bytes()
         rejected = (
             (("schema",), True, "metadata"), (("schema",), 1.0, "metadata"),
-            (("tag",), "rehearsal-linux-234", "metadata"), (("commit",), "d" * 40, "metadata"),
+            (("tag",), "v1.2.3-rc.1", "metadata"), (("commit",), "d" * 40, "metadata"),
             (("host_arch",), "aarch64", "metadata"), (("execution",), "emulated", "metadata"),
             (("github_run_id",), 123, "metadata"), (("github_run_attempt",), 4, "metadata"),
             (("github_run_attempt",), "2", "metadata"), (("unknown",), [], "metadata"),
@@ -699,13 +695,16 @@ class ReceiptTests(HandoffTest):
         with self.assertRaisesRegex(ValueError, "too large"):
             receipt.verify(self.package, self.env)
 
-    def test_rehearsal_receipt_uses_a_separate_namespace(self):
-        self.env |= {"MODE": "rehearse", "TAG": "rehearsal-linux-234", "GITHUB_REF": "refs/tags/rehearsal-linux-234"}
+    def test_candidate_receipt_binds_the_candidate_tag(self):
+        self.env |= {"TAG": "v1.2.3-rc.2", "GITHUB_REF": "refs/tags/v1.2.3-rc.2"}
         data = self.record("x86_64")
         qualification = json.loads((self.package / receipt.DEB_QUALIFICATION).read_bytes())
         self.assertEqual(qualification["tag"], "v1.2.3")
-        self.assertEqual(data["tag"], "rehearsal-linux-234")
+        self.assertEqual((data["tag"], data["ref"]), ("v1.2.3-rc.2", "refs/tags/v1.2.3-rc.2"))
         self.assertEqual(receipt.verify(self.package, self.env), data)
+        for tag in ("v1.2.3-rc.0", "v1.2.3-rc.1000", "v1.2.4-rc.1", "rehearsal-linux-234"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Invalid release tag"):
+                receipt.identity(self.env | {"TAG": tag, "GITHUB_REF": f"refs/tags/{tag}"})
 
 
 class HostedBuildTests(ScratchTest):
@@ -720,7 +719,7 @@ class HostedBuildTests(ScratchTest):
                   'esac\n')
         shell_env = self.temp / "bash-env"
         shell_env.write_text('function . { [[ $1 == /etc/os-release ]]; ID=ubuntu; VERSION_ID=24.04; }\n')
-        for key in ("MODE", "TAG", "HOSTED_RELEASE_DRY_RUN", "SOURCE_ATTEMPT", "CARGO_BUILD_TARGET"):
+        for key in ("TAG", "HOSTED_RELEASE_DRY_RUN", "SOURCE_ATTEMPT", "CARGO_BUILD_TARGET"):
             self.env.pop(key, None)
         self.env |= {"ARCH": "aarch64", "VERSION": "1.2.3", "RUNNER_TEMP": str(self.temp / "runner"),
                      "BASH_ENV": str(shell_env), "RUNNER_ENVIRONMENT": "github-hosted",
@@ -782,8 +781,6 @@ if os.fork() == 0:
                  (dry_run | {"GITHUB_REF": "refs/tags/v1.2.3"}, "requires a branch dispatch"),
                  (dry_run | {"GITHUB_SHA": "f" * 40}, "requires a branch dispatch"),
                  (dry_run | {"GITHUB_SHA": "f" * 40, "PACKAGE_SHA": "f" * 40}, "does not match the admitted commit"),
-                 (dry_run | {"MODE": "rehearse"}, "requires a branch dispatch"),
-                 (dry_run | {"MODE": "release"}, "requires a branch dispatch"),
                  (dry_run | {"TAG": "v1.2.3"}, "requires a branch dispatch"))
         for env, message in cases:
             with self.subTest(env={key: value for key, value in env.items() if dry_run.get(key) != value}):
@@ -812,7 +809,7 @@ if os.fork() == 0:
         self.detach_hosted_checkout()
         root = Path(self.env["RUNNER_TEMP"]) / "rex-ox-candidate"
         self.env |= {"GITHUB_REF_TYPE": "tag", "SOURCE_ATTEMPT": "2", "HOSTED_RELEASE_DRY_RUN": "true"}
-        for tag in ("v1.2.3", "rehearsal-linux-1"):
+        for tag in ("v1.2.3", "v1.2.3-rc.1"):
             self.env["GITHUB_REF"] = f"refs/tags/{tag}"
             for phase in ("check", "tar"):
                 with self.subTest(tag=tag, phase=phase):
@@ -982,7 +979,7 @@ shutil.copyfile(os.environ['QUALIFICATION_FIXTURE'], Path(evidence) / 'qualifica
                              "PACKAGE_SHA": "a" * 40, "GITHUB_RUN_ID": "145", "GITHUB_RUN_ATTEMPT": "2",
                              "HOSTED_RELEASE_DRY_RUN": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
                              "GITHUB_REF_TYPE": "branch", "GITHUB_REF": "refs/heads/fixture", "GITHUB_SHA": "a" * 40,
-                             "MODE": "", "TAG": "", "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION),
+                             "TAG": "", "QUALIFICATION_FIXTURE": str(runner / receipt.DEB_QUALIFICATION),
                              "EXPECTED_DEB_ARCH": deb_arch, "BASELINE_PINS": json.dumps(baseline_pins(deb_arch))}
                 self.invoke(str(hosted), "deb-baseline")
                 record = write_deb_qualification(runner, self.env, arch)
@@ -1429,8 +1426,8 @@ esac
         self.assertEqual(Path(self.env["GITHUB_OUTPUT"]).read_text(), "ci_run=123\nci_attempt=2\n")
         self.assertIn("/actions/runs/123/attempts/2", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
 
-    def test_accepts_qualified_rehearsal_workflow_path(self):
-        tag = "rehearsal-linux-007"
+    def test_accepts_qualified_candidate_workflow_path(self):
+        tag = "v1.2.3-rc.7"
         run = self.ci_run | {"head_branch": tag, "path": f"zzwong/rex-ox/.github/workflows/ci.yml@refs/tags/{tag}"}
         self.env |= {"CI_LIST": self.pages("workflow_runs", [run]), "CI_CURRENT": json.dumps(run)}
         self.check_ci(tag=tag)
@@ -1511,7 +1508,8 @@ esac
 
     def test_rejects_invalid_arguments_and_missing_step_token(self):
         for tag, sha in (("refs/tags/v1.2.3", self.sha), ("main", self.sha), ("v1.0.0", self.sha),
-                         ("v1.2.03", self.sha), ("v1.2.3", self.sha[:12])):
+                         ("v1.2.03", self.sha), ("v1.2.3-rc.0", self.sha), ("v1.2.3-rc.1000", self.sha),
+                         ("rehearsal-linux-007", self.sha), ("v1.2.3", self.sha[:12])):
             self.check_ci(tag, sha, success=False)
         self.env["GH_TOKEN"] = ""
         self.assertIn("Actions read token", self.check_ci(success=False).stderr)
@@ -1527,7 +1525,7 @@ class SigningTests(ScratchTest):
             shutil.copyfile(SCRIPTS / name, self.release / name)
         for module in ("release_verify", "release_manifest", "release_payload"):
             shutil.copyfile(SCRIPTS.parent / f"{module}.py", self.release.parent / f"{module}.py")
-        self.mode, self.tag, self.sha = "rehearse", "rehearsal-linux-007", "a" * 40
+        self.tag, self.sha = "v1.2.3-rc.7", "a" * 40
         ref = f"refs/tags/{self.tag}"
         self.runner = self.temp / "runner"
         self.runner.mkdir()
@@ -1553,9 +1551,8 @@ class SigningTests(ScratchTest):
             "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_PROTECTED": "true",
             "GITHUB_REF": ref, "GITHUB_WORKFLOW_REF": f"zzwong/rex-ox/.github/workflows/release-linux.yml@{ref}",
             "GITHUB_SHA": self.sha, "GITHUB_WORKFLOW_SHA": self.sha, "GITHUB_RUN_ID": "321", "GITHUB_RUN_ATTEMPT": "2",
-            "MODE": self.mode, "TAG": self.tag, "SOURCE_SHA": self.sha, "SOURCE_ATTEMPT": "2", "VERSION": "1.2.3",
-            "CLEARED_SOURCE": f"{ref}@{self.sha}", "CI_RUN": "123", "CI_ATTEMPT": "2", "MANIFEST_ID": "501",
-            "ENABLE_REHEARSAL_SIGNING": "true", "ENABLE_RELEASE_SIGNING": "",
+            "TAG": self.tag, "SOURCE_SHA": self.sha, "SOURCE_ATTEMPT": "2", "VERSION": "1.2.3",
+            "CI_RUN": "123", "CI_ATTEMPT": "2", "MANIFEST_ID": "501", "ENABLE_RELEASE_SIGNING": "true",
             "ACTIONS_ID_TOKEN_REQUEST_URL": "https://oidc.example.invalid/", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-fixture",
         } | {f"{label}_MANIFEST_SHA": hashlib.sha256(raw).hexdigest() for label, (_, raw) in self.docs.items()}
         dispatcher = dict(id=321, run_attempt=2, head_sha=self.sha, event="workflow_dispatch", status="in_progress",
@@ -1570,20 +1567,20 @@ class SigningTests(ScratchTest):
                                                               completed_at="2026-01-01T00:00:01Z")
                                                          for name in ("checks", "dependencies")])}
         self.make_archive()
-        self.environment = dict(name="rehearsal-sign", id=77, can_admins_bypass=False,
+        self.environment = dict(name="release-sign", id=77, can_admins_bypass=False,
                                 deployment_branch_policy=dict(custom_branch_policies=True, protected_branches=False),
                                 protection_rules=[dict(type="required_reviewers", prevent_self_review=False,
                                                        reviewers=[dict(type="User", reviewer=dict(id=38))])])
-        self.tag_policy = dict(total_count=1, branch_policies=[dict(type="tag", name="rehearsal-linux-*")])
-        self.review = dict(state="approved", user=dict(id=38), environments=[dict(id=77, name="rehearsal-sign")])
+        self.tag_policy = dict(total_count=1, branch_policies=[dict(type="tag", name="v*")])
+        self.review = dict(state="approved", user=dict(id=38), environments=[dict(id=77, name="release-sign")])
         self.env |= dict(ENVIRONMENT=json.dumps(self.environment), TAG_POLICY=json.dumps(self.tag_policy),
                          REVIEWS=json.dumps([self.review]))
         self.stub("gh", '''
 [[ $GH_TOKEN == fixture && -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} && $1 == api &&
    $2 == --hostname && $3 == github.com && $4 == --method && $5 == GET ]]
 case ${*: -1} in
-    'repos/zzwong/rex-ox/environments/rehearsal-sign') printf '%s\\n' "$ENVIRONMENT" ;;
-    'repos/zzwong/rex-ox/environments/rehearsal-sign/deployment-branch-policies') printf '%s\\n' "$TAG_POLICY" ;;
+    'repos/zzwong/rex-ox/environments/release-sign') printf '%s\\n' "$ENVIRONMENT" ;;
+    'repos/zzwong/rex-ox/environments/release-sign/deployment-branch-policies') printf '%s\\n' "$TAG_POLICY" ;;
     'repos/zzwong/rex-ox/actions/runs/321/approvals') printf '%s\\n' "$REVIEWS" ;;
     'repos/zzwong/rex-ox/actions/runs/321') printf '%s\\n' "$DISPATCH" ;;
     'repos/zzwong/rex-ox/actions/runs/321/attempts/2/jobs?per_page=100') printf '%s\\n' "$CANDIDATE_JOBS" ;;
@@ -1599,7 +1596,7 @@ esac
         # archive, attempt and CI validation all run without modification.
         (self.release / "approved-source.sh").write_text('''
 set -eu
-[[ $1 == "$MODE" && $2 == "$SOURCE_SHA" && -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]
+[[ $# == 1 && $1 == "$SOURCE_SHA" && -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]
 [[ ! ${TAG_MOVED:-} ]] || { echo 'The live tag moved.' >&2; exit 1; }
 ''')
         self.stub("cosign", r'''
@@ -1636,7 +1633,7 @@ printf '%s\\n' '{"verificationMaterial":{"tlogEntries":[{"logIndex":"12345","can
     def signing(self, operation, *, success=False, message=None, **overrides):
         args = [] if operation == "preflight" else [self.scratch]
         if operation == "environment":
-            args = [self.mode]
+            args = ["release"]
             overrides = {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": ""} | overrides
         result = subprocess.run(["bash", self.release / "sign-manifests.sh", operation, *args],
                                 env=self.env | overrides, cwd=self.cwd, capture_output=True, text=True, timeout=8)
@@ -1666,15 +1663,20 @@ printf '%s\\n' '{"verificationMaterial":{"tlogEntries":[{"logIndex":"12345","can
         self.signing("verify", message="could not be verified")
 
     def test_missing_approval_flag_and_non_dispatch_context_stop_before_signing(self):
-        for name, value in (("ACTIONS_ID_TOKEN_REQUEST_TOKEN", ""), ("ENABLE_REHEARSAL_SIGNING", ""),
-                            ("MODE", "release"), ("GITHUB_REF_TYPE", "branch"), ("GITHUB_EVENT_NAME", "push"),
+        for name, value in (("ACTIONS_ID_TOKEN_REQUEST_TOKEN", ""), ("ENABLE_RELEASE_SIGNING", ""),
+                            ("ENABLE_RELEASE_SIGNING", "TRUE"), ("GITHUB_REF_TYPE", "branch"), ("GITHUB_EVENT_NAME", "push"),
                             ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_REF_PROTECTED", "false"),
-                            ("CLEARED_SOURCE", ""), ("SOURCE_ATTEMPT", "1"), ("GITHUB_WORKFLOW_SHA", "b" * 40),
+                            ("SOURCE_ATTEMPT", "1"), ("GITHUB_WORKFLOW_SHA", "b" * 40),
                             ("CI_RUN", "not-an-id"), ("MANIFEST_ID", "1/other"), ("ARM_MANIFEST_SHA", "foo"),
                             ("ARM_DEB_MANIFEST_SHA", ""), ("ARM_DEB_MANIFEST_SHA", "foo")):
             with self.subTest(name=name, value=value):
                 self.signing("preflight", **{name: value})
                 self.signing("sign", **{name: value})
+        for tag in ("v1.2.3-rc.0", "v1.2.3-rc.1000", "v1.2.4-rc.1", "v1.2.3.1"):
+            ref = f"refs/tags/{tag}"
+            tag_env = dict(TAG=tag, GITHUB_REF=ref, GITHUB_WORKFLOW_REF=f"zzwong/rex-ox/.github/workflows/release-linux.yml@{ref}")
+            with self.subTest(tag=tag):
+                self.signing("preflight", message="Signing requires", **tag_env)
 
     def test_attempt_must_contain_current_success_and_the_bound_artifact(self):
         for job in (self.candidate | {"conclusion": "failure"}, self.candidate | {"run_attempt": 1}):
@@ -1686,16 +1688,16 @@ printf '%s\\n' '{"verificationMaterial":{"tlogEntries":[{"logIndex":"12345","can
     def test_absent_or_unprotected_environment_cannot_request_review_or_sign(self):
         self.signing("environment", success=True, REVIEWS="[]")
         self.signing("environment", message="required reviewer", ENVIRONMENT="{}")
-        for changes in (dict(protection_rules=[]), dict(can_admins_bypass=True), dict(name="release-sign"),
+        for changes in (dict(protection_rules=[]), dict(can_admins_bypass=True), dict(name="release-draft"),
                         dict(deployment_branch_policy=None)):
             with self.subTest(changes=changes):
                 self.signing("preflight", message="required reviewer", ENVIRONMENT=json.dumps(self.environment | changes))
-        for policies in ([], [{"name": "rehearsal-linux-*", "type": "branch"}], [{"name": "v*", "type": "tag"}]):
+        for policies in ([], [{"name": "v*", "type": "branch"}], [{"name": "v1.*", "type": "tag"}]):
             with self.subTest(policies=policies):
                 self.signing("preflight", message="tag pattern", TAG_POLICY=json.dumps(self.tag_policy | {"branch_policies": policies}))
         for response in ("[]", json.dumps([self.review | {"state": "rejected"}]),
                          json.dumps([self.review | {"user": {"id": 39}}]),
-                         json.dumps([self.review | {"environments": [{"id": 78, "name": "rehearsal-sign"}]}])):
+                         json.dumps([self.review | {"environments": [{"id": 78, "name": "release-sign"}]}])):
             with self.subTest(response=response):
                 self.signing("preflight", message="no approval", REVIEWS=response)
 
@@ -1895,9 +1897,9 @@ print(json.dumps(response))
 PY
 ''')
 
-    def stage_handoffs(self, mode="release", tag="v1.2.3", sign=None):
+    def stage_handoffs(self, tag="v1.2.3", sign=None):
         ref = f"refs/tags/{tag}"
-        self.env |= {"MODE": mode, "TAG": tag, "GITHUB_REF": ref, "CLEARED_SOURCE": f"{ref}@{self.approved}",
+        self.env |= {"TAG": tag, "GITHUB_REF": ref,
                      "GITHUB_WORKFLOW_REF": f"{self.inputs.REPO}/{self.inputs.WORKFLOW}@{ref}"}
         shutil.rmtree(self.scratch, ignore_errors=True)
         downloads = self.scratch / "downloads"
@@ -2003,8 +2005,8 @@ class DraftTests(DraftFixture):
         self.enterContext(patch.object(self.api, "HTTPSConnection", self.connection))
         self.enterContext(patch.object(self.api, "api_get", self.record_listing))
 
-    def verify_fixture_proofs(self, mode, tag, version, commit, manifests, proofs, **kwargs):
-        self.assertEqual((mode, tag, version, commit), (self.env["MODE"], self.env["TAG"], "1.2.3", self.approved))
+    def verify_fixture_proofs(self, tag, version, commit, manifests, proofs, **kwargs):
+        self.assertEqual((tag, version, commit), (self.env["TAG"], "1.2.3", self.approved))
         for name in self.manifests:
             expected = b"Synthetic fixture proof for " + hashlib.sha256((manifests / name).read_bytes()).digest()
             if (proofs / self.draft.proofs.proof_name(name)).read_bytes() != expected:
@@ -2033,9 +2035,12 @@ class DraftTests(DraftFixture):
                 if (method, host, path) == ("POST", fixture.api.API, endpoint):
                     fixture.assertEqual(fixture.queries.read_text().splitlines(), fixture.last_listing)
                     data = json.loads(body)
-                    fixture.assertEqual(set(data), {"tag_name", "target_commitish", "name", "body", "draft", "prerelease"})
+                    candidate = fixture.env["TAG"] != "v1.2.3"
+                    fixture.assertEqual(set(data), {"tag_name", "target_commitish", "name", "body", "draft", "prerelease"}
+                                        | ({"make_latest"} if candidate else set()))
                     fixture.assertIs(data["draft"], True)
-                    fixture.assertIs(data["prerelease"], False)
+                    fixture.assertIs(data["prerelease"], candidate)
+                    fixture.assertEqual(data.get("make_latest", "false"), "false")
                     fixture.assertEqual(data["target_commitish"], fixture.approved)
                     if fixture.create_status not in (201, "timeout"):
                         self.response = Response(fixture.create_status, b"fixture-token: server response")
@@ -2150,30 +2155,36 @@ class DraftTests(DraftFixture):
         with patch.object(self.draft, "RECIPIENT_VERIFICATION_NOTES", changed):
             self.refused("no longer matches the reviewed environment, inputs, notes or attachments")
 
-    def test_rehearsal_records_inventory_and_refuses_the_write_entrypoint(self):
-        self.stage_handoffs("rehearse", "rehearsal-linux-007")
-        self.draft.finish(self.scratch, self.env, writing=False)
-        outputs = Path(self.env["GITHUB_OUTPUT"]).read_text().splitlines()
-        self.assertIn(f"attempt={self.env['GITHUB_RUN_ATTEMPT']}", outputs)
-        self.assertIn("draft-ready=false", outputs)
-        summary = Path(self.env["GITHUB_STEP_SUMMARY"]).read_text()
-        self.assertIn("No release or draft was created", summary)
-        self.assertIn("authenticate the rehearsal tag only", summary)
-        self.assertIn("## Release notes: Rex Ox v1.2.3\n\n## Update\n", summary)
-        self.assertIn(f"\n## What's new\n\n{self.changes}\n\n## Install\n", summary)
-        for name, data in self.expected.items():
-            self.assertIn(f"| `{name}` | {len(data)} | `{hashlib.sha256(data).hexdigest()}` |", summary)
-        self.assertNotIn("/releases?", self.queries.read_text())
-        self.assertNotIn(self.environ, self.queries.read_text())
-        result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=self.env,
-                                capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("fixture-token", result.stderr)
-        self.assertEqual(self.requests, [])
+    def test_candidate_creates_a_prerelease_draft_that_is_never_latest(self):
+        self.stage_handoffs("v1.2.3-rc.7")
+        self.check()
+        self.assertIn("Source: `v1.2.3-rc.7` (prerelease)", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+        with redirect_stdout(StringIO()):
+            self.write()
+        release = self.responses[f"{self.api.RELEASES}/{self.draft_id}"]
+        self.assertEqual((release["tag_name"], release["name"], release["prerelease"]), ("v1.2.3-rc.7", "Rex Ox v1.2.3-rc.7", True))
+        notes = release["body"]
+        self.assertTrue(notes.startswith("## Try this release candidate\n"))
+        self.assertIn("/refs/tags/v1.2.3-rc.7/scripts/install.sh && sh install.sh --tarball --version v1.2.3-rc.7\n", notes)
+        self.assertIn(f"\n## What's new\n\n{self.changes}\n\nSource commit: ", notes)
+        self.assertIn("--source-ref refs/tags/v1.2.3-rc.7\n", notes)
+        self.assertNotIn("## Install", notes)
 
-    def test_invalid_version_changes_stop_release_and_rehearsal(self):
-        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-007")):
-            self.stage_handoffs(mode, tag)
+    def test_read_back_refuses_a_candidate_that_lost_its_prerelease_flag(self):
+        self.stage_handoffs("v1.2.3-rc.7")
+        self.check()
+
+        def publish_as_stable(records):
+            self.responses[f"{self.api.RELEASES}/{self.draft_id}"]["prerelease"] = False
+            return records
+
+        self.change_readback = publish_as_stable
+        with self.assertRaisesRegex(ValueError, "Draft 601 did not pass read-back.*prerelease state"):
+            self.write()
+
+    def test_invalid_version_changes_stop_release_and_candidate(self):
+        for tag in ("v1.2.3", "v1.2.3-rc.7"):
+            self.stage_handoffs(tag)
             for entry, message in (
                 ("## [1.2.3-rc.1]\n\n- Prerelease fixture change.", "exactly one section for 1.2.3"),
                 ("## [1.2.3]\n \t", "section for 1.2.3 is empty"),
@@ -2190,7 +2201,7 @@ class DraftTests(DraftFixture):
                 ("## [1.2.3]\n\n- Change.\n<!-->\n<details>\n-->", "contains raw HTML"),
                 ("## [1.2.3]\n\n- Change.\n<!--->\n<details>\n-->", "contains raw HTML"),
             ):
-                with self.subTest(mode=mode, entry=entry):
+                with self.subTest(tag=tag, entry=entry):
                     changelog = self.changelog.replace(f"## [1.2.3] - 2026-01-02\n\n{self.changes}", entry)
                     with patch.object(self.draft.subprocess, "check_output", return_value=changelog):
                         with self.assertRaisesRegex(ValueError, re.escape(message)):
@@ -2211,18 +2222,18 @@ class DraftTests(DraftFixture):
         x86 = dict(arch="x86_64", glibc="2.38", qualification=receipt.qualification("x86_64"))
         arm = dict(arch="aarch64", glibc="2.39", qualification=["ubuntu-24.04-tar-r31"])
         with self.assertRaisesRegex(ValueError, "install checks do not match the verified package receipts"):
-            self.draft.notes("1.2.3", self.approved, x86, arm, self.changes)
+            self.draft.notes("v1.2.3", "1.2.3", self.approved, x86, arm, self.changes)
 
     def test_v1_0_0_is_source_only_in_shell_and_create_transport(self):
         ref = "refs/tags/v1.0.0"
-        env = self.env | dict(MODE="release", ENABLE_BINARY_DRAFTS="true", TAG="v1.0.0", VERSION="1.0.0", GITHUB_REF=ref,
+        env = self.env | dict(ENABLE_BINARY_DRAFTS="true", TAG="v1.0.0", VERSION="1.0.0", GITHUB_REF=ref,
                               GITHUB_WORKFLOW_REF=f"{self.inputs.REPO}/{self.inputs.WORKFLOW}@{ref}",
-                              CLEARED_SOURCE=f"{ref}@{self.approved}", GITHUB_JOB="draft", PROOF_ATTEMPT="2", REVIEW_SHA="a" * 64)
+                              GITHUB_JOB="draft", PROOF_ATTEMPT="2", REVIEW_SHA="a" * 64)
         message = "v1.0.0 is source only. Do not create a binary draft for this tag."
         result = subprocess.run(["bash", SCRIPTS / "create-draft.sh", self.scratch], env=env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
-        plan = self.draft.Draft("release", "v1.0.0", self.approved, "Rex Ox v1.0.0", "Synthetic source release notes", ())
+        plan = self.draft.Draft(False, "v1.0.0", self.approved, "Rex Ox v1.0.0", "Synthetic source release notes", ())
 
         def unexpected(*args, **kwargs):
             self.fail("Source-only tag reached the release write path.")

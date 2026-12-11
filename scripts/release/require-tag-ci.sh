@@ -10,7 +10,7 @@ if [[ $# == 4 && (! $admitted_run =~ ^[1-9][0-9]{0,19}$ || ! $admitted_attempt =
 fi
 repo=zzwong/rex-ox
 number='(0|[1-9][0-9]{0,9})'
-[[ ($tag =~ ^rehearsal-linux-[0-9]{1,64}$ || $tag =~ ^v$number\.$number\.$number$) && $tag != v1.0.0 &&
+[[ $tag =~ ^v$number\.$number\.$number(-rc\.[1-9][0-9]{0,2})?$ && $tag != v1.0.0 &&
    $sha =~ ^[0-9a-f]{40}$ ]] || refuse 'Use an admitted tag and its full lowercase commit SHA.'
 : "${GH_TOKEN:?Pass an Actions read token to this step.}"
 

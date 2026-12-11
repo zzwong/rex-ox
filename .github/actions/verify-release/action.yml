@@ -1,9 +1,6 @@
 name: Prepare unsigned Linux release manifests
 description: Verify both package handoffs and upload four unsigned manifests.
 inputs:
-  mode:
-    description: Admitted rehearsal or release mode.
-    required: true
   sha:
     description: Full commit SHA of the admitted tag.
     required: true
@@ -111,7 +108,6 @@ runs:
       id: manifests
       shell: bash
       env:
-        MODE: ${{ inputs.mode }}
         TAG: ${{ inputs.tag }}
         VERSION: ${{ inputs.version }}
         PACKAGE_SHA: ${{ inputs.sha }}
@@ -134,13 +130,12 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        MODE: ${{ inputs.mode }}
         TAG: ${{ inputs.tag }}
         SOURCE_SHA: ${{ inputs.sha }}
         CI_RUN: ${{ inputs.ci-run }}
         CI_ATTEMPT: ${{ inputs.ci-attempt }}
       run: |
-        bash scripts/release/approved-source.sh "$MODE" "$SOURCE_SHA"
+        bash scripts/release/approved-source.sh "$SOURCE_SHA"
         bash scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA" "$CI_RUN" "$CI_ATTEMPT"
 
     - name: Upload the four unsigned manifests

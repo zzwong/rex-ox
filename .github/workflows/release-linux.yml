@@ -3,13 +3,6 @@ name: Linux release candidate
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        description: Run on a protected rehearsal tag or a protected version tag
-        type: choice
-        default: rehearse
-        options:
-          - rehearse
-          - release
       sha:
         description: Full lowercase commit SHA of the reviewed tag
         type: string
@@ -42,16 +35,10 @@ jobs:
         env:
           REF_PROTECTED: ${{ github.ref_protected }}
           INPUT_SHA: ${{ inputs.sha }}
-          MODE: ${{ inputs.mode }}
-          CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
         run: |
           if [[ $GITHUB_REPOSITORY != zzwong/rex-ox || $GITHUB_EVENT_NAME != workflow_dispatch ||
                 $GITHUB_REF_TYPE != tag || $REF_PROTECTED != true || ! $INPUT_SHA =~ ^[0-9a-f]{40}$ ]]; then
             echo 'Dispatch this workflow on a protected tag in zzwong/rex-ox with its full lowercase commit SHA.' >&2
-            exit 1
-          fi
-          if [[ $MODE == release && $CLEARED_SOURCE != "$GITHUB_REF@$INPUT_SHA" ]]; then
-            echo 'Release builds are disabled for this ref and commit. Review redistribution and privacy before setting LINUX_CANDIDATE_PUBLIC_REF.' >&2
             exit 1
           fi
 
@@ -66,8 +53,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_SHA: ${{ inputs.sha }}
-          MODE: ${{ inputs.mode }}
-        run: bash scripts/release/approved-source.sh "$MODE" "$INPUT_SHA"
+        run: bash scripts/release/approved-source.sh "$INPUT_SHA"
 
       - name: Require both CI jobs on the current tag-push attempt
         id: ci
@@ -100,13 +86,11 @@ jobs:
         with:
           arch: x86_64
           source-attempt: ${{ needs.approved-source.outputs.build-attempt }}
-          mode: ${{ inputs.mode }}
           sha: ${{ needs.approved-source.outputs.sha }}
           tag: ${{ needs.approved-source.outputs.tag }}
           version: ${{ needs.approved-source.outputs.version }}
           ci-run: ${{ needs.approved-source.outputs.ci-run }}
           ci-attempt: ${{ needs.approved-source.outputs.ci-attempt }}
-          cleared-source: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
 
   package-aarch64:
     needs: approved-source
@@ -128,13 +112,11 @@ jobs:
         with:
           arch: aarch64
           source-attempt: ${{ needs.approved-source.outputs.build-attempt }}
-          mode: ${{ inputs.mode }}
           sha: ${{ needs.approved-source.outputs.sha }}
           tag: ${{ needs.approved-source.outputs.tag }}
           version: ${{ needs.approved-source.outputs.version }}
           ci-run: ${{ needs.approved-source.outputs.ci-run }}
           ci-attempt: ${{ needs.approved-source.outputs.ci-attempt }}
-          cleared-source: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
 
   candidate:
     name: Verify packages and prepare unsigned manifests
@@ -159,7 +141,6 @@ jobs:
       - uses: ./.github/actions/verify-release
         id: verify
         with:
-          mode: ${{ inputs.mode }}
           sha: ${{ needs.approved-source.outputs.sha }}
           tag: ${{ needs.approved-source.outputs.tag }}
           version: ${{ needs.approved-source.outputs.version }}
@@ -177,14 +158,11 @@ jobs:
           arm-attempt: ${{ needs.package-aarch64.outputs.build-attempt }}
           arm-glibc: ${{ needs.package-aarch64.outputs.glibc }}
       - name: Require the protected signing environment before requesting approval
-        if: >-
-          (inputs.mode == 'release' && vars.ENABLE_RELEASE_SIGNING == 'true') ||
-          (inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true')
+        if: vars.ENABLE_RELEASE_SIGNING == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          MODE: ${{ inputs.mode }}
-        run: bash scripts/release/sign-manifests.sh environment "$MODE"
+        run: bash scripts/release/sign-manifests.sh environment release
 
   sign:
     name: Approve and sign the four manifests
@@ -194,12 +172,11 @@ jobs:
       github.repository == 'zzwong/rex-ox' && github.event_name == 'workflow_dispatch' &&
       github.ref_type == 'tag' && github.ref_protected &&
       needs.approved-source.outputs.build-attempt == github.run_attempt &&
-      ((inputs.mode == 'release' && startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_RELEASE_SIGNING == 'true') ||
-       (inputs.mode == 'rehearse' && startsWith(github.ref, 'refs/tags/rehearsal-linux-') && vars.ENABLE_REHEARSAL_SIGNING == 'true'))
+      startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_RELEASE_SIGNING == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
-      name: ${{ inputs.mode == 'release' && 'release-sign' || 'rehearsal-sign' }}
+      name: release-sign
       url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}#summary
     permissions:
       contents: read
@@ -207,10 +184,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      MODE: ${{ inputs.mode }}
       ENABLE_RELEASE_SIGNING: ${{ vars.ENABLE_RELEASE_SIGNING }}
-      ENABLE_REHEARSAL_SIGNING: ${{ vars.ENABLE_REHEARSAL_SIGNING }}
-      CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
       TAG: ${{ needs.approved-source.outputs.tag }}
       VERSION: ${{ needs.approved-source.outputs.version }}
       SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
@@ -299,9 +273,7 @@ jobs:
       contents: read
       actions: read
     env:
-      MODE: ${{ inputs.mode }}
       ENABLE_BINARY_DRAFTS: ${{ vars.ENABLE_BINARY_DRAFTS }}
-      CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
       TAG: ${{ needs.approved-source.outputs.tag }}
       VERSION: ${{ needs.approved-source.outputs.version }}
       SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}
@@ -350,25 +322,11 @@ jobs:
           SCRATCH: ${{ steps.restore.outputs.scratch }}
         run: /usr/bin/python3 -I -B scripts/release/assemble-draft.py check --scratch "$SCRATCH"
 
-  rehearsal-complete:
-    name: Require a verified rehearsal on this attempt
-    needs: proof-check
-    if: >-
-      !cancelled() && inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true' &&
-      (needs.proof-check.result != 'success' || needs.proof-check.outputs.attempt != github.run_attempt)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - run: |
-          echo 'The signed inventory must pass on this attempt. Dispatch again instead of rerunning failed jobs.' >&2
-          exit 1
-
   draft:
     name: Approve and create a Linux release draft
     needs: [approved-source, package-x86_64, package-aarch64, candidate, sign, proof-check]
     if: >-
-      success() && needs.proof-check.result == 'success' && inputs.mode == 'release' &&
+      success() && needs.proof-check.result == 'success' &&
       vars.ENABLE_BINARY_DRAFTS == 'true' && needs.proof-check.outputs.draft-ready == 'true' &&
       github.repository == 'zzwong/rex-ox' && github.event_name == 'workflow_dispatch' &&
       github.ref_type == 'tag' && github.ref_protected && startsWith(github.ref, 'refs/tags/v') &&
@@ -382,9 +340,7 @@ jobs:
       contents: write
       actions: read
     env:
-      MODE: ${{ inputs.mode }}
       ENABLE_BINARY_DRAFTS: ${{ vars.ENABLE_BINARY_DRAFTS }}
-      CLEARED_SOURCE: ${{ vars.LINUX_CANDIDATE_PUBLIC_REF }}
       TAG: ${{ needs.approved-source.outputs.tag }}
       VERSION: ${{ needs.approved-source.outputs.version }}
       SOURCE_SHA: ${{ needs.approved-source.outputs.sha }}

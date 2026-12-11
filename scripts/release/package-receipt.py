@@ -81,17 +81,13 @@ def identity(env):
     source = build_identity(env) | {
         "schema": 1,
         "product": "rex-ox",
-        "mode": checked(r"release|rehearse", env["MODE"], "mode"),
         "workflow_commit": checked(SHA, env["GITHUB_WORKFLOW_SHA"], "workflow commit"),
         "ci_run": checked(POSITIVE, env["CI_RUN"], "CI run ID"),
         "ci_attempt": checked(POSITIVE, env["CI_ATTEMPT"], "CI attempt"),
     }
-    if source["mode"] == "release":
-        tag = "v" + source["version"]
-        if env["TAG"] != tag or tag == "v1.0.0":
-            raise ValueError("The release tag must match the candidate version and cannot be v1.0.0.")
-    else:
-        tag = checked(r"rehearsal-linux-[0-9]{1,64}", env["TAG"], "rehearsal tag")
+    tag = checked(rf"v{re.escape(source['version'])}(?:-rc\.[1-9][0-9]{{0,2}})?", env["TAG"], "release tag")
+    if tag == "v1.0.0":
+        raise ValueError("v1.0.0 is source only.")
     ref = f"refs/tags/{tag}"
     if env["GITHUB_REF"] != ref or env["GITHUB_SHA"] != source["commit"] or source["workflow_commit"] != source["commit"]:
         raise ValueError("The ref, build commit and workflow commit must match the admitted source.")
@@ -235,7 +231,7 @@ def verify_deb_qualification(raw, source, digests):
     except RecursionError as error:
         raise ValueError("The Debian qualification record is nested too deeply.") from error
     version, commit, arch = source["version"], source["commit"], source["arch"]
-    # This tag names the candidate version, even if the workflow used a rehearsal ref.
+    # This tag names the version, even when the workflow runs on a candidate tag.
     match_fields(data, {"schema": 1, "purpose": "debian-package-qualification", "platform": f"linux/{DEB_ARCH[arch]}",
                         "host_arch": arch, "execution": "native", "tag": f"v{version}", "version": version,
                         "commit": commit, "github_run_id": int(source["build_run"]),
@@ -347,7 +343,7 @@ def verify(directory, env):
 def show(data, env):
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         print(f'### Linux {data["arch"]} package receipt\n', file=summary)
-        print(f'Ref: `{data["ref"]}` ({data["mode"]}). Version: `{data["version"]}`.\n', file=summary)
+        print(f'Ref: `{data["ref"]}`. Version: `{data["version"]}`.\n', file=summary)
         print(f'Source and workflow commit: `{data["commit"]}`.\n', file=summary)
         print(f'Tag CI run {data["ci_run"]}, attempt {data["ci_attempt"]}. '
               f'Build run {data["build_run"]}, attempt {data["build_attempt"]}.\n', file=summary)
