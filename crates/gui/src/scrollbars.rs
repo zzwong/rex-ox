@@ -273,21 +273,26 @@ mod tests {
     use crate::{
         motion::{Style, SystemMotion},
         settings::AnimationStyle,
+        workspace::tests::test_workspace_child,
     };
 
     #[test]
     fn app_scrollbars_follow_the_desktop_without_a_workspace() {
+        if !test_workspace_child(module_path!(), "app_scrollbars_follow_the_desktop_without_a_workspace", |child, _| {
+            child.env_remove("REX_GUI_MOTION");
+        }) {
+            return;
+        }
+
         let mut app = TestApp::new();
-        let allowed = app.update(|cx| {
+        app.update(|cx| {
             gpui_kit::init(cx);
             install(cx);
             follow_motion(AnimationStyle::Natural, cx);
-            let allowed = !cx.reduce_motion();
-            cx.set_global(SystemMotion(Style::Off));
-            allowed
         });
-        app.update(|cx| assert!(cx.reduce_motion()));
-        app.update(|cx| cx.set_global(SystemMotion(Style::Natural)));
-        app.update(|cx| assert_eq!(!cx.reduce_motion(), allowed));
+        for (system, reduced) in [(Style::Natural, false), (Style::Off, true), (Style::Natural, false)] {
+            app.update(|cx| cx.set_global(SystemMotion(system)));
+            app.read(|cx| assert_eq!(cx.reduce_motion(), reduced, "system motion: {system:?}"));
+        }
     }
 }
