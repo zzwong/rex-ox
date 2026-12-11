@@ -364,10 +364,15 @@ lock_tarball_roots() {
         flock -n 7 || die 'Another Rex Ox install is using the bin root.'
         bin_locked=yes
     fi
-    if [ -d "$data" ] && [ -z "$data_locked" ] && ! [ "$data" -ef "$HOME" ] && ! [ "$data" -ef "$bin" ]; then
-        exec 8< "$data"
-        flock -n 8 || die 'Another Rex Ox install is using the data root.'
-        data_locked=yes
+    if [ -d "$data" ] && [ -z "$data_locked" ]; then
+        if ! [ "$data" -ef "$HOME" ] && ! [ "$data" -ef "$bin" ]; then
+            exec 8< "$data"
+            flock -n 8 || die 'Another Rex Ox install is using the data root.'
+            data_locked=yes
+        elif [ "$mode" = uninstall ]; then
+            # Uninstall can prune with the already-held home lock.
+            data_locked=yes
+        fi
     fi
 }
 
@@ -488,7 +493,14 @@ check_roots() {
     if [ "$mode" = uninstall ]; then
         # A data-only receipt can belong to a source install with a different bin root.
         if legacy_records; then die 'Move this exact-tag install to the one-line layout with --update before running --uninstall.'; fi
-        if [ -n "$owned" ]; then links check_uninstall_link; fi
+        if [ -n "$owned" ]; then
+            # Another installer can create roots that were absent during lock acquisition.
+            [ -n "$data_locked" ] || die 'The data root appeared during uninstall. Rerun with the same roots.'
+            if [ -d "$bin" ] && [ -z "$bin_locked" ] && ! [ "$bin" -ef "$HOME" ]; then
+                die 'The bin root appeared during uninstall. Rerun with the same roots.'
+            fi
+            links check_uninstall_link
+        fi
         return
     fi
     if legacy_records || exists "$data/$marker_name"; then
@@ -743,11 +755,12 @@ remove_link() {
 check_profile_path() {
     resolved=$(realpath -m -- "$1") || die "Could not resolve the profile path at $1."
     case "$resolved/" in
-        "$store/"*) die "The release store contains a settings or state path at $resolved. Nothing was removed." ;;
+        "$removal_root/"*) die "The directory at $removal_root contains a settings or state path at $resolved." ;;
     esac
 }
 
-check_uninstall_store() {
+check_uninstall_tree() (
+    removal_root=$1
     for profile_root in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/state}" \
         "$HOME/.config" "$HOME/.local/state"; do
         check_profile_path "$profile_root"
@@ -759,19 +772,31 @@ check_uninstall_store() {
         done
     done
     for tool in find findmnt jq; do need "$tool"; done
-    no_store_mounts "$store" || die "Could not rule out mounts in $store. Nothing was removed."
-    # Refuse permissions that would leave an incomplete store after recursive deletion.
-    [ -w "$data" ] && [ -x "$data" ] || die "Cannot remove the store from $data. Nothing was removed."
-    blocked=$(find -P "$store" -xdev -type d \( ! -readable -o ! -writable -o ! -executable \) -print -quit) ||
-        die "Could not check permissions in $store. Nothing was removed."
-    [ -z "$blocked" ] || die "Cannot remove the directory at $blocked. Nothing was removed."
-}
+    no_store_mounts "$removal_root" || die "Could not rule out mounts in $removal_root."
+    # Refuse permissions that would leave an incomplete tree after recursive deletion.
+    [ -w "$data" ] && [ -x "$data" ] || die "Cannot remove the store from $data."
+    blocked=$(find -P "$removal_root" -xdev -type d \( ! -readable -o ! -writable -o ! -executable \) -print -quit) ||
+        die "Could not check permissions in $removal_root."
+    [ -z "$blocked" ] || die "Cannot remove the directory at $blocked."
+)
 
 uninstall_tarball() {
+    if [ -n "$owned" ]; then
+        check_uninstall_tree "$store"
+        # Some filesystems reject a rename even within one mount. Never copy and delete instead.
+        if mv --no-copy --version >/dev/null 2>&1; then
+            rename_with_mv=yes
+        else
+            need python3
+            rename_with_mv=no
+        fi
+    fi
+    prune_stages
     if [ -z "$owned" ]; then
         kind=deb query_status=0
         native_release >/dev/null 2>&1 || query_status=$?
         case $query_status in
+            # An unpacked package is present even if dpkg does not report it as installed.
             0|2) die 'Rex Ox is present as a system package. Run sudo apt remove rex-ox.' ;;
         esac
         kind=rpm
@@ -779,13 +804,18 @@ uninstall_tarball() {
         say 'Nothing to remove at these roots.'
         return
     fi
-    check_uninstall_store
+    # Keep removal stages out of the install and rollback sweep, which does not check mounts.
+    trash=$(mktemp -d "$data/.rex-ox-stage.uninstall.XXXXXXXX") || die "Could not stage the store for removal in $data."
     # Keep the store until every public link has been checked and removed or left in place.
     links remove_link
     user_dir "$store"
-    # Finish this step on exit signals to avoid leaving half-removed records.
-    (trap '' HUP INT TERM; rm -rf --one-file-system -- "$store") ||
-        die "Could not remove the tarball store at $store."
+    # Move the entire store aside before deleting records so a rerun can prune it.
+    if [ "$rename_with_mv" = yes ]; then
+        mv --no-copy -T -- "$store" "$trash/store"
+    else
+        python3 -I -B -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$store" "$trash/store"
+    fi || die "Could not move the tarball store at $store for removal."
+    rm -rf --one-file-system -- "$trash" || die "Could not remove the tarball store at $trash. Rerun --uninstall."
     say "Removed the one-line tarball install at $store and its remaining install links."
     say 'Rex Ox settings and state were kept in XDG_CONFIG_HOME and XDG_STATE_HOME (by default ~/.config and ~/.local/state).'
 }
@@ -844,12 +874,26 @@ prepare_tarball_roots() {
 }
 
 prune_stages() {
-    # Under the data root lock, a stage directory is left only by a run that was killed.
+    # The data-root lock excludes active stages from other runs.
     [ -n "$data_locked" ] || return 0
-    for stage in "$data"/.rex-ox-stage.????????; do
+    # Match only the reserved names made by mktemp for installer stages.
+    for stage in "$data"/.rex-ox-stage.???????? "$data"/.rex-ox-stage.uninstall.????????; do
+        case ${stage##*/} in .rex-ox-stage.uninstall.*) [ "$mode" = uninstall ] || continue ;; esac
         release_name "release.${stage##*.}" || continue
         [ -d "$stage" ] && [ ! -L "$stage" ] || continue
-        rm -rf -- "$stage" || say "Could not remove the unused staging directory at $stage."
+        if [ "$mode" = uninstall ]; then
+            user_dir "$stage"
+            resolved_home=$(realpath -e -- "$HOME") || die 'Could not resolve HOME.'
+            case "$bin/" in "$stage/"*) die "The bin root overlaps staging directory $stage." ;; esac
+            case "$resolved_home/" in "$stage/"*) die "HOME overlaps staging directory $stage." ;; esac
+            check_uninstall_tree "$stage"
+            set -- "$@" "$stage"
+        else
+            rm -rf -- "$stage" || say "Could not remove the unused staging directory at $stage."
+        fi
+    done
+    for stage do
+        rm -rf --one-file-system -- "$stage" || die "Could not remove the unused staging directory at $stage."
     done
 }
 
@@ -909,6 +953,7 @@ main() {
                     'Use --update to upgrade an existing install. For tarballs, it keeps the previous release.' \
                     'Use --rollback offline with the same install roots. Roll back system packages with apt or dnf.' \
                     'Use --uninstall offline with the same install roots. It removes a one-line tarball install and keeps settings.' \
+                    'Uninstall uses findmnt and jq. Moving the store requires mv with --no-copy or Python 3.' \
                     'REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share.' \
                     'Relative install paths are resolved from the working directory.'
                 return ;;

@@ -79,6 +79,8 @@ elif name == "ln":
         Path(args[-1]).write_text("Do not replace this file.\\n")
     os.execv(os.environ["LN"], [name, *args])
 elif name == "mv":
+    if args == ["--no-copy", "--version"] and os.environ["LATE_COLLISION"] == "during-store-remove":
+        sys.exit("Synthetic older mv without --no-copy")
     current = Path(os.environ["CURRENT"])
     if args[-1] == str(current):
         log(args, os.readlink(current) if current.is_symlink() else None)
@@ -96,8 +98,11 @@ elif name == "rm":
         subprocess.run([os.environ["RM"], *args[:-1]], check=True)
         os.kill(os.getppid(), signal.SIGTERM)
         sys.exit(0)
-    if os.environ["LATE_COLLISION"] == "during-store-remove" and args[-1] == str(Path(os.environ["CURRENT"]).parent):
-        os.kill(os.getpid(), signal.SIGTERM)
+    if os.environ["LATE_COLLISION"] == "during-store-remove" and "--one-file-system" in args:
+        target = Path(args[-1])
+        store = target if target == Path(os.environ["CURRENT"]).parent else target / "store"
+        (store / "bin-root").unlink()
+        sys.exit("Synthetic partial store removal")
     if args[-1] == os.environ["REFUSE_REMOVE"]:
         sys.exit("Synthetic prune failure")
     os.execv(os.environ["RM"], [name, *args])
@@ -156,6 +161,7 @@ class InstallTests(unittest.TestCase):
                      "readlink realpath rmdir sha256sum sort stat tar")
         for name in utilities.split():
             (self.tools / name).symlink_to(self.tool(name))
+        (self.tools / "python3").symlink_to(sys.executable)
         self.installer = (SCRIPTS / "install.sh").read_bytes()
         # Keep absolute production paths out of the fixture without exposing a runtime override.
         for line, path in ((b"native_bin=/usr/bin", self.native_bin),
@@ -753,7 +759,7 @@ class InstallTests(unittest.TestCase):
                 for file in (config, state):
                     file.parent.mkdir(parents=True, exist_ok=True)
                     file.write_text("Keep this file.\n")
-                tools = ("curl", "getconf", "tar", "gzip", "install", "mkdir", "ln", "mv")
+                tools = ("curl", "getconf", "tar", "gzip", "install", "mkdir", "ln")
                 for tool in tools:
                     (self.tools / tool).rename(self.tools / (tool + ".disabled"))
                 result = self.run_installer("--uninstall", tag=None)
@@ -795,18 +801,57 @@ class InstallTests(unittest.TestCase):
         switch = self.store / ".switch.A1b2C3d4"
         stage.mkdir()
         switch.mkdir()
-        self.run_installer("--uninstall", tag=None, refuse_remove=self.store, error="Could not remove the tarball store")
-        self.assertTrue(switch.is_dir())
-        for link in self.destinations().values():
-            self.assertFalse(os.path.lexists(link), link)
         # An incomplete first install can have a root record without a selector.
         self.current.unlink()
-        self.run_installer("--uninstall", tag=None, late_collision="during-store-remove")
+        for link in self.destinations().values():
+            link.unlink()
+        self.bin.rmdir()
+        self.run_installer("--uninstall", tag=None)
         self.assert_no_install()
+        self.assertFalse(self.bin.exists())
+        self.assertFalse(stage.is_dir())
+        self.assertEqual(self.events, [])
+
+    def test_uninstall_reruns_after_partial_store_removal(self):
+        self.publish()
+        self.run_installer()
+        release = self.current.readlink()
+        failed = self.run_installer("--uninstall", tag=None, late_collision="during-store-remove",
+                                    error="Could not remove the tarball store")
+        self.assertIn(b"Synthetic partial store removal", failed.stderr)
+        for link in self.destinations().values():
+            self.assertFalse(os.path.lexists(link), link)
+        staged = list(self.data.glob(".rex-ox-stage.*"))
+        self.assertEqual(len(staged), 1)
+        self.assert_no_install()
+        self.assertFalse((staged[0] / "store/bin-root").exists())
+        self.assertTrue((staged[0] / "store" / release).is_dir())
         result = self.run_installer("--uninstall", tag=None)
         self.assertIn(b"Nothing to remove at these roots.", result.stderr)
-        self.assertTrue(stage.is_dir())
+        self.assert_no_install()
+        self.assertFalse(staged[0].exists())
         self.assertEqual(self.events, [])
+
+    def test_uninstall_prunes_stages_under_the_home_lock_and_refuses_mounts(self):
+        self.set_roots(self.bin, self.home)
+        stale = self.data / ".rex-ox-stage.A1b2C3d4"
+        trash = self.data / ".rex-ox-stage.uninstall.A1b2C3d4"
+        for stage in (stale, trash):
+            stage.mkdir()
+        mount_query = self.tools / "findmnt"
+        mount_query.rename(self.tools / "findmnt.real")
+        mounts = json.dumps({"filesystems": [{"target": str(trash / "mount")}]})
+        mount_query.write_text(f"#!/bin/sh\nprintf '%s\\n' '{mounts}'\n")
+        mount_query.chmod(0o755)
+        self.run_installer("--uninstall", tag=None, error="Could not rule out mounts")
+        self.assertTrue(stale.is_dir())
+        self.assertTrue(trash.is_dir())
+        (self.tools / "findmnt.real").replace(mount_query)
+        result = self.run_installer("--uninstall", tag=None)
+        self.assertIn(b"Nothing to remove at these roots.", result.stderr)
+        self.assertFalse(stale.exists())
+        self.assertFalse(trash.exists())
+        self.assertFalse(self.bin.exists())
 
     def test_uninstall_refuses_locked_roots_invalid_records_and_unsafe_ancestors(self):
         self.publish()
@@ -861,14 +906,14 @@ class InstallTests(unittest.TestCase):
                 before = self.root_snapshot()
                 for path in (internal.parent, external):
                     self.run_installer("--uninstall", tag=None, **{variable: path},
-                                       error="store contains a settings or state path")
+                                       error="contains a settings or state path")
                     self.assertEqual(self.root_snapshot(), before)
                     self.assertEqual(self.events, [])
         settings = self.home / ".config/rex-gui/settings.json"
         settings.parent.mkdir(parents=True)
         settings.symlink_to(self.store / "config_home/rex-gui/fixture.json")
         before = self.root_snapshot()
-        self.run_installer("--uninstall", tag=None, error="store contains a settings or state path")
+        self.run_installer("--uninstall", tag=None, error="contains a settings or state path")
         self.assertEqual(self.root_snapshot(), before)
         self.assertEqual(settings.read_text(), "Keep this profile.\n")
 
@@ -899,8 +944,12 @@ class InstallTests(unittest.TestCase):
     def test_uninstall_native_advice_leaves_source_receipt_and_package_alone(self):
         self.data.mkdir()
         (self.data / MARKER).write_text('{"schema":1,"kind":"source"}\n')
+        stage = self.data / ".rex-ox-stage.A1b2C3d4"
+        stage.mkdir()
+        (stage / "partial-release").write_text("Unfinished tarball\n")
         result = self.run_installer("--uninstall", tag=None)
         self.assertIn(b"Nothing to remove at these roots.", result.stderr)
+        self.assertFalse(stage.exists())
         self.assertFalse(self.bin.exists())
         self.bin.mkdir()
         for tool in ("apt", "dnf", "sudo"):
