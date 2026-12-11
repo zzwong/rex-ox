@@ -21,7 +21,7 @@ use super::{
     model::{
         Modal, Page, Section, ServerAction, ServerCheckFailure, ServerCompatibility, ServerLiveInfo, ServerLiveLoad,
         ServerSnapshot, StartOffer, format_server_uptime, next_server_uptime_update, server_confirm_copy,
-        ssh_linger_warning, ssh_start_message, stop_server_target,
+        ssh_start_message, stop_server_target,
     },
     pages_core::detail_kv,
     server_binary::read_local_installation,
@@ -37,6 +37,19 @@ const CHECKING_SERVER_STATUS: &str = "Checking…";
 const STARTING_SERVER: &str = "Starting…";
 const CONFIRM_POLL: Duration = Duration::from_millis(200);
 const FOUND_SERVER: &str = "Another Rex server was already answering at the socket, so Start Server didn't start one.";
+const OTHER_SERVER: &str = "A Rex server is answering, but Start Server couldn't confirm it's the one it started.";
+
+/// Which server answered after a start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answered {
+    /// The server this start launched.
+    Ours,
+    /// A server that was already at the socket, so nothing was launched.
+    Found,
+    /// A server the launch may or may not have started: its build or start
+    /// time didn't match.
+    Other,
+}
 
 enum ServerOpResult {
     Stopped,
@@ -153,7 +166,7 @@ async fn start_and_confirm_ssh(
     endpoint: &str,
     background: &BackgroundExecutor,
     launched_tx: futures::channel::oneshot::Sender<()>,
-) -> Result<(ServerLiveInfo, bool), Failure> {
+) -> Result<(ServerLiveInfo, Answered), Failure> {
     let launched = match server_start::ssh::launch(checked, server_start::LAUNCH_WITHIN).await {
         Ok(launched) => launched,
         Err(Failure::Occupied) => {
@@ -161,7 +174,7 @@ async fn start_and_confirm_ssh(
             // answers there rather than a bare refusal.
             let found = tokio::time::timeout(server_start::CONFIRM_WITHIN, read_status(endpoint, background)).await;
             return match found {
-                Ok(Ok(info)) => Ok((info, false)),
+                Ok(Ok(info)) => Ok((info, Answered::Found)),
                 _ => Err(Failure::Occupied),
             };
         }
@@ -174,7 +187,7 @@ async fn start_and_confirm_ssh(
         if let Ok(Ok(info)) = tokio::time::timeout(left, read_status(endpoint, background)).await {
             let ours = info.running_version() == Some(checked.build.as_str())
                 && crate::activity::parse_rfc3339(&info.status.started_at).is_some_and(|at| launched.started(at));
-            return Ok((info, ours));
+            return Ok((info, if ours { Answered::Ours } else { Answered::Other }));
         }
         if Instant::now() + CONFIRM_POLL >= deadline {
             return Err(Failure::Unconfirmed);
@@ -596,7 +609,7 @@ impl SettingsWindow {
                             Plan::Local { launcher, socket } => {
                                 start_and_confirm(launcher, socket, &endpoint, &background, launched_tx)
                                     .await
-                                    .map(|info| (info, true))
+                                    .map(|info| (info, Answered::Ours))
                             }
                             Plan::Ssh(checked) => {
                                 start_and_confirm_ssh(checked, &endpoint, &background, launched_tx).await
@@ -621,7 +634,7 @@ impl SettingsWindow {
         &mut self,
         endpoint: &str,
         seq: u64,
-        result: Result<(ServerLiveInfo, bool), Failure>,
+        result: Result<(ServerLiveInfo, Answered), Failure>,
         cx: &mut Context<Self>,
     ) {
         if self.server.local_endpoint != endpoint || self.server_state.op_seq != seq {
@@ -629,12 +642,12 @@ impl SettingsWindow {
         }
         self.server_state.busy = None;
         match result {
-            Ok((info, ours)) => {
+            Ok((info, answered)) => {
                 self.apply_live_server_info(info, cx);
-                if ours {
-                    self.toast("Started the Rex server", cx);
-                } else {
-                    self.server_state.last_error = Some(FOUND_SERVER.to_owned());
+                match answered {
+                    Answered::Ours => self.toast("Started the Rex server", cx),
+                    Answered::Found => self.server_state.last_error = Some(FOUND_SERVER.to_owned()),
+                    Answered::Other => self.server_state.last_error = Some(OTHER_SERVER.to_owned()),
                 }
                 // A window that couldn't attach to this server tries again,
                 // as its Retry does.
@@ -1476,16 +1489,6 @@ impl SettingsWindow {
                         plan.launcher_path()
                     )));
                 }
-                if let Some(Plan::Ssh(checked)) = start_plan
-                    && checked.linger_off
-                {
-                    body = body.child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(color(theme.danger))
-                            .child(ssh_linger_warning(&checked.host)),
-                    );
-                }
             }
             ServerAction::Stop => {
                 let count = self.server_state.ready_info().map(|info| info.status.session_count);
@@ -2035,11 +2038,12 @@ echo 'ssh: connect to host build-01.example.invalid port 22: Connection refused'
 exit 255
 "#;
 
-    fn ssh_answer(launcher_mode: &str, linger: &str) -> String {
+    fn ssh_answer(launcher_mode: &str) -> String {
         format!(
-            "os=Linux\nuid=1001\nnow=1796900000\nruntime=/run/user/1001\nfolder=directory/1001/700/42/1/2\n\
-             socket=absent\nlauncher=/home/lab-alpha/.local/bin/rex\n\
-             launcher_file=regular file/1001/{launcher_mode}/42/3/4\nlinger={linger}\nversion_exit=0\nversion\n\
+            "rex-start-check\nos=Linux\nuid=1001\nnow=1796900000\nruntime=/run/user/1001\n\
+             runtime_dir=directory/1001/700/42/1/2\nfolder=absent\nsocket=absent\nlistener=no\n\
+             launcher=/home/lab-alpha/.local/bin/rex\nlauncher_file=regular file/1001/{launcher_mode}/42/3/4\n\
+             kill_user_processes=no\nversion_exit=0\nversion\n\
              {{\"rex_version\": \"1.0.1\", \"platform\": \"linux_amd64\", \"api_revision\": 31}}"
         )
     }
@@ -2054,7 +2058,7 @@ exit 255
                 std::fs::create_dir_all(&fake).unwrap();
                 std::fs::write(fake.join("ssh"), FAKE_SSH).unwrap();
                 std::fs::set_permissions(fake.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-                std::fs::write(fake.join("answer"), ssh_answer("755", "no")).unwrap();
+                std::fs::write(fake.join("answer"), ssh_answer("755")).unwrap();
                 child.env("REX_SSH_COMMAND", fake.join("ssh"));
             },
             |_, app| {
@@ -2082,7 +2086,6 @@ exit 255
                     assert_eq!(checked.host, "build-01.example.invalid");
                     assert_eq!(checked.socket, "/run/user/1001/rex/server.sock");
                     assert_eq!(checked.build, "1.0.1");
-                    assert!(checked.linger_off);
                     // Start opens its confirmation even though the endpoint isn't a Unix socket.
                     sw.open_server_confirm(ServerAction::Start, window, cx);
                     assert_eq!(sw.modal, Some(Modal::ConfirmServer(ServerAction::Start)));
@@ -2093,7 +2096,7 @@ exit 255
                 assert_eq!(std::fs::read_to_string(home.join("fake/checks.log")).unwrap().lines().count(), 1);
 
                 // A launcher others can write to keeps the button disabled with the reason.
-                std::fs::write(home.join("fake/answer"), ssh_answer("757", "yes")).unwrap();
+                std::fs::write(home.join("fake/answer"), ssh_answer("757")).unwrap();
                 window.update(|sw, _, cx| sw.offer_server_start(server_start::Flight::finished(), cx));
                 wait_for(app, &mut window, |sw| {
                     sw.server_state.start

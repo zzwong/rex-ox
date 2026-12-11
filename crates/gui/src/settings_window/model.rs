@@ -1006,14 +1006,6 @@ pub fn ssh_start_message(host: &str, socket: &str) -> String {
     format!("Start a Rex server on {host} at {socket}. Nothing already at that path will be replaced.")
 }
 
-/// Shown when the host's logind reports `Linger=no` for the login user.
-pub fn ssh_linger_warning(host: &str) -> String {
-    format!(
-        "{host} doesn't keep your services running after you log out. The server, and every session in it, stops \
-         when your last login session there ends. Run loginctl enable-linger on the host to keep it running."
-    )
-}
-
 /// Title, primary button label, danger/primary style, and explanation of the mutation.
 pub fn server_confirm_copy(action: ServerAction, endpoint: &str) -> (&'static str, &'static str, bool, String) {
     match action {
@@ -2575,17 +2567,13 @@ mod tests {
     }
 
     #[test]
-    fn ssh_start_copy_names_the_host_socket_and_linger_consequence() {
+    fn ssh_start_copy_names_the_host_and_socket() {
         let message = ssh_start_message("build-01.example.invalid", "/run/user/1001/rex/server.sock");
         assert_eq!(
             message,
             "Start a Rex server on build-01.example.invalid at /run/user/1001/rex/server.sock. Nothing already at that \
              path will be replaced."
         );
-        let warning = ssh_linger_warning("build-01.example.invalid");
-        assert!(warning.starts_with("build-01.example.invalid doesn't keep your services running after you log out."));
-        assert!(warning.contains("every session in it, stops when your last login session there ends"));
-        assert!(warning.contains("loginctl enable-linger"));
     }
 
     #[test]

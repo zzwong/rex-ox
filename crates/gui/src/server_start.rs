@@ -130,6 +130,12 @@ pub(crate) enum Unavailable {
     Checking,
     /// The SSH host isn't Linux, or its `rex` isn't a Linux build.
     NotLinux,
+    /// The SSH login user's runtime folder is missing or not private.
+    RuntimeDirectory,
+    /// A process still listens on the socket path after its file was deleted.
+    UnlinkedListener,
+    /// The host's logind ends a login's processes when the login closes.
+    KillsLoginProcesses,
     /// ssh couldn't run the check; the message is ssh's.
     HostUnreachable(String),
     /// The check's answer wasn't in the expected form.
@@ -172,6 +178,13 @@ impl Unavailable {
             Self::Unqualified(build) => format!("Rex {build} isn't qualified for Start Server."),
             Self::Checking => "Checking the rex executable…".into(),
             Self::NotLinux => "Works only for Linux hosts with a Linux build of Rex.".into(),
+            Self::RuntimeDirectory => {
+                "The login user's runtime folder on the host is missing, or others can write to it.".into()
+            }
+            Self::UnlinkedListener => UNLINKED_LISTENER.into(),
+            Self::KillsLoginProcesses => "The host stops a login's processes when the login ends \
+                                          (KillUserProcesses=yes), so a server started over SSH would stop at once."
+                .into(),
             Self::HostUnreachable(why) => why.clone(),
             Self::HostAnswer => "Couldn't read the host's answer to the Start Server check.".into(),
             Self::CheckingHost => "Checking the host over SSH…".into(),
@@ -181,6 +194,8 @@ impl Unavailable {
 }
 
 const OCCUPIED: &str = "Something already owns the server socket. Start Server won't replace it.";
+const UNLINKED_LISTENER: &str =
+    "A Rex server is still running without its socket. Start Server won't start a second one.";
 
 /// Why a confirmed start did not end with the started server answering.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +210,14 @@ pub(crate) enum Failure {
     Unconfirmed,
     /// ssh failed while the launcher may have run; the message is ssh's.
     Ssh(String),
+    /// Another Start Server holds the socket folder's lock on the host.
+    Busy,
+    /// The socket folder on the host isn't a private folder of the login user.
+    Folder,
+    /// The launcher was still running on the host when ssh was stopped.
+    StillRunning,
+    /// The host didn't say whether the launcher ran.
+    NoAnswer,
     /// The placeholder could not be removed safely and may still be at
     /// `socket`.
     Left {
@@ -222,9 +245,7 @@ impl Failure {
     pub(crate) fn message(&self) -> String {
         match self {
             Self::Occupied => OCCUPIED.into(),
-            Self::UnlinkedListener => {
-                "A Rex server is still running without its socket. Start Server won't start a second one.".into()
-            }
+            Self::UnlinkedListener => UNLINKED_LISTENER.into(),
             Self::Guard => "Could not claim the server socket. Nothing was started.".into(),
             Self::Changed => "The rex executable changed after it was checked. Nothing was started.".into(),
             Self::Spawn => "Could not run rex server start.".into(),
@@ -238,6 +259,18 @@ impl Failure {
                 "Could not confirm that the server Start Server launched is answering. Refresh to check.".into()
             }
             Self::Ssh(why) => format!("{why} The server may still start. Refresh to check."),
+            Self::Busy => "Another Start Server is still running on the host. Refresh to check.".into(),
+            Self::Folder => {
+                "The socket folder on the host isn't a folder you own that others can't write to. Nothing was \
+                 started."
+                    .into()
+            }
+            Self::StillRunning => format!(
+                "rex server start was still running on the host after {} seconds. It keeps running there and may \
+                 still start the server. Refresh to check.",
+                LAUNCH_WITHIN.as_secs()
+            ),
+            Self::NoAnswer => "The host didn't say whether rex server start ran. Refresh to check.".into(),
             Self::Left { socket } => format!(
                 "Start Server couldn't safely remove its placeholder socket, so it may still be at {}. If Refresh \
                  shows No listener and Start Server says something owns the socket, delete that file, then Refresh.",

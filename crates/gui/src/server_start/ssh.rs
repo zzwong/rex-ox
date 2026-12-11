@@ -1,66 +1,98 @@
 //! **Start Server** for an `ssh://` host at the login user's default socket.
 //!
 //! One ssh run reads what the local start would check (the socket path, its
-//! folder, the launcher file and the build it reports), and the app decides
-//! locally with the same rules. A second run, after confirmation, checks
+//! folder, a listener still bound to a deleted socket, the launcher file and
+//! the build it reports), and the app decides locally with the same rules. A
+//! second run, after confirmation, takes a lock on the socket folder, checks
 //! that the path is still free and the launcher unchanged, then runs the
 //! launcher once. Both commands are fixed text: the login shell may not be
 //! POSIX, such as fish, so they contain only single-quote-safe text that it
 //! hands to `sh` untouched, and the values the start needs travel on
-//! standard input. Over SSH there's no placeholder socket, so a launcher on
-//! the host that starts in the same moment can still win; the confirmation
-//! then reports the server it finds.
+//! standard input. Over SSH there's no placeholder socket. The folder lock
+//! keeps two Start Server runs apart, but other Rex launchers on the host
+//! don't take it.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rex_core::ssh::{self as transport, SshError, SshProblem, SshTarget};
+use rex_core::ssh::{self as transport, SshTarget};
 
 use super::{Failure, Unavailable, VERSION_OUTPUT_LIMIT, private, qualified, untrusted};
 
-/// Prints one `key=value` line per fact, then `version` and at most 4097
-/// bytes of the launcher's `version --json`. The runtime directory follows
-/// the forward's rule (`XDG_RUNTIME_DIR`, else `/run/user/UID`). The
-/// launcher runs only when it passes the same file checks the app applies to
-/// the answer. `IFS` is empty and globbing is off, so an unquoted value
-/// stays one word.
+/// Prints a marker line, then one `key=value` line per fact, then `version`
+/// and at most 4097 bytes of the launcher's `version --json`. The runtime
+/// directory follows the forward's rule (`XDG_RUNTIME_DIR`, else
+/// `/run/user/UID`). The launcher runs only when it passes the same file
+/// checks the app applies to the answer, and for at most 2 seconds where
+/// `timeout` exists. `IFS` is empty and globbing is off, so an unquoted
+/// value stays one word. Only `stat` runs in the C locale, because its file
+/// type names are translated.
 pub(super) const CHECK: &str = concat!(
-    "sh -c 'set -f; IFS=; LC_ALL=C; export LC_ALL; ",
+    "sh -c 'set -f; IFS=; ",
     "e() { printf %s=%s $1 $2; echo; }; ",
-    "m() { if [ -e $1 ] || [ -L $1 ]; then stat -c %F/%u/%a/%d/%i/%Y -- $1 2>/dev/null || echo unreadable; ",
+    "m() { if [ -e $1 ] || [ -L $1 ]; then LC_ALL=C stat -c %F/%u/%a/%d/%i/%Y -- $1 2>/dev/null || echo unreadable; ",
     "else echo absent; fi; }; ",
-    "e os $(uname -s); u=$(id -u); e uid $u; e now $(date +%s); ",
-    "d=${XDG_RUNTIME_DIR:-/run/user/$u}; e runtime $d; ",
-    "printf folder=; m $d/rex; printf socket=; m $d/rex/server.sock; ",
+    "echo rex-start-check; e os $(uname -s); u=$(id -u); e uid $u; e now $(date +%s); ",
+    "d=${XDG_RUNTIME_DIR:-/run/user/$u}; e runtime $d; printf runtime_dir=; m $d; ",
+    "printf folder=; m $d/rex; s=$d/rex/server.sock; printf socket=; m $s; ",
+    "if grep -q -F -- $s /proc/net/unix 2>/dev/null; then e listener yes; else e listener no; fi; ",
     "l=$(command -v rex) || l=; case $l in /*) ;; *) l=$HOME/.local/bin/rex ;; esac; ",
     "r=$(readlink -f -- $l 2>/dev/null) || r=$l; e launcher $r; printf launcher_file=; m $r; ",
-    "g=$(loginctl show-user $u -p Linger --value 2>/dev/null) || g=; e linger ${g:-unknown}; ",
+    "k=$(loginctl show-session -p KillUserProcesses --value 2>/dev/null) || k=; ",
+    "e kill_user_processes ${k:-unknown}; ",
     "v=; c=skipped; if [ -L $r ]; then :; elif [ -f $r ] && [ -x $r ]; then ",
-    "o=$(stat -c %u -- $r); a=$(stat -c %a -- $r); ",
+    "o=$(LC_ALL=C stat -c %u -- $r); a=$(LC_ALL=C stat -c %a -- $r); ",
     "if [ $(( 0$a & 3090 )) -eq 0 ] && { [ $o = 0 ] || [ $o = $u ]; }; then ",
-    "v=$($r --autostart=false version --json </dev/null 2>/dev/null); c=$?; fi; fi; ",
+    "if command -v timeout >/dev/null; then ",
+    "v=$(timeout 2 $r --autostart=false version --json </dev/null 2>/dev/null); c=$?; ",
+    "else v=$($r --autostart=false version --json </dev/null 2>/dev/null); c=$?; fi; fi; fi; ",
     "e version_exit $c; echo version; printf %s $v | head -c 4097'"
 );
 
 /// Reads the launcher path, the socket path and the launcher's checked
-/// `stat` line from standard input. Prints `occupied` or `changed` and
-/// runs nothing if the path is taken or the file differs. Otherwise prints
-/// `launched=` with the host's clock, then runs
+/// `stat` line from standard input. Makes the socket folder if it is
+/// missing (as the launcher would), then holds a lock on it until the
+/// launcher exits, so a second Start Server on the host, from any app, finds
+/// it busy even after this ssh has gone. Prints `busy`, `folder`,
+/// `occupied`, `unlinked` or `changed` and runs nothing if a check fails.
+/// Otherwise prints `launched=` with the host's clock, runs
 /// `rex -S unix://PATH --autostart=false server start` once from the login
-/// directory without the activation and readiness variables.
+/// directory, without the lock or the activation and readiness variables,
+/// and prints its exit status as `exit=`.
 pub(super) const START: &str = concat!(
-    "sh -c 'set -f; IFS=; LC_ALL=C; export LC_ALL; read -r l; read -r s; read -r i; ",
+    "sh -c 'set -f; IFS=; read -r l; read -r s; read -r i; d=${s%/*}; u=$(id -u); ",
+    "[ -d $d ] || mkdir -m 700 -- $d 2>/dev/null; ",
+    "x=$(LC_ALL=C stat -c %F/%u -- $d 2>/dev/null) || x=; a=$(LC_ALL=C stat -c %a -- $d 2>/dev/null) || a=777; ",
+    "{ [ x$x = xdirectory/$u ] && [ $(( 0$a & 18 )) -eq 0 ]; } || { echo folder; exit 0; }; ",
+    "exec 9<$d || { echo folder; exit 0; }; ",
+    "if command -v flock >/dev/null; then flock -n 9 || { echo busy; exit 0; }; fi; ",
     "if [ -e $s ] || [ -L $s ]; then echo occupied; exit 0; fi; ",
-    "f=$(stat -c %F/%u/%a/%d/%i/%Y -- $l 2>/dev/null) || f=; ",
+    "if grep -q -F -- $s /proc/net/unix 2>/dev/null; then echo unlinked; exit 0; fi; ",
+    "f=$(LC_ALL=C stat -c %F/%u/%a/%d/%i/%Y -- $l 2>/dev/null) || f=; ",
     "[ x$f = x$i ] || { echo changed; exit 0; }; ",
     "unset LISTEN_FDS LISTEN_PID LISTEN_FDNAMES NOTIFY_SOCKET; cd || cd /; ",
     "printf launched=%s $(date +%s); echo; ",
-    "exec $l -S unix://$s --autostart=false server start </dev/null >/dev/null 2>&1'"
+    "$l -S unix://$s --autostart=false server start </dev/null >/dev/null 2>&1 9<&-; c=$?; ",
+    "printf exit=%s $c; echo'"
 );
 
-const ANSWER_LIMIT: usize = 16 * 1024;
+const OUTPUT_LIMIT: usize = 16 * 1024;
 
-const KEYS: [&str; 10] =
-    ["os", "uid", "now", "runtime", "folder", "socket", "launcher", "launcher_file", "linger", "version_exit"];
+const MARKER: &[u8] = b"rex-start-check\n";
+
+const KEYS: [&str; 12] = [
+    "os",
+    "uid",
+    "now",
+    "runtime",
+    "runtime_dir",
+    "folder",
+    "socket",
+    "listener",
+    "launcher",
+    "launcher_file",
+    "kill_user_processes",
+    "version_exit",
+];
 
 /// The SSH target, when `endpoint` is an `ssh://` address that names no
 /// socket.
@@ -80,8 +112,6 @@ pub(crate) struct Checked {
     /// The launcher's `stat` line, compared again just before it runs.
     file: String,
     pub build: String,
-    /// The host's logind reported `Linger=no` for the login user.
-    pub linger_off: bool,
 }
 
 impl Checked {
@@ -114,6 +144,12 @@ fn entry(line: &str) -> Result<Option<Entry<'_>>, ()> {
     Ok(Some(Entry { kind, uid: uid.parse().map_err(|_| ())?, mode: u32::from_str_radix(mode, 8).map_err(|_| ())? }))
 }
 
+fn private_entry(line: &str, uid: u32) -> Result<bool, Unavailable> {
+    Ok(entry(line)
+        .map_err(|()| Unavailable::HostAnswer)?
+        .is_some_and(|dir| private(dir.kind == "directory", dir.uid, dir.mode, uid)))
+}
+
 /// The check's answer, split into its fields and the version output.
 #[derive(Debug)]
 struct Answer<'a> {
@@ -121,12 +157,19 @@ struct Answer<'a> {
     version: &'a [u8],
 }
 
+/// Reads the answer after the marker line, so text a login shell's startup
+/// files print first is skipped.
 fn parse(out: &[u8]) -> Option<Answer<'_>> {
-    if out.len() > ANSWER_LIMIT {
+    if out.len() > OUTPUT_LIMIT {
         return None;
     }
+    let at = if out.starts_with(MARKER) {
+        0
+    } else {
+        out.windows(MARKER.len() + 1).position(|w| w[0] == b'\n' && &w[1..] == MARKER)? + 1
+    };
+    let mut rest = &out[at + MARKER.len()..];
     let mut fields = [""; KEYS.len()];
-    let mut rest = out;
     for (field, key) in fields.iter_mut().zip(KEYS) {
         let end = rest.iter().position(|&b| b == b'\n')?;
         let line = std::str::from_utf8(&rest[..end]).ok()?;
@@ -142,20 +185,42 @@ fn parse(out: &[u8]) -> Option<Answer<'_>> {
 /// Applies the local start's rules to the answer.
 fn decide(target: &SshTarget, out: &[u8]) -> Result<Checked, Unavailable> {
     let answer = parse(out).ok_or(Unavailable::HostAnswer)?;
-    let [os, uid, _now, runtime, folder, socket, launcher, launcher_file, linger, version_exit] = answer.fields;
+    let [
+        os,
+        uid,
+        _now,
+        runtime,
+        runtime_dir,
+        folder,
+        socket,
+        listener,
+        launcher,
+        launcher_file,
+        kill_user_processes,
+        version_exit,
+    ] = answer.fields;
     if os != "Linux" {
         return Err(Unavailable::NotLinux);
     }
     let uid: u32 = uid.parse().map_err(|_| Unavailable::HostAnswer)?;
-    if !runtime.starts_with('/') {
-        return Err(Unavailable::Directory);
+    if !runtime.starts_with('/') || !private_entry(runtime_dir, uid)? {
+        return Err(Unavailable::RuntimeDirectory);
     }
-    match entry(folder).map_err(|()| Unavailable::HostAnswer)? {
-        Some(dir) if private(dir.kind == "directory", dir.uid, dir.mode, uid) => {}
-        _ => return Err(Unavailable::Directory),
+    // After a reboot the socket folder is gone; the start makes it inside
+    // the private runtime folder, as the launcher would.
+    if folder != "absent" && !private_entry(folder, uid)? {
+        return Err(Unavailable::Directory);
     }
     if socket != "absent" {
         return Err(Unavailable::Occupied);
+    }
+    if listener != "no" {
+        return Err(Unavailable::UnlinkedListener);
+    }
+    // logind ends a login's processes when it closes, so a server this SSH
+    // login started would stop at once. Lingering doesn't change that.
+    if kill_user_processes == "yes" {
+        return Err(Unavailable::KillsLoginProcesses);
     }
     if !launcher.starts_with('/') {
         return Err(Unavailable::NoLauncher);
@@ -187,7 +252,6 @@ fn decide(target: &SshTarget, out: &[u8]) -> Result<Checked, Unavailable> {
         launcher: launcher.to_owned(),
         file: launcher_file.to_owned(),
         build: build.to_owned(),
-        linger_off: linger == "no",
     })
 }
 
@@ -195,10 +259,13 @@ fn decide(target: &SshTarget, out: &[u8]) -> Result<Checked, Unavailable> {
 /// **No server** for it.
 pub(crate) async fn check(endpoint: &str) -> Result<Checked, Unavailable> {
     let target = target(endpoint).ok_or(Unavailable::NotThisComputer)?;
-    let out = transport::run_fixed(&target, CHECK, b"", transport::SETUP_TIMEOUT)
+    let out = transport::run_fixed(&target, CHECK, b"", transport::SETUP_TIMEOUT, OUTPUT_LIMIT)
         .await
         .map_err(|err| Unavailable::HostUnreachable(err.to_string()))?;
-    if !out.status.success() {
+    if let Some(err) = out.ssh_error(&target) {
+        return Err(Unavailable::HostUnreachable(err.to_string()));
+    }
+    if out.status.is_none_or(|status| !status.success()) {
         return Err(Unavailable::HostAnswer);
     }
     decide(&target, &out.stdout)
@@ -221,31 +288,45 @@ impl Launched {
 
 /// Runs the launcher once on the host, after checking again that the socket
 /// path is free and the launcher unchanged. ssh is stopped after `within`;
-/// a launcher that already began then keeps running there.
+/// a launcher that already began then keeps running there, holding the
+/// folder lock until it exits.
 pub(crate) async fn launch(checked: &Checked, within: Duration) -> Result<Launched, Failure> {
     let input = format!("{}\n{}\n{}\n", checked.launcher, checked.socket, checked.file);
-    let out = transport::run_fixed(&checked.target, START, input.as_bytes(), within).await.map_err(|err| match err
-        .downcast_ref::<SshError>(
-    ) {
-        Some(SshError { problem: SshProblem::TimedOut, .. }) => Failure::TimedOut,
-        _ => Failure::Ssh(err.to_string()),
-    })?;
-    outcome(&out.stdout, out.status.code())
+    let out = transport::run_fixed(&checked.target, START, input.as_bytes(), within, OUTPUT_LIMIT)
+        .await
+        .map_err(|err| Failure::Ssh(err.to_string()))?;
+    let ssh_failure = out.status.is_some().then(|| out.ssh_error(&checked.target)).flatten();
+    outcome(&out.stdout, out.status.is_none(), ssh_failure.map(|err| err.to_string()))
 }
 
-fn outcome(stdout: &[u8], code: Option<i32>) -> Result<Launched, Failure> {
-    let first = std::str::from_utf8(stdout).ok().and_then(|text| text.lines().next());
-    match first {
-        Some("occupied") => Err(Failure::Occupied),
-        Some("changed") => Err(Failure::Changed),
-        Some(line) => {
-            let at = line.strip_prefix("launched=").and_then(|at| at.parse().ok()).ok_or(Failure::Spawn)?;
-            match code {
-                Some(0) => Ok(Launched { at }),
-                code => Err(Failure::Exit(code)),
-            }
+/// Reads what the start printed. Lines it doesn't know, such as a login
+/// shell's greeting, are skipped.
+fn outcome(stdout: &[u8], timed_out: bool, ssh_failure: Option<String>) -> Result<Launched, Failure> {
+    let text = String::from_utf8_lossy(stdout);
+    let mut launched = None;
+    let mut exit = None;
+    for line in text.lines() {
+        match line {
+            "occupied" => return Err(Failure::Occupied),
+            "unlinked" => return Err(Failure::UnlinkedListener),
+            "changed" => return Err(Failure::Changed),
+            "busy" => return Err(Failure::Busy),
+            "folder" => return Err(Failure::Folder),
+            _ => {}
         }
-        None => Err(Failure::Spawn),
+        if let Some(at) = line.strip_prefix("launched=") {
+            launched = at.parse::<u64>().ok();
+        } else if let Some(code) = line.strip_prefix("exit=") {
+            exit = code.parse::<i32>().ok();
+        }
+    }
+    match (launched, exit) {
+        (Some(at), Some(0)) => Ok(Launched { at }),
+        (Some(_), Some(code)) => Err(Failure::Exit(Some(code))),
+        (Some(_), None) if timed_out => Err(Failure::StillRunning),
+        (Some(_), None) => Err(Failure::Exit(None)),
+        (None, _) if timed_out => Err(Failure::TimedOut),
+        (None, _) => Err(ssh_failure.map_or(Failure::NoAnswer, Failure::Ssh)),
     }
 }
 

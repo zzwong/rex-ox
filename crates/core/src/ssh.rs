@@ -956,19 +956,65 @@ pub fn no_server(t: &SshTarget, err: anyhow::Error) -> anyhow::Error {
     err.context(NoServer { host: t.name().to_owned(), socket: t.socket.clone() })
 }
 
-/// Runs `command` on the host over the same ssh login, options and known
-/// hosts as the forward, with `input` on its standard input. The command is
-/// fixed text: values travel on standard input, never in the command line,
-/// which the login shell parses. A failure of ssh itself (exit 255) is an
-/// [`SshError`]; otherwise the output comes back whatever the command's exit
-/// status. ssh is stopped after `within`.
+/// What a fixed command left behind.
+#[derive(Debug)]
+pub struct FixedOutput {
+    /// Standard output, up to the limit given to [`run_fixed`].
+    pub stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// `None` when ssh was stopped at the time limit.
+    pub status: Option<std::process::ExitStatus>,
+}
+
+impl FixedOutput {
+    /// ssh's own failure, read from its exit status 255 or the time limit.
+    /// ssh also exits 255 when the remote command does or dies from a signal,
+    /// so a command whose status matters should print it instead.
+    pub fn ssh_error(&self, t: &SshTarget) -> Option<SshError> {
+        match self.status {
+            None => Some(t.error(SshProblem::TimedOut)),
+            Some(status) if status.code() == Some(255) => {
+                Some(t.error(classify(&String::from_utf8_lossy(&self.stderr))))
+            }
+            Some(_) => None,
+        }
+    }
+}
+
+/// Options for a fixed command's login that the user's ssh config must not
+/// change: no forwards to collide with or leave behind, no terminal, and no
+/// agent or display for the command to inherit.
+const FIXED_OPTIONS: [&str; 8] =
+    ["-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "ForwardAgent=no", "-o", "ForwardX11=no"];
+
+/// Runs `command` on the host in a new ssh login with the forward's options
+/// and known hosts, with `input` on its standard input. It may ask for a
+/// password or passphrase as the forward does. The command is fixed text:
+/// values travel on standard input, never in the command line, which the
+/// login shell parses. Output is read as it arrives, up to `limit` bytes of
+/// each stream, so what the command printed before ssh was stopped at
+/// `within` is kept. An error here means ssh didn't run; see
+/// [`FixedOutput::ssh_error`] for ssh's own failures.
 pub async fn run_fixed(
     t: &SshTarget,
     command: &'static str,
     input: &[u8],
     within: Duration,
-) -> Result<std::process::Output> {
-    run_fixed_with(&program(), t, command, input, within).await
+    limit: usize,
+) -> Result<FixedOutput> {
+    run_fixed_with(&program(), t, command, input, within, limit).await
+}
+
+async fn read_capped(stream: Option<impl tokio::io::AsyncRead + Unpin>, buf: &mut Vec<u8>, limit: usize) {
+    let Some(mut stream) = stream else { return };
+    let mut chunk = [0u8; 4096];
+    // Keep draining past the limit so the command never blocks on a full pipe.
+    while let Ok(n) = stream.read(&mut chunk).await
+        && n > 0
+    {
+        let room = limit.saturating_sub(buf.len());
+        buf.extend_from_slice(&chunk[..n.min(room)]);
+    }
 }
 
 async fn run_fixed_with(
@@ -977,9 +1023,11 @@ async fn run_fixed_with(
     command: &'static str,
     input: &[u8],
     within: Duration,
-) -> Result<std::process::Output> {
+    limit: usize,
+) -> Result<FixedOutput> {
     use tokio::io::AsyncWriteExt;
-    let mut args = t.base_args();
+    let mut args: Vec<String> = FIXED_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
+    args.extend(t.base_args());
     args.extend(["--".into(), t.dest.clone(), command.into()]);
     let mut child = command_for(program, &args)
         .stdin(Stdio::piped())
@@ -987,23 +1035,27 @@ async fn run_fixed_with(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| failed(t, e))?;
-    let stdin = child.stdin.take();
-    let input = input.to_vec();
-    let run = async move {
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let write = async {
         if let Some(mut stdin) = stdin {
             // The command may exit without reading; that is its answer.
-            let _ = stdin.write_all(&input).await;
+            let _ = stdin.write_all(input).await;
         }
-        child.wait_with_output().await
     };
-    let out = tokio::time::timeout(within, run)
-        .await
-        .map_err(|_| t.error(SshProblem::TimedOut))?
-        .map_err(|e| failed(t, e))?;
-    if out.status.code() == Some(255) {
-        return Err(t.error(classify(&String::from_utf8_lossy(&out.stderr))).into());
-    }
-    Ok(out)
+    let run = async {
+        tokio::join!(write, read_capped(stdout, &mut out, limit), read_capped(stderr, &mut err, limit));
+        child.wait().await
+    };
+    let result = tokio::time::timeout(within, run).await;
+    let status = match result {
+        Ok(status) => Some(status.map_err(|e| failed(t, e))?),
+        Err(_) => {
+            let _ = child.start_kill();
+            None
+        }
+    };
+    Ok(FixedOutput { stdout: out, stderr: err, status })
 }
 
 #[cfg(test)]
@@ -1272,22 +1324,36 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rex-core-run-fixed-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("ssh");
-        // Stands in for ssh: runs the last argument with sh, or fails as ssh does.
-        std::fs::write(&fake, "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in fail) echo 'ssh: connect to host x port 22: Connection refused' >&2; exit 255;; esac\nexec sh -c \"$last\"\n").unwrap();
+        // Stands in for ssh: records its options, runs the last argument with
+        // sh, or fails as ssh does.
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/args\"\nfor last; do :; done\ncase \"$last\" in fail) echo 'ssh: connect to host x port 22: Connection refused' >&2; exit 255;; esac\nexec sh -c \"$last\"\n",
+        )
+        .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let t = SshTarget::parse("build-01.example.invalid").unwrap();
         let program = fake.to_str().unwrap();
         let input = b"alpha\n";
-        let out = run_fixed_with(program, &t, "read -r line; echo got=$line; exit 3", input, Duration::from_secs(5))
+        let second = Duration::from_secs(5);
+        let out = run_fixed_with(program, &t, "read -r line; echo got=$line; exit 3", input, second, 64).await.unwrap();
+        assert_eq!(out.stdout, b"got=alpha\n");
+        assert_eq!(out.status.unwrap().code(), Some(3));
+        assert!(out.ssh_error(&t).is_none());
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        for option in ["ClearAllForwardings=yes", "RequestTTY=no", "ForwardAgent=no", "ForwardX11=no"] {
+            assert!(args.contains(&format!("-o {option}")), "{args}");
+        }
+        let out = run_fixed_with(program, &t, "fail", input, second, 64).await.unwrap();
+        assert_eq!(out.ssh_error(&t).unwrap().problem, SshProblem::Refused);
+        // Output is capped, and what came before the time limit is kept.
+        let out = run_fixed_with(program, &t, "head -c 100000 /dev/zero; echo; sleep 5", input, second / 10, 64)
             .await
             .unwrap();
-        assert_eq!(out.stdout, b"got=alpha\n");
-        assert_eq!(out.status.code(), Some(3));
-        let err = run_fixed_with(program, &t, "fail", input, Duration::from_secs(5)).await.unwrap_err();
-        assert_eq!(err.downcast_ref::<SshError>().unwrap().problem, SshProblem::Refused);
-        let err = run_fixed_with(program, &t, "sleep 5", input, Duration::from_millis(200)).await.unwrap_err();
-        assert_eq!(err.downcast_ref::<SshError>().unwrap().problem, SshProblem::TimedOut);
+        assert_eq!(out.stdout.len(), 64);
+        assert_eq!(out.status, None);
+        assert_eq!(out.ssh_error(&t).unwrap().problem, SshProblem::TimedOut);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
