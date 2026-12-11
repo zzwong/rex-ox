@@ -277,6 +277,7 @@ safe_dir() (
     safe_dir "${parent:-/}"
     exists "$1" || return 0
     [ -d "$1" ] && [ ! -L "$1" ] || die "Expected a directory without symlinks at $1."
+    if [ "$mode" = uninstall ] && ! [ -x "$1" ]; then die "Cannot search the directory at $1."; fi
     access=$(stat -c '%u %a' -- "$1") || die "Could not check directory permissions at $1."
     owner=${access% *} permissions=0${access#* }
     [ "$owner" = "$uid" ] || [ "$owner" = 0 ] || die "Directory belongs to another user: $1"
@@ -308,11 +309,15 @@ literal_link() {
     [ "$(readlink -n -- "$1" && printf .)" = "$2." ]
 }
 
-check_link() {
+check_link_path() {
     case $bin/ in "$1/"*) die "The bin root overlaps an install file: $1" ;; esac
     case $data/ in "$1/"*) die "The data root overlaps an install file: $1" ;; esac
     parent=${1%/*}
     if [ -d "$parent" ]; then user_dir "$parent"; else safe_dir "$parent"; fi
+}
+
+check_link() {
+    check_link_path "$1"
     if exists "$1"; then
         [ -n "$owned" ] && literal_link "$1" "$store/current/$2" && return 0
         [ -n "$legacy_version" ] && literal_link "$1" "$legacy/current/payload/$2" && return 0
@@ -359,10 +364,15 @@ lock_tarball_roots() {
         flock -n 7 || die 'Another Rex Ox install is using the bin root.'
         bin_locked=yes
     fi
-    if [ -d "$data" ] && [ -z "$data_locked" ] && ! [ "$data" -ef "$HOME" ] && ! [ "$data" -ef "$bin" ]; then
-        exec 8< "$data"
-        flock -n 8 || die 'Another Rex Ox install is using the data root.'
-        data_locked=yes
+    if [ -d "$data" ] && [ -z "$data_locked" ]; then
+        if ! [ "$data" -ef "$HOME" ] && ! [ "$data" -ef "$bin" ]; then
+            exec 8< "$data"
+            flock -n 8 || die 'Another Rex Ox install is using the data root.'
+            data_locked=yes
+        else
+            # The home or bin lock already covers this data directory.
+            data_locked=yes
+        fi
     fi
 }
 
@@ -480,6 +490,19 @@ check_roots() {
             user_dir "$store/$old"
         fi
     fi
+    if [ "$mode" = uninstall ]; then
+        # A data-only receipt can belong to a source install with a different bin root.
+        if legacy_records; then die 'Move this exact-tag install to the one-line layout with --update before running --uninstall.'; fi
+        if [ -n "$owned" ]; then
+            # Another installer can create roots that were absent during lock acquisition.
+            [ -n "$data_locked" ] || die 'The data root appeared during uninstall. Rerun with the same roots.'
+            if [ -d "$bin" ] && [ -z "$bin_locked" ] && ! [ "$bin" -ef "$HOME" ]; then
+                die 'The bin root appeared during uninstall. Rerun with the same roots.'
+            fi
+            links check_uninstall_link
+        fi
+        return
+    fi
     if legacy_records || exists "$data/$marker_name"; then
         [ "$mode" != rollback ] || die 'Finish adopting this exact-tag install with --update. Adoption does not save a previous version.'
         check_legacy
@@ -491,18 +514,21 @@ legacy_records() {
     exists "$legacy" || exists "$data/$legacy_name" || exists "$bin/$marker_name"
 }
 
-stage_tarball() {
+inspect_tarball() {
     # GNU tar lists escaped names. Only regular files and directories below the
     # versioned root may be unpacked. Reject links, special files and dot paths.
     tar -tzvf "$scratch/$package" --quoting-style=escape > "$scratch/members" || die 'Could not read the tarball.'
     awk -v root="$stem" '
         ($1 != "drwxr-xr-x" && $1 != "-rwxr-xr-x" && $1 != "-rw-r--r--") ||
         index($6, root "/") != 1 || NF != 6 || seen[$6]++ ||
-        $6 == root "/.payload.sha256" || $6 ~ /^[^/]+\/(\.previous(\/|$)|\.adopted-from-)/ ||
+        $6 ~ /^[^/]+\/(\.payload\.sha256(\/|$)|\.previous(\/|$)|\.adopted-from-)/ ||
         $6 !~ /^[A-Za-z0-9._\/-]+$/ || $6 ~ /(^|\/)\.\.?($|\/)/ ||
         (total += $3) > 268435456 { exit 1 }
         END { if (NR == 0) exit 1 }
         ' "$scratch/members" || die 'The tarball has unexpected archive entries.'
+}
+
+stage_tarball() {
     tar -xzf "$scratch/$package" --strip-components=1 --no-same-owner --no-same-permissions \
         -C "$prepared" || die "Could not unpack the tarball into $data. Check that it has free space."
 
@@ -656,7 +682,11 @@ install_tarball() {
     expected_selection=$owned/$old/$legacy_version/$legacy_view/$legacy_object
     lock_tarball_roots create
     # Stage on the data filesystem so publication is a rename and TMPDIR may be noexec.
-    prepared=$(mktemp -d "$data/.rex-ox-stage.XXXXXXXX")
+    inspect_tarball
+    prepare_stage=$(mktemp -d "$data/.rex-ox-stage.XXXXXXXX")
+    prepared=$prepare_stage/payload
+    mkdir -m700 -- "$prepared"
+    write_stage_record "$prepare_stage" "$prepared" archive_inventory ''
     stage_tarball
     record_payload
     say "Checking Rex Ox $version before switching the tarball install."
@@ -667,7 +697,10 @@ install_tarball() {
     destination=$store previous=''
     if [ -n "$legacy_version" ]; then
         adoption_stage=$(mktemp -d "$data/.rex-ox-stage.XXXXXXXX")
-        destination=$adoption_stage
+        destination=$adoption_stage/store
+        mkdir -m700 -- "$destination"
+        selected=release.${adoption_stage##*.}
+        write_stage_record "$adoption_stage" "$destination" adoption_inventory "$selected"
         # Bind an interrupted handoff to this old view without a separate journal.
         install -m600 -- /dev/null "$prepared/.adopted-from-$legacy_view"
     elif [ "$mode" = update ]; then
@@ -678,15 +711,21 @@ install_tarball() {
         if [ -z "$adoption_stage" ]; then mkdir -m700 -- "$destination"; fi
         printf '%s\n' "$bin" > "$destination/bin-root"
     fi
-    staged=$(mktemp -d "$destination/release.XXXXXXXX")
+    if [ -n "$adoption_stage" ]; then
+        staged=$destination/$selected
+    else
+        staged=$(mktemp -d "$destination/release.XXXXXXXX")
+    fi
     mv -Tf -- "$prepared" "$staged"
-    prepared=''
+    discard_stage "$prepare_stage"
+    prepared='' prepare_stage=''
     selected=${staged##*/}
     if [ -n "$adoption_stage" ]; then
         old=$selected
-        ln -sT -- "$old" "$adoption_stage/current"
-        mv -Tn -- "$adoption_stage" "$store" || die "Could not publish the store at $store. Nothing was switched."
-        if exists "$adoption_stage"; then die "A store appeared at $store. Nothing was switched."; fi
+        ln -sT -- "$old" "$destination/current"
+        mv -Tn -- "$destination" "$store" || die "Could not publish the store at $store. Nothing was switched."
+        if exists "$destination"; then die "A store appeared at $store. Nothing was switched."; fi
+        discard_stage "$adoption_stage"
         adoption_stage='' staged=''
         finish_adoption "$output"
         return
@@ -713,6 +752,188 @@ rollback_tarball() {
     printf '%s\n' "$output"
 }
 
+check_uninstall_link() {
+    check_link_path "$1"
+    if literal_link "$1" "$store/current/$2" && ! [ -w "${1%/*}" ]; then
+        die "Cannot remove the install link at $1. Nothing was removed."
+    fi
+}
+
+remove_link() {
+    check_link_path "$1"
+    if literal_link "$1" "$store/current/$2"; then
+        rm -f -- "$1" || die "Could not remove the install link at $1."
+    elif exists "$1"; then
+        say "Left $1 in place: it is not the installer's link."
+    fi
+}
+
+match_public_profile_link() {
+    if [ "${candidate##*/}" = "${1##*/}" ] && [ "${candidate%/*}" -ef "${1%/*}" ] &&
+        literal_link "$candidate" "$store/current/$2"; then
+        public_link=yes
+    fi
+}
+
+is_public_profile_link() (
+    candidate=$1 public_link=''
+    links match_public_profile_link
+    [ -n "$public_link" ]
+)
+
+check_profile_path() {
+    resolved=$(realpath -m -- "$1" && printf .) || die "Could not resolve the profile path at $1."
+    resolved=${resolved%'
+.'}
+    case "$resolved/" in
+        "$removal_root/"*)
+            # With install roots inside a profile, public install links are not profile data.
+            if [ "${2:-}" = allow-public-link ] && is_public_profile_link "$1"; then return 0; fi
+            die "The directory at $removal_root contains a settings or state path at $resolved." ;;
+    esac
+}
+
+check_profile_link_search() {
+    case $1 in /*) link_path=$1 ;; *) link_path=./$1 ;; esac
+    # find distinguishes dangling links (N) from failed lookups such as EACCES (?).
+    link_type=$(find -P "$link_path" -maxdepth 0 -printf '%Y') && [ "$link_type" != '?' ] ||
+        die "Cannot search the profile path at $1."
+}
+
+check_profile_search() (
+    path=$1
+    # A directory below an unsearchable ancestor looks absent to the shell.
+    while [ -n "$path" ]; do
+        if [ -L "$path" ]; then check_profile_link_search "$path"; fi
+        if [ -d "$path" ] && ! [ -x "$path" ]; then
+            die "Cannot search the profile path at $path."
+        fi
+        case $path in
+            */*) path=${path%/*} ;;
+            *) return 0 ;;
+        esac
+    done
+)
+
+check_profile_links() (
+    directory=$1
+    shift
+    # A profile can contain the install root, but installer records inside the removal tree are not profile links.
+    if [ "$directory" -ef "$removal_root" ]; then return 0; fi
+    # Follow shared profile directories without recursing through a symlink to an ancestor.
+    for ancestor do
+        if [ "$directory" -ef "$ancestor" ]; then return 0; fi
+    done
+    [ -r "$directory" ] && [ -x "$directory" ] || die "Cannot inspect the profile directory at $directory."
+    for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+        if [ -L "$entry" ]; then
+            check_profile_link_search "$entry"
+            check_profile_path "$entry" allow-public-link
+            check_profile_search "$resolved"
+        fi
+        if [ -d "$entry" ]; then check_profile_links "$entry" "$directory" "$@"; fi
+    done
+)
+
+absolute_state_path() {
+    case ${XDG_STATE_HOME:-} in ''|/*) return 0 ;; *) return 1 ;; esac
+}
+
+check_state_path() {
+    absolute_state_path || die 'XDG_STATE_HOME must be an absolute path. Set it to the state directory the clients used.'
+}
+
+check_uninstall_tree() (
+    removal_root=$1
+    check_state_path
+    for tool in find findmnt jq; do need "$tool"; done
+    # Match Rust's str::trim (Unicode White_Space), even in the installer's C locale.
+    state_root=$(jq -jnr --arg state "${XDG_STATE_HOME:-}" --arg home "$HOME" '
+        def trim: "[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]" as $ws
+            | gsub("\\A" + $ws + "+|" + $ws + "+\\z"; "");
+        ($state | trim) as $s | if $s != "" then $s else ($home | trim) + "/.local/state" end
+    ' && printf .) || die 'Could not resolve the client state root.'
+    for profile_root in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/state}" \
+        "${state_root%.}" "$HOME/.config" "$HOME/.local/state"; do
+        check_profile_path "$profile_root"
+        check_profile_search "$resolved"
+        for profile in "$profile_root/rex-gui" "$profile_root/rex-tui" "$profile_root/rex"; do
+            # Check the original path too: realpath can collapse an inaccessible component before '..'.
+            check_profile_search "$profile"
+            check_profile_path "$profile"
+            check_profile_search "$resolved"
+            if [ -d "$profile" ]; then check_profile_links "$profile"; fi
+        done
+    done
+    no_store_mounts "$removal_root" || die "Could not rule out mounts in $removal_root."
+    # Refuse permissions that would leave an incomplete tree after recursive deletion.
+    [ -w "$data" ] && [ -x "$data" ] || die "Cannot remove the store from $data."
+    blocked=$(find -P "$removal_root" -xdev -type d \( ! -readable -o ! -writable -o ! -executable \) -print -quit) ||
+        die "Could not check permissions in $removal_root."
+    [ -z "$blocked" ] || die "Cannot remove the directory at $blocked."
+)
+
+package_removal_advice() {
+    kind=deb query_status=0
+    native_release >/dev/null 2>&1 || query_status=$?
+    case $query_status in
+        # An unpacked package is present even if dpkg does not report it as installed.
+        0|2) printf '%s\n' 'Rex Ox is present as a system package. Run sudo apt remove rex-ox.'; return 0 ;;
+    esac
+    kind=rpm
+    native_release >/dev/null 2>&1 || return 1
+    printf '%s\n' 'Rex Ox is installed as a system package. Run sudo dnf remove rex-ox.'
+}
+
+uninstall_tarball() {
+    # Package advice is read-only, even when empty wrappers could otherwise be removed.
+    if [ -z "$owned" ] && ! pending_uninstall && advice=$(package_removal_advice); then
+        report_unrecognized_stages
+        die "$advice"
+    fi
+    report_unrecognized_stages prune-empty
+    if [ -n "$owned" ]; then
+        check_uninstall_tree "$store"
+        for tool in cmp rmdir; do need "$tool"; done
+        check_inventory "$store" paths store_inventory || die 'The store has unrecognized entries. Nothing was removed.'
+        check_store_hashes
+        # Some filesystems reject a rename even within one mount. Never copy and delete instead.
+        if mv --no-copy --version >/dev/null 2>&1; then
+            rename_with_mv=yes
+        else
+            need python3
+            rename_with_mv=no
+        fi
+    fi
+    prune_stages
+    if [ -z "$owned" ]; then
+        say 'Nothing to remove at these roots.'
+        return
+    fi
+    unrecorded_trash=$(mktemp -d "$data/.rex-ox-stage.uninstall.XXXXXXXX") || die "Could not stage the store for removal in $data."
+    trash=$unrecorded_trash
+    # Record the store before renaming it. Recheck ownership before acting on the snapshot.
+    write_stage_record "$trash" "$store" check_inventory "$store" record store_inventory
+    check_inventory "$store" paths store_inventory || die 'The store has unrecognized entries. Nothing was removed.'
+    check_store_hashes
+    unrecorded_trash=''
+    # Keep the store until every public link has been checked and removed or left in place.
+    links remove_link
+    user_dir "$store"
+    # Move the entire store aside before deleting records so a rerun can prune it.
+    if [ "$rename_with_mv" = yes ]; then
+        mv --no-copy -T -- "$store" "$trash/store"
+    else
+        python3 -I -B -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$store" "$trash/store"
+    fi || die "Could not move the tarball store at $store for removal."
+    tree=$(recorded_stage_tree "$trash") || die "The staging directory changed at $trash."
+    check_stage "$trash" "$tree" moved
+    rm -rf --one-file-system -- "$trash/store" || die "Could not remove the tarball store at $trash/store. Rerun --uninstall."
+    discard_stage "$trash"
+    say "Removed the one-line tarball install at $store and its remaining install links."
+    say 'Rex Ox settings and state were kept in XDG_CONFIG_HOME and XDG_STATE_HOME (by default ~/.config and ~/.local/state).'
+}
+
 warn_tarball_path() {
     for client in rex-gui rex-tui; do
         resolved=$(command -v "$client") || resolved=''
@@ -725,8 +946,9 @@ warn_tarball_path() {
 
 cleanup() {
     if [ -n "$scratch" ]; then rm -rf -- "$scratch"; fi
-    if [ -n "$prepared" ]; then rm -rf -- "$prepared"; fi
+    if [ -n "$prepare_stage" ]; then rm -rf -- "$prepare_stage"; fi
     if [ -n "$adoption_stage" ]; then rm -rf -- "$adoption_stage"; fi
+    if [ -n "$unrecorded_trash" ]; then discard_stage "$unrecorded_trash"; fi
     if [ -n "$link_tmp" ]; then rm -f -- "$link_tmp"; fi
     if [ -n "$switch_dir" ]; then rm -rf -- "$switch_dir"; fi
     # A signal between rename and clearing staged must not remove the active release.
@@ -748,8 +970,11 @@ need_native_tools() {
 }
 
 prepare_tarball_roots() {
-    for tool in flock mkdir ln mv head readlink; do need "$tool"; done
-    if [ "$mode" != rollback ]; then for tool in tar gzip install; do need "$tool"; done; fi
+    for tool in flock head readlink tail; do need "$tool"; done
+    if [ "$mode" != uninstall ]; then
+        for tool in mkdir ln mv rmdir; do need "$tool"; done
+        if [ "$mode" != rollback ]; then for tool in tar gzip install; do need "$tool"; done; fi
+    fi
     [ -d "$HOME" ] || die 'HOME must be an existing directory.'
     case "$bin/" in "$store/"*) die 'Choose a bin path outside the tarball store.' ;; esac
     case "$data/" in "$legacy/"*) die 'Choose a data path outside the old tarball store.' ;; esac
@@ -758,19 +983,257 @@ prepare_tarball_roots() {
     flock -n 9 || die 'Another Rex Ox install is running for this home directory.'
     lock_tarball_roots
     check_roots
+    [ "$mode" != uninstall ] || return 0
     if [ -n "$owned" ] && [ -z "$legacy_version" ]; then prune_switches; fi
+    report_unrecognized_stages prune-empty
     prune_stages
 }
 
-prune_stages() {
-    # Under the data root lock, a stage directory is left only by a run that was killed.
-    [ -n "$data_locked" ] || return 0
-    for stage in "$data"/.rex-ox-stage.????????; do
-        release_name "release.${stage##*.}" || continue
-        [ -d "$stage" ] && [ ! -L "$stage" ] || continue
-        rm -rf -- "$stage" || say "Could not remove the unused staging directory at $stage."
+# Inventories use NUL separators so an unexpected name cannot masquerade as two entries.
+check_inventory() (
+    root=$1 inventory_mode=$2
+    shift 2
+    case $inventory_mode in
+        paths) format='%y %U %P' ;;
+        inodes|record) format='%y %U %i %P' ;;
+        *) return 1 ;;
+    esac
+    device=$(stat -c %d -- "$data") || return 1
+    {
+        "$@" || printf '\0!\0'
+        printf '\0#\0'
+        find -P "$root" -xdev -mindepth 1 -printf "%D $format\\0" || printf '!\0'
+    } | REX_INVENTORY_ROOT=$root awk -v device="$device" -v mode="$inventory_mode" '
+        BEGIN { RS = "\0"; root = ENVIRON["REX_INVENTORY_ROOT"] }
+        $0 == "!" { failed = 1; next }
+        !actual && ($0 == "." || $0 == "") { next }
+        $0 == "#" { actual = 1; next }
+        !actual { expected[$0] = 1; next }
+        {
+            same_device = index($0, device " ") == 1
+            sub(/^[^ ]+ /, "")
+            path = $0
+            sub(/^[^ ]+ [^ ]+ /, "", path); if (mode != "paths") sub(/^[^ ]+ /, "", path)
+            key = (mode == "record" ? $1 " " $2 " " path : $0)
+            if (same_device && (key in expected)) {
+                if (mode == "record") printf "%s%c", $0, 0
+                next
+            }
+            print "Unrecognized entry: " root "/" path > "/dev/stderr"
+            failed = 1
+        }
+        END { exit failed || !actual }
+    '
+)
+
+owned_entry() { printf '%s %s %s\0' "$1" "$uid" "$2"; }
+
+store_inventory() (
+    printf '%s\n' "$bin" | cmp -s -- "$store/bin-root" - || { say "Invalid root record: $store/bin-root"; return 1; }
+    owned_entry f bin-root
+    if [ -n "$old" ]; then owned_entry l current; fi
+    failed=''
+    for entry in "$store"/* "$store"/.[!.]* "$store"/..?*; do
+        name=${entry##*/}
+        [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+        if release_name "$name"; then
+            release_inventory "$entry" "$name" || failed=yes
+        elif [ "${name#.switch.}" != "$name" ] && release_name "release.${name#.switch.}"; then
+            owned_entry d "$name"
+            if target=$(readlink -- "$entry/next") && release_name "$target" && literal_link "$entry/next" "$target"; then
+                owned_entry l "$name/next"
+            fi
+        fi
     done
+    [ -z "$failed" ]
+)
+
+release_inventory() (
+    cd "$1" || return 1
+    owned_entry d "$2"
+    if exists .payload.sha256; then
+        if ! [ -f .payload.sha256 ] || [ -L .payload.sha256 ]; then return 1; fi
+        owned_entry f "$2/.payload.sha256"
+        if ! (links require_payload_record) || ! awk -v uid="$uid" -v prefix="$2" '
+            length($1) != 64 || $1 ~ /[^0-9a-f]/ || $0 != $1 "  " $2 ||
+            $2 !~ /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/ || $2 ~ /(^|\/)\.\.?($|\/)/ ||
+            $2 ~ /^(\.payload\.sha256|\.previous)(\/|$)|^\.adopted-from-/ || seen[$2]++ { exit 1 }
+            {
+                path = prefix "/" $2
+                printf "f %s %s%c", uid, path, 0
+                while (sub(/\/[^/]+$/, "", path) && path != prefix)
+                    printf "d %s %s%c", uid, path, 0
+            }
+        ' .payload.sha256; then
+            say "Invalid payload record: $1/.payload.sha256"
+            return 1
+        fi
+        if target=$(readlink -- .previous) && release_name "$target" && [ "$target" != "$2" ] && literal_link .previous "$target"; then
+            owned_entry l "$2/.previous"
+        fi
+        for marker in .adopted-from-view-*; do
+            if hex_id "${marker#.adopted-from-view-}" 32 && private_record "$marker" 600 && ! [ -s "$marker" ]; then
+                owned_entry f "$2/$marker"
+            fi
+        done
+    fi
+)
+
+check_release_hashes() (
+    cd "$1" || return 1
+    # sha256sum --ignore-missing fails if it has no remaining file to verify.
+    remaining=''
+    while IFS=' ' read -r _ name || [ -n "$name" ]; do
+        if [ -f "$name" ]; then remaining=yes; break; fi
+    done < .payload.sha256 || return 1
+    if [ -n "$remaining" ]; then sha256sum --check --strict --ignore-missing .payload.sha256; fi
+)
+
+check_store_hashes() (
+    # The inventory check has already ruled out symlinks among payload files and their parents.
+    for release in "$store"/release.*; do
+        [ -f "$release/.payload.sha256" ] || continue
+        if ! hashes=$(check_release_hashes "$release"); then
+            printf '%s\n' "$hashes" | REX_RELEASE=$release awk '/: FAILED$/ {
+                sub(/: FAILED$/, ""); print "Changed payload: " ENVIRON["REX_RELEASE"] "/" $0
+            }' >&2
+            die "Payload in $release does not match its record. Nothing was removed."
+        fi
+    done
+)
+
+archive_inventory() {
+    awk -v uid="$uid" -v prefix="$1" '
+        {
+            path = $6; sub(/^[^/]+\//, "", path); sub(/\/$/, "", path)
+            if (path == "") next
+            path = prefix path
+            printf "%s %s %s%c", ($1 ~ /^d/ ? "d" : "f"), uid, path, 0
+            while (sub(/\/[^/]+$/, "", path) && path "/" != prefix)
+                printf "d %s %s%c", uid, path, 0
+        }
+    ' "$scratch/members" || return 1
+    owned_entry f "$1.payload.sha256"
+    owned_entry l "$1.previous"
+    if [ -n "$legacy_view" ]; then owned_entry f "$1.adopted-from-$legacy_view"; fi
 }
+
+adoption_inventory() {
+    owned_entry f bin-root
+    owned_entry l current
+    owned_entry d "$1"
+    archive_inventory "$1/"
+}
+
+write_stage_record() (
+    stage=$1 source_tree=$2
+    shift 2
+    wrapper_id=$(stat -c %i -- "$stage") || return 1
+    tree_id=$(stat -c %i -- "$source_tree") || return 1
+    tree=${source_tree##*/}
+    if [ "$source_tree" = "$store" ]; then tree=store; fi
+    # Device numbers can change across boots. Persist only inodes, and check devices live.
+    # A final dot distinguishes a complete record from an interrupted write.
+    if ! (umask 077; set -C
+        { printf '%s\n' rex-ox-stage-v2 "$bin" "$data" "$stage" "$wrapper_id" "$tree" "$tree_id" &&
+            "$@" && printf .; } > "$stage/.transaction"
+    ) || ! private_record "$stage/.transaction" 600; then
+        die "Could not record staging directory $stage."
+    fi
+)
+
+recorded_stage_tree() (
+    case ${1##*/} in .rex-ox-stage.????????|.rex-ox-stage.uninstall.????????) ;; *) return 1 ;; esac
+    release_name "release.${1##*.}" && [ -d "$1" ] && [ ! -L "$1" ] &&
+        [ "$(stat -c '%u %a' -- "$1")" = "$uid 700" ] && private_record "$1/.transaction" 600 &&
+        [ "$(tail -c 1 -- "$1/.transaction")" = . ] || return 1
+    {
+        IFS= read -r schema && IFS= read -r recorded_bin && IFS= read -r recorded_data &&
+            IFS= read -r wrapper && IFS= read -r wrapper_id && IFS= read -r tree && IFS= read -r tree_id
+    } < "$1/.transaction" || return 1
+    device=$(stat -c %d -- "$data") || return 1
+    [ "$schema" = rex-ox-stage-v2 ] && [ "$recorded_bin" = "$bin" ] && [ "$recorded_data" = "$data" ] &&
+        [ "$wrapper" = "$1" ] && [ "$(stat -c '%d %i' -- "$1")" = "$device $wrapper_id" ] &&
+        [ "$(stat -c %d -- "$1/.transaction")" = "$device" ] || return 1
+    case ${1##*/}:$tree in .rex-ox-stage.uninstall.*:store|.rex-ox-stage.????????:store|.rex-ox-stage.????????:payload) ;; *) return 1 ;; esac
+    case $tree_id in *[!0-9]*|'') return 1 ;; esac
+    if exists "$1/$tree"; then
+        [ -d "$1/$tree" ] && [ ! -L "$1/$tree" ] && [ "$(stat -c '%d %i' -- "$1/$tree")" = "$device $tree_id" ] || return 1
+    fi
+    printf '%s\n' "$tree"
+)
+
+report_unrecognized_stages() (
+    [ -n "$data_locked" ] || return 0
+    for stage in "$data"/.rex-ox-stage.*; do
+        exists "$stage" || continue
+        if ! recorded_stage_tree "$stage" >/dev/null; then
+            if [ "${1:-}" = prune-empty ] && command -v rmdir >/dev/null && rmdir -- "$stage" 2>/dev/null; then continue; fi
+            say "Left $stage in place: it is not a recorded installer stage for these roots. Review its contents before removing it."
+        fi
+    done
+)
+
+pending_uninstall() (
+    [ -n "$data_locked" ] || return 1
+    for stage in "$data"/.rex-ox-stage.uninstall.????????; do
+        if recorded_stage_tree "$stage" >/dev/null; then return 0; fi
+    done
+    return 1
+)
+
+check_stage() (
+    stage=$1 tree=$2
+    if [ "${3:-}" = moved ]; then
+        # Preserve errexit in nested checks by reporting partial progress on exit.
+        trap 'if [ "$?" -ne 0 ]; then
+            say "Removed the install links and moved the store to $stage. Move the named entries out, then rerun --uninstall."
+        fi' EXIT
+    fi
+    need rmdir
+    user_dir "$stage"
+    resolved_home=$(realpath -e -- "$HOME") || die 'Could not resolve HOME.'
+    case "$bin/" in "$stage/"*) die "The bin root overlaps staging directory $stage." ;; esac
+    case "$resolved_home/" in "$stage/"*) die "HOME overlaps staging directory $stage." ;; esac
+    check_uninstall_tree "$stage"
+    for entry in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
+        exists "$entry" || continue
+        case $entry in "$stage/.transaction"|"$stage/$tree") ;; *) die "Unrecognized entry: $entry" ;; esac
+    done
+    if [ -d "$stage/$tree" ]; then
+        inventory_mode=paths
+        case ${stage##*/} in .rex-ox-stage.uninstall.*) inventory_mode=inodes ;; esac
+        check_inventory "$stage/$tree" "$inventory_mode" tail -n +8 -- "$stage/.transaction" ||
+            die "The stage at $stage has unrecognized entries."
+    fi
+)
+
+discard_stage() {
+    if ! rm -f -- "$1/.transaction" || ! rmdir -- "$1"; then
+        die "Could not clear the staging directory at $1."
+    fi
+}
+
+prune_stages() (
+    # Check all candidates under the data-root lock before deleting any of them.
+    [ -n "$data_locked" ] || return 0
+    for stage in "$data"/.rex-ox-stage.*; do
+        tree=$(recorded_stage_tree "$stage") || continue
+        if [ "$mode" != uninstall ] && ! absolute_state_path; then
+            say "Left $stage in place: XDG_STATE_HOME is relative."
+            continue
+        fi
+        check_stage "$stage" "$tree"
+        set -- "$@" "$stage"
+    done
+    for stage do
+        tree=$(recorded_stage_tree "$stage") || die "The staging directory changed at $stage."
+        if [ -d "$stage/$tree" ]; then
+            rm -rf --one-file-system -- "${stage:?}/${tree:?}" || die "Could not remove the unused staging directory at $stage."
+        fi
+        discard_stage "$stage"
+    done
+)
 
 prune_switches() {
     for switch in "$store"/.switch.????????; do
@@ -814,23 +1277,26 @@ select_arm_package() {
 
 main() {
     tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' record=''
-    bin_locked='' data_locked='' adoption_stage='' link_tmp=''
+    bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp='' unrecorded_trash=''
     legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help)
                 printf '%s\n' 'Usage: sh install.sh [--update] [--version vX.Y.Z] [--tarball]' \
                     '       sh install.sh --rollback' \
+                    '       sh install.sh --uninstall' \
                     'Install both Rex Ox clients from the latest GitHub release, or choose an exact tag.' \
                     'Use --tarball to install per user even on a system with a native package.' \
                     'Testers can pass --tarball --version vX.Y.Z-rc.N to try a release candidate in test roots.' \
                     'Use --update to upgrade an existing install. For tarballs, it keeps the previous release.' \
                     'Use --rollback offline with the same install roots. Roll back system packages with apt or dnf.' \
+                    'Use --uninstall offline with the same install roots. It removes a one-line tarball install and keeps settings.' \
+                    'Uninstall uses findmnt and jq. Moving the store requires mv with --no-copy or Python 3.' \
                     'REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share.' \
                     'Relative install paths are resolved from the working directory.'
                 return ;;
-            --update|--rollback)
-                [ "$mode" = install ] || die 'Choose either --update or --rollback.'
+            --update|--rollback|--uninstall)
+                [ "$mode" = install ] || die 'Choose only one of --update, --rollback or --uninstall.'
                 mode=${1#--} ;;
             --version) [ "$#" -ge 2 ] && [ -n "$2" ] || die 'Pass an exact tag after --version.'; tag=$2; shift ;;
             --tarball) kind=tar ;;
@@ -838,10 +1304,14 @@ main() {
         esac
         shift
     done
-    if [ "$mode" = rollback ]; then
-        [ -z "$tag" ] || die '--rollback uses the saved release, not --version.'
-        kind=tar
-    fi
+    case $mode in
+        rollback)
+            [ -z "$tag" ] || die '--rollback uses the saved release, not --version.'
+            kind=tar ;;
+        uninstall)
+            [ -z "$tag$kind" ] || die '--uninstall cannot be combined with --version or --tarball.'
+            kind=tar ;;
+    esac
     # Only an explicit tag can select a candidate. It shares its package version
     # with the final release, so it never replaces a system package.
     rc=${tag##*-rc.}
@@ -882,13 +1352,18 @@ main() {
     fi
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
+    if [ "$mode" = uninstall ]; then
+        check_state_path
+        prepare_tarball_roots
+        uninstall_tarball
+        return
+    fi
     if [ "$mode" = rollback ]; then
         prepare_tarball_roots
         rollback_tarball
         warn_tarball_path
         return
     fi
-
     for tool in getconf curl jq; do need "$tool"; done
     if command -v cosign >/dev/null; then need cat; fi
     libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || die 'Rex Ox needs glibc. Musl is not supported.'
