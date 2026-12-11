@@ -37,9 +37,8 @@ inventories. MIT-0 is an alternative in AWS-LC's upstream terms; the RPM
 uses the Apache-2.0 option.
 
 Current packages omit the KDE Blur fallback and its generated bindings.
-The normal Linux release graphs no longer include
-`wayland-protocols-plasma`. This does not change the terms for older binaries
-that contain the bindings.
+The Linux release graphs do not include `wayland-protocols-plasma`.
+Older binaries that contain the bindings keep their terms.
 
 The RPM's `License:` tag joins terms with `AND`.
 It uses MIT or Apache-2.0 where an upstream component offers a choice (for
