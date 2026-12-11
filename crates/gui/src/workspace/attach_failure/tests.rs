@@ -62,6 +62,23 @@ fn startup_fixture_at(cx: &mut App, rt: &tokio::runtime::Handle, endpoint: &str)
     .unwrap()
 }
 
+#[::core::prelude::v1::test]
+fn no_server_over_ssh_names_the_host_and_how_to_start_one() {
+    let target = rex_core::ssh::SshTarget::parse("fixture@build-01.example.invalid").unwrap();
+    let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+    let err = rex_core::ssh::no_server(&target, reset.into()).context("private URL");
+    let failure = StartupFailure::classify(&err, Phase::Connect, original());
+    let ui = failure.presentation("Build 01", "ssh://fixture@build-01.example.invalid", false);
+    assert_eq!(ui.title, "Could not connect to Build 01.");
+    assert!(
+        ui.detail.starts_with("No Rex server answered at its default socket on build-01.example.invalid."),
+        "{}",
+        ui.detail
+    );
+    assert!(!ui.tooltip().contains("private"));
+    assert_eq!(ui.actions, [Action::Retry, Action::EditHost, Action::ChangeHost]);
+}
+
 fn ssh(problem: SshProblem) -> anyhow::Error {
     anyhow::Error::new(SshError { host: "private argument".into(), problem }).context("private URL")
 }

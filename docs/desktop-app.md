@@ -1197,9 +1197,10 @@ leaves the address editable. **Save** doesn't require a test.
 **Settings > Server** and its sidebar entry show the last status check for
 the selected endpoint. **Running** means Rex answered with its status.
 **No listener** means the Unix socket was missing or refused the connection
-when checked. A process can still own that path. Access denial, a timeout,
-an incompatible server, and an unverified reply each have their own status.
-**Refresh** checks again.
+when checked. A process can still own that path. **No server** means SSH
+logged in to an `ssh://` host but no Rex server answered at the socket
+there. Access denial, a timeout, an incompatible server, and an unverified
+reply each have their own status. **Refresh** checks again.
 
 **Start Server** starts a stopped server for This Computer. It is enabled
 only when the endpoint is This Computer's default socket
@@ -1320,6 +1321,52 @@ remove them or add a forward to a port on the server's loopback address. This
 machine listens on `127.0.0.1`, on the same port when it's free and on a free
 one otherwise. Forwards end when the window that started them closes or
 changes host, and aren't remembered.
+
+### Start Server on an SSH host
+
+For an `ssh://` host whose address names no socket, **Start Server**
+starts a stopped server on that host over the same SSH login the window
+uses. When the window can't reach the server, its message says so and
+points to **Settings > Server**. The button appears after a check reports
+**No server**. One `ssh` command then checks the host the way the local
+start checks This Computer:
+
+- The host runs Linux. Nothing exists at the default socket,
+  `rex/server.sock` in the login user's `XDG_RUNTIME_DIR`, or in
+  `/run/user/UID` when that variable is unset. The socket's folder is a
+  real folder owned by the login user that others can't write to.
+- The launcher is `rex` on the login `PATH`, otherwise
+  `~/.local/bin/rex`, with symlinks resolved. It is a regular file owned
+  by the login user or root that others can't write to, without set-user
+  or set-group bits.
+- The launcher reports a Linux build qualified for Start, from the same
+  list as the local start.
+
+If any of these fails, the button stays disabled and the reason appears
+under the status. The confirmation shows the host, the socket path, and the
+launcher's path and build. If the host's `loginctl` reports `Linger=no`
+for the login user, it also says that the server, and every session in it,
+stops when the user's last login session on the host ends, and that
+`loginctl enable-linger` keeps it running.
+
+Select **Start** to run
+`rex -S unix://PATH --autostart=false server start` on the host once,
+from the login directory, after a second check that the socket path is
+still free and the launcher file is unchanged. **Running** appears only
+when a server answers through the window's connection within 5 seconds
+after the launcher finishes, reports the checked build, and started after
+the launch by the host's clock. A server that answers but fails those
+checks is reported as a server that **Start Server** didn't start. A window
+that couldn't attach to the host then tries again, as its **Retry** does.
+Like the local start, it never retries the start, installs a service, asks
+for privileges, or starts a server on its own.
+
+Start Server on an SSH host has known limits. The local start holds a
+placeholder socket at the path while the launcher runs; over SSH it can't,
+so another launcher on the host that starts in the same moment can win.
+**Start Server** then reports the server it finds instead of **Running**.
+macOS and Windows hosts are not offered **Start Server**, and `rex-tui`
+doesn't offer it.
 
 ## Links in terminal output
 
