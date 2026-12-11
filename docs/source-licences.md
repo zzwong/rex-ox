@@ -114,6 +114,17 @@ recorded term is not upstream approval, and trademarks stay with their
 owners. The MPL-2.0 Helix and Syncthing SVGs in the source archive are their
 exact Corresponding Source.
 
+## Theme files
+
+A checkout or Git source archive includes the 28 Ghostty theme files in
+`crates/gui/assets/themes/`. They are unchanged copies from
+iTerm2-Color-Schemes, whose MIT licence covers the collection and leaves
+each theme's terms to its author. The
+[terminal theme sources](../crates/gui/assets/themes/SOURCES.md) record each
+file's pinned source and SHA-256, the licence and copyright line found
+upstream (MIT for 25 files, Apache-2.0 for the three TokyoNight files), and
+the full licence texts.
+
 ## Source-only examples and tests
 
 | Input | Disposition |

@@ -92,11 +92,21 @@ def embedded_svgs(directory):
         yield from (directory / "colour").glob("*.svg")
 
 
+def embedded_assets(directory):
+    # Theme files carry Ghostty's theme names, which have no extension.
+    if directory.name == "themes":
+        return [path for path in directory.iterdir() if path.is_file() and path.name != "SOURCES.md"]
+    return list(embedded_svgs(directory))
+
+
+ASSET_KINDS = ("marks", "glyphs", "themes")
+
+
 def reviewed_file_sets(packages, kit, icons):
     assets = ROOT / "crates/gui/assets"
     sets = {
-        kind: (assets / kind, list(embedded_svgs(assets / kind)) + [assets / kind / "SOURCES.md"])
-        for kind in ("marks", "glyphs")
+        kind: (assets / kind, embedded_assets(assets / kind) + [assets / kind / "SOURCES.md"])
+        for kind in ASSET_KINDS
     }
     masks = assets / "settings"
     launcher = ROOT / "packaging/linux/icons/hicolor"
@@ -133,13 +143,14 @@ def asset_notices(selected, defaults):
     print(f"\nGPUI icon inventory ({len(selected)} selected + {len(defaults)} defaults, "
           f"{len(selected | defaults)} unique):")
     print("\n".join(sorted(selected | defaults)))
-    for kind in ("marks", "glyphs"):
+    for kind in ASSET_KINDS:
         directory = ROOT / "crates/gui/assets" / kind
         source = read(directory / "SOURCES.md")
-        listed = set(re.findall(r"^\| `([^`]+\.svg)` \|", source, re.M))
-        present = {path.relative_to(directory).as_posix() for path in embedded_svgs(directory)}
+        row = r"^\| `([^`]+)` \|" if kind == "themes" else r"^\| `([^`]+\.svg)` \|"
+        listed = set(re.findall(row, source, re.M))
+        present = {path.relative_to(directory).as_posix() for path in embedded_assets(directory)}
         if listed != present:
-            raise ValueError(f"{kind}/SOURCES.md does not cover the embedded SVGs")
+            raise ValueError(f"{kind}/SOURCES.md does not cover the embedded files")
         print(f"\n{source}")
         if kind == "marks":
             mit = re.search(r"```\n(MIT License\n.*?)\n```", source, re.S).group(1)

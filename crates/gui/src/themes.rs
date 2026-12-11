@@ -12,6 +12,7 @@ use std::{
 
 use crate::theme::{ExtendedPalette, IconKey, IconKeys, Theme};
 
+mod bundled;
 mod ghostty_values;
 mod iterm;
 pub use iterm::parse_iterm;
@@ -23,18 +24,32 @@ pub(crate) const IMPORT_MARKER: &str = "# Imported from the Ghostty config";
 /// from taking a name the user may want for a theme of their own.
 pub(crate) const IMPORT_PREFIX: &str = "Ghostty: ";
 
+/// The app's own themes, drawn in code. No theme file can take their names.
+const OWN: [&str; 2] = ["Kiln", "Paper"];
+
 pub fn is_builtin(name: &str) -> bool {
-    matches!(name, "Kiln" | "Paper")
+    OWN.contains(&name)
+}
+
+/// Whether the app carries a theme file of this name. A file of the same
+/// name in any theme folder replaces it.
+pub fn is_bundled(name: &str) -> bool {
+    bundled::text(name).is_some()
 }
 
 /// Where Ghostty and this app look for theme files, later ones winning.
 pub fn theme_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![PathBuf::from("/usr/share/ghostty/themes"), PathBuf::from("/usr/local/share/ghostty/themes")];
-    if let Some(config) = config_home() {
-        dirs.push(config.join("ghostty/themes"));
-        dirs.push(config.join("rex-gui/themes"));
-    }
+    let mut dirs = system_theme_dirs();
+    dirs.extend(config_theme_dirs());
     dirs
+}
+
+fn system_theme_dirs() -> Vec<PathBuf> {
+    vec![PathBuf::from("/usr/share/ghostty/themes"), PathBuf::from("/usr/local/share/ghostty/themes")]
+}
+
+fn config_theme_dirs() -> Vec<PathBuf> {
+    config_home().map_or_else(Vec::new, |config| vec![config.join("ghostty/themes"), config.join("rex-gui/themes")])
 }
 
 pub fn config_home() -> Option<PathBuf> {
@@ -47,6 +62,28 @@ pub fn config_home() -> Option<PathBuf> {
 /// Every theme file by name.
 pub fn list() -> BTreeMap<String, PathBuf> {
     list_in(theme_dirs())
+}
+
+/// Where a listed theme's text is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listed {
+    File(PathBuf),
+    Bundled(&'static str),
+}
+
+/// Every theme by name except the app's own, Kiln and Paper.
+pub fn listing() -> BTreeMap<String, Listed> {
+    listing_in(system_theme_dirs(), config_theme_dirs())
+}
+
+/// The bundled themes come before every folder. Older Ghostty releases ship
+/// different colors under some of the same names, so an installed Ghostty's
+/// copy wins and a theme chosen from it keeps its colors.
+fn listing_in(system: Vec<PathBuf>, config: Vec<PathBuf>) -> BTreeMap<String, Listed> {
+    let mut themes: BTreeMap<String, Listed> =
+        bundled::THEMES.iter().map(|(name, text)| ((*name).to_owned(), Listed::Bundled(text))).collect();
+    themes.extend(list_in(system.into_iter().chain(config)).into_iter().map(|(name, path)| (name, Listed::File(path))));
+    themes
 }
 
 /// Where a theme's file lives, which settles its label.
@@ -85,13 +122,19 @@ const CUSTOM_HINT: &str = "Custom";
 
 /// Shared by the picker and actions that select from it without opening it.
 pub fn catalog() -> Vec<Entry> {
-    let custom = user_theme_dir();
-    let files: Vec<Source> = list()
+    catalog_in(listing(), user_theme_dir().as_deref())
+}
+
+fn catalog_in(listing: BTreeMap<String, Listed>, custom: Option<&Path>) -> Vec<Entry> {
+    let files: Vec<Source> = listing
         .into_iter()
-        .map(|(name, path)| Source {
-            origin: if path.parent() == custom.as_deref() { Origin::User } else { Origin::Ghostty },
-            imported: is_import_file(&path),
-            name,
+        .map(|(name, listed)| match listed {
+            Listed::File(path) => Source {
+                origin: if path.parent() == custom { Origin::User } else { Origin::Ghostty },
+                imported: is_import_file(&path),
+                name,
+            },
+            Listed::Bundled(_) => Source { name, imported: false, origin: Origin::Builtin },
         })
         .collect();
     catalog_of(&files)
@@ -107,7 +150,7 @@ fn user_theme_dir() -> Option<PathBuf> {
 /// with the hint its picker row shows.
 fn catalog_of(files: &[Source]) -> Vec<Entry> {
     let labels = labels(files);
-    let mut found: Vec<(Entry, Origin)> = ["Kiln", "Paper"]
+    let mut found: Vec<(Entry, Origin)> = OWN
         .into_iter()
         .map(|name| (Entry { name: name.to_owned(), label: name.to_owned(), hint: None }, Origin::Builtin))
         .chain(files.iter().map(|file| {
@@ -132,14 +175,14 @@ fn catalog_of(files: &[Source]) -> Vec<Entry> {
 /// theme's own name; a name the user's own theme directory or the app holds
 /// makes it say where it came from.
 pub fn labels(files: &[Source]) -> BTreeMap<String, String> {
-    let mut found: Vec<Candidate> =
-        ["Kiln", "Paper"].into_iter().map(|name| Candidate::new(name, false, Origin::Builtin)).collect();
+    let mut found: Vec<Candidate> = OWN.into_iter().map(|name| Candidate::new(name, false, Origin::Builtin)).collect();
     found.extend(files.iter().map(|file| Candidate::new(&file.name, file.imported, file.origin)));
-    // A Ghostty theme directory's twin never forces the suffix: the strips
+    // A twin from a Ghostty theme directory, or a bundled one, which carries
+    // Ghostty's name for the same theme, never forces the suffix: the strips
     // already show the import under Custom and the twin under Built-in.
     let held: BTreeSet<String> = found
         .iter()
-        .filter(|theme| !theme.imported && theme.origin != Origin::Ghostty)
+        .filter(|theme| !theme.imported && (theme.origin == Origin::User || is_builtin(&theme.name)))
         .map(|theme| theme.label.clone())
         .collect();
     found
@@ -343,6 +386,77 @@ mod name_tests {
     }
 
     #[test]
+    fn without_theme_folders_the_catalog_lists_the_apps_own_and_bundled_themes() {
+        let found = catalog_in(listing_in(Vec::new(), Vec::new()), None);
+        assert_eq!(found.len(), 30);
+        assert_eq!(found[..2].iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["Kiln", "Paper"]);
+        for (name, _) in bundled::THEMES {
+            let entry = found.iter().find(|entry| entry.name == name).unwrap();
+            assert_eq!((entry.label.as_str(), entry.hint), (name, None));
+        }
+    }
+
+    #[test]
+    fn every_bundled_theme_names_its_background_foreground_and_palette() {
+        let mut names = BTreeSet::new();
+        for (name, text) in bundled::THEMES {
+            assert!(names.insert(name), "{name} is listed twice");
+            assert!(!is_builtin(name), "{name} would hide the app's own theme");
+            let colors = ghostty_colors(text);
+            assert!(colors.bg.is_some() && colors.fg.is_some(), "{name} lacks a background or foreground");
+            assert!(colors.ansi.iter().all(Option::is_some), "{name} lacks a palette color");
+        }
+    }
+
+    #[test]
+    fn a_theme_file_of_a_bundled_name_replaces_the_bundled_theme() {
+        let root = tempfile::tempdir().unwrap();
+        let [system, ghostty, user] = ["system", "ghostty", "user"].map(|dir| root.path().join(dir));
+        for dir in [&system, &ghostty, &user] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let dirs = || (vec![system.clone()], vec![ghostty.clone(), user.clone()]);
+        let load = |name: &str| {
+            let (system_dirs, config_dirs) = dirs();
+            load_listed_in(name, system_dirs, config_dirs).map(|theme| theme.bg)
+        };
+        let bundled_bg = parse("Nord", bundled::text("Nord").unwrap()).bg;
+        // A name only the system folder holds keeps resolving to its file.
+        std::fs::write(system.join("Ox System"), "background = #102030\n").unwrap();
+        assert_eq!(load("Ox System"), Some(0x102030));
+        // Without a file of its name, the bundled theme loads.
+        assert_eq!(load("Nord"), Some(bundled_bg));
+        // A system copy replaces it, as an older Ghostty's colors may differ,
+        // and the catalog lists the name once.
+        std::fs::write(system.join("Nord"), "background = #000001\n").unwrap();
+        assert_eq!(load("Nord"), Some(0x000001));
+        let (system_dirs, config_dirs) = dirs();
+        assert_eq!(listing_in(system_dirs, config_dirs)["Nord"], Listed::File(system.join("Nord")));
+        // A Ghostty config folder's file replaces that, and this app's folder
+        // wins over both.
+        std::fs::write(ghostty.join("Nord"), "background = #000002\n").unwrap();
+        assert_eq!(load("Nord"), Some(0x000002));
+        std::fs::write(user.join("Nord"), "background = #000003\n").unwrap();
+        assert_eq!(load("Nord"), Some(0x000003));
+        std::fs::write(user.join("Ox Mine"), "background = #405060\n").unwrap();
+        assert_eq!(load("Ox Mine"), Some(0x405060));
+        let (system_dirs, config_dirs) = dirs();
+        let found = catalog_in(listing_in(system_dirs, config_dirs), Some(&user));
+        assert_eq!(found.iter().filter(|entry| entry.name == "Nord").count(), 1);
+        assert_eq!(found.len(), 32);
+    }
+
+    #[test]
+    fn an_import_beside_a_bundled_theme_of_the_same_name_reads_plain() {
+        // The bundled file carries Ghostty's name for the same theme, so it
+        // is the import's twin, as a Ghostty theme directory's copy is.
+        let found = catalog_of(&sources(&[("Ghostty: Nord", true, Origin::User), ("Nord", false, Origin::Builtin)]));
+        let entry = |name: &str| found.iter().find(|entry| entry.name == name).unwrap().clone();
+        assert_eq!((entry("Ghostty: Nord").label, entry("Ghostty: Nord").hint), ("Nord".into(), Some("Custom")));
+        assert_eq!((entry("Nord").label, entry("Nord").hint), ("Nord".into(), None));
+    }
+
+    #[test]
     fn a_label_one_theme_has_selects_that_theme_and_a_shared_one_is_ambiguous() {
         let found = entries(&[("Ghostty: Ox Night", true, Origin::Ghostty), ("Ox Day", false, Origin::Ghostty)]);
         assert_eq!(resolve_name("Ox Night", &found), Ok("Ghostty: Ox Night"));
@@ -364,10 +478,11 @@ mod name_tests {
 }
 
 pub fn load(name: &str) -> Option<Theme> {
-    load_in(name, None, theme_dirs)
+    load_in(name, None, |name| load_listed_in(name, system_theme_dirs(), config_theme_dirs()))
 }
 
-fn load_in(name: &str, cwd: Option<&Path>, dirs: impl FnOnce() -> Vec<PathBuf>) -> Option<Theme> {
+/// `named` looks up a bare name that is neither Kiln, Paper nor a path.
+fn load_in(name: &str, cwd: Option<&Path>, named: impl FnOnce(&str) -> Option<Theme>) -> Option<Theme> {
     match name {
         "Kiln" => Some(Theme::kiln()),
         "Paper" => Some(Theme::paper()),
@@ -376,10 +491,18 @@ fn load_in(name: &str, cwd: Option<&Path>, dirs: impl FnOnce() -> Vec<PathBuf>) 
             Some(cwd) => load_file(name, &cwd.join(name)),
             None => load_file(name, Path::new(name)),
         },
-        _ => load_named_in(name, dirs()),
+        _ => named(name),
     }
 }
 
+fn load_listed_in(name: &str, system: Vec<PathBuf>, config: Vec<PathBuf>) -> Option<Theme> {
+    match listing_in(system, config).remove(name)? {
+        Listed::File(path) => load_file(name, &path),
+        Listed::Bundled(text) => Some(parse(name, text)),
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn load_named_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<Theme> {
     load_file(name, &list_in(dirs).remove(name)?)
 }
@@ -939,7 +1062,8 @@ impl Choice {
 
     pub(crate) fn theme_in(&self, dark: bool, cwd: Option<&Path>, dirs: impl FnOnce() -> Vec<PathBuf>) -> Theme {
         let name = if dark { &self.dark } else { &self.light };
-        load_in(name, cwd, dirs).unwrap_or_else(|| Theme::for_appearance(dark))
+        // Production follow reads theme files only, never the bundled themes.
+        load_in(name, cwd, |name| load_named_in(name, dirs())).unwrap_or_else(|| Theme::for_appearance(dark))
     }
 }
 

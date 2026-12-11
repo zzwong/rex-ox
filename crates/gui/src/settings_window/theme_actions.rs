@@ -133,7 +133,8 @@ fn theme_file_version(name: &str) -> Result<Option<ThemeFileVersion>, String> {
 /// Include other themes that would be hidden by a local copy, and paths
 /// the theme catalog won't list (for example, a dangling symlink).
 pub(super) fn theme_name_taken(name: &str) -> bool {
-    matches!(name, "Kiln" | "Paper")
+    themes::is_builtin(name)
+        || themes::is_bundled(name)
         || user_themes_dir().is_some_and(|dir| dir.join(name).symlink_metadata().is_ok())
         || themes::list().contains_key(name)
 }
@@ -382,7 +383,10 @@ impl SettingsWindow {
         cx.notify();
         match action {
             TileAction::Duplicate => {
-                let source = if crate::themes::is_builtin(&name) {
+                // A bundled theme has no file to check for changes before
+                // the copy is saved.
+                let bundled = crate::themes::is_bundled(&name) && !themes::list().contains_key(&name);
+                let source = if crate::themes::is_builtin(&name) || bundled {
                     None
                 } else {
                     match ThemeFile::source(&name) {

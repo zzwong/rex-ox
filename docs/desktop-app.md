@@ -1398,11 +1398,23 @@ or previous focused detail control into view. With normal motion the
 surroundings briefly dim; with reduced or off motion the row briefly tints.
 Focused text fields in the active window have a 3 px accent ring.
 
-**Change Theme** in the palette lists built-in themes and themes in
-`/usr/share/ghostty/themes`, `/usr/local/share/ghostty/themes`, and
-`ghostty/themes` and `rex-gui/themes` under the config directory described
-below. The window previews each as you move through the list. Enter keeps it
-for the current appearance; Escape cancels the preview.
+**Change Theme** in the palette lists Kiln, Paper and 28 bundled themes
+alongside themes in `/usr/share/ghostty/themes`,
+`/usr/local/share/ghostty/themes`, and `ghostty/themes` and `rex-gui/themes`
+under the config directory described below. The window previews each as you
+move through the list. Enter keeps it for the current appearance; Escape
+cancels the preview.
+
+The bundled themes are Catppuccin Latte, Frappe, Macchiato and Mocha; GitHub
+Light Default, Dark Default, Light High Contrast and Dark High Contrast;
+Gruvbox Light and Dark; Nord Light and Nord; Rose Pine Dawn, Rose Pine Moon
+and Rose Pine; TokyoNight Day, Storm and Night; One Half Light and Dark;
+Everforest Light Med and Dark Hard; Kanagawa Wave and Dragon; Tomorrow and
+Tomorrow Night; and Selenized Light and Dark. They carry Ghostty's names and
+are the same files Ghostty 1.4.0 installs. **Settings > Themes** shows them
+under **Built-in**. A theme file of the same name in any of the folders above
+replaces a bundled theme, so an installed Ghostty's own copy, whose colors
+may differ in older releases, keeps its colors. Each name is listed once.
 
 ### Follow the local Ghostty palette
 
@@ -1428,8 +1440,9 @@ its eligible attached blocks; programs can still use explicit colors.
    the next theme into its place.
 3. The last `theme` value selects a single theme for both slots, or a pair
    such as `theme = light:Paper,dark:Kiln`. Both halves of a pair are needed.
-   A built-in name wins over files of the same name. Otherwise a bare name
-   searches `/usr/share/ghostty/themes`, `/usr/local/share/ghostty/themes`,
+   Kiln or Paper wins over files of the same name. Following does not use
+   the bundled themes: a bare name only searches
+   `/usr/share/ghostty/themes`, `/usr/local/share/ghostty/themes`,
    `ghostty/themes`, then `rex-gui/themes`, with the last match winning. A
    value containing `/` is a path: a leading `~/` is your home directory,
    otherwise it is relative to the app's working directory unless absolute.
