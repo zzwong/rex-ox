@@ -538,24 +538,29 @@ removes the release store and any saved rollback release. It names any
 files or links that replaced its links and leaves them in place. Rex
 servers and sessions stay running.
 
-If uninstall finds only a system package and no pending tarball removal,
-it prints the package removal command and leaves the install roots
-unchanged. If both installs exist, only the tarball install is removed.
-Use `apt` or `dnf` to remove the system package. To switch to a system
-package, see [Manual install](../README.md#manual-install).
+If uninstall finds only a system package and no recorded tarball removal
+to finish, it prints the package removal command and leaves the install
+roots unchanged. If both installs exist, only the tarball install is
+removed. Use `apt` or `dnf` to remove the system package. To switch to a
+system package, see [Manual install](../README.md#manual-install).
 
 Rerun with the same roots if removal is interrupted. Uninstall clears
-stale installer staging directories but leaves the directories that held
-the public links in place. Move settings or state that resolve into the
-release store or a staging directory before uninstalling.
+staging directories it can verify belong to the installer. It names
+unrecognized directories and leaves them in place, along with the
+directories that held the public links.
+
+Move settings or state that resolve into the release store or a staging
+directory before uninstalling.
 
 Uninstall does not stop a running client, but the client cannot update or
 restart from the removed install. If you still have a `v1.1.0` or `v1.2.0`
 exact-tag tarball install, [move it to the one-line layout](#update-or-roll-back-a-one-line-install)
 with `--update` first.
 
-Uninstall refuses removal if ownership records are missing or if an
-existing release pointer is invalid. Leave the store in place.
+Uninstall refuses removal before changing public links if the release
+store contains unexpected entries or changed payload files. It names
+those entries. It also refuses if ownership records are missing or a
+release pointer is invalid. Leave the store in place.
 
 ### Install a fresh tarball
 

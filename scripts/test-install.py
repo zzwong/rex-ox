@@ -99,6 +99,12 @@ elif name == "mv":
         os.kill(os.getppid(), signal.SIGTERM)
         sys.exit(0)
     os.execv(os.environ["MV"], [name, *args])
+elif name == "tar":
+    if os.environ["LATE_COLLISION"] == "after-extract" and args[0] == "-xzf":
+        subprocess.run([os.environ["TAR"], *args], check=True)
+        os.kill(os.getppid(), signal.SIGKILL)
+        sys.exit(0)
+    os.execv(os.environ["TAR"], [name, *args])
 elif name == "rm":
     if os.environ["LATE_COLLISION"] == "store-rename" and args[:2] != ["-f", "--"]:
         log(args)
@@ -108,10 +114,12 @@ elif name == "rm":
         os.kill(os.getppid(), signal.SIGTERM)
         sys.exit(0)
     if os.environ["LATE_COLLISION"] == "during-store-remove" and "--one-file-system" in args:
-        target = Path(args[-1])
-        store = target if target == Path(os.environ["CURRENT"]).parent else target / "store"
-        (store / "bin-root").unlink()
-        sys.exit("Synthetic partial store removal")
+        store = Path(args[-1])
+        if store.parent.name.startswith(".rex-ox-stage.uninstall."):
+            (store / "bin-root").unlink()
+            for receipt in store.glob("release.*/.payload.sha256"):
+                receipt.unlink()
+            sys.exit("Synthetic partial store removal")
     if args[-1] == os.environ["REFUSE_REMOVE"]:
         sys.exit("Synthetic prune failure")
     os.execv(os.environ["RM"], [name, *args])
@@ -163,11 +171,11 @@ class InstallTests(unittest.TestCase):
         self.mock = self.work / "command"
         self.mock.write_text(f"#!{sys.executable}\n" + MOCK)
         self.mock.chmod(0o755)
-        for name in "curl uname getconf id awk ln mv rm apt dnf dpkg-query rpm sudo rex-server".split():
+        for name in "curl uname getconf id awk ln mv rm tar apt dnf dpkg-query rpm sudo rex-server".split():
             (self.tools / name).symlink_to(self.mock)
         # Only approved utilities are reachable on PATH, not a real cosign or client.
         utilities = ("cat chmod cmp find findmnt flock grep gzip head install jq mkdir mktemp "
-                     "readlink realpath rmdir sha256sum sort stat tar")
+                     "readlink realpath rmdir sha256sum sort stat tail")
         for name in utilities.split():
             (self.tools / name).symlink_to(self.tool(name))
         (self.tools / "python3").symlink_to(sys.executable)
@@ -248,7 +256,7 @@ class InstallTests(unittest.TestCase):
     def run_installer(self, *args, tag=TAG, os_id="generic", arch="x86_64", libc="glibc 2.40",
                       cosign_status=0, cosign_version="v3.1.6", late_collision="", umask=0o022, force_sudo=False,
                       default_roots=False, data_override=None, config_home=None, state_home=None,
-                      deb_state="installed", refuse_remove="", error=None):
+                      deb_state="installed", refuse_remove="", error=None, keep_stages=False):
         routes, events, os_release = (self.work / name for name in ("routes", "events", "os-release"))
         routes.write_text(json.dumps(self.routes))
         events.write_text("")
@@ -259,7 +267,7 @@ class InstallTests(unittest.TestCase):
                    ROUTES=str(routes), EVENTS=str(events), OS_RELEASE=str(os_release),
                    ARCH=arch, LIBC=libc, AWK=self.tool("awk"), LN=self.tool("ln"), MV=self.tool("mv"),
                    COSIGN_STATUS=str(cosign_status), COSIGN_VERSION=cosign_version, LATE_COLLISION=late_collision,
-                   RM=self.tool("rm"), REFUSE_REMOVE=str(refuse_remove),
+                   RM=self.tool("rm"), TAR=self.tool("tar"), REFUSE_REMOVE=str(refuse_remove),
                    NATIVE_BIN=str(self.native_bin), VERSION=(tag or TAG)[1:], DEB_STATE=deb_state,
                    FORCE_SUDO="1" if force_sudo else "")
         if default_roots:
@@ -284,10 +292,33 @@ class InstallTests(unittest.TestCase):
         else:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(error, result.stderr.decode())
-        self.assertEqual(list(self.work.glob("rex-ox-install.*")), [])
-        if "--uninstall" not in args:
-            self.assertEqual(list(self.data.glob(".rex-ox-stage.*")), [])
+        downloads = list(self.work.glob("rex-ox-install.*"))
+        if late_collision == "after-extract":
+            self.assertEqual(result.returncode, -9)
+            [download] = downloads
+            shutil.rmtree(download)
+        else:
+            self.assertEqual(downloads, [])
+        if "--uninstall" not in args and not keep_stages:
+            self.assertFalse(any(self.data.glob(".rex-ox-stage.*")))
         return result
+
+    def interrupt_install(self):
+        before = set(self.data.glob(".rex-ox-stage.*"))
+        self.run_installer(late_collision="after-extract", error="", keep_stages=True)
+        [stage] = set(self.data.glob(".rex-ox-stage.*")) - before
+        self.assertTrue((stage / ".transaction").is_file())
+        return stage
+
+    def interrupt_removal(self):
+        before = set(self.data.glob(".rex-ox-stage.*"))
+        failed = self.run_installer("--uninstall", tag=None, late_collision="during-store-remove",
+                                    error="Could not remove the tarball store")
+        self.assertIn(b"Synthetic partial store removal", failed.stderr)
+        [stage] = set(self.data.glob(".rex-ox-stage.*")) - before
+        self.assertTrue((stage / ".transaction").is_file())
+        self.assertFalse((stage / "store/bin-root").exists())
+        return stage
 
     def assert_no_install(self):
         self.assertFalse(os.path.lexists(self.store))
@@ -806,9 +837,7 @@ class InstallTests(unittest.TestCase):
     def test_uninstall_reruns_with_only_the_store_remaining(self):
         self.publish()
         self.run_installer()
-        stage = self.data / ".rex-ox-stage.A1b2C3d4"
         switch = self.store / ".switch.A1b2C3d4"
-        stage.mkdir()
         switch.mkdir()
         # An incomplete first install can have a root record without a selector.
         self.current.unlink()
@@ -818,28 +847,104 @@ class InstallTests(unittest.TestCase):
         self.run_installer("--uninstall", tag=None)
         self.assert_no_install()
         self.assertFalse(self.bin.exists())
-        self.assertFalse(stage.is_dir())
         self.assertEqual(self.events, [])
 
     def test_uninstall_reruns_after_partial_store_removal(self):
         self.publish()
         self.run_installer()
         release = self.current.readlink()
-        failed = self.run_installer("--uninstall", tag=None, late_collision="during-store-remove",
-                                    error="Could not remove the tarball store")
-        self.assertIn(b"Synthetic partial store removal", failed.stderr)
+        stage = self.interrupt_removal()
         for link in self.destinations().values():
             self.assertFalse(os.path.lexists(link), link)
-        staged = list(self.data.glob(".rex-ox-stage.*"))
-        self.assertEqual(len(staged), 1)
         self.assert_no_install()
-        self.assertFalse((staged[0] / "store/bin-root").exists())
-        self.assertTrue((staged[0] / "store" / release).is_dir())
+        self.assertTrue((stage / "store" / release).is_dir())
+        self.assertFalse((stage / "store" / release / ".payload.sha256").exists())
         result = self.run_installer("--uninstall", tag=None)
         self.assertIn(b"Nothing to remove at these roots.", result.stderr)
         self.assert_no_install()
-        self.assertFalse(staged[0].exists())
+        self.assertFalse(stage.exists())
         self.assertEqual(self.events, [])
+
+    def test_uninstall_keeps_unrecognized_stages_with_or_without_a_system_package(self):
+        stages = (self.data / ".rex-ox-stage.A1b2C3d4", self.data / ".rex-ox-stage.uninstall.A1b2C3d4")
+        for stage in stages:
+            (stage / "store").mkdir(parents=True)
+            (stage / "store/notes.txt").write_text("Unrelated files\n")
+        before = self.root_snapshot()
+        for package in (False, True):
+            with self.subTest(package=package):
+                if package:
+                    (self.native_bin / "version").write_text(TAG[1:])
+                result = self.run_installer("--uninstall", tag=None,
+                                            error="sudo apt remove rex-ox" if package else None)
+                if not package:
+                    self.assertIn(b"Nothing to remove at these roots.", result.stderr)
+                for stage in stages:
+                    self.assertIn(b"Left " + os.fsencode(stage) + b" in place", result.stderr)
+                self.assertEqual(self.root_snapshot(), before)
+                self.assertEqual(self.events, [])
+
+    def test_uninstall_refuses_unrecorded_entries_in_the_live_store(self):
+        self.publish()
+        self.run_installer()
+        notes = self.store / "notes.txt"
+        nested = self.current.resolve() / "bin/notes\nsecond line.txt"
+        for path in (notes, nested):
+            path.write_text("Unrelated files\n")
+        before = self.root_snapshot()
+        result = self.run_installer("--uninstall", tag=None, error="The store has unrecognized entries.")
+        for path in (notes, nested):
+            self.assertIn(os.fsencode(path), result.stderr)
+        self.assertEqual(self.root_snapshot(), before)
+        self.assertEqual(self.events, [])
+        for path in (notes, nested):
+            path.unlink()
+        self.run_installer("--uninstall", tag=None)
+        self.assert_no_install()
+
+    def test_uninstall_refuses_a_changed_payload_file_in_the_live_store(self):
+        self.publish()
+        self.run_installer()
+        payload = self.current.resolve() / DESKTOP
+        payload.write_text("User replacement\n")
+        before = self.root_snapshot()
+        result = self.run_installer("--uninstall", tag=None, error="does not match its record")
+        self.assertIn(os.fsencode(DESKTOP), result.stderr)
+        self.assertEqual(self.root_snapshot(), before)
+        self.assertEqual(self.events, [])
+
+    def test_uninstall_refuses_new_entries_in_a_recorded_removal_stage(self):
+        self.publish()
+        self.run_installer()
+        stage = self.interrupt_removal()
+        notes = stage / "store/notes.txt"
+        notes.write_text("Unrelated files\n")
+        before = self.root_snapshot()
+        result = self.run_installer("--uninstall", tag=None, error="has unrecognized entries")
+        self.assertIn(os.fsencode(notes), result.stderr)
+        self.assertEqual(self.root_snapshot(), before)
+        notes.unlink()
+        self.run_installer("--uninstall", tag=None)
+        self.assertFalse(stage.exists())
+
+    def test_uninstall_keeps_a_replacement_store_inside_a_recorded_stage(self):
+        self.publish()
+        self.run_installer()
+        stage = self.interrupt_removal()
+        store = stage / "store"
+        original = self.work / "original store"
+        store.rename(original)
+        store.mkdir()
+        (store / "notes.txt").write_text("Unrelated files\n")
+        (self.native_bin / "version").write_text(TAG[1:])
+        before = self.root_snapshot()
+        result = self.run_installer("--uninstall", tag=None, error="sudo apt remove rex-ox")
+        self.assertIn(b"Left " + os.fsencode(stage) + b" in place", result.stderr)
+        self.assertEqual(self.root_snapshot(), before)
+        shutil.rmtree(store)
+        original.rename(store)
+        self.run_installer("--uninstall", tag=None)
+        self.assertFalse(stage.exists())
 
     def test_uninstall_does_not_copy_or_delete_when_mv_refuses_rename(self):
         self.publish()
@@ -859,13 +964,15 @@ class InstallTests(unittest.TestCase):
                          {p: v for p, v in before.items() if p.is_relative_to(self.store)})
         self.run_installer("--uninstall", tag=None)
         self.assert_no_install()
+        self.assertFalse(target.parent.exists())
 
     def test_uninstall_prunes_stages_under_the_home_lock_and_refuses_mounts(self):
         self.set_roots(self.bin, self.home)
-        stale = self.data / ".rex-ox-stage.A1b2C3d4"
-        trash = self.data / ".rex-ox-stage.uninstall.A1b2C3d4"
-        for stage in (stale, trash):
-            stage.mkdir()
+        self.publish()
+        self.run_installer()
+        trash = self.interrupt_removal()
+        stale = self.interrupt_install()
+        shutil.rmtree(self.bin)
         mount_query = self.tools / "findmnt"
         mount_query.rename(self.tools / "findmnt.real")
         mounts = json.dumps({"filesystems": [{"target": str(trash / "mount")}]})
@@ -945,11 +1052,33 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.root_snapshot(), before)
         self.assertEqual(settings.read_text(), "Keep this profile.\n")
 
+    def test_uninstall_checks_both_literal_and_trimmed_state_roots(self):
+        self.publish()
+        self.run_installer()
+        target = self.current.resolve() / DESKTOP
+        for suffix in (" ", "\u00a0\t"):
+            with self.subTest(suffix=suffix):
+                trimmed = self.home / "state root"
+                literal = self.home / ("state root" + suffix)
+                for state in (trimmed, literal):
+                    file = state / "rex/home.json"
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.symlink_to(target)
+                    before = self.root_snapshot()
+                    self.run_installer("--uninstall", tag=None, state_home=literal,
+                                       error="contains a settings or state path")
+                    self.assertEqual(self.root_snapshot(), before)
+                    self.assertEqual(file.readlink(), target)
+                    self.assertTrue(target.is_file())
+                    file.unlink()
+        self.run_installer("--uninstall", tag=None)
+        self.assert_no_install()
+
     def test_uninstall_keeps_stage_referenced_by_nested_glyph_link(self):
-        stage = self.data / ".rex-ox-stage.A1b2C3d4"
-        stage.mkdir(parents=True)
-        target = stage / "bell.svg"
-        target.write_text("Keep this glyph.\n")
+        self.publish()
+        stage = self.interrupt_install()
+        target = stage / "payload" / DESKTOP
+        content = target.read_bytes()
         config = self.home / "config root"
         glyphs = config / "rex-gui/glyphs"
         glyph = glyphs / "bell.svg"
@@ -968,14 +1097,14 @@ class InstallTests(unittest.TestCase):
                                    error="contains a settings or state path")
                 self.assertEqual(self.root_snapshot(), before)
                 self.assertEqual(glyph.readlink(), target)
-                self.assertEqual(glyph.read_text(), "Keep this glyph.\n")
+                self.assertEqual(glyph.read_bytes(), content)
 
     @unittest.skipIf(os.geteuid() == 0, "root bypasses directory mode bits")
     def test_uninstall_keeps_stage_when_a_profile_ancestor_cannot_be_searched(self):
-        stage = self.data / ".rex-ox-stage.A1b2C3d4"
-        stage.mkdir(parents=True)
-        target = stage / "bell.svg"
-        target.write_text("Keep this glyph.\n")
+        self.publish()
+        stage = self.interrupt_install()
+        target = stage / "payload" / DESKTOP
+        content = target.read_bytes()
         private = self.home / "private"
         alias = self.home / "alias"
         alias.symlink_to(Path("private/../config"), target_is_directory=True)
@@ -998,7 +1127,7 @@ class InstallTests(unittest.TestCase):
                 finally:
                     private.chmod(old_mode)
                 self.assertEqual(self.root_snapshot(), before)
-                self.assertEqual(glyph.read_text(), "Keep this glyph.\n")
+                self.assertEqual(glyph.read_bytes(), content)
 
     def test_uninstall_ignores_its_own_links_inside_a_profile(self):
         profile = self.home / ".config/rex-gui"
@@ -1039,11 +1168,10 @@ class InstallTests(unittest.TestCase):
         self.assert_no_install()
 
     def test_uninstall_native_advice_leaves_source_receipt_and_package_alone(self):
-        self.data.mkdir()
+        self.publish()
+        stage = self.interrupt_install()
+        shutil.rmtree(self.bin)
         (self.data / MARKER).write_text('{"schema":1,"kind":"source"}\n')
-        stage = self.data / ".rex-ox-stage.A1b2C3d4"
-        stage.mkdir()
-        (stage / "partial-release").write_text("Unfinished tarball\n")
         for tool in ("apt", "dnf", "sudo"):
             (self.tools / tool).unlink()
         version = self.native_bin / "version"
@@ -1061,13 +1189,22 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(self.bin.exists())
 
     def test_uninstall_finishes_pending_tarball_removal_with_a_system_package(self):
-        stage = self.data / ".rex-ox-stage.uninstall.A1b2C3d4" / "store"
-        stage.mkdir(parents=True)
-        (stage / "remaining-release").write_text("Unfinished removal\n")
+        self.publish()
+        self.run_installer()
+        stage = self.interrupt_removal()
+        stale = self.interrupt_install()
         version = self.native_bin / "version"
         version.write_text(TAG[1:])
+        before = self.root_snapshot()
+        original_bin = self.bin
+        self.set_roots(self.home / "other bin", self.data)
+        result = self.run_installer("--uninstall", tag=None, error="sudo apt remove rex-ox")
+        self.assertIn(os.fsencode(stage), result.stderr)
+        self.set_roots(original_bin, self.data)
+        self.assertEqual(self.root_snapshot(), before)
         self.run_installer("--uninstall", tag=None)
-        self.assertFalse(stage.parent.exists())
+        self.assertFalse(stage.exists())
+        self.assertFalse(stale.exists())
         self.assertEqual(version.read_text(), TAG[1:])
         self.run_installer("--uninstall", tag=None, error="sudo apt remove rex-ox")
         self.assertEqual(self.events, [])
@@ -1136,17 +1273,16 @@ class InstallTests(unittest.TestCase):
 
     def test_rerun_removes_a_stage_left_by_a_killed_install(self):
         self.publish()
-        selected = self.assert_selected(self.run_installer(), TAG)
-        stage = self.data / ".rex-ox-stage.A1b2C3d4"
-        (stage / "bin").mkdir(parents=True)
-        (stage / "bin/rex-gui").write_text("Unpacked client\n")
-        unrelated = self.data / ".rex-ox-stage-notes"
-        unrelated.write_text("Keep this file.\n")
-        result = self.run_installer()
-        self.assertIn(b"already up to date", result.stderr)
-        self.assertEqual(self.assert_selected(result, TAG), selected)
+        stage = self.interrupt_install()
+        unrelated = self.data / ".rex-ox-stage.A1b2C3d4"
+        unrelated.mkdir()
+        notes = unrelated / "notes"
+        notes.write_text("Keep this file.\n")
+        result = self.run_installer(keep_stages=True)
+        self.assert_public(TAG)
+        self.assertIn(os.fsencode(unrelated), result.stderr)
         self.assertFalse(os.path.lexists(stage))
-        self.assertEqual(unrelated.read_text(), "Keep this file.\n")
+        self.assertEqual(notes.read_text(), "Keep this file.\n")
 
     def test_rollback_refuses_changed_previous_tarball(self):
         self.publish()
