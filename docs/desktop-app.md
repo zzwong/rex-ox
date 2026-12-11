@@ -1606,8 +1606,8 @@ with `REX_GUI_MOTION=off rex-gui`. See [Motion](#motion) for the GNOME
 setting Rex Ox follows.
 
 Also turn off **Play animation on copy**. Find it under
-**Settings > Terminal > Selection**. This stops the sweep. Explicit copy
-still shows a confirmation.
+**Settings > Terminal > Selection**. This stops the sweep. After an
+explicit copy, the confirmation still rises and fades.
 
 Rex Ox does not follow GNOME's **High Contrast** switch. For higher
 contrast, select a high-contrast theme with **Change Theme** in the
