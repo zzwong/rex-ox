@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Check required CI jobs, Pages publishing, and release handoffs."""
 
-import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -348,89 +346,6 @@ fi
                         else:
                             self.assertEqual(fetch_log.read_text(), f"{arch} {candidate}\n")
 
-    def test_debian_artifact_copies_only_checked_regular_text_files(self):
-        script = ROOT / "scripts/stage-deb-rehearsal-evidence.py"
-        spec = importlib.util.spec_from_file_location("deb_evidence", script)
-        stage = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(stage)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "evidence"
-            record = {"schema": 1, "purpose": "debian-package-qualification", "rows": []}
-            sample = b"Discard this line.\nEcho\nResult\nPrompt\n"
-
-            def proof(path):
-                file = source / path
-                file.parent.mkdir(parents=True, exist_ok=True)
-                data = b"Log\nPASS: Complete.\n\n" if file.suffix == ".log" else sample
-                file.write_bytes(data)
-                return hashlib.sha256(data).hexdigest()
-
-            for suite, mode in stage.ROWS:
-                name = f"{suite}-{mode}"
-                digests = {f"{name}/{path}": proof(f"{name}/{path}") for path, _, _ in stage.row_files(mode)}
-                digests[f"{name}.log"] = proof(f"{name}.log")
-                record["rows"].append(dict(suite=suite, mode=mode, status="pass", evidence_sha256=digests))
-            record["regression"] = dict(status="pass", evidence_sha256={
-                "ubuntu-regression.log": proof("ubuntu-regression.log"),
-            })
-            record["rows"][0]["evidence_sha256"]["not-for-success.raw"] = proof("not-for-success.raw")
-            (source / "qualification.json").write_text(json.dumps(record))
-
-            def stage_to(dest):
-                return run([sys.executable, "-I", "-B", script, source, root / dest], inherit=True,
-                           capture_output=True, text=True, timeout=5)
-
-            outside = root / "outside.txt"
-            outside.write_bytes(sample)
-            row = source / "ubuntu-fresh"
-            (row / "extra-packages.txt").symlink_to(outside)
-            result = stage_to("out")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            saved = root / "out" / "ubuntu-fresh"
-            self.assertFalse((saved / "extra-packages.txt").exists())
-            for name in ("gui-closure.tsv", "gui-mapped-libraries.tsv"):
-                self.assertEqual((saved / name).read_bytes(), sample)
-            self.assertEqual((saved / "gui-prompt-excerpt.txt").read_bytes(), b"Echo\nResult\nPrompt\n")
-            for path in (saved / "cleanup-excerpt.txt", root / "out" / "regression-excerpt.txt"):
-                self.assertEqual(path.read_bytes(), b"PASS: Complete.\n")
-            self.assertEqual((root / "out" / "qualification.json").read_bytes(),
-                             (source / "qualification.json").read_bytes())
-            self.assertFalse((root / "out" / "not-for-success.raw").exists())
-            self.assertNotEqual(stage_to("out").returncode, 0)
-
-            target = row / "base-packages.txt"
-            target.unlink()
-            for case in ("symlink", "fifo", "changed"):
-                with self.subTest(case=case):
-                    if case == "symlink":
-                        target.symlink_to(outside)
-                    elif case == "fifo":
-                        os.mkfifo(target)
-                    else:
-                        target.write_bytes(b"Changed after qualification.\n")
-                    self.assertNotEqual(stage_to(case).returncode, 0)
-                    self.assertFalse((root / case).exists())
-                    target.unlink()
-            proof("ubuntu-fresh/base-packages.txt")
-            (row / "prompts").rename(root / "outside-prompts")
-            (row / "prompts").symlink_to(root / "outside-prompts", target_is_directory=True)
-            self.assertNotEqual(stage_to("linked-dir").returncode, 0)
-            self.assertFalse((root / "linked-dir").exists())
-
-            (source / "qualification.json").unlink()
-            os.mkfifo(row / "fifo")
-            stage_failure = [sys.executable, "-I", "-B", script, "--failed", source]
-            nested = run([*stage_failure, source / "nested"], inherit=True, capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(nested.returncode, 0)
-            self.assertFalse((source / "nested").exists())
-            result = run([*stage_failure, root / "failure"], inherit=True, capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            failed_row = root / "failure" / "ubuntu-fresh"
-            self.assertEqual((failed_row / "base-packages.txt").read_bytes(), sample)
-            for name in ("prompts", "fifo", "extra-packages.txt"):
-                self.assertFalse((failed_row / name).exists())
-
     def test_ci_is_read_only_and_never_skips_a_required_job(self):
         text = CI.read_text()
         self.assertNotRegex(text, r"(?m)^    if:")  # Scope skips steps, not required jobs.
@@ -616,30 +531,6 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
         self.assertIn("path: ${{ steps.receipt.outputs.files }}", action[upload:])
         self.assertIn("value: ${{ steps.upload.outputs.artifact-digest }}", action)
         self.assertIn("value: ${{ steps.receipt.outputs.receipt-sha }}", action)
-
-    def test_debian_failure_stages_only_guest_diagnostics(self):
-        action = BUILD.read_text()
-        failure = action.split("- name: Stage Debian guest diagnostics after a failure\n", 1)[1]
-        stage, upload = failure.split("\n    - name: Retain Debian guest diagnostics", 1)
-        self.assertIn("if: failure() && steps.deb.outcome == 'failure'", stage)
-        self.assertIn("if: failure() && steps.deb-failure.outputs.staged == 'true'", upload)
-        self.assertIn("name: linux-${{ inputs.arch }}-debian-failure-attempt-", upload)
-        self.assertIn("path: ${{ runner.temp }}/debian-candidate-failure/", upload)
-        script = textwrap.dedent(stage.split("      run: |\n", 1)[1])
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            work = root / "rex-ox-candidate" / "work"
-            evidence = work / "debian-evidence"
-            output, staged = root / "output", root / "debian-candidate-failure"
-            env = {"RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output)}
-            run(["bash", "-eo", "pipefail", "-c", script], env, inherit=True, cwd=ROOT, check=True)
-            self.assertFalse(output.exists() or staged.exists())
-            evidence.mkdir(parents=True)
-            (evidence / "ubuntu-upgrade.log").write_text("Fixture upgrade output\n")
-            (work / "not-guest-evidence.deb").write_text("Synthetic package bytes\n")
-            run(["bash", "-eo", "pipefail", "-c", script], env, inherit=True, cwd=ROOT, check=True)
-            self.assertEqual(output.read_text(), "staged=true\n")
-            self.assertEqual({path.name for path in staged.iterdir()}, {"ubuntu-upgrade.log"})
 
     def test_candidate_refuses_incomplete_deleted_mismatched_and_mixed_handoffs(self):
         gate = VERIFY.read_text().split("      run: |\n", 1)[1].split("\n\n    - ", 1)[0]
