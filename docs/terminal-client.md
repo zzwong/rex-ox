@@ -12,6 +12,10 @@ Each Rex pane is mirrored in its own `libghostty` terminal and drawn into a
 split layout. Typing goes back to the server as key events, so Rex encodes
 them for each program and its keybindings still apply.
 
+`rex-tui` draws in the terminal you launch it from. If that terminal
+supports your screen reader, you may be able to read and navigate the
+output with the terminal's own accessibility features.
+
 Opening or switching to a session takes ownership of its terminals. Each
 pane has one shared PTY grid, sized by its current owner. When another
 client takes over, `rex-tui` draws that grid within the space available in
