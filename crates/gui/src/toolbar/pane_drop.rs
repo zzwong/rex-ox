@@ -1,4 +1,5 @@
-//! Drop targets follow the toolbar's paint, including the scroll and reveal masks.
+//! Drop targets follow the toolbar's and sidebar's paint, including their
+//! scroll and reveal masks.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -20,6 +21,8 @@ pub(crate) enum PaneDropStripHit {
 
 pub(super) enum Part {
     Tab(String),
+    /// A tab's row in the sidebar takes the same drop as its pill.
+    Row(String),
     Close(String),
     Session,
     Tail,
@@ -29,6 +32,7 @@ impl Part {
     fn bounds_id(&self) -> SharedString {
         match self {
             Self::Tab(id) => format!("pane-drop-tab:{id}").into(),
+            Self::Row(id) => format!("pane-drop-row:{id}").into(),
             Self::Close(id) => format!("pane-drop-close:{id}").into(),
             Self::Session => "pane-drop-session".into(),
             Self::Tail => "pane-drop-tail".into(),
@@ -67,7 +71,7 @@ impl PaneDropStrip {
         // own pill, but not over a pill painted later on top of it.
         let areas = self.0.borrow();
         match &areas.iter().rev().find(|a| a.visible.contains(&at))?.part {
-            Part::Tab(id) => Some(PaneDropStripHit::Tab(id.clone())),
+            Part::Tab(id) | Part::Row(id) => Some(PaneDropStripHit::Tab(id.clone())),
             Part::Session | Part::Tail => Some(PaneDropStripHit::NewTab),
             Part::Close(_) => None,
         }
@@ -105,13 +109,9 @@ impl PaneDropStrip {
 
     fn paint_preview(&self, hit: PaneDropStripHit, accent: u32, window: &mut Window) {
         let areas = self.0.borrow();
-        let area = areas.iter().rev().find(|a| match (&hit, &a.part) {
-            (PaneDropStripHit::Tab(tab), Part::Tab(id)) => tab == id,
-            (PaneDropStripHit::NewTab, Part::Tail) => true,
-            _ => false,
-        });
-        let Some(area) = area else { return };
+        let Some(area) = preview_area(&areas, &hit, window.mouse_position()) else { return };
         let placeholder = hit == PaneDropStripHit::NewTab;
+        let radius = if matches!(area.part, Part::Row(_)) { crate::chrome::SIDEBAR_ROW_RADIUS } else { PILL_H / 2.0 };
         let bounds = if placeholder {
             Bounds::new(
                 point(area.bounds.left(), area.bounds.center().y - px(PILL_H / 2.0)),
@@ -123,7 +123,7 @@ impl PaneDropStrip {
         window.with_content_mask(Some(ContentMask { bounds: area.visible }), |window| {
             window.paint_quad(quad(
                 bounds,
-                px(PILL_H / 2.0),
+                px(radius),
                 alpha(accent, if placeholder { 0.16 } else { 0.0 }),
                 px(1.5),
                 color(accent),
@@ -138,6 +138,18 @@ impl PaneDropStrip {
             }
         });
     }
+}
+
+/// While the toolbar and the sidebar both show a tab, as when the layout
+/// changes, outline the one under the pointer.
+fn preview_area<'a>(areas: &'a [Area], hit: &PaneDropStripHit, pointer: Point<Pixels>) -> Option<&'a Area> {
+    let mut matching = areas.iter().rev().filter(|a| match (hit, &a.part) {
+        (PaneDropStripHit::Tab(tab), Part::Tab(id) | Part::Row(id)) => tab == id,
+        (PaneDropStripHit::NewTab, Part::Tail) => true,
+        _ => false,
+    });
+    let last = matching.clone().next();
+    matching.find(|a| a.visible.contains(&pointer)).or(last)
 }
 
 /// Runs after the strip's other painters so the outline follows the same
@@ -208,6 +220,60 @@ mod tests {
         assert_eq!(at(8.0, 0.0), None);
         assert_eq!(at(80.0, 0.0), None);
         assert_eq!(at(213.0, 10.0), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn sidebar_rows_take_a_tab_drop_but_the_space_around_them_does_not() {
+        let list = rect(0.0, 40.0, 220.0, 100.0);
+        let strip = layout([
+            (Part::Row("first".into()), rect(8.0, 42.0, 200.0, 28.0), list),
+            (Part::Row("second".into()), rect(8.0, 72.0, 200.0, 28.0), list),
+            (Part::Row("scrolled".into()), rect(8.0, 132.0, 200.0, 28.0), list),
+        ]);
+        let at = |x, y| strip.hit(point(px(x), px(y)));
+        assert_eq!(at(8.0, 42.0), Some(PaneDropStripHit::Tab("first".into())));
+        assert_eq!(at(207.0, 99.0), Some(PaneDropStripHit::Tab("second".into())));
+        assert_eq!(at(100.0, 139.0), Some(PaneDropStripHit::Tab("scrolled".into())));
+        for (x, y) in [
+            (100.0, 71.0),  // gap between rows
+            (4.0, 50.0),    // inset beside a row
+            (100.0, 120.0), // empty space below the rows
+            (100.0, 145.0), // row scrolled below the list
+            (100.0, 30.0),  // above the list
+        ] {
+            assert_eq!(at(x, y), None, "{x}, {y}");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_rows_visible_close_button_blocks_its_drop() {
+        let list = rect(0.0, 40.0, 220.0, 100.0);
+        let strip = layout([
+            (Part::Row("first".into()), rect(8.0, 42.0, 200.0, 28.0), list),
+            (Part::Close("first".into()), rect(180.0, 47.0, 18.0, 18.0), list),
+            (Part::Row("second".into()), rect(8.0, 72.0, 200.0, 28.0), list),
+        ]);
+        let at = |x, y| strip.hit(point(px(x), px(y)));
+        assert_eq!(at(189.0, 56.0), None);
+        assert_eq!(at(170.0, 56.0), Some(PaneDropStripHit::Tab("first".into())));
+        assert_eq!(at(203.0, 56.0), Some(PaneDropStripHit::Tab("first".into())));
+        assert_eq!(at(189.0, 80.0), Some(PaneDropStripHit::Tab("second".into())));
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_preview_outlines_the_copy_of_a_tab_under_the_pointer() {
+        let window = rect(0.0, 0.0, 800.0, 600.0);
+        let strip = layout([
+            (Part::Tab("other".into()), rect(300.0, 8.0, 120.0, 28.0), window),
+            (Part::Row("other".into()), rect(8.0, 72.0, 200.0, 28.0), window),
+        ]);
+        let areas = strip.0.borrow();
+        let hit = PaneDropStripHit::Tab("other".into());
+        let outlined = |x, y| preview_area(&areas, &hit, point(px(x), px(y))).map(|a| a.bounds);
+        assert_eq!(outlined(310.0, 20.0), Some(rect(300.0, 8.0, 120.0, 28.0)));
+        assert_eq!(outlined(20.0, 80.0), Some(rect(8.0, 72.0, 200.0, 28.0)));
+        assert_eq!(outlined(600.0, 300.0), Some(rect(8.0, 72.0, 200.0, 28.0)), "the last painted, off both");
+        assert_eq!(preview_area(&areas, &PaneDropStripHit::NewTab, point(px(20.0), px(80.0))).map(|a| a.bounds), None);
     }
 
     #[::core::prelude::v1::test]

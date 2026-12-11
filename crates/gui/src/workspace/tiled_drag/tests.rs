@@ -187,6 +187,91 @@ fn dispatched_release_over_a_painted_tab_queues_a_cross_tab_drop() {
 }
 
 #[test]
+fn a_sidebar_tab_row_takes_a_pane_drop_but_its_close_button_and_empty_space_do_not() {
+    with_drag_stage(
+        "a_sidebar_tab_row_takes_a_pane_drop_but_its_close_button_and_empty_space_do_not",
+        |ws, cx, rx, _, _| {
+            ws.update(cx, |state, _, _| state.on_view(with_other_tab(state, "w"))).unwrap();
+            let other = || Some(PaneDropStripHit::Tab("other".into()));
+            for layout in [ToolbarLayout::Left, ToolbarLayout::Right] {
+                ws.update(cx, |state, _, _| {
+                    state.settings.toolbar_layout = layout;
+                    state.sidebar_open = true;
+                    // A hovered row shows its close button at once.
+                    state.motion = crate::motion::Style::Off;
+                })
+                .unwrap();
+                draw(ws, cx);
+                let (press, tile) = drag_points(ws.read(cx).unwrap());
+                input(ws, cx, [down(press), motion(tile.center(), Some(MouseButton::Left))]);
+                // The rows record their bounds only while a pane is dragged.
+                draw(ws, cx);
+                let state = ws.read(cx).unwrap();
+                let stage = state.surface.stage_area;
+                let column =
+                    if layout == ToolbarLayout::Left { stage.left() - px(60.) } else { stage.right() + px(60.) };
+                let on_other: Vec<_> = (0..600)
+                    .map(|y| point(column, px(y as f32)))
+                    .filter(|&at| state.pane_drop_strip_hit(at) == other())
+                    .collect();
+                let (Some(top), Some(bottom)) = (on_other.first(), on_other.last()) else {
+                    panic!("{layout:?}: the other tab's row is a target")
+                };
+                let row = point(column, (top.y + bottom.y) / 2.);
+                // The other tab's row is the last one, so this is the list's empty space below the rows.
+                let empty = point(column, bottom.y + px(30.));
+                assert!(empty.y < stage.bottom() - px(80.), "{layout:?}: above the sidebar's bottom row");
+                assert_eq!(state.pane_drop_strip_hit(empty), None, "{layout:?}");
+
+                input(ws, cx, [motion(row, Some(MouseButton::Left))]);
+                // The test window does not deliver hover to the row; mark it as the pointer would.
+                ws.update(cx, |_, window, cx| crate::chrome::hover_tracker("w:other".into())(&true, window, cx))
+                    .unwrap();
+                draw(ws, cx);
+                let state = ws.read(cx).unwrap();
+                assert_eq!(state.tiled_drag_strip_preview(), other(), "{layout:?}");
+                let sidebar = if layout == ToolbarLayout::Left {
+                    0..stage.left().as_f32() as i32
+                } else {
+                    stage.right().as_f32() as i32..(stage.right() + px(400.)).as_f32() as i32
+                };
+                let across: Vec<_> = sidebar.map(|x| point(px(x as f32), row.y)).collect();
+                let close = across
+                    .windows(3)
+                    .find(|w| {
+                        state.pane_drop_strip_hit(w[1]).is_none()
+                            && across.iter().any(|at| at.x < w[1].x && state.pane_drop_strip_hit(*at) == other())
+                            && across.iter().any(|at| at.x > w[1].x && state.pane_drop_strip_hit(*at) == other())
+                    })
+                    .map(|w| w[1])
+                    .unwrap_or_else(|| panic!("{layout:?}: the hovered row's close button blocks the drop"));
+
+                input(ws, cx, [motion(close, Some(MouseButton::Left))]);
+                assert_eq!(ws.read(cx).unwrap().tiled_drag_strip_preview(), None, "{layout:?}");
+                input(ws, cx, [up(close)]);
+                assert!(rx.try_recv().is_err(), "{layout:?}: the close button is not a drop target");
+
+                input(ws, cx, [down(press), motion(tile.center(), Some(MouseButton::Left))]);
+                draw(ws, cx);
+                input(ws, cx, [motion(empty, Some(MouseButton::Left))]);
+                assert_eq!(ws.read(cx).unwrap().tiled_drag_strip_preview(), None, "{layout:?}");
+                input(ws, cx, [up(empty)]);
+                assert!(rx.try_recv().is_err(), "{layout:?}: empty sidebar space is not a drop target");
+
+                input(ws, cx, [down(press), motion(tile.center(), Some(MouseButton::Left))]);
+                draw(ws, cx);
+                input(ws, cx, [motion(row, Some(MouseButton::Left)), up(row)]);
+                let Ok(Ordered::PaneDrop(job)) = rx.try_recv() else {
+                    panic!("{layout:?}: expected a sidebar row drop")
+                };
+                assert_eq!(job.test_tab_destination(), Some("other"), "{layout:?}");
+                assert!(rx.try_recv().is_err());
+            }
+        },
+    );
+}
+
+#[test]
 fn dispatched_escape_restores_the_tab_after_a_confirmed_hover_switch() {
     with_drag_stage("dispatched_escape_restores_the_tab_after_a_confirmed_hover_switch", |ws, cx, rx, press, tile| {
         ws.update(cx, |state, window, cx| {
