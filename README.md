@@ -88,7 +88,7 @@ These features describe this version.
 
 <!-- /package: omit -->
 
-See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements.
+See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements. See [Accessibility](docs/desktop-app.md#accessibility) for screen reader support, keyboard controls, and reduced motion.
 
 ## Install
 

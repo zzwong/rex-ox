@@ -635,8 +635,11 @@ away. The toolbar-to-sidebar transition and the sidebar's selection highlight
 slide in Natural and snap in Snappy or Off. The selection in a menu or a
 list is on its row at once. The toolbar tab's hover fill fades only in
 Natural; an ordinary hover does not select the tab. `REX_GUI_MOTION` sets
-the motion to `natural`, `snappy` (the default), or `off`. GNOME's
-reduce-animations setting overrides that choice.
+the motion to `natural`, `snappy` (the default), or `off`. Rex Ox turns
+this motion off when GNOME's `org.gnome.desktop.interface enable-animations`
+key is false. To change this desktop preference, run
+`gsettings set org.gnome.desktop.interface enable-animations false`, then
+restart Rex Ox. Rex Ox does not yet read GNOME's **Reduced Motion** switch.
 
 ### Copy, clipboard and OSC 52
 
@@ -1538,6 +1541,78 @@ restart it after changing a file.
 The app follows the desktop's light or dark appearance and gives its colors
 to the session's terminals, so programs that ask for the background get the
 one they're drawn on.
+
+## Accessibility
+
+Rex Ox gives screen readers names for some workspace controls. The
+following checks used an AT-SPI inspector on X11 and GNOME Wayland with
+Rex Server 1.0.1 (API r31). The checks did not cover daily use with a
+screen reader.
+
+- The workspace toolbar names its buttons and tabs. You can activate
+  **New Tab** from the accessibility tree. The tree reports which tab is
+  selected, even if you focus a different tab through the tree. Press
+  Enter to open the focused tab.
+- Pane headers name the pane and controls such as **Split Right** and
+  **Close Pane**. On a single pane, **Close Pane** is present but disabled.
+- The sidebar names sessions, tabs and **Filter Tabs**. A session row
+  reports when it expands or collapses. In **Filter Tabs**, Up and Down
+  change which result is selected without switching tabs. Enter opens
+  that result.
+- The **Command Palette** names its search field and results. The field
+  keeps focus as you move through the results. A disabled result such as
+  **Move Tab to New Window** in a one-tab session gives a reason and does
+  not run when you press Enter.
+- **Settings** names its pages and the controls on **Interface**. The
+  **Toolbar behavior** picker reports when it opens. The **Reset All
+  Shortcuts?** dialog takes focus and names its **Cancel** and
+  **Reset All** buttons. Activate **Cancel** from the tree to close it.
+- The tree includes the window's **Close** button when Rex Ox draws it.
+  It appeared in the workspace and **Settings** on GNOME Wayland, but
+  not in the X11 check.
+
+Workspace toast notices, such as **Copied version info**, and their
+dismiss buttons have no entry in the accessibility tree. Press
+Ctrl+Alt+Shift+. to run **Dismiss Notice**. Update notices are announced.
+
+Rex Ox does not expose terminal text, scrollback, or text selections to
+screen readers. The server owns the terminal, and the desktop app cannot
+verify that the output is safe to share. A terminal with screen reader
+support may let you read output from
+[`rex-tui`](terminal-client.md#what-the-client-shows). To read a pane as
+text without attaching, run `rex capture -s SESSION -b BLOCK --trim`.
+Run **Copy Block ID** from the palette to get the block ID.
+
+### Use the keyboard
+
+Press Ctrl+Shift+P to open the **Command Palette**. Type the name of an
+action, use Up or Down to choose a result, and press Enter to run it.
+Press Escape to close the palette. See [Keys](#keys) for the default
+shortcuts. Run **Change Shortcut** from the palette to look up a key or
+record your own.
+
+Run **Focus Tab Filter** from the palette to focus the sidebar filter.
+If you use a toolbar layout, first run **Tabs on the Left** or
+**Tabs on the Right** to show the sidebar.
+
+There is no keyboard route from the terminal to focus the toolbar tabs.
+To switch tabs without moving focus to the toolbar, run **Show Next Tab**
+or **Show Previous Tab**.
+
+### Reduce motion and change contrast
+
+Choose **Off** under **Settings > Interface > Animation style**, or start
+with `REX_GUI_MOTION=off rex-gui`. See [Motion](#motion) for the GNOME
+setting Rex Ox follows.
+
+Also turn off **Play animation on copy**. Find it under
+**Settings > Terminal > Selection**. This stops the sweep. After an
+explicit copy, the confirmation still rises and fades.
+
+Rex Ox does not follow GNOME's **High Contrast** switch. For higher
+contrast, select a high-contrast theme with **Change Theme** in the
+palette or under **Settings > Themes**. If you don't have one,
+[import one](#import-and-migration).
 
 ## Settings from the palette and keys
 
