@@ -260,7 +260,7 @@ mod tests {
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
-                (entry.file_name().into_string().unwrap(), entry.path())
+                (entry.file_name().into_string().unwrap(), crate::themes::Listed::File(entry.path()))
             })
             .collect();
         let (light, dark, labels) = load_theme_files(files, None);

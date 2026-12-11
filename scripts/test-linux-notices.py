@@ -137,6 +137,25 @@ class NoticeTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "review changed"):
                         GENERATOR["verify_file_sets"]({name: (parent, [p for p in paths if p != candidate])}, digest)
 
+    def test_every_embedded_theme_needs_a_sources_row(self):
+        sources = HERE.parent / "crates/gui/assets/themes/SOURCES.md"
+        real_read_text = Path.read_text
+        kit, selected, defaults = GENERATOR["gpui_icons"](self.packages, self.review)
+        with redirect_stdout(io.StringIO()) as output:
+            GENERATOR["asset_notices"](selected, defaults)
+        self.assertIn(real_read_text(sources).strip(), output.getvalue())
+        # Drop one file's row, so the folder holds a file the record omits.
+        rows = [line for line in real_read_text(sources).splitlines() if line.startswith("| `")]
+        self.assertEqual(len(rows), 28)
+
+        def without_row(path, *args, **kwargs):
+            text = real_read_text(path, *args, **kwargs)
+            return text.replace(rows[0] + "\n", "") if path == sources else text
+
+        with patch.object(Path, "read_text", without_row), redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ValueError, "themes/SOURCES.md does not cover"):
+            GENERATOR["asset_notices"](selected, defaults)
+
     def test_full_uucode_subtexts_are_shipped(self):
         known_texts = {
             "LICENSE_Bjoern_Hoehrmann": "de219cece932aad5a817bf763393d8d149d378a15d2ad5320e3331eac07626dd",

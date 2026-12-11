@@ -13,6 +13,7 @@ reviewed_licences = [
 [file_set_sha256]
 marks = "0a49f01a8080fde3ab1e906999098f8c65635eedaf1f3632139eb8cae3789f5b"
 glyphs = "737f6ecd2ca0c9be7dd9f20f767f4f49d46e8d96f7b3637988823a5f83bfa24e"
+themes = "c2d44641ec3e4c353981407ed44cd6db07f32466885a706ccfceade8a57a50cc"
 "settings masks" = "0f5649c4050300eb2e6ba587ca03c257406a9da20cac7d23fc8086946fb5da3e"
 launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
 "GPUI Kit icons" = "5238a13bc708e5da7900b9ce5c59cedd7be5be951d78b620cefe16ac6b424880"

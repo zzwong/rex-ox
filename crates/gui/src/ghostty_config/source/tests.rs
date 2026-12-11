@@ -249,6 +249,12 @@ fn compatibility_table_compares_both_materialized_slots_against_legacy_follow() 
         assert_eq!((pair.light.theme, pair.dark.theme), (old_light, old_dark), "{description}");
     }
 
+    // A bundled name with no theme file is missing to both, as following does
+    // not use the bundled themes.
+    f.config("theme = Nord\n");
+    assert!(f.resolve().palettes.is_err());
+    assert_eq!(f.legacy(), (Theme::for_appearance(false), Theme::for_appearance(true)));
+
     f.config("theme = Same Theme\n");
     for i in (0..same.len()).rev() {
         let result = f.resolve();

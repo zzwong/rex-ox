@@ -1614,27 +1614,34 @@ pub fn custom_theme_names(light: &[Theme], dark: &[Theme]) -> HashSet<String> {
     light.iter().chain(dark).filter(|t| is_custom_theme(&t.name)).map(|t| t.name.clone()).collect()
 }
 
-/// Loads each appearance's default, custom themes, then Ghostty themes, with
-/// the label every theme shows.
+/// Loads each appearance's default, custom themes, then the bundled and
+/// Ghostty themes, with the label every theme shows.
 pub fn load_all_themes() -> (Vec<Theme>, Vec<Theme>, BTreeMap<String, String>) {
-    load_theme_files(themes::list(), user_themes_dir().as_deref())
+    load_theme_files(themes::listing(), user_themes_dir().as_deref())
 }
 
 pub(crate) fn load_theme_files(
-    files: BTreeMap<String, PathBuf>,
+    files: BTreeMap<String, themes::Listed>,
     user_dir: Option<&Path>,
 ) -> (Vec<Theme>, Vec<Theme>, BTreeMap<String, String>) {
     let mut light = vec![Theme::paper()];
     let mut dark = vec![Theme::kiln()];
     let mut catalog: Vec<_> = files.into_iter().collect();
-    catalog.sort_by_key(|(_, path)| path.parent() != user_dir);
+    let is_user = |listed: &themes::Listed| matches!(listed, themes::Listed::File(path) if path.parent() == user_dir);
+    catalog.sort_by_key(|(_, listed)| !is_user(listed));
     let mut read: Vec<themes::Source> = Vec::new();
-    for (name, path) in catalog {
-        if let Ok(text) = read_theme_file(&path) {
+    for (name, listed) in catalog {
+        let (text, origin) = match &listed {
+            themes::Listed::Bundled(text) => (Ok((*text).to_owned()), themes::Origin::Builtin),
+            themes::Listed::File(path) => {
+                (read_theme_file(path), if is_user(&listed) { themes::Origin::User } else { themes::Origin::Ghostty })
+            }
+        };
+        if let Ok(text) = text {
             // Only the label needs the text, so it is not kept beside the theme.
             read.push(themes::Source {
                 imported: text.lines().next() == Some(themes::IMPORT_MARKER),
-                origin: if path.parent() == user_dir { themes::Origin::User } else { themes::Origin::Ghostty },
+                origin,
                 name: name.clone(),
             });
             let t = themes::parse(&name, &text);
