@@ -526,8 +526,8 @@ Run the installer offline with the same `REX_OX_BIN` and `XDG_DATA_HOME`
 roots, if set. For relative install paths, run from the original working
 directory or use the original absolute paths. If you set `XDG_CONFIG_HOME`
 or `XDG_STATE_HOME` when starting the clients, pass those values to the
-installer too. The installer uses `findmnt` and `jq` to check the store
-for mounts.
+installer too. The installer uses `findmnt` and `jq` to check the release
+store and staging directories for mounts.
 
 ```sh
 sh install.sh --uninstall
@@ -535,29 +535,27 @@ sh install.sh --uninstall
 
 The installer removes its client, launcher, icon and notice links, then
 removes the release store and any saved rollback release. It names any
-files or links that replaced its links and leaves them in place. It keeps
-Rex Ox settings and state stored outside the release store, and leaves
-Rex servers and sessions alone. Before removing the store, move any
-settings or state you put inside it, including files you access through
-a symlink.
+files or links that replaced its links and leaves them in place. Rex
+servers and sessions stay running.
 
-Use `apt` or `dnf` to remove a system package. If the installer finds a
-system package and no tarball install at these roots, it prints the
-package removal command without running it. If both installs exist,
-only the tarball install is removed. To switch to a system package,
-see [Manual install](../README.md#manual-install).
+If uninstall finds only a system package and no pending tarball removal,
+it prints the package removal command and leaves the install roots
+unchanged. If both installs exist, only the tarball install is removed.
+Use `apt` or `dnf` to remove the system package. To switch to a system
+package, see [Manual install](../README.md#manual-install).
 
-Directories the installer created outside the store, such as
-`~/.local/share/doc/rex-ox`, stay in place. Uninstall does not stop a
-running client, but the client cannot update or restart from the removed
-install. If you still have a `v1.1.0` or `v1.2.0` exact-tag tarball install,
-[move it to the one-line layout](#update-or-roll-back-a-one-line-install)
+Rerun with the same roots if removal is interrupted. Uninstall clears
+stale installer staging directories but leaves the directories that held
+the public links in place. Move settings or state that resolve into the
+release store or a staging directory before uninstalling.
+
+Uninstall does not stop a running client, but the client cannot update or
+restart from the removed install. If you still have a `v1.1.0` or `v1.2.0`
+exact-tag tarball install, [move it to the one-line layout](#update-or-roll-back-a-one-line-install)
 with `--update` first.
 
-If removal is interrupted and the store is intact, rerun the command
-with the same roots. The installer refuses removal if a profile directory
-points into the store, if ownership records are missing, or if an existing
-release pointer is invalid. Leave the store in place.
+Uninstall refuses removal if ownership records are missing or if an
+existing release pointer is invalid. Leave the store in place.
 
 ### Install a fresh tarball
 

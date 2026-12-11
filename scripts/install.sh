@@ -752,26 +752,89 @@ remove_link() {
     fi
 }
 
+match_public_profile_link() {
+    if [ "${candidate##*/}" = "${1##*/}" ] && [ "${candidate%/*}" -ef "${1%/*}" ] &&
+        literal_link "$candidate" "$store/current/$2"; then
+        public_link=yes
+    fi
+}
+
+is_public_profile_link() (
+    candidate=$1 public_link=''
+    links match_public_profile_link
+    [ -n "$public_link" ]
+)
+
 check_profile_path() {
-    resolved=$(realpath -m -- "$1") || die "Could not resolve the profile path at $1."
+    resolved=$(realpath -m -- "$1" && printf .) || die "Could not resolve the profile path at $1."
+    resolved=${resolved%'
+.'}
     case "$resolved/" in
-        "$removal_root/"*) die "The directory at $removal_root contains a settings or state path at $resolved." ;;
+        "$removal_root/"*)
+            # With install roots inside a profile, public install links are not profile data.
+            if [ "${2:-}" = allow-public-link ] && is_public_profile_link "$1"; then return 0; fi
+            die "The directory at $removal_root contains a settings or state path at $resolved." ;;
     esac
 }
 
+check_profile_link_search() {
+    case $1 in /*) link_path=$1 ;; *) link_path=./$1 ;; esac
+    # find distinguishes dangling links (N) from failed lookups such as EACCES (?).
+    link_type=$(find -P "$link_path" -maxdepth 0 -printf '%Y') && [ "$link_type" != '?' ] ||
+        die "Cannot search the profile path at $1."
+}
+
+check_profile_search() (
+    path=$1
+    # A directory below an unsearchable ancestor looks absent to the shell.
+    while [ -n "$path" ]; do
+        if [ -L "$path" ]; then check_profile_link_search "$path"; fi
+        if [ -d "$path" ] && ! [ -x "$path" ]; then
+            die "Cannot search the profile path at $path."
+        fi
+        case $path in
+            */*) path=${path%/*} ;;
+            *) return 0 ;;
+        esac
+    done
+)
+
+check_profile_links() (
+    directory=$1
+    shift
+    # A profile can contain the install root, but installer records inside the removal tree are not profile links.
+    if [ "$directory" -ef "$removal_root" ]; then return 0; fi
+    # Follow shared profile directories without recursing through a symlink to an ancestor.
+    for ancestor do
+        if [ "$directory" -ef "$ancestor" ]; then return 0; fi
+    done
+    [ -r "$directory" ] && [ -x "$directory" ] || die "Cannot inspect the profile directory at $directory."
+    for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+        if [ -L "$entry" ]; then
+            check_profile_link_search "$entry"
+            check_profile_path "$entry" allow-public-link
+            check_profile_search "$resolved"
+        fi
+        if [ -d "$entry" ]; then check_profile_links "$entry" "$directory" "$@"; fi
+    done
+)
+
 check_uninstall_tree() (
     removal_root=$1
+    need find
     for profile_root in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/state}" \
         "$HOME/.config" "$HOME/.local/state"; do
         check_profile_path "$profile_root"
+        check_profile_search "$resolved"
         for profile in "$profile_root/rex-gui" "$profile_root/rex-tui" "$profile_root/rex"; do
+            # Check the original path too: realpath can collapse an inaccessible component before '..'.
+            check_profile_search "$profile"
             check_profile_path "$profile"
-            for entry in "$profile"/* "$profile"/.[!.]* "$profile"/..?*; do
-                if [ -L "$entry" ]; then check_profile_path "$entry"; fi
-            done
+            check_profile_search "$resolved"
+            if [ -d "$profile" ]; then check_profile_links "$profile"; fi
         done
     done
-    for tool in find findmnt jq; do need "$tool"; done
+    for tool in findmnt jq; do need "$tool"; done
     no_store_mounts "$removal_root" || die "Could not rule out mounts in $removal_root."
     # Refuse permissions that would leave an incomplete tree after recursive deletion.
     [ -w "$data" ] && [ -x "$data" ] || die "Cannot remove the store from $data."
@@ -779,6 +842,17 @@ check_uninstall_tree() (
         die "Could not check permissions in $removal_root."
     [ -z "$blocked" ] || die "Cannot remove the directory at $blocked."
 )
+
+advise_package_removal() {
+    kind=deb query_status=0
+    native_release >/dev/null 2>&1 || query_status=$?
+    case $query_status in
+        # An unpacked package is present even if dpkg does not report it as installed.
+        0|2) die 'Rex Ox is present as a system package. Run sudo apt remove rex-ox.' ;;
+    esac
+    kind=rpm
+    if native_release >/dev/null 2>&1; then die 'Rex Ox is installed as a system package. Run sudo dnf remove rex-ox.'; fi
+}
 
 uninstall_tarball() {
     if [ -n "$owned" ]; then
@@ -790,17 +864,12 @@ uninstall_tarball() {
             need python3
             rename_with_mv=no
         fi
+    elif ! pending_uninstall; then
+        # Ordinary install stages do not turn package advice into a removal.
+        advise_package_removal
     fi
     prune_stages
     if [ -z "$owned" ]; then
-        kind=deb query_status=0
-        native_release >/dev/null 2>&1 || query_status=$?
-        case $query_status in
-            # An unpacked package is present even if dpkg does not report it as installed.
-            0|2) die 'Rex Ox is present as a system package. Run sudo apt remove rex-ox.' ;;
-        esac
-        kind=rpm
-        if native_release >/dev/null 2>&1; then die 'Rex Ox is installed as a system package. Run sudo dnf remove rex-ox.'; fi
         say 'Nothing to remove at these roots.'
         return
     fi
@@ -873,14 +942,25 @@ prepare_tarball_roots() {
     prune_stages
 }
 
+stage_dir() {
+    release_name "release.${1##*.}" && [ -d "$1" ] && [ ! -L "$1" ]
+}
+
+pending_uninstall() (
+    [ -n "$data_locked" ] || return 1
+    for stage in "$data"/.rex-ox-stage.uninstall.????????; do
+        if stage_dir "$stage"; then return 0; fi
+    done
+    return 1
+)
+
 prune_stages() {
     # The data-root lock excludes active stages from other runs.
     [ -n "$data_locked" ] || return 0
     # Match only the reserved names made by mktemp for installer stages.
     for stage in "$data"/.rex-ox-stage.???????? "$data"/.rex-ox-stage.uninstall.????????; do
         case ${stage##*/} in .rex-ox-stage.uninstall.*) [ "$mode" = uninstall ] || continue ;; esac
-        release_name "release.${stage##*.}" || continue
-        [ -d "$stage" ] && [ ! -L "$stage" ] || continue
+        stage_dir "$stage" || continue
         if [ "$mode" = uninstall ]; then
             user_dir "$stage"
             resolved_home=$(realpath -e -- "$HOME") || die 'Could not resolve HOME.'

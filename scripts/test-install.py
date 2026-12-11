@@ -79,9 +79,15 @@ elif name == "ln":
         Path(args[-1]).write_text("Do not replace this file.\\n")
     os.execv(os.environ["LN"], [name, *args])
 elif name == "mv":
-    if args == ["--no-copy", "--version"] and os.environ["LATE_COLLISION"] == "during-store-remove":
-        sys.exit("Synthetic older mv without --no-copy")
     current = Path(os.environ["CURRENT"])
+    if args == ["--no-copy", "--version"]:
+        if os.environ["LATE_COLLISION"] == "during-store-remove":
+            sys.exit("Synthetic older mv without --no-copy")
+        if os.environ["LATE_COLLISION"] == "store-rename":
+            sys.exit(0)
+    if os.environ["LATE_COLLISION"] == "store-rename" and args[-2] == str(current.parent):
+        log(args)
+        sys.exit("Synthetic store rename refusal")
     if args[-1] == str(current):
         log(args, os.readlink(current) if current.is_symlink() else None)
         if os.environ["LATE_COLLISION"] == "switch":
@@ -94,6 +100,9 @@ elif name == "mv":
         sys.exit(0)
     os.execv(os.environ["MV"], [name, *args])
 elif name == "rm":
+    if os.environ["LATE_COLLISION"] == "store-rename" and args[:2] != ["-f", "--"]:
+        log(args)
+        sys.exit("Synthetic refusal to start recursive deletion")
     if os.environ["LATE_COLLISION"] == "after-first-marker" and args[-2].endswith("/.rex-ox-install-v1.json"):
         subprocess.run([os.environ["RM"], *args[:-1]], check=True)
         os.kill(os.getppid(), signal.SIGTERM)
@@ -266,7 +275,7 @@ class InstallTests(unittest.TestCase):
         result = subprocess.run(command, input=self.installer, capture_output=True, env=env,
                                 cwd=self.work, timeout=30, umask=umask)
         self.events = [json.loads(line) for line in events.read_text().splitlines()]
-        self.assertTrue(all(event[0] in ("curl", "cosign", "mv", "sudo", "apt", "dnf") for event in self.events),
+        self.assertTrue(all(event[0] in ("curl", "cosign", "mv", "rm", "sudo", "apt", "dnf") for event in self.events),
                         self.events)
         self.requests = [event[1] for event in self.events if event[0] == "curl"]
         self.renames = [event[1:] for event in self.events if event[0] == "mv"]
@@ -832,6 +841,25 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(staged[0].exists())
         self.assertEqual(self.events, [])
 
+    def test_uninstall_does_not_copy_or_delete_when_mv_refuses_rename(self):
+        self.publish()
+        self.run_installer()
+        before = self.root_snapshot()
+        result = self.run_installer("--uninstall", tag=None, late_collision="store-rename",
+                                    error="Could not move the tarball store")
+        self.assertIn(b"Synthetic store rename refusal", result.stderr)
+        [event] = self.events
+        target = Path(event[1][-1])
+        self.assertEqual(event, ["mv", ["--no-copy", "-T", "--", str(self.store), str(target)]])
+        self.assertEqual(target.parent.parent, self.data)
+        self.assertRegex(target.parent.name, r"^\.rex-ox-stage\.uninstall\.[a-zA-Z0-9]{8}$")
+        self.assertEqual(target.name, "store")
+        self.assertFalse(target.exists())
+        self.assertEqual({p: v for p, v in self.root_snapshot().items() if p.is_relative_to(self.store)},
+                         {p: v for p, v in before.items() if p.is_relative_to(self.store)})
+        self.run_installer("--uninstall", tag=None)
+        self.assert_no_install()
+
     def test_uninstall_prunes_stages_under_the_home_lock_and_refuses_mounts(self):
         self.set_roots(self.bin, self.home)
         stale = self.data / ".rex-ox-stage.A1b2C3d4"
@@ -917,6 +945,75 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.root_snapshot(), before)
         self.assertEqual(settings.read_text(), "Keep this profile.\n")
 
+    def test_uninstall_keeps_stage_referenced_by_nested_glyph_link(self):
+        stage = self.data / ".rex-ox-stage.A1b2C3d4"
+        stage.mkdir(parents=True)
+        target = stage / "bell.svg"
+        target.write_text("Keep this glyph.\n")
+        config = self.home / "config root"
+        glyphs = config / "rex-gui/glyphs"
+        glyph = glyphs / "bell.svg"
+        glyphs.mkdir(parents=True)
+        glyph.symlink_to(target)
+        # A profile can link back to itself or share its glyph directory.
+        (glyphs / "again").symlink_to(glyphs, target_is_directory=True)
+        before = self.root_snapshot()
+        for shared in (False, True):
+            with self.subTest(shared=shared):
+                if shared:
+                    shared_glyphs = self.home / "shared glyphs"
+                    glyphs.rename(shared_glyphs)
+                    glyphs.symlink_to(shared_glyphs, target_is_directory=True)
+                self.run_installer("--uninstall", tag=None, config_home=config,
+                                   error="contains a settings or state path")
+                self.assertEqual(self.root_snapshot(), before)
+                self.assertEqual(glyph.readlink(), target)
+                self.assertEqual(glyph.read_text(), "Keep this glyph.\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory mode bits")
+    def test_uninstall_keeps_stage_when_a_profile_ancestor_cannot_be_searched(self):
+        stage = self.data / ".rex-ox-stage.A1b2C3d4"
+        stage.mkdir(parents=True)
+        target = stage / "bell.svg"
+        target.write_text("Keep this glyph.\n")
+        private = self.home / "private"
+        alias = self.home / "alias"
+        alias.symlink_to(Path("private/../config"), target_is_directory=True)
+        profile_alias = self.home / "profile alias"
+        profile_alias.mkdir()
+        (profile_alias / "rex-gui").symlink_to(Path("../private/../config/rex-gui"), target_is_directory=True)
+        for config in (private / "config", private / "../config", alias, profile_alias):
+            with self.subTest(config=config):
+                private.mkdir(exist_ok=True)
+                glyph = config / "rex-gui/glyphs/bell.svg"
+                glyph.parent.mkdir(parents=True, exist_ok=True)
+                if not glyph.is_symlink():
+                    glyph.symlink_to(target)
+                before = self.root_snapshot()
+                old_mode = private.stat().st_mode & 0o777
+                private.chmod(0o600)
+                try:
+                    self.run_installer("--uninstall", tag=None, config_home=config,
+                                       error="Cannot search the profile path")
+                finally:
+                    private.chmod(old_mode)
+                self.assertEqual(self.root_snapshot(), before)
+                self.assertEqual(glyph.read_text(), "Keep this glyph.\n")
+
+    def test_uninstall_ignores_its_own_links_inside_a_profile(self):
+        profile = self.home / ".config/rex-gui"
+        self.set_roots(profile / "bin", profile / "share")
+        self.publish()
+        self.run_installer()
+        settings = profile / "settings.json"
+        settings.symlink_to(self.bin / "rex-gui")
+        before = self.root_snapshot()
+        self.run_installer("--uninstall", tag=None, error="contains a settings or state path")
+        self.assertEqual(self.root_snapshot(), before)
+        settings.unlink()
+        self.run_installer("--uninstall", tag=None)
+        self.assert_no_install()
+
     @unittest.skipIf(os.geteuid() == 0, "root bypasses directory mode bits")
     def test_uninstall_checks_directory_access_before_removing_links(self):
         self.publish()
@@ -947,11 +1044,6 @@ class InstallTests(unittest.TestCase):
         stage = self.data / ".rex-ox-stage.A1b2C3d4"
         stage.mkdir()
         (stage / "partial-release").write_text("Unfinished tarball\n")
-        result = self.run_installer("--uninstall", tag=None)
-        self.assertIn(b"Nothing to remove at these roots.", result.stderr)
-        self.assertFalse(stage.exists())
-        self.assertFalse(self.bin.exists())
-        self.bin.mkdir()
         for tool in ("apt", "dnf", "sudo"):
             (self.tools / tool).unlink()
         version = self.native_bin / "version"
@@ -965,6 +1057,20 @@ class InstallTests(unittest.TestCase):
                     self.assertEqual(self.root_snapshot(), before)
                     self.assertEqual(version.read_text(), TAG[1:])
                 (self.tools / query).unlink()
+        self.assertTrue(stage.is_dir())
+        self.assertFalse(self.bin.exists())
+
+    def test_uninstall_finishes_pending_tarball_removal_with_a_system_package(self):
+        stage = self.data / ".rex-ox-stage.uninstall.A1b2C3d4" / "store"
+        stage.mkdir(parents=True)
+        (stage / "remaining-release").write_text("Unfinished removal\n")
+        version = self.native_bin / "version"
+        version.write_text(TAG[1:])
+        self.run_installer("--uninstall", tag=None)
+        self.assertFalse(stage.parent.exists())
+        self.assertEqual(version.read_text(), TAG[1:])
+        self.run_installer("--uninstall", tag=None, error="sudo apt remove rex-ox")
+        self.assertEqual(self.events, [])
 
     def test_uninstall_refuses_legacy_layout_and_other_options(self):
         self.legacy_fixture(LEGACY_TAG)
@@ -1110,7 +1216,7 @@ class InstallTests(unittest.TestCase):
     def root_snapshot(self):
         return {path: (path.lstat().st_mode, path.readlink() if path.is_symlink() else
                        path.read_bytes() if path.is_file() else None)
-                for root in (self.bin, self.data) for path in (root, *root.rglob("*"))}
+                for root in (self.bin, self.data) if os.path.lexists(root) for path in (root, *root.rglob("*"))}
 
     def test_adopts_legacy_tarballs_on_native_distros(self):
         tag = "v1.2.0"
