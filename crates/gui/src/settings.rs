@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{theme::Theme, themes};
 
@@ -161,13 +161,22 @@ impl Fade {
         }
     }
 
-    /// `low` and `medium` are what files written before this choice named:
-    /// a veil over the whole pane, which is Surface & Content at a strength
-    /// of its own. `legacy_fade_amount` reads that strength.
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "low" | "medium" => Some(Self::SurfaceContent),
-            _ => Self::ALL.into_iter().find(|f| f.key() == s),
+    pub(crate) fn opacities(self, amount: u8) -> (u8, u8) {
+        let opacity = 100 - amount;
+        match self {
+            Self::Off => (100, 100),
+            Self::Surface => (100, opacity),
+            Self::Content => (opacity, 100),
+            Self::SurfaceContent => (opacity, opacity),
+        }
+    }
+
+    pub(crate) fn from_opacities(content: u8, surface: u8) -> Self {
+        match (content < 100, surface < 100) {
+            (false, false) => Self::Off,
+            (false, true) => Self::Surface,
+            (true, false) => Self::Content,
+            (true, true) => Self::SurfaceContent,
         }
     }
 }
@@ -514,10 +523,12 @@ pub const CHARACTER_SPACING_PCT: std::ops::RangeInclusive<i16> = -50..=100;
 pub const CHARACTER_SPACING_PX: std::ops::RangeInclusive<i16> = -5..=20;
 /// The OpenType weight class terminal text is set in.
 pub const FONT_WEIGHTS: std::ops::RangeInclusive<u16> = 100..=900;
-/// The steps, in percent, of how strongly panes without focus fade.
+/// The range accepted by the legacy fade amount action and settings key.
 pub const PANE_FADE_AMOUNT: std::ops::RangeInclusive<u8> = 5..=60;
-/// Percent a click on the fade amount's slider moves it.
-pub const PANE_FADE_STEP: u8 = 5;
+pub const DEFAULT_PANE_FADE_AMOUNT: u8 = 30;
+pub const INACTIVE_OPACITY_MAX: u8 = 100;
+pub const INACTIVE_OPACITY_STEP: u8 = 5;
+const DEFAULT_INACTIVE_OPACITY: u8 = INACTIVE_OPACITY_MAX - DEFAULT_PANE_FADE_AMOUNT;
 /// The cursor's custom blink interval, in milliseconds.
 pub const BLINK_INTERVAL: std::ops::RangeInclusive<u16> = 100..=2000;
 /// Milliseconds one step of the blink interval stepper moves.
@@ -525,25 +536,19 @@ pub const BLINK_STEP: u16 = 50;
 /// Percent one step of the sound volume slider moves.
 pub const SOUND_VOLUME_STEP: u8 = 10;
 const DEFAULT_HIGHLIGHT_OPACITY: u8 = 100;
-const DEFAULT_PANE_FADE_AMOUNT: u8 = 30;
 
-/// How many stops the fade amount's slider has.
-pub fn pane_fade_stops() -> usize {
-    usize::from((*PANE_FADE_AMOUNT.end() - *PANE_FADE_AMOUNT.start()) / PANE_FADE_STEP) + 1
-}
-
-/// The amount at stop `stop`, clamped to the ends.
-pub fn pane_fade_at_stop(stop: usize) -> u8 {
-    let step = u16::from(PANE_FADE_STEP) * stop.min(usize::from(u8::MAX)) as u16;
-    (u16::from(*PANE_FADE_AMOUNT.start()) + step).min(u16::from(*PANE_FADE_AMOUNT.end())) as u8
-}
-
-/// The stop nearest `amount`.
-pub fn pane_fade_stop(amount: u8) -> usize {
-    usize::from(
-        amount.clamp(*PANE_FADE_AMOUNT.start(), *PANE_FADE_AMOUNT.end()).saturating_sub(*PANE_FADE_AMOUNT.start())
-            / PANE_FADE_STEP,
-    )
+fn inactive_opacities(v: &Map<String, Value>) -> (u8, u8) {
+    let key = v.get("pane_fade").and_then(Value::as_str).unwrap_or_default();
+    let mode = Fade::ALL.into_iter().find(|fade| fade.key() == key).unwrap_or_default();
+    let amount = v.get("pane_fade_amount").and_then(Value::as_u64).map_or_else(
+        || legacy_fade_amount(key).unwrap_or(DEFAULT_PANE_FADE_AMOUNT),
+        |n| n.clamp(u64::from(*PANE_FADE_AMOUNT.start()), u64::from(*PANE_FADE_AMOUNT.end())) as u8,
+    );
+    let (content, surface) = mode.opacities(amount);
+    let opacity = |key: &str, fallback| {
+        v.get(key).and_then(Value::as_u64).map_or(fallback, |n| n.min(u64::from(INACTIVE_OPACITY_MAX)) as u8)
+    };
+    (opacity("inactive_content_opacity", content), opacity("inactive_surface_opacity", surface))
 }
 
 str_enum! {
@@ -1439,6 +1444,8 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "highlight_opacity",
     "icon_style",
     "improve_text_contrast",
+    "inactive_content_opacity",
+    "inactive_surface_opacity",
     "include_idle_processes",
     "last_tab_closing",
     "ligatures",
@@ -1452,8 +1459,6 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "opacity",
     "padding_x",
     "padding_y",
-    "pane_fade",
-    "pane_fade_amount",
     "pane_headers",
     "pane_padding_color",
     "pane_padding_program_background",
@@ -1526,9 +1531,8 @@ pub struct Settings {
     pub opacity: f32,
     pub toolbar_layout: ToolbarLayout,
     pub pane_headers: HeaderMode,
-    pub pane_fade: Fade,
-    /// How strongly panes without focus fade, in percent.
-    pub pane_fade_amount: u8,
+    pub inactive_content_opacity: u8,
+    pub inactive_surface_opacity: u8,
     /// An edge drawn around the focused pane while a tab has several.
     pub highlight_active_pane: bool,
     pub highlight_color: HighlightColor,
@@ -1694,8 +1698,8 @@ impl Default for Settings {
             opacity: 1.0,
             toolbar_layout: ToolbarLayout::Above,
             pane_headers: HeaderMode::default(),
-            pane_fade: Fade::default(),
-            pane_fade_amount: DEFAULT_PANE_FADE_AMOUNT,
+            inactive_content_opacity: DEFAULT_INACTIVE_OPACITY,
+            inactive_surface_opacity: DEFAULT_INACTIVE_OPACITY,
             highlight_active_pane: false,
             highlight_color: HighlightColor::default(),
             highlight_opacity: DEFAULT_HIGHLIGHT_OPACITY,
@@ -1836,14 +1840,9 @@ impl Settings {
         s.opacity = v["opacity"].as_f64().map_or(s.opacity, |o| (o as f32).clamp(*OPACITY.start(), *OPACITY.end()));
         s.toolbar_layout = v["toolbar_layout"].as_str().and_then(ToolbarLayout::parse).unwrap_or_default();
         s.pane_headers = v["pane_headers"].as_str().and_then(HeaderMode::parse).unwrap_or_default();
-        s.pane_fade = v["pane_fade"].as_str().and_then(Fade::parse).unwrap_or_default();
-        s.pane_fade_amount = v["pane_fade_amount"].as_u64().map_or_else(
-            || match v["pane_fade"].as_str().and_then(legacy_fade_amount) {
-                Some(amount) if s.pane_fade != Fade::Off => amount,
-                _ => s.pane_fade_amount,
-            },
-            |n| n.clamp(u64::from(*PANE_FADE_AMOUNT.start()), u64::from(*PANE_FADE_AMOUNT.end())) as u8,
-        );
+        if let Some(map) = v.as_object() {
+            (s.inactive_content_opacity, s.inactive_surface_opacity) = inactive_opacities(map);
+        }
         s.highlight_active_pane = v["highlight_active_pane"].as_bool().unwrap_or(s.highlight_active_pane);
         s.highlight_color = v["highlight_color"].as_str().and_then(HighlightColor::parse).unwrap_or_default();
         s.highlight_opacity = v["highlight_opacity"].as_u64().map_or(s.highlight_opacity, |n| {

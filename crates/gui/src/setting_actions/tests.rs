@@ -169,7 +169,7 @@ fn settings_json_keeps_local_keys_and_shortcut_ids() {
     let saved = r#"{
   "toolbar_layout": "below",
   "pane_headers": "hover",
-  "pane_fade": "content",
+  "inactive_surface_opacity": 100,
   "highlight_color": "light_blue",
   "highlight_animation": "off",
   "toolbar_behavior": "hover",
@@ -306,10 +306,13 @@ const MAC: &[(&str, &str)] = &[
     ("client.setting.interface.active_panes.active_border_opacity", "Active Pane Highlight Opacity"),
     ("client.setting.interface.active_panes.active_border_animation", "Animate Active Pane Highlight"),
     ("client.setting.interface.active_panes.fade", "Fade Inactive Panes"),
+    ("client.setting.interface.inactive_panes.content_opacity", "Content Opacity"),
+    ("client.setting.interface.inactive_panes.surface_opacity", "Surface Opacity"),
     ("client.setting.interface.active_panes.inactive_window", "Fade Panes for Inactive Windows"),
     ("client.setting.interface.splits_focus.autobalance", "Autobalance Splits"),
     ("client.setting.interface.splits_focus.focus_follows_mouse", "Focus Follows Mouse"),
     ("client.setting.interface.gestures.use_gestures", "Use Trackpad Gestures"),
+    ("client.setting.interface.keyboard_trackpad.use_gestures", "Use Trackpad Gestures"),
     ("client.setting.interface.animation.style", "Animation Style"),
     ("client.setting.interface.app_icon.selection", "App Icon"),
     ("client.setting.interface.app_icon.show_app_icon", "Show App Icon"),
@@ -419,7 +422,10 @@ fn every_live_setting_has_an_action_or_a_reason() {
         if let Some(previous) = fields.insert(d.field, d.name) {
             let agent_pair = (previous == SSH_AGENT && d.name == SSH_AGENT_SOCKET)
                 || (previous == SSH_AGENT_SOCKET && d.name == SSH_AGENT);
-            assert!(agent_pair, "{} has two actions", d.field);
+            let fade_shim = d.field == "inactive_content_opacity" && matches!(previous, PANE_FADE | FADE_AMOUNT);
+            let gesture_alias = d.name == "client.setting.interface.keyboard_trackpad.use_gestures"
+                && previous == "client.setting.interface.gestures.use_gestures";
+            assert!(agent_pair || fade_shim || gesture_alias, "{} has two actions", d.field);
         }
     }
     assert_eq!(find(SSH_AGENT).unwrap().field, "ssh_agent_socket");
@@ -469,6 +475,8 @@ fn samples(d: &Decl) -> Vec<Value> {
 
 /// Actions that also write a companion field or serialize under another key.
 const ALSO: &[(&str, &str)] = &[
+    (PANE_FADE, "inactive_surface_opacity"),
+    (FADE_AMOUNT, "inactive_surface_opacity"),
     ("client.setting.terminal.cursor.interval", "blink_speed"),
     ("client.setting.terminal.advanced_fonts.character_spacing", "character_spacing_unit"),
     ("client.setting.terminal.advanced_fonts.character_spacing_px", "character_spacing_unit"),
@@ -504,6 +512,63 @@ fn each_action_sets_only_its_field_and_survives_a_save() {
             );
         }
     }
+}
+
+#[test]
+fn inactive_opacity_actions_step_clamp_and_reset_independently() {
+    for (part, other) in [("content", "surface"), ("surface", "content")] {
+        let id = format!("client.setting.interface.inactive_panes.{part}_opacity");
+        let other_key = format!("inactive_{other}_opacity");
+        let actions = crate::actions::ClientActions::new();
+        let mut s = Settings::parse_json(&json!({(other_key.as_str()): 35}));
+        for (args, expected) in [
+            (json!({"value": 110}), 100),
+            (json!({"decrease": 2}), 90),
+            (json!({"increase": 1}), 95),
+            (json!({"value": -1}), 0),
+            (json!({"reset": true}), 70),
+        ] {
+            let Some(Command::Setting(name, value)) = actions.command(&id, Some(&args)) else { panic!("{id}: {args}") };
+            find(name).unwrap().apply(&mut s, value.as_ref()).unwrap();
+            let actual = if part == "content" { s.inactive_content_opacity } else { s.inactive_surface_opacity };
+            assert_eq!(actual, expected, "{id}: {args}");
+            assert_eq!(s.to_json()[&other_key], 35);
+        }
+    }
+}
+
+#[test]
+fn legacy_fade_actions_map_to_the_opacities() {
+    let fade = find(PANE_FADE).unwrap();
+    let amount = find(FADE_AMOUNT).unwrap();
+    let mut s = Settings { inactive_content_opacity: 20, inactive_surface_opacity: 60, ..Settings::default() };
+    let opacities = |s: &Settings| (s.inactive_content_opacity, s.inactive_surface_opacity);
+    fade.apply(&mut s, Some(&json!("surface"))).unwrap();
+    assert_eq!(opacities(&s), (100, 20));
+    amount.apply(&mut s, Some(&json!(25))).unwrap();
+    assert_eq!(opacities(&s), (100, 75));
+    fade.apply(&mut s, Some(&json!("both"))).unwrap();
+    assert_eq!(opacities(&s), (75, 75));
+    amount.apply(&mut s, Some(&json!(40))).unwrap();
+    assert_eq!(opacities(&s), (60, 60));
+    fade.apply(&mut s, Some(&json!("off"))).unwrap();
+    amount.apply(&mut s, Some(&json!(45))).unwrap();
+    assert_eq!(opacities(&s), (100, 100));
+    fade.apply(&mut s, Some(&json!("content"))).unwrap();
+    assert_eq!(opacities(&s), (70, 100));
+}
+
+#[test]
+fn either_gesture_action_changes_the_same_toggle() {
+    let old = find("client.setting.interface.gestures.use_gestures").unwrap();
+    let mac = find("client.setting.interface.keyboard_trackpad.use_gestures").unwrap();
+    let mut s = Settings::default();
+    old.apply(&mut s, Some(&json!(false))).unwrap();
+    assert!(!s.trackpad_gestures);
+    mac.apply(&mut s, None).unwrap();
+    assert!(s.trackpad_gestures);
+    mac.apply(&mut s, Some(&json!(false))).unwrap();
+    assert!(!s.trackpad_gestures);
 }
 
 fn declared_setting_without_search_metadata(name: &str) -> Value {

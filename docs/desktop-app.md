@@ -611,8 +611,17 @@ edge, off by default. When enabled, the highlight defaults to the accent
 color, 100% opacity and Fade. The section also adds a glow around the
 focused pane or shadows under the panes. Its **Padding** section sets the
 space between a pane's edges and its text, 10 pixels beside it and 6 above
-and below by default, from 0 to 48. Panes dim while the window is in the
-background unless **Fade panes for inactive windows** is off.
+and below by default, from 0 to 48.
+
+Under **Inactive Panes**, set **Content opacity** and **Surface opacity**
+separately, from 0% to 100% in steps of 5. Both default to 70%. Turn on
+**Fade panes for inactive windows** to apply those opacities to all panes
+when their window is inactive. Settings saved by 1.3.0 keep their
+appearance. For example, a 30% fade in **Content** mode becomes 70% content
+opacity and 100% surface opacity.
+
+When the window is translucent, the fade shared by the content and surface
+can also change how much of the desktop shows through inactive panes.
 
 ### Splits and focus
 
@@ -1637,10 +1646,15 @@ host. The tested servers don't offer client-script actions; see
 [client scripts](client-scripts.md). The `value` argument sets it
 directly. Without arguments, a switch toggles and a cycling choice advances
 in the advertised order and wraps. The palette and **Customize View** still
-let you pick a value directly.
+let you pick a value directly. The opacity actions are
+`client.setting.interface.inactive_panes.content_opacity` and
+`client.setting.interface.inactive_panes.surface_opacity`. The trackpad
+gesture switch accepts both
+`client.setting.interface.gestures.use_gestures` and the Mac action name
+`client.setting.interface.keyboard_trackpad.use_gestures`.
 
-The nine stepped number settings, including the sidebar text size, also take
-`increase` and `decrease`, as whole numbers of steps of the same size the
+Stepped number settings, including pane opacities and sidebar text size,
+also take `increase` and `decrease`, as whole numbers of steps of the same size the
 **Settings** control moves, and `reset` to return to the default. A call
 names exactly one of `value`, `increase`, `decrease` and `reset`.
 
@@ -1693,6 +1707,13 @@ font's outlines.
 `rex do` refuses missing arguments rather than opening a picker or input
 step, including for **SSH agent**. For a stepped number supply one of
 `value`, `increase`, `decrease` or `reset`.
+
+The old `client.setting.interface.active_panes.fade` action still sets
+**Off**, **Surface**, **Content** or **Surface & Content**. It applies the
+stronger current fade to the chosen parts. If both opacities are 100%, it
+uses the old 30% default fade. The old
+`client.setting.interface.active_panes.fade_amount` action changes each
+opacity that is below 100%. If neither part is faded, it has no effect.
 
 **Settings > Terminal > Shell > Startup command** applies only to new
 terminals on This Computer. The client splits the text into arguments without

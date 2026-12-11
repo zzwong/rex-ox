@@ -191,7 +191,15 @@ impl Workspace {
                 AgentRoute::Apply => {}
             }
         }
-        if value.is_none() && decl.cycles() {
+        if matches!(decl.field, "inactive_content_opacity" | "inactive_surface_opacity") {
+            // Steps and legacy fade modes depend on the opacities at commit time.
+            let mut applied = Ok(());
+            let saved = crate::settings::Settings::update_committed(|committed| {
+                applied = decl.apply(committed, value.as_ref());
+            });
+            applied?;
+            self.finish_settings_commit(saved, window, cx)?;
+        } else if value.is_none() && decl.cycles() {
             if name == crate::setting_actions::CUSTOM_SCHEMES_ACTION {
                 return Err("Choose a value for Links That Open Apps in the window.".to_owned());
             }

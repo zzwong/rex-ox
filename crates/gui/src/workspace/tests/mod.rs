@@ -1258,6 +1258,47 @@ fn saving_a_shortcut_replaces_a_non_object_and_allows_the_next_save() {
     );
 }
 
+#[::core::prelude::v1::test]
+fn opacity_actions_apply_to_the_committed_values() {
+    use crate::{actions::ClientActions, settings::Settings};
+
+    with_test_workspace(module_path!(), "opacity_actions_apply_to_the_committed_values", |workspace, cx| {
+        let path = Settings::settings_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"pane_fade":"content"}"#).unwrap();
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.settings = Settings::load();
+                ws.settings_base = ws.settings.clone();
+                Settings::update_committed(|s| {
+                    s.inactive_content_opacity = 80;
+                    s.inactive_surface_opacity = 55;
+                })
+                .unwrap();
+
+                let actions = ClientActions::new();
+                let step = actions
+                    .command("client.setting.interface.inactive_panes.content_opacity", Some(&json!({"increase": 1})))
+                    .unwrap();
+                ws.command_in(step, window, cx);
+                let saved = Settings::read_committed().unwrap();
+                assert_eq!((saved.inactive_content_opacity, saved.inactive_surface_opacity), (85, 55));
+                assert_eq!(ws.settings, saved);
+
+                ws.settings.inactive_surface_opacity = 100;
+                ws.settings_base.inactive_surface_opacity = 100;
+                let off = actions
+                    .command("client.setting.interface.active_panes.fade", Some(&json!({"value": "off"})))
+                    .unwrap();
+                ws.command_in(off, window, cx);
+                let saved = Settings::read_committed().unwrap();
+                assert_eq!((saved.inactive_content_opacity, saved.inactive_surface_opacity), (100, 100));
+                assert_eq!(ws.settings, saved);
+            })
+            .unwrap();
+    });
+}
+
 fn assert_font_size_reconciled(
     name: &str,
     save: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,

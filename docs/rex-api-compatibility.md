@@ -1494,6 +1494,9 @@ action interface, not `settings.json` or Settings > Shortcuts IDs. The
 | `interface.panes.headers` | `always_show` → `always`, `on_hover` → `hover` | |
 | `interface.tabs.shell_icon_theme` | `theme_accent` → `accent` | |
 | `interface.active_panes.fade` | `both` → `surface_content` | |
+| `interface.inactive_panes.content_opacity` | Numeric opacity from 0 to 100 in steps of 5 | |
+| `interface.inactive_panes.surface_opacity` | Numeric opacity from 0 to 100 in steps of 5 | |
+| `interface.keyboard_trackpad.use_gestures` | Alias of `interface.gestures.use_gestures` | |
 | `terminal.advanced_fonts.bold_italic` | `bold_only` → `bold`, `italic_only` → `italic` | |
 | `terminal.links.custom_schemes` | `ask` → `ask_first`, `always` → `always_open`, `never` → `never_open` | |
 | `interface.active_panes.active_border_color` | `blue` → `light_blue`, `yellow` → `amber`, `magenta` → `purple`, `text` → `terminal_text` | `white` |

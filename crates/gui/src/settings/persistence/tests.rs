@@ -3,6 +3,46 @@
 use std::fs;
 
 use super::*;
+
+#[test]
+fn legacy_pane_fade_migrates_to_opacities_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    for (key, amount, content, surface) in [
+        ("off", Some(30), 100, 100),
+        ("surface", Some(30), 100, 70),
+        ("content", Some(30), 70, 100),
+        ("surface_content", Some(30), 70, 70),
+        ("low", None, 85, 85),
+        ("medium", None, 70, 70),
+    ] {
+        let mut legacy = json!({"pane_fade": key});
+        if let Some(amount) = amount {
+            legacy["pane_fade_amount"] = json!(amount);
+        }
+        fs::write(&path, legacy.to_string()).unwrap();
+        let settings = Settings::load_from_path(&path);
+        assert_eq!((settings.inactive_content_opacity, settings.inactive_surface_opacity), (content, surface));
+        settings.save_changes_to_path(&settings, &path).unwrap();
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(saved.get("pane_fade").is_none() && saved.get("pane_fade_amount").is_none());
+        assert_eq!(saved["inactive_content_opacity"], content);
+        assert_eq!(saved["inactive_surface_opacity"], surface);
+        assert_eq!(Settings::load_from_path(&path), settings);
+    }
+}
+
+#[test]
+fn resetting_one_opacity_during_migration_keeps_the_other_opacity_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"pane_fade":"off"}"#).unwrap();
+    let base = Settings::load_from_path(&path);
+    let edit = Settings { inactive_content_opacity: Settings::default().inactive_content_opacity, ..base.clone() };
+    fs::write(&path, r#"{"pane_fade":"off","inactive_surface_opacity":55}"#).unwrap();
+    let saved = edit.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!((saved.inactive_content_opacity, saved.inactive_surface_opacity), (70, 55));
+}
 use crate::settings::tests::{OUT_OF_RANGE_CONTROLS, integer_controls};
 
 /// One key is saved the way older builds read it, a string, so a file
@@ -1742,8 +1782,8 @@ fn save_from_either_side_preserves_other_sides_and_unknown_keys() {
     main_win.font_size = Some(16.0);
     main_win.toolbar_layout = ToolbarLayout::Left;
     main_win.pane_headers = HeaderMode::Hover;
-    main_win.pane_fade = Fade::Surface;
-    main_win.pane_fade_amount = 20;
+    main_win.inactive_content_opacity = 100;
+    main_win.inactive_surface_opacity = 80;
     main_win.theme_dark = Some("Dracula".to_owned());
     main_win.cursor_trail = true;
     let saved = main_win.save_changes_to_path(&main_base, &path).unwrap();
@@ -1753,8 +1793,8 @@ fn save_from_either_side_preserves_other_sides_and_unknown_keys() {
     assert_eq!(raw["color_scheme"], "dark");
     assert_eq!(raw["client_label"], "Framework");
     assert_eq!(raw["pane_headers"], "hover");
-    assert_eq!(raw["pane_fade"], "surface");
-    assert_eq!(raw["pane_fade_amount"], 20);
+    assert_eq!(raw["inactive_content_opacity"], 100);
+    assert_eq!(raw["inactive_surface_opacity"], 80);
     assert_eq!(raw["toolbar_layout"], "left");
     assert_eq!(raw["theme_dark"], "Dracula");
     assert_eq!(raw["cursor_trail"], true);

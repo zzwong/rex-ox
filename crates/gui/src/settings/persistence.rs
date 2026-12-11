@@ -359,12 +359,17 @@ impl Settings {
             json!(self.toolbar_layout.key()),
         );
         set_or_remove(map, "pane_headers", self.pane_headers != def.pane_headers, json!(self.pane_headers.key()));
-        set_or_remove(map, "pane_fade", self.pane_fade != def.pane_fade, json!(self.pane_fade.key()));
         set_or_remove(
             map,
-            "pane_fade_amount",
-            self.pane_fade_amount != def.pane_fade_amount,
-            json!(self.pane_fade_amount),
+            "inactive_content_opacity",
+            self.inactive_content_opacity != def.inactive_content_opacity,
+            json!(self.inactive_content_opacity),
+        );
+        set_or_remove(
+            map,
+            "inactive_surface_opacity",
+            self.inactive_surface_opacity != def.inactive_surface_opacity,
+            json!(self.inactive_surface_opacity),
         );
         set_or_remove(
             map,
@@ -957,6 +962,14 @@ impl Settings {
     }
 
     fn apply_delta(&self, base: &Settings, root: &mut Map<String, Value>) -> io::Result<()> {
+        if root.contains_key("pane_fade") || root.contains_key("pane_fade_amount") {
+            // Migrate the values on disk, not the window's potentially stale copy.
+            let (content, surface) = inactive_opacities(root);
+            root.remove("pane_fade");
+            root.remove("pane_fade_amount");
+            root.insert("inactive_content_opacity".to_owned(), json!(content));
+            root.insert("inactive_surface_opacity".to_owned(), json!(surface));
+        }
         let (mut mine, mut was) = (Map::new(), Map::new());
         self.merge_scalar_settings(&mut mine);
         base.merge_scalar_settings(&mut was);

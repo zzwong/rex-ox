@@ -443,43 +443,31 @@ fn sidebar_text_and_back_forward_buttons_default_to_todays_look_and_round_trip()
 }
 
 #[test]
-fn pane_headers_and_fade_round_trip_and_default() {
+fn pane_headers_round_trip_and_default() {
     let d = Settings::default();
-    assert_eq!((d.pane_headers, d.pane_fade), (HeaderMode::Always, Fade::SurfaceContent));
-    assert_eq!(d.pane_fade_amount, 30);
+    assert_eq!(d.pane_headers, HeaderMode::Always);
     assert!(d.to_json().get("pane_headers").is_none());
-    for mode in HeaderMode::ALL {
-        for fade in Fade::ALL {
-            for amount in [*PANE_FADE_AMOUNT.start(), 30, *PANE_FADE_AMOUNT.end()] {
-                let s =
-                    Settings { pane_headers: mode, pane_fade: fade, pane_fade_amount: amount, ..Settings::default() };
-                assert_eq!(Settings::parse(&s.to_json().to_string()), s);
-            }
-        }
+    for pane_headers in HeaderMode::ALL {
+        let s = Settings { pane_headers, ..Settings::default() };
+        assert_eq!(Settings::parse_json(&s.to_json()), s);
     }
-    let s = Settings::parse(r#"{"pane_headers": "sometimes", "pane_fade": 3}"#);
-    assert_eq!((s.pane_headers, s.pane_fade), (HeaderMode::Always, Fade::SurfaceContent));
-    assert_eq!(Settings::parse(r#"{"pane_fade_amount": 1}"#).pane_fade_amount, *PANE_FADE_AMOUNT.start());
-    assert_eq!(Settings::parse(r#"{"pane_fade_amount": 99}"#).pane_fade_amount, *PANE_FADE_AMOUNT.end());
+    assert_eq!(Settings::parse(r#"{"pane_headers": "sometimes"}"#).pane_headers, HeaderMode::Always);
 }
 
-/// Files written before Fade named what fades chose a veil's strength:
-/// Low and Medium both covered the surface and the content, which is
-/// Surface & Content at 15% and 30%.
 #[test]
-fn an_old_fade_key_reads_as_surface_and_content_at_its_old_strength() {
-    for (saved, amount) in [("low", 15), ("medium", 30)] {
-        let s = Settings::parse(&format!(r#"{{"pane_fade": "{saved}"}}"#));
-        assert_eq!(s.pane_fade, Fade::SurfaceContent, "{saved}");
-        assert_eq!(s.pane_fade_amount, amount, "{saved}");
-        let saved_again = Settings::parse(&s.to_json().to_string());
-        assert_eq!((saved_again.pane_fade, saved_again.pane_fade_amount), (s.pane_fade, s.pane_fade_amount));
+fn inactive_opacity_keys_override_legacy_values_independently() {
+    for (input, expected) in [
+        (json!({}), (70, 70)),
+        (json!({"pane_fade": 3, "pane_fade_amount": 1}), (95, 95)),
+        (json!({"pane_fade_amount": 99}), (40, 40)),
+        (json!({"pane_fade": "low", "pane_fade_amount": 45}), (55, 55)),
+        (json!({"pane_fade": "surface", "pane_fade_amount": 27, "inactive_content_opacity": 0}), (0, 73)),
+        (json!({"pane_fade": "content", "inactive_surface_opacity": 200}), (70, 100)),
+    ] {
+        let s = Settings::parse_json(&input);
+        assert_eq!((s.inactive_content_opacity, s.inactive_surface_opacity), expected, "{input}");
+        assert_eq!(Settings::parse_json(&s.to_json()), s);
     }
-    let off = Settings::parse(r#"{"pane_fade": "off", "pane_fade_amount": 20}"#);
-    assert_eq!((off.pane_fade, off.pane_fade_amount), (Fade::Off, 20));
-    // A file that names the amount keeps it, whatever the old key said.
-    let explicit = Settings::parse(r#"{"pane_fade": "low", "pane_fade_amount": 45}"#);
-    assert_eq!(explicit.pane_fade_amount, 45);
 }
 
 #[test]
@@ -497,17 +485,6 @@ fn minimized_float_corner_round_trips_and_defaults_to_bottom_right() {
         assert_eq!(saved, if corner == default { json!({}) } else { explicit });
         assert_eq!(Settings::parse_json(&saved).minimized_float_corner, corner);
     }
-}
-
-#[test]
-fn fade_amount_stops_cover_the_range_and_round_trip() {
-    assert_eq!(pane_fade_at_stop(0), *PANE_FADE_AMOUNT.start());
-    assert_eq!(pane_fade_at_stop(pane_fade_stops()), *PANE_FADE_AMOUNT.end());
-    for stop in 0..pane_fade_stops() {
-        assert_eq!(pane_fade_stop(pane_fade_at_stop(stop)), stop);
-    }
-    assert_eq!(pane_fade_stop(*PANE_FADE_AMOUNT.start()), 0);
-    assert_eq!(pane_fade_at_stop(pane_fade_stops() + 3), *PANE_FADE_AMOUNT.end());
 }
 
 #[test]

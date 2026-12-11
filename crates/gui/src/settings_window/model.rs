@@ -19,8 +19,8 @@ use rex_core::{
 
 use super::server_binary::InstalledBinary;
 pub use crate::settings::{
-    ActivityKind, AnimationStyle, BlinkSpeed, ColorScheme, CustomSchemes, DEFAULT_ORIGIN, Fade, HeaderMode,
-    LinkHandling, NotificationPosition, PaneStyle, SoundChoice, TerminalCursorStyle,
+    ActivityKind, AnimationStyle, BlinkSpeed, ColorScheme, CustomSchemes, DEFAULT_ORIGIN, HeaderMode, LinkHandling,
+    NotificationPosition, PaneStyle, SoundChoice, TerminalCursorStyle,
 };
 use crate::{
     server_start,
@@ -761,11 +761,6 @@ pub fn page_on_invoke(requested: Option<Section>, already_open: bool, last: Opti
 /// the highlight itself does, as on the Mac's page.
 pub fn highlight_rows_shown(s: &crate::settings::Settings) -> bool {
     s.highlight_active_pane
-}
-
-/// How strongly panes fade is only worth a control while something fades.
-pub fn fade_amount_shown(s: &crate::settings::Settings) -> bool {
-    s.pane_fade != Fade::Off
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1681,14 +1676,6 @@ mod tests {
         assert!(highlight_rows_shown(&on));
         let off = Settings { highlight_active_pane: false, ..Settings::default() };
         assert!(!highlight_rows_shown(&off));
-    }
-
-    #[test]
-    fn the_fade_amount_shows_only_while_something_fades() {
-        for fade in Fade::ALL {
-            let s = Settings { pane_fade: fade, ..Settings::default() };
-            assert_eq!(fade_amount_shown(&s), fade != Fade::Off, "{fade:?}");
-        }
     }
 
     #[test]
