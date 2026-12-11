@@ -116,12 +116,23 @@ reviewed full lowercase commit SHA.
    commit and record its redistribution review, including its
    [package notices](package-notices.md). The candidate is the first
    public distribution of that commit's packages.
-2. Check `CHANGELOG.md` before tagging. Include a nonempty `## [X.Y.Z]`
-   section for the workspace version. Source admission checks this
-   section before the workflow builds or signs packages. Use only
-   `### Added`, `### Changed`, `### Fixed`, `### Removed`,
-   `### Deprecated` or `### Security` as subheadings. Use Markdown
-   instead of raw HTML. HTML comments are allowed.
+2. Check `CHANGELOG.md` before tagging. Include exactly one
+   `## [X.Y.Z]` or `## [X.Y.Z] - YYYY-MM-DD` section for the workspace
+   version. Only release headings outside code fences and HTML
+   comments start or end a section, such as `## [1.2.0]` or
+   `## [Unreleased]` at the start of a line. A fence marker counts
+   only with at most three spaces of indentation. Bracketed link
+   headings, such as `## [Guide](guide.md)`, stay in the notes.
+   Source admission checks this section before the workflow builds or
+   signs packages. It refuses a blank section, a section that ends
+   inside an unclosed code fence or HTML comment, and raw HTML. It
+   refuses raw HTML inside fences and comments too, except a tag
+   masked by paired backticks on the same line or by a backslash
+   escape. Markdown does not parse those backticks as a code span
+   inside either block. Admission does not check subheadings or
+   placeholder-only sections, so review them: use only `### Added`,
+   `### Changed`, `### Fixed`, `### Removed`, `### Deprecated` or
+   `### Security`, each with at least one entry.
 3. Create and push the tag, without force. With `origin` pointing to
    `zzwong/rex-ox`, run:
 
