@@ -1654,9 +1654,10 @@ gesture switch accepts both
 `client.setting.interface.keyboard_trackpad.use_gestures`.
 
 Stepped number settings, including pane opacities and sidebar text size,
-also take `increase` and `decrease`, as whole numbers of steps of the same size the
-**Settings** control moves, and `reset` to return to the default. A call
-names exactly one of `value`, `increase`, `decrease` and `reset`.
+also take `increase` and `decrease` as whole numbers of steps. For pane
+opacities, each step changes the saved value by five percentage points, up
+to 100% or down to 0%. Use `reset` to return to the default. A call names
+exactly one of `value`, `increase`, `decrease` and `reset`.
 
 ```lua
 rex.bind("ctrl+shift+y", "client.setting.interface.panes.headers", { value = "on_hover" })

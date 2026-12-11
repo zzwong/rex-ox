@@ -466,7 +466,10 @@ fn inactive_opacity_keys_override_legacy_values_independently() {
     ] {
         let s = Settings::parse_json(&input);
         assert_eq!((s.inactive_content_opacity, s.inactive_surface_opacity), expected, "{input}");
-        assert_eq!(Settings::parse_json(&s.to_json()), s);
+        let saved = s.to_json();
+        assert_eq!(saved["inactive_content_opacity"], expected.0);
+        assert_eq!(saved["inactive_surface_opacity"], expected.1);
+        assert_eq!(Settings::parse_json(&saved), s);
     }
 }
 
@@ -482,7 +485,11 @@ fn minimized_float_corner_round_trips_and_defaults_to_bottom_right() {
         let settings = Settings::parse_json(&explicit);
         assert_eq!(settings.minimized_float_corner, corner);
         let saved = settings.to_json();
-        assert_eq!(saved, if corner == default { json!({}) } else { explicit });
+        let mut expected = Settings::default().to_json();
+        if corner != default {
+            expected["minimized_float_corner"] = explicit["minimized_float_corner"].clone();
+        }
+        assert_eq!(saved, expected);
         assert_eq!(Settings::parse_json(&saved).minimized_float_corner, corner);
     }
 }
@@ -593,7 +600,7 @@ fn padding_blink_selection_and_motion_default_to_todays_look_and_round_trip() {
     assert!(d.fade_inactive_windows && d.rounded_selection && d.copy_animation);
     assert!(d.recent_paths && d.prefer_generated && d.animate_blocked_tabs);
     assert_eq!(BlinkSpeed::Custom.half_period(d.blink_interval_ms), BlinkSpeed::Normal.half_period(0));
-    assert_eq!(d.to_json(), json!({}));
+    assert_eq!(d.to_json(), json!({"inactive_content_opacity": 70, "inactive_surface_opacity": 70}));
     let s = Settings {
         padding_x: 0,
         padding_y: 40,
@@ -621,7 +628,7 @@ fn program_padding_defaults_and_invalid_keys() {
     ] {
         assert_eq!(s.pane_padding_color, PanePaddingColor::Automatic);
         assert!(s.pane_padding_program_background);
-        assert_eq!(s.to_json(), json!({}));
+        assert_eq!(s.to_json(), Settings::default().to_json());
     }
 }
 
@@ -1186,7 +1193,7 @@ fn macos_only_keys_are_not_persisted() {
                 "update_channel": "bleeding_edge"
             }"#,
     );
-    assert_eq!(s.to_json(), json!({}));
+    assert_eq!(s.to_json(), Settings::default().to_json());
 }
 
 /// Every status starts on, with the Mac's sounds behind the statuses that

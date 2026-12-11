@@ -57,7 +57,7 @@ impl PaneFade {
     }
 
     pub(crate) fn header_veil(self) -> f32 {
-        // Header controls still accept clicks when the terminal underneath is fully faded.
+        // Keep still-usable header controls legible under the veil.
         self.veil.min(0.6)
     }
 }

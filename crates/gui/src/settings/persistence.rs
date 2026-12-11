@@ -104,6 +104,11 @@ pub(super) fn write_root(path: &Path, root: &mut Map<String, Value>) -> io::Resu
         root.entry(SCRIPT_QUESTIONS_VERSION).or_insert(json!(1));
         remote_control::mark_new_profile(root);
     }
+    // Keep the old fade for rollback, but record both effective opacities so
+    // even a reset to the default takes precedence over it on the next read.
+    let (content, surface) = inactive_opacities(root);
+    root.insert("inactive_content_opacity".into(), json!(content));
+    root.insert("inactive_surface_opacity".into(), json!(surface));
     let mut tmp = tempfile::NamedTempFile::new_in(settings_dir(path))?;
     serde_json::to_writer_pretty(&mut tmp, root)?;
     writeln!(tmp)?;
@@ -359,18 +364,8 @@ impl Settings {
             json!(self.toolbar_layout.key()),
         );
         set_or_remove(map, "pane_headers", self.pane_headers != def.pane_headers, json!(self.pane_headers.key()));
-        set_or_remove(
-            map,
-            "inactive_content_opacity",
-            self.inactive_content_opacity != def.inactive_content_opacity,
-            json!(self.inactive_content_opacity),
-        );
-        set_or_remove(
-            map,
-            "inactive_surface_opacity",
-            self.inactive_surface_opacity != def.inactive_surface_opacity,
-            json!(self.inactive_surface_opacity),
-        );
+        map.insert("inactive_content_opacity".into(), json!(self.inactive_content_opacity));
+        map.insert("inactive_surface_opacity".into(), json!(self.inactive_surface_opacity));
         set_or_remove(
             map,
             "highlight_active_pane",
@@ -962,14 +957,6 @@ impl Settings {
     }
 
     fn apply_delta(&self, base: &Settings, root: &mut Map<String, Value>) -> io::Result<()> {
-        if root.contains_key("pane_fade") || root.contains_key("pane_fade_amount") {
-            // Migrate the values on disk, not the window's potentially stale copy.
-            let (content, surface) = inactive_opacities(root);
-            root.remove("pane_fade");
-            root.remove("pane_fade_amount");
-            root.insert("inactive_content_opacity".to_owned(), json!(content));
-            root.insert("inactive_surface_opacity".to_owned(), json!(surface));
-        }
         let (mut mine, mut was) = (Map::new(), Map::new());
         self.merge_scalar_settings(&mut mine);
         base.merge_scalar_settings(&mut was);

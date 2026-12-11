@@ -946,7 +946,7 @@ pub static DECLS: &[Decl] = &[
     )
     .with_search_metadata("Settings", "trackpad touchpad pinch spread zoom restore pane setting preference"),
     unlisted(Decl {
-        row: Some("Use Trackpad Gestures (Mac alias)"),
+        row: Some("Toggle Trackpad Gestures"),
         ..toggle!(
             "client.setting.interface.keyboard_trackpad.use_gestures",
             "Use Trackpad Gestures",

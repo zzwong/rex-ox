@@ -1243,15 +1243,17 @@ fn saving_a_shortcut_replaces_a_non_object_and_allows_the_next_save() {
                     let entry = shortcuts.iter_mut().find(|entry| entry.id == "pane.float").unwrap();
                     entry.custom_keys = Some(vec!["Alt+F".to_owned()]);
                     ws.apply_shortcuts(shortcuts, window, cx);
-                    assert_eq!(read_raw(), json!({"shortcuts": {"pane.float": "Alt+F"}, "future_setting": 42}));
+                    let mut expected = json!({
+                        "shortcuts": {"pane.float": "Alt+F"}, "future_setting": 42,
+                        "inactive_content_opacity": 70, "inactive_surface_opacity": 70,
+                    });
+                    assert_eq!(read_raw(), expected);
                     assert_eq!(ws.settings.shortcuts, ws.settings_base.shortcuts);
                     assert!(!ws.toast.as_ref().is_some_and(|toast| toast.danger));
 
                     ws.command_in(Command::TextSize(Some(1.0)), window, cx);
-                    assert_eq!(
-                        read_raw(),
-                        json!({"shortcuts": {"pane.float": "Alt+F"}, "future_setting": 42, "font_size": 15.0})
-                    );
+                    expected["font_size"] = json!(15.0);
+                    assert_eq!(read_raw(), expected);
                 })
                 .unwrap();
         },
@@ -1430,7 +1432,11 @@ fn a_failed_toolbar_toggle_does_not_go_live_or_leak_into_the_next_save() {
                     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                     assert_eq!(
                         (layouts, target, raw),
-                        ((ToolbarLayout::Above, ToolbarLayout::Above), 1.0, json!({"font_size": 15.0}))
+                        (
+                            (ToolbarLayout::Above, ToolbarLayout::Above),
+                            1.0,
+                            json!({"font_size": 15.0, "inactive_content_opacity": 70, "inactive_surface_opacity": 70})
+                        )
                     );
                 })
                 .unwrap();

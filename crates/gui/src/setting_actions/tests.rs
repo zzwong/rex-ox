@@ -182,7 +182,8 @@ fn settings_json_keeps_local_keys_and_shortcut_ids() {
     "client.setting.terminal.links.custom_schemes=always_open": "Alt+L"
   },
   "script_questions_version": 1,
-  "remote_control_grants_version": 1
+  "remote_control_grants_version": 1,
+  "inactive_content_opacity": 70
 }
 "#;
     let dir = tempfile::tempdir().unwrap();
@@ -490,14 +491,23 @@ const ALSO: &[(&str, &str)] = &[
 /// is what the file reads back.
 #[::core::prelude::v1::test]
 fn each_action_sets_only_its_field_and_survives_a_save() {
+    let defaults = Settings::default();
+    let defaults_json = defaults.to_json();
     for d in DECLS {
         for value in samples(d) {
-            let mut s = Settings::default();
+            let mut s = defaults.clone();
             d.apply(&mut s, Some(&value)).unwrap_or_else(|e| panic!("{e}"));
-            let saved = Settings::parse(&s.to_json().to_string());
-            assert_eq!(d.state(&saved), d.state(&s), "{} {value}", d.name);
             let json = s.to_json();
-            let changed: Vec<String> = json.as_object().unwrap().keys().cloned().collect();
+            let saved = Settings::parse(&json.to_string());
+            assert_eq!(d.state(&saved), d.state(&s), "{} {value}", d.name);
+            let changed: BTreeSet<&str> = json
+                .as_object()
+                .unwrap()
+                .keys()
+                .chain(defaults_json.as_object().unwrap().keys())
+                .filter(|&key| json.get(key) != defaults_json.get(key))
+                .map(String::as_str)
+                .collect();
             if let Some(kind) = d.activity_kind() {
                 assert_eq!(saved.activity_rule(kind), s.activity_rule(kind), "{} {value}", d.name);
                 if let Some(rules) = json["activity_rules"].as_object() {
@@ -505,11 +515,7 @@ fn each_action_sets_only_its_field_and_survives_a_save() {
                 }
             }
             let also = ALSO.iter().find(|(n, _)| *n == d.name).map(|(_, f)| *f);
-            assert!(
-                changed.iter().all(|k| k == d.field || Some(k.as_str()) == also),
-                "{} {value} changed {changed:?}",
-                d.name
-            );
+            assert!(changed.iter().all(|&k| k == d.field || Some(k) == also), "{} {value} changed {changed:?}", d.name);
         }
     }
 }

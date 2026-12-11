@@ -937,7 +937,7 @@ impl SettingsWindow {
         let inactive_rows = vec![
             self.row(
                 "Content opacity",
-                Some("How much terminal text fades in unfocused panes."),
+                Some("Opacity of text in unfocused panes."),
                 opacity_slider(
                     "panes-content-opacity",
                     "Content opacity",
@@ -950,7 +950,7 @@ impl SettingsWindow {
             .into_any_element(),
             self.row(
                 "Surface opacity",
-                Some("How much terminal backgrounds fade in unfocused panes."),
+                Some("Opacity of the background in unfocused panes."),
                 opacity_slider(
                     "panes-surface-opacity",
                     "Surface opacity",

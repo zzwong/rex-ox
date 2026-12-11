@@ -196,13 +196,8 @@ pub const ROWS: &[Row] = &[
         "Glow around the active pane",
         "Light the space around the focused pane in the highlight color",
     ),
-    row(Page::Panes, Some("Inactive Panes"), "Content opacity", "How much terminal text fades in unfocused panes"),
-    row(
-        Page::Panes,
-        Some("Inactive Panes"),
-        "Surface opacity",
-        "How much terminal backgrounds fade in unfocused panes",
-    ),
+    row(Page::Panes, Some("Inactive Panes"), "Content opacity", "Opacity of text in unfocused panes"),
+    row(Page::Panes, Some("Inactive Panes"), "Surface opacity", "Opacity of the background in unfocused panes"),
     row(
         Page::Panes,
         Some("Inactive Panes"),
