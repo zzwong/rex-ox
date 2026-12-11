@@ -99,6 +99,24 @@ elif name == "mv":
         os.kill(os.getppid(), signal.SIGTERM)
         sys.exit(0)
     os.execv(os.environ["MV"], [name, *args])
+elif name == "stat":
+    if os.environ["DEVICE"] and args[0] == "-c":
+        args[1] = args[1].replace("%d", os.environ["DEVICE"])
+    os.execv(os.environ["STAT"], [name, *args])
+elif name == "find":
+    if args[-2] == "-printf":
+        device = os.environ["FIND_DEVICE"] or os.environ["DEVICE"]
+        if device:
+            args[-1] = args[-1].replace("%D", device)
+        if args[1] == str(Path(os.environ["CURRENT"]).parent) and "%i" in args[-1]:
+            if os.environ["LATE_COLLISION"] == "during-stage-record":
+                sys.stdout.write("Synthetic partial record")
+                sys.exit("Synthetic stage record write failure")
+            if os.environ["LATE_COLLISION"] == "new-file-after-stage-scan":
+                subprocess.run([os.environ["FIND"], *args], check=True)
+                (Path(args[1]) / "late-notes.txt").write_text("Keep these notes.", encoding="utf-8")
+                sys.exit(0)
+    os.execv(os.environ["FIND"], [name, *args])
 elif name == "tar":
     if os.environ["LATE_COLLISION"] == "after-extract" and args[0] == "-xzf":
         subprocess.run([os.environ["TAR"], *args], check=True)
@@ -253,10 +271,17 @@ class InstallTests(unittest.TestCase):
             self.routes[asset_url(tag, name)] = (200, str(assets / name))
         return manifest, sums, package
 
+    def mock_tools(self, *names):
+        for name in names:
+            path = self.tools / name
+            path.unlink()
+            path.symlink_to(self.mock)
+
     def run_installer(self, *args, tag=TAG, os_id="generic", arch="x86_64", libc="glibc 2.40",
                       cosign_status=0, cosign_version="v3.1.6", late_collision="", umask=0o022, force_sudo=False,
                       default_roots=False, data_override=None, config_home=None, state_home=None,
-                      deb_state="installed", refuse_remove="", error=None, keep_stages=False):
+                      deb_state="installed", refuse_remove="", error=None, keep_stages=False,
+                      device="", find_device=""):
         routes, events, os_release = (self.work / name for name in ("routes", "events", "os-release"))
         routes.write_text(json.dumps(self.routes))
         events.write_text("")
@@ -268,6 +293,7 @@ class InstallTests(unittest.TestCase):
                    ARCH=arch, LIBC=libc, AWK=self.tool("awk"), LN=self.tool("ln"), MV=self.tool("mv"),
                    COSIGN_STATUS=str(cosign_status), COSIGN_VERSION=cosign_version, LATE_COLLISION=late_collision,
                    RM=self.tool("rm"), TAR=self.tool("tar"), REFUSE_REMOVE=str(refuse_remove),
+                   FIND=self.tool("find"), STAT=self.tool("stat"), DEVICE=device, FIND_DEVICE=find_device,
                    NATIVE_BIN=str(self.native_bin), VERSION=(tag or TAG)[1:], DEB_STATE=deb_state,
                    FORCE_SUDO="1" if force_sudo else "")
         if default_roots:
@@ -310,10 +336,10 @@ class InstallTests(unittest.TestCase):
         self.assertTrue((stage / ".transaction").is_file())
         return stage
 
-    def interrupt_removal(self):
+    def interrupt_removal(self, *, device=""):
         before = set(self.data.glob(".rex-ox-stage.*"))
         failed = self.run_installer("--uninstall", tag=None, late_collision="during-store-remove",
-                                    error="Could not remove the tarball store")
+                                    error="Could not remove the tarball store", device=device)
         self.assertIn(b"Synthetic partial store removal", failed.stderr)
         [stage] = set(self.data.glob(".rex-ox-stage.*")) - before
         self.assertTrue((stage / ".transaction").is_file())
@@ -865,6 +891,56 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(stage.exists())
         self.assertEqual(self.events, [])
 
+    def test_uninstall_reruns_when_the_device_number_changes(self):
+        self.publish()
+        self.run_installer()
+        release = self.current.readlink()
+        self.mock_tools("stat", "find")
+        # Rewrite the device numbers that stat and find report while recording and on retry.
+        stage = self.interrupt_removal(device="51")
+        tree = stage / "store"
+        record = (stage / ".transaction").read_bytes().split(b"\n", 7)
+        self.assertEqual(record[4], str(stage.stat().st_ino).encode())
+        self.assertEqual(record[6], str(tree.stat().st_ino).encode())
+        file = tree / release / DESKTOP
+        entry = f"f {os.getuid()} {file.stat().st_ino} {release}/{DESKTOP}".encode()
+        self.assertIn(entry, record[7].split(b"\0"))
+        before = self.root_snapshot()
+        # A different device among the entries is unsafe, even if the inode still matches.
+        result = self.run_installer("--uninstall", tag=None, device="62", find_device="63",
+                                    error="has unrecognized entries")
+        self.assertIn(os.fsencode(file), result.stderr)
+        self.assertEqual(self.root_snapshot(), before)
+        self.run_installer("--uninstall", tag=None, device="62")
+        self.assertFalse(stage.exists())
+        self.assert_no_install()
+
+    def test_install_names_but_keeps_a_pending_uninstall(self):
+        self.publish()
+        self.run_installer()
+        stage = self.interrupt_removal()
+        before = {p: v for p, v in self.root_snapshot().items() if p.is_relative_to(stage)}
+        result = self.run_installer("--tarball", keep_stages=True)
+        self.assertIn(b"Pending uninstall at " + os.fsencode(stage), result.stderr)
+        self.assertIn(b"Rerun --uninstall with these roots", result.stderr)
+        self.assertEqual({p: v for p, v in self.root_snapshot().items() if p.is_relative_to(stage)}, before)
+        self.assert_selected(result, TAG)
+        self.run_installer("--uninstall", tag=None)
+        self.assertFalse(stage.exists())
+        self.assert_no_install()
+
+    def test_uninstall_clears_empty_unrecognized_wrappers(self):
+        stages = (self.data / ".rex-ox-stage.A1b2C3d4", self.data / ".rex-ox-stage.uninstall.A1b2C3d4")
+        for stage in stages:
+            stage.mkdir(parents=True)
+        version = self.native_bin / "version"
+        version.write_text(TAG[1:])
+        self.run_installer("--uninstall", tag=None, error="sudo apt remove rex-ox")
+        self.assertTrue(all(stage.is_dir() for stage in stages))
+        version.unlink()
+        self.run_installer("--uninstall", tag=None)
+        self.assertTrue(all(not stage.exists() for stage in stages))
+
     def test_uninstall_keeps_unrecognized_stages_with_or_without_a_system_package(self):
         stages = (self.data / ".rex-ox-stage.A1b2C3d4", self.data / ".rex-ox-stage.uninstall.A1b2C3d4")
         for stage in stages:
@@ -881,6 +957,7 @@ class InstallTests(unittest.TestCase):
                     self.assertIn(b"Nothing to remove at these roots.", result.stderr)
                 for stage in stages:
                     self.assertIn(b"Left " + os.fsencode(stage) + b" in place", result.stderr)
+                self.assertEqual(result.stderr.count(b"Review its contents before removing it."), len(stages))
                 self.assertEqual(self.root_snapshot(), before)
                 self.assertEqual(self.events, [])
 
@@ -900,6 +977,47 @@ class InstallTests(unittest.TestCase):
         for path in (notes, nested):
             path.unlink()
         self.run_installer("--uninstall", tag=None)
+        self.assert_no_install()
+
+    def test_uninstall_rechecks_the_live_store_after_writing_the_record(self):
+        self.publish()
+        self.run_installer()
+        self.mock_tools("find")
+        before = self.root_snapshot()
+        notes = self.store / "late-notes.txt"
+        result = self.run_installer("--uninstall", tag=None, late_collision="new-file-after-stage-scan",
+                                    error="The store has unrecognized entries. Nothing was removed.")
+        self.assertIn(os.fsencode(notes), result.stderr)
+        self.assertEqual(notes.read_text(), "Keep these notes.")
+        notes.unlink()
+        self.assertEqual(self.root_snapshot(), before)
+        self.run_installer("--uninstall", tag=None)
+        self.assert_no_install()
+
+    def test_uninstall_cleans_up_a_failed_stage_record_write(self):
+        self.publish()
+        self.run_installer()
+        self.mock_tools("find")
+        before = self.root_snapshot()
+        result = self.run_installer("--uninstall", tag=None, late_collision="during-stage-record",
+                                    error="Could not record staging directory")
+        self.assertIn(b"Synthetic stage record write failure", result.stderr)
+        self.assertEqual(self.root_snapshot(), before)
+        self.run_installer("--uninstall", tag=None)
+        self.assert_no_install()
+
+    def test_uninstall_accepts_a_release_with_no_remaining_payload_files(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        self.run_installer()
+        first = self.current.resolve()
+        self.run_installer("--update", tag=NEW_TAG)
+        for name in PAYLOAD:
+            (first / name).unlink()
+        self.assertTrue((first / ".payload.sha256").is_file())
+        result = self.run_installer("--uninstall", tag=None)
+        self.assertNotIn(b"no file was verified", result.stderr)
+        self.assertEqual(self.events, [])
         self.assert_no_install()
 
     def test_uninstall_refuses_a_changed_payload_file_in_the_live_store(self):
@@ -924,6 +1042,24 @@ class InstallTests(unittest.TestCase):
         self.assertIn(os.fsencode(notes), result.stderr)
         self.assertEqual(self.root_snapshot(), before)
         notes.unlink()
+        self.run_installer("--uninstall", tag=None)
+        self.assertFalse(stage.exists())
+
+    def test_uninstall_refuses_a_replacement_file_in_a_recorded_removal_stage(self):
+        self.publish()
+        self.run_installer()
+        release = self.current.readlink()
+        stage = self.interrupt_removal()
+        file = stage / "store" / release / DESKTOP
+        original = self.work / "original launcher"
+        file.rename(original)
+        file.write_bytes(original.read_bytes())
+        self.assertNotEqual(file.stat().st_ino, original.stat().st_ino)
+        before = self.root_snapshot()
+        result = self.run_installer("--uninstall", tag=None, error="has unrecognized entries")
+        self.assertIn(os.fsencode(file), result.stderr)
+        self.assertEqual(self.root_snapshot(), before)
+        original.replace(file)
         self.run_installer("--uninstall", tag=None)
         self.assertFalse(stage.exists())
 
@@ -1051,6 +1187,16 @@ class InstallTests(unittest.TestCase):
         self.run_installer("--uninstall", tag=None, error="contains a settings or state path")
         self.assertEqual(self.root_snapshot(), before)
         self.assertEqual(settings.read_text(), "Keep this profile.\n")
+
+    def test_uninstall_refuses_a_relative_state_root(self):
+        self.publish()
+        self.run_installer()
+        before = self.root_snapshot()
+        self.run_installer("--uninstall", tag=None, state_home="relative/state",
+                           error="XDG_STATE_HOME must be an absolute path")
+        self.assertEqual(self.root_snapshot(), before)
+        self.run_installer("--uninstall", tag=None, state_home=self.home / "state")
+        self.assert_no_install()
 
     def test_uninstall_checks_both_literal_and_trimmed_state_roots(self):
         self.publish()
@@ -1207,6 +1353,18 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assertEqual(version.read_text(), TAG[1:])
         self.run_installer("--uninstall", tag=None, error="sudo apt remove rex-ox")
+        self.assertEqual(self.events, [])
+
+    def test_uninstall_clears_a_recorded_wrapper_without_its_store_with_a_system_package(self):
+        self.publish()
+        self.run_installer()
+        stage = self.interrupt_removal()
+        shutil.rmtree(stage / "store")
+        version = self.native_bin / "version"
+        version.write_text(TAG[1:])
+        self.run_installer("--uninstall", tag=None)
+        self.assertFalse(stage.exists())
+        self.assertEqual(version.read_text(), TAG[1:])
         self.assertEqual(self.events, [])
 
     def test_uninstall_refuses_legacy_layout_and_other_options(self):

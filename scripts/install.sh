@@ -835,8 +835,16 @@ check_profile_links() (
     done
 )
 
+check_state_path() {
+    case ${XDG_STATE_HOME:-} in
+        ''|/*) ;;
+        *) die 'XDG_STATE_HOME must be an absolute path. Set it to the state directory the clients used.' ;;
+    esac
+}
+
 check_uninstall_tree() (
     removal_root=$1
+    check_state_path
     for tool in find findmnt jq; do need "$tool"; done
     # Match Rust's str::trim (Unicode White_Space), even in the installer's C locale.
     state_root=$(jq -jnr --arg state "${XDG_STATE_HOME:-}" --arg home "$HOME" '
@@ -864,24 +872,29 @@ check_uninstall_tree() (
     [ -z "$blocked" ] || die "Cannot remove the directory at $blocked."
 )
 
-advise_package_removal() {
+package_removal_advice() {
     kind=deb query_status=0
     native_release >/dev/null 2>&1 || query_status=$?
     case $query_status in
         # An unpacked package is present even if dpkg does not report it as installed.
-        0|2) die 'Rex Ox is present as a system package. Run sudo apt remove rex-ox.' ;;
+        0|2) printf '%s\n' 'Rex Ox is present as a system package. Run sudo apt remove rex-ox.'; return 0 ;;
     esac
     kind=rpm
-    if native_release >/dev/null 2>&1; then die 'Rex Ox is installed as a system package. Run sudo dnf remove rex-ox.'; fi
+    native_release >/dev/null 2>&1 || return 1
+    printf '%s\n' 'Rex Ox is installed as a system package. Run sudo dnf remove rex-ox.'
 }
 
 uninstall_tarball() {
-    # Unrecognized entries must be named even on the read-only package advice path.
-    report_unrecognized_stages
+    # Package advice is read-only, even when empty wrappers could otherwise be removed.
+    if [ -z "$owned" ] && ! pending_uninstall && advice=$(package_removal_advice); then
+        report_unrecognized_stages
+        die "$advice"
+    fi
+    report_unrecognized_stages prune-empty
     if [ -n "$owned" ]; then
         check_uninstall_tree "$store"
         for tool in cmp rmdir; do need "$tool"; done
-        check_inventory "$store" '%y %U %P' store_inventory || die 'The store has unrecognized entries. Nothing was removed.'
+        check_inventory "$store" paths store_inventory || die 'The store has unrecognized entries. Nothing was removed.'
         check_store_hashes
         # Some filesystems reject a rename even within one mount. Never copy and delete instead.
         if mv --no-copy --version >/dev/null 2>&1; then
@@ -891,17 +904,18 @@ uninstall_tarball() {
             rename_with_mv=no
         fi
     fi
-    if [ -z "$owned" ] && ! pending_uninstall; then
-        advise_package_removal
-    fi
     prune_stages
     if [ -z "$owned" ]; then
         say 'Nothing to remove at these roots.'
         return
     fi
-    trash=$(mktemp -d "$data/.rex-ox-stage.uninstall.XXXXXXXX") || die "Could not stage the store for removal in $data."
-    # Record the store before renaming it. The record survives partial recursive deletion.
-    write_stage_record "$trash" "$store" find -P "$store" -xdev -mindepth 1 -printf '%y %U %D:%i %P\0'
+    unrecorded_trash=$(mktemp -d "$data/.rex-ox-stage.uninstall.XXXXXXXX") || die "Could not stage the store for removal in $data."
+    trash=$unrecorded_trash
+    # Record the store before renaming it. Recheck ownership before acting on the snapshot.
+    write_stage_record "$trash" "$store" check_inventory "$store" record store_inventory
+    check_inventory "$store" paths store_inventory || die 'The store has unrecognized entries. Nothing was removed.'
+    check_store_hashes
+    unrecorded_trash=''
     # Keep the store until every public link has been checked and removed or left in place.
     links remove_link
     user_dir "$store"
@@ -911,6 +925,8 @@ uninstall_tarball() {
     else
         python3 -I -B -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$store" "$trash/store"
     fi || die "Could not move the tarball store at $store for removal."
+    tree=$(recorded_stage_tree "$trash") || die "The staging directory changed at $trash."
+    check_stage "$trash" "$tree"
     rm -rf --one-file-system -- "$trash/store" || die "Could not remove the tarball store at $trash/store. Rerun --uninstall."
     discard_stage "$trash"
     say "Removed the one-line tarball install at $store and its remaining install links."
@@ -931,6 +947,7 @@ cleanup() {
     if [ -n "$scratch" ]; then rm -rf -- "$scratch"; fi
     if [ -n "$prepare_stage" ]; then rm -rf -- "$prepare_stage"; fi
     if [ -n "$adoption_stage" ]; then rm -rf -- "$adoption_stage"; fi
+    if [ -n "$unrecorded_trash" ]; then discard_stage "$unrecorded_trash"; fi
     if [ -n "$link_tmp" ]; then rm -f -- "$link_tmp"; fi
     if [ -n "$switch_dir" ]; then rm -rf -- "$switch_dir"; fi
     # A signal between rename and clearing staged must not remove the active release.
@@ -967,31 +984,45 @@ prepare_tarball_roots() {
     check_roots
     [ "$mode" != uninstall ] || return 0
     if [ -n "$owned" ] && [ -z "$legacy_version" ]; then prune_switches; fi
-    report_unrecognized_stages
+    report_unrecognized_stages prune-empty
     prune_stages
 }
 
 # Inventories use NUL separators so an unexpected name cannot masquerade as two entries.
 check_inventory() (
-    root=$1 format=$2
+    root=$1 inventory_mode=$2
     shift 2
+    case $inventory_mode in
+        paths) format='%y %U %P' ;;
+        inodes|record) format='%y %U %i %P' ;;
+        *) return 1 ;;
+    esac
+    device=$(stat -c %d -- "$data") || return 1
     {
         "$@" || printf '\0!\0'
         printf '\0#\0'
-        find -P "$root" -xdev -mindepth 1 -printf "$format\\0" || printf '!\0'
-    } | REX_INVENTORY_ROOT=$root awk -v inode="$(case $format in *%i*) printf yes ;; esac)" '
+        find -P "$root" -xdev -mindepth 1 -printf "%D $format\\0" || printf '!\0'
+    } | REX_INVENTORY_ROOT=$root awk -v device="$device" -v mode="$inventory_mode" '
         BEGIN { RS = "\0"; root = ENVIRON["REX_INVENTORY_ROOT"] }
         $0 == "!" { failed = 1; next }
         !actual && ($0 == "." || $0 == "") { next }
         $0 == "#" { actual = 1; next }
         !actual { expected[$0] = 1; next }
-        !($0 in expected) {
-            sub(/^[^ ]+ [^ ]+ /, ""); if (inode) sub(/^[^ ]+ /, "")
-            print "Unrecognized entry: " root "/" $0
+        {
+            same_device = index($0, device " ") == 1
+            sub(/^[^ ]+ /, "")
+            path = $0
+            sub(/^[^ ]+ [^ ]+ /, "", path); if (mode != "paths") sub(/^[^ ]+ /, "", path)
+            key = (mode == "record" ? $1 " " $2 " " path : $0)
+            if (same_device && (key in expected)) {
+                if (mode == "record") printf "%s%c", $0, 0
+                next
+            }
+            print "Unrecognized entry: " root "/" path > "/dev/stderr"
             failed = 1
         }
         END { exit failed || !actual }
-    ' >&2
+    '
 )
 
 owned_entry() { printf '%s %s %s\0' "$1" "$uid" "$2"; }
@@ -1047,11 +1078,21 @@ release_inventory() (
     fi
 )
 
+check_release_hashes() (
+    cd "$1" || return 1
+    # sha256sum --ignore-missing fails if it has no remaining file to verify.
+    remaining=''
+    while IFS=' ' read -r _ name || [ -n "$name" ]; do
+        if [ -f "$name" ]; then remaining=yes; break; fi
+    done < .payload.sha256 || return 1
+    if [ -n "$remaining" ]; then sha256sum --check --strict --ignore-missing .payload.sha256; fi
+)
+
 check_store_hashes() (
     # The inventory check has already ruled out symlinks among payload files and their parents.
     for release in "$store"/release.*; do
         [ -f "$release/.payload.sha256" ] || continue
-        if ! hashes=$(cd "$release" && sha256sum --check --strict --ignore-missing .payload.sha256); then
+        if ! hashes=$(check_release_hashes "$release"); then
             printf '%s\n' "$hashes" | REX_RELEASE=$release awk '/: FAILED$/ {
                 sub(/: FAILED$/, ""); print "Changed payload: " ENVIRON["REX_RELEASE"] "/" $0
             }' >&2
@@ -1086,13 +1127,14 @@ adoption_inventory() {
 write_stage_record() (
     stage=$1 source_tree=$2
     shift 2
-    wrapper_id=$(stat -c '%d:%i' -- "$stage") || return 1
-    tree_id=$(stat -c '%d:%i' -- "$source_tree") || return 1
+    wrapper_id=$(stat -c %i -- "$stage") || return 1
+    tree_id=$(stat -c %i -- "$source_tree") || return 1
     tree=${source_tree##*/}
     if [ "$source_tree" = "$store" ]; then tree=store; fi
+    # Device numbers can change across boots. Persist only inodes, and check devices live.
     # A final dot distinguishes a complete record from an interrupted write.
     if ! (umask 077; set -C
-        { printf '%s\n' rex-ox-stage-v1 "$bin" "$data" "$stage" "$wrapper_id" "$tree" "$tree_id" &&
+        { printf '%s\n' rex-ox-stage-v2 "$bin" "$data" "$stage" "$wrapper_id" "$tree" "$tree_id" &&
             "$@" && printf .; } > "$stage/.transaction"
     ) || ! private_record "$stage/.transaction" 600; then
         die "Could not record staging directory $stage."
@@ -1108,12 +1150,14 @@ recorded_stage_tree() (
         IFS= read -r schema && IFS= read -r recorded_bin && IFS= read -r recorded_data &&
             IFS= read -r wrapper && IFS= read -r wrapper_id && IFS= read -r tree && IFS= read -r tree_id
     } < "$1/.transaction" || return 1
-    [ "$schema" = rex-ox-stage-v1 ] && [ "$recorded_bin" = "$bin" ] && [ "$recorded_data" = "$data" ] &&
-        [ "$wrapper" = "$1" ] && [ "$(stat -c '%d:%i' -- "$1")" = "$wrapper_id" ] || return 1
+    device=$(stat -c %d -- "$data") || return 1
+    [ "$schema" = rex-ox-stage-v2 ] && [ "$recorded_bin" = "$bin" ] && [ "$recorded_data" = "$data" ] &&
+        [ "$wrapper" = "$1" ] && [ "$(stat -c '%d %i' -- "$1")" = "$device $wrapper_id" ] &&
+        [ "$(stat -c %d -- "$1/.transaction")" = "$device" ] || return 1
     case ${1##*/}:$tree in .rex-ox-stage.uninstall.*:store|.rex-ox-stage.????????:store|.rex-ox-stage.????????:payload) ;; *) return 1 ;; esac
-    case $tree_id in *[!0-9:]*|:*|*:|'') return 1 ;; *:*) ;; *) return 1 ;; esac
+    case $tree_id in *[!0-9]*|'') return 1 ;; esac
     if exists "$1/$tree"; then
-        [ -d "$1/$tree" ] && [ ! -L "$1/$tree" ] && [ "$(stat -c '%d:%i' -- "$1/$tree")" = "$tree_id" ] || return 1
+        [ -d "$1/$tree" ] && [ ! -L "$1/$tree" ] && [ "$(stat -c '%d %i' -- "$1/$tree")" = "$device $tree_id" ] || return 1
     fi
     printf '%s\n' "$tree"
 )
@@ -1123,7 +1167,18 @@ report_unrecognized_stages() (
     for stage in "$data"/.rex-ox-stage.*; do
         exists "$stage" || continue
         if ! recorded_stage_tree "$stage" >/dev/null; then
-            say "Left $stage in place: it is not a recorded installer stage for these roots."
+            if [ "${1:-}" = prune-empty ] && command -v rmdir >/dev/null && rmdir -- "$stage" 2>/dev/null; then continue; fi
+            say "Left $stage in place: it is not a recorded installer stage for these roots. Review its contents before removing it."
+        fi
+    done
+)
+
+report_pending_uninstall() (
+    for stage in "$data"/.rex-ox-stage.uninstall.????????; do
+        exists "$stage" || continue
+        need tail
+        if recorded_stage_tree "$stage" >/dev/null; then
+            say "Pending uninstall at $stage. Rerun --uninstall with these roots to finish removal."
         fi
     done
 )
@@ -1131,7 +1186,7 @@ report_unrecognized_stages() (
 pending_uninstall() (
     [ -n "$data_locked" ] || return 1
     for stage in "$data"/.rex-ox-stage.uninstall.????????; do
-        if recorded_stage_tree "$stage" >/dev/null && [ -d "$stage/store" ]; then return 0; fi
+        if recorded_stage_tree "$stage" >/dev/null; then return 0; fi
     done
     return 1
 )
@@ -1149,9 +1204,9 @@ check_stage() (
         case $entry in "$stage/.transaction"|"$stage/$tree") ;; *) die "Unrecognized entry: $entry. Nothing was removed." ;; esac
     done
     if [ -d "$stage/$tree" ]; then
-        format='%y %U %P'
-        case ${stage##*/} in .rex-ox-stage.uninstall.*) format='%y %U %D:%i %P' ;; esac
-        check_inventory "$stage/$tree" "$format" tail -n +8 -- "$stage/.transaction" ||
+        inventory_mode=paths
+        case ${stage##*/} in .rex-ox-stage.uninstall.*) inventory_mode=inodes ;; esac
+        check_inventory "$stage/$tree" "$inventory_mode" tail -n +8 -- "$stage/.transaction" ||
             die "The stage at $stage has unrecognized entries. Nothing was removed."
     fi
 )
@@ -1222,7 +1277,7 @@ select_arm_package() {
 
 main() {
     tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' record=''
-    bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp=''
+    bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp='' unrecorded_trash=''
     legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
     while [ "$#" -gt 0 ]; do
         case $1 in
@@ -1298,6 +1353,7 @@ main() {
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
     if [ "$mode" = uninstall ]; then
+        check_state_path
         prepare_tarball_roots
         uninstall_tarball
         return
@@ -1308,6 +1364,7 @@ main() {
         warn_tarball_path
         return
     fi
+    report_pending_uninstall
 
     for tool in getconf curl jq; do need "$tool"; done
     if command -v cosign >/dev/null; then need cat; fi

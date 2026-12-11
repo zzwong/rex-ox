@@ -526,8 +526,10 @@ Run the installer offline with the same `REX_OX_BIN` and `XDG_DATA_HOME`
 roots, if set. For relative install paths, run from the original working
 directory or use the original absolute paths. If you set `XDG_CONFIG_HOME`
 or `XDG_STATE_HOME` when starting the clients, pass those values to the
-installer too. The installer uses `findmnt` and `jq` to check the release
-store and staging directories for mounts.
+installer too. Uninstall requires an absolute `XDG_STATE_HOME` when set.
+If you used a relative value, pass the absolute path to the state directory
+the clients used. The installer uses `findmnt` and `jq` to check the
+release store and staging directories for mounts.
 
 ```sh
 sh install.sh --uninstall
@@ -544,10 +546,14 @@ roots unchanged. If both installs exist, only the tarball install is
 removed. Use `apt` or `dnf` to remove the system package. To switch to a
 system package, see [Manual install](../README.md#manual-install).
 
-Rerun with the same roots if removal is interrupted. Uninstall clears
-staging directories it can verify belong to the installer. It names
-unrecognized directories and leaves them in place, along with the
-directories that held the public links.
+Rerun `--uninstall` with the same roots if removal is interrupted, even
+after a reboot. Uninstall finishes removing a staged store if the remaining
+entries still match the installer's record. A new install names pending
+uninstall stages and leaves them for `--uninstall` to finish.
+
+Uninstall clears empty staging wrappers. It names unrecognized stages
+with contents and leaves them in place. It keeps the directories that held
+the public links.
 
 Move settings or state that resolve into the release store or a staging
 directory before uninstalling.
