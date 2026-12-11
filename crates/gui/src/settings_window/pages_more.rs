@@ -161,7 +161,6 @@ impl SettingsWindow {
         div().child(kit::section_heading("Padding", false, theme)).child(kit::card(theme, rows))
     }
 
-    /// The Active Pane row after Fade inactive panes.
     pub fn inactive_window_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         self.switch_row(
             "Fade panes for inactive windows",

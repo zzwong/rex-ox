@@ -33,6 +33,32 @@ fn hidden_paint_preserves_the_window_fade_until_focus_is_visible() {
 }
 
 #[test]
+fn separate_opacities_compose_to_the_requested_strengths() {
+    for (content, surface) in [(20, 60), (60, 20), (0, 0), (100, 0)] {
+        let settings =
+            Settings { inactive_content_opacity: content, inactive_surface_opacity: surface, ..Settings::default() };
+        for (dark, share) in [(true, 1.0), (false, 0.6)] {
+            for dim in [0.0, 0.5, 1.0] {
+                let fade = PaneFade::new(&settings, dark, dim, 0.0);
+                for (opacity, extra) in [(content, fade.content), (surface, fade.surface)] {
+                    let total = fade.veil + extra * (1.0 - fade.veil);
+                    let expected = f32::from(100 - opacity) / 100.0 * share * dim;
+                    assert!((total - expected).abs() < 1e-6, "{fade:?}: {total} != {expected}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fully_faded_terminals_keep_the_header_veil_translucent() {
+    let settings = Settings { inactive_content_opacity: 0, inactive_surface_opacity: 0, ..Settings::default() };
+    let fade = PaneFade::new(&settings, true, 1.0, 0.0);
+    assert_eq!(fade.veil, 1.0);
+    assert_eq!(fade.header_veil(), 0.6);
+}
+
+#[test]
 fn pane_fade_uses_the_stronger_dim_in_each_mode() {
     let mut spring = Spring::new(0.0, Feel::Quick);
     let now = Instant::now();
@@ -40,7 +66,8 @@ fn pane_fade_uses_the_stronger_dim_in_each_mode() {
     assert!(partial > 0.0 && partial < 1.0);
     let inactive = sample_window_fade(&mut spring, true, Some(false), Style::Off, now);
     for pane_fade in Fade::ALL {
-        let settings = Settings { pane_fade, pane_fade_amount: 40, ..Settings::default() };
+        let (inactive_content_opacity, inactive_surface_opacity) = pane_fade.opacities(40);
+        let settings = Settings { inactive_content_opacity, inactive_surface_opacity, ..Settings::default() };
         for (dark, amount) in [(true, 0.4), (false, 0.4 * 0.6)] {
             for (focus, window, larger) in [
                 (0.0, 0.0, 0.0),

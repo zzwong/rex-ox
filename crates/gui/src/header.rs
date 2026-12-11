@@ -1155,7 +1155,8 @@ impl Workspace {
         window.paint_quad(fill(hairline, alpha(theme.faint, 0.25)));
         let layout = self.float_header_layout(hb, focused || hovered);
         let title_max = layout.title_max();
-        let veil = (fade.veil > 0.0).then_some((theme.chrome, fade.veil));
+        let header_veil = fade.header_veil();
+        let veil = (header_veil > 0.0).then_some((theme.chrome, header_veil));
         let contrast_bg = tint.map(|_| HeaderBackdrop { veil, ..HeaderBackdrop::solid(surface) });
         let ink = header_ink(color(if focused { theme.text } else { theme.muted }), contrast_bg, 4.5);
         let animating = self.surface.float_shelf.animating(&f.layer);

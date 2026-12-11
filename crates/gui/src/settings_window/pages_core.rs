@@ -18,8 +18,8 @@ use super::{
     default_folder::{DEFAULT_FOLDER_BUTTON, DEFAULT_FOLDER_CAPTION},
     kit::{self, ButtonStyle, text_field_box},
     model::{
-        AnimationStyle, BlinkSpeed, ColorScheme, CustomSchemes, Fade, FontFaceInfo, HeaderMode, LinkHandling, Page,
-        PaneStyle, TerminalCursorStyle, fade_amount_shown, highlight_rows_shown, weight_stepper,
+        AnimationStyle, BlinkSpeed, ColorScheme, CustomSchemes, FontFaceInfo, HeaderMode, LinkHandling, Page,
+        PaneStyle, TerminalCursorStyle, highlight_rows_shown, weight_stepper,
     },
     theme_actions::{ThemeTile, theme_strip_stop},
 };
@@ -31,10 +31,10 @@ use crate::{
     settings::{BoldBright, MinimizedFloatCorner, RenderBoldItalic, Settings, SidebarSwipeMode, TerminalFontWeight},
     settings::{
         CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, FONT_SIZE_STEP, FONT_SIZES, FontFace,
-        FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor, IconStyle,
-        LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, LastTabClosing, OPACITY, PaneProgress, SERVER_DEFAULT_FOLDER_LABEL,
-        ShellIconTheme, SidebarTextSize, TAB_ICON_LIMIT, TabIconColor, TerminalAnchoring, ToolbarBehavior,
-        ToolbarLayout, pane_fade_at_stop, pane_fade_stop, pane_fade_stops,
+        FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor, INACTIVE_OPACITY_MAX,
+        INACTIVE_OPACITY_STEP, IconStyle, LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, LastTabClosing, OPACITY, PaneProgress,
+        SERVER_DEFAULT_FOLDER_LABEL, ShellIconTheme, SidebarTextSize, TAB_ICON_LIMIT, TabIconColor, TerminalAnchoring,
+        ToolbarBehavior, ToolbarLayout,
     },
     shell_command::parse_startup_command,
     stage::{FONT_FAMILY, FONT_SIZE, Metrics, set_span},
@@ -771,15 +771,9 @@ impl SettingsWindow {
     }
 
     pub fn render_panes_subpage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let fade_open = self.menu_is_open("panes-fade");
         let opacity_pct = (self.data.opacity * 100.0).round() as i32;
         let lo_pct = (*OPACITY.start() * 100.0).round() as i32;
 
-        let fade_menu = fade_open.then(|| {
-            enum_dropdown(self, "panes-fade-menu", &Fade::ALL, self.data.pane_fade, theme, cx, |sw, v| {
-                sw.data.pane_fade = v;
-            })
-        });
         let progress_open = self.menu_is_open("panes-progress");
         let progress_menu = progress_open.then(|| {
             enum_dropdown(
@@ -812,7 +806,6 @@ impl SettingsWindow {
         let (lo, hi) = (*HIGHLIGHT_OPACITY.start(), *HIGHLIGHT_OPACITY.end());
         let count = usize::from((hi - lo) / HIGHLIGHT_OPACITY_STEP) + 1;
         let at = usize::from(strength.clamp(lo, hi).saturating_sub(lo) / HIGHLIGHT_OPACITY_STEP);
-        let fade_amount = self.data.pane_fade_amount;
         let mut active_rows = vec![
             self.row(
                 "Highlight active pane edges",
@@ -920,52 +913,56 @@ impl SettingsWindow {
                 .into_any_element(),
             );
         }
-        active_rows.push(
+        let opacity_slider = |id, label, opacity, slot: fn(&mut Self) -> &mut u8, cx: &mut Context<Self>| {
+            let count = usize::from(INACTIVE_OPACITY_MAX / INACTIVE_OPACITY_STEP) + 1;
+            let selected = usize::from((opacity + INACTIVE_OPACITY_STEP / 2) / INACTIVE_OPACITY_STEP);
+            kit::slider(
+                id,
+                label,
+                count,
+                selected,
+                &format!("{opacity}%"),
+                theme,
+                Some(&self.primary_focus(label, id, cx)),
+                cx.listener(move |sw, &idx: &usize, _, cx| {
+                    let next = idx as u8 * INACTIVE_OPACITY_STEP;
+                    let opacity = slot(sw);
+                    if *opacity != next {
+                        *opacity = next;
+                        sw.save_adjustment(cx);
+                    }
+                }),
+            )
+        };
+        let inactive_rows = vec![
             self.row(
-                "Fade inactive panes",
-                Some("Which part of a pane without keyboard focus steps back."),
-                kit::dropdown(
-                    self.popup_trigger(
-                        "panes-fade-btn",
-                        "Fade inactive panes",
-                        self.data.pane_fade.label(),
-                        "panes-fade",
-                        theme,
-                        cx,
-                    ),
-                    fade_menu,
+                "Content opacity",
+                Some("Opacity of text in unfocused panes."),
+                opacity_slider(
+                    "panes-content-opacity",
+                    "Content opacity",
+                    self.data.inactive_content_opacity,
+                    |sw| &mut sw.data.inactive_content_opacity,
+                    cx,
                 ),
                 theme,
             )
             .into_any_element(),
-        );
-        if fade_amount_shown(&self.data) {
-            active_rows.push(
-                self.row(
-                    "Fade amount",
-                    Some("How strongly panes without keyboard focus fade."),
-                    kit::slider(
-                        "panes-fade-amount",
-                        "Fade amount",
-                        pane_fade_stops(),
-                        pane_fade_stop(fade_amount),
-                        &format!("{fade_amount}%"),
-                        theme,
-                        Some(&self.primary_focus("Fade amount", "panes-fade-amount", cx)),
-                        cx.listener(|sw, &idx: &usize, _, cx| {
-                            let next = pane_fade_at_stop(idx);
-                            if sw.data.pane_fade_amount != next {
-                                sw.data.pane_fade_amount = next;
-                                sw.save_adjustment(cx);
-                            }
-                        }),
-                    ),
-                    theme,
-                )
-                .into_any_element(),
-            );
-        }
-        active_rows.push(self.inactive_window_row(theme, cx));
+            self.row(
+                "Surface opacity",
+                Some("Opacity of the background in unfocused panes."),
+                opacity_slider(
+                    "panes-surface-opacity",
+                    "Surface opacity",
+                    self.data.inactive_surface_opacity,
+                    |sw| &mut sw.data.inactive_surface_opacity,
+                    cx,
+                ),
+                theme,
+            )
+            .into_any_element(),
+            self.inactive_window_row(theme, cx),
+        ];
         let split_rows = vec![
             self.row(
                 "Autobalance splits",
@@ -1092,6 +1089,8 @@ impl SettingsWindow {
             .child(self.padding_section(theme, cx))
             .child(kit::section_heading("Active Pane", true, theme))
             .child(kit::card(theme, active_rows))
+            .child(kit::section_heading("Inactive Panes", true, theme))
+            .child(kit::card(theme, inactive_rows))
             .child(kit::section_heading("Splits & Focus", true, theme))
             .child(kit::card(theme, split_rows))
             .child(kit::section_heading("Floating Windows", true, theme))
@@ -2700,7 +2699,6 @@ impl_enum_label!(TerminalFontWeight, RenderBoldItalic, CharacterSpacingUnit, Bol
 
 impl_enum_label!(
     HeaderMode,
-    Fade,
     TerminalCursorStyle,
     BlinkSpeed,
     LinkHandling,

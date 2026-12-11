@@ -14,9 +14,10 @@ use crate::{
     commands::{Entry, Run, Scope},
     settings::{
         ActivityKind, BLINK_INTERVAL, BLINK_STEP, BlinkSpeed, CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX,
-        CharacterSpacingUnit, EnumSetting, FONT_SIZE_STEP, FONT_SIZES, FONT_WEIGHTS, HIGHLIGHT_OPACITY,
-        HIGHLIGHT_OPACITY_STEP, HighlightColor, LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, OPACITY, PADDING, PADDING_STEP,
-        PANE_FADE_AMOUNT, SOUND_VOLUME_STEP, Settings, TAB_ICON_LIMIT, parse_new_session_default_folder,
+        CharacterSpacingUnit, DEFAULT_PANE_FADE_AMOUNT, EnumSetting, FONT_SIZE_STEP, FONT_SIZES, FONT_WEIGHTS, Fade,
+        HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightColor, INACTIVE_OPACITY_MAX, INACTIVE_OPACITY_STEP,
+        LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, OPACITY, PADDING, PADDING_STEP, PANE_FADE_AMOUNT, SOUND_VOLUME_STEP,
+        Settings, TAB_ICON_LIMIT, parse_new_session_default_folder,
     },
     shell_command::parse_startup_command,
 };
@@ -45,6 +46,9 @@ pub const CUSTOM_SCHEMES_ACTION: &str = "client.setting.terminal.links.custom_sc
 pub const FALLBACK_FONTS: &str = "client.setting.terminal.advanced_fonts.fallback_fonts";
 pub const SSH_AGENT: &str = "client.setting.remote_hosts.ssh.agent";
 pub const SSH_AGENT_SOCKET: &str = "client.setting.remote_hosts.ssh.custom_path";
+
+const PANE_FADE: &str = "client.setting.interface.active_panes.fade";
+const FADE_AMOUNT: &str = "client.setting.interface.active_panes.fade_amount";
 
 const CHARACTER_SPACING: &str = "client.setting.terminal.advanced_fonts.character_spacing";
 const CHARACTER_SPACING_PX_ACTION: &str = "client.setting.terminal.advanced_fonts.character_spacing_px";
@@ -288,33 +292,6 @@ macro_rules! stepped_choice {
     };
 }
 
-/// A setting held as a whole number, from `min` to `max`.
-macro_rules! number {
-    ($name:literal, $title:literal, $field:ident, $min:expr, $max:expr, $unit:literal) => {
-        Decl {
-            name: $name,
-            title: $title,
-            keywords: None,
-            category: None,
-            row: None,
-            shown: None,
-            field: stringify!($field),
-            listed: true,
-            kind: Kind::Number(Number {
-                min: $min as f64,
-                max: $max as f64,
-                whole: true,
-                step: 0.0,
-                unit: $unit,
-                get: |s| f64::from(s.$field),
-                set: |s, v| s.$field = v as _,
-                reset: |s| s.$field = Settings::default().$field,
-                presets: &[],
-            }),
-        }
-    };
-}
-
 /// A whole number whose Settings control steps, with the action's own
 /// `increase`, `decrease` and `reset`.
 macro_rules! stepped_number {
@@ -359,6 +336,12 @@ macro_rules! status {
             kind: Kind::Status { kind: $kind },
         }
     };
+}
+
+fn strongest_pane_fade(s: &Settings) -> u8 {
+    let amount = 100 - s.inactive_content_opacity.min(s.inactive_surface_opacity);
+    // Turning fade back on must show a visible change even when both parts are opaque.
+    if amount == 0 { DEFAULT_PANE_FADE_AMOUNT } else { amount }
 }
 
 fn values_of<T: EnumSetting>(_: impl Fn(&Settings) -> T) -> Vec<(String, String)> {
@@ -762,12 +745,35 @@ pub static DECLS: &[Decl] = &[
         "Hide Glow Around Active Pane",
     ),
     change(
-        choice!(
-            "client.setting.interface.active_panes.fade",
-            "Fade Inactive Panes",
-            pane_fade,
-            &[("off", "off"), ("surface", "surface"), ("content", "content"), ("both", "surface_content")]
-        ),
+        Decl {
+            name: PANE_FADE,
+            title: "Fade Inactive Panes",
+            keywords: None,
+            category: None,
+            row: None,
+            shown: None,
+            field: "inactive_content_opacity",
+            listed: true,
+            kind: Kind::Choice(Choice {
+                values: || values_of(|_| Fade::default()),
+                grouped: false,
+                fixed: true,
+                faces: false,
+                key_list: None,
+                mac_values: &[("off", "off"), ("surface", "surface"), ("content", "content"), ("both", "surface_content")],
+                get: |s| Fade::from_opacities(s.inactive_content_opacity, s.inactive_surface_opacity).key().to_owned(),
+                set: |s, key| {
+                    let mut mode = Fade::default();
+                    if !set_key(&mut mode, key) {
+                        return false;
+                    }
+                    (s.inactive_content_opacity, s.inactive_surface_opacity) = mode.opacities(strongest_pane_fade(s));
+                    true
+                },
+                step: None,
+                nearest: None,
+            }),
+        },
         "Inactive Pane Fade",
     )
     .with_search_metadata(
@@ -775,15 +781,49 @@ pub static DECLS: &[Decl] = &[
         "dim opacity unfocused inactive surface content both neither off setting preference",
     ),
     change(
-        number!(
-            "client.setting.interface.active_panes.fade_amount",
-            "Inactive Pane Fade Amount",
-            pane_fade_amount,
-            *PANE_FADE_AMOUNT.start(),
-            *PANE_FADE_AMOUNT.end(),
-            "%"
-        ),
+        Decl {
+            name: FADE_AMOUNT,
+            title: "Inactive Pane Fade Amount",
+            keywords: None,
+            category: None,
+            row: None,
+            shown: None,
+            field: "inactive_content_opacity",
+            listed: true,
+            kind: Kind::Number(Number {
+                min: *PANE_FADE_AMOUNT.start() as f64,
+                max: *PANE_FADE_AMOUNT.end() as f64,
+                whole: true,
+                step: 0.0,
+                unit: "%",
+                get: |s| f64::from(strongest_pane_fade(s)),
+                set: |s, amount| {
+                    let mode = Fade::from_opacities(s.inactive_content_opacity, s.inactive_surface_opacity);
+                    (s.inactive_content_opacity, s.inactive_surface_opacity) = mode.opacities(amount as u8);
+                },
+                reset: |_| {},
+                presets: &[],
+            }),
+        },
         "Inactive Pane Fade Amount",
+    ),
+    stepped_number!(
+        "client.setting.interface.inactive_panes.content_opacity",
+        "Content Opacity",
+        inactive_content_opacity,
+        0,
+        INACTIVE_OPACITY_MAX,
+        "%",
+        INACTIVE_OPACITY_STEP
+    ),
+    stepped_number!(
+        "client.setting.interface.inactive_panes.surface_opacity",
+        "Surface Opacity",
+        inactive_surface_opacity,
+        0,
+        INACTIVE_OPACITY_MAX,
+        "%",
+        INACTIVE_OPACITY_STEP
     ),
     toggle!(
         "client.setting.interface.active_panes.inactive_window",
@@ -905,6 +945,14 @@ pub static DECLS: &[Decl] = &[
         "Disable Trackpad Gestures",
     )
     .with_search_metadata("Settings", "trackpad touchpad pinch spread zoom restore pane setting preference"),
+    unlisted(Decl {
+        row: Some("Toggle Trackpad Gestures"),
+        ..toggle!(
+            "client.setting.interface.keyboard_trackpad.use_gestures",
+            "Use Trackpad Gestures",
+            trackpad_gestures
+        )
+    }),
     choice!("client.setting.interface.animation.style", "Animation Style", animation_style).with_search_metadata(
         "Settings",
         concat!(

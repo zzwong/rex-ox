@@ -20,7 +20,7 @@ use crate::{
     motion::{Feel, Spring, Style, ease_out_cubic, loop_seconds},
     pane_decor::{Bar, PaneDecor},
     selection_paint::{self, RowRuns},
-    settings::{Fade, PanePaddingColor, SelectionColorSource, Settings},
+    settings::{PanePaddingColor, SelectionColorSource, Settings},
     split::Divider,
     term::{CursorShape, Frame, RowPaint, Span, Term},
     theme::{Theme, alpha, color},
@@ -30,9 +30,8 @@ use crate::{
 const SHINE: Duration = Duration::from_millis(520);
 const LINK_FLASH: Duration = Duration::from_millis(480);
 
-/// How a pane steps back when it or its window loses focus: a surface color
-/// pulled toward the chrome, text at a lower opacity, or one veil over the
-/// whole pane for both at once.
+/// How a pane steps back when it or its window loses focus. The shared fade
+/// goes over the whole pane; any extra fade applies only to surface or ink.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PaneFade {
     pub(crate) surface: f32,
@@ -45,14 +44,21 @@ impl PaneFade {
         // Light themes take less of the set amount, since chrome over paper
         // reads stronger than over charcoal.
         let theme_share = if dark { 1.0 } else { 0.6 };
-        let amount = f32::from(settings.pane_fade_amount) / 100.0 * theme_share;
-        let strength = (focus_dim.max(window_dim) * amount).clamp(0.0, 1.0);
-        match settings.pane_fade {
-            Fade::Off => Self::default(),
-            Fade::Surface => Self { surface: strength, ..Self::default() },
-            Fade::Content => Self { content: strength, ..Self::default() },
-            Fade::SurfaceContent => Self { veil: strength, ..Self::default() },
-        }
+        let strength = |opacity| {
+            let amount = f32::from(100 - opacity) / 100.0 * theme_share;
+            (focus_dim.max(window_dim) * amount).clamp(0.0, 1.0)
+        };
+        let surface = strength(settings.inactive_surface_opacity);
+        let content = strength(settings.inactive_content_opacity);
+        let veil = surface.min(content);
+        // Apply the remainder before the shared veil, which also reduces that remainder.
+        let extra = |amount| if veil < 1.0 { (amount - veil) / (1.0 - veil) } else { 0.0 };
+        Self { surface: extra(surface), content: extra(content), veil }
+    }
+
+    pub(crate) fn header_veil(self) -> f32 {
+        // Keep still-usable header controls legible under the veil.
+        self.veil.min(0.6)
     }
 }
 
@@ -405,7 +411,7 @@ impl Workspace {
             }
         }
         *moving |= self.paint_progress(block, r, top_inset, origin.y, decor.progress, now, window);
-        let veil = (fade.veil > 0.0).then_some((theme.chrome, fade.veil));
+        let header_veil = fade.header_veil();
         let artwork = if tiled {
             let paper = header.faded(theme.chrome, fade.surface);
             let contrast_bg = tint.map(|tint| {
@@ -415,7 +421,7 @@ impl Workspace {
                 } else {
                     header::HeaderBackdrop::solid(paper)
                 };
-                backdrop.veil = veil;
+                backdrop.veil = (header_veil > 0.0).then_some((theme.chrome, header_veil));
                 backdrop
             });
             self.paint_pane_header(
@@ -435,8 +441,24 @@ impl Workspace {
         } else {
             None
         };
-        if let Some((chrome, amount)) = veil {
-            window.paint_quad(fill(r, alpha(chrome, amount)).corner_radii(px(RADIUS)));
+        if fade.veil > 0.0 {
+            let paint_veil = |window: &mut Window, amount| {
+                window.paint_quad(fill(r, alpha(theme.chrome, amount)).corner_radii(px(RADIUS)));
+            };
+            if tiled
+                && fade.veil > header_veil
+                && let Some(bar) = self.painted_tiled_bar(block, r)
+            {
+                let header = bar.intersect(&r);
+                let body = Bounds::from_corners(point(r.left(), header.bottom()), r.bottom_right());
+                for (region, amount) in [(header, header_veil), (body, fade.veil)] {
+                    if let Some(mask) = paper_mask(region, window) {
+                        window.with_content_mask(Some(mask), |window| paint_veil(window, amount));
+                    }
+                }
+            } else {
+                paint_veil(window, fade.veil);
+            }
         }
         // Keep the artwork on this pane's layer so later panes can still cover it.
         if let Some(artwork) = artwork {

@@ -104,6 +104,11 @@ pub(super) fn write_root(path: &Path, root: &mut Map<String, Value>) -> io::Resu
         root.entry(SCRIPT_QUESTIONS_VERSION).or_insert(json!(1));
         remote_control::mark_new_profile(root);
     }
+    // Keep the old fade for rollback. Fill in missing opacity keys without
+    // normalizing existing values on an unrelated save.
+    let (content, surface) = inactive_opacities(root);
+    root.entry("inactive_content_opacity").or_insert(json!(content));
+    root.entry("inactive_surface_opacity").or_insert(json!(surface));
     let mut tmp = tempfile::NamedTempFile::new_in(settings_dir(path))?;
     serde_json::to_writer_pretty(&mut tmp, root)?;
     writeln!(tmp)?;
@@ -359,13 +364,8 @@ impl Settings {
             json!(self.toolbar_layout.key()),
         );
         set_or_remove(map, "pane_headers", self.pane_headers != def.pane_headers, json!(self.pane_headers.key()));
-        set_or_remove(map, "pane_fade", self.pane_fade != def.pane_fade, json!(self.pane_fade.key()));
-        set_or_remove(
-            map,
-            "pane_fade_amount",
-            self.pane_fade_amount != def.pane_fade_amount,
-            json!(self.pane_fade_amount),
-        );
+        map.insert("inactive_content_opacity".into(), json!(self.inactive_content_opacity));
+        map.insert("inactive_surface_opacity".into(), json!(self.inactive_surface_opacity));
         set_or_remove(
             map,
             "highlight_active_pane",

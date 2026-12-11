@@ -5,6 +5,89 @@ use std::fs;
 use super::*;
 use crate::settings::tests::{OUT_OF_RANGE_CONTROLS, integer_controls};
 
+#[test]
+fn legacy_pane_fade_migrates_to_opacities_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    for (key, amount, content, surface) in [
+        ("off", Some(30), 100, 100),
+        ("surface", Some(30), 100, 70),
+        ("content", Some(30), 70, 100),
+        ("surface_content", Some(30), 70, 70),
+        ("low", None, 85, 85),
+        ("medium", None, 70, 70),
+    ] {
+        let mut legacy = json!({"pane_fade": key});
+        if let Some(amount) = amount {
+            legacy["pane_fade_amount"] = json!(amount);
+        }
+        fs::write(&path, legacy.to_string()).unwrap();
+        let settings = Settings::load_from_path(&path);
+        assert_eq!((settings.inactive_content_opacity, settings.inactive_surface_opacity), (content, surface));
+        settings.save_changes_to_path(&settings, &path).unwrap();
+        let saved = raw_settings(&path);
+        assert_eq!(saved["inactive_content_opacity"], content);
+        assert_eq!(saved["inactive_surface_opacity"], surface);
+        assert_eq!(Settings::load_from_path(&path), settings);
+    }
+}
+
+#[test]
+fn resetting_one_opacity_during_migration_keeps_the_other_opacity_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"pane_fade":"off","pane_fade_amount":25}"#).unwrap();
+    let base = Settings::load_from_path(&path);
+    let edit = Settings { inactive_content_opacity: Settings::default().inactive_content_opacity, ..base.clone() };
+    fs::write(&path, r#"{"pane_fade":"off","pane_fade_amount":25,"inactive_surface_opacity":55}"#).unwrap();
+    let saved = edit.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(
+        raw_settings(&path),
+        json!({
+            "pane_fade": "off", "pane_fade_amount": 25,
+            "inactive_content_opacity": 70, "inactive_surface_opacity": 55,
+        })
+    );
+    assert_eq!((saved.inactive_content_opacity, saved.inactive_surface_opacity), (70, 55));
+    assert_eq!(Settings::load_from_path(&path), saved);
+}
+
+#[test]
+fn migrated_opacities_leave_the_legacy_fade_for_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"pane_fade":"content","pane_fade_amount":45}"#).unwrap();
+    let saved = Settings::update_committed_at_path(&path, |s| s.font_size = Some(24.0)).unwrap();
+    assert_eq!((saved.inactive_content_opacity, saved.inactive_surface_opacity), (55, 100));
+    assert_eq!(
+        raw_settings(&path),
+        json!({
+            "pane_fade": "content", "pane_fade_amount": 45,
+            "inactive_content_opacity": 55, "inactive_surface_opacity": 100, "font_size": 24.0,
+        })
+    );
+}
+
+#[test]
+fn saving_a_shortcut_preserves_existing_opacity_and_fills_in_the_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"pane_fade":"surface","pane_fade_amount":25,"inactive_content_opacity":110}"#).unwrap();
+    let base = Settings::load_from_path(&path);
+    assert_eq!((base.inactive_content_opacity, base.inactive_surface_opacity), (100, 75));
+    let mut edited = base.clone();
+    set_shortcut(&mut edited, "pane.float", Some(&["Alt+F"]));
+    edited.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(
+        raw_settings(&path),
+        json!({
+            "pane_fade": "surface", "pane_fade_amount": 25,
+            "inactive_content_opacity": 110, "inactive_surface_opacity": 75,
+            "shortcuts": {"pane.float": "Alt+F"},
+        })
+    );
+}
+
 /// One key is saved the way older builds read it, a string, so a file
 /// this build writes with one key per action still loads in v0.1.4; a
 /// list only appears for an action with several keys or none.
@@ -45,6 +128,12 @@ fn shortcut_keys<'a>(settings: &'a Settings, id: &str) -> Vec<&'a str> {
 
 fn raw_settings(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn with_default_opacities(mut settings: Value) -> Value {
+    settings["inactive_content_opacity"] = json!(70);
+    settings["inactive_surface_opacity"] = json!(70);
+    settings
 }
 
 #[test]
@@ -121,7 +210,7 @@ fn editing_a_shortcut_preserves_unknown_and_unreadable_values() {
     set_shortcut(&mut edited, "pane.float", Some(&["Alt+F"]));
     edited.save_changes_to_path(&base, &path).unwrap();
     expected["shortcuts"]["pane.float"] = json!("Alt+F");
-    assert_eq!(raw_settings(&path), expected);
+    assert_eq!(raw_settings(&path), with_default_opacities(expected));
     assert_eq!(shortcut_keys(&Settings::load_from_path(&path), "pane.float"), ["Alt+F"]);
 }
 
@@ -138,7 +227,9 @@ fn stale_shortcut_saves_merge_by_action_id() {
     let merged = second.save_changes_to_path(&base, &path).unwrap();
     assert_eq!(
         raw_settings(&path),
-        json!({"script_questions_version": 1, "remote_control_grants_version": 1, "shortcuts": {"pane.float": "Alt+F", "tab.next": "Alt+N"}})
+        with_default_opacities(
+            json!({"script_questions_version": 1, "remote_control_grants_version": 1, "shortcuts": {"pane.float": "Alt+F", "tab.next": "Alt+N"}})
+        )
     );
     let reloaded = Settings::load_from_path(&path);
     assert_eq!(reloaded, merged);
@@ -170,9 +261,9 @@ fn resetting_and_clearing_shortcuts_preserve_other_ids() {
     let saved = edited.save_changes_to_path(&base, &path).unwrap();
     assert_eq!(
         raw_settings(&path),
-        json!({"shortcuts": {
+        with_default_opacities(json!({"shortcuts": {
             "future.action": {"v": 2}, "tab.next": [], (thin): "Alt+1",
-        }})
+        }}))
     );
     assert!(shortcut_keys(&saved, weight).is_empty());
     assert!(shortcut_keys(&saved, "tab.next").is_empty());
@@ -194,10 +285,10 @@ fn stale_shortcut_reset_preserves_a_new_id_and_same_id_edits_use_the_last_writer
     let mut reset = base.clone();
     set_shortcut(&mut reset, "pane.float", None);
     let merged = reset.save_changes_to_path(&base, &path).unwrap();
-    assert_eq!(raw_settings(&path), json!({"shortcuts": {"tab.next": "Alt+N"}}));
+    assert_eq!(raw_settings(&path), with_default_opacities(json!({"shortcuts": {"tab.next": "Alt+N"}})));
     set_shortcut(&mut reset, "tab.next", None);
     reset.save_changes_to_path(&merged, &path).unwrap();
-    assert_eq!(raw_settings(&path), json!({}));
+    assert_eq!(raw_settings(&path), with_default_opacities(json!({})));
 }
 
 #[test]
@@ -210,10 +301,13 @@ fn malformed_shortcuts_are_replaced_only_by_shortcut_edits() {
         let mut edited = base.clone();
         edited.font_size = Some(24.0);
         let base = edited.save_changes_to_path(&base, &path).unwrap();
-        assert_eq!(raw_settings(&path), json!({"shortcuts": malformed, "font_size": 24.0}));
+        assert_eq!(raw_settings(&path), with_default_opacities(json!({"shortcuts": malformed, "font_size": 24.0})));
         set_shortcut(&mut edited, "pane.float", Some(&["Alt+F"]));
         edited.save_changes_to_path(&base, &path).unwrap();
-        assert_eq!(raw_settings(&path), json!({"shortcuts": {"pane.float": "Alt+F"}, "font_size": 24.0}));
+        assert_eq!(
+            raw_settings(&path),
+            with_default_opacities(json!({"shortcuts": {"pane.float": "Alt+F"}, "font_size": 24.0}))
+        );
     }
 }
 
@@ -251,7 +345,7 @@ fn saving_an_unrelated_setting_does_not_rewrite_integer_controls() {
     let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let mut expected: Value = serde_json::from_str(OUT_OF_RANGE_CONTROLS).unwrap();
     expected["font_size"] = json!(24.0);
-    assert_eq!(raw, expected);
+    assert_eq!(raw, with_default_opacities(expected));
 }
 
 #[test]
@@ -281,7 +375,7 @@ fn last_tab_closing_defaults_to_close_and_saves_only_the_edit() {
     let restored = base.save_changes_to_path(&keep, &path).unwrap();
     assert_eq!(restored.last_tab_closing, CloseSession);
     assert_eq!(restored.font_size, Some(24.0));
-    assert_eq!(raw_settings(&path), json!({"future_flag": true, "font_size": 24.0}));
+    assert_eq!(raw_settings(&path), with_default_opacities(json!({"future_flag": true, "font_size": 24.0})));
 }
 
 #[test]
@@ -322,7 +416,7 @@ fn saving_the_corner_preserves_other_edits_and_removes_the_key_at_default() {
     let reset = base.save_changes_to_path(&chosen, &path).unwrap();
     assert_eq!(reset.minimized_float_corner, MinimizedFloatCorner::BottomRight);
     let raw: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(raw, json!({"future_flag": true, "opacity": 0.85}));
+    assert_eq!(raw, with_default_opacities(json!({"future_flag": true, "opacity": 0.85})));
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -339,12 +433,12 @@ fn automatic_update_check_opt_out_persists_without_overwriting_other_edits() {
     assert!(!Settings::load_from_path(&path).check_for_updates_automatically);
     assert_eq!(
         raw_settings(&path),
-        json!({"check_for_updates_automatically": false, "future_flag": true, "opacity": 0.85})
+        with_default_opacities(json!({"check_for_updates_automatically": false, "future_flag": true, "opacity": 0.85}))
     );
 
     let reset = base.save_changes_to_path(&off, &path).unwrap();
     assert!(reset.check_for_updates_automatically);
-    assert_eq!(raw_settings(&path), json!({"future_flag": true, "opacity": 0.85}));
+    assert_eq!(raw_settings(&path), with_default_opacities(json!({"future_flag": true, "opacity": 0.85})));
 }
 
 #[test]
@@ -451,7 +545,10 @@ fn selection_sources_merge_independently_across_stale_writers() {
     let raw: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(
         raw,
-        json!({"script_questions_version": 1, "remote_control_grants_version": 1, "selection_background": "cell_foreground"})
+        with_default_opacities(json!({
+            "script_questions_version": 1, "remote_control_grants_version": 1,
+            "selection_background": "cell_foreground",
+        }))
     );
 }
 
@@ -1023,6 +1120,7 @@ fn stale_settings_edits_merge_across_processes() {
     expected["shortcuts"]["tab.next"] = json!("Alt+N");
     expected["remote_hosts"][0]["name"] = json!("Studio renamed");
     expected["remote_hosts"].as_array_mut().unwrap().pop();
+    let mut expected = with_default_opacities(expected);
     assert_eq!(fs::read_to_string(&path).unwrap(), pretty_settings(&expected), "after A committed");
 
     send(&mut b.socket, b'W');
@@ -1117,7 +1215,7 @@ fn settings_load_and_merge_through_a_symlink_to_a_regular_file() {
     assert_eq!(Settings::load_from_path_checked(&path).unwrap(), base);
     let edit = Settings { font_size: Some(24.0), ..base.clone() };
     assert_eq!(edit.save_changes_to_path(&base, &path).unwrap(), edit);
-    assert_eq!(raw_settings(&path), json!({"font_size":24.0,"future":42}));
+    assert_eq!(raw_settings(&path), with_default_opacities(json!({"font_size":24.0,"future":42})));
     assert_eq!(fs::read(target).unwrap(), original);
 }
 
@@ -1168,7 +1266,7 @@ fn migration_does_not_replace_readable_settings_with_an_oversize_file() {
 fn save_checks_the_size_of_the_pretty_json_including_the_final_newline() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
-    let saved_overhead = serde_json::to_string_pretty(&json!({"font_size": 24.0, "future": ""})).unwrap().len() + 1;
+    let saved_overhead = pretty_settings(&with_default_opacities(json!({"font_size": 24.0, "future": ""}))).len();
     let base = Settings { font_size: Some(17.0), ..Settings::default() };
     let edit = Settings { font_size: Some(24.0), ..base.clone() };
     for extra_byte in 0..=1 {
@@ -1335,7 +1433,7 @@ fn unrelated_settings_edits_preserve_malformed_host_rows_but_host_edits_fail() {
     let edit = Settings { font_size: Some(24.0), ..base.clone() };
     let saved = edit.save_changes_to_path(&base, &path).unwrap();
     expected["font_size"] = json!(24.0);
-    let expected = pretty_settings(&expected);
+    let expected = pretty_settings(&with_default_opacities(expected));
     assert_eq!(fs::read_to_string(&path).unwrap(), expected);
 
     let mut edit = saved.clone();
@@ -1390,6 +1488,7 @@ fn script_questions_migrate_old_rows_once_and_preserve_other_keys() {
         row.remove(LEGACY_ALLOW_SCRIPT_QUESTIONS);
         row.insert(SCRIPT_QUESTIONS_IDENTITY.into(), json!(identity));
     }
+    let mut raw = with_default_opacities(raw);
     assert_eq!(migrated, raw);
 
     raw["remote_hosts"].as_array_mut().unwrap().push(json!({
@@ -1442,7 +1541,7 @@ fn script_questions_toggle_changes_only_the_selected_permission() {
             .to_string(),
         )
         .unwrap();
-    let mut expected = Value::Object(read_root_checked(&path).unwrap());
+    let mut expected = with_default_opacities(raw_settings(&path));
     let before = Settings::load_from_path(&path);
     let saved = Settings::set_script_questions(&path, Some(&before.remote_hosts[0]), true).unwrap();
     expected["remote_hosts"][0][SCRIPT_QUESTIONS_ENDPOINT] = json!("https://studio.example.test");
@@ -1742,8 +1841,8 @@ fn save_from_either_side_preserves_other_sides_and_unknown_keys() {
     main_win.font_size = Some(16.0);
     main_win.toolbar_layout = ToolbarLayout::Left;
     main_win.pane_headers = HeaderMode::Hover;
-    main_win.pane_fade = Fade::Surface;
-    main_win.pane_fade_amount = 20;
+    main_win.inactive_content_opacity = 100;
+    main_win.inactive_surface_opacity = 80;
     main_win.theme_dark = Some("Dracula".to_owned());
     main_win.cursor_trail = true;
     let saved = main_win.save_changes_to_path(&main_base, &path).unwrap();
@@ -1753,8 +1852,8 @@ fn save_from_either_side_preserves_other_sides_and_unknown_keys() {
     assert_eq!(raw["color_scheme"], "dark");
     assert_eq!(raw["client_label"], "Framework");
     assert_eq!(raw["pane_headers"], "hover");
-    assert_eq!(raw["pane_fade"], "surface");
-    assert_eq!(raw["pane_fade_amount"], 20);
+    assert_eq!(raw["inactive_content_opacity"], 100);
+    assert_eq!(raw["inactive_surface_opacity"], 80);
     assert_eq!(raw["toolbar_layout"], "left");
     assert_eq!(raw["theme_dark"], "Dracula");
     assert_eq!(raw["cursor_trail"], true);
@@ -1783,8 +1882,10 @@ fn save_from_either_side_preserves_other_sides_and_unknown_keys() {
     let clean_path = dir.join("clean.json");
     let defaults = Settings::default();
     defaults.save_changes_to_path(&defaults, &clean_path).unwrap();
-    let clean_raw: Value = serde_json::from_str(&fs::read_to_string(&clean_path).unwrap()).unwrap();
-    assert_eq!(clean_raw, json!({"script_questions_version": 1, "remote_control_grants_version": 1}));
+    assert_eq!(
+        raw_settings(&clean_path),
+        with_default_opacities(json!({"script_questions_version": 1, "remote_control_grants_version": 1}))
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1839,7 +1940,7 @@ fn sidebar_swipe_merges_with_independent_settings_and_elides_the_default() {
 }
 
 #[test]
-fn tailscale_notifications_round_trip_without_expanding_a_sparse_profile() {
+fn tailscale_notifications_round_trip_and_omit_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let original = json!({"unrelated_key": "keep"});
@@ -1859,15 +1960,15 @@ fn tailscale_notifications_round_trip_without_expanding_a_sparse_profile() {
     let read = || serde_json::from_str::<Value>(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         read(),
-        json!({
+        with_default_opacities(json!({
             "unrelated_key": "keep",
             "tailscale_sign_in_notifications": false,
             "tailscale_device_approval_notifications": false,
             "tailscale_failure_notifications": false,
-        })
+        }))
     );
     base.save_changes_to_path(&off, &path).unwrap();
-    assert_eq!(read(), original);
+    assert_eq!(read(), with_default_opacities(original));
     assert_eq!(Settings::load_from_path(&path), base);
 }
 
@@ -1881,11 +1982,11 @@ fn tint_with_theme_round_trips_and_omits_default() {
     off.save_changes_to_path(&base, &path).unwrap();
     assert_eq!(Settings::load_from_path(&path), off);
     let read = || serde_json::from_str::<Value>(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(read(), json!({"tint_with_theme": false, "future_flag": "keep_me"}));
+    assert_eq!(read(), with_default_opacities(json!({"tint_with_theme": false, "future_flag": "keep_me"})));
 
     base.save_changes_to_path(&off, &path).unwrap();
     assert_eq!(Settings::load_from_path(&path), base);
-    assert_eq!(read(), json!({"future_flag": "keep_me"}));
+    assert_eq!(read(), with_default_opacities(json!({"future_flag": "keep_me"})));
 }
 
 #[test]

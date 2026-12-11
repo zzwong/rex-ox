@@ -1243,19 +1243,62 @@ fn saving_a_shortcut_replaces_a_non_object_and_allows_the_next_save() {
                     let entry = shortcuts.iter_mut().find(|entry| entry.id == "pane.float").unwrap();
                     entry.custom_keys = Some(vec!["Alt+F".to_owned()]);
                     ws.apply_shortcuts(shortcuts, window, cx);
-                    assert_eq!(read_raw(), json!({"shortcuts": {"pane.float": "Alt+F"}, "future_setting": 42}));
+                    let mut expected = json!({
+                        "shortcuts": {"pane.float": "Alt+F"}, "future_setting": 42,
+                        "inactive_content_opacity": 70, "inactive_surface_opacity": 70,
+                    });
+                    assert_eq!(read_raw(), expected);
                     assert_eq!(ws.settings.shortcuts, ws.settings_base.shortcuts);
                     assert!(!ws.toast.as_ref().is_some_and(|toast| toast.danger));
 
                     ws.command_in(Command::TextSize(Some(1.0)), window, cx);
-                    assert_eq!(
-                        read_raw(),
-                        json!({"shortcuts": {"pane.float": "Alt+F"}, "future_setting": 42, "font_size": 15.0})
-                    );
+                    expected["font_size"] = json!(15.0);
+                    assert_eq!(read_raw(), expected);
                 })
                 .unwrap();
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn opacity_actions_apply_to_the_committed_values() {
+    use crate::{actions::ClientActions, settings::Settings};
+
+    with_test_workspace(module_path!(), "opacity_actions_apply_to_the_committed_values", |workspace, cx| {
+        let path = Settings::settings_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"pane_fade":"content"}"#).unwrap();
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.settings = Settings::load();
+                ws.settings_base = ws.settings.clone();
+                Settings::update_committed(|s| {
+                    s.inactive_content_opacity = 80;
+                    s.inactive_surface_opacity = 55;
+                })
+                .unwrap();
+
+                let actions = ClientActions::new();
+                let step = actions
+                    .command("client.setting.interface.inactive_panes.content_opacity", Some(&json!({"increase": 1})))
+                    .unwrap();
+                ws.command_in(step, window, cx);
+                let saved = Settings::read_committed().unwrap();
+                assert_eq!((saved.inactive_content_opacity, saved.inactive_surface_opacity), (85, 55));
+                assert_eq!(ws.settings, saved);
+
+                ws.settings.inactive_surface_opacity = 100;
+                ws.settings_base.inactive_surface_opacity = 100;
+                let off = actions
+                    .command("client.setting.interface.active_panes.fade", Some(&json!({"value": "off"})))
+                    .unwrap();
+                ws.command_in(off, window, cx);
+                let saved = Settings::read_committed().unwrap();
+                assert_eq!((saved.inactive_content_opacity, saved.inactive_surface_opacity), (100, 100));
+                assert_eq!(ws.settings, saved);
+            })
+            .unwrap();
+    });
 }
 
 fn assert_font_size_reconciled(
@@ -1389,7 +1432,11 @@ fn a_failed_toolbar_toggle_does_not_go_live_or_leak_into_the_next_save() {
                     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                     assert_eq!(
                         (layouts, target, raw),
-                        ((ToolbarLayout::Above, ToolbarLayout::Above), 1.0, json!({"font_size": 15.0}))
+                        (
+                            (ToolbarLayout::Above, ToolbarLayout::Above),
+                            1.0,
+                            json!({"font_size": 15.0, "inactive_content_opacity": 70, "inactive_surface_opacity": 70})
+                        )
                     );
                 })
                 .unwrap();

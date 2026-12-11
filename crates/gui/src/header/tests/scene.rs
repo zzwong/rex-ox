@@ -4,7 +4,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     marks::{artwork::fail_raster_for_test, optical::Variant, test_scene::SceneProbe},
-    settings::{Fade, PaneStyle, ToolbarLayout},
+    settings::{PaneStyle, ToolbarLayout},
     workspace::tests::{
         install_test_mirror, show_test_session, show_test_snapshot, test_workspace_child, test_workspace_root,
     },
@@ -25,8 +25,8 @@ fn seed_workspace(ws: &mut Workspace) {
     ws.settings.pane_style = PaneStyle::Compact;
     ws.settings.pane_headers = HeaderMode::Always;
     ws.settings.tab_icon_color = TabIconColor::Always;
-    ws.settings.pane_fade = Fade::SurfaceContent;
-    ws.settings.pane_fade_amount = FADE;
+    ws.settings.inactive_content_opacity = 100 - FADE;
+    ws.settings.inactive_surface_opacity = 100 - FADE;
     ws.settings.fade_inactive_windows = false;
     ws.settings.pane_padding_program_background = false;
     show_test_session(ws, SESSION);
@@ -220,6 +220,43 @@ fn lua_header_paints_failed_fallback_and_ready_artwork_above_the_veil() {
                 assert_eq!(role.content_mask, plain.content_mask);
             }
         }
+    })
+    .unwrap();
+
+    app.simulate_window_scale_factor_change(window.into(), 1.27);
+    app.update_window(window.into(), |root, window, cx| {
+        let workspace = root.downcast::<HeaderScene>().unwrap().read(cx).0.clone();
+        workspace.update(cx, |ws, _| {
+            ws.theme = Theme::kiln();
+            ws.settings.inactive_content_opacity = 0;
+            ws.settings.inactive_surface_opacity = 0;
+        });
+        window.draw(cx).clear(cx);
+        let ws = workspace.read(cx);
+        let pane = ws.painted_bounds(LUA).unwrap();
+        let scale = window.scale_factor();
+        let seam = bar(pane).bottom().as_f32() * scale;
+        assert!((seam - seam.round()).abs() > 0.01, "expected a fractional header edge: {seam} at {scale}×");
+        let scene = probe.capture(window);
+        let x = pane.center().scale(scale).x;
+        let mask = |amount, offset| {
+            // Rounded quads split into strips. Inspect the one beside the seam, away from the corners.
+            let y = seam.round() + offset;
+            scene
+                .quads
+                .iter()
+                .find_map(|quad| {
+                    let mask = quad.content_mask.bounds;
+                    (quad.background.as_solid() == Some(alpha(ws.theme.chrome, amount))
+                        && mask.left() < x
+                        && x < mask.right()
+                        && mask.top().as_f32() < y
+                        && y < mask.bottom().as_f32())
+                    .then_some(mask)
+                })
+                .unwrap_or_else(|| panic!("missing pane veil at alpha {amount}"))
+        };
+        assert_eq!(mask(0.6, -1.0).bottom(), mask(1.0, 1.0).top());
     })
     .unwrap();
 }
