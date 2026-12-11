@@ -37,7 +37,11 @@ pub(crate) enum OpenKind {
     /// A loopback link, opened under its own `.localhost` name.
     Link { name: String },
     /// A sign-in link's redirect, on the same port here as on the server.
-    SignIn,
+    SignIn {
+        bind: std::net::IpAddr,
+        /// Counts the requests that restarted its time limit.
+        limit: u64,
+    },
 }
 
 /// What makes two automatic forwards the same. A sign-in forward is known by
@@ -52,7 +56,7 @@ impl OpenForward {
     fn key(&self) -> OpenKey<'_> {
         match self.kind {
             OpenKind::Link { .. } => OpenKey::Link(&self.host, self.port),
-            OpenKind::SignIn => OpenKey::SignIn(self.port),
+            OpenKind::SignIn { .. } => OpenKey::SignIn(self.port),
         }
     }
 }

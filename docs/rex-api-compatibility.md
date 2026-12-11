@@ -1082,13 +1082,20 @@ the client's reply and then exits. It sends nothing when the sign-in
 completes, and the server sends no event when the program stops listening,
 so the client decides when to close the forward.
 
-On a remote host, `rex-gui` listens on the same port on `127.0.0.1`, or on
-`::1` when the redirect names `[::1]`. Its dial block connects to `address`
-on the server, or to `host` when there is no `address`. The link opens
-unchanged. The forward closes once a connection that sent data has ended,
-or after 10 minutes. `rex-gui` refuses ports below 1024 and a port already
-in use on this computer. On This Computer, and for requests without
-`forward`, it opens the link as before. This was checked at r39 on
+`rex-gui` starts a sign-in forward only on a server reached over the
+network, when `forward` has `address` and one decoded query value of the
+link is a loopback URL on `forward.port`. It listens on that URL's loopback
+address. For `localhost` it listens on `127.0.0.1` and refuses the port if
+`::1` holds it too. Its dial block connects to `address`, which must be a
+loopback or unspecified address; `host`, when present, must be `localhost`
+or a loopback address. Unspecified addresses, including IPv4-mapped ones,
+dial loopback. The link opens unchanged after a prompt, even for an allowed
+host. Five seconds after the first connection that sent data has ended, the
+forward stops listening, and it closes once its connections finish, or after
+10 minutes. A request for the same port restarts the 10 minutes, or replaces
+the forward when `address` or the listening address differs. `rex-gui`
+refuses ports below 1024 and a port already in use on this computer. Other
+requests open the link as before. This was checked at r39 on
 1.0.2-snapshot.3126, in an X11 lab whose server ran in its own network
 namespace behind a TCP relay.
 

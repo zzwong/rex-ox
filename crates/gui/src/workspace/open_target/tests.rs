@@ -226,12 +226,20 @@ impl Fixture<'_> {
     }
 
     fn click_link_choice(&mut self, approve: bool) {
+        self.click_choice(approve, 0);
+    }
+
+    /// `extra_lines` counts detail lines beyond a loopback link's two.
+    fn click_choice(&mut self, approve: bool, extra_lines: usize) {
         self.app.update(|cx| {
             cx.update_window(self.window.into(), |_, window, cx| {
                 window.draw(cx).clear(cx);
                 let size = window.viewport_size();
-                // A loopback authority and sending host occupy two detail lines.
-                let position = point(size.width / 2., size.height / 2. + px(if approve { 47. } else { 22. }));
+                // A loopback authority and sending host occupy two detail
+                // lines; each further line moves the centered buttons down
+                // by half a line.
+                let offset = if approve { 47. } else { 22. } + 10. * extra_lines as f32;
+                let position = point(size.width / 2., size.height / 2. + px(offset));
                 let button = MouseButton::Left;
                 window.dispatch_event(
                     MouseDownEvent { button, position, click_count: 1, ..Default::default() }.to_platform_input(),
@@ -743,6 +751,9 @@ fn revocation_during_reply_closes_only_the_provisional_dial() {
 }
 
 const SIGN_IN: &str = "https://example.invalid/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback";
+/// The sign-in prompt's link takes two lines and the port three.
+const SIGN_IN_LINES: usize = 3;
+const DIAL_2: &str = "block:fixture-dial-2";
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
@@ -750,30 +761,50 @@ fn free_port() -> u16 {
 
 impl Fixture<'_> {
     fn open_sign_in(&mut self, port: u16) -> String {
+        self.open_sign_in_with(
+            port,
+            json!({"port": port, "host": "localhost", "address": "127.0.0.1", "pid": 4242}),
+            1001,
+        )
+    }
+
+    fn open_sign_in_with(&mut self, port: u16, forward: Value, uid: u32) -> String {
         let url = SIGN_IN.replace("{port}", &port.to_string());
-        let principal = json!({"kind": "peer", "transport": "unix", "uid": 1001});
+        let principal = json!({"kind": "peer", "transport": "unix", "uid": uid});
         let mut payload = open_payload(&url, 10_000, principal);
-        payload["args"]["forward"] = json!({"port": port, "host": "localhost", "address": "127.0.0.1", "pid": 4242});
+        payload["args"]["forward"] = forward;
         self.update(|ws, _, cx| ws.perform_requested(ws.accepted_epoch(), &payload, cx));
         url
+    }
+
+    fn approve_sign_in(&mut self) {
+        assert!(self.prompted(), "a sign-in forward always asks");
+        let (opened, forwards) = (self.opened().lines().count(), self.update(|ws, _, _| ws.forwards.len()));
+        self.quiet(opened, forwards);
+        self.click_choice(true, SIGN_IN_LINES);
+    }
+
+    fn start_sign_in(&mut self, port: u16, host: &str, block: &str) {
+        let list = self.receive("block_creator.list");
+        self.discover(&list);
+        let new = self.receive("session.new_block");
+        assert_eq!(
+            new["payload"]["options"],
+            json!({"host": host, "port": port, "client_address": format!("127.0.0.1:{port}")})
+        );
+        self.answer(&new, json!({"block_id": block}));
+        let reply = self.reply(true);
+        self.answer(&reply, Value::Null);
     }
 }
 
 #[::core::prelude::v1::test]
-fn a_sign_in_link_listens_on_its_own_port_opens_unchanged_and_closes_at_the_limit() {
-    fixture("a_sign_in_link_listens_on_its_own_port_opens_unchanged_and_closes_at_the_limit", GRANTED, |f| {
+fn a_granted_host_still_asks_and_a_reuse_restarts_the_sign_in_limit() {
+    fixture("a_granted_host_still_asks_and_a_reuse_restarts_the_sign_in_limit", GRANTED, |f| {
         let port = free_port();
         let url = f.open_sign_in(port);
-        let list = f.receive("block_creator.list");
-        f.discover(&list);
-        let new = f.receive("session.new_block");
-        assert_eq!(
-            new["payload"]["options"],
-            json!({"host": "127.0.0.1", "port": port, "client_address": format!("127.0.0.1:{port}")})
-        );
-        f.answer(&new, json!({"block_id": DIAL}));
-        let reply = f.reply(true);
-        f.answer(&reply, Value::Null);
+        f.approve_sign_in();
+        f.start_sign_in(port, "127.0.0.1", DIAL);
         assert_eq!(f.wait_for_open().as_str(), url, "the link opens unchanged");
         f.quiet(1, 1);
         f.update(|ws, _, _| {
@@ -782,17 +813,43 @@ fn a_sign_in_link_listens_on_its_own_port_opens_unchanged_and_closes_at_the_limi
             assert_eq!(running[0].local, format!("127.0.0.1:{port}"));
         });
 
-        // Another request for the same port while it waits reuses the forward.
+        // Another request for the same port and program reuses the forward
+        // and gets a full time limit of its own.
+        f.app.advance_clock(Duration::from_secs(9 * 60));
         f.open_sign_in(port);
+        f.approve_sign_in();
         let reply = f.reply(true);
         f.answer(&reply, Value::Null);
         assert_eq!(f.wait_for_handoff(1).as_str(), url);
         f.quiet(2, 1);
+        // Past the first request's limit, the forward is still listed.
+        f.app.advance_clock(Duration::from_secs(2 * 60));
+        f.quiet(2, 1);
 
-        f.app.advance_clock(SIGN_IN_LIMIT);
+        f.app.advance_clock(Duration::from_secs(8 * 60));
         f.close_dial();
         f.quiet(2, 0);
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the port is free again");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_sign_in_to_a_program_listening_elsewhere_replaces_the_forward() {
+    fixture("a_sign_in_to_a_program_listening_elsewhere_replaces_the_forward", UNGRANTED, |f| {
+        let port = free_port();
+        f.open_sign_in(port);
+        f.approve_sign_in();
+        f.start_sign_in(port, "127.0.0.1", DIAL);
+        f.wait_for_open();
+        f.quiet(1, 1);
+
+        f.open_sign_in_with(port, json!({"port": port, "host": "localhost", "address": "::1"}), 1001);
+        f.approve_sign_in();
+        f.close_dial();
+        f.start_sign_in(port, "::1", DIAL_2);
+        f.wait_for_handoff(1);
+        f.quiet(2, 1);
+        f.update(|ws, _, _| assert_eq!(ws.forwards[0].tunnel.block, DIAL_2));
     });
 }
 
@@ -802,6 +859,7 @@ fn a_busy_sign_in_port_shows_an_error_and_opens_nothing() {
         let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = busy.local_addr().unwrap().port();
         f.open_sign_in(port);
+        f.approve_sign_in();
         let list = f.receive("block_creator.list");
         f.discover(&list);
         let reply = f.reply(false);
@@ -813,18 +871,136 @@ fn a_busy_sign_in_port_shows_an_error_and_opens_nothing() {
 }
 
 #[::core::prelude::v1::test]
-fn a_sign_in_link_asks_first_and_never_takes_a_privileged_port() {
-    fixture("a_sign_in_link_asks_first_and_never_takes_a_privileged_port", UNGRANTED, |f| {
+fn a_sign_in_link_asks_first_and_refuses_privileged_ports_and_other_targets() {
+    fixture("a_sign_in_link_asks_first_and_refuses_privileged_ports_and_other_targets", UNGRANTED, |f| {
         f.open_sign_in(free_port());
         assert!(f.prompted());
         f.quiet(0, 0);
         f.expire();
 
-        f.open_sign_in(631);
-        assert!(!f.prompted());
-        let reply = f.reply(false);
-        assert_eq!(reply["payload"]["error"]["message"], "Port 631 is below 1024 and can't be forwarded.");
+        for (port, forward, message) in [
+            (
+                631,
+                json!({"port": 631, "host": "localhost", "address": "127.0.0.1"}),
+                "Port 631 is below 1024 and can't be forwarded.",
+            ),
+            (
+                48642,
+                json!({"port": 48642, "host": "localhost", "address": "192.0.2.10"}),
+                "The sign-in forward must reach a loopback address on the host.",
+            ),
+        ] {
+            f.open_sign_in_with(port, forward, 1001);
+            assert!(!f.prompted());
+            let reply = f.reply(false);
+            assert_eq!(reply["payload"]["error"]["message"], message);
+            f.answer(&reply, Value::Null);
+            f.quiet(0, 0);
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn without_a_listener_or_a_matching_redirect_a_sign_in_link_opens_as_before() {
+    fixture("without_a_listener_or_a_matching_redirect_a_sign_in_link_opens_as_before", GRANTED, |f| {
+        let port = free_port();
+        for (n, forward) in [
+            json!({"port": port, "host": "localhost"}),
+            json!({"port": port + 1, "host": "localhost", "address": "127.0.0.1"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let url = f.open_sign_in_with(port, forward, 1001);
+            assert!(!f.prompted(), "an allowed host opens an ordinary link without asking");
+            let reply = f.reply(true);
+            f.answer(&reply, Value::Null);
+            assert_eq!(f.wait_for_handoff(n).as_str(), url);
+            f.quiet(n + 1, 0);
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn another_local_socket_opens_a_sign_in_link_without_a_forward() {
+    fixture("another_local_socket_opens_a_sign_in_link_without_a_forward", "/lab/alternate.sock", |f| {
+        let port = free_port();
+        let uid = rustix::process::getuid().as_raw();
+        let url = f.open_sign_in_with(port, json!({"port": port, "host": "localhost", "address": "127.0.0.1"}), uid);
+        // The ordinary prompt, as for any link from a socket that isn't
+        // this computer's own server.
+        f.click_link_choice(true);
+        let reply = f.reply(true);
         f.answer(&reply, Value::Null);
-        f.quiet(0, 0);
+        assert_eq!(f.wait_for_open().as_str(), url);
+        f.quiet(1, 0);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "nothing listens on the port");
+    });
+}
+
+/// Answers the data stream of one forwarded connection: reads the request
+/// and sends back `response`.
+async fn serve_data(data: tokio::net::TcpListener, response: &'static [u8]) -> Vec<u8> {
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+    let (stream, _) = data.accept().await.unwrap();
+    #[allow(clippy::result_large_err)]
+    let select_bytes = |_: &Request, mut reply: Response| {
+        reply.headers_mut().insert("Sec-WebSocket-Protocol", rex_core::data::BYTES_SUBPROTOCOL.parse().unwrap());
+        Ok(reply)
+    };
+    let mut ws = tokio_tungstenite::accept_hdr_async(stream, select_bytes).await.unwrap();
+    let hello = ws.next().await.unwrap().unwrap();
+    assert_eq!(hello.into_data()[0], 0x01);
+    let mut welcome = vec![0; 32];
+    welcome[0] = 0x81;
+    ws.send(Message::binary(welcome)).await.unwrap();
+    let request = match ws.next().await.unwrap().unwrap() {
+        Message::Binary(bytes) => bytes.to_vec(),
+        other => panic!("expected the request, got {other:?}"),
+    };
+    ws.send(Message::binary(response.to_vec())).await.unwrap();
+    ws.send(Message::Close(None)).await.unwrap();
+    request
+}
+
+#[::core::prelude::v1::test]
+fn a_sign_in_forward_closes_itself_after_the_callback() {
+    let data = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    data.set_nonblocking(true).unwrap();
+    let address = format!("http://{}", data.local_addr().unwrap());
+    fixture("a_sign_in_forward_closes_itself_after_the_callback", &address, move |f| {
+        let port = free_port();
+        let url = f.open_sign_in(port);
+        f.approve_sign_in();
+        f.start_sign_in(port, "127.0.0.1", DIAL);
+        assert_eq!(f.wait_for_open().as_str(), url);
+        f.quiet(1, 1);
+
+        let data = {
+            let _runtime = f.rt.enter();
+            tokio::net::TcpListener::from_std(data).unwrap()
+        };
+        let server = f.rt.spawn(serve_data(data, b"HTTP/1.0 200 OK\r\n\r\nsigned in"));
+        let browser = f.rt.spawn(async move {
+            use tokio::io::AsyncReadExt as _;
+            let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            tcp.write_all(b"GET /callback?code=fixture HTTP/1.0\r\n\r\n").await.unwrap();
+            let mut page = Vec::new();
+            tcp.read_to_end(&mut page).await.unwrap();
+            page
+        });
+        let connect = f.receive("data.connect");
+        assert_eq!(connect["payload"]["block_id"], DIAL);
+        f.answer(&connect, json!({"ticket": "AAAAAAAAAAAAAAAAAAAAAA"}));
+        assert_eq!(f.rt.block_on(browser).unwrap(), b"HTTP/1.0 200 OK\r\n\r\nsigned in");
+        assert_eq!(f.rt.block_on(server).unwrap(), b"GET /callback?code=fixture HTTP/1.0\r\n\r\n");
+
+        // The forward closes on its own once its grace period has passed.
+        let close = f.next(tunnel::SIGN_IN_GRACE + Duration::from_secs(3)).expect("the forward closed");
+        assert_eq!(close["method"], "block.close");
+        assert_eq!(close["payload"], json!({"block_id": DIAL, "session_id": "fixture"}));
+        f.answer(&close, Value::Null);
+        f.quiet(1, 0);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the port is free again");
     });
 }

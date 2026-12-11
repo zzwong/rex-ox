@@ -1303,18 +1303,26 @@ A program on a remote host can sign in through your browser with `rex open`,
 for example with `BROWSER=rex-open`. Its sign-in page redirects the browser
 back to `http://localhost:PORT/…`, where the program listens on the remote
 host. With Rex 1.0.2-snapshot.3126 or newer, `rex open` tells `rex-gui`
-which port that is. The prompt, shown as for other remote links, says that
-the link listens on that port on this computer. `rex-gui` then listens on
-the same port on this computer's loopback address, forwards it to the
-program and opens the sign-in link unchanged. The forward is listed in
-**Forward Port…**, where you can stop it. It closes after the browser's
-callback has been answered, or after 10 minutes without one. If the port is
-already in use on this computer, `rex-gui` shows an error and does not open
-the link. Ports below 1024 are refused. While the forward is open, the
-sign-in page and the callback share the browser's `localhost` origin for
-that port. On This Computer the redirect already reaches the program, so
-`rex-gui` opens the link without a forward. `rex-tui` does not start sign-in
-forwards.
+which port that is and whether a program in the same terminal listens on it.
+When one does and the link redirects to that port, `rex-gui` always asks,
+even for an allowed host. The prompt says that the port on this computer
+forwards to the program on the host. After **Open Link**, `rex-gui` listens
+on the same port on this computer's loopback address, forwards it to the
+program's loopback address on the host and opens the sign-in link unchanged.
+The forward is listed in **Forward Port…**, where you can stop it. Five
+seconds after the first connection that sent data has ended, it stops
+listening, and it closes once its connections finish. Without a callback, it
+closes after 10 minutes. Another request for the same port restarts the 10
+minutes, or replaces the forward when the program now listens on another
+address. If the port is already in use on this computer, including on `::1`
+for a `localhost` redirect, `rex-gui` shows an error and does not open the
+link. Ports below 1024 and programs that listen on a non-loopback address
+are refused. Without a listening program, or on a server reached through a
+Unix socket, the link opens as it does for other links, with no forward.
+
+While the forward is open, the page the link opens can send requests to that
+port, and they reach the program on the host. `rex-tui` does not start
+sign-in forwards.
 
 `rex open FILE` downloads a regular file to your Downloads directory and
 opens it with the desktop's default app. `rex-gui` asks before downloading
@@ -1410,7 +1418,7 @@ without its arguments.
 | Source | Ordinary Remote Control | Script questions | `rex open` (r25+) |
 | --- | --- | --- | --- |
 | You, in the window | Set host permissions, **Startup command** and **Links that open apps**; send input, copy and paste, confirm transfers, switch hosts and start forwards. | Open, answer or dismiss a question. Allow future questions with a host setting or the notice for an unsaved attachment. | Approve or cancel requests that ask. |
-| An allowed host, with **Remote Control** on | Change exposed settings such as appearance, link gestures and **SSH agent** selection, but not the grants, **Startup command** or **Links that open apps**. **Send Key** and text **Paste into Pane** target the focused pane; **Copy from Pane** and copy-mode yank actions (**Yank Copy Mode Selection**, **Yank to End of Line in Copy Mode**) can write the clipboard. Upload and download are refused; **Insert File…** opens a local chooser. Host actions stay on the sending server; **Forward Port…** opens a picker, not a tunnel. | Needs its own **Allow script questions** permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. Remote files always ask. |
+| An allowed host, with **Remote Control** on | Change exposed settings such as appearance, link gestures and **SSH agent** selection, but not the grants, **Startup command** or **Links that open apps**. **Send Key** and text **Paste into Pane** target the focused pane; **Copy from Pane** and copy-mode yank actions (**Yank Copy Mode Selection**, **Yank to End of Line in Copy Mode**) can write the clipboard. Upload and download are refused; **Insert File…** opens a local chooser. Host actions stay on the sending server; **Forward Port…** opens a picker, not a tunnel. | Needs its own **Allow script questions** permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. A sign-in forward, which listens on a port the request names, always asks. Remote files always ask. |
 | An unallowed host, or **Remote Control** off | No ordinary actions, including input, transfers, clipboard actions or navigation. | Can still ask if independently allowed; otherwise the question is declined. | Remote links ask before opening or forwarding a port. Remote files always ask. On This Computer, the CLI must belong to the window's user. |
 | Terminal output | Cannot invoke actions. OSC 52 can write, not read, the clipboard from the focused pane in the active window with no blocking overlay. A link needs a local gesture and follows the terminal link policy. | Only a control request can ask a question. | Printed links and escape sequences cannot create an open request or a forward. |
 | A stale connection | Deferred dispatch rechecks the window, host grant and destination; replies stay on the original socket. | Expired or stale calls are dropped. Answers recheck permission and stay on the original socket. Switching sessions on the same connection keeps the question. | Checks the connection and session again before acting on approval and before opening. If a link skipped the question, the host must still be allowed. The server must accept the reply before the desktop opens the target. |
