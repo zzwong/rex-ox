@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise release admission, package qualification and immutable receipts offline."""
 
-from contextlib import chdir, redirect_stdout, suppress
+from contextlib import chdir, nullcontext, redirect_stdout, suppress
 import hashlib
 import importlib.util
 from io import BytesIO, StringIO
@@ -187,7 +187,7 @@ class ApprovalTests(ApprovalFixture):
                  ("v1.2.4", self.approved, "version does not match"),
                  ("v1.2.4-rc.1", self.approved, "version does not match"), ("v9.9.9", self.approved, "live tag"))
         cases += tuple((tag, self.approved, "canonical version tag") for tag in (
-            "v1.0.0", "v01.2.3", "v1.2.3-rc.0", "v1.2.3-rc.01", "v1.2.3-rc.1000", "v1.2.3-rc1", "v1.2.3-beta.1",
+            "v1.0.0", "v1.0.0-rc.1", "v01.2.3", "v1.2.3-rc.0", "v1.2.3-rc.01", "v1.2.3-rc.1000", "v1.2.3-rc1", "v1.2.3-beta.1",
             "rehearsal-linux-007"))
         for tag, sha, message in cases:
             with self.subTest(tag=tag, sha=sha):
@@ -702,9 +702,10 @@ class ReceiptTests(HandoffTest):
         self.assertEqual(qualification["tag"], "v1.2.3")
         self.assertEqual((data["tag"], data["ref"]), ("v1.2.3-rc.2", "refs/tags/v1.2.3-rc.2"))
         self.assertEqual(receipt.verify(self.package, self.env), data)
-        for tag in ("v1.2.3-rc.0", "v1.2.3-rc.1000", "v1.2.4-rc.1", "rehearsal-linux-234"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Invalid release tag"):
-                receipt.identity(self.env | {"TAG": tag, "GITHUB_REF": f"refs/tags/{tag}"})
+        for tag, version in (("v1.2.3-rc.0", "1.2.3"), ("v1.2.3-rc.1000", "1.2.3"), ("v1.2.4-rc.1", "1.2.3"),
+                             ("rehearsal-linux-234", "1.2.3"), ("v1.0.0-rc.1", "1.0.0")):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Invalid release tag|source only"):
+                receipt.identity(self.env | {"VERSION": version, "TAG": tag, "GITHUB_REF": f"refs/tags/{tag}"})
 
 
 class HostedBuildTests(ScratchTest):
@@ -1508,7 +1509,7 @@ esac
 
     def test_rejects_invalid_arguments_and_missing_step_token(self):
         for tag, sha in (("refs/tags/v1.2.3", self.sha), ("main", self.sha), ("v1.0.0", self.sha),
-                         ("v1.2.03", self.sha), ("v1.2.3-rc.0", self.sha), ("v1.2.3-rc.1000", self.sha),
+                         ("v1.2.03", self.sha), ("v1.0.0-rc.1", self.sha), ("v1.2.3-rc.0", self.sha), ("v1.2.3-rc.1000", self.sha),
                          ("rehearsal-linux-007", self.sha), ("v1.2.3", self.sha[:12])):
             self.check_ci(tag, sha, success=False)
         self.env["GH_TOKEN"] = ""
@@ -1672,11 +1673,10 @@ printf '%s\\n' '{"verificationMaterial":{"tlogEntries":[{"logIndex":"12345","can
             with self.subTest(name=name, value=value):
                 self.signing("preflight", **{name: value})
                 self.signing("sign", **{name: value})
-        for tag in ("v1.2.3-rc.0", "v1.2.3-rc.1000", "v1.2.4-rc.1", "v1.2.3.1"):
+        for tag in ("v1.2.3-rc.0", "v1.2.3-rc.1000", "v1.2.4-rc.1", "v1.2.3.1", "v1.0.0-rc.1"):
             ref = f"refs/tags/{tag}"
-            tag_env = dict(TAG=tag, GITHUB_REF=ref, GITHUB_WORKFLOW_REF=f"zzwong/rex-ox/.github/workflows/release-linux.yml@{ref}")
-            with self.subTest(tag=tag):
-                self.signing("preflight", message="Signing requires", **tag_env)
+            self.signing("preflight", message="Signing requires", TAG=tag, GITHUB_REF=ref, VERSION="1.0.0" if "v1.0.0" in tag else "1.2.3",
+                         GITHUB_WORKFLOW_REF=f"zzwong/rex-ox/.github/workflows/release-linux.yml@{ref}")
 
     def test_attempt_must_contain_current_success_and_the_bound_artifact(self):
         for job in (self.candidate | {"conclusion": "failure"}, self.candidate | {"run_attempt": 1}):
@@ -2170,17 +2170,24 @@ class DraftTests(DraftFixture):
         self.assertIn("--source-ref refs/tags/v1.2.3-rc.7\n", notes)
         self.assertNotIn("## Install", notes)
 
-    def test_read_back_refuses_a_candidate_that_lost_its_prerelease_flag(self):
-        self.stage_handoffs("v1.2.3-rc.7")
-        self.check()
+    def test_read_back_refuses_a_changed_prerelease_flag(self):
+        for tag in ("v1.2.3", "v1.2.3-rc.7"):
+            with self.subTest(tag=tag):
+                self.stage_handoffs(tag)
+                self.check()
+                self.requests, self.uploads, release = [], {}, self.responses
+                self.change_readback = lambda records: release[f"{self.api.RELEASES}/{self.draft_id}"].update(
+                    prerelease=tag == "v1.2.3") or records
+                with self.assertRaisesRegex(ValueError, "Draft 601 did not pass read-back.*prerelease state"):
+                    self.write()
 
-        def publish_as_stable(records):
-            self.responses[f"{self.api.RELEASES}/{self.draft_id}"]["prerelease"] = False
-            return records
-
-        self.change_readback = publish_as_stable
-        with self.assertRaisesRegex(ValueError, "Draft 601 did not pass read-back.*prerelease state"):
-            self.write()
+    def test_source_recheck_binds_the_prerelease_flag(self):
+        for flag in ("false", "true"):
+            text = f"tag=v1.2.3\nversion=1.2.3\nprerelease={flag}\nsha={self.approved}\n"
+            fake = lambda *args, output, text=text, **kwargs: Path(output).write_text(text)
+            with self.subTest(flag=flag), patch.object(self.inputs, "check_script", fake), (
+                    self.assertRaisesRegex(ValueError, "source commit changed") if flag == "true" else nullcontext()):
+                self.inputs.check_source(self.env, self.scratch)
 
     def test_invalid_version_changes_stop_release_and_candidate(self):
         for tag in ("v1.2.3", "v1.2.3-rc.7"):
@@ -2234,6 +2241,8 @@ class DraftTests(DraftFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
         plan = self.draft.Draft(False, "v1.0.0", self.approved, "Rex Ox v1.0.0", "Synthetic source release notes", ())
+        with self.assertRaisesRegex(ValueError, "other than v1.0.0"):
+            self.draft.proofs.ref_for("v1.0.0-rc.1", "1.0.0", self.approved)
 
         def unexpected(*args, **kwargs):
             self.fail("Source-only tag reached the release write path.")

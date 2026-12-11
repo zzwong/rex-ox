@@ -86,7 +86,7 @@ def identity(env):
         "ci_attempt": checked(POSITIVE, env["CI_ATTEMPT"], "CI attempt"),
     }
     tag = checked(rf"v{re.escape(source['version'])}(?:-rc\.[1-9][0-9]{{0,2}})?", env["TAG"], "release tag")
-    if tag == "v1.0.0":
+    if tag.startswith("v1.0.0"):
         raise ValueError("v1.0.0 is source only.")
     ref = f"refs/tags/{tag}"
     if env["GITHUB_REF"] != ref or env["GITHUB_SHA"] != source["commit"] or source["workflow_commit"] != source["commit"]:

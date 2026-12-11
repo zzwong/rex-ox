@@ -67,7 +67,7 @@ admit() {
         refuse 'The tag, workflow and source must match the admitted commit.'
     rc=${TAG#"v$VERSION"}
     [[ ${ENABLE_RELEASE_SIGNING:-} == true && $TAG == "v$VERSION$rc" && $rc =~ ^(-rc\.[1-9][0-9]{0,2})?$ &&
-       $TAG != v1.0.0 ]] ||
+       $TAG != v1.0.0* ]] ||
         refuse 'Signing requires ENABLE_RELEASE_SIGNING=true and the version tag or a candidate tag, other than v1.0.0.'
     [[ ${GITHUB_RUN_ID:-} =~ $positive && ${GITHUB_RUN_ATTEMPT:-} =~ $positive &&
        ${CI_RUN:-} =~ $positive && ${CI_ATTEMPT:-} =~ $positive && ${MANIFEST_ID:-} =~ $positive &&

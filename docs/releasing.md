@@ -67,18 +67,18 @@ explicitly on the tag to build a candidate. It never publishes a release.
 
 In the repository's **Settings > Secrets and variables > Actions**, set
 these under **Variables** only when needed. Use the exact lowercase
-value `true`, set both before dispatch, and delete both when finished.
+value `true`. Set both before the first candidate's dispatch. They stay
+set through later candidates and the final release, where the required
+reviewers still gate each use. Step 8 of the release procedure deletes
+them.
 
 | Variable | What it allows |
 | --- | --- |
 | `ENABLE_RELEASE_SIGNING` | Signing in `release-sign`. |
 | `ENABLE_BINARY_DRAFTS` | One draft in `release-draft`. |
 
-Actions artifact uploads count as distribution. Run the
-[privacy checklist](#candidate-privacy-checklist) and record the review
-of the exact commit and its [package notices](package-notices.md) before
-you push its tag. A passing build or a package's licence metadata does not
-grant redistribution rights.
+Actions artifact uploads count as distribution. A passing build or a
+package's licence metadata does not grant redistribution rights.
 
 ### What approval protects
 
@@ -112,13 +112,17 @@ newer than the Debian upgrade baseline in
 the next unused `N` from 1 to 999 and no leading zero, and `sha` to the
 reviewed full lowercase commit SHA.
 
-1. Check `CHANGELOG.md` before tagging. Include a nonempty `## [X.Y.Z]`
+1. Run the [privacy checklist](#candidate-privacy-checklist) on the exact
+   commit and record its redistribution review, including its
+   [package notices](package-notices.md). The candidate is the first
+   public distribution of that commit's packages.
+2. Check `CHANGELOG.md` before tagging. Include a nonempty `## [X.Y.Z]`
    section for the workspace version. Source admission checks this
    section before the workflow builds or signs packages. Use only
    `### Added`, `### Changed`, `### Fixed`, `### Removed`,
    `### Deprecated` or `### Security` as subheadings. Use Markdown
    instead of raw HTML. HTML comments are allowed.
-2. Create and push the tag, without force. With `origin` pointing to
+3. Create and push the tag, without force. With `origin` pointing to
    `zzwong/rex-ox`, run:
 
    ```sh
@@ -128,20 +132,21 @@ reviewed full lowercase commit SHA.
 
    Wait for `checks` and `dependencies` to pass on the same current CI
    attempt for that tag push and SHA. Both must pass before dispatch.
-3. Confirm release immutability is enabled. Set `ENABLE_RELEASE_SIGNING`
-   and `ENABLE_BINARY_DRAFTS` to `true`. Dispatch
+4. Confirm release immutability is enabled. Set `ENABLE_RELEASE_SIGNING`
+   and `ENABLE_BINARY_DRAFTS` to `true` if an earlier candidate has not.
+   Dispatch
    **Linux release candidate** on the tag itself:
 
    ```sh
    gh workflow run release-linux.yml --repo zzwong/rex-ox --ref "$tag" \
        -f sha="$sha"
    ```
-4. Follow steps 2 to 5 of
+5. Follow steps 2 to 5 of
    [Publish a signed binary release](#publish-a-signed-binary-release).
    The workflow signs under `release-sign` with the candidate's own ref
    and creates the draft with `prerelease: true` and `make_latest`
    `false`.
-5. Confirm that release immutability is still enabled and choose
+6. Confirm that release immutability is still enabled and choose
    **Publish release**. The Pages workflow skips prereleases. Check that
    GitHub did not make the candidate latest:
 
@@ -155,7 +160,7 @@ reviewed full lowercase commit SHA.
    stable tag as latest. If GitHub reports the candidate as latest, mark
    the previous release as latest at once, as in
    [If a published release is bad](#if-a-published-release-is-bad).
-6. On x86-64 and AArch64, set `REX_OX_BIN` and `XDG_DATA_HOME` to empty
+7. On x86-64 and AArch64, set `REX_OX_BIN` and `XDG_DATA_HOME` to empty
    test roots and install the previous release's tarball. Install the
    candidate over it with the command in its notes. Launch both clients
    against an [isolated lab server](lab.md). Close them, run
@@ -238,8 +243,8 @@ git diff --exit-code "$candidate_sha" "$sha" -- \
 ```
 
 1. Complete the privacy and redistribution reviews. Create and push the
-   tag, wait for tag CI, set the variables and dispatch as in steps 2 and
-   3 of the candidate procedure.
+   tag, wait for tag CI, check that both variables are still set and
+   dispatch as in steps 3 and 4 of the candidate procedure.
 
 2. Complete the [signing review](#review-the-build-and-approve-signing).
    In **Verify signed release inventory**, check the tag, source SHA, CI

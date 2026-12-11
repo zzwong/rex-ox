@@ -12,7 +12,7 @@ number='(0|[1-9][0-9]{0,9})'
    ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REF_PROTECTED:-} == true ]] ||
     refuse 'Dispatch this workflow on a protected tag in zzwong/rex-ox.'
 # A candidate tag uses the same number rules as install.sh.
-[[ $ref =~ ^refs/tags/v$number\.$number\.$number(-rc\.[1-9][0-9]{0,2})?$ && $ref != refs/tags/v1.0.0 ]] ||
+[[ $ref =~ ^refs/tags/v$number\.$number\.$number(-rc\.[1-9][0-9]{0,2})?$ && $ref != refs/tags/v1.0.0* ]] ||
     refuse 'Use a canonical version tag vX.Y.Z or candidate tag vX.Y.Z-rc.N other than v1.0.0.'
 [[ ${GITHUB_WORKFLOW_REF:-} == "$repo/.github/workflows/release-linux.yml@$ref" ]] ||
     refuse 'The release workflow must run from the selected tag.'

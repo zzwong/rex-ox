@@ -134,7 +134,7 @@ This prerelease is for testing. The one-line installer and **About Rex Ox** keep
 curl -q -fsS -o install.sh https://raw.githubusercontent.com/{REPO}/refs/tags/{tag}/scripts/install.sh && sh install.sh --tarball --version {tag}
 ```
 
-The candidate reports the same version as its final release. Run `sh install.sh --rollback` with the same roots, or remove the candidate, before you install another candidate or the final release. Don't install the candidate's `.deb` or RPM.
+The candidate reports the same version as its final release. Run `sh install.sh --rollback` with the same roots, or remove the candidate, before you install another candidate or the final release. The `.deb` and RPM below share the final release's version, so verify them if you like, but don't install them.
 
 ## What's new
 

@@ -62,7 +62,7 @@ def ref_for(tag, version, sha):
     if (not re.fullmatch(VERSION, version) or max(map(len, version.split("."))) > 10
             or not re.fullmatch(COMMIT, sha)):
         raise ValueError("Use a canonical workspace version and a full lowercase source SHA.")
-    if not re.fullmatch(rf"v{re.escape(version)}(?:-rc\.[1-9][0-9]{{0,2}})?", tag) or tag == "v1.0.0":
+    if not re.fullmatch(rf"v{re.escape(version)}(?:-rc\.[1-9][0-9]{{0,2}})?", tag) or tag.startswith("v1.0.0"):
         raise ValueError("Use the workspace version tag vX.Y.Z or a candidate tag vX.Y.Z-rc.N, other than v1.0.0.")
     return f"refs/tags/{tag}"
 

@@ -632,19 +632,14 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
             evidence = work / "debian-evidence"
             output, staged = root / "output", root / "debian-candidate-failure"
             env = {"RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output)}
-            for present in (False, True):
-                with self.subTest(present=present):
-                    if present:
-                        evidence.mkdir(parents=True)
-                        (evidence / "ubuntu-upgrade.log").write_text("Fixture upgrade output\n")
-                        (work / "not-guest-evidence.deb").write_text("Synthetic package bytes\n")
-                    run(["bash", "-eo", "pipefail", "-c", script], env, inherit=True, cwd=ROOT, check=True)
-                    self.assertEqual(output.exists(), present)
-                    if present:
-                        self.assertEqual(output.read_text(), "staged=true\n")
-                        self.assertEqual({path.name for path in staged.iterdir()}, {"ubuntu-upgrade.log"})
-                    else:
-                        self.assertFalse(staged.exists())
+            run(["bash", "-eo", "pipefail", "-c", script], env, inherit=True, cwd=ROOT, check=True)
+            self.assertFalse(output.exists() or staged.exists())
+            evidence.mkdir(parents=True)
+            (evidence / "ubuntu-upgrade.log").write_text("Fixture upgrade output\n")
+            (work / "not-guest-evidence.deb").write_text("Synthetic package bytes\n")
+            run(["bash", "-eo", "pipefail", "-c", script], env, inherit=True, cwd=ROOT, check=True)
+            self.assertEqual(output.read_text(), "staged=true\n")
+            self.assertEqual({path.name for path in staged.iterdir()}, {"ubuntu-upgrade.log"})
 
     def test_candidate_refuses_incomplete_deleted_mismatched_and_mixed_handoffs(self):
         gate = VERIFY.read_text().split("      run: |\n", 1)[1].split("\n\n    - ", 1)[0]
