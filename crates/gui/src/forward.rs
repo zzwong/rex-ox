@@ -41,6 +41,9 @@ pub(crate) enum OpenKind {
         bind: std::net::IpAddr,
         /// Counts the requests that restarted its time limit.
         limit: u64,
+        /// The limit ran out while a request held the forward, which closes
+        /// it unless that request restarts the limit.
+        expired: bool,
     },
 }
 

@@ -98,7 +98,22 @@ pub struct Forward {
     activate: Option<oneshot::Sender<()>>,
     finished: Option<oneshot::Receiver<()>>,
     closed: watch::Receiver<()>,
-    closing: Arc<Mutex<Closing>>,
+    sign_in: Arc<SignInState>,
+}
+
+/// When a sign-in forward closes. Each connection records its end here as it
+/// finishes, so the outcome doesn't depend on when the accept loop gets to it.
+#[derive(Default)]
+struct SignInState {
+    closing: Mutex<Closing>,
+    /// Wakes the accept loop once closing has started.
+    started: tokio::sync::Notify,
+}
+
+impl SignInState {
+    fn closing(&self) -> std::sync::MutexGuard<'_, Closing> {
+        self.closing.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// Whether a sign-in forward has begun to close, and how many approved
@@ -107,15 +122,65 @@ pub struct Forward {
 struct Closing {
     started: bool,
     holds: usize,
+    /// A connection that carried data ended while held. It closes the forward
+    /// unless the request that held it hands its link to the desktop.
+    deferred: bool,
+}
+
+impl Closing {
+    /// Records the end of a connection that carried data, and says whether
+    /// closing starts now.
+    fn connection_ended(&mut self) -> bool {
+        if self.started {
+            return false;
+        }
+        if self.holds > 0 {
+            self.deferred = true;
+            return false;
+        }
+        self.started = true;
+        true
+    }
+
+    /// Ends one hold, and says whether closing starts now. A committed hold
+    /// discards what ended meanwhile: the request's own callback is still to
+    /// come.
+    fn release(&mut self, committed: bool) -> bool {
+        self.holds -= 1;
+        if committed {
+            self.deferred = false;
+        }
+        if self.holds > 0 || !self.deferred || self.started {
+            return false;
+        }
+        self.deferred = false;
+        self.started = true;
+        true
+    }
 }
 
 /// Keeps a sign-in forward from starting to close while it lives. See
-/// [`Forward::hold_open`].
-pub struct SignInHold(Arc<Mutex<Closing>>);
+/// [`Forward::hold_open`]. Dropped without [`SignInHold::commit`], it leaves
+/// the forward as if it had never been held.
+pub struct SignInHold(Option<Arc<SignInState>>);
+
+impl SignInHold {
+    /// The request that took the hold handed its link to the desktop, so the
+    /// forward now waits for that request's callback.
+    pub fn commit(mut self) {
+        if let Some(state) = self.0.take() {
+            state.closing().release(true);
+        }
+    }
+}
 
 impl Drop for SignInHold {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).holds -= 1;
+        if let Some(state) = self.0.take()
+            && state.closing().release(false)
+        {
+            state.started.notify_one();
+        }
     }
 }
 
@@ -311,8 +376,8 @@ fn start_forward(
         // The listener drops before the sender, so a closed signal means the
         // port is free.
         let listening = Listening { listener, _closed: closed_tx };
-        let closing = Arc::new(Mutex::new(Closing::default()));
-        let closing_state = closing.clone();
+        let sign_in = Arc::new(SignInState::default());
+        let state = finish.is_some().then(|| sign_in.clone());
         let accept = tokio::spawn(async move {
             if let Some(ready) = ready
                 && ready.await.is_err()
@@ -323,15 +388,14 @@ fn start_forward(
             let mut closing_at = None;
             loop {
                 tokio::select! {
-                    ended = streams.join_next(), if !streams.is_empty() => {
-                        if finish.is_some() && closing_at.is_none() && matches!(ended, Some(Ok(true))) {
-                            // While a request holds the forward, its own
-                            // callback is still to come.
-                            let mut state = closing_state.lock().unwrap_or_else(|e| e.into_inner());
-                            if state.holds == 0 {
-                                state.started = true;
-                                closing_at = Some(tokio::time::Instant::now() + grace);
-                            }
+                    _ = streams.join_next(), if !streams.is_empty() => {},
+                    // A wakeup only prompts a look at the state, which alone
+                    // says whether closing has started.
+                    () = async { state.as_ref().expect("checked by the guard").started.notified().await },
+                        if state.is_some() && closing_at.is_none() =>
+                    {
+                        if state.as_ref().is_some_and(|state| state.closing().started) {
+                            closing_at = Some(tokio::time::Instant::now() + grace);
                         }
                     },
                     _ = tokio::time::sleep_until(closing_at.unwrap_or_else(tokio::time::Instant::now)),
@@ -340,10 +404,16 @@ fn start_forward(
                         Ok((stream, _)) => {
                             let (c, srv, s, b) = (c.clone(), server.clone(), s.clone(), b.clone());
                             let epoch = if pin_streams { connection } else { c.connection() };
+                            let state = state.clone();
                             streams.spawn(async move {
                                 let carried = AtomicBool::new(false);
                                 let _ = relay(&c, epoch, &srv, &s, &b, stream, &carried).await;
-                                carried.into_inner()
+                                if carried.into_inner()
+                                    && let Some(state) = state
+                                    && state.closing().connection_ended()
+                                {
+                                    state.started.notify_one();
+                                }
                             });
                         }
                         // A connection that went away before it was accepted, an
@@ -365,7 +435,7 @@ fn start_forward(
                 let _ = finish.send(());
             }
         });
-        Ok(Forward { local, target, block, session, accept, activate, finished, closed, closing })
+        Ok(Forward { local, target, block, session, accept, activate, finished, closed, sign_in })
     }
 }
 
@@ -394,19 +464,25 @@ impl Forward {
     /// Whether a sign-in forward has served its callback and is about to
     /// stop listening, or already has.
     pub fn is_closing(&self) -> bool {
-        self.closing.lock().unwrap_or_else(|e| e.into_inner()).started
+        self.sign_in.closing().started
     }
 
-    /// Keeps a sign-in forward accepting until the hold drops: a connection
-    /// that ends meanwhile doesn't start its grace period. `None` once the
-    /// forward has begun to close, which no hold can undo.
+    /// Whether an approved request holds this sign-in forward open.
+    pub fn is_held(&self) -> bool {
+        self.sign_in.closing().holds > 0
+    }
+
+    /// Keeps a sign-in forward accepting until the hold ends: a connection
+    /// that ends meanwhile doesn't start its grace period unless the hold is
+    /// dropped without [`SignInHold::commit`]. `None` once the forward has
+    /// begun to close, which no hold can undo.
     pub fn hold_open(&self) -> Option<SignInHold> {
-        let mut state = self.closing.lock().unwrap_or_else(|e| e.into_inner());
-        if state.started {
+        let mut closing = self.sign_in.closing();
+        if closing.started {
             return None;
         }
-        state.holds += 1;
-        Some(SignInHold(self.closing.clone()))
+        closing.holds += 1;
+        Some(SignInHold(Some(self.sign_in.clone())))
     }
 
     /// Resolves once this forward no longer holds its local port.
@@ -1004,14 +1080,15 @@ mod tests {
             earlier_ws.send(Message::Close(None)).await.unwrap();
             assert!(timeout(grace * 2, &mut finished).await.is_err());
             assert!(!forward.is_closing());
-            drop(hold);
+            hold.commit();
 
             let mut callback = TcpStream::connect(forward.local).await.unwrap();
             let mut ws = data_peer(&data).await;
             send_up(&mut callback, &mut ws, b'G').await;
             send_down(&mut ws, &mut callback, b'H').await;
-            ws.send(Message::Close(None)).await.unwrap();
+            // The grace period can start as soon as the close frame is sent.
             let ended = Instant::now();
+            ws.send(Message::Close(None)).await.unwrap();
 
             // The page the callback leads to still loads during the grace
             // period, and the forward waits for it to finish.
@@ -1027,6 +1104,99 @@ mod tests {
             send_down(&mut success_ws, &mut success, b'T').await;
             success_ws.send(Message::Close(None)).await.unwrap();
             finished.await.unwrap();
+            drop(forward);
+            ctl.close();
+            control_peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn a_held_sign_in_forward_defers_what_ends_until_its_request_settles() {
+        let held = |ended_while_held: bool, committed: bool| {
+            let mut closing = Closing { holds: 1, ..Closing::default() };
+            if ended_while_held {
+                assert!(!closing.connection_ended(), "nothing closes while held");
+            }
+            let starts = closing.release(committed);
+            assert_eq!(starts, closing.started);
+            starts
+        };
+        assert!(held(true, false), "a request that fails leaves the earlier callback to close the forward");
+        assert!(!held(true, true), "a request that opened its link waits for its own callback");
+        assert!(!held(false, false));
+        assert!(!held(false, true));
+
+        let mut closing = Closing { holds: 2, ..Closing::default() };
+        assert!(!closing.connection_ended());
+        assert!(!closing.release(false), "another request still holds the forward");
+        assert!(closing.release(false));
+        assert!(!closing.connection_ended(), "closing starts only once");
+
+        let mut closing = Closing::default();
+        assert!(closing.connection_ended());
+        assert!(!closing.connection_ended());
+    }
+
+    #[tokio::test]
+    async fn a_held_sign_in_forward_closes_on_an_earlier_callback_only_if_its_request_fails() {
+        timeout(TEST_LIMIT, async {
+            let (ctl, control_peer) = control(2, true).await;
+            let data = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", data.local_addr().unwrap());
+            let port = free_port();
+            let prepared = prepare_sign_in(&ctl, ctl.connection(), [127, 0, 0, 1].into(), port, None).await.unwrap();
+            let deadline = Deadline::after(TEST_LIMIT, std::time::Instant::now());
+            let grace = Duration::from_millis(300);
+            let mut forward = start_forward(
+                &ctl,
+                ctl.connection(),
+                &endpoint,
+                SESSION,
+                ("127.0.0.1", port),
+                prepared.0,
+                Lifetime::SignIn(deadline, grace),
+            )
+            .await
+            .unwrap();
+            let mut finished = forward.take_finished().unwrap();
+            let callback = async |forward: &Forward, data: &TcpListener, byte: u8| {
+                let mut browser = TcpStream::connect(forward.local).await.unwrap();
+                let mut ws = data_peer(data).await;
+                send_up(&mut browser, &mut ws, byte).await;
+                send_down(&mut ws, &mut browser, byte).await;
+                ws.send(Message::Close(None)).await.unwrap();
+                let mut rest = Vec::new();
+                browser.read_to_end(&mut rest).await.unwrap();
+                // The connection's own task records its end, before the
+                // accept loop hears of it.
+                while !forward.sign_in.closing().deferred {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+
+            // An earlier callback ends while a request holds the forward, and
+            // the request hands its link to the desktop. However late the
+            // accept loop wakes, the forward keeps listening.
+            let hold = forward.hold_open().unwrap();
+            callback(&forward, &data, b'A').await;
+            hold.commit();
+            forward.sign_in.started.notify_one();
+            assert!(timeout(grace * 3, &mut finished).await.is_err());
+            assert!(!forward.is_closing());
+            assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err(), "the forward still listens");
+
+            // This time the request fails, so the callback that ended while
+            // it held the forward closes it.
+            let hold = forward.hold_open().unwrap();
+            callback(&forward, &data, b'B').await;
+            assert!(!forward.is_closing());
+            drop(hold);
+            assert!(forward.is_closing());
+            assert!(forward.hold_open().is_none());
+            finished.await.unwrap();
+            assert!(TcpStream::connect(forward.local).await.is_err(), "the port is free again");
             drop(forward);
             ctl.close();
             control_peer.await.unwrap();

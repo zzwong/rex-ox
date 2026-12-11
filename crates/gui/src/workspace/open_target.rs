@@ -545,12 +545,6 @@ impl OpenSource {
             // A block can close while discovery is in flight.
             (job, replaced, hold) = choose(cx, job)?;
         }
-        // The reused forward's limit restarts now, so it can't run out while
-        // the server takes the reply.
-        if let (Some(_), Job::Reuse { block, .. }) = (&hold, &job) {
-            let epoch = self.epoch;
-            this.update(cx, |ws, cx| ws.renew_sign_in(epoch, block, cx)).map_err(|_| SetupError::Stale)?;
-        }
         Ok(Setup { job, prepared, replaced, hold })
     }
 
@@ -621,7 +615,7 @@ impl OpenSource {
                 let open = OpenForward {
                     host: target,
                     port,
-                    kind: OpenKind::SignIn { bind, limit: 0 },
+                    kind: OpenKind::SignIn { bind, limit: 0, expired: false },
                     _attachment: attachment,
                 };
                 Ok(Ready::Forwarded(url, Box::new(Forward { tunnel: f, open: Some(open) })))
@@ -862,6 +856,7 @@ impl Workspace {
                     return;
                 }
             };
+            let mut hold = hold;
             let ready = open.source.prepare(job, prepared, &rt, &this, cx, permitted).await;
             let mut ready = Some(ready);
             let mut provisional = None;
@@ -923,15 +918,31 @@ impl Workspace {
                     // the new one; retiring it any earlier closed a working
                     // endpoint whenever discovery, the tunnel or the reply failed.
                     ws.retire_replaced_forward(open.source.epoch, replaced.as_deref());
+                    let reused = match &target {
+                        Ready::Reused(_, block) if hold.is_some() => Some(block.clone()),
+                        _ => None,
+                    };
                     ws.finish_open(target, cx);
+                    // The desktop has the link, so the forward now waits for
+                    // this request's callback, with a full time limit.
+                    if let (Some(hold), Some(block)) = (hold.take(), reused) {
+                        hold.commit();
+                        ws.renew_sign_in(open.source.epoch, &block, cx);
+                    }
                 } else if let Some(block) = provisional
                     && let Some(i) = ws.forwards.iter().position(|f| f.tunnel.block == block)
                 {
                     tunnel = Some(ws.forwards.remove(i).tunnel);
                 }
             });
-            // The browser has the link now, so its callback may close the forward.
-            drop(hold);
+            // A reuse that didn't reach the desktop leaves the forward as it
+            // would be without the request: a callback or the limit that
+            // ended meanwhile closes it.
+            if let Some(hold) = hold.take() {
+                drop(hold);
+                let epoch = open.source.epoch;
+                let _ = this.update(cx, |ws, cx| ws.retire_expired_sign_ins(epoch, cx));
+            }
             if let Some(Ready::Forwarded(_, forward)) = ready {
                 tunnel = Some(forward.tunnel);
             }
@@ -975,12 +986,32 @@ impl Workspace {
     /// Ends a sign-in forward; with `limit`, only if no later request
     /// restarted its time limit.
     fn retire_sign_in(&mut self, epoch: u64, block: &str, limit: Option<u64>, cx: &mut Context<Self>) {
-        let current = |f: &Forward| {
+        let Some(i) = self.forwards.iter().position(|f| {
             f.tunnel.block == block
                 && matches!(f.open.as_ref().map(|o| &o.kind),
                     Some(OpenKind::SignIn { limit: l, .. }) if limit.is_none_or(|limit| limit == *l))
+        }) else {
+            return;
         };
-        if let Some(i) = self.forwards.iter().position(current) {
+        // A request that holds the forward decides: it restarts the limit
+        // once its link reaches the desktop, or the forward closes then.
+        if limit.is_some() && self.forwards[i].tunnel.is_held() {
+            if let Some(OpenKind::SignIn { expired, .. }) = self.forwards[i].open.as_mut().map(|o| &mut o.kind) {
+                *expired = true;
+            }
+            return;
+        }
+        self.retire_forward(epoch, i);
+        cx.notify();
+    }
+
+    /// Closes the sign-in forwards whose limit ran out while a request that
+    /// has since failed held them.
+    fn retire_expired_sign_ins(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        while let Some(i) = self.forwards.iter().position(|f| {
+            !f.tunnel.is_held()
+                && matches!(f.open.as_ref().map(|o| &o.kind), Some(OpenKind::SignIn { expired: true, .. }))
+        }) {
             self.retire_forward(epoch, i);
             cx.notify();
         }
@@ -988,7 +1019,7 @@ impl Workspace {
 
     /// A request that reuses a sign-in forward gets the full time limit again.
     fn renew_sign_in(&mut self, epoch: u64, block: &str, cx: &mut Context<Self>) {
-        let Some(OpenKind::SignIn { limit, .. }) = self
+        let Some(OpenKind::SignIn { limit, expired, .. }) = self
             .forwards
             .iter_mut()
             .find(|f| f.tunnel.block == block)
@@ -997,6 +1028,7 @@ impl Workspace {
         else {
             return;
         };
+        *expired = false;
         *limit += 1;
         let limit = *limit;
         self.arm_sign_in_limit(epoch, block.to_owned(), limit, cx);

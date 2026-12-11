@@ -303,6 +303,13 @@ impl Fixture<'_> {
         self.rt.block_on(self.peer.send(Message::text(response.to_string()))).unwrap();
     }
 
+    /// Answers `rpc` with a refusal.
+    fn refuse(&mut self, rpc: &Value) {
+        let response = json!({"type": "response", "id": rpc["id"], "seq": 2,
+            "error": {"code": "forbidden", "message": "fixture refusal"}});
+        self.rt.block_on(self.peer.send(Message::text(response.to_string()))).unwrap();
+    }
+
     pub(crate) fn quiet(&mut self, handoffs: usize, forwards: usize) {
         assert_eq!(self.next(Duration::from_millis(60)), None, "no more calls expected");
         assert_eq!(self.opened().lines().count(), handoffs);
@@ -1154,5 +1161,57 @@ fn reusing_a_sign_in_forward_for_localhost_refuses_a_port_taken_on_ipv6() {
         assert_eq!(reply["payload"]["error"]["message"], message);
         f.answer(&reply, Value::Null);
         f.prompt_free_failure(&format!("Couldn't open the sign-in link: {message}"), 1, 1);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_reuse_leaves_an_earlier_callback_to_close_the_forward() {
+    let data = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    data.set_nonblocking(true).unwrap();
+    let address = format!("http://{}", data.local_addr().unwrap());
+    fixture("a_refused_reuse_leaves_an_earlier_callback_to_close_the_forward", &address, move |f| {
+        let port = free_port();
+        let url = f.open_sign_in(port);
+        f.approve_sign_in();
+        f.start_sign_in(port, "127.0.0.1", DIAL);
+        assert_eq!(f.wait_for_open().as_str(), url);
+        let data = f.data_listener(data);
+
+        // The first sign-in's callback ends while the reuse's reply is
+        // pending, and the server refuses the reply.
+        f.open_sign_in(port);
+        f.approve_sign_in();
+        let reply = f.reply(true);
+        f.callback(&data, port);
+        f.refuse(&reply);
+        let close = f.next(SIGN_IN_GRACE + Duration::from_secs(3)).expect("the forward closed");
+        assert_eq!(close["method"], "block.close");
+        assert_eq!(close["payload"], json!({"block_id": DIAL, "session_id": "fixture"}));
+        f.answer(&close, Value::Null);
+        f.quiet(1, 0);
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(), "the port is free again");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_reuse_leaves_the_forward_to_its_original_limit() {
+    fixture("a_refused_reuse_leaves_the_forward_to_its_original_limit", UNGRANTED, |f| {
+        let port = free_port();
+        let url = f.open_sign_in(port);
+        f.approve_sign_in();
+        f.start_sign_in(port, "127.0.0.1", DIAL);
+        assert_eq!(f.wait_for_open().as_str(), url);
+
+        // The first request's limit runs out while the reuse's reply is
+        // pending, and the server refuses the reply.
+        f.app.advance_clock(Duration::from_secs(9 * 60));
+        f.open_sign_in(port);
+        f.approve_sign_in();
+        let reply = f.reply(true);
+        f.app.advance_clock(Duration::from_secs(2 * 60));
+        f.quiet(1, 1);
+        f.refuse(&reply);
+        f.close_dial();
+        f.quiet(1, 0);
     });
 }
