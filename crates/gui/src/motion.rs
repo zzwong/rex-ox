@@ -1,9 +1,9 @@
 //! Every moving thing in the app goes through a spring from here, so motion
 //! has one character and one switch.
 
-use std::{process::Command, time::Instant};
+use std::time::Instant;
 
-use gpui_kit::{Bounds, Pixels, SpringConfig, SpringState, point, px, size};
+use gpui_kit::{App, Bounds, Pixels, SpringConfig, SpringState, point, px, size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
@@ -27,16 +27,13 @@ impl Style {
         }
     }
 
-    /// The system's own choice: GNOME's "reduce animations" switch turns
-    /// motion off where it exists; other desktops have no common switch.
-    pub fn system() -> Self {
-        let gnome =
-            Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "enable-animations"]).output();
-        match gnome {
-            Ok(out) if out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "false" => Self::Off,
-            _ => Self::Natural,
-        }
+    pub(crate) fn system(cx: &App) -> Self {
+        cx.try_global::<SystemMotion>().map_or(Self::Natural, |motion| motion.0)
     }
+}
+
+pub(crate) fn configured(setting: crate::settings::AnimationStyle, cx: &App) -> Style {
+    chosen(Style::system(cx), std::env::var("REX_GUI_MOTION").ok().as_deref(), setting)
 }
 
 /// The motion to use: the system's "no animations" always wins, then the

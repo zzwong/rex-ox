@@ -1,9 +1,9 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, AvailableSpace, Bounds, ContentMask, Div, Element, ElementId, HitboxBehavior, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful, StatefulInteractiveElement, Styled,
-    Window,
+    App, AvailableSpace, Bounds, ContentMask, Div, Element, ElementId, Global, HitboxBehavior, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful, StatefulInteractiveElement,
+    Styled, Window,
     base::{
         self, ReduceMotionPreference, Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode, ScrollbarMotion,
         set_reduce_motion_preference,
@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use crate::{
     motion, scrollbar_style,
+    settings::AnimationStyle,
     theme::{Theme, alpha},
 };
 
@@ -33,6 +34,7 @@ fn timing() -> ScrollbarMotion {
 /// behind it.
 pub(crate) fn install(cx: &mut App) {
     cx.observe_global::<base::Theme>(apply_timing).detach();
+    cx.observe_global::<motion::SystemMotion>(sync_motion).detach();
     cx.defer(apply_timing);
 }
 
@@ -44,18 +46,27 @@ fn apply_timing(cx: &mut App) {
     *scrollbar = scrollbar.clone().with_motion(timing());
 }
 
-/// Base fades scroll bars unless the app reduces motion, so it follows the
-/// app's own switch: with motion off a bar disappears without fading.
-pub(crate) fn follow_motion(style: motion::Style, cx: &mut App) {
-    if style == motion::Style::Off {
-        set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
-    } else {
-        // Returning to the system keeps the forced value until the system
-        // reports one, which on Linux needs the portal's reduced-motion key.
-        // Allow first, so a desktop without it does not stay reduced.
-        set_reduce_motion_preference(ReduceMotionPreference::Allow, cx);
-        set_reduce_motion_preference(ReduceMotionPreference::System, cx);
+struct MotionSetting(AnimationStyle);
+
+impl Global for MotionSetting {}
+
+pub(crate) fn follow_motion(setting: AnimationStyle, cx: &mut App) {
+    cx.set_global(MotionSetting(setting));
+    sync_motion(cx);
+}
+
+fn sync_motion(cx: &mut App) {
+    if let Some(setting) = cx.try_global::<MotionSetting>() {
+        apply_motion(motion::configured(setting.0, cx), cx);
     }
+}
+
+fn apply_motion(style: motion::Style, cx: &mut App) {
+    // Rex Ox already resolved the desktop preference. A separate portal
+    // reading in Base must not override that result.
+    let preference =
+        if style == motion::Style::Off { ReduceMotionPreference::Reduce } else { ReduceMotionPreference::Allow };
+    set_reduce_motion_preference(preference, cx);
 }
 
 #[track_caller]
@@ -258,20 +269,30 @@ impl RenderOnce for ScrollRegion {
 mod tests {
     use gpui_kit::TestApp;
 
-    use super::follow_motion;
-    use crate::motion::Style;
+    use super::{follow_motion, install};
+    use crate::{
+        motion::{Style, SystemMotion},
+        settings::AnimationStyle,
+        workspace::tests::test_workspace_child,
+    };
 
     #[test]
-    fn turning_motion_back_on_without_a_system_reading_allows_motion() {
+    fn app_scrollbars_follow_the_desktop_without_a_workspace() {
+        if !test_workspace_child(module_path!(), "app_scrollbars_follow_the_desktop_without_a_workspace", |child, _| {
+            child.env_remove("REX_GUI_MOTION");
+        }) {
+            return;
+        }
+
         let mut app = TestApp::new();
         app.update(|cx| {
             gpui_kit::init(cx);
-            follow_motion(Style::Off, cx);
-            assert!(cx.reduce_motion());
-            follow_motion(Style::Natural, cx);
-            assert!(!cx.reduce_motion(), "a stale forced value must not keep motion reduced");
-            follow_motion(Style::Off, cx);
-            assert!(cx.reduce_motion());
+            install(cx);
+            follow_motion(AnimationStyle::Natural, cx);
         });
+        for (system, reduced) in [(Style::Natural, false), (Style::Off, true), (Style::Natural, false)] {
+            app.update(|cx| cx.set_global(SystemMotion(system)));
+            app.read(|cx| assert_eq!(cx.reduce_motion(), reduced, "system motion: {system:?}"));
+        }
     }
 }

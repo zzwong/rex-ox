@@ -397,7 +397,7 @@ impl SettingsWindow {
         let mut previous = crate::desktop_theme::snapshot();
         let subs = vec![
             cx.observe_global::<crate::motion::SystemMotion>(|sw, cx| {
-                sw.system_motion = cx.global::<crate::motion::SystemMotion>().0;
+                sw.system_motion = crate::motion::Style::system(cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::desktop_theme::DesktopTheme>(move |sw, cx| {
@@ -576,9 +576,7 @@ impl SettingsWindow {
             landing: SearchLanding::default(),
             page_heading: cx.focus_handle(),
             search_scroll_pending: false,
-            system_motion: cx
-                .try_global::<crate::motion::SystemMotion>()
-                .map_or_else(crate::motion::Style::system, |motion| motion.0),
+            system_motion: crate::motion::Style::system(cx),
             detail_scrolls,
             detail_tab_reveal: None,
             search_results_anchor,
@@ -1117,7 +1115,7 @@ impl SettingsWindow {
         let motion_changed = next.animation_style != self.data.animation_style;
         let prev_hosts = std::mem::replace(&mut self.data, next).remote_hosts;
         if motion_changed {
-            crate::scrollbars::follow_motion(self.search_motion(), cx);
+            crate::scrollbars::follow_motion(self.data.animation_style, cx);
         }
         self.theme = next_theme;
         if component_theme_changed {

@@ -20,6 +20,7 @@ mod commands;
 mod contextmenu;
 mod contrast;
 mod copy_keys;
+mod desktop_a11y;
 mod desktop_text;
 mod desktop_theme;
 mod diagnostics;
@@ -35,6 +36,7 @@ mod fuzzy;
 mod ghostty_config;
 mod global_shortcut;
 mod glyphs;
+mod gsettings;
 mod header;
 mod hints;
 mod history;
@@ -297,7 +299,7 @@ fn main() -> Result<ExitCode> {
         scrollbars::install(cx);
         in_app_restart.install(repeatable, cx);
         desktop_theme.install(cx);
-        desktop_text::install_motion(&handle, cx);
+        desktop_a11y::install(&handle, cx);
         workspace::install_pane_clipboard(pane_clipboard, cx);
         workspace::bind_keys(cx);
         // The SSH Agent palette may open before the first frame; find the
@@ -308,11 +310,7 @@ fn main() -> Result<ExitCode> {
         }
         let initial_settings = settings::Settings::load();
         if let Some(section) = settings_section {
-            let env = std::env::var("REX_GUI_MOTION").ok();
-            scrollbars::follow_motion(
-                motion::chosen(motion::Style::system(), env.as_deref(), initial_settings.animation_style),
-                cx,
-            );
+            scrollbars::follow_motion(initial_settings.animation_style, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
