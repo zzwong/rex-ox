@@ -914,26 +914,31 @@ fn glyph(g: Glyph, lit: bool, theme: &Theme) -> impl IntoElement {
 fn highlighted(title: &str, m: &Match, theme: &Theme, lit: bool) -> impl IntoElement {
     let base = if lit { theme.on_accent() } else { color(theme.text) };
     let hit_color = if lit { theme.on_accent() } else { color(theme.accent) };
-    let hit = HighlightStyle { color: Some(hit_color), font_weight: Some(FontWeight::BOLD), ..Default::default() };
     let mut ranges: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
-    for (i, (start, ch)) in title.char_indices().enumerate() {
-        if !m.positions.contains(&i) {
-            continue;
+    let weight = if m.positions.is_empty() {
+        FontWeight::MEDIUM
+    } else {
+        let hit = HighlightStyle { color: Some(hit_color), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        let plain = HighlightStyle { font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+        for (i, (start, ch)) in title.char_indices().enumerate() {
+            let style = if m.positions.contains(&i) { hit } else { plain };
+            let end = start + ch.len_utf8();
+            if let Some((range, previous)) = ranges.last_mut()
+                && *previous == style
+            {
+                range.end = end;
+            } else {
+                ranges.push((start..end, style));
+            }
         }
-        let end = start + ch.len_utf8();
-        if let Some((range, _)) = ranges.last_mut()
-            && range.end == start
-        {
-            range.end = end;
-        } else {
-            ranges.push((start..end, hit));
-        }
-    }
+        // The truncator budgets with the base font. Account for wider bold glyphs so they don't clip the ellipsis.
+        FontWeight::BOLD
+    };
     // Shape one line so the ellipsis applies to the title, not to each highlighted run.
     div()
         .min_w_0()
         .truncate()
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(weight)
         .text_color(base)
         .child(StyledText::new(title.to_owned()).with_highlights(ranges))
 }
