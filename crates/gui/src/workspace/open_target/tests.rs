@@ -940,7 +940,17 @@ fn another_local_socket_opens_a_sign_in_link_without_a_forward() {
 
 /// Answers the data stream of one forwarded connection: reads the request
 /// and sends back `response`.
-async fn serve_data(data: tokio::net::TcpListener, response: &'static [u8]) -> Vec<u8> {
+async fn serve_data(data: &tokio::net::TcpListener, response: &'static [u8]) -> Vec<u8> {
+    let (mut ws, request) = data_request(data).await;
+    ws.send(Message::binary(response.to_vec())).await.unwrap();
+    ws.send(Message::Close(None)).await.unwrap();
+    request
+}
+
+type DataStream = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+/// Accepts the data stream of one forwarded connection and reads its request.
+async fn data_request(data: &tokio::net::TcpListener) -> (DataStream, Vec<u8>) {
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
     let (stream, _) = data.accept().await.unwrap();
     #[allow(clippy::result_large_err)]
@@ -958,9 +968,36 @@ async fn serve_data(data: tokio::net::TcpListener, response: &'static [u8]) -> V
         Message::Binary(bytes) => bytes.to_vec(),
         other => panic!("expected the request, got {other:?}"),
     };
-    ws.send(Message::binary(response.to_vec())).await.unwrap();
-    ws.send(Message::Close(None)).await.unwrap();
-    request
+    (ws, request)
+}
+
+/// Sends `request` through the forward on `port` and reads the whole reply.
+async fn browse(port: u16, request: &'static [u8]) -> Vec<u8> {
+    use tokio::io::AsyncReadExt as _;
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tcp.write_all(request).await.unwrap();
+    let mut page = Vec::new();
+    tcp.read_to_end(&mut page).await.unwrap();
+    page
+}
+
+impl Fixture<'_> {
+    /// Carries one callback through the sign-in forward on `port`.
+    fn callback(&mut self, data: &std::sync::Arc<tokio::net::TcpListener>, port: u16) {
+        let data = data.clone();
+        let server = self.rt.spawn(async move { serve_data(&data, b"HTTP/1.0 200 OK\r\n\r\nsigned in").await });
+        let browser = self.rt.spawn(browse(port, b"GET /callback?code=fixture HTTP/1.0\r\n\r\n"));
+        let connect = self.receive("data.connect");
+        assert_eq!(connect["payload"]["block_id"], DIAL);
+        self.answer(&connect, json!({"ticket": "AAAAAAAAAAAAAAAAAAAAAA"}));
+        assert_eq!(self.rt.block_on(browser).unwrap(), b"HTTP/1.0 200 OK\r\n\r\nsigned in");
+        assert_eq!(self.rt.block_on(server).unwrap(), b"GET /callback?code=fixture HTTP/1.0\r\n\r\n");
+    }
+
+    fn data_listener(&self, data: std::net::TcpListener) -> std::sync::Arc<tokio::net::TcpListener> {
+        let _runtime = self.rt.enter();
+        std::sync::Arc::new(tokio::net::TcpListener::from_std(data).unwrap())
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -976,31 +1013,78 @@ fn a_sign_in_forward_closes_itself_after_the_callback() {
         assert_eq!(f.wait_for_open().as_str(), url);
         f.quiet(1, 1);
 
-        let data = {
-            let _runtime = f.rt.enter();
-            tokio::net::TcpListener::from_std(data).unwrap()
-        };
-        let server = f.rt.spawn(serve_data(data, b"HTTP/1.0 200 OK\r\n\r\nsigned in"));
-        let browser = f.rt.spawn(async move {
-            use tokio::io::AsyncReadExt as _;
-            let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-            tcp.write_all(b"GET /callback?code=fixture HTTP/1.0\r\n\r\n").await.unwrap();
-            let mut page = Vec::new();
-            tcp.read_to_end(&mut page).await.unwrap();
-            page
-        });
-        let connect = f.receive("data.connect");
-        assert_eq!(connect["payload"]["block_id"], DIAL);
-        f.answer(&connect, json!({"ticket": "AAAAAAAAAAAAAAAAAAAAAA"}));
-        assert_eq!(f.rt.block_on(browser).unwrap(), b"HTTP/1.0 200 OK\r\n\r\nsigned in");
-        assert_eq!(f.rt.block_on(server).unwrap(), b"GET /callback?code=fixture HTTP/1.0\r\n\r\n");
+        let data = f.data_listener(data);
+        f.callback(&data, port);
+        let served = std::time::Instant::now();
 
         // The forward closes on its own once its grace period has passed.
-        let close = f.next(tunnel::SIGN_IN_GRACE + Duration::from_secs(3)).expect("the forward closed");
+        let close = f.next(SIGN_IN_GRACE + Duration::from_secs(3)).expect("the forward closed");
+        assert!(served.elapsed() >= SIGN_IN_GRACE, "the forward stayed open for its grace period");
         assert_eq!(close["method"], "block.close");
         assert_eq!(close["payload"], json!({"block_id": DIAL, "session_id": "fixture"}));
         f.answer(&close, Value::Null);
         f.quiet(1, 0);
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the port is free again");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_sign_in_forward_that_served_its_callback_is_replaced_not_reused() {
+    let data = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    data.set_nonblocking(true).unwrap();
+    let address = format!("http://{}", data.local_addr().unwrap());
+    fixture("a_sign_in_forward_that_served_its_callback_is_replaced_not_reused", &address, move |f| {
+        let port = free_port();
+        let url = f.open_sign_in(port);
+        f.approve_sign_in();
+        f.start_sign_in(port, "127.0.0.1", DIAL);
+        assert_eq!(f.wait_for_open().as_str(), url);
+        let data = f.data_listener(data);
+        f.callback(&data, port);
+
+        // The page after the callback keeps its connection open, as a
+        // keep-alive server would, so the forward stops listening at the end
+        // of its grace period but stays until that connection ends.
+        let (hold, held) = tokio::sync::oneshot::channel::<()>();
+        let page = {
+            let data = data.clone();
+            f.rt.spawn(async move {
+                let (mut ws, request) = data_request(&data).await;
+                ws.send(Message::binary(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone".to_vec())).await.unwrap();
+                let _ = held.await;
+                request
+            })
+        };
+        let browser = f.rt.spawn(async move {
+            use tokio::io::AsyncReadExt as _;
+            let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            tcp.write_all(b"GET /done HTTP/1.1\r\n\r\n").await.unwrap();
+            let mut page = vec![0; 42];
+            tcp.read_exact(&mut page).await.unwrap();
+            tcp
+        });
+        let connect = f.receive("data.connect");
+        f.answer(&connect, json!({"ticket": "AAAAAAAAAAAAAAAAAAAAAA"}));
+        let _open_page = f.rt.block_on(browser).unwrap();
+        let released = f.update(|ws, _, _| ws.forwards[0].tunnel.port_released());
+        f.rt.block_on(async { timeout(SIGN_IN_GRACE + Duration::from_secs(3), released).await })
+            .expect("the grace period ended");
+        f.quiet(1, 1);
+
+        // Another sign-in for the same port and program gets a new forward
+        // that listens, not the one that no longer does.
+        f.open_sign_in(port);
+        f.approve_sign_in();
+        f.close_dial();
+        f.start_sign_in(port, "127.0.0.1", DIAL_2);
+        f.wait_for_handoff(1);
+        f.quiet(2, 1);
+        f.update(|ws, _, _| {
+            assert_eq!(ws.forwards[0].tunnel.block, DIAL_2);
+            assert!(!ws.forwards[0].tunnel.is_closing());
+        });
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err(), "the new forward listens on the port");
+        let _ = hold.send(());
+        assert_eq!(f.rt.block_on(page).unwrap(), b"GET /done HTTP/1.1\r\n\r\n");
     });
 }

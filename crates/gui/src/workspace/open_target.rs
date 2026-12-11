@@ -42,6 +42,12 @@ const MAX_URL_BYTES: usize = 16 * 1024;
 const TERMINAL_FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a sign-in forward waits for the browser's callback.
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// How long a sign-in forward keeps accepting after its callback. Tests use
+/// a shorter one; `rex_core::tunnel`'s tests check the full rule.
+#[cfg(not(test))]
+const SIGN_IN_GRACE: Duration = tunnel::SIGN_IN_GRACE;
+#[cfg(test)]
+const SIGN_IN_GRACE: Duration = Duration::from_millis(300);
 /// How long a replaced sign-in forward may take to free its port.
 const PORT_RELEASE_LIMIT: Duration = Duration::from_secs(2);
 const NO_FORWARD_SLOT: &str = "Stop a port forward before opening another.";
@@ -594,7 +600,7 @@ impl OpenSource {
                     &self.session,
                     (&target, port),
                     prepared.context("the local forward is not ready")?,
-                    self.deadline,
+                    (self.deadline, SIGN_IN_GRACE),
                 );
                 let f = rt.spawn(started).await??;
                 let attachment = {
@@ -1027,11 +1033,13 @@ impl Workspace {
                         forwarded_url(url, name, f.tunnel.local.port()).map_err(SetupError::Failed)?
                     }
                     (Job::SignIn { url, target, bind, .. }, OpenKind::SignIn { bind: held, .. })
-                        if (target.as_str(), bind) == (open.host.as_str(), *held) =>
+                        if (target.as_str(), bind) == (open.host.as_str(), *held) && !f.tunnel.is_closing() =>
                     {
                         url
                     }
-                    // The program listens elsewhere now, so the port gets a new forward.
+                    // The program listens elsewhere now, or the forward has
+                    // served its callback and is giving up the port, so the
+                    // port gets a new forward.
                     (job @ Job::SignIn { .. }, OpenKind::SignIn { .. }) => return Ok((job, Some(block))),
                     _ => unreachable!("a slot is reused only by a forward of its own kind"),
                 };

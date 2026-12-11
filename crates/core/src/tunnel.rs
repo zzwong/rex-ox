@@ -11,7 +11,10 @@
 use std::{
     io,
     net::{IpAddr, SocketAddr},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -95,6 +98,7 @@ pub struct Forward {
     activate: Option<oneshot::Sender<()>>,
     finished: Option<oneshot::Receiver<()>>,
     closed: watch::Receiver<()>,
+    closing: Arc<AtomicBool>,
 }
 
 /// Starts forwarding `local_port` here (0 or a taken port picks a free one)
@@ -190,8 +194,8 @@ pub async fn prepare_sign_in(
 
 /// Queues a sign-in forward on the originating connection, before its
 /// deadline. Once a connection that carried a request has ended, it accepts
-/// for [`SIGN_IN_GRACE`] more, stops listening and lets its connections
-/// finish; [`Forward::take_finished`] then reports that.
+/// for `grace` more ([`SIGN_IN_GRACE`] outside tests), stops listening and
+/// lets its connections finish; [`Forward::take_finished`] then reports that.
 pub fn start_sign_in(
     ctl: &Control,
     connection: u64,
@@ -199,9 +203,9 @@ pub fn start_sign_in(
     session: &str,
     target: (&str, u16),
     prepared: PreparedOpen,
-    deadline: Deadline,
+    (deadline, grace): (Deadline, Duration),
 ) -> impl Future<Output = Result<Forward>> + Send + use<> {
-    start_forward(ctl, connection, server, session, target, prepared.0, Lifetime::SignIn(deadline, SIGN_IN_GRACE))
+    start_forward(ctl, connection, server, session, target, prepared.0, Lifetime::SignIn(deadline, grace))
 }
 
 #[derive(Clone, Copy)]
@@ -282,6 +286,8 @@ fn start_forward(
         // The listener drops before the sender, so a closed signal means the
         // port is free.
         let listening = Listening { listener, _closed: closed_tx };
+        let closing = Arc::new(AtomicBool::new(false));
+        let closing_flag = closing.clone();
         let accept = tokio::spawn(async move {
             if let Some(ready) = ready
                 && ready.await.is_err()
@@ -295,6 +301,7 @@ fn start_forward(
                     ended = streams.join_next(), if !streams.is_empty() => {
                         if finish.is_some() && closing_at.is_none() && matches!(ended, Some(Ok(true))) {
                             closing_at = Some(tokio::time::Instant::now() + grace);
+                            closing_flag.store(true, Ordering::Relaxed);
                         }
                     },
                     _ = tokio::time::sleep_until(closing_at.unwrap_or_else(tokio::time::Instant::now)),
@@ -328,7 +335,7 @@ fn start_forward(
                 let _ = finish.send(());
             }
         });
-        Ok(Forward { local, target, block, session, accept, activate, finished, closed })
+        Ok(Forward { local, target, block, session, accept, activate, finished, closed, closing })
     }
 }
 
@@ -352,6 +359,12 @@ impl Forward {
     /// own. Dropped unresolved when the forward is stopped.
     pub fn take_finished(&mut self) -> Option<oneshot::Receiver<()>> {
         self.finished.take()
+    }
+
+    /// Whether a sign-in forward has served its callback and is about to
+    /// stop listening, or already has.
+    pub fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
     }
 
     /// Resolves once this forward no longer holds its local port.
@@ -931,6 +944,7 @@ mod tests {
             .unwrap();
             let mut finished = forward.take_finished().expect("a sign-in forward reports when it finishes");
             let released = forward.port_released();
+            assert!(!forward.is_closing());
 
             // A preconnect that sends nothing leaves the forward listening.
             drop(TcpStream::connect(forward.local).await.unwrap());
@@ -952,6 +966,7 @@ mod tests {
             let mut success_ws = data_peer(&data).await;
             send_up(&mut success, &mut success_ws, b'S').await;
             released.await;
+            assert!(forward.is_closing(), "a forward that served its callback is closing");
             assert!(ended.elapsed() >= grace, "the port stayed open for the grace period");
             assert!(TcpStream::connect(forward.local).await.is_err(), "the port is free again");
             assert!(timeout(Duration::from_millis(100), &mut finished).await.is_err(), "a connection is still open");

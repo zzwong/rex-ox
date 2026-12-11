@@ -1086,7 +1086,7 @@ so the client decides when to close the forward.
 network, when `forward` has `address` and one decoded query value of the
 link is a loopback URL on `forward.port`. It listens on that URL's loopback
 address. For `localhost` it listens on `127.0.0.1` and refuses the port if
-`::1` holds it too. Its dial block connects to `address`, which must be a
+`::1` holds it. Its dial block connects to `address`, which must be a
 loopback or unspecified address; `host`, when present, must be `localhost`
 or a loopback address. Unspecified addresses, including IPv4-mapped ones,
 dial loopback. The link opens unchanged after a prompt, even for an allowed
