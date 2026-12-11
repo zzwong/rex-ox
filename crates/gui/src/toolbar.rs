@@ -758,6 +758,16 @@ impl Workspace {
         self.toolbar.pane_drop.hit(at)
     }
 
+    /// A sidebar row takes a dragged pane like its tab's pill in the strip.
+    pub(crate) fn watch_pane_drop_row<T: ParentElement>(&self, row: T, tab: String) -> T {
+        self.toolbar.pane_drop.watch(row, DropPart::Row(tab))
+    }
+
+    /// Paints after the sidebar's rows, so the outline is on top of them.
+    pub(crate) fn pane_drop_row_preview(&self, accent: u32, cx: &Context<Self>) -> impl IntoElement + use<> {
+        pane_drop::preview(accent, cx)
+    }
+
     /// Start with no targets, including on frames where the toolbar is hidden.
     pub(crate) fn pane_drop_geometry_start(&self) -> impl IntoElement + use<> {
         self.toolbar.pane_drop.frame_start()

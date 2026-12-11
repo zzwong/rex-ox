@@ -354,6 +354,7 @@ impl Workspace {
 
         // The eye swaps the session list for the Activity list in place.
         let activity_open = self.activity_sidebar;
+        let pane_drag = self.pane_drag_captures_pointer();
         let tab_shortcuts = if activity_open { Default::default() } else { self.tab_shortcut_hints(window, cx) };
         let mut groups = if activity_open { Vec::new() } else { self.sidebar_groups() };
         let multi_host = groups.len() > 1;
@@ -927,6 +928,7 @@ impl Workspace {
                                     }),
                                 )
                                 .child(control)
+                                .when(pane_drag, |d| self.watch_pane_drop_row(d, wid.clone()))
                                 .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
                                     if ws.tab_reorder.suppress_click(ev) {
                                         return;
@@ -1233,6 +1235,7 @@ impl Workspace {
                     )),
             )
             .when(!activity_open, |d| d.child(bottom_row))
+            .when(pane_drag && !activity_open, |d| d.child(self.pane_drop_row_preview(theme.accent, cx)))
             .children(
                 (in_sidebar && self.sidebar_open && self.sidebar.settled())
                     .then(|| sidebar_resize::handle(self.settings.toolbar_layout, viewport, cx)),

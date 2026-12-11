@@ -538,11 +538,12 @@ dragging focuses the pane.
 
 Within the same session, you can also drag a pane to another tab:
 
-- Hold over another tab in the tab strip for 600 ms to switch to it, then
-  split beside a tile there. Hover switching isn't available while a tab or
-  pane is shown in its own window.
-- Drop directly onto another tab in the tab strip to place the pane beside
-  that tab's layout.
+- Hold over another tab in the tab strip, or its row in the sidebar, for
+  600 ms to switch to it, then split beside a tile there. Hover switching
+  isn't available while a tab or pane is shown in its own window.
+- Drop directly onto another tab in the tab strip, or onto its row in the
+  sidebar, to place the pane beside that tab's layout. Empty space in the
+  sidebar is not a drop target.
 - Release over the session label or the empty space after the tabs in the
   tab strip to move the pane into a new tab.
 
