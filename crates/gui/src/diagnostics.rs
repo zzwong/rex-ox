@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(
             report(Some(version())).version_info(),
             format!(
-                "rex-gui {}, API r20–r39\nRex 0.1.0-snapshot.2683 (API r25, linux_amd64, 8d13911)",
+                "rex-gui {}, API r20–r41\nRex 0.1.0-snapshot.2683 (API r25, linux_amd64, 8d13911)",
                 rex_core::build_version!()
             )
         );
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(
             r.version_info(),
             format!(
-                "rex-gui {}, API r20–r39\nRex 1.0.1 (API r31, linux_amd64, fd6318a)\n\
+                "rex-gui {}, API r20–r41\nRex 1.0.1 (API r31, linux_amd64, fd6318a)\n\
                  Negotiated API r31 (server supports r0–r31)",
                 rex_core::build_version!()
             )
@@ -342,7 +342,7 @@ mod tests {
         let text = r.debug_info();
         assert_eq!(
             text,
-            "rex-gui 0.1.3 (ed2312c), API r20–r39\n\
+            "rex-gui 0.1.3 (ed2312c), API r20–r41\n\
              Rex 0.1.0-snapshot.2683 (API r25, linux_amd64, 8d13911)\n\
              Negotiated API r20 (server supports r0–r25)\n\
              Endpoint: This Computer (Unix socket)\n\

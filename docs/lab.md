@@ -102,20 +102,32 @@ upload the fixture or substitute another build if verification fails.
 | `arm64` | `8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea` | `cfaf772e5aeb287a3ed871efe7cdea42ef73829888110de8047df97567486535` |
 
 For **exact-pin qualification**, use stable 1.0.1 (r28 through r31),
-1.0.2-snapshot.3099 (r32 through r39), preview.25 (r24), snapshot.2683 (r25
-and the r20 floor), and snapshot.2742 (r26 and r27). Run stable without a
-cap to check the default r31 selection, snapshot.3099 without a cap to check
-its r39 selection, and snapshot.2742 without a cap to check its r27
-selection. Use explicit caps for the lower pins on those builds, including
-r30 on stable. See [Rex API compatibility](rex-api-compatibility.md) for
-what those checks cover.
+1.0.2-snapshot.3099 (r32 through r39), 1.0.2-snapshot.3126 (r40),
+1.0.2-preview.3 and 1.0.2-snapshot.3133 (r41), preview.25 (r24),
+snapshot.2683 (r25 and the r20 floor), and snapshot.2742 (r26 and r27). Run
+stable without a cap to check the default r31 selection, snapshot.3126
+without a cap to check its r40 selection, preview.3 and snapshot.3133
+without a cap to check their r41 selection, and snapshot.2742 without a cap
+to check its r27 selection. Use explicit caps for the lower pins on those
+builds, including r30 on stable. See
+[Rex API compatibility](rex-api-compatibility.md) for what those checks
+cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
 `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f`.
-The [startup qualification fixture table](#qualify-persistent-local-server-startup)
+The table below records the Linux x86-64 GNU executables for the r40 and
+r41 pins, and the
+[startup qualification fixture table](#qualify-persistent-local-server-startup)
 records the other pins. If you cannot obtain and verify an exact build, skip
 and report the pinned checks that need it. Do not substitute a current channel
 build and report it as qualification.
+
+| Build | Commit | API | Executable SHA-256 |
+| --- | --- | ---: | --- |
+| `1.0.2-snapshot.3126` | `f6d2c5e3` | 40 | `1d5269661f2ecb7a9734a77afadc85280f4c180ccb5cb4d635a71a51d0fd9030` |
+| `1.0.2-preview.3` | `b74a3a36` | 41 | `ef49413cb0a470889ddb3f86c84c966591193909f966046f9fafa1a0e92593bf` |
+| `1.0.2-snapshot.3133` | `b745aef6` | 41 | `6ce06cc3d56dc4d03d42f036b3ebe806063ae685c5d192124c0abf9111398f8f` |
+
 For matrix commands below, set `REX_FIXTURES` to a directory you choose and
 put the verified executables in these version-named subdirectories:
 
@@ -131,7 +143,10 @@ $REX_FIXTURES/
   0.1.0-snapshot.2742/rex
   0.1.0-snapshot.2819/rex    # optional, see below
   1.0.2-preview.2/rex
+  1.0.2-preview.3/rex
   1.0.2-snapshot.3099/rex
+  1.0.2-snapshot.3126/rex
+  1.0.2-snapshot.3133/rex
 ```
 
 Some checks below also use snapshot.2819 (r30) with the client pinned to r20,
@@ -179,7 +194,7 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values below r20, and the client ignores values above r39.
+the kit rejects values below r20, and the client ignores values above r41.
 A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
 
@@ -507,6 +522,8 @@ tools/lab/addressed_key_probe.py keys-r24 --rex "$REX_FIXTURES/0.1.0-preview.25/
 tools/lab/addressed_key_probe.py keys-r30 --rex "$REX_FIXTURES/1.0.1/rex" --revision 30
 tools/lab/addressed_key_probe.py keys-r31 --rex "$REX_FIXTURES/1.0.1/rex" --revision 31
 tools/lab/addressed_key_probe.py keys-r39 --rex "$REX_FIXTURES/1.0.2-snapshot.3099/rex" --revision 39
+tools/lab/addressed_key_probe.py keys-r40 --rex "$REX_FIXTURES/1.0.2-snapshot.3126/rex" --revision 40
+tools/lab/addressed_key_probe.py keys-r41 --rex "$REX_FIXTURES/1.0.2-preview.3/rex" --revision 41
 ```
 
 With tab D active and tiled pane A focused, the writer sends `client.key`
@@ -614,8 +631,8 @@ tools/lab/ownership_gui.py close-gui-block-r24 --bin target/debug/rex-gui \
 
 Use both display backends (`x11` and `gnome`) and the same four API pins
 as the headless probe. Also run against stable Rex Server 1.0.1 with
-`--revision 31`. The driver pins both GUIs below r39 and leaves them
-uncapped at r39. It checks the revision in each workspace's WELCOME and
+`--revision 31`. The driver passes `--revision` to both GUIs as their API
+cap. It checks the revision in each workspace's WELCOME and
 fails a close whose Undo Close argument does not match that revision.
 
 Two independent GUI processes directly attach to the sole-tab session.

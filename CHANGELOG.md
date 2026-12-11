@@ -17,6 +17,7 @@ development before that launch.
 ### Changed
 
 - Set **Content opacity** and **Surface opacity** independently for inactive panes in **Settings > Interface > Customize panes > Inactive Panes**. Existing fade settings migrate with their appearance, and the Mac opacity and trackpad gesture action names work on Linux.
+- Both clients now offer Rex API revisions r20 to r41, up from r20 to r39. With Rex 1.0.2-preview.3 and 1.0.2-snapshot.3133 they use r41, and with 1.0.2-snapshot.3126 they use r40. Stable Rex Server 1.0.1 still uses r31. **Copy Version Info** shows "API r20–r41".
 - `scripts/install-local.sh --status` and `python3 scripts/release_ownership.py` are removed. **About Rex Ox** shows how the running copy was installed. When a file the source installer does not own blocks the install, the installer names the file instead of printing package update advice or commands to move files aside.
 - **About Rex Ox** follows the Mac app's About window: the version and Rex Server version under the icon, a **What's new** link, and one update card with a short title, the next step as a button at its right, and the reason under **Restart Rex Ox** when it is unavailable. The window takes its content's height. The commit and API revisions are no longer shown; **Copy Version Info** and **Copy Debug Info** still include them. The **Project changelog** link in About and **Settings** is now **What's new**.
 - The Nix recipe packages Rex Ox 1.3.1.

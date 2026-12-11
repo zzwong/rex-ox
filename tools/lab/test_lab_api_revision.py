@@ -35,8 +35,8 @@ class RevisionChoiceTests(unittest.TestCase):
             with self.subTest(frontend=name):
                 action = self.revision_action(name)
                 self.assertEqual(tuple(action.choices), tuple(range(API_MIN_REVISION, API_MAX_REVISION + 1)))
-                self.assertIn(39, action.choices)
-                self.assertNotIn(40, action.choices)
+                self.assertIn(41, action.choices)
+                self.assertNotIn(42, action.choices)
 
     def test_hardware_help_shows_the_qualified_range(self):
         self.assertEqual(self.revision_action("run").metavar, f"{API_MIN_REVISION}..{API_MAX_REVISION}")

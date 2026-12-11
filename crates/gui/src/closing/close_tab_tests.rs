@@ -337,7 +337,7 @@ async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target:
 
 #[tokio::test]
 async fn keep_session_preserves_late_peer_work_that_close_session_can_remove() {
-    for revision in [20, 31, 32, 33, 39] {
+    for revision in [20, 31, 32, 33, 39, 40, 41] {
         for change in [PeerChange::LateTab, PeerChange::LateDetachedPane] {
             for policy in [LastTabClosing::KeepSession, LastTabClosing::CloseSession] {
                 close_across_peer_change(revision, policy, CloseTarget::Tab, change).await;
@@ -348,7 +348,7 @@ async fn keep_session_preserves_late_peer_work_that_close_session_can_remove() {
 
 #[tokio::test]
 async fn keep_session_leaves_an_empty_session_after_tab_and_pane_closes() {
-    for revision in [20, 31, 32, 33, 39] {
+    for revision in [20, 31, 32, 33, 39, 40, 41] {
         for target in [CloseTarget::Tab, CloseTarget::Pane] {
             close_across_peer_change(revision, LastTabClosing::KeepSession, target, PeerChange::None).await;
         }
