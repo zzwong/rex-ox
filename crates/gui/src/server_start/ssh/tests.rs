@@ -235,6 +235,9 @@ fn the_start_reports_what_the_host_did() {
     assert_eq!(ok("Welcome\nlaunched=1796900000\nexit=0\n"), Ok(Launched { at: 1796900000 }));
     assert_eq!(ok("launched=1796900000\nexit=255\n"), Err(Failure::Exit(Some(255))));
     assert_eq!(ok("launched=1796900000\n"), Err(Failure::Exit(None)));
+    // The connection dropped after the launch: ssh's failure, not a signal.
+    let dropped = "ssh: Connection to build-01.example.invalid closed by remote host.";
+    assert_eq!(outcome(b"launched=1796900000\n", false, Some(dropped.into())), Err(Failure::Ssh(dropped.into())));
     assert_eq!(outcome(b"launched=1796900000\n", true, None), Err(Failure::StillRunning));
     assert_eq!(outcome(b"", true, None), Err(Failure::TimedOut));
     for (line, failure) in [

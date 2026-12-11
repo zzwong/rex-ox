@@ -158,9 +158,10 @@ async fn read_started(
 }
 
 /// Runs the launcher once on an SSH host, then waits for a server to answer
-/// through the forward. The flag says whether the server that answered is
-/// the one this start launched: it reports the checked build and started
-/// after the launch, in the host's clock.
+/// through the forward. The [`Answered`] value says which server answered:
+/// [`Answered::Found`] when one was already at the socket and nothing ran,
+/// [`Answered::Ours`] when it reports the checked build and started after
+/// the launch by the host's clock, and [`Answered::Other`] otherwise.
 async fn start_and_confirm_ssh(
     checked: &server_start::ssh::Checked,
     endpoint: &str,
@@ -185,15 +186,21 @@ async fn start_and_confirm_ssh(
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if let Ok(Ok(info)) = tokio::time::timeout(left, read_status(endpoint, background)).await {
-            let ours = info.running_version() == Some(checked.build.as_str())
-                && crate::activity::parse_rfc3339(&info.status.started_at).is_some_and(|at| launched.started(at));
-            return Ok((info, if ours { Answered::Ours } else { Answered::Other }));
+            let answered = answered_after_launch(&info, &checked.build, &launched);
+            return Ok((info, answered));
         }
         if Instant::now() + CONFIRM_POLL >= deadline {
             return Err(Failure::Unconfirmed);
         }
         tokio::time::sleep(CONFIRM_POLL).await;
     }
+}
+
+/// Whether the server that answered after a launch is the one it started.
+fn answered_after_launch(info: &ServerLiveInfo, build: &str, launched: &server_start::ssh::Launched) -> Answered {
+    let ours = info.running_version() == Some(build)
+        && crate::activity::parse_rfc3339(&info.status.started_at).is_some_and(|at| launched.started(at));
+    if ours { Answered::Ours } else { Answered::Other }
 }
 
 async fn read_status(endpoint: &str, background: &BackgroundExecutor) -> anyhow::Result<ServerLiveInfo> {
@@ -1725,6 +1732,30 @@ mod listener_render_tests {
     }
 
     #[::core::prelude::v1::test]
+    fn only_the_checked_build_started_after_the_launch_is_ours() {
+        let launched = server_start::ssh::Launched::at(1796900000);
+        let info = |version: &str, started_at: &str| ServerLiveInfo {
+            status: ServerStatus::parse(&json!({"started_at": started_at})),
+            version: Some(rex_core::session::ServerVersion::parse(&json!({"rex_version": version}))),
+            negotiated_revision: Some(31),
+            whoami: None,
+            installed: None,
+        };
+        let after = "2026-12-10T10:53:21Z";
+        assert_eq!(answered_after_launch(&info("1.0.1", after), "1.0.1", &launched), Answered::Ours);
+        assert_eq!(answered_after_launch(&info("1.0.1", "2026-12-10T10:53:20Z"), "1.0.1", &launched), Answered::Ours);
+        for (version, started_at) in
+            [("1.0.2-snapshot.3099", after), ("", after), ("1.0.1", "2026-12-10T10:53:19Z"), ("1.0.1", "")]
+        {
+            assert_eq!(
+                answered_after_launch(&info(version, started_at), "1.0.1", &launched),
+                Answered::Other,
+                "{version} {started_at}"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn running_requires_identity_and_session_count_on_the_status_reply() {
         for reply in [
             json!(null),
@@ -2116,6 +2147,22 @@ exit 255
                 });
                 app.run_until_parked();
                 assert_eq!(std::fs::read_to_string(home.join("fake/checks.log")).unwrap().lines().count(), 2);
+
+                // A server that answers but isn't confirmed as the one started says so.
+                window.update(|sw, _, cx| {
+                    let endpoint = sw.server.local_endpoint.clone();
+                    let seq = sw.server_state.op_seq;
+                    let info = ServerLiveInfo {
+                        status: rex_core::session::ServerStatus::parse(&json!({"started_at": "2026-12-10T10:53:19Z"})),
+                        version: None,
+                        negotiated_revision: Some(31),
+                        whoami: None,
+                        installed: None,
+                    };
+                    sw.finish_server_start(&endpoint, seq, Ok((info, Answered::Other)), cx);
+                    assert_eq!(sw.server_state.last_error.as_deref(), Some(OTHER_SERVER));
+                });
+                app.run_until_parked();
             },
         );
     }

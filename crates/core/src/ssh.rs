@@ -982,10 +982,25 @@ impl FixedOutput {
 }
 
 /// Options for a fixed command's login that the user's ssh config must not
-/// change: no forwards to collide with or leave behind, no terminal, and no
-/// agent or display for the command to inherit.
-const FIXED_OPTIONS: [&str; 8] =
-    ["-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "ForwardAgent=no", "-o", "ForwardX11=no"];
+/// change: no forwards to collide with or leave behind, no terminal, no
+/// agent or display for the command to inherit, and no configured remote
+/// command, which ssh refuses beside a command-line one. The login may
+/// reuse a running connection master but never becomes one, so its options
+/// don't outlive it in the user's other sessions.
+const FIXED_OPTIONS: [&str; 12] = [
+    "-o",
+    "ClearAllForwardings=yes",
+    "-o",
+    "RequestTTY=no",
+    "-o",
+    "ForwardAgent=no",
+    "-o",
+    "ForwardX11=no",
+    "-o",
+    "RemoteCommand=none",
+    "-o",
+    "ControlMaster=no",
+];
 
 /// Runs `command` on the host in a new ssh login with the forward's options
 /// and known hosts, with `input` on its standard input. It may ask for a
@@ -1342,7 +1357,14 @@ mod tests {
         assert_eq!(out.status.unwrap().code(), Some(3));
         assert!(out.ssh_error(&t).is_none());
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
-        for option in ["ClearAllForwardings=yes", "RequestTTY=no", "ForwardAgent=no", "ForwardX11=no"] {
+        for option in [
+            "ClearAllForwardings=yes",
+            "RequestTTY=no",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "RemoteCommand=none",
+            "ControlMaster=no",
+        ] {
             assert!(args.contains(&format!("-o {option}")), "{args}");
         }
         let out = run_fixed_with(program, &t, "fail", input, second, 64).await.unwrap();

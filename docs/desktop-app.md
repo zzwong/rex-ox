@@ -1339,9 +1339,9 @@ Server**. The button appears after a check reports **No server**. One
 - The runtime folder is a real folder owned by the login user that others
   can't write to. The `rex` folder inside it must be one too, or missing,
   as it is after a reboot.
-- The host's logind doesn't end a login's processes when the login closes
-  (`KillUserProcesses=yes`). A server started from that SSH login would
-  stop at once, with or without lingering.
+- The host's logind doesn't end a login's processes when the login closes,
+  as it does with `KillUserProcesses=yes`. A server started from that SSH
+  login would stop at once, with or without lingering.
 - The launcher is `rex` on the `PATH` of a non-interactive SSH command,
   otherwise `~/.local/bin/rex`, with symlinks resolved. It is a regular
   file owned by the login user or root that others can't write to,
@@ -1354,12 +1354,12 @@ under the status. The confirmation shows the host, the socket path, and the
 launcher's path and build.
 
 Select **Start** to run a second `ssh` command. It makes the `rex`
-folder if it is missing and holds a lock on that folder until the launcher
-exits, so a second **Start Server** on the host, from any copy of the app,
-reports that one is still running. It checks again that the socket path is
-free and the launcher file is unchanged, then runs
-`rex -S unix://PATH --autostart=false server start` once from the login
-directory and waits up to 15 seconds. **Running** appears only when a
+folder if it is missing and, where the host has `flock`, holds a lock on
+that folder until the launcher exits. A second **Start Server** on the
+host from an SSH **Start Server** then reports that one is still running.
+It checks again that the socket path is free and the launcher file is
+unchanged, then runs `rex -S unix://PATH --autostart=false server start`
+once from the login directory and waits up to 15 seconds. **Running** appears only when a
 server answers through the window's connection within 5 seconds after the
 launcher finishes, reports the checked build, and started after the launch
 by the host's clock. If a server was already at the path, **Settings** says
@@ -1375,7 +1375,9 @@ Start Server on an SSH host has known limits:
   password or passphrase, each one asks, and the check runs whenever the
   status shows **No server**.
 - The server gets the environment and `PATH` of a non-interactive SSH
-  command, as `rex server start` typed over `ssh HOST` would.
+  command, as `rex server start` typed over `ssh HOST` would. It keeps
+  the locale of the SSH login, including `LANG` and `LC_*` variables
+  that this computer's ssh config sends.
 - There's no placeholder socket. Other Rex launchers on the host, such as
   `rex server start` in a terminal or another client's autostart, don't
   take the folder lock and can start in the same moment. One server can
@@ -1383,6 +1385,12 @@ Start Server on an SSH host has known limits:
 - A launcher still running after 15 seconds keeps running on the host, and
   **Settings** says so. The lock keeps a second **Start Server** out until
   it exits.
+- A host without `flock` gets no folder lock, so two starts aren't kept
+  apart there.
+- The listener check matches the socket path as a substring of the host's
+  `/proc/net/unix` lines, so a longer path that contains it also refuses.
+- `KillUserProcesses` is read from logind's manager setting, so a user
+  that `KillExcludeUsers` exempts is still refused.
 - A `rex.service` installed on the host and stopped is not used; the server
   starts beside it.
 - macOS and Windows hosts are not offered **Start Server**, and `rex-tui`

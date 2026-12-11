@@ -279,6 +279,11 @@ pub(crate) struct Launched {
 }
 
 impl Launched {
+    #[cfg(test)]
+    pub(crate) fn at(at: u64) -> Self {
+        Self { at }
+    }
+
     /// Whether a server that reports `started_at` started after the launch
     /// began.
     pub(crate) fn started(&self, started_at: SystemTime) -> bool {
@@ -324,7 +329,9 @@ fn outcome(stdout: &[u8], timed_out: bool, ssh_failure: Option<String>) -> Resul
         (Some(at), Some(0)) => Ok(Launched { at }),
         (Some(_), Some(code)) => Err(Failure::Exit(Some(code))),
         (Some(_), None) if timed_out => Err(Failure::StillRunning),
-        (Some(_), None) => Err(Failure::Exit(None)),
+        // Without its exit line the connection may have dropped after the
+        // launch; report ssh's own failure when there is one.
+        (Some(_), None) => Err(ssh_failure.map_or(Failure::Exit(None), Failure::Ssh)),
         (None, _) if timed_out => Err(Failure::TimedOut),
         (None, _) => Err(ssh_failure.map_or(Failure::NoAnswer, Failure::Ssh)),
     }
