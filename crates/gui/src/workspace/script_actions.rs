@@ -140,6 +140,8 @@ impl Workspace {
             MODE_EXIT_ALL => self.key_state.exit_all(),
             _ => return false,
         }
+        // The card's rows came from the modes just replaced.
+        self.key_hints = None;
         true
     }
 

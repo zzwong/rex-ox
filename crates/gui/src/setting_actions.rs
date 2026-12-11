@@ -1564,6 +1564,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
     ("tailscale_sign_in_notifications", "the Mac app declares no action for this Settings switch"),
     ("tailscale_device_approval_notifications", "the Mac app declares no action for this Settings switch"),
     ("tailscale_failure_notifications", "the Mac app declares no action for this Settings switch"),
+    ("vim_list_motions", "the Mac app declares no action for this Settings switch"),
 ];
 
 fn theme_values(dark: bool) -> Vec<(String, String)> {

@@ -315,6 +315,7 @@ impl Render for Workspace {
             .track_focus(&self.surface.focus)
             .capture_key_down(cx.listener(move |ws, ev: &KeyDownEvent, window, cx| {
                 // Child fields and overlays may take the press before the workspace sees it.
+                ws.dismiss_key_hints(ev, cx);
                 if !ev.is_held {
                     ws.forget_held_terminal_key();
                     ws.clear_key_repeat();
@@ -360,6 +361,12 @@ impl Render for Workspace {
                 ws.hover_link(ws.surface.pointer, ev.modifiers.control, cx);
                 // A layout, lock key or LevelThree can change the preview without changing GPUI's flags.
                 ws.redraw_entered_stage(cx);
+            }))
+            // A child may stop the press before it bubbles here.
+            .capture_any_mouse_down(cx.listener(|ws, _: &MouseDownEvent, _, cx| {
+                if ws.key_hints.take().is_some() {
+                    cx.notify();
+                }
             }))
             .on_any_mouse_down(cx.listener(|ws, ev: &MouseDownEvent, window, cx| {
                 ws.press_elsewhere(ev, window, cx);
@@ -747,6 +754,11 @@ impl Workspace {
     }
 
     fn chrome_press(&mut self, ev: &MouseDownEvent, pane_strip: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The top row occludes the root, so the root's capture never sees
+        // this press, and the toolbar menu below returns before settling.
+        if self.key_hints.take().is_some() {
+            cx.notify();
+        }
         // A press on the chip or the eye is left to their clicks, which
         // close what they opened.
         let claim = self.toolbar.claim.take();
@@ -800,7 +812,7 @@ impl Workspace {
         if self.rename.is_some() {
             self.finish_rename(true, window, cx);
         }
-        if self.leader.take().is_some() {
+        if self.leader.take().is_some() | self.key_hints.take().is_some() {
             cx.notify();
         }
     }

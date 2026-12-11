@@ -61,6 +61,42 @@ impl EmptyPreedit {
 }
 
 impl Workspace {
+    /// GPUI runs a focused field's own bindings, such as Enter accepting the
+    /// highlighted row, before any key listener, so a list row binding in the
+    /// palette or the Activity filter is resolved here first.
+    pub(super) fn intercept_list_row_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let id = window.window_handle().window_id();
+        let this = cx.entity().downgrade();
+        cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle().window_id() != id {
+                return;
+            }
+            let _ = this.update(cx, |ws, cx| {
+                if ws.switcher_is_open() {
+                    return;
+                }
+                let field = match (&ws.palette, &ws.activity_panel) {
+                    // The Change Keybinding step records the key instead.
+                    (Some(p), _) if !matches!(p.mode, crate::palette::Mode::Keybinding { .. }) => {
+                        Some(p.input.read(cx).focus_handle(cx))
+                    }
+                    (None, Some(a)) if !a.reveal.closing => Some(a.filter.read(cx).focus_handle(cx)),
+                    _ => None,
+                };
+                if !field.is_some_and(|field| field.is_focused(window)) {
+                    return;
+                }
+                if let Some(Command::HighlightListRow(down)) =
+                    shortcut_with_physical(&ev.keystroke, keys::current_physical(), &ws.keys)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    ws.highlight_list_row(down, window, cx);
+                }
+            });
+        })
+    }
+
     pub(super) fn intercept_tab_menu_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
         let id = window.window_handle().window_id();
         let this = cx.entity().downgrade();
@@ -166,6 +202,8 @@ impl Workspace {
         }
         self.keys = crate::keybind::Keymap::from_server(&map, &self.actions);
         self.key_state.reload(&map);
+        // Its rows came from the keymap being replaced.
+        self.key_hints = None;
         self.key_repeat = None;
         self.server_keymap = Some(map);
     }
@@ -192,6 +230,7 @@ impl Workspace {
             }
         };
         let actions = &self.actions;
+        let typed = self.key_state.pending.clone();
         let outcome = if ev.is_held {
             map.held(&self.key_state, |name| actions.repeats(name))
         } else if let Some(press) = press {
@@ -204,6 +243,13 @@ impl Workspace {
             Outcome::Blocked => ServerKey::Terminal,
             Outcome::Wait { .. } | Outcome::Swallow => ServerKey::Taken,
             Outcome::Run { action, args, mode } => {
+                // The hints are for the sequence and the one-shot mode the key
+                // is bound in, so both go on waiting for a key they list.
+                if action == crate::hints::SHOW_KEY_HINTS {
+                    self.key_state.pending = typed;
+                    self.run_action(&action, args, ActionOrigin::Key(press), ev.is_held, window, cx);
+                    return ServerKey::Taken;
+                }
                 self.run_action(&action, args, ActionOrigin::Key(press), ev.is_held, window, cx);
                 self.key_state.finish_binding(mode);
                 ServerKey::Taken
@@ -428,6 +474,14 @@ impl Workspace {
 
     pub(super) fn composition_owns_key(&mut self, key: &Keystroke) -> bool {
         self.surface.empty_preedit.owns_key(key, self.surface.marked_text.is_some())
+    }
+
+    /// Any fresh press closes Show Key Hints. A repeat doesn't, so holding
+    /// the key that opened the card leaves it up.
+    pub(crate) fn dismiss_key_hints(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        if !ev.is_held && !is_modifier(&ev.keystroke.key) && self.key_hints.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -810,7 +864,27 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 impl Workspace {
+    /// Which way a list row binding on this Tab press points, if Tab has one.
+    fn tab_list_binding(&self, back: bool, ev: Option<&KeyDownEvent>) -> Option<bool> {
+        let typed;
+        let k = match ev {
+            Some(ev) => &ev.keystroke,
+            None => {
+                typed = Keystroke::parse(if back { "shift-tab" } else { "tab" }).ok()?;
+                &typed
+            }
+        };
+        match shortcut_with_physical(k, keys::current_physical(), &self.keys) {
+            Some(Command::HighlightListRow(down)) => Some(down),
+            _ => None,
+        }
+    }
+
     pub fn tab_key(&mut self, back: bool, ev: Option<&KeyDownEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        // A bound action runs before any key listener sees the press.
+        if ev.is_none() && self.key_hints.take().is_some() {
+            cx.notify();
+        }
         if !self.stage_input_in(window)
             || self.tab_menu_has_keys()
             || (ev.is_some_and(|ev| ev.is_held) && window.default_prevented())
@@ -847,20 +921,38 @@ impl Workspace {
             self.sidebar_filter_move(if back { -1 } else { 1 }, cx);
             return;
         }
+        // Tab bound to a list row action moves the way the binding says,
+        // ahead of Tab's own direction.
+        let by = match self.tab_list_binding(back, ev) {
+            Some(down) => {
+                if down {
+                    1
+                } else {
+                    -1
+                }
+            }
+            None => {
+                if back {
+                    -1
+                } else {
+                    1
+                }
+            }
+        };
         if self.palette.is_some() {
             if let Some(p) = self.palette_input(cx) {
-                p.move_selection(if back { -1 } else { 1 });
+                p.move_selection(by);
                 self.preview_selected(cx);
                 cx.notify();
             }
             return;
         }
         if self.switcher.as_ref().is_some_and(|s| !s.reveal.closing) {
-            self.switcher_move(if back { -1 } else { 1 }, cx);
+            self.switcher_move(by, cx);
             return;
         }
         if self.activity_panel.as_ref().is_some_and(|p| !p.reveal.closing) {
-            self.activity_move(if back { -1 } else { 1 }, cx);
+            self.activity_move(by, cx);
             return;
         }
         if self.rename.is_some() || (ev.is_none() && self.surface.copy.is_some()) {

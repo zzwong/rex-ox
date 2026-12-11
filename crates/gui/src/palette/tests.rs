@@ -1404,3 +1404,140 @@ fn system_appearance_refreshes_followed_row_without_changing_preview() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn list_row_keys_move_the_highlight_in_any_palette_list() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "list_row_keys_move_the_highlight_in_any_palette_list",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let map = crate::server_keymap::ServerKeymap::parse(&json!({"bindings": [
+                        {"keys": ["ctrl+alt+n"], "action": "client.list.next"},
+                        {"keys": ["ctrl+alt+p"], "action": "client.list.previous"},
+                    ]}));
+                    ws.keys = crate::keybind::Keymap::from_server(&map, &ws.actions);
+                    let key = |text: &'static str| KeyDownEvent {
+                        keystroke: Keystroke::parse(text).unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    let selected = |ws: &Workspace| ws.palette.as_ref().unwrap().selected;
+                    ws.on_view(json!({"windows": [
+                        {"window_id": "a", "label": "Lab Alpha"},
+                        {"window_id": "b", "label": "Lab Beta"},
+                    ]}));
+                    for mode in [Mode::Commands, Mode::Anything] {
+                        ws.open_palette(mode.clone(), window, cx);
+                        let shown = ws.palette.as_ref().unwrap().shown.len();
+                        assert!(shown > 1, "{mode:?} lists {shown} rows");
+                        let start = selected(ws);
+                        ws.palette_key(&key("ctrl-alt-n"), window, cx);
+                        assert_ne!(selected(ws), start, "{mode:?}");
+                        ws.palette_key(&key("ctrl-alt-p"), window, cx);
+                        assert_eq!(selected(ws), start, "{mode:?}");
+                        ws.dismiss_palette(window, cx);
+                    }
+
+                    ws.open_palette(Mode::Commands, window, cx);
+                    let start = selected(ws);
+                    ws.settings.vim_list_motions = false;
+                    for text in ["ctrl-j", "ctrl-k"] {
+                        ws.palette_key(&key(text), window, cx);
+                        assert_eq!(selected(ws), start, "off, {text} stays with the field");
+                    }
+                    ws.settings.vim_list_motions = true;
+                    ws.palette_key(&key("ctrl-j"), window, cx);
+                    assert_eq!(selected(ws), start + 1);
+                    ws.palette_key(&key("ctrl-shift-j"), window, cx);
+                    assert_eq!(selected(ws), start + 1, "only the bare Ctrl chord moves");
+                    ws.palette_key(&key("ctrl-k"), window, cx);
+                    assert_eq!(selected(ws), start);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn tab_bound_to_a_list_row_action_moves_the_way_the_binding_says() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "tab_bound_to_a_list_row_action_moves_the_way_the_binding_says",
+        |workspace, cx| {
+            let selected =
+                |cx: &mut App| workspace.update(cx, |ws, _, _| ws.palette.as_ref().unwrap().selected).unwrap();
+            let tab = |text: &'static str, cx: &mut App| {
+                cx.update_window(workspace.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(text).unwrap(), cx);
+                })
+                .unwrap();
+            };
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.open_palette(Mode::Commands, window, cx);
+                    ws.palette_input(cx).unwrap().move_selection(2);
+                })
+                .unwrap();
+            let start = selected(cx);
+            tab("tab", cx);
+            assert_eq!(selected(cx), start + 1, "unbound, Tab moves down");
+            workspace
+                .update(cx, |ws, _, _| {
+                    let map = crate::server_keymap::ServerKeymap::parse(&json!({"bindings": [
+                        {"keys": ["tab"], "action": "client.list.previous"},
+                    ]}));
+                    ws.keys = crate::keybind::Keymap::from_server(&map, &ws.actions);
+                })
+                .unwrap();
+            tab("tab", cx);
+            assert_eq!(selected(cx), start, "bound to Highlight Previous List Row, Tab moves up");
+            tab("tab", cx);
+            assert_eq!(selected(cx), start - 1);
+            // Tab can also arrive as the workspace's own action, outside the field.
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.dispatch_action(gpui_kit::Action::boxed_clone(&crate::workspace::SendTab), cx);
+            })
+            .unwrap();
+            assert_eq!(selected(cx), start - 2, "the Tab action follows the binding too");
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn enter_bound_to_a_list_row_action_moves_the_highlight_without_accepting() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "enter_bound_to_a_list_row_action_moves_the_highlight_without_accepting",
+        |workspace, cx| {
+            cx.update(|_, cx| crate::workspace::bind_keys(cx));
+            let start = workspace
+                .update(cx, |ws, window, cx| {
+                    let map = crate::server_keymap::ServerKeymap::parse(&json!({"bindings": [
+                        {"keys": ["enter"], "action": "client.list.next"},
+                    ]}));
+                    ws.keys = crate::keybind::Keymap::from_server(&map, &ws.actions);
+                    ws.open_palette(Mode::Commands, window, cx);
+                    let p = ws.palette.as_ref().unwrap();
+                    assert!(p.input.read(cx).focus_handle(cx).is_focused(window), "the search field has focus");
+                    p.selected
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            });
+            cx.run_until_parked();
+            workspace
+                .update(cx, |ws, _, _| {
+                    let p = ws.palette.as_ref().expect("Enter moved the highlight instead of running the row");
+                    assert_eq!(p.mode, Mode::Commands);
+                    assert_eq!(p.selected, start + 1);
+                })
+                .unwrap();
+        },
+    );
+}

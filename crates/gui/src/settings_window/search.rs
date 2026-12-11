@@ -149,7 +149,13 @@ pub const ROWS: &[Row] = &[
     ),
     row(
         INTERFACE,
-        Some("Gestures"),
+        Some("Keyboard and trackpad"),
+        "Vim motions in list search fields",
+        "Ctrl+J and Ctrl+K move the highlight in the Command Palette, its pickers, Go to Anything, Change Session and the Activity filter",
+    ),
+    row(
+        INTERFACE,
+        Some("Keyboard and trackpad"),
         "Use trackpad gestures",
         "Swipe to toggle the sidebar, spread two fingers to zoom a pane, and pinch to restore it",
     ),
@@ -1010,6 +1016,7 @@ mod tests {
             ("sidebar text", "Sidebar text size"),
             ("toggle the sidebar", "Use a gesture to toggle the sidebar"),
             ("trackpad", "Use trackpad gestures"),
+            ("vim", "Vim motions in list search fields"),
             ("inactive windows", "Fade panes for inactive windows"),
             ("content opacity", "Content opacity"),
             ("surface opacity", "Surface opacity"),

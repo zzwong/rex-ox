@@ -826,6 +826,8 @@ mod tests {
             "client.find.previous",
             "client.font.increase",
             "client.font.decrease",
+            "client.list.next",
+            "client.list.previous",
         ];
         let mut declared = declared;
         declared.sort();
@@ -953,6 +955,9 @@ mod tests {
             ("client.mode.enter", "Enter Mode"),
             ("client.mode.exit", "Exit Mode"),
             ("client.mode.exit_all", "Exit All Modes"),
+            ("client.list.next", "Highlight Next List Row"),
+            ("client.list.previous", "Highlight Previous List Row"),
+            ("client.key_hints.show", "Show Key Hints"),
             ("client.key.forward", "Send Key to Server"),
             ("client.url.open", "Open URL or File"),
             ("pane.copy_id", "Copy Block ID"),
@@ -1151,6 +1156,9 @@ mod tests {
             ("client.mode.enter", None),
             ("client.mode.exit", None),
             ("client.mode.exit_all", None),
+            ("client.list.next", Some(Command::HighlightListRow(true))),
+            ("client.list.previous", Some(Command::HighlightListRow(false))),
+            ("client.key_hints.show", Some(Command::ShowKeyHints)),
             ("client.key.forward", None),
             ("client.url.open", None),
             ("pane.copy_id", Some(Command::CopyPaneId)),

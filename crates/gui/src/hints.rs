@@ -1,5 +1,6 @@
 //! The leader key: ctrl+shift+space, then one plain key. A card of the keys
-//! that can follow rises while it waits.
+//! that can follow rises while it waits. **Show Key Hints** raises the same
+//! card for a key sequence of the server's keymap.
 
 use std::time::Instant;
 
@@ -8,10 +9,51 @@ use rex_core::session;
 use serde_json::Value;
 
 use crate::{
+    actions::{ClientActions, MODE_ENTER},
+    commands::without_ellipsis,
     motion::{Style, ease_out_cubic},
+    server_keymap::{Binding, KeyState, ServerKeymap},
     theme::{Theme, alpha, color},
     workspace::{Command, Workspace},
 };
+
+/// The action that lists the keys that can follow in its key sequence.
+pub const SHOW_KEY_HINTS: &str = "client.key_hints.show";
+
+/// What **Show Key Hints** lists, and when it was asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyHints {
+    pub at: Instant,
+    /// The keys of the sequence typed so far, as the mode chip spells them.
+    pub typed: Vec<String>,
+    /// Each key that can come next, and what it does.
+    pub keys: Vec<(String, String)>,
+}
+
+/// The keys that can follow the sequence typed so far in `state`, and what
+/// each runs. Without a sequence, every key the keymap binds in the modes in
+/// effect.
+pub fn next_key_rows(map: &ServerKeymap, state: &KeyState, actions: &ClientActions) -> Vec<(String, String)> {
+    map.next_keys(state, |name| actions.performs(name))
+        .into_iter()
+        .map(|next| {
+            let what = if next.more { "More keys…".to_owned() } else { binding_title(map, next.binding, actions) };
+            (next.key.hint(), what)
+        })
+        .collect()
+}
+
+fn binding_title(map: &ServerKeymap, binding: &Binding, actions: &ClientActions) -> String {
+    if let Some(script) = map.actions.iter().find(|a| a.name == binding.action) {
+        return script.title.clone();
+    }
+    let Some(entry) = actions.entry(&binding.action) else { return binding.action.clone() };
+    let title = without_ellipsis(&entry.title);
+    match binding.args.as_ref().and_then(|args| args["name"].as_str()) {
+        Some(mode) if binding.action == MODE_ENTER => format!("{title}: {mode}"),
+        _ => title.to_owned(),
+    }
+}
 
 /// A shortcut: the keys that run it, and what it does.
 type Shortcut = (&'static str, &'static str);
@@ -89,12 +131,13 @@ pub fn card_width(viewport: Size<Pixels>) -> f32 {
     (viewport.width.as_f32() - 2.0 * EDGE).clamp(0.0, WIDTH)
 }
 
-/// Columns the card shows in `viewport`. The width picks the grid; a window
-/// too short for it widens the grid rather than clipping keys off the card.
-pub fn columns(viewport: Size<Pixels>) -> usize {
+/// Columns the card shows in `viewport` for `count` keys. The width picks
+/// the grid; a window too short for it widens the grid rather than clipping
+/// keys off the card.
+pub fn columns(viewport: Size<Pixels>, count: usize) -> usize {
     let mut cols = columns_for_width(viewport.width.as_f32());
     let room = available_height(viewport);
-    while cols < 3 && card_height(cols) > room {
+    while cols < 3 && card_height(count, cols) > room {
         cols += 1;
     }
     cols
@@ -110,13 +153,13 @@ fn columns_for_width(width: f32) -> usize {
     }
 }
 
-fn rows_for(cols: usize) -> usize {
-    KEYS.len().div_ceil(cols.max(1))
+fn rows_for(count: usize, cols: usize) -> usize {
+    count.div_ceil(cols.max(1))
 }
 
-/// The card's height, padding and all, for a grid of `cols` columns.
-fn card_height(cols: usize) -> f32 {
-    2.0 * PAD + HEADER_H + rows_for(cols) as f32 * CELL_H
+/// The card's height, padding and all, for `count` keys in `cols` columns.
+fn card_height(count: usize, cols: usize) -> f32 {
+    2.0 * PAD + HEADER_H + rows_for(count, cols) as f32 * CELL_H
 }
 
 fn bottom_gap(height: f32) -> f32 {
@@ -130,8 +173,8 @@ fn available_height(viewport: Size<Pixels>) -> f32 {
 
 /// `keys` split into one contiguous run per column, so each column reads top
 /// to bottom like a list.
-fn column_groups(keys: &[Shortcut], cols: usize) -> Vec<&[Shortcut]> {
-    let rows = rows_for(cols);
+fn column_groups<T>(keys: &[T], cols: usize) -> Vec<&[T]> {
+    let rows = rows_for(keys.len(), cols);
     if rows == 0 {
         return Vec::new();
     }
@@ -172,8 +215,23 @@ impl Workspace {
         )
     }
 
-    /// Draws the leader card, laid out for `viewport` down to the smallest
-    /// window.
+    /// Lists the keys that can follow the server keymap's keys typed so far,
+    /// whether or not **Show Key Sequence Hints** is on: the action is how
+    /// the user asks for them.
+    pub fn show_key_hints(&mut self, cx: &mut Context<Self>) {
+        self.leader = None;
+        let keys = self
+            .server_keymap
+            .as_ref()
+            .map(|map| next_key_rows(map, &self.key_state, &self.actions))
+            .unwrap_or_default();
+        let typed = self.key_state.pending.iter().map(|press| press.hint()).collect();
+        self.key_hints = Some(KeyHints { at: Instant::now(), typed, keys });
+        cx.notify();
+    }
+
+    /// Draws the leader card, or the one **Show Key Hints** raised, laid out
+    /// for `viewport` down to the smallest window.
     pub fn hints_overlay_in(
         &mut self,
         theme: &Theme,
@@ -182,16 +240,30 @@ impl Workspace {
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.settings.show_key_hints {
-            return None;
-        }
-        let since = now.duration_since(self.leader?).as_secs_f32();
+        let typed_any = self.key_hints.as_ref().is_some_and(|hints| !hints.typed.is_empty());
+        let (at, header, keys): (Instant, String, Vec<(SharedString, SharedString)>) =
+            if let Some(at) = self.leader.filter(|_| self.settings.show_key_hints) {
+                let keys = KEYS.iter().map(|&(key, what)| (key.into(), what.into())).collect();
+                (at, "THEN PRESS · ESC TO CANCEL".to_owned(), keys)
+            } else {
+                let hints = self.key_hints.as_ref().filter(|_| self.palette.is_none())?;
+                let header = if hints.typed.is_empty() {
+                    "KEYS YOU CAN PRESS".to_owned()
+                } else {
+                    format!("{} · THEN PRESS", hints.typed.join(" "))
+                };
+                let keys = hints.keys.iter().map(|(key, what)| (key.clone().into(), what.clone().into())).collect();
+                (hints.at, header, keys)
+            };
+        let since = now.duration_since(at).as_secs_f32();
         let off = self.motion == Style::Off;
         let enter = if off { 1.0 } else { ease_out_cubic(since / 0.2) };
-        *animating |= since < 0.2 + KEYS.len() as f32 * 0.018;
-        let cols = columns(viewport);
-        let rows = rows_for(cols);
-        let grid: Vec<AnyElement> = column_groups(KEYS, cols)
+        // A long list staggers in no slower than the leader's.
+        let stagger = |i: usize| i.min(KEYS.len()) as f32 * 0.018;
+        *animating |= since < 0.2 + stagger(keys.len());
+        let cols = columns(viewport, keys.len());
+        let rows = rows_for(keys.len(), cols);
+        let grid: Vec<AnyElement> = column_groups(&keys, cols)
             .into_iter()
             .enumerate()
             .map(|(c, group)| {
@@ -200,7 +272,7 @@ impl Workspace {
                     .enumerate()
                     .map(|(r, (key, what))| {
                         let i = c * rows + r;
-                        let t = if off { 1.0 } else { ease_out_cubic((since - 0.05 - i as f32 * 0.018) / 0.16) };
+                        let t = if off { 1.0 } else { ease_out_cubic((since - 0.05 - stagger(i)) / 0.16) };
                         div()
                             .h(px(CELL_H))
                             .flex()
@@ -221,15 +293,26 @@ impl Workspace {
                                     .text_color(color(theme.accent))
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(*key),
+                                    .child(key.clone()),
                             )
-                            .child(div().min_w(px(0.0)).truncate().text_color(color(theme.muted)).child(*what))
+                            .child(div().min_w(px(0.0)).truncate().text_color(color(theme.muted)).child(what.clone()))
                             .into_any_element()
                     })
                     .collect();
                 div().flex().flex_col().flex_1().min_w(px(0.0)).children(cells).into_any_element()
             })
             .collect();
+        let body = if keys.is_empty() {
+            div()
+                .h(px(CELL_H))
+                .flex()
+                .items_center()
+                .text_color(color(theme.muted))
+                .child(if typed_any { "No keys can follow these." } else { "No keys are bound." })
+                .into_any_element()
+        } else {
+            div().flex().flex_row().items_start().gap(px(8.0)).children(grid).into_any_element()
+        };
 
         Some(
             div()
@@ -246,12 +329,13 @@ impl Workspace {
                         .occlude()
                         .on_any_mouse_down(cx.listener(|ws, _, _, cx| {
                             ws.leader = None;
+                            ws.key_hints = None;
                             cx.stop_propagation();
                             cx.notify();
                         }))
                         .w(px(card_width(viewport)))
                         .max_h(px(available_height(viewport)))
-                        .overflow_hidden()
+                        .overflow_y_scroll()
                         .p(px(PAD))
                         .rounded(px(14.0))
                         .bg(alpha(theme.raised, 0.98))
@@ -264,14 +348,8 @@ impl Workspace {
                             spread_radius: px(0.0),
                             inset: false,
                         }])
-                        .child(
-                            div()
-                                .mb(px(8.0))
-                                .text_size(px(11.0))
-                                .text_color(color(theme.faint))
-                                .child("THEN PRESS · ESC TO CANCEL"),
-                        )
-                        .child(div().flex().flex_row().items_start().gap(px(8.0)).children(grid)),
+                        .child(div().mb(px(8.0)).text_size(px(11.0)).text_color(color(theme.faint)).child(header))
+                        .child(body),
                 )
                 .into_any_element(),
         )
@@ -298,6 +376,48 @@ mod tests {
         assert_eq!(key("escape"), None);
     }
 
+    #[::core::prelude::v1::test]
+    fn key_hints_name_what_each_key_runs() {
+        let map = ServerKeymap::parse(&json!({
+            "bindings": [
+                {"keys": ["ctrl+b", "c"], "action": "client.tab.new"},
+                {"keys": ["ctrl+b", "s"], "action": "session.switch"},
+                {"keys": ["ctrl+b", "l"], "action": "dev_layout"},
+                {"keys": ["ctrl+b", "m"], "action": "client.mode.enter", "args": {"name": "resize"}},
+                {"keys": ["ctrl+b", "f"], "action": "client.key.forward"},
+                {"keys": ["ctrl+b", "g", "g"], "action": "client.scroll.top"},
+                {"keys": ["ctrl+b", "shift+/"], "action": SHOW_KEY_HINTS},
+                {"keys": ["ctrl+a"], "action": "client.tab.next"},
+            ],
+            "actions": [{"name": "dev_layout", "kind": "lua", "title": "Open Dev Layout"}],
+            "modes": [{"name": "resize"}],
+        }));
+        let actions = ClientActions::new();
+        let mut state = KeyState::default();
+        let stroke = Keystroke {
+            modifiers: Modifiers { control: true, ..Modifiers::default() },
+            key: "b".into(),
+            key_char: None,
+        };
+        state.pending.push(crate::keybind::KeyPress::new(&stroke, None).unwrap());
+        let rows = next_key_rows(&map, &state, &actions);
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(k, w)| (k.as_str(), w.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("C", "New Tab"),
+                ("S", "Change Session"),
+                ("L", "Open Dev Layout"),
+                ("M", "Enter Mode: resize"),
+                ("F", "Send Key to Server"),
+                ("G", "More keys…"),
+                ("Shift+/", "Show Key Hints"),
+            ]
+        );
+        // Without a sequence, every key the keymap binds can come next.
+        assert_eq!(next_key_rows(&map, &KeyState::default(), &actions).len(), 2);
+    }
+
     /// The smallest window the client opens in.
     const SMALL: Size<Pixels> = size(px(480.0), px(320.0));
 
@@ -307,7 +427,10 @@ mod tests {
         assert_eq!(card_width(size(px(1280.0), px(800.0))), WIDTH);
         assert_eq!(card_width(size(px(360.0), px(800.0))), 360.0 - 2.0 * EDGE);
 
-        assert!(card_height(columns(SMALL)) <= available_height(SMALL), "the card overflows 480x320");
+        assert!(
+            card_height(KEYS.len(), columns(SMALL, KEYS.len())) <= available_height(SMALL),
+            "the card overflows 480x320"
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -318,12 +441,12 @@ mod tests {
         assert_eq!(columns_for_width(1200.0), 3);
 
         // Short windows widen the grid rather than clipping keys.
-        assert_eq!(columns(SMALL), 2);
+        assert_eq!(columns(SMALL, KEYS.len()), 2);
 
         // Roomy windows honour the width's choice.
-        assert_eq!(columns(size(px(480.0), px(800.0))), 1);
-        assert_eq!(columns(size(px(800.0), px(600.0))), 2);
-        assert_eq!(columns(size(px(1280.0), px(800.0))), 3);
+        assert_eq!(columns(size(px(480.0), px(800.0)), KEYS.len()), 1);
+        assert_eq!(columns(size(px(800.0), px(600.0)), KEYS.len()), 2);
+        assert_eq!(columns(size(px(1280.0), px(800.0)), KEYS.len()), 3);
     }
 
     #[::core::prelude::v1::test]
