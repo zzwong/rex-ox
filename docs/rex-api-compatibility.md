@@ -1361,10 +1361,11 @@ quiet-stream probe passed at r39. On X11 and headless GNOME Wayland,
 **Undo Close** for a tab and a session, an upload, and **Forward Port…**,
 and **Settings > Server** kept **Start Server** unavailable for this build.
 `rex-tui` attached, split, closed a pane and brought it back with
-**Undo close** in a PTY. Apart from the pairing probe, only r39 was checked
-on snapshot.3126, without TLS, SSH or Program Resume. On this build, `rex open` refuses a sign-in
-link whose `redirect_uri` is a loopback port when `rex-gui` is attached,
-because the CLI adds a `forward` argument that `rex-gui` does not accept.
+**Undo close** in a PTY. Apart from the pairing probe, only r39 was
+checked on snapshot.3126, without TLS, SSH or Program Resume. On this
+build, `rex open` refuses a sign-in link whose `redirect_uri` is a loopback
+port when `rex-gui` is attached, because the CLI adds a `forward` argument
+that `rex-gui` does not accept.
 
 Both clients attached, resumed, sent fresh input and stopped a TCP forward at
 r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
@@ -1440,10 +1441,10 @@ The same file holds more opt-in probes, run the same way by name:
   non-opening calls in the pairing table. It needs a fresh lab Unix socket
   and no relay. Expect `off` and inactive-device `not_found` on stable r31,
   capped r30, snapshot.3099 at r33 and r39, preview.2 at r37, and
-  snapshot.3126 at r30, r33, r36 and r39. For the stable refusal controls, cap at r29 or r27. For
-  servers without these methods, use snapshot.2742 at r27 or snapshot.2683
-  capped at r20. Never run it on a server with a pairing window or paired
-  devices.
+  snapshot.3126 at r30, r33, r36 and r39. For the stable refusal controls,
+  cap at r29 or r27. For servers without these methods, use snapshot.2742
+  at r27 or snapshot.2683 capped at r20. Never run it on a server with a
+  pairing window or paired devices.
 
 The relay path must be unused before each run. Finish with `lab down`, then
 remove the lab's directory. The probe never uses the default socket.
