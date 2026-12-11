@@ -7,6 +7,9 @@ Exec=rex-gui
 Icon=io.github.zzwong.RexOx
 Terminal=false
 Categories=System;TerminalEmulator;
+X-TerminalArgExec=-e
+X-TerminalArgDir=--dir=
+X-TerminalArgTitle=--title=
 Keywords=terminal;shell;tmux;multiplexer;rex;
 StartupNotify=true
 StartupWMClass=io.github.zzwong.RexOx

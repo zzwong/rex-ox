@@ -52,6 +52,7 @@ mod keymap;
 mod keys;
 mod known_agents;
 mod last_session;
+mod launch_request;
 mod link_hint;
 mod links;
 mod marks;
@@ -123,6 +124,7 @@ pub(crate) const RESTART_REX_OX: &str = "Restart Rex Ox";
 
 const USAGE: &str = "\
 usage: rex-gui [--new-process] [-S SERVER] [SESSION]
+       rex-gui [--dir=FOLDER] [--title=TITLE] [-e COMMAND [ARGUMENT...]]
        rex-gui --settings [SECTION]
        rex-gui --version
 
@@ -132,6 +134,12 @@ separate process and opts it out of desktop relaunch activation.
 A new window opens on the named session (label, ID, or ID suffix) or tries
 the host and session last on screen. Settings > General > Reopen the last
 session on launch turns the reopening off.
+
+-e, --dir, and --title open a new window on a new session on This Computer,
+in a separate process. -e runs COMMAND with its arguments, without a shell,
+in the first terminal; everything after -e belongs to the command. The
+terminal starts in FOLDER, or with -e in the current folder. --title names
+the session. --dir and --title also take their value as the next argument.
 
 --settings opens standalone Settings instead of a workspace, defaulting to
 General; for example, rex-gui --settings themes. Also accepts --settings=SECTION.
@@ -178,48 +186,19 @@ fn main() -> Result<ExitCode> {
     if restarted {
         args.clear();
     }
-    if rex_core::version::requested(&args) {
-        println!("rex-gui {}", rex_core::build_version!());
-        return Ok(ExitCode::SUCCESS);
-    }
     let bare = !restarted && startup::bare(&args, |key| std::env::var_os(key));
-    let mut explicit_server = server::env_server();
-    let mut new_process = false;
-    let mut target = None;
-    let mut settings_section = None;
-    let mut args = args.into_iter().peekable();
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "-h" | "--help" => {
+    let Cli { mut explicit_server, new_process, target, settings_section, launch } =
+        match parse_args(args, server::env_server())? {
+            Parsed::Help => {
                 println!("{USAGE}");
                 return Ok(ExitCode::SUCCESS);
             }
-            "--new-process" => new_process = true,
-            "-S" | "--server" | "--socket" => match args.next() {
-                Some(s) => explicit_server = Some(s),
-                None => bail!("{a} needs a server address\n\n{USAGE}"),
-            },
-            "--settings" => {
-                settings_section = Some(match args.peek() {
-                    Some(s) if !s.starts_with('-') => {
-                        let s = args.next().expect("peeked arg");
-                        settings_window::Section::parse(&s)
-                            .ok_or_else(|| anyhow::anyhow!("unknown settings section {s}\n\n{USAGE}"))?
-                    }
-                    _ => settings_window::Section::General,
-                });
+            Parsed::Version => {
+                println!("rex-gui {}", rex_core::build_version!());
+                return Ok(ExitCode::SUCCESS);
             }
-            _ if a.starts_with("--settings=") => {
-                let s = &a["--settings=".len()..];
-                let sec = settings_window::Section::parse(s)
-                    .ok_or_else(|| anyhow::anyhow!("unknown settings section {s}\n\n{USAGE}"))?;
-                settings_section = Some(sec);
-            }
-            _ if a.starts_with('-') => bail!("unknown option {a}\n\n{USAGE}"),
-            _ if target.is_none() => target = Some(a),
-            _ => bail!("too many arguments\n\n{USAGE}"),
-        }
-    }
+            Parsed::Run(cli) => cli,
+        };
 
     if std::env::var_os("REX_GUI_PROGRAM_GALLERY").is_some_and(|value| value == "1") {
         // SAFETY: No threads have started, so the platform can take WAYLAND_SOCKET.
@@ -227,7 +206,7 @@ fn main() -> Result<ExitCode> {
         return Ok(program_gallery::run(gpui_kit::Application::with_platform(platform)));
     }
 
-    let scope = if new_process || settings_section.is_some() {
+    let scope = if new_process || settings_section.is_some() || launch.is_requested() {
         None
     } else {
         activation::Scope::for_launch(bare || restarted)?
@@ -256,6 +235,7 @@ fn main() -> Result<ExitCode> {
     let default_local = server::local_socket();
     let env_socket = std::env::var("REX_SOCKET").ok();
     let local_server = launch_local_server(&initial_settings, env_socket.as_deref(), &default_local).to_owned();
+    let launch = launch_shell(launch, &mut explicit_server, &local_server, std::env::current_dir)?;
     let remote_control_migrated = settings::Settings::settings_path().is_some_and(|path| {
         settings::remote_control::migrate(&path, &local_server).unwrap_or_else(|err| {
             eprintln!("rex-gui: could not migrate Remote Control grants: {err}");
@@ -337,8 +317,19 @@ fn main() -> Result<ExitCode> {
         // A first run has the walkthrough to open, whatever an earlier
         // install left behind.
         let last = settings::Settings::file_exists().then(last_session::load).flatten();
-        let last_session::Launch { server, opening } =
-            last_session::launch(explicit_server.as_deref(), target, last.as_ref(), &default_local, &initial_settings);
+        let last_session::Launch { server, opening } = match launch {
+            Some(shell) => last_session::Launch {
+                server: local_server.clone(),
+                opening: workspace::Opening::NewSession(Box::new(shell)),
+            },
+            None => last_session::launch(
+                explicit_server.as_deref(),
+                target,
+                last.as_ref(),
+                &default_local,
+                &initial_settings,
+            ),
+        };
         // A reopened remote host behaves as one the window switched to.
         let started_via_cli_server =
             explicit_server.is_some() && !(server::is_local(&server) && server::same_server(&server, &local_server));
@@ -401,6 +392,149 @@ fn main() -> Result<ExitCode> {
     Ok(exit_code.get())
 }
 
+struct Cli {
+    explicit_server: Option<String>,
+    new_process: bool,
+    target: Option<String>,
+    settings_section: Option<settings_window::Section>,
+    launch: launch_request::Request,
+}
+
+enum Parsed {
+    Help,
+    Version,
+    Run(Cli),
+}
+
+fn parse_args(args: Vec<String>, explicit_server: Option<String>) -> Result<Parsed> {
+    let mut cli = Cli {
+        explicit_server,
+        new_process: false,
+        target: None,
+        settings_section: None,
+        launch: launch_request::Request::default(),
+    };
+    let (mut version, mut help, mut error) = (false, false, None);
+    let mut args = args.into_iter().peekable();
+    while let Some(a) = args.next() {
+        let step = match a.as_str() {
+            "-h" | "--help" => {
+                help = true;
+                Ok(())
+            }
+            "-V" | "--version" => {
+                version = true;
+                Ok(())
+            }
+            "--new-process" => {
+                cli.new_process = true;
+                Ok(())
+            }
+            "-S" | "--server" | "--socket" => match args.next() {
+                Some(s) => {
+                    cli.explicit_server = Some(s);
+                    Ok(())
+                }
+                None => Err(anyhow::anyhow!("{a} needs a server address")),
+            },
+            "--settings" => {
+                let section = match args.peek() {
+                    Some(s) if !s.starts_with('-') => settings_section(&args.next().expect("peeked arg")),
+                    _ => Ok(settings_window::Section::General),
+                };
+                section.map(|section| cli.settings_section = Some(section))
+            }
+            _ if a.starts_with("--settings=") => {
+                settings_section(&a["--settings=".len()..]).map(|section| cli.settings_section = Some(section))
+            }
+            "-e" => {
+                let command: Vec<String> = args.by_ref().collect();
+                if command.is_empty() {
+                    Err(anyhow::anyhow!("-e needs a command to run"))
+                } else {
+                    cli.launch.command = Some(command);
+                    Ok(())
+                }
+            }
+            "--dir" | "--title" => match args.next() {
+                Some(value) => set_launch_value(&mut cli.launch, &a, value),
+                None => Err(anyhow::anyhow!("{a} needs a value")),
+            },
+            _ if a.starts_with("--dir=") || a.starts_with("--title=") => {
+                let (option, value) = a.split_once('=').expect("matched =");
+                set_launch_value(&mut cli.launch, option, value.to_owned())
+            }
+            _ if a.starts_with('-') => Err(anyhow::anyhow!("unknown option {a}")),
+            _ if cli.target.is_none() => {
+                cli.target = Some(a);
+                Ok(())
+            }
+            _ => Err(anyhow::anyhow!("too many arguments")),
+        };
+        if let Err(e) = step {
+            error.get_or_insert(e);
+        }
+    }
+    // The version reads no settings, so it wins over help and over any
+    // mistake elsewhere on the line.
+    if version {
+        return Ok(Parsed::Version);
+    }
+    if help {
+        return Ok(Parsed::Help);
+    }
+    if let Some(e) = error {
+        bail!("{e:#}\n\n{USAGE}");
+    }
+    if cli.launch.is_requested() {
+        let option = cli.launch.option();
+        if cli.target.is_some() {
+            bail!("{option} opens a new session, so it can't be used with a session name\n\n{USAGE}");
+        }
+        if cli.settings_section.is_some() {
+            bail!("{option} can't be used with --settings\n\n{USAGE}");
+        }
+    }
+    Ok(Parsed::Run(cli))
+}
+
+/// Only This Computer runs a command from this command line, and a
+/// missing folder stops the launch before anything opens.
+fn launch_shell(
+    launch: launch_request::Request,
+    explicit_server: &mut Option<String>,
+    local_server: &str,
+    working_dir: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
+) -> Result<Option<launch_request::Shell>> {
+    if !launch.is_requested() {
+        return Ok(None);
+    }
+    if let Some(named) = explicit_server.as_deref()
+        && !workspace::allows_startup_argv(named, local_server)
+    {
+        bail!(
+            "{} opens a new session on This Computer only, but -S, REX_SERVER or REX_SOCKET names another server",
+            launch.option()
+        );
+    }
+    // The window then opens on This Computer, not on the last session's host.
+    *explicit_server = None;
+    launch.shell(working_dir).map(Some)
+}
+
+fn settings_section(s: &str) -> Result<settings_window::Section> {
+    settings_window::Section::parse(s).ok_or_else(|| anyhow::anyhow!("unknown settings section {s}"))
+}
+
+fn set_launch_value(launch: &mut launch_request::Request, option: &str, value: String) -> Result<()> {
+    match option {
+        "--dir" if value.is_empty() => bail!("--dir needs a folder"),
+        "--dir" => launch.dir = Some(value),
+        _ => launch.title = Some(value),
+    }
+    Ok(())
+}
+
 fn launch_local_server<'a>(settings: &settings::Settings, env_socket: Option<&'a str>, default: &'a str) -> &'a str {
     // -S selects a connection, not which socket inherits This Computer's settings.
     env_socket
@@ -425,6 +559,110 @@ mod test_socket;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parsed(args: &[&str]) -> Result<Cli> {
+        match parse_args(args.iter().map(|a| (*a).to_owned()).collect(), None)? {
+            Parsed::Run(cli) => Ok(cli),
+            Parsed::Help => panic!("asked for help"),
+            Parsed::Version => panic!("asked for the version"),
+        }
+    }
+
+    #[test]
+    fn version_is_an_option_only_outside_option_values_and_the_command() {
+        let version = |args: &[&str]| {
+            matches!(parse_args(args.iter().map(|a| (*a).to_owned()).collect(), None), Ok(Parsed::Version))
+        };
+        for args in [&["--version"][..], &["-V"], &["work", "--version"], &["--title", "-e", "--version"]] {
+            assert!(version(args), "{args:?}");
+        }
+        // It wins over help and over any mistake, in either order.
+        for args in [
+            &["--version", "--bogus"][..],
+            &["--bogus", "--version"],
+            &["--help", "--version"],
+            &["--version", "--help"],
+            &["--settings=nowhere", "-V"],
+            &["a", "b", "--version"],
+            &["--version", "-e"],
+        ] {
+            assert!(version(args), "{args:?}");
+        }
+        assert!(matches!(parse_args(vec!["--bogus".into(), "--help".into()], None), Ok(Parsed::Help)));
+        for args in [&["-e", "htop", "--version"][..], &["--title", "--version"], &["-S", "--version"]] {
+            assert!(!version(args), "{args:?}");
+        }
+        assert_eq!(parsed(&["-S", "-e", "-e", "htop"]).unwrap().explicit_server.as_deref(), Some("-e"));
+    }
+
+    fn refusal(args: &[&str]) -> String {
+        let Err(error) = parsed(args) else { panic!("{args:?} was accepted") };
+        error.to_string().lines().next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn everything_after_e_belongs_to_the_command() {
+        let cli = parsed(&["--dir=/lab", "-e", "htop", "--", "-S", "/lab/other.sock", "--version", "-e"]).unwrap();
+        assert_eq!(
+            cli.launch.command.unwrap(),
+            ["htop", "--", "-S", "/lab/other.sock", "--version", "-e"].map(str::to_owned)
+        );
+        assert_eq!(cli.launch.dir.as_deref(), Some("/lab"));
+        assert_eq!(cli.explicit_server, None);
+        assert_eq!(refusal(&["-e"]), "-e needs a command to run");
+    }
+
+    #[test]
+    fn dir_and_title_take_a_joined_or_a_separate_value() {
+        for args in
+            [&["--dir=/lab/Lab Alpha", "--title=Lab Beta"][..], &["--dir", "/lab/Lab Alpha", "--title", "Lab Beta"]]
+        {
+            let cli = parsed(args).unwrap();
+            assert_eq!(cli.launch.dir.as_deref(), Some("/lab/Lab Alpha"));
+            assert_eq!(cli.launch.title.as_deref(), Some("Lab Beta"));
+            assert_eq!(cli.launch.command, None);
+        }
+        assert_eq!(parsed(&["--title", "-e"]).unwrap().launch.title.as_deref(), Some("-e"));
+        assert_eq!(refusal(&["--dir"]), "--dir needs a value");
+        assert_eq!(refusal(&["--dir="]), "--dir needs a folder");
+        assert_eq!(refusal(&["--title"]), "--title needs a value");
+    }
+
+    #[test]
+    fn a_launch_refuses_a_session_name_or_settings() {
+        assert_eq!(refusal(&["work", "-e", "htop"]), "-e opens a new session, so it can't be used with a session name");
+        assert_eq!(
+            refusal(&["--dir=/lab", "work"]),
+            "--dir opens a new session, so it can't be used with a session name"
+        );
+        assert_eq!(refusal(&["--settings", "--title=Lab"]), "--title can't be used with --settings");
+        assert!(!parsed(&["work"]).unwrap().launch.is_requested());
+        let cli = parsed(&["-S", "/lab/server.sock", "-e", "htop"]).unwrap();
+        assert_eq!(cli.explicit_server.as_deref(), Some("/lab/server.sock"));
+    }
+
+    #[test]
+    fn a_launch_runs_on_this_computer_only() {
+        let local = "/lab/server.sock";
+        let title = || launch_request::Request { title: Some("Lab Alpha".into()), ..Default::default() };
+        let no_folder = || -> std::io::Result<std::path::PathBuf> { panic!("no folder to resolve") };
+        for named in [None, Some(local), Some("unix:///lab/server.sock")] {
+            let mut server = named.map(str::to_owned);
+            let shell = launch_shell(title(), &mut server, local, no_folder).unwrap().unwrap();
+            assert_eq!(shell.label.as_deref(), Some("Lab Alpha"));
+            assert_eq!(server, None);
+        }
+        for named in ["/lab/other.sock", "https://rex.example.invalid", "ssh://lab@example.invalid"] {
+            let mut server = Some(named.to_owned());
+            let command = launch_request::Request { command: Some(vec!["token-alpha".into()]), ..Default::default() };
+            let error = launch_shell(command, &mut server, local, no_folder).unwrap_err().to_string();
+            assert!(error.starts_with("-e opens a new session on This Computer only"), "{error}");
+            assert!(!error.contains("token-alpha"));
+        }
+        let mut server = Some("/lab/other.sock".to_owned());
+        assert_eq!(launch_shell(Default::default(), &mut server, local, no_folder).unwrap(), None);
+        assert_eq!(server.as_deref(), Some("/lab/other.sock"));
+    }
 
     #[test]
     fn this_computer_uses_the_default_or_an_unlisted_rex_socket() {

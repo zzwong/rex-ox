@@ -270,7 +270,7 @@ mod tests {
         assert!(!falls_back(&restore("ab12cd"), LOCAL, LOCAL, false));
         assert!(!falls_back(&Opening::Pick(None), FAR, LOCAL, false));
         assert!(!falls_back(&Opening::Pick(Some("work".into())), FAR, LOCAL, false));
-        assert!(!falls_back(&Opening::NewSession, FAR, LOCAL, false));
+        assert!(!falls_back(&Opening::NewSession(Box::default()), FAR, LOCAL, false));
     }
 
     #[test]

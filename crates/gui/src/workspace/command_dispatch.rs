@@ -758,7 +758,7 @@ impl Workspace {
                         rt,
                         local_server,
                         server,
-                        Opening::NewSession,
+                        Opening::NewSession(Box::default()),
                         cli,
                         crate::activation::Publication::BestEffort,
                         cx,

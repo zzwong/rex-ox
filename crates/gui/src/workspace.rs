@@ -271,6 +271,14 @@ pub enum Msg {
     /// A toast that reports, not warns.
     Note(String),
     SessionFolderFallback(String),
+    /// A launch window's session is empty with nothing running, and stays
+    /// because it was the host's last one.
+    LaunchSessionKept {
+        connection: u64,
+        session: String,
+        /// The empty revision the server confirmed.
+        revision: u64,
+    },
     /// A held block's stream ended, but the server still has the pane.
     RepairClosedStream {
         block: String,
@@ -665,6 +673,11 @@ pub struct Workspace {
     /// The window reopens a remote host from the last run, and opens This
     /// Computer if it can't connect.
     falls_back: bool,
+    /// A window opened to run one command ends with that command's session.
+    closes_with_session: ClosesWith,
+    /// A launch window leaves the session to reopen to the user's other
+    /// windows: its own session ends with it.
+    launch_window: bool,
     /// A pause before the first attachment must not turn a move into a best-effort restore.
     pending_attach: Option<attach_failure::PendingAttach>,
     /// This window shows This Computer only because the reopened host was
@@ -765,6 +778,45 @@ pub struct Attachment {
     list_at: Instant,
 }
 
+#[derive(Debug, PartialEq)]
+enum ClosesWith {
+    Never,
+    /// Waits for the session the window creates.
+    Created,
+    /// The session, and the block that runs the command in it.
+    Session {
+        id: String,
+        block: Option<String>,
+    },
+}
+
+impl ClosesWith {
+    /// Windows opened with `-e`, `--dir` or `--title` end with their session,
+    /// as a terminal opened for one folder or program does.
+    fn for_opening(opening: &Opening) -> Self {
+        match opening {
+            Opening::NewSession(shell) if shell.launched => Self::Created,
+            _ => Self::Never,
+        }
+    }
+
+    fn is(&self, session: &str) -> bool {
+        matches!(self, Self::Session { id, .. } if id == session)
+    }
+
+    /// The launched pane's exit counts only in the session it was launched
+    /// in. Moved elsewhere, it is a pane like any other there.
+    fn fresh_ends(&self, shown: &str) -> crate::closing::Ends {
+        let mut ends = crate::closing::Ends::default();
+        if let Self::Session { id, block: Some(block) } = self
+            && id == shown
+        {
+            ends.launched(block);
+        }
+        ends
+    }
+}
+
 /// Which session a workspace window opens on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Opening {
@@ -774,10 +826,10 @@ pub enum Opening {
     /// main. A session from an earlier run may be gone, which isn't a
     /// failure.
     Restore(String),
-    /// A new session the server names. A server shows one tab per session
-    /// at a time, so a second window on the same session would only mirror
-    /// the first.
-    NewSession,
+    /// A new session, named by the server unless the shell has a label. A
+    /// server shows one tab per session at a time, so a second window on
+    /// the same session would only mirror the first.
+    NewSession(Box<crate::launch_request::Shell>),
     /// A selected destination that must be confirmed without opening another one.
     Exact(ExactOpening),
     /// Exact ID: a missing destination must not open a different session.
@@ -825,13 +877,13 @@ enum InitialSession<'a> {
     Resolve(&'a str),
     Attach(&'a str),
     Transfer { id: &'a str, tab: &'a str, name: &'a str },
-    Create(Option<&'static str>),
+    Create(Option<&'a str>),
 }
 
 impl Opening {
     fn initial_session<'a>(&'a self, sessions: &'a [session::SessionEntry]) -> anyhow::Result<InitialSession<'a>> {
         let existing = match self {
-            Self::NewSession => return Ok(InitialSession::Create(None)),
+            Self::NewSession(shell) => return Ok(InitialSession::Create(shell.label.as_deref())),
             Self::Exact(_) => anyhow::bail!("exact openings require target confirmation"),
             Self::Transferred { id, tab, name } => return Ok(InitialSession::Transfer { id, tab, name }),
             Self::Pick(Some(query)) => return Ok(InitialSession::Resolve(query)),
@@ -945,12 +997,19 @@ impl Workspace {
     }
 
     fn walkthrough_on_open(opening: &Opening) -> bool {
-        // The walkthrough must not take over a window opened on an explicit session.
-        !matches!(opening, Opening::Pick(Some(_)) | Opening::Exact(_)) && !crate::settings::Settings::file_exists()
+        // The walkthrough must not take over a window opened on an explicit session or command.
+        let explicit = match opening {
+            Opening::Pick(Some(_)) | Opening::Exact(_) => true,
+            Opening::NewSession(shell) => shell.launched,
+            _ => false,
+        };
+        !explicit && !crate::settings::Settings::file_exists()
     }
 
     fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
+        self.closes_with_session = ClosesWith::for_opening(&opening);
+        self.launch_window = self.closes_with_session == ClosesWith::Created;
         if self.settings.is_host_paused(self.endpoint()) {
             let host_name = self.settings.host_name(self.endpoint()).unwrap_or_else(|| "Remote Host".to_owned());
             let resume_session = match &opening {
@@ -1372,6 +1431,8 @@ impl Workspace {
             onboarding_done: None,
             first_run,
             falls_back: false,
+            closes_with_session: ClosesWith::Never,
+            launch_window: false,
             pending_attach: None,
             record_held: false,
             onboarding_agents: None,
@@ -1621,6 +1682,7 @@ impl Workspace {
                     self.first_run = false;
                 }
                 let connection = attachment.connection;
+                self.arm_close_with_session(&attachment.session_id, &attachment.view);
                 let installed = self.finish_attached(attachment, cx);
                 self.connection_receipt.finish_attempt(
                     AttemptKey::Startup(id),
@@ -1941,12 +2003,29 @@ impl Workspace {
                         self.retire_tab_menu();
                         self.cancel_navigation_step();
                     }
-                    self.shown_session_closed();
+                    if self.closes_with_session.is(self.displayed.shown_id()) {
+                        self.close_with_session(cx);
+                    } else {
+                        self.shown_session_closed();
+                    }
                 }
             }
             Msg::Status(s) => self.toast(s, true),
             Msg::Note(s) => self.toast(s, false),
             Msg::SessionFolderFallback(s) => self.toast_wrapped(s, false),
+            Msg::LaunchSessionKept { connection, session, revision } => {
+                // Only the empty view the server confirmed closes the window,
+                // not a later one that is empty again.
+                if self.current_control(connection)
+                    && self.closes_with_session.is(&session)
+                    && self.shown_id() == session
+                    && self.displayed.snapshot().revision() == revision
+                    && !self.announced_after(&session, revision)
+                    && self.shows_empty_session()
+                {
+                    self.close_with_session(cx);
+                }
+            }
             Msg::BadgeObserversChanged => cx.defer(crate::diagnostics_window::receipt_changed),
             Msg::Activity { connection, session, block, sample } => {
                 if !self.current_control(connection) || !self.has_terminal(&session, &block) {
@@ -2433,6 +2512,38 @@ impl Workspace {
         });
     }
 
+    /// Notes the launch session and the block that runs its first terminal,
+    /// whose exit then counts as closing the last tab.
+    fn arm_close_with_session(&mut self, session_id: &str, view: &Value) {
+        if self.closes_with_session != ClosesWith::Created {
+            return;
+        }
+        let mut tabs = session::windows(view);
+        let mut blocks = tabs.next().into_iter().flat_map(session::window_blocks);
+        let block = blocks.next().and_then(|b| b["block_id"].as_str()).map(str::to_owned);
+        let sole = blocks.next().is_none() && tabs.next().is_none();
+        self.closes_with_session = ClosesWith::Session { id: session_id.to_owned(), block: block.filter(|_| sole) };
+        self.ends = self.closes_with_session.fresh_ends(session_id);
+    }
+
+    pub(crate) fn closes_with(&self, session: &str) -> bool {
+        self.closes_with_session.is(session)
+    }
+
+    /// The command this window was opened for has ended with its session,
+    /// so the window closes rather than show another session.
+    fn close_with_session(&mut self, cx: &mut Context<Self>) {
+        self.closes_with_session = ClosesWith::Never;
+        let handle = self.surface.window_handle;
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |root, window, cx| {
+                if let Ok(ws) = root.downcast::<Self>() {
+                    ws.update(cx, |ws, cx| ws.command_in(Command::CloseWindow, window, cx));
+                }
+            });
+        });
+    }
+
     /// The shown session is gone: show the one that took its place in the
     /// list, or the one before it, or a new one, but make at most one.
     fn shown_session_closed(&mut self) {
@@ -2543,7 +2654,7 @@ impl Workspace {
         self.displayed.retire_probe_on_back();
         self.show_pending_create_notices();
         self.ending.clear();
-        self.ends = Default::default();
+        self.ends = self.closes_with_session.fresh_ends(self.displayed.shown_id());
         if let Some(fresh_display) = fresh_display {
             self.pane_sizing.new_attachment();
             self.retire_pane_gestures(|_| true);
@@ -2704,7 +2815,8 @@ impl Workspace {
         let shown = self.displayed.shown_id().to_owned();
         self.observe_tab_order(&shown);
         if let Some(revision) = cleanup {
-            self.close_if_emptied(self.displayed.shown_id().to_owned(), crate::closing::EmptyAfter::Shown(revision));
+            let shown = self.displayed.shown_id().to_owned();
+            self.close_if_emptied(shown, crate::closing::EmptyAfter::Shown(revision));
         }
         self.autobalance_view();
         self.observe_pane_drop_view();
@@ -2902,7 +3014,10 @@ impl Workspace {
 
     /// Records the shown session as the one to reopen on the next launch.
     fn remember_shown(&self) {
-        if self.record_held || matches!(self.status(), Link::Paused { .. } | Link::Failed(_) | Link::StartupFailed(_)) {
+        if self.record_held
+            || self.launch_window
+            || matches!(self.status(), Link::Paused { .. } | Link::Failed(_) | Link::StartupFailed(_))
+        {
             return;
         }
         crate::last_session::remember(self.endpoint(), self.displayed.shown_id(), &self.settings.remote_hosts);
@@ -2947,7 +3062,7 @@ impl Workspace {
         if self.sessions.lost(shown, false) || self.switches.is_handover_from(shown) {
             self.ending.remove(shown);
         }
-        self.ends = Default::default();
+        self.ends = self.closes_with_session.fresh_ends(landing.destination());
         let outgoing = (!shown.is_empty() && self.sessions.position(shown).is_some()).then(|| shown.to_owned());
         let stale = outgoing.as_ref().is_some_and(|id| self.older_than_tab_transfer(id, self.snapshot().raw()));
         if let Some(id) = &outgoing {
