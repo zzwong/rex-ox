@@ -28,6 +28,12 @@ const UNSIGNED: &str = "Signature not checked: cosign isn't on PATH";
 const UNSIGNED_DETAIL: &str =
     "Rex Ox didn't check the release signature because cosign isn't on the PATH it was started with.";
 
+/// The update card's live-region text. The unchecked signature shows only
+/// in the caption's short form, so the full sentence is spoken with the line.
+fn spoken(line: String, unsigned: bool) -> String {
+    if unsigned { format!("{line} {UNSIGNED_DETAIL}") } else { line }
+}
+
 /// The window, shadow included: the frame gives 20 px a side to the drop
 /// shadow, leaving this for what it draws. The window opens at `HEIGHT`,
 /// about what an idle install needs, and then takes its content's height,
@@ -266,7 +272,7 @@ impl AboutWindow {
             cx.spawn(async move |this, cx| {
                 timer.await;
                 let _ = this.update(cx, |about, cx| {
-                    about.outcome = Some(updates::Outcome::expired());
+                    about.outcome = Some(updates::Outcome::Expired);
                     cx.notify();
                 });
             })
@@ -282,7 +288,7 @@ impl AboutWindow {
         }
         let Some(outcome) = self.outcome.take() else { return };
         let Some(version) = outcome.offered(Instant::now()).map(str::to_owned) else {
-            self.set_outcome(updates::Outcome::expired(), cx);
+            self.set_outcome(updates::Outcome::Expired, cx);
             return;
         };
         self.expiry = None;
@@ -529,7 +535,7 @@ impl AboutWindow {
         let text = div()
             .id("about-update-status")
             .role(Role::Status)
-            .aria_label(status.line)
+            .aria_label(spoken(status.line, self.unsigned))
             .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
             .flex_1()
             .min_w_0()
@@ -727,6 +733,7 @@ impl AboutWindow {
     /// was installed.
     fn render_footer(&self, c: &Controls, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let InstallGuidance::Ready(copy) = &self.install else { return None };
+        let focus_ring = color(theme.text);
         let mut buttons: Vec<AnyElement> = Vec::new();
         if c.restart && !self.confirm_restart {
             buttons.push(
@@ -765,7 +772,9 @@ impl AboutWindow {
                     theme,
                     cx.listener(|about, _, window, cx| about.check_updates(window, cx)),
                 )
-                .map_element(|d| d.debug_selector(|| "about-check-updates".into()))
+                .map_element(|d| {
+                    d.debug_selector(|| "about-check-updates".into()).focus_visible(move |d| d.border_color(focus_ring))
+                })
                 .into_any_element(),
             );
         }
@@ -1223,7 +1232,7 @@ mod tests {
     /// Counts checks on this thread and answers each one.
     fn counted() -> updates::Outcome {
         CHECKS.set(CHECKS.get() + 1);
-        updates::Outcome::text("You have the current version.")
+        updates::Outcome::Current
     }
 
     #[::core::prelude::v1::test]
@@ -1386,9 +1395,7 @@ mod tests {
         app.update(|cx| {
             about
                 .update(cx, |view, _, _| {
-                    assert!(
-                        matches!(&view.outcome, Some(updates::Outcome::Message(message)) if message.contains("expired"))
-                    );
+                    assert!(matches!(&view.outcome, Some(updates::Outcome::Expired)));
                 })
                 .unwrap()
         });
@@ -1524,9 +1531,11 @@ mod tests {
         assert!(drawn(&mut app, handle, "about-install-update"));
         app.background_executor.advance_clock(lifetime);
         app.run_until_parked();
-        handle.update(&mut app, |about, _, _| {
-            assert!(matches!(about.outcome.as_ref(), Some(updates::Outcome::Message(message)) if message.contains("expired")));
-        }).unwrap();
+        handle
+            .update(&mut app, |about, _, _| {
+                assert!(matches!(about.outcome.as_ref(), Some(updates::Outcome::Expired)));
+            })
+            .unwrap();
         assert!(!drawn(&mut app, handle, "about-install-update"));
     }
 
@@ -1998,6 +2007,8 @@ mod tests {
         );
         assert_eq!(heads("You have the current version."), ("You have the current version".into(), String::new()));
         assert_eq!(heads("Downloading version 1.3.1…"), ("Downloading version 1.3.1…".into(), String::new()));
+        assert_eq!(spoken(RESTART_LINE.into(), false), RESTART_LINE);
+        assert_eq!(spoken(RESTART_LINE.into(), true), format!("{RESTART_LINE} {UNSIGNED_DETAIL}"));
     }
 
     #[::core::prelude::v1::test]

@@ -15,23 +15,17 @@ const CURRENT: &str = "You have the current version.";
 
 pub(crate) enum Outcome {
     Available { version: String, expires: Instant },
-    Message(String),
+    Current,
+    Unavailable,
+    Expired,
 }
 
 impl Outcome {
     pub(crate) fn expires_at(&self) -> Option<Instant> {
         match self {
             Self::Available { expires, .. } => Some(*expires),
-            Self::Message(_) => None,
+            _ => None,
         }
-    }
-
-    pub(crate) fn expired() -> Self {
-        Self::text(EXPIRED)
-    }
-
-    pub(crate) fn text(message: &'static str) -> Self {
-        Self::Message(message.into())
     }
 
     /// The offered version, while the offer stands.
@@ -50,11 +44,11 @@ impl Outcome {
     }
 
     pub(crate) fn current(&self) -> bool {
-        matches!(self, Self::Message(message) if message == CURRENT)
+        matches!(self, Self::Current)
     }
 
     pub(crate) fn failed(&self) -> bool {
-        matches!(self, Self::Message(message) if message == UNAVAILABLE)
+        matches!(self, Self::Unavailable)
     }
 
     pub(crate) fn message(&self) -> String {
@@ -62,8 +56,9 @@ impl Outcome {
             Self::Available { version, .. } if self.offered(Instant::now()).is_some() => {
                 format!("You're running {RUNNING_VERSION}. Version {version} is available.")
             }
-            Self::Available { .. } => EXPIRED.into(),
-            Self::Message(message) => message.clone(),
+            Self::Available { .. } | Self::Expired => EXPIRED.into(),
+            Self::Current => CURRENT.into(),
+            Self::Unavailable => UNAVAILABLE.into(),
         }
     }
 
@@ -85,13 +80,13 @@ thread_local! {
 pub(crate) fn check() -> impl FnOnce() -> Outcome + Send {
     #[cfg(test)]
     {
-        let outcome = FIXTURE.get().map_or_else(|| Outcome::text(UNAVAILABLE), |fixture| fixture());
+        let outcome = FIXTURE.get().map_or_else(|| Outcome::Unavailable, |fixture| fixture());
         move || outcome
     }
     #[cfg(not(test))]
     || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-            return Outcome::text(UNAVAILABLE);
+            return Outcome::Unavailable;
         };
         outcome(runtime.block_on(listing::latest(RUNNING_VERSION, || true)))
     }
@@ -100,8 +95,8 @@ pub(crate) fn check() -> impl FnOnce() -> Outcome + Send {
 fn outcome(reply: listing::Reply) -> Outcome {
     match reply {
         Ok(Some(release)) => Outcome::Available { version: release.version, expires: Instant::now() + OFFER_LIFETIME },
-        Ok(None) => Outcome::text(CURRENT),
-        Err(_) => Outcome::text(UNAVAILABLE),
+        Ok(None) => Outcome::Current,
+        Err(_) => Outcome::Unavailable,
     }
 }
 
