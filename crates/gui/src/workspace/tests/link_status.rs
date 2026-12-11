@@ -116,7 +116,7 @@ fn test_attachment(id: u64, ctl: Control, events: mpsc::UnboundedReceiver<contro
             list_at: Instant::now(),
             instance_id: None,
         },
-        warning: None,
+        notice: None,
         attach_outcome: None,
     }
 }

@@ -6,14 +6,17 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::{
-    CHARACTER_SPACING, CHARACTER_SPACING_PX_ACTION, Decl, Kind, Number, SSH_AGENT, Shown, find, parse_font_fallbacks,
-    schema::parse_spacing,
+    CHARACTER_SPACING, CHARACTER_SPACING_PX_ACTION, Decl, Kind, NEW_SESSION_DEFAULT_FOLDER_ACTION, Number, SSH_AGENT,
+    Shown, find, parse_font_fallbacks, schema::parse_spacing,
 };
 use crate::{
     commands::palette_key_hint,
     keybind::Keymap,
     palette::{Action, Item},
-    settings::{CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, EnumSetting, Settings},
+    settings::{
+        CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, EnumSetting, Settings,
+        parse_new_session_default_folder,
+    },
     workspace::Command,
 };
 
@@ -167,7 +170,7 @@ impl Decl {
             Kind::Text { get, empty, .. } => {
                 Some(get(s)).filter(|t| !t.is_empty()).unwrap_or_else(|| (*empty).to_owned())
             }
-            Kind::ValidatedText { is_set, empty, .. } => (if is_set(s) { "Custom command" } else { *empty }).to_owned(),
+            Kind::ValidatedText { is_set, empty, filled, .. } => (if is_set(s) { *filled } else { *empty }).to_owned(),
             Kind::TextList(list) => {
                 let families = (list.get)(s);
                 if families.is_empty() { "Default".to_owned() } else { families.join(", ") }
@@ -270,7 +273,12 @@ impl Decl {
 
     /// `current` reads the tick on a preset that is the value in use.
     fn typed_rows(&self, current: Option<&Settings>, query: &str) -> Option<Vec<Item>> {
-        let query = query.trim();
+        let query = if self.name == NEW_SESSION_DEFAULT_FOLDER_ACTION {
+            let Ok(folder) = parse_new_session_default_folder(query) else { return Some(Vec::new()) };
+            folder
+        } else {
+            query.trim()
+        };
         let reset = |value: Value, shown: String| Item {
             tail: Some(shown),
             ..Item::new("Reset to Default", Action::Run(self.command(value)))
@@ -301,7 +309,9 @@ impl Decl {
                 vec![reset(json!(""), (*empty).to_owned())]
             }
             Kind::Text { .. } => vec![Item::new(&format!("Use “{query}”"), Action::Run(self.command(json!(query))))],
-            Kind::ValidatedText { .. } => vec![Item::new("Set Command", Action::Run(self.command(json!(query))))],
+            Kind::ValidatedText { set_title, .. } => {
+                vec![Item::new(set_title, Action::Run(self.command(json!(query))))]
+            }
             Kind::TextList(_) if query.is_empty() => vec![
                 Item::new("Edit in Advanced Font Settings", Action::Run(Command::EditFallbackFonts)),
                 reset(json!([]), "Default".to_owned()),

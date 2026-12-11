@@ -173,7 +173,7 @@ fn workspace_case(
         mpsc::UnboundedReceiver<Msg>,
     ) + 'static,
 ) {
-    workspace_case_with(name, |ctl| ctl, run);
+    workspace_case_with(name, None, |ctl| ctl, run);
 }
 
 fn short_deadline_workspace_case(
@@ -189,11 +189,12 @@ fn short_deadline_workspace_case(
         mpsc::UnboundedReceiver<Msg>,
     ) + 'static,
 ) {
-    workspace_case_with(name, Control::with_short_reply_deadline, run);
+    workspace_case_with(name, None, Control::with_short_reply_deadline, run);
 }
 
 fn workspace_case_with(
     name: &str,
+    endpoint: Option<&'static str>,
     prepare: impl FnOnce(Control) -> Control + 'static,
     run: impl FnOnce(
         &mut Workspace,
@@ -209,8 +210,8 @@ fn workspace_case_with(
     with_test_workspace(module_path!(), name, move |_, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let window = open_test_workspace_at(rt.handle(), &endpoint, app);
+        let transport = format!("http://{}", listener.local_addr().unwrap());
+        let window = open_test_workspace_at(rt.handle(), endpoint.unwrap_or(&transport), app);
         let (ctl, events, peer) = rt.block_on(connect_test_peer(&listener));
         let ctl = prepare(ctl);
         window
@@ -1233,6 +1234,95 @@ fn new_session_notices_a_lost_create_reply_while_the_remote_host_stays_offline()
 #[::core::prelude::v1::test]
 fn new_tab_in_session_notices_a_lost_create_reply_on_reconnect() {
     lost_create_notice(true, "new_tab_in_session_notices_a_lost_create_reply_on_reconnect");
+}
+
+const TEST_LOCAL: &str = "unix:///lab/this-computer.sock";
+
+fn session_folder_case(name: &str, endpoint: &'static str, set_folder: bool, use_folder: bool, onboarding: bool) {
+    workspace_case_with(
+        name,
+        Some(endpoint),
+        |ctl| ctl,
+        move |ws, _, _, rt, _, mut peer, _, _| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().to_str().unwrap();
+            ws.local_server = TEST_LOCAL.into();
+            if set_folder {
+                ws.settings.new_session_default_folder = path.into();
+            }
+            if onboarding {
+                ws.new_session_after_onboarding();
+            } else {
+                ws.create_session("Lab Alpha".into());
+            }
+            let rpc = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+            assert_eq!(rpc["method"], "session.create");
+            assert_eq!(rpc["payload"]["label"].as_str(), (!onboarding).then_some("Lab Alpha"));
+            assert!(rpc["payload"].get("cwd").is_none());
+            let options = &rpc["payload"]["initial_windows"][0]["layout"]["block"]["options"];
+            assert_eq!(options.get("cwd").and_then(Value::as_str), use_folder.then_some(path));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn new_session_sends_the_default_folder_to_this_computer() {
+    session_folder_case("new_session_sends_the_default_folder_to_this_computer", TEST_LOCAL, true, true, false);
+}
+
+#[::core::prelude::v1::test]
+fn new_session_omits_the_default_folder_on_another_host() {
+    session_folder_case(
+        "new_session_omits_the_default_folder_on_another_host",
+        "unix:///lab/remote.sock",
+        true,
+        false,
+        false,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn new_session_omits_cwd_when_default_folder_is_empty() {
+    session_folder_case("new_session_omits_cwd_when_default_folder_is_empty", TEST_LOCAL, false, false, false);
+}
+
+#[::core::prelude::v1::test]
+fn session_after_onboarding_does_not_send_the_default_folder() {
+    session_folder_case("session_after_onboarding_does_not_send_the_default_folder", TEST_LOCAL, true, false, true);
+}
+
+#[::core::prelude::v1::test]
+fn missing_session_folder_is_omitted_and_named_in_a_notice() {
+    workspace_case_with(
+        "missing_session_folder_is_omitted_and_named_in_a_notice",
+        Some(TEST_LOCAL),
+        |ctl| ctl,
+        |ws, _, cx, rt, _, mut peer, _, mut rx| {
+            let dir = tempfile::tempdir().unwrap();
+            let missing = dir.path().join("Lab Alpha").display().to_string();
+            ws.local_server = TEST_LOCAL.into();
+            ws.settings.new_session_default_folder = missing.clone();
+            ws.new_session();
+            rt.block_on(async {
+                let rpc = timeout(SHORT, request(&mut peer)).await.unwrap();
+                assert_eq!(rpc["method"], "session.create");
+                assert!(rpc["payload"]["initial_windows"][0]["layout"]["block"]["options"].get("cwd").is_none());
+                answer(&mut peer, &rpc, json!({"payload": {"session_id": "new"}})).await;
+            });
+            ws.on_msg(rt.block_on(message(&mut rx)), cx);
+            let toast = ws.toast.as_ref().unwrap();
+            assert!(toast.wrap);
+            assert_eq!(
+                toast.text.as_ref(),
+                format!(
+                    "Default folder “{missing}” isn’t available. The session starts in the server's default folder."
+                )
+            );
+            let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"]["session_id"], "new");
+        },
+    );
 }
 
 #[::core::prelude::v1::test]

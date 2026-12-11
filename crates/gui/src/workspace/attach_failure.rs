@@ -523,13 +523,24 @@ pub(crate) fn safe_host_name(name: &str) -> bool {
     !name.trim().is_empty() && !name.contains(['@', '?', '#', '/']) && !name.chars().any(char::is_control)
 }
 
-async fn attempt(
+#[derive(Default)]
+struct StartupShell<'a> {
+    argv: Option<&'a [String]>,
+    folder: Option<&'a str>,
+}
+
+pub enum StartupNotice {
+    Transfer(String),
+    SessionFolderFallback(String),
+}
+
+async fn attempt_with_shell(
     server: &str,
     label: Option<&str>,
     progress: Progress,
-    argv: Option<&[String]>,
+    shell: StartupShell<'_>,
     attach_outcome: &mut Option<AttachOutcome>,
-) -> Result<(Attachment, Option<String>), Box<StartupFailure>> {
+) -> Result<(Attachment, Option<StartupNotice>), Box<StartupFailure>> {
     *attach_outcome = None;
     let Some(retry) = progress.target() else { return Err(Box::new(StartupFailure::unconfirmed(Unconfirmed::Create))) };
     if let RetryTarget::Original(Opening::Exact(exact)) = &retry {
@@ -564,6 +575,7 @@ async fn attempt(
         let named = matches!(retry, RetryTarget::Original(Opening::Pick(Some(_))) | RetryTarget::NamedSession(_));
         phase = if named { Phase::Resolve } else { Phase::List };
         let (sessions, seq, instance_id) = session::bootstrap_inventory(&ctl, connection, named).await?;
+        let mut notice = None;
         let session_id = match retry.initial_session(&sessions)? {
             InitialSession::Resolve(query) => {
                 let id = unique(session::pick_launch_target(&sessions, query))?;
@@ -611,13 +623,21 @@ async fn attempt(
                 let session_id = id.to_owned();
                 return Ok((
                     Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
-                    warning,
+                    warning.map(StartupNotice::Transfer),
                 ));
             }
             InitialSession::Create(name) => {
+                use session::create::CreateSession;
+
+                let folder =
+                    if matches!(retry, RetryTarget::Original(Opening::NewSession)) { shell.folder } else { None };
+                let (cwd, fallback) = super::shell_creation::resolve_new_session_folder(folder).await;
+                notice = fallback.map(StartupNotice::SessionFolderFallback);
+                let input = CreateSession::shell_in(name, shell.argv, cwd.as_deref());
                 phase = Phase::Create;
                 let mut target = progress.begin(Unconfirmed::Create)?;
-                let result = target.created(session::create_session_with_command(&ctl, connection, name, argv).await);
+                let created = async { ctl.prepare_creation(connection)?.with(input).session_id().await }.await;
+                let result = target.created(created);
                 progress.settled(target);
                 if result.as_ref().is_err_and(session::create::is_create_unconfirmed) {
                     let ctl = ctl.clone();
@@ -633,7 +653,7 @@ async fn attempt(
         let view = session::attach_on_connection_observed(&ctl, connection, &session_id, attach_outcome).await?;
         anyhow::Ok((
             Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
-            None,
+            notice,
         ))
     };
     attached.await.map_err(|e| Box::new(StartupFailure::classify(&e, phase, progress.target().unwrap_or(retry))))
@@ -679,14 +699,16 @@ impl Workspace {
         }
         let (server, tx, label) = (self.endpoint().to_owned(), self.msg_tx.clone(), self.settings.client_label.clone());
         let argv = self.startup_argv(&server);
+        let folder = self.new_session_folder(&server);
         let mut pending = PendingAttach::new(retry);
         let (id, progress) = (pending.id, pending.progress.clone());
         self.connection_receipt.start_attempt(AttemptKey::Startup(id));
         pending.task = Some(self.rt.spawn(async move {
             let label = (!label.trim().is_empty()).then_some(label.trim());
             let mut attach_outcome = None;
-            let msg = match attempt(&server, label, progress, argv.as_deref(), &mut attach_outcome).await {
-                Ok((attachment, warning)) => Msg::Attached { id, attachment, warning, attach_outcome },
+            let shell = StartupShell { argv: argv.as_deref(), folder: folder.as_deref() };
+            let msg = match attempt_with_shell(&server, label, progress, shell, &mut attach_outcome).await {
+                Ok((attachment, notice)) => Msg::Attached { id, attachment, notice, attach_outcome },
                 Err(failure) => Msg::Failed { id, failure: *failure, attach_outcome },
             };
             if let Err(tokio::sync::mpsc::error::SendError(Msg::Attached { attachment, .. })) = tx.send(msg) {

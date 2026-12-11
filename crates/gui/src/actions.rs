@@ -583,7 +583,11 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn shortcut_ids_match_settings_one_to_one() {
-        let mut ours: Vec<&str> = entries().iter().filter_map(|e| e.shortcut).collect();
+        let mut ours: Vec<&str> = entries()
+            .iter()
+            .filter_map(|e| e.shortcut)
+            .filter(|id| !crate::setting_actions::find(id).is_some_and(|d| d.requires_text_argument()))
+            .collect();
         // A row that names a value for an argument (`client.tab.goto=2`)
         // belongs to the action's own ID, which is the one place it's listed.
         let defaults = crate::settings::default_shortcuts();

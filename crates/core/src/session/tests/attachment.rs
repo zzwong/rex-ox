@@ -634,6 +634,45 @@ async fn host_preflight_distinguishes_refusal_and_unknown_creation_without_retry
 }
 
 #[tokio::test]
+async fn host_preflight_deadline_during_folder_check_does_not_create_a_session() {
+    use crate::session::{HostShell, connect_host_target_with_shell};
+    use std::time::Duration;
+
+    for ready_after_deadline in [false, true] {
+        let tmp = TempSockDir::new("folder-check");
+        let sock = tmp.sock();
+        let srv = spawn_mock_server(tokio::net::UnixListener::bind(&sock).unwrap(), MockScript::default());
+        let limit = Duration::from_secs(2);
+        let shell = HostShell {
+            argv: None,
+            new_session_cwd: Some(Box::pin(async move {
+                // Advance past the deadline without giving the outer timeout a poll.
+                tokio::time::pause();
+                let advance = tokio::time::advance(limit + Duration::from_millis(1));
+                tokio::pin!(advance);
+                assert!(futures_util::poll!(advance.as_mut()).is_pending());
+                if ready_after_deadline { Some("/lab/projects".into()) } else { std::future::pending().await }
+            })),
+        };
+        let mut attach_outcome = None;
+        let result = connect_host_target_with_shell(
+            &sock,
+            "rex-gui",
+            None,
+            HostTarget::CreateSession(None),
+            limit,
+            shell,
+            &mut attach_outcome,
+        )
+        .await;
+        assert_eq!(result.err(), Some(HostSwitchError::FolderCheckTimedOut), "ready: {ready_after_deadline}");
+        assert_eq!(attach_outcome, None);
+        tokio::time::resume();
+        tokio::time::timeout(limit, srv).await.unwrap().unwrap().assert_closed_after(&["session.bootstrap"]);
+    }
+}
+
+#[tokio::test]
 async fn host_preflight_classifies_a_forbidden_create_as_auth_required() {
     let tmp = TempSockDir::new("create-forbidden");
     let sock = tmp.sock();
@@ -1428,6 +1467,36 @@ async fn connect_host_target_create_session_named_and_unnamed() {
     attached2.ctl.close();
     let log2 = srv2.await.unwrap();
     assert!(log2.calls.iter().any(|(m, p)| m == "session.create" && p.get("label").is_none()));
+}
+
+#[tokio::test]
+async fn cross_host_create_resolves_cwd_only_for_an_explicit_new_session() {
+    use std::time::Duration;
+
+    let normal = Duration::from_secs(2);
+    for (explicit, limit) in [(false, normal), (true, normal), (true, Duration::MAX)] {
+        let dir = TempSockDir::new("create-cwd");
+        let sock = dir.sock();
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let server = spawn_mock_server(listener, MockScript { created_id: "s-new", ..Default::default() });
+        let target = if explicit { HostTarget::CreateSession(None) } else { HostTarget::Default };
+        let mut reads = 0;
+        let cwd = async {
+            reads += 1;
+            Some("/lab/alpha".to_owned())
+        };
+        let argv = shell_argv();
+        let shell = HostShell { argv: Some(&argv), new_session_cwd: Some(Box::pin(cwd)) };
+        let attached =
+            connect_host_target_with_shell(&sock, "rex-gui", None, target, limit, shell, &mut None).await.unwrap();
+        assert_eq!(reads, usize::from(explicit));
+        attached.ctl.close();
+        let log = server.await.unwrap();
+        let create = &log.calls.iter().find(|(method, _)| method == "session.create").unwrap().1;
+        let options = &create["initial_windows"][0]["layout"]["block"]["options"];
+        assert_eq!(options["command"], json!(argv));
+        assert_eq!(options.get("cwd").and_then(Value::as_str), explicit.then_some("/lab/alpha"));
+    }
 }
 
 #[tokio::test]

@@ -15,6 +15,16 @@ use super::{
     *,
 };
 
+async fn attempt(
+    server: &str,
+    label: Option<&str>,
+    progress: Progress,
+    argv: Option<&[String]>,
+    attach_outcome: &mut Option<AttachOutcome>,
+) -> Result<(Attachment, Option<StartupNotice>), Box<StartupFailure>> {
+    attempt_with_shell(server, label, progress, StartupShell { argv, folder: None }, attach_outcome).await
+}
+
 fn original() -> RetryTarget {
     RetryTarget::Original(Opening::Pick(None))
 }
@@ -902,6 +912,41 @@ async fn respond(peer: &mut super::super::tests::TestPeer, request: Value, resul
     peer.send(Message::text(reply.to_string())).await.unwrap();
 }
 
+#[tokio::test]
+async fn new_window_uses_the_default_folder_but_startup_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    for opening in [Opening::NewSession, Opening::Pick(None)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let expected = (opening == Opening::NewSession).then_some(folder);
+        let server = async {
+            let mut peer = accept_test_peer(&listener, false).await;
+            let req = request(&mut peer, "session.bootstrap").await;
+            respond(&mut peer, req, json!({"attach_all":{"sessions":[]}})).await;
+            let req = request(&mut peer, "session.create").await;
+            assert_eq!(req["payload"]["initial_windows"][0]["layout"]["block"]["options"]["cwd"].as_str(), expected);
+            respond(&mut peer, req, json!({"session_id":"new"})).await;
+            let req = request(&mut peer, "session.attach").await;
+            respond(&mut peer, req, json!({"view":{}})).await;
+            peer
+        };
+        let client = async {
+            let target = Progress::new(RetryTarget::Original(opening));
+            let shell = StartupShell { folder: Some(folder), ..StartupShell::default() };
+            let (attachment, notice) = attempt_with_shell(&endpoint, None, target, shell, &mut None).await.unwrap();
+            assert_eq!(attachment.session_id, "new");
+            assert!(notice.is_none());
+            attachment.ctl.close();
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(server, client);
+        })
+        .await
+        .unwrap();
+    }
+}
+
 #[::core::prelude::v1::test]
 fn create_reply_without_a_usable_id_suppresses_startup_retry() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -1217,6 +1262,7 @@ fn successful_restore_fallback_opens_this_computer_instead_of_the_panel() {
                     };
                     ws.on_msg(
                         Msg::HostSwitchReady {
+                            folder_notice: None,
                             attach_outcome: None,
                             seq,
                             host_name: "This Computer".into(),

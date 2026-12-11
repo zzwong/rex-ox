@@ -170,7 +170,7 @@ pub enum Msg {
     Attached {
         id: u64,
         attachment: Attachment,
-        warning: Option<String>,
+        notice: Option<attach_failure::StartupNotice>,
         attach_outcome: Option<session::AttachOutcome>,
     },
     Failed {
@@ -270,6 +270,7 @@ pub enum Msg {
     Status(String),
     /// A toast that reports, not warns.
     Note(String),
+    SessionFolderFallback(String),
     /// A held block's stream ended, but the server still has the pane.
     RepairClosedStream {
         block: String,
@@ -390,6 +391,7 @@ pub enum Msg {
         attached: rex_core::session::AttachedHost,
         list_at: Instant,
         attach_outcome: Option<session::AttachOutcome>,
+        folder_notice: Option<String>,
     },
     /// Pre-flight cross-host switch failed; the current workspace stays alive.
     HostSwitchFailed {
@@ -1597,7 +1599,7 @@ impl Workspace {
                     self.pane_window_notice(token, text, fallback);
                 }
             }
-            Msg::Attached { id, attachment, warning, attach_outcome } => {
+            Msg::Attached { id, attachment, notice, attach_outcome } => {
                 if !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
                     attachment.ctl.close();
                     return;
@@ -1614,8 +1616,12 @@ impl Workspace {
                     attach_outcome,
                     &[AttachmentPhase::view(installed)],
                 );
-                if let Some(warning) = warning {
-                    self.toast(warning, true);
+                match notice {
+                    Some(attach_failure::StartupNotice::Transfer(warning)) => self.toast(warning, true),
+                    Some(attach_failure::StartupNotice::SessionFolderFallback(notice)) => {
+                        self.toast_wrapped(notice, false)
+                    }
+                    None => {}
                 }
                 if self.current_control(connection)
                     && let Some(choice) = choice
@@ -1929,6 +1935,7 @@ impl Workspace {
             }
             Msg::Status(s) => self.toast(s, true),
             Msg::Note(s) => self.toast(s, false),
+            Msg::SessionFolderFallback(s) => self.toast_wrapped(s, false),
             Msg::BadgeObserversChanged => cx.defer(crate::diagnostics_window::receipt_changed),
             Msg::Activity { connection, session, block, sample } => {
                 if !self.current_control(connection) || !self.has_terminal(&session, &block) {
@@ -1959,7 +1966,7 @@ impl Workspace {
             }
             Msg::HostLinks => self.host_links_changed(cx),
             Msg::HostProbed { canonical, req_id, result } => self.on_host_probed(canonical, req_id, result, cx),
-            Msg::HostSwitchReady { seq, host_name, attached, list_at, attach_outcome } => {
+            Msg::HostSwitchReady { seq, host_name, attached, list_at, attach_outcome, folder_notice } => {
                 if self.switches.exact_host_disconnected(seq, || {
                     attached.ctl.is_up() && attached.ctl.connection() == attached.connection
                 }) {
@@ -2101,6 +2108,9 @@ impl Workspace {
                                     ws.settings_window = Some(handle);
                                 }
                                 ws.restore_transfer_notice(transfer_notice, cx);
+                                if let Some(notice) = folder_notice {
+                                    ws.toast_wrapped(notice, false);
+                                }
                                 ws.diagnostics_destination_epoch = diagnostics_destination_epoch;
                                 if let Some((session, tab)) = sidebar_close
                                     && session == ws.shown_id()

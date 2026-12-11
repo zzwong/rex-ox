@@ -832,6 +832,45 @@ fn settings_ignores_invalid_startup_command_without_dropping_other_settings() {
 }
 
 #[test]
+fn new_session_default_folder_normalizes_only_supported_paths() {
+    for (input, expected) in [
+        ("", ""),
+        (" \t", ""),
+        ("  /var/tmp/Lab Projects\t ", "/var/tmp/Lab Projects"),
+        ("/", "/"),
+        (" ~ ", "~"),
+        ("~/", "~/"),
+        (" ~/Lab Projects ", "~/Lab Projects"),
+    ] {
+        assert_eq!(parse_new_session_default_folder(input), Ok(expected), "{input:?}");
+    }
+    for input in ["projects", ".", "../projects", "~lab/projects", "/lab\0data", "~/lab\ndata", "/lab\r", "\n"] {
+        assert!(parse_new_session_default_folder(input).is_err(), "{input:?}");
+    }
+}
+
+#[test]
+fn expands_only_a_leading_home_directory_marker() {
+    let home = Some(Path::new("/lab/home"));
+    for (value, expected) in [("~", "/lab/home"), ("~//Lab Alpha", "/lab/home/Lab Alpha"), ("/lab/~", "/lab/~")] {
+        assert_eq!(expand_home_path(value, home).as_deref(), Some(Path::new(expected)));
+    }
+    for value in ["~/Lab Alpha", "~other", "project"] {
+        assert_eq!(expand_home_path(value, None), None);
+    }
+}
+
+#[test]
+fn settings_ignore_an_invalid_new_session_default_folder_without_dropping_other_settings() {
+    assert!(Settings::parse("{}").new_session_default_folder.is_empty());
+    for value in [json!("relative"), json!("/lab\0"), json!("/lab\ndata"), json!(["/lab"]), Value::Null] {
+        let settings = Settings::parse_json(&json!({"new_session_default_folder": value, "font_size": 14}));
+        assert!(settings.new_session_default_folder.is_empty());
+        assert_eq!(settings.font_size, Some(14.0));
+    }
+}
+
+#[test]
 fn links_that_open_apps_defaults_to_ask_first_and_round_trips() {
     assert_eq!(Settings::default().custom_schemes, CustomSchemes::AskFirst);
     assert!(Settings::default().to_json().get("custom_schemes").is_none());

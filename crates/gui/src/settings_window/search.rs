@@ -350,6 +350,8 @@ pub const ROWS: &[Row] = &[
         "Prefer generated titles",
         "Show the running program and its directory instead of titles that shells set. Titles that programs set for themselves, and names you give tabs, still appear.",
     ),
+    row(TERMINAL, Some("New Sessions"), "Default folder", "Choose the starting folder for a new session")
+        .with_keywords(&["working directory", "cwd"]),
     row(Page::AdvancedFont, None, "Character spacing", "Extra space between characters, in pixels or as a percentage"),
     row(Page::AdvancedFont, None, "Ligatures", "Join characters like -> and != into single symbols"),
     row(Page::AdvancedFont, None, "Render bold and italic", "Draw bold and italic text, only one of them, or neither"),
@@ -867,6 +869,17 @@ mod tests {
     }
 
     #[test]
+    fn searching_for_default_folder_finds_the_terminal_new_sessions_control() {
+        let entries = default_shortcuts();
+        for query in ["default folder", "working directory", "cwd"] {
+            let hits = results(query, &entries, None);
+            let hit = hits.iter().find(|hit| hit.mark == "Default folder").expect(query);
+            assert_eq!(hit.page, TERMINAL);
+            assert_eq!(hit.breadcrumb(), "Terminal › New Sessions");
+        }
+    }
+
+    #[test]
     fn searching_for_program_colors_finds_both_padding_controls() {
         let found = results("program colors", &default_shortcuts(), None);
         for label in ["Fill with program colors", "Include pane header"] {
@@ -1106,6 +1119,7 @@ mod tests {
             ("pages_core.rs", "render_themes_page", &[THEMES]),
             ("pages_core.rs", "render_terminal_page", &[TERMINAL]),
             ("pages_core.rs", "startup_command_section", &[TERMINAL]),
+            ("pages_core.rs", "new_sessions_section", &[TERMINAL]),
             ("pages_core.rs", "render_advanced_font_subpage", &[Page::AdvancedFont]),
             ("pages_core.rs", "text_style_rows", &[Page::AdvancedFont]),
             ("pages_more.rs", "padding_section", &[Page::Panes]),

@@ -21,11 +21,15 @@ pub struct CreateSession {
 
 impl CreateSession {
     pub fn shell(label: Option<&str>, argv: Option<&[String]>) -> Self {
+        Self::shell_in(label, argv, None)
+    }
+
+    pub fn shell_in(label: Option<&str>, argv: Option<&[String]>, cwd: Option<&str>) -> Self {
         Self {
             label: label.map(str::to_owned),
             initial_windows: Some(vec![InitialWindow {
                 window_label: None,
-                layout: shell_layout_with_command(None, argv),
+                layout: shell_layout_with_command(cwd, argv),
             }]),
         }
     }

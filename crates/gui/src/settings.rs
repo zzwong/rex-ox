@@ -2,7 +2,10 @@
 //! Anything left out takes its default, so the file can stay short, while saves
 //! merge cleanly with existing keys so neither window drops the other's settings.
 
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde_json::Value;
 
@@ -1322,16 +1325,22 @@ pub fn default_shortcuts() -> Vec<ShortcutEntry> {
     rows.chain(setting_shortcuts()).collect()
 }
 
-/// One row per setting action, under the Mac's Settings group, in the order
-/// the palette lists them: a switch flips on its key, and anything else
-/// opens the field a value is typed or chosen in.
+/// One row per setting action that can run without a value, under the
+/// Mac's Settings group: a switch flips, and other actions open an editor.
 ///
 /// A choice among values this build knows also lists one row per value
 /// beneath it, so a key can set one value without opening anything.
 fn setting_shortcuts() -> Vec<ShortcutEntry> {
     let mut out = Vec::new();
     for decl in crate::setting_actions::DECLS {
-        out.push(ShortcutEntry { id: decl.name.to_owned(), group: "Settings", default_keys: &[], custom_keys: None });
+        if !decl.requires_text_argument() {
+            out.push(ShortcutEntry {
+                id: decl.name.to_owned(),
+                group: "Settings",
+                default_keys: &[],
+                custom_keys: None,
+            });
+        }
         for value in decl.bindable_values() {
             out.push(ShortcutEntry {
                 id: format!("{}={value}", decl.name),
@@ -1352,6 +1361,36 @@ pub const OPACITY: std::ops::RangeInclusive<f32> = 0.3..=1.0;
 /// The maximum value of the tab icon count setting.
 pub const TAB_ICON_LIMIT: u8 = 5;
 const VERTICAL_TAB_ICON_LIMIT: u8 = 3;
+
+pub(crate) const SERVER_DEFAULT_FOLDER_LABEL: &str = "Server default";
+
+/// Normalize the saved text without expanding `~` or checking the filesystem.
+pub(crate) fn parse_new_session_default_folder(input: &str) -> Result<&str, &'static str> {
+    if input.contains('\0') {
+        return Err("The default folder cannot contain a NUL character.");
+    }
+    if input.contains(['\r', '\n']) {
+        return Err("Enter the default folder on one line.");
+    }
+    let folder = input.trim();
+    if folder.is_empty() || folder.starts_with('/') || folder == "~" || folder.starts_with("~/") {
+        Ok(folder)
+    } else {
+        Err("Enter an absolute path, ~, or a path starting with ~/.")
+    }
+}
+
+pub(crate) fn expand_home_path(value: &str, home: Option<&Path>) -> Option<PathBuf> {
+    if value == "~" {
+        return home.map(Path::to_path_buf);
+    }
+    if let Some(suffix) = value.strip_prefix("~/") {
+        // Path::join replaces the base if the suffix starts with a slash.
+        return home.map(|home| home.join(suffix.trim_start_matches('/')));
+    }
+    let path = Path::new(value);
+    path.is_absolute().then(|| path.to_path_buf())
+}
 
 /// Exact set of `Settings` fields wired live in the running main window and
 /// editable from the Settings window. Any newly enabled control must be wired
@@ -1408,6 +1447,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "local_allow_script_questions",
     "minimized_float_corner",
     "new_quick_switcher",
+    "new_session_default_folder",
     "notification_position",
     "opacity",
     "padding_x",
@@ -1569,6 +1609,8 @@ pub struct Settings {
     // Terminal (+ Advanced Font subpage)
     /// Editable executable and arguments for new local terminals; empty uses the default shell.
     pub startup_command: String,
+    /// Working directory for new local sessions; empty uses the server's default folder.
+    pub new_session_default_folder: String,
     pub font_style: FontStyle,
     /// An installed face of `font_family`, which draws the terminal when it
     /// is still installed. Without one, Font style and Font weight decide.
@@ -1705,6 +1747,7 @@ impl Default for Settings {
             reopen_last_session: true,
 
             startup_command: String::new(),
+            new_session_default_folder: String::new(),
             font_style: FontStyle::default(),
             font_face: None,
             font_weight: TerminalFontWeight::Regular.number(),
@@ -1873,6 +1916,12 @@ impl Settings {
                     Err(err) => eprintln!("rex-gui: ignoring startup_command in Settings: {err}"),
                 },
                 None => eprintln!("rex-gui: ignoring startup_command in Settings: expected text"),
+            }
+        }
+        if let Some(value) = v.get("new_session_default_folder") {
+            match value.as_str().ok_or("expected text").and_then(parse_new_session_default_folder) {
+                Ok(folder) => s.new_session_default_folder = folder.to_owned(),
+                Err(err) => eprintln!("rex-gui: ignoring new_session_default_folder in Settings: {err}"),
             }
         }
         s.font_style = v["font_style"].as_str().and_then(FontStyle::parse).unwrap_or_default();
