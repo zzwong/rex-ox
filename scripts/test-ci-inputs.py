@@ -16,8 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # new dependency on a skipped directory does not inherit an existing exception.
 EXTERNAL_INPUTS = {
     "Cargo.toml": {
-        "crates/core", "vendor/accesskit_atspi_common", "vendor/gpui-pre",
-        "vendor/gpui-pre-linux", "vendor/gpui-pre-wgpu",
+        "crates/core", "vendor/accesskit_atspi_common", "vendor/ghostty-vt",
+        "vendor/ghostty-vt-sys", "vendor/gpui-pre", "vendor/gpui-pre-linux",
+        "vendor/gpui-pre-wgpu",
     },
     "crates/core/src/lib.rs": {"crates/test_support/property.rs"},
     "crates/gui/build.rs": {"build/git_revision.rs"},

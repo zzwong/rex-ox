@@ -1,12 +1,12 @@
 # Vendor patches
 
-## Verify all four trees
+## Verify all six trees
 
-From the repository root, pass local copies of the four published crate
+From the repository root, pass local copies of the six published crate
 archives:
 
 ```sh
-scripts/verify-vendor-replay.sh /path/to/gpui-pre-linux-0.3.16.crate /path/to/gpui-pre-wgpu-0.3.16.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-pre-0.3.16.crate
+scripts/verify-vendor-replay.sh /path/to/gpui-pre-linux-0.3.16.crate /path/to/gpui-pre-wgpu-0.3.16.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-pre-0.3.16.crate /path/to/ghostty-vt-sys-0.9.0+ghostty-vt.1.0.1.crate /path/to/ghostty-vt-0.9.0+ghostty-vt.1.0.1.crate
 ```
 
 The archives can come from Cargo's `registry/cache/` directory if it already
@@ -28,7 +28,7 @@ directly. Add new patches to `series` in replay order and describe them below.
 To exercise the verifier's success and failure paths with the same inputs:
 
 ```sh
-sh scripts/test-vendor-replay.sh /path/to/gpui-pre-linux-0.3.16.crate /path/to/gpui-pre-wgpu-0.3.16.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-pre-0.3.16.crate
+sh scripts/test-vendor-replay.sh /path/to/gpui-pre-linux-0.3.16.crate /path/to/gpui-pre-wgpu-0.3.16.crate /path/to/accesskit_atspi_common-0.21.2.crate /path/to/gpui-pre-0.3.16.crate /path/to/ghostty-vt-sys-0.9.0+ghostty-vt.1.0.1.crate /path/to/ghostty-vt-0.9.0+ghostty-vt.1.0.1.crate
 ```
 
 ## Source licences and modifications
@@ -255,3 +255,44 @@ baseline tree, `git apply --check <patch>` should succeed, and applying the
 patches in order should reproduce the tracked sources. For a follow-up patch,
 use the existing patched tree as the incremental baseline rather than
 recording previous changes again.
+
+## libghostty-vt
+
+No published `ghostty-vt` release wraps libghostty-vt 1.1.0, so Cargo
+builds `vendor/ghostty-vt-sys` and `vendor/ghostty-vt` through
+`[patch.crates-io]`. Both start from the published
+`0.9.0+ghostty-vt.1.0.1` archives without their standalone `Cargo.lock`
+(SHA-256 `c76694a0234d400d12615c0c6ee95977437b42621ac431ad4e2102ec98ce9f66`
+for `ghostty-vt-sys` and
+`5f231031b00f8d9ccc373eb692877f4ac1df715daac4fc7784019cfd12fa4fcf` for
+`ghostty-vt`). The patches are:
+
+1. `ghostty-vt-sys-0.9.0-libghostty-vt-1.1.0.patch` points `GHOSTTY.lock`
+   at the `vt-1.1.0` release (commit
+   `58deb5fb92503433c9da25047f9e7932b0ef1a2c`) and sets the crate version
+   to `0.9.0+ghostty-vt.1.1.0`, which the build script requires to match
+   the lock. The source tarball's SHA-256 is
+   `e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570` and
+   the dependency tarball's is
+   `a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8`. The
+   build script still checks both before it runs Zig. The lock's digests
+   match the release's `SHA256SUMS`. The minisign signatures of
+   `SHA256SUMS`, the source tarball and the dependency tarball verify with
+   the Ghostty release key.
+2. `ghostty-vt-0.9.0-libghostty-vt-1.1.0.patch` sets the safe crate's
+   version to `0.9.0+ghostty-vt.1.1.0`. Its build script requires the same
+   build metadata as `ghostty-vt-sys`.
+
+`src/bindings.rs` and the safe API are unchanged from the 1.0.1 crates.
+libghostty-vt 1.1.0 is ABI compatible with 1.0, so the existing bindings
+link against it. They do not declare the functions and data keys that 1.1.0
+adds. Both clients' tests run against the 1.1.0 library:
+`cargo test --locked --workspace`. The build cache keys a vendored
+`ghostty-vt-sys` by its files, so a library built for the published 1.0.1
+crate is never reused for this one. Remove both trees and patches when a
+published `ghostty-vt` release wraps 1.1.0 or later.
+
+The build script looks for a `third_party/ghostty` source tree two
+directories above the crate, which is now the root of this checkout. If that
+directory existed, the build would use it ahead of the checked tarball,
+without a SHA-256 check and outside the build cache key. Keep it absent.

@@ -1,0 +1,19 @@
+diff --git a/vendor/ghostty-vt/Cargo.toml b/vendor/ghostty-vt/Cargo.toml
+index 9ab7472..972cfe9 100644
+--- a/vendor/ghostty-vt/Cargo.toml
++++ b/vendor/ghostty-vt/Cargo.toml
+@@ -9,11 +9,13 @@
+ # will likely look very different (and much more reasonable).
+ # See Cargo.toml.orig for the original contents.
+ 
++# Modified by the rex-ox project to build libghostty-vt 1.1.0; see patches/README.md.
++
+ [package]
+ edition = "2024"
+ rust-version = "1.96"
+ name = "ghostty-vt"
+-version = "0.9.0+ghostty-vt.1.0.1"
++version = "0.9.0+ghostty-vt.1.1.0"
+ build = "build.rs"
+ include = [
+     "build.rs",

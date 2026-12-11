@@ -2275,9 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "ghostty-vt"
-version = "0.9.0+ghostty-vt.1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f231031b00f8d9ccc373eb692877f4ac1df715daac4fc7784019cfd12fa4fcf"
+version = "0.9.0+ghostty-vt.1.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "dirs 6.0.0",
@@ -2288,9 +2286,7 @@ dependencies = [
 
 [[package]]
 name = "ghostty-vt-sys"
-version = "0.9.0+ghostty-vt.1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c76694a0234d400d12615c0c6ee95977437b42621ac431ad4e2102ec98ce9f66"
+version = "0.9.0+ghostty-vt.1.1.0"
 dependencies = [
  "flate2",
  "sha2 0.10.9",

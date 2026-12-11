@@ -302,7 +302,9 @@ fn a_restoring_float_blocks_resize_presses_until_its_fade_finishes() {
                 cx,
                 [
                     PlatformInput::MouseDown(MouseDownEvent { button, ..press }),
-                    motion(covered + point(px(10.0), px(0.0)), Some(button)),
+                    // The encoder reports motion only once it leaves the
+                    // pressed cell, as xterm does.
+                    motion(covered + point(px(40.0), px(0.0)), Some(button)),
                     PlatformInput::MouseUp(MouseUpEvent { button, ..release }),
                 ],
             );

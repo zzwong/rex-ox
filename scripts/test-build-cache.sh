@@ -99,7 +99,12 @@ sleep "${FAKE_DELAY:-0}"
 printf 'zig %s cpu %s\n' "$ZIG" "${GHOSTTY_VT_CPU:-baseline}" >"$out/zig-out/lib/libghostty-vt.a"
 echo '/* vt */' >"$out/zig-out/include/ghostty/vt.h"
 echo '{"reason":"build-script-executed","package_id":"registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14","out_dir":"/elsewhere"}'
-printf '{"reason":"build-script-executed","package_id":"registry+https://github.com/rust-lang/crates.io-index#ghostty-vt-sys@0.9.0+ghostty-vt.1.0.1","linked_libs":[],"out_dir":"%s"}\n' "$out"
+if ! grep -A 2 '^name = "ghostty-vt-sys"$' Cargo.lock | grep -q '^source = '; then
+    printf '{"reason":"build-script-executed","package_id":"path+file://%s/vendor/ghostty-vt-sys#0.9.0+ghostty-vt.1.1.0","linked_libs":[],"out_dir":"%s"}\n' "$PWD" "$out"
+    echo '{"reason":"build-script-executed","package_id":"path+file:///elsewhere/ghostty-vt#0.9.0+ghostty-vt.1.1.0","out_dir":"/elsewhere"}'
+else
+    printf '{"reason":"build-script-executed","package_id":"registry+https://github.com/rust-lang/crates.io-index#ghostty-vt-sys@0.9.0+ghostty-vt.1.0.1","linked_libs":[],"out_dir":"%s"}\n' "$out"
+fi
 echo '{"reason":"build-finished","success":true}'
 EOF
 chmod +x "$scratch/fake/cargo"
@@ -159,6 +164,69 @@ for name in GHOSTTY_SOURCE_DIR GHOSTTY_ZIG_SYSTEM_DIR ZIG_LIB_DIR GHOSTTY_VT_FRO
 done
 check "a non-Linux target turns the cache off" \
     sh -c "CARGO_BUILD_TARGET=aarch64-apple-darwin '$script' status | grep -q '^not used:'"
+
+# A vendored ghostty-vt-sys has no source or checksum in Cargo.lock.
+write_vendor_lock() {
+    cat >"$repo/Cargo.lock" <<EOF
+version = 4
+
+[[package]]
+name = "ghostty-vt-sys"
+version = "$1"
+dependencies = [
+ "sha2",
+]
+EOF
+}
+write_vendor_crate() {
+    mkdir -p "$repo/vendor/ghostty-vt-sys"
+    printf 'version = %s\nsha256 = %s\n' "$1" "$2" >"$repo/vendor/ghostty-vt-sys/GHOSTTY.lock"
+    echo 'fn main() {}' >"$repo/vendor/ghostty-vt-sys/build.rs"
+}
+write_vendor_lock 0.9.0+ghostty-vt.1.1.0
+check "a vendored ghostty-vt-sys needs vendor/ghostty-vt-sys" \
+    sh -c "'$script' status | grep -q '^not used: Cargo.lock has no ghostty-vt-sys from a registry or vendor/ghostty-vt-sys'"
+write_vendor_crate 1.1.0 e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570
+vendored=$(key)
+check "a vendored ghostty-vt-sys has a key" test -n "$vendored"
+check "the vendored key differs from the registry 1.0.1 key" test "$vendored" != "$base"
+check "the vendored key covers the crate's files" \
+    sh -c "'$script' status | grep -q '^ *checksum=vendor:[0-9a-f]\{64\}$'"
+write_vendor_crate 1.1.1 e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570
+check "the vendored GHOSTTY.lock changes the key" test "$(key)" != "$vendored"
+write_vendor_crate 1.1.0 e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570
+echo '// changed' >>"$repo/vendor/ghostty-vt-sys/build.rs"
+check "the vendored build script changes the key" test "$(key)" != "$vendored"
+write_vendor_crate 1.1.0 e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570
+check "the same vendored files give the same key" test "$(key)" = "$vendored"
+# A library stored for the registry 1.0.1 crate never links into a vendored
+# 1.1.0 build, even from a shell that evaluated the 1.0.1 entry.
+(
+    "$script" clear >/dev/null 2>&1
+    : >"$FAKE_LOG"
+    write_lock 0.9.0+ghostty-vt.1.0.1 c76694a0234d400d12615c0c6ee95977437b42621ac431ad4e2102ec98ce9f66
+    eval "$("$script" ensure 2>/dev/null)"
+    old=${GHOSTTY_VT_LIB_DIR:-none}
+    check "ensure stores the registry 1.0.1 library" test "$old" != none
+    write_vendor_lock 0.9.0+ghostty-vt.1.1.0
+    check "a stored 1.0.1 library is not 1.1.0's entry" \
+        sh -c "'$script' status | grep -q '^key: *[0-9a-f]* (not stored)'"
+    check "env takes back the 1.0.1 library for a 1.1.0 build" \
+        sh -c "'$script' env 2>/dev/null | grep -qx 'unset GHOSTTY_VT_LIB_DIR GHOSTTY_VT_LIB_SHA256 GHOSTTY_VT_INCLUDE_DIR'"
+    check "a 1.1.0 run does not link the 1.0.1 library" \
+        test "$("$script" run -- sh -c 'echo "${GHOSTTY_VT_LIB_DIR:-none}"' 2>/dev/null)" = none
+    eval "$("$script" ensure 2>/dev/null)"
+    new=${GHOSTTY_VT_LIB_DIR:-none}
+    check "ensure builds and stores 1.1.0 separately" \
+        test "$(builds)" = 2 -a "$(entries)" = 2 -a "$new" != none -a "$new" != "$old"
+    check "the 1.1.0 entry records the vendored crate" \
+        grep -qx 'ghostty-vt-sys=0.9.0+ghostty-vt.1.1.0' "$new/../manifest"
+    exit "$failures"
+) || failures=$((failures + 1))
+rm -rf "$repo/vendor"
+write_lock 0.9.0+ghostty-vt.1.0.1 c76694a0234d400d12615c0c6ee95977437b42621ac431ad4e2102ec98ce9f66
+"$script" clear >/dev/null 2>&1
+: >"$FAKE_LOG"
 
 # An ARM miss cannot reuse a native archive, even one inherited from eval.
 arm_target=aarch64-unknown-linux-gnu

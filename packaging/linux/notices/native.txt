@@ -1,4 +1,4 @@
-libghostty-vt 1.0.1 (108cacb17ed8990840cd14abfce43d8ed8503ca1), MIT
+libghostty-vt 1.1.0 (58deb5fb92503433c9da25047f9e7932b0ef1a2c), MIT
 
 The source archive and the dependency archive were checked against GHOSTTY.lock
 in ghostty-vt-sys. The linked components below come from Ghostty's
