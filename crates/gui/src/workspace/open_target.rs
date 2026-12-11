@@ -3,6 +3,8 @@
 
 use std::{
     future::Future,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    pin::pin,
     time::{Duration, Instant},
 };
 
@@ -32,13 +34,15 @@ use super::{
 };
 use crate::{
     attachments::Attachments,
-    forward::{Forward, OpenForward, OpenSlot},
+    forward::{Forward, OpenForward, OpenKey, OpenKind, OpenSlot},
     links, open_download, remote,
     settings::remote_control::HostIdentity,
 };
 
 const MAX_URL_BYTES: usize = 16 * 1024;
 const TERMINAL_FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a sign-in forward waits for the browser's callback.
+const SIGN_IN_LIMIT: Duration = Duration::from_secs(10 * 60);
 const NO_FORWARD_SLOT: &str = "Stop a port forward before opening another.";
 /// Schemes `rex open` acts on. A program that prints a `mailto:` link means
 /// it, but a target the server asks for must be something this window can
@@ -92,6 +96,51 @@ fn forward_job(url: Url, host: String, port: u16) -> Result<Job> {
     Ok(Job::Forward { url, host, port })
 }
 
+/// Plans the forward for a sign-in link's redirect. The browser returns to
+/// the same port on this computer, so the link opens unchanged.
+fn sign_in_job(url: Url, forward: &open_request::Forward) -> Result<Job> {
+    let port = forward.port;
+    ensure!(
+        port >= tunnel::MIN_SIGN_IN_PORT,
+        "Port {port} is below {} and can't be forwarded.",
+        tunnel::MIN_SIGN_IN_PORT
+    );
+    let ip = |text: &str| text.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    // Listen where the redirect's host resolves; `localhost` is IPv4 here,
+    // as most programs that sign in through a browser expect.
+    let bind = match forward.host.and_then(ip) {
+        Some(IpAddr::V6(v6)) if v6.is_loopback() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        _ => IpAddr::V4(Ipv4Addr::LOCALHOST),
+    };
+    // Reach the program where `rex open` found it listening, or else where
+    // the redirect points.
+    let target = match forward.address.and_then(ip) {
+        Some(IpAddr::V4(v4)) if v4.is_unspecified() => Ipv4Addr::LOCALHOST.to_string(),
+        Some(IpAddr::V6(v6)) if v6.is_unspecified() => Ipv6Addr::LOCALHOST.to_string(),
+        Some(address) => address.to_string(),
+        None => forward.host.map_or_else(|| "localhost".to_owned(), |host| host.trim_matches(['[', ']']).to_owned()),
+    };
+    Ok(Job::SignIn { url, target, port, bind })
+}
+
+fn sign_in_reason(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<tunnel::PortInUse>() {
+        Some(busy) => busy.to_string(),
+        None => super::creation_error_toast(error),
+    }
+}
+
+/// Resolves when a sign-in forward has served its callback or reached its
+/// time limit. A forward stopped some other way never reports finishing.
+async fn sign_in_over(finished: tokio::sync::oneshot::Receiver<()>, limit: impl Future<Output = ()>) {
+    let finished = async {
+        if finished.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    select(pin!(finished), pin!(limit)).await;
+}
+
 fn loopback(url: &Url) -> Option<(&str, u16)> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
@@ -123,6 +172,14 @@ fn brief(value: &str, limit: usize) -> String {
 }
 
 fn link_detail(url: &Url, host: &str) -> String {
+    format!("{}\nFrom {}", link_lines(url), brief(host, 12))
+}
+
+fn sign_in_detail(url: &Url, port: u16, host: &str) -> String {
+    format!("{}\nListens on port {port}\non this computer\nFrom {}", link_lines(url), brief(host, 12))
+}
+
+fn link_lines(url: &Url) -> String {
     let destination = format!("{}://{}", url.scheme(), links::label(url.as_str()));
     // Keep the full authority, including the port, visible in the fixed-width
     // Linux prompt instead of abbreviating two different hosts the same way.
@@ -133,7 +190,7 @@ fn link_detail(url: &Url, host: &str) -> String {
         }
         lines.push(c);
     }
-    format!("{lines}\nFrom {}", brief(host, 12))
+    lines
 }
 
 fn forwarded_url(mut url: Url, host: &str, port: u16) -> Result<Url> {
@@ -175,7 +232,14 @@ enum Job {
     Url(Url),
     Reuse { url: Url, block: String },
     Forward { url: Url, host: String, port: u16 },
+    SignIn { url: Url, target: String, port: u16, bind: IpAddr },
     Download { block: String, path: String },
+}
+
+impl Job {
+    fn forwards(&self) -> bool {
+        matches!(self, Self::Forward { .. } | Self::SignIn { .. })
+    }
 }
 
 enum Ready {
@@ -195,9 +259,13 @@ fn replaced_forward<'a>(mut blocks: impl Iterator<Item = &'a str>, replaced: Opt
 
 /// The reply for a failed preparation. A tempfile error names the local
 /// Downloads directory and the user running this window, so the server hears
-/// only what failed; the detail stays in the local log.
+/// only what failed; the detail stays in the local log. A taken sign-in port
+/// is named, since the request chose it.
 fn prepared_failure(download: bool, error: &anyhow::Error) -> remote::Refusal {
     eprintln!("rex-gui: an open request failed: {error:#}");
+    if let Some(busy) = error.downcast_ref::<tunnel::PortInUse>() {
+        return remote::Refusal::new(remote::Code::Refused, busy.to_string());
+    }
     let message = if download { "Could not save the file." } else { "Could not open the link." };
     remote::Refusal::new(remote::Code::Internal, message)
 }
@@ -406,13 +474,22 @@ impl OpenSource {
         };
         let (mut job, mut replaced) = choose(cx, job)?;
         let mut prepared = None;
-        if matches!(job, Job::Forward { .. }) {
+        if job.forwards() {
             let (ctl, epoch) = (self.ctl.clone(), self.epoch);
+            let fixed = match job {
+                Job::SignIn { bind, port, .. } => Some((bind, port)),
+                _ => None,
+            };
             prepared = Some(
-                rt.spawn(async move { tunnel::prepare_open(&ctl, epoch).await })
-                    .await
-                    .map_err(|e| SetupError::Failed(e.into()))?
-                    .map_err(SetupError::Failed)?,
+                rt.spawn(async move {
+                    match fixed {
+                        Some((bind, port)) => tunnel::prepare_sign_in(&ctl, epoch, bind, port).await,
+                        None => tunnel::prepare_open(&ctl, epoch).await,
+                    }
+                })
+                .await
+                .map_err(|e| SetupError::Failed(e.into()))?
+                .map_err(SetupError::Failed)?,
             );
             // A block can close while discovery is in flight.
             (job, replaced) = choose(cx, job)?;
@@ -457,7 +534,7 @@ impl OpenSource {
                 drop(attach);
                 match forwarded_url(url, &name, f.local.port()) {
                     Ok(url) => {
-                        let open = OpenForward { host, port, name, _attachment: attachment };
+                        let open = OpenForward { host, port, kind: OpenKind::Link { name }, _attachment: attachment };
                         Ok(Ready::Forwarded(url, Box::new(Forward { tunnel: f, open: Some(open) })))
                     }
                     Err(e) => {
@@ -465,6 +542,27 @@ impl OpenSource {
                         Err(e)
                     }
                 }
+            }
+            Job::SignIn { url, target, port, .. } => {
+                let mut attach = self.attachments.begin(self.epoch).await?;
+                ensure!(attach.is_showing(&self.session), "the workspace changed sessions");
+                ensure!(this.update(cx, |ws, _| permitted(ws)).unwrap_or(false), "the link is no longer current");
+                let started = tunnel::start_sign_in(
+                    &self.ctl,
+                    self.epoch,
+                    &self.server,
+                    &self.session,
+                    (&target, port),
+                    prepared.context("the local forward is not ready")?,
+                    self.deadline,
+                );
+                let f = rt.spawn(started).await??;
+                let attachment = {
+                    let _runtime = rt.enter();
+                    attach.keep_for_forward(&self.session, f.block.clone())
+                };
+                let open = OpenForward { host: target, port, kind: OpenKind::SignIn, _attachment: attachment };
+                Ok(Ready::Forwarded(url, Box::new(Forward { tunnel: f, open: Some(open) })))
             }
             Job::Download { block, path } => {
                 let (ctl, epoch, server, session, deadline) =
@@ -626,6 +724,7 @@ impl Workspace {
             }
         };
         let download = matches!(&job, Job::Download { .. });
+        let sign_in = matches!(&job, Job::SignIn { .. });
         let control_id = self.incarnation();
         let rt = self.rt.clone();
         let gate = self.forward_gate.clone();
@@ -672,19 +771,28 @@ impl Workspace {
             }
             // Publish or discard the new forward before another gesture or
             // request can choose a slot.
-            let _start = if matches!(&job, Job::Forward { .. }) { Some(gate.lock().await) } else { None };
+            let _start = if job.forwards() { Some(gate.lock().await) } else { None };
             let permitted = |ws: &Workspace| open.permitted(ws, grant.as_ref());
             let Setup { job, prepared, replaced } = match open.source.setup(job, &rt, &this, cx, permitted).await {
                 Ok(setup) => setup,
                 Err(error) => {
-                    let refusal = match error {
+                    let (refusal, reason) = match error {
                         SetupError::Stale => {
                             rt.spawn(open.cancel());
                             return;
                         }
-                        SetupError::Full => remote::Refusal::new(remote::Code::Refused, NO_FORWARD_SLOT),
-                        SetupError::Failed(error) => prepared_failure(false, &error),
+                        SetupError::Full => {
+                            (remote::Refusal::new(remote::Code::Refused, NO_FORWARD_SLOT), NO_FORWARD_SLOT.into())
+                        }
+                        SetupError::Failed(error) => (prepared_failure(false, &error), sign_in_reason(&error)),
                     };
+                    if sign_in {
+                        let _ = this.update(cx, |ws, cx| {
+                            if open.source.current(ws) {
+                                ws.sign_in_failed(&reason, cx);
+                            }
+                        });
+                    }
                     rt.spawn(async move {
                         let _ = open.reply(Err(&refusal)).await;
                     });
@@ -708,9 +816,12 @@ impl Workspace {
                     return None;
                 }
                 ready = match ready.take() {
-                    Some(Ok(Ready::Forwarded(url, forward))) if !ws.terminals.is_suppressed(&forward.tunnel.block) => {
+                    Some(Ok(Ready::Forwarded(url, mut forward)))
+                        if !ws.terminals.is_suppressed(&forward.tunnel.block) =>
+                    {
                         let block = forward.tunnel.block.clone();
                         provisional = Some(block.clone());
+                        ws.watch_sign_in(open.source.epoch, &mut forward, cx);
                         ws.forwards.push(*forward);
                         Some(Ok(Ready::Reused(url, block)))
                     }
@@ -721,7 +832,12 @@ impl Workspace {
                 match ready.as_ref().expect("the prepared result was retained or registered") {
                     Ok(Ready::Forwarded(_, _)) => None,
                     Ok(_) => Some((open.reply(Ok(())), true)),
-                    Err(e) => Some((open.reply(Err(&prepared_failure(download, e))), false)),
+                    Err(e) => {
+                        if sign_in {
+                            ws.sign_in_failed(&sign_in_reason(e), cx);
+                        }
+                        Some((open.reply(Err(&prepared_failure(download, e))), false))
+                    }
                 }
             });
             let accepted = match reply {
@@ -761,6 +877,30 @@ impl Workspace {
         .detach();
     }
 
+    fn sign_in_failed(&mut self, reason: &str, cx: &mut Context<Self>) {
+        let message = format!("Couldn't open the sign-in link: {reason}");
+        self.toast = Some(super::Toast { wrap: true, ..super::Toast::message(message, true) });
+        cx.notify();
+    }
+
+    /// Closes a sign-in forward once it has served the browser's callback,
+    /// or after [`SIGN_IN_LIMIT`] without one.
+    fn watch_sign_in(&mut self, epoch: u64, forward: &mut Forward, cx: &mut Context<Self>) {
+        let Some(finished) = forward.tunnel.take_finished() else { return };
+        let block = forward.tunnel.block.clone();
+        let limit = cx.background_executor().timer(SIGN_IN_LIMIT);
+        cx.spawn(async move |this, cx| {
+            sign_in_over(finished, limit).await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(i) = ws.forwards.iter().position(|f| f.tunnel.block == block) {
+                    ws.retire_forward(epoch, i);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn retire_replaced_forward(&mut self, epoch: u64, replaced: Option<&str>) {
         if let Some(i) = replaced_forward(self.forwards.iter().map(|f| f.tunnel.block.as_str()), replaced) {
             self.retire_forward(epoch, i);
@@ -769,19 +909,29 @@ impl Workspace {
 
     /// Identifies a replacement without ending it before the new forward is committed.
     fn choose_open_forward(&self, job: Job) -> Result<(Job, Option<String>), SetupError> {
-        let Job::Forward { url, host, port } = job else { return Ok((job, None)) };
-        let replaced = match self.open_forward_slot(&host, port) {
+        let key = match &job {
+            Job::Forward { host, port, .. } => OpenKey::Link(host, *port),
+            Job::SignIn { port, .. } => OpenKey::SignIn(*port),
+            _ => return Ok((job, None)),
+        };
+        let replaced = match self.open_forward_slot(key) {
             OpenSlot::Reuse(i) => {
                 let f = &self.forwards[i];
                 let open = f.open.as_ref().expect("the reuse slot belongs to an automatic forward");
-                let url = forwarded_url(url, &open.name, f.tunnel.local.port()).map_err(SetupError::Failed)?;
+                let url = match (job, &open.kind) {
+                    (Job::Forward { url, .. }, OpenKind::Link { name }) => {
+                        forwarded_url(url, name, f.tunnel.local.port()).map_err(SetupError::Failed)?
+                    }
+                    (Job::SignIn { url, .. }, OpenKind::SignIn) => url,
+                    _ => unreachable!("a slot is reused only by a forward of its own kind"),
+                };
                 return Ok((Job::Reuse { url, block: f.tunnel.block.clone() }, None));
             }
             OpenSlot::Create => None,
             OpenSlot::Replace(i) => Some(self.forwards[i].tunnel.block.clone()),
             OpenSlot::Full => return Err(SetupError::Full),
         };
-        Ok((Job::Forward { url, host, port }, replaced))
+        Ok((job, replaced))
     }
 
     fn plan_open(&self, payload: &Value, local: bool) -> Result<(Job, Approval), remote::Refusal> {
@@ -808,6 +958,12 @@ impl Workspace {
                     remote_control::fresh_permissions(Some(host), &self.local_server, self.endpoint()).is_ok()
                 }) {
                     Approval::Grant(host.clone())
+                } else if let Some(forward) = request.forward.as_ref().filter(|_| loopback(&url).is_none()) {
+                    Approval::Ask(Consent {
+                        question: "Open this sign-in link?",
+                        detail: sign_in_detail(&url, forward.port, &host()),
+                        yes: "Open Link",
+                    })
                 } else {
                     Approval::Ask(Consent {
                         question: "Open this link?",
@@ -815,6 +971,19 @@ impl Workspace {
                         yes: "Open Link",
                     })
                 };
+                if !local
+                    && loopback(&url).is_none()
+                    && let Some(forward) = &request.forward
+                {
+                    if !in_session {
+                        return Err(Refusal::new(
+                            Code::Refused,
+                            "Run rex open in this window's session to forward a port.",
+                        ));
+                    }
+                    let job = sign_in_job(url, forward).map_err(|e| Refusal::new(Code::Refused, e.to_string()))?;
+                    return Ok((job, approval));
+                }
                 if !local && let Some((host, port)) = loopback(&url) {
                     if !in_session {
                         return Err(Refusal::new(
@@ -1043,6 +1212,58 @@ mod unit_tests {
                 assert!(terminal_forward_job(remote, &raw).unwrap_err().to_string().contains(message));
             }
         }
+    }
+
+    fn forward<'a>(host: Option<&'a str>, address: Option<&'a str>) -> open_request::Forward<'a> {
+        open_request::Forward { port: 48642, host, address }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_sign_in_forward_listens_where_the_redirect_points_and_dials_the_listener() {
+        let url = Url::parse("https://example.invalid/authorize").unwrap();
+        let v4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        for (host, address, bind, target) in [
+            (Some("localhost"), Some("127.0.0.1"), v4, "127.0.0.1"),
+            (Some("localhost"), Some("::1"), v4, "::1"),
+            (Some("localhost"), Some("0.0.0.0"), v4, "127.0.0.1"),
+            (Some("localhost"), Some("::"), v4, "::1"),
+            (Some("127.0.0.1"), None, v4, "127.0.0.1"),
+            (Some("::1"), None, v6, "::1"),
+            (Some("[::1]"), Some("not an address"), v6, "::1"),
+            (None, None, v4, "localhost"),
+        ] {
+            let job = sign_in_job(url.clone(), &forward(host, address)).unwrap();
+            assert!(
+                matches!(&job, Job::SignIn { url: u, target: t, port: 48642, bind: b }
+                    if *u == url && t == target && *b == bind),
+                "{host:?} {address:?}: {job:?}"
+            );
+        }
+        let low = open_request::Forward { port: 1023, host: Some("localhost"), address: None };
+        assert_eq!(sign_in_job(url, &low).unwrap_err().to_string(), "Port 1023 is below 1024 and can't be forwarded.");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_forward_ends_at_its_callback_or_its_limit_but_not_when_stopped() {
+        let (finish, finished) = tokio::sync::oneshot::channel();
+        finish.send(()).unwrap();
+        sign_in_over(finished, std::future::pending()).await;
+        let (_finish, finished) = tokio::sync::oneshot::channel::<()>();
+        sign_in_over(finished, std::future::ready(())).await;
+        let (stopped, finished) = tokio::sync::oneshot::channel::<()>();
+        drop(stopped);
+        let over = sign_in_over(finished, std::future::pending());
+        assert!(tokio::time::timeout(Duration::from_millis(50), over).await.is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn sign_in_confirmation_names_the_port_here() {
+        let url = Url::parse("https://example.invalid/authorize?redirect_uri=x").unwrap();
+        assert_eq!(
+            sign_in_detail(&url, 48642, "Lab B"),
+            "https://example.invali\nd\nListens on port 48642\non this computer\nFrom Lab B"
+        );
     }
 
     #[::core::prelude::v1::test]

@@ -1075,8 +1075,22 @@ See the [scrubbed wire samples](../crates/core/tests/fixtures/rex_open/README.md
 
 `rex open` checks the request against the arguments the app declares.
 From 1.0.2-snapshot.3126, a sign-in link adds `forward` with the loopback
-`port` and `host` its redirect returns to. `rex-gui` declares `forward` and
-opens the link as before, without forwarding the redirect.
+`port` and `host` its redirect returns to. When a program in the same
+terminal already listens on that port, `forward` also carries `address`, the
+address the program listens on, and the program's `pid`. The CLI waits for
+the client's reply and then exits. It sends nothing when the sign-in
+completes, and the server sends no event when the program stops listening,
+so the client decides when to close the forward.
+
+On a remote host, `rex-gui` listens on the same port on `127.0.0.1`, or on
+`::1` when the redirect names `[::1]`. Its dial block connects to `address`
+on the server, or to `host` when there is no `address`. The link opens
+unchanged. The forward closes once a connection that sent data has ended,
+or after 10 minutes. `rex-gui` refuses ports below 1024 and a port already
+in use on this computer. On This Computer, and for requests without
+`forward`, it opens the link as before. This was checked at r39 on
+1.0.2-snapshot.3126, in an X11 lab whose server ran in its own network
+namespace behind a TCP relay.
 
 The snapshot does not attest which command sent the request. `rex-gui` checks
 for a Rex CLI connected to the server's Unix socket, and for the same Unix

@@ -741,3 +741,90 @@ fn revocation_during_reply_closes_only_the_provisional_dial() {
         f.quiet(1, 1);
     });
 }
+
+const SIGN_IN: &str = "https://example.invalid/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback";
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+impl Fixture<'_> {
+    fn open_sign_in(&mut self, port: u16) -> String {
+        let url = SIGN_IN.replace("{port}", &port.to_string());
+        let principal = json!({"kind": "peer", "transport": "unix", "uid": 1001});
+        let mut payload = open_payload(&url, 10_000, principal);
+        payload["args"]["forward"] = json!({"port": port, "host": "localhost", "address": "127.0.0.1", "pid": 4242});
+        self.update(|ws, _, cx| ws.perform_requested(ws.accepted_epoch(), &payload, cx));
+        url
+    }
+}
+
+#[::core::prelude::v1::test]
+fn a_sign_in_link_listens_on_its_own_port_opens_unchanged_and_closes_at_the_limit() {
+    fixture("a_sign_in_link_listens_on_its_own_port_opens_unchanged_and_closes_at_the_limit", GRANTED, |f| {
+        let port = free_port();
+        let url = f.open_sign_in(port);
+        let list = f.receive("block_creator.list");
+        f.discover(&list);
+        let new = f.receive("session.new_block");
+        assert_eq!(
+            new["payload"]["options"],
+            json!({"host": "127.0.0.1", "port": port, "client_address": format!("127.0.0.1:{port}")})
+        );
+        f.answer(&new, json!({"block_id": DIAL}));
+        let reply = f.reply(true);
+        f.answer(&reply, Value::Null);
+        assert_eq!(f.wait_for_open().as_str(), url, "the link opens unchanged");
+        f.quiet(1, 1);
+        f.update(|ws, _, _| {
+            let running = ws.running_forwards();
+            assert_eq!(running.len(), 1, "Forward Port lists the sign-in forward so it can be stopped");
+            assert_eq!(running[0].local, format!("127.0.0.1:{port}"));
+        });
+
+        // Another request for the same port while it waits reuses the forward.
+        f.open_sign_in(port);
+        let reply = f.reply(true);
+        f.answer(&reply, Value::Null);
+        assert_eq!(f.wait_for_handoff(1).as_str(), url);
+        f.quiet(2, 1);
+
+        f.app.advance_clock(SIGN_IN_LIMIT);
+        f.close_dial();
+        f.quiet(2, 0);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the port is free again");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_busy_sign_in_port_shows_an_error_and_opens_nothing() {
+    fixture("a_busy_sign_in_port_shows_an_error_and_opens_nothing", GRANTED, |f| {
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = busy.local_addr().unwrap().port();
+        f.open_sign_in(port);
+        let list = f.receive("block_creator.list");
+        f.discover(&list);
+        let reply = f.reply(false);
+        let message = format!("Port {port} is in use on this computer.");
+        assert_eq!(reply["payload"]["error"]["message"], message);
+        f.answer(&reply, Value::Null);
+        f.prompt_free_failure(&format!("Couldn't open the sign-in link: {message}"), 0, 0);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_sign_in_link_asks_first_and_never_takes_a_privileged_port() {
+    fixture("a_sign_in_link_asks_first_and_never_takes_a_privileged_port", UNGRANTED, |f| {
+        f.open_sign_in(free_port());
+        assert!(f.prompted());
+        f.quiet(0, 0);
+        f.expire();
+
+        f.open_sign_in(631);
+        assert!(!f.prompted());
+        let reply = f.reply(false);
+        assert_eq!(reply["payload"]["error"]["message"], "Port 631 is below 1024 and can't be forwarded.");
+        f.answer(&reply, Value::Null);
+        f.quiet(0, 0);
+    });
+}

@@ -1263,8 +1263,9 @@ shows an error instead of opening a port on this computer.
 Automatic forwards open the link through a `rex-….localhost` name and a
 local port. This keeps the path, query and fragment, but changes the host
 name the browser sends. HTTPS certificates and services that require the
-original host name may not work. This also applies to forwards from
-`rex open`.
+original host name may not work. A localhost link from `rex open` works the
+same way. A sign-in link from `rex open` keeps its port and opens unchanged;
+see [Open URLs and files from a Rex terminal](#open-urls-and-files-from-a-rex-terminal).
 
 A link to any other scheme, such as `ssh://host`, launches whichever app
 is registered for it. Any program in a terminal can print one, so **Links
@@ -1297,6 +1298,23 @@ Hosts**. Unsaved hosts can still open a link if you choose **Open Link**.
 `rex open` takes only `http`, `https` and `file` targets; links to apps and
 `mailto:` are refused, whatever **Links that open apps** says or the trusted
 links hold.
+
+A program on a remote host can sign in through your browser with `rex open`,
+for example with `BROWSER=rex-open`. Its sign-in page redirects the browser
+back to `http://localhost:PORT/…`, where the program listens on the remote
+host. With Rex 1.0.2-snapshot.3126 or newer, `rex open` tells `rex-gui`
+which port that is. The prompt, shown as for other remote links, says that
+the link listens on that port on this computer. `rex-gui` then listens on
+the same port on this computer's loopback address, forwards it to the
+program and opens the sign-in link unchanged. The forward is listed in
+**Forward Port…**, where you can stop it. It closes after the browser's
+callback has been answered, or after 10 minutes without one. If the port is
+already in use on this computer, `rex-gui` shows an error and does not open
+the link. Ports below 1024 are refused. While the forward is open, the
+sign-in page and the callback share the browser's `localhost` origin for
+that port. On This Computer the redirect already reaches the program, so
+`rex-gui` opens the link without a forward. `rex-tui` does not start sign-in
+forwards.
 
 `rex open FILE` downloads a regular file to your Downloads directory and
 opens it with the desktop's default app. `rex-gui` asks before downloading
