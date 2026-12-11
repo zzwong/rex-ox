@@ -1,4 +1,4 @@
-//! The About Rex Ox window: versions, manual update checks and the project changelog.
+//! The About Rex Ox window: versions, manual update checks and what's new.
 
 use std::{
     sync::Arc,
@@ -15,18 +15,24 @@ use crate::{
     links, scrollbars,
     settings_window::kit::{self, ButtonStyle},
     theme::{Theme, color},
-    updates::{self, RunningCopy, writer::Writer},
+    updates::{self, RunningCopy, restart::Blocked, writer::Writer},
     workspace::{EditorThemePreview, write_explicit_clipboard},
 };
 
 pub(crate) const CHANGELOG_URL: &str = "https://github.com/zzwong/rex-ox/blob/main/CHANGELOG.md";
-pub(crate) const CHANGELOG_LABEL: &str = "Project changelog";
+pub(crate) const CHANGELOG_LABEL: &str = "What's new";
+
+/// The update card's caption when the installer skipped the release's
+/// Sigstore check, and the whole sentence its tooltip gives.
+const UNSIGNED: &str = "Signature not checked: cosign isn't on PATH";
+const UNSIGNED_DETAIL: &str =
+    "Rex Ox didn't check the release signature because cosign isn't on the PATH it was started with.";
 
 /// The window, shadow included: the frame gives 20 px a side to the drop
-/// shadow, leaving this for what it draws. The height fits an installer's
-/// refusal wrapped over a few lines without scrolling.
-const WIDTH: f32 = 440.0;
-const HEIGHT: f32 = 620.0;
+/// shadow, leaving this for what it draws. The height fits a pending
+/// restart. A refused update, with its command, scrolls.
+const WIDTH: f32 = 480.0;
+const HEIGHT: f32 = 520.0;
 /// How long the copy confirmation stays under the button.
 const COPIED: Duration = Duration::from_millis(3600);
 
@@ -78,6 +84,10 @@ pub struct AboutWindow {
     mutation_message: String,
     /// The terminal command for an update the built-in installer refused.
     refused_command: Option<String>,
+    /// `mutation_message` reports a failure.
+    failed: bool,
+    /// The installed release's signature wasn't checked.
+    unsigned: bool,
     refresh_required: bool,
     confirm_restart: bool,
     /// Start a check once the install is known. The update notice's
@@ -97,6 +107,12 @@ fn closing_line(last_window: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// What a finished job leaves for About to show: its line, the command for
+/// a refused update, and whether it failed or skipped the signature check.
+fn outcome_of(finished: &updates::writer::Finished) -> (String, Option<String>, bool, bool) {
+    (finished.message.clone(), finished.command.clone(), finished.failed, finished.unsigned)
+}
+
 enum InstallGuidance {
     Reading,
     Ready(Arc<RunningCopy>),
@@ -112,11 +128,8 @@ impl AboutWindow {
         // The next window reads the install again, so it has no use for a
         // result this one already showed.
         cx.on_release(|about, cx| about.writer.update(cx, |writer, cx| writer.forget_result(cx))).detach();
-        let (seen_result, mutation_message, refused_command) = writer.update(cx, |writer, _| {
-            writer
-                .result_for_new_window()
-                .map(|finished| (finished.serial, finished.message.clone(), finished.command.clone()))
-                .unwrap_or_default()
+        let (seen_result, (mutation_message, refused_command, failed, unsigned)) = writer.update(cx, |writer, _| {
+            writer.result_for_new_window().map(|finished| (finished.serial, outcome_of(finished))).unwrap_or_default()
         });
         let running = writer.read(cx).running().map(|job| job.copy().clone());
         let (install, task) = match running {
@@ -151,6 +164,8 @@ impl AboutWindow {
             seen_result,
             mutation_message,
             refused_command,
+            failed,
+            unsigned,
             refresh_required: false,
             confirm_restart: false,
             check_requested: false,
@@ -186,15 +201,17 @@ impl AboutWindow {
 
     fn writer_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let writer = self.writer.read(cx);
-        let result = writer.finished().filter(|finished| finished.serial != self.seen_result).map(|finished| {
-            let line = (finished.message.clone(), finished.command.clone());
-            (finished.serial, finished.copy.clone(), line, finished.refresh_required)
-        });
-        if let Some((serial, copy, (message, command), refresh_required)) = result {
+        let result = writer
+            .finished()
+            .filter(|finished| finished.serial != self.seen_result)
+            .map(|finished| (finished.serial, finished.copy.clone(), outcome_of(finished), finished.refresh_required));
+        if let Some((serial, copy, (message, command, failed, unsigned), refresh_required)) = result {
             self.seen_result = serial;
             self.install = InstallGuidance::Ready(copy);
             self.mutation_message = message;
             self.refused_command = command;
+            self.failed = failed;
+            self.unsigned = unsigned;
             self.refresh_required = refresh_required;
             self.focus.focus(window, cx);
         } else if self.busy(cx) && self.update_focus.is_focused(window) {
@@ -225,6 +242,8 @@ impl AboutWindow {
         self.outcome = None;
         self.mutation_message.clear();
         self.refused_command = None;
+        self.failed = false;
+        self.unsigned = false;
         self.writer.update(cx, |writer, cx| writer.forget_result(cx));
         self.check = Some(task);
         cx.notify();
@@ -258,8 +277,10 @@ impl AboutWindow {
         self.expiry = None;
         let copy = copy.clone();
         let started = self.writer.update(cx, |writer, cx| writer.install(copy, version, cx));
+        self.failed = started.is_err();
         self.mutation_message = started.err().unwrap_or_default().into();
         self.refused_command = None;
+        self.unsigned = false;
         cx.notify();
     }
 
@@ -272,8 +293,10 @@ impl AboutWindow {
         self.expiry = None;
         let copy = copy.clone();
         let started = self.writer.update(cx, |writer, cx| writer.roll_back(copy, cx));
+        self.failed = started.is_err();
         self.mutation_message = started.err().unwrap_or_default().into();
         self.refused_command = None;
+        self.unsigned = false;
         cx.notify();
     }
 
@@ -305,6 +328,7 @@ impl AboutWindow {
             && let Err(message) = updates::restart::start(tarball, cx)
         {
             self.mutation_message = message.into();
+            self.failed = true;
         }
         cx.notify();
     }
@@ -355,7 +379,7 @@ impl AboutWindow {
         }
     }
 
-    /// The advice above the install method.
+    /// The advice for a copy About can't update itself.
     fn guidance(&self, cx: &App) -> &'static str {
         match &self.install {
             InstallGuidance::Reading => "Checking how this copy was installed…",
@@ -365,52 +389,8 @@ impl AboutWindow {
         }
     }
 
-    fn render_install(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let text = self.guidance(cx);
-        let mut details = div().flex().flex_col().gap(px(4.0)).children((!text.is_empty()).then_some(text));
-        let mut command = None;
-        if let InstallGuidance::Ready(copy) = &self.install {
-            details = details.child(format!("Install method: {}", copy.install_method()));
-            command = copy.update_command().map(str::to_owned);
-        }
-        let refused = self.refused_command.clone().filter(|_| !self.busy(cx));
-        div()
-            .w_full()
-            .mt(px(10.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .text_center()
-            .text_size(px(12.0))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("How to update"))
-            .child(details.text_color(color(theme.muted)))
-            // Each line sits above the buttons it explains.
-            .children(self.render_mutation(theme, cx))
-            .children(self.render_check(theme, cx))
-            .children(command.or(refused.clone()).map(|command| {
-                div()
-                    .debug_selector(|| "about-update-command".into())
-                    .font_family("monospace")
-                    .text_color(color(theme.muted))
-                    .child(command)
-            }))
-            .children(refused.map(|_| {
-                div().flex().justify_center().child(
-                    kit::dialog_button(
-                        "about-copy-update-command",
-                        "Copy update command",
-                        ButtonStyle::Neutral,
-                        true,
-                        theme,
-                        cx.listener(|about, _, _, cx| about.copy(Copied::Command, cx)),
-                    )
-                    .map_element(|d| d.debug_selector(|| "about-copy-update-command".into())),
-                )
-            }))
-    }
-
-    /// The line under **How to update** for a running job, its result, or
-    /// the installed version's next step.
+    /// The update card's line for a running job, its result, or the
+    /// installed version's next step.
     fn update_line(&self, copy: &RunningCopy, cx: &App) -> String {
         let writer = self.writer.read(cx);
         if let Some(job) = writer.running() {
@@ -434,188 +414,368 @@ impl AboutWindow {
             .join(" ")
     }
 
-    fn render_mutation(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let InstallGuidance::Ready(copy) = &self.install else { return None };
+    /// What the update card's main row says, and how its icon marks it.
+    fn status(&self, cx: &App) -> Status {
+        let InstallGuidance::Ready(copy) = &self.install else {
+            return Status::advice(IconName::Clock, self.guidance(cx));
+        };
+        if let Some(job) = self.writer.read(cx).running() {
+            let (icon, tone) =
+                if job.installing() { (IconName::Download, Tone::Accent) } else { (IconName::RotateCcw, Tone::Quiet) };
+            return Status::line(icon, tone, job.message());
+        }
+        let line = self.update_line(copy, cx);
+        if !line.is_empty() {
+            let (icon, tone) = if self.failed || self.refresh_required {
+                (IconName::CircleAlert, Tone::Bad)
+            } else if copy.needs_restart() {
+                (IconName::RotateCcw, Tone::Accent)
+            } else {
+                (IconName::Check, Tone::Good)
+            };
+            return Status::line(icon, tone, line);
+        }
+        if self.check.is_some() {
+            return Status::line(IconName::Hourglass, Tone::Quiet, "Checking for updates…".into());
+        }
+        if let Some(outcome) = &self.outcome {
+            if let Some((title, detail)) = outcome.headline(Instant::now()) {
+                return Status { icon: IconName::Download, tone: Tone::Accent, line: outcome.message(), title, detail };
+            }
+            let (icon, tone) = if outcome.failed() {
+                (IconName::CircleAlert, Tone::Bad)
+            } else if outcome.current() {
+                (IconName::Check, Tone::Good)
+            } else {
+                (IconName::Clock, Tone::Quiet)
+            };
+            return Status::line(icon, tone, outcome.message());
+        }
+        if copy.can_install() {
+            return Status {
+                line: String::new(),
+                ..Status::advice(IconName::Download, "Rex Ox can update this copy for you.")
+            };
+        }
+        let icon = if matches!(**copy, RunningCopy::Source) { IconName::Code } else { IconName::Package };
+        Status::advice(icon, copy.guidance())
+    }
+
+    fn controls(&self, cx: &App) -> Controls {
+        let InstallGuidance::Ready(copy) = &self.install else { return Controls::default() };
         let job = self.writer.read(cx).running();
-        let installing = job.is_some_and(|job| job.installing());
-        let idle = !self.busy(cx);
+        let busy = job.is_some();
         // While a job runs, the installed version is in flux.
-        let restart = copy.needs_restart() && !self.refresh_required && idle;
-        let previous = copy.can_roll_back() && !self.refresh_required;
-        let blocked = restart.then(|| updates::restart::blocked(cx)).flatten();
-        let message = self.update_line(copy, cx);
-        let closing = installing.then(|| closing_line(crate::workspace::last_window_quits(cx)));
+        let restart = copy.needs_restart() && !self.refresh_required && !busy;
+        Controls {
+            busy,
+            installing: job.is_some_and(|job| job.installing()),
+            restart,
+            blocked: restart.then(|| updates::restart::blocked(cx)).flatten(),
+            previous: copy.can_roll_back() && !self.refresh_required,
+            check: copy.can_install() && !busy && !self.refresh_required,
+            checking: self.check.is_some(),
+            offered: self.outcome.as_ref().is_some_and(|outcome| outcome.offered(Instant::now()).is_some()),
+            refused: self.refused_command.is_some() && !busy,
+        }
+    }
+
+    fn render_updates(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let controls = self.controls(cx);
+        let mut rows = vec![self.render_status(&controls, theme, cx)];
+        rows.extend(self.render_command(&controls, theme));
+        rows.extend(self.render_confirm(&controls, theme, cx));
+        rows.extend(self.render_footer(&controls, theme, cx));
+        kit::card(theme, rows).w_full().into_any_element()
+    }
+
+    fn render_status(&self, c: &Controls, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let status = self.status(cx);
+        let muted = color(theme.muted);
         let focus_ring = color(theme.text);
-        let mut controls = div().flex().justify_center().gap(px(6.0));
-        if installing {
-            // Nothing stops the installer: the result comes next.
-        } else if restart && self.confirm_restart {
-            let enabled = blocked.is_none();
-            controls = controls
-                .child(
-                    kit::dialog_button(
-                        "about-restart-cancel",
-                        "Cancel",
-                        ButtonStyle::Neutral,
-                        true,
-                        theme,
-                        cx.listener(|about, _, window, cx| about.cancel_restart(window, cx)),
-                    )
-                    .map_element(|d| {
-                        d.debug_selector(|| "about-restart-cancel".into())
-                            .track_focus(&self.restart_cancel_focus.clone().tab_stop(true))
-                            .focus_visible(move |d| d.border_color(focus_ring))
-                    }),
+        let closing = c.installing.then(|| closing_line(crate::workspace::last_window_quits(cx)));
+        let title = if status.title.is_empty() { "Updates".into() } else { status.title };
+        let text = div()
+            .id("about-update-status")
+            .role(Role::Status)
+            .aria_label(status.line)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(
+                (!status.detail.is_empty()).then(|| div().text_size(px(11.5)).text_color(muted).child(status.detail)),
+            )
+            .children(closing.map(|(selector, line)| {
+                div().debug_selector(move || selector.into()).text_size(px(11.5)).text_color(muted).child(line)
+            }));
+
+        let action = if c.restart && !self.confirm_restart {
+            let enabled = c.blocked.is_none();
+            let reason = c.blocked.map(Blocked::reason);
+            Some(
+                kit::dialog_button(
+                    "about-restart",
+                    RESTART_REX_OX,
+                    ButtonStyle::Primary,
+                    enabled,
+                    theme,
+                    cx.listener(|about, _, window, cx| about.restart_rex(window, cx)),
                 )
-                .child(
-                    kit::dialog_button(
-                        "about-restart-confirm",
-                        "Restart now",
-                        ButtonStyle::Primary,
-                        enabled,
-                        theme,
-                        cx.listener(|about, _, window, cx| about.restart_now(window, cx)),
-                    )
-                    .map_element(|d| {
-                        d.debug_selector(|| "about-restart-confirm".into())
-                            .track_focus(&self.restart_confirm_focus.clone().tab_stop(enabled))
-                            .focus_visible(move |d| d.border_color(focus_ring))
-                    }),
-                );
-        } else if restart {
-            let enabled = blocked.is_none();
-            controls = controls
-                .child(
-                    kit::dialog_button(
-                        "about-restart",
-                        RESTART_REX_OX,
-                        ButtonStyle::Primary,
-                        enabled,
-                        theme,
-                        cx.listener(|about, _, window, cx| about.restart_rex(window, cx)),
-                    )
-                    .map_element(|d| {
-                        d.debug_selector(|| "about-restart".into())
-                            .track_focus(&self.update_focus.clone().tab_stop(enabled))
-                            .focus_visible(move |d| d.border_color(focus_ring))
-                    }),
+                .map_element(|d| {
+                    d.debug_selector(|| "about-restart".into())
+                        .track_focus(&self.update_focus.clone().tab_stop(enabled))
+                        .focus_visible(move |d| d.border_color(focus_ring))
+                        .when_some(reason, |d, reason| d.aria_description(reason))
+                })
+                .into_any_element(),
+            )
+        } else if c.check && c.offered {
+            Some(
+                kit::dialog_button(
+                    "about-install-update",
+                    "Install update",
+                    ButtonStyle::Primary,
+                    true,
+                    theme,
+                    cx.listener(|about, _, _, cx| about.install_update(cx)),
                 )
-                .child(kit::dialog_button(
+                .map_element(|d| {
+                    d.debug_selector(|| "about-install-update".into())
+                        .track_focus(&self.update_focus.clone().tab_stop(true))
+                        .focus_visible(move |d| d.border_color(focus_ring))
+                })
+                .into_any_element(),
+            )
+        } else if c.check {
+            let running = c.checking;
+            Some(
+                kit::dialog_button(
+                    "about-check-updates",
+                    "Check for updates",
+                    ButtonStyle::Primary,
+                    !running,
+                    theme,
+                    cx.listener(|about, _, window, cx| about.check_updates(window, cx)),
+                )
+                .map_element(|d| {
+                    d.debug_selector(|| "about-check-updates".into())
+                        .when(!running, |d| d.track_focus(&self.update_focus.clone().tab_stop(true)))
+                        .focus_visible(move |d| d.border_color(focus_ring))
+                })
+                .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let blocked = c.blocked.filter(|_| !self.confirm_restart).map(|blocked| blocked_line(blocked, theme));
+
+        div()
+            .px(px(14.0))
+            .py(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .size(px(30.0))
+                    .flex_shrink_0()
+                    .rounded(px(8.0))
+                    .bg(kit::control_bg(theme))
+                    .border_1()
+                    .border_color(kit::hairline(theme))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(sized(status.icon, 16.0).text_color(status.tone.color(theme))),
+            )
+            .child(text)
+            .children(action.map(|action| {
+                div().flex_shrink_0().flex().flex_col().items_end().gap(px(4.0)).child(action).children(blocked)
+            }))
+            .into_any_element()
+    }
+
+    /// The terminal command for a copy About can't update, or for an update
+    /// the built-in installer refused, across the card's whole width.
+    fn render_command(&self, c: &Controls, theme: &Theme) -> Option<AnyElement> {
+        let command = match &self.install {
+            InstallGuidance::Ready(copy) => copy.update_command().map(str::to_owned),
+            InstallGuidance::Reading => None,
+        }
+        .or(self.refused_command.clone().filter(|_| c.refused))?;
+        Some(
+            div()
+                .px(px(14.0))
+                .py(px(10.0))
+                .child(
+                    div()
+                        .debug_selector(|| "about-update-command".into())
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(kit::well_bg(theme))
+                        .border_1()
+                        .border_color(kit::hairline(theme))
+                        .font_family("monospace")
+                        .text_size(px(11.0))
+                        .text_color(color(theme.muted))
+                        .child(command),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The restart's confirmation, in a row of its own so that a second
+    /// click on **Restart Rex Ox** can't land on **Restart now**.
+    fn render_confirm(&self, c: &Controls, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !(c.restart && self.confirm_restart) {
+            return None;
+        }
+        let enabled = c.blocked.is_none();
+        let focus_ring = color(theme.text);
+        let buttons = div()
+            .flex()
+            .justify_end()
+            .gap(px(6.0))
+            .child(
+                kit::dialog_button(
+                    "about-restart-cancel",
+                    "Cancel",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(|about, _, window, cx| about.cancel_restart(window, cx)),
+                )
+                .map_element(|d| {
+                    d.debug_selector(|| "about-restart-cancel".into())
+                        .track_focus(&self.restart_cancel_focus.clone().tab_stop(true))
+                        .focus_visible(move |d| d.border_color(focus_ring))
+                }),
+            )
+            .child(
+                kit::dialog_button(
+                    "about-restart-confirm",
+                    "Restart now",
+                    ButtonStyle::Primary,
+                    enabled,
+                    theme,
+                    cx.listener(|about, _, window, cx| about.restart_now(window, cx)),
+                )
+                .map_element(|d| {
+                    d.debug_selector(|| "about-restart-confirm".into())
+                        .track_focus(&self.restart_confirm_focus.clone().tab_stop(enabled))
+                        .focus_visible(move |d| d.border_color(focus_ring))
+                }),
+            );
+        Some(
+            div()
+                .px(px(14.0))
+                .py(px(10.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(div().text_size(px(12.0)).child("Restart now? Your running rex-tui stays open."))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(4.0))
+                        .child(buttons)
+                        .children(c.blocked.map(|blocked| blocked_line(blocked, theme))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The card's quiet last row: the secondary actions, and how this copy
+    /// was installed.
+    fn render_footer(&self, c: &Controls, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let InstallGuidance::Ready(copy) = &self.install else { return None };
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        if c.restart && !self.confirm_restart {
+            buttons.push(
+                kit::dialog_button(
                     "about-restart-later",
                     "Later",
                     ButtonStyle::Neutral,
                     true,
                     theme,
                     cx.listener(|_, _, window, _| window.remove_window()),
-                ));
+                )
+                .into_any_element(),
+            );
         }
-        if previous && !installing && !self.confirm_restart {
-            controls = controls.child(
+        if c.previous && !c.installing && !self.confirm_restart {
+            buttons.push(
                 kit::dialog_button(
                     "about-previous-version",
                     "Use previous version",
                     ButtonStyle::Neutral,
-                    idle,
+                    !c.busy,
                     theme,
                     cx.listener(|about, _, _, cx| about.roll_back(cx)),
                 )
-                .map_element(|d| d.debug_selector(|| "about-previous-version".into())),
+                .map_element(|d| d.debug_selector(|| "about-previous-version".into()))
+                .into_any_element(),
             );
         }
-        (!message.is_empty() || restart || previous).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .id("about-update-write-status")
-                        .role(Role::Status)
-                        .aria_label(message.clone())
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
-                        .child(message),
+        if c.check && c.offered {
+            buttons.push(
+                kit::dialog_button(
+                    "about-check-updates",
+                    "Check again",
+                    ButtonStyle::Neutral,
+                    !c.checking,
+                    theme,
+                    cx.listener(|about, _, window, cx| about.check_updates(window, cx)),
                 )
-                .children(closing.map(|(selector, line)| div().debug_selector(move || selector.into()).child(line)))
-                .children(blocked.map(|reason| div().child(reason)))
-                .children(self.confirm_restart.then(|| {
-                    // Keep both confirmation buttons below the opener's hit area.
-                    div()
-                        .min_h(px(26.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child("Restart now? Your running rex-tui stays open.")
-                }))
-                .child(controls)
-        })
-    }
-
-    fn render_check(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let InstallGuidance::Ready(copy) = &self.install else { return None };
-        if self.busy(cx) || self.refresh_required {
-            return None;
+                .map_element(|d| d.debug_selector(|| "about-check-updates".into()))
+                .into_any_element(),
+            );
         }
-        let offered = self.outcome.as_ref().is_some_and(|outcome| outcome.offered(Instant::now()).is_some());
-        let running = self.check.is_some();
-        let message = if running {
-            "Checking for updates…".into()
-        } else {
-            self.outcome.as_ref().map(updates::Outcome::message).unwrap_or_default()
-        };
-        let button_focus = color(theme.text);
-        let controls = copy.can_install().then(|| {
-            div()
-                .flex()
-                .justify_center()
-                .gap(px(6.0))
-                .child(
-                    kit::dialog_button(
-                        "about-check-updates",
-                        if offered { "Check again" } else { "Check for updates" },
-                        if offered { ButtonStyle::Neutral } else { ButtonStyle::Primary },
-                        !running,
-                        theme,
-                        cx.listener(|about, _, window, cx| about.check_updates(window, cx)),
-                    )
-                    .map_element(|d| {
-                        d.debug_selector(|| "about-check-updates".into())
-                            .when(!running && !offered, |d| d.track_focus(&self.update_focus.clone().tab_stop(true)))
-                            .focus_visible(move |d| d.border_color(button_focus))
-                    }),
+        if c.refused {
+            buttons.push(
+                kit::dialog_button(
+                    "about-copy-update-command",
+                    "Copy update command",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(|about, _, _, cx| about.copy(Copied::Command, cx)),
                 )
-                .children(offered.then(|| {
-                    kit::dialog_button(
-                        "about-install-update",
-                        "Install update",
-                        ButtonStyle::Primary,
-                        true,
-                        theme,
-                        cx.listener(|about, _, _, cx| about.install_update(cx)),
-                    )
-                    .map_element(|d| {
-                        d.debug_selector(|| "about-install-update".into())
-                            .track_focus(&self.update_focus.clone().tab_stop(true))
-                            .focus_visible(move |d| d.border_color(button_focus))
-                    })
-                }))
-        });
-        (controls.is_some() || !message.is_empty()).then(|| {
+                .map_element(|d| d.debug_selector(|| "about-copy-update-command".into()))
+                .into_any_element(),
+            );
+        }
+        let method = copy.install_method();
+        let caption =
+            if self.unsigned { format!("{method} · {UNSIGNED}") } else { format!("Install method: {method}") };
+        Some(
             div()
+                .px(px(14.0))
+                .py(px(10.0))
                 .flex()
                 .flex_col()
-                .gap(px(5.0))
-                .mt(px(4.0))
+                .gap(px(8.0))
+                .when(!buttons.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(6.0)).children(buttons)))
                 .child(
                     div()
-                        .id("about-update-status")
-                        .role(Role::Status)
-                        .aria_label(message.clone())
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
-                        // An empty line would still take a row above the buttons.
-                        .children((!message.is_empty()).then_some(message)),
+                        .id("about-install-method")
+                        .text_size(px(11.0))
+                        .text_color(color(theme.muted))
+                        .when(self.unsigned, |d| {
+                            d.aria_description(UNSIGNED_DETAIL)
+                                .tooltip(kit::text_tooltip(UNSIGNED_DETAIL.into(), theme))
+                        })
+                        .child(caption),
                 )
-                .children(controls)
-        })
+                .into_any_element(),
+        )
     }
 
     fn render_changelog(&self, theme: &Theme) -> AnyElement {
@@ -623,20 +783,93 @@ impl AboutWindow {
             .id("about-changelog")
             .role(Role::Link)
             .aria_label(CHANGELOG_LABEL)
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .text_size(px(12.5))
+            .text_size(px(12.0))
             .text_color(color(theme.accent))
             .cursor_pointer()
-            .hover(|d| d.text_color(color(theme.text)))
+            .hover(|d| d.underline())
             .on_click(|_, _, cx| {
                 links::open(CHANGELOG_URL, cx);
             })
             .child(CHANGELOG_LABEL)
-            .child(sized(IconName::ArrowUpRight, 12.0).text_color(color(theme.accent)))
             .into_any_element()
     }
+}
+
+/// Which update controls the card shows, from the facts the actions
+/// themselves check.
+#[derive(Default)]
+struct Controls {
+    /// An install or a version change is running.
+    busy: bool,
+    installing: bool,
+    restart: bool,
+    blocked: Option<Blocked>,
+    previous: bool,
+    /// **Check for updates** or **Install update** belongs in the card.
+    check: bool,
+    checking: bool,
+    offered: bool,
+    refused: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Quiet,
+    Accent,
+    Good,
+    Bad,
+}
+
+impl Tone {
+    fn color(self, theme: &Theme) -> Hsla {
+        color(match self {
+            Self::Quiet => theme.muted,
+            Self::Accent => theme.accent,
+            Self::Good => theme.ok,
+            Self::Bad => theme.danger,
+        })
+    }
+}
+
+/// The update card's main row.
+struct Status {
+    icon: IconName,
+    tone: Tone,
+    /// The whole line, for screen readers.
+    line: String,
+    title: String,
+    detail: String,
+}
+
+impl Status {
+    /// Heads the row with the line's first sentence, as the Mac's update
+    /// rows head theirs, and puts the rest under it.
+    fn line(icon: IconName, tone: Tone, line: String) -> Self {
+        let (title, detail) = match line.split_once(". ") {
+            Some((first, rest)) => (first.to_owned(), rest.to_owned()),
+            None => (line.strip_suffix('.').unwrap_or(&line).to_owned(), String::new()),
+        };
+        Self { icon, tone, line, title, detail }
+    }
+
+    /// Advice runs to a sentence or two, too long to head the row.
+    fn advice(icon: IconName, advice: &str) -> Self {
+        Self { icon, tone: Tone::Quiet, line: advice.into(), title: "Updates".into(), detail: advice.into() }
+    }
+}
+
+/// Why the restart button is disabled, short enough to sit under it. The
+/// whole reason is its tooltip.
+fn blocked_line(blocked: Blocked, theme: &Theme) -> AnyElement {
+    div()
+        .id("about-restart-blocked")
+        .debug_selector(|| "about-restart-blocked".into())
+        .text_size(px(11.0))
+        .text_color(color(theme.muted))
+        .whitespace_nowrap()
+        .tooltip(kit::text_tooltip(blocked.reason().into(), theme))
+        .child(blocked.brief())
+        .into_any_element()
 }
 
 impl Render for AboutWindow {
@@ -646,11 +879,8 @@ impl Render for AboutWindow {
         let insets = client_frame_insets(decorations);
         let radii = frame_corner_radii(decorations);
         let Edges { right: resize_right, bottom: resize_bottom, .. } = frame_resize_clearance(decorations);
+        let muted = color(theme.muted);
 
-        let version = format!("rex-gui {}", self.report.app_version_info());
-        let server = format!("Rex Server {}", self.report.server_info());
-
-        let line = |text: String| div().text_size(px(12.0)).text_color(color(theme.muted)).child(text);
         let copied = self.copied.map(|(which, _)| {
             div()
                 .mt(px(8.0))
@@ -658,7 +888,7 @@ impl Render for AboutWindow {
                 .items_center()
                 .gap(px(5.0))
                 .text_size(px(11.5))
-                .text_color(color(theme.muted))
+                .text_color(muted)
                 .child(compact(IconName::Check).text_color(color(theme.ok)))
                 .child(match which {
                     Copied::Version => "Copied version info",
@@ -705,42 +935,42 @@ impl Render for AboutWindow {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap(px(6.0))
                             .pl(px(24.0))
                             .pr(px(24.0) - resize_right)
-                            .pt(px(22.0))
-                            .pb(px(20.0) - resize_bottom)
-                            .child(img(APP_LOGO).size(px(96.0)).flex_shrink_0())
+                            .pt(px(4.0))
+                            .pb(px(18.0) - resize_bottom)
+                            .child(img(APP_LOGO).size(px(88.0)).flex_shrink_0())
                             .child(
                                 div()
-                                    .mt(px(12.0))
-                                    .text_size(px(17.0))
+                                    .mt(px(14.0))
+                                    .text_size(px(16.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(DESKTOP_APP_NAME),
                             )
-                            .child(line(version))
-                            .child(line(server))
                             .child(
                                 div()
-                                    .w_full()
-                                    .whitespace_normal()
-                                    .text_center()
-                                    .text_size(px(12.0))
-                                    .text_color(color(theme.muted))
-                                    .child(
-                                        "Unofficial client for Rex. Not affiliated with or endorsed by Superlogical.",
-                                    ),
+                                    .mt(px(4.0))
+                                    .text_size(px(12.5))
+                                    .child(format!("Version {}", self.report.version_only())),
                             )
-                            .child(self.render_install(&theme, cx))
-                            .child(div().mt(px(4.0)).child(self.render_changelog(&theme)))
                             .child(
                                 div()
-                                    .mt(px(10.0))
+                                    .mt(px(1.0))
+                                    .text_size(px(12.0))
+                                    .text_color(muted)
+                                    .child(format!("Rex Server {}", self.report.server_version())),
+                            )
+                            .child(div().mt(px(6.0)).child(self.render_changelog(&theme)))
+                            .child(div().mt(px(20.0)).w_full().flex_shrink_0().child(self.render_updates(&theme, cx)))
+                            .child(
+                                div()
+                                    .mt(px(16.0))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(kit::button(
+                                    .child(kit::icon_button(
                                         "about-copy-version",
+                                        IconName::Copy,
                                         "Copy Version Info",
                                         ButtonStyle::Neutral,
                                         true,
@@ -756,7 +986,22 @@ impl Render for AboutWindow {
                                         cx.listener(|about, _, _, cx| about.copy(Copied::Debug, cx)),
                                     )),
                             )
-                            .children(copied),
+                            .children(copied)
+                            .child(
+                                // Short states leave the slack above the caption,
+                                // so a copy confirmation moves nothing else.
+                                div()
+                                    .mt_auto()
+                                    .pt(px(14.0))
+                                    .w_full()
+                                    .whitespace_normal()
+                                    .text_center()
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child(
+                                        "Unofficial client for Rex. Not affiliated with or endorsed by Superlogical.",
+                                    ),
+                            ),
                     )
                     .child(scrollbars::vertical(&self.scroll, &theme)),
             );
@@ -1267,7 +1512,7 @@ mod tests {
         (writer, held)
     }
 
-    /// The line and the buttons **How to update** shows, as drawn.
+    /// The update card's line and the buttons it shows, as drawn.
     fn shown(app: &mut TestAppContext, handle: WindowHandle<AboutWindow>) -> (String, Vec<&'static str>) {
         app.run_until_parked();
         let line = handle
@@ -1669,6 +1914,35 @@ mod tests {
             let bounds = view.debug_bounds(button).unwrap();
             assert!(!opener.intersects(&bounds), "{button} overlaps the restart opener");
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_status_heads_the_row_with_its_first_sentence() {
+        let heads = |line: &str| {
+            let status = Status::line(IconName::Check, Tone::Good, line.into());
+            assert_eq!(status.line, line, "screen readers get the whole line");
+            (status.title, status.detail)
+        };
+        assert_eq!(
+            heads(RESTART_LINE),
+            ("Version 1.3.1 is installed".into(), "Restart Rex Ox to use it. Your sessions keep running.".into())
+        );
+        assert_eq!(heads("You have the current version."), ("You have the current version".into(), String::new()));
+        assert_eq!(heads("Downloading version 1.3.1…"), ("Downloading version 1.3.1…".into(), String::new()));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_blocked_restart_says_why_under_the_button() {
+        let mut app = TestAppContext::single();
+        // Without a restart context, this process can't start its successor.
+        let handle = about_with(&mut app, updates::fixture_tarball(false, false));
+        assert!(drawn(&mut app, handle, "about-restart"));
+        assert!(drawn(&mut app, handle, "about-restart-blocked"));
+        // About beside one workspace, in a process that can restart.
+        app.update(|cx| updates::restart::Restart::default().install(true, cx));
+        let _rt = beside_a_workspace(&mut app);
+        assert!(drawn(&mut app, handle, "about-restart"));
+        assert!(!drawn(&mut app, handle, "about-restart-blocked"));
     }
 
     /// A second About would only repeat the first, so invoking it again

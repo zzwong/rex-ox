@@ -43,7 +43,7 @@ credentials or local project state:
 2. Repeat from the tag's source archive in an empty directory. Both clients
    must report the Cargo version and the tagged commit's short hash from
    both builds.
-3. Open **Project changelog** from **About Rex Ox** and from **Settings**.
+3. Open **What's new** from **About Rex Ox** and from **Settings**.
    Check that both links open without signing in to GitHub.
 
 Publish the source release against the checked tag. Do not attach binary

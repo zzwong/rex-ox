@@ -46,7 +46,7 @@ fn each_ending_says_what_changed() {
     let done = |version: &str, unchanged, unsigned| Ended::Done { version: Some(version.into()), unchanged, unsigned };
     let cases = [
         (Request::Update, done("1.3.1", false, false), &earlier, "", false),
-        (Request::Update, done("1.3.1", false, true), &earlier, UNSIGNED, false),
+        (Request::Update, done("1.3.1", false, true), &earlier, "", false),
         (Request::Update, done("1.3.1", false, false), &selected, "Version 1.3.1 is installed.", false),
         (Request::Update, done("1.3.0", true, true), &selected, "Version 1.3.0 is already installed.", false),
         (Request::Rollback, done("1.2.0", false, false), &earlier, "", false),
@@ -84,4 +84,23 @@ fn an_install_that_ends_unattended_tells_a_workspace() {
     assert_eq!(unattended_line(&done(false)), "Version 1.3.1 is installed. Open About Rex Ox to restart.");
     assert_eq!(unattended_line(&done(true)), "Version 1.3.1 is already installed.");
     assert_eq!(unattended_line(&Ended::Refused(None)), "The update didn't finish. Open About Rex Ox for details.");
+}
+
+#[::core::prelude::v1::test]
+fn an_unchecked_signature_is_flagged_beside_the_line() {
+    let mut app = TestAppContext::single();
+    let writer = app.update(writer);
+    for (unchanged, flagged) in [(false, true), (true, false)] {
+        let copy = Arc::new(crate::updates::fixture_tarball(true, false));
+        let held = writer.update(&mut app, |writer, cx| writer.hold_install("1.3.1", copy, cx));
+        let done = Ended::Done { version: Some("1.3.1".into()), unchanged, unsigned: true };
+        held.finish.send((done, crate::updates::fixture_tarball(!flagged, true))).unwrap();
+        settle(&mut app, &writer);
+        writer.read_with(&app, |writer, _| {
+            let finished = writer.finished().unwrap();
+            assert_eq!(finished.unsigned, flagged, "unchanged: {unchanged}");
+            assert!(!finished.message.contains("cosign"), "{}", finished.message);
+            assert!(!finished.failed);
+        });
+    }
 }
