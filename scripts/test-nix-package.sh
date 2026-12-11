@@ -40,7 +40,8 @@ for client in rex-gui rex-tui; do
         XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data" XDG_CACHE_HOME="$scratch/cache" \
         XDG_STATE_HOME="$scratch/state" XDG_RUNTIME_DIR="$scratch/run" REX_RUNTIME_DIR="$scratch/rex-run" \
         PATH= LD_BIND_NOW=1 "$out/bin/$client" --version)
-    if [[ ! $actual =~ ^"$client $version ("[a-f0-9]{7,40}\)$ ]]; then
+    # The pinned release may predate the libghostty-vt suffix.
+    if [[ ! $actual =~ ^"$client $version ("[a-f0-9]{7,40}\)( libghostty-vt [0-9][-+.0-9A-Za-z]*)?$ ]]; then
         printf 'Unexpected version: %s\n' "$actual" >&2
         exit 1
     fi

@@ -447,7 +447,9 @@ class Baseline:
 
     def open_window(self):
         smoke, lab = self.smoke, self.a.lab
-        gui_version = self.watchdog.command([smoke.binary, "--version"], lab.env()).strip()
+        reported = self.watchdog.command([smoke.binary, "--version"], lab.env()).strip()
+        # Copy Version Info names the build without the libghostty-vt suffix.
+        gui_version = reported.split(" libghostty-vt ", 1)[0]
         version = GUI_VERSION.fullmatch(gui_version)
         require(version, "gui-build")
         self.report.emit(self.phase, "observed", role="GUI", version=version[1], commit=version[2],

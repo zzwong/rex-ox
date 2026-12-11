@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- `rex-gui --version` and `rex-tui --version` end with the libghostty-vt version the client is built with, as in `rex-gui 1.4.0 (a488720) libghostty-vt 1.1.0`, and **About Rex Ox** shows it under the client version.
 - Run `install.sh --uninstall` offline to remove a one-line tarball install and its saved rollback release. It keeps settings and state stored outside the release store.
 - `init.lua` can bind **Show Key Hints** (`client.key_hints.show`) inside a key sequence, such as `rex.bind("ctrl+b>shift+/", "client.key_hints.show")`, to list the keys that can come next. **Highlight Next List Row** and **Highlight Previous List Row** (`client.list.next`, `client.list.previous`) move the highlight in the **Command Palette**, its lists and pickers, **Change Session…** and the **Activity** popover's filter. **Vim motions in list search fields** in **Settings > Interface > Keyboard and trackpad** makes Ctrl+J and Ctrl+K do the same; it is off by default.
 - **Move Tab to Previous Session** and **Move Tab to Next Session** move the tab in front, with its running programs, to the neighboring session in the sidebar and show it there. They are palette rows and bindable actions under the Mac's names, `client.tab.move_to_previous_session` and `client.tab.move_to_next_session`, and need Rex API r22.

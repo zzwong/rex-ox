@@ -1,11 +1,12 @@
-//! The build identity both clients print: the package version and the commit
-//! the binary came from.
+//! The build identity both clients print: the package version, the commit
+//! the binary came from, and the libghostty-vt release it links.
 //!
 //! The commit comes from each binary's own build script, never from this
 //! crate: a commit baked in here would rebuild every crate after it whenever
 //! HEAD moves.
 
-/// The `--version` and Copy Version Info text for the calling binary:
+/// The build part of `--version`, and the Copy Version Info text, for the
+/// calling binary:
 /// `0.1.0 (a488720)`, `0.1.0 (a488720, modified)`, or `0.1.0 (unknown)` when
 /// the build had no git metadata.
 #[macro_export]
@@ -13,6 +14,20 @@ macro_rules! build_version {
     () => {
         $crate::version::describe(env!("CARGO_PKG_VERSION"), env!("REX_GIT_COMMIT"), env!("REX_GIT_DIRTY") == "1")
     };
+}
+
+/// The `--version` output: the build, then the terminal library on the same
+/// line. Released installers take the first word after the client name as
+/// the version and refuse output with more than one line.
+pub fn report(client: &str, build: &str) -> String {
+    format!("{client} {build} libghostty-vt {}", libghostty_vt())
+}
+
+/// The libghostty-vt release linked into this binary, as the library reports
+/// it. The library is linked statically, so this is the release the build
+/// compiled, never a copy found on the system at run time.
+pub fn libghostty_vt() -> &'static str {
+    ghostty_vt::build_info::version_string().unwrap_or("unknown")
 }
 
 /// An empty commit means the build script found no git metadata.

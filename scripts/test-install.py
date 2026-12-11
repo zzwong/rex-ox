@@ -218,7 +218,7 @@ class InstallTests(unittest.TestCase):
         self.assertIsNotNone(path, f"Missing test prerequisite: {name}")
         return path
 
-    def publish(self, tag=TAG, *, arch="x86_64", kind="tar", broken=False, floor="2.34"):
+    def publish(self, tag=TAG, *, arch="x86_64", kind="tar", broken=False, floor="2.34", library=None):
         version = tag[1:].split("-rc.")[0]
         stem = f"rex-ox-{version}-linux-{arch}"
         manifest = f"{stem}.manifest-v1.json"
@@ -246,9 +246,10 @@ class InstallTests(unittest.TestCase):
                         body = f"[Desktop Entry]\nName=Fixture {tag}\nExec=rex-gui\n"
                     member = tarfile.TarInfo(f"{stem}/{name}")
                     if name.startswith("bin/"):
+                        suffix = f" (abcdef0) libghostty-vt {library}" if library else ""
                         exit_code = 1 if broken and name == "bin/rex-tui" else 0
                         body = ('#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = --version ] || exit 99\n'
-                                f'echo "{Path(name).name} {version}"\nexit {exit_code}\n')
+                                f'echo "{Path(name).name} {version}{suffix}"\nexit {exit_code}\n')
                         member.mode = 0o755
                     content = body.encode()
                     member.size = len(content)
@@ -790,6 +791,19 @@ class InstallTests(unittest.TestCase):
         self.assertRegex(source.parent.name, r"^\.switch\.[a-zA-Z0-9]{8}$")
         self.assertEqual(source.name, "next")
         self.assertEqual(self.current.readlink(), Path(new))
+
+    def test_update_takes_clients_that_name_their_terminal_library(self):
+        self.publish()
+        first = self.assert_selected(self.run_installer("--tarball", os_id="fedora"), TAG)
+        self.publish(NEW_TAG, library="1.1.0")
+        result = self.run_installer("--update", tag=NEW_TAG, os_id="fedora")
+        reported = "".join(f"{client} {NEW_TAG[1:]} (abcdef0) libghostty-vt 1.1.0\n" for client in ("rex-gui", "rex-tui"))
+        self.assertEqual(result.stdout.decode(), reported)
+        self.assertNotEqual(os.readlink(self.current), first)
+        result = self.run_installer("--update", tag=NEW_TAG, os_id="fedora")
+        self.assertIn(b"already up to date", result.stderr)
+        self.assertEqual(result.stdout.decode(), reported)
+        self.assert_selected(self.run_installer("--rollback", tag=None, os_id="fedora"), TAG)
 
     def test_update_switches_both_clients_and_rollback_uses_no_network_tools(self):
         self.publish()

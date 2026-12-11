@@ -16,7 +16,7 @@ usage: rex-tui [-S SERVER] [SESSION]       attach by label, ID, or ID suffix
        rex-tui [-S SERVER] ls [--json]     list sessions
        rex-tui [-S SERVER] probe          test a Rex terminal using a temporary session
        rex-tui -h, --help                 show this help
-       rex-tui -V, --version              print the version and build commit
+       rex-tui -V, --version              print versions and the build commit
 
 With no SESSION, attaches to the first session, creating one named main if
 there are none. 'attach' checks for a full ID, then an exact label, then an
@@ -110,7 +110,7 @@ pub async fn run(args: &[String]) -> ExitCode {
             Ok(())
         }
         Command::Version => {
-            println!("rex-tui {}", rex_core::build_version!());
+            println!("{}", rex_core::version::report("rex-tui", &rex_core::build_version!()));
             Ok(())
         }
     };

@@ -541,7 +541,7 @@ wait() {
         for size in (16, 24, 32, 48, 64, 128, 256, 512):
             files[f"share/icons/hicolor/{size}x{size}/apps/{app}.png"] = b"Synthetic icon\n"
         for bin_name in ("rex-gui", "rex-tui"):
-            files[f"bin/{bin_name}"] = f"#!/bin/sh\nprintf '%s\\n' '{bin_name} {VERSION} ({COMMIT})'\n".encode()
+            files[f"bin/{bin_name}"] = f"#!/bin/sh\nprintf '%s\\n' '{bin_name} {VERSION} ({COMMIT}) libghostty-vt 1.1.0'\n".encode()
         for path, data in files.items():
             self.write(f"payload/{path}", data, path.startswith("bin/"))
         archive = self.archive(self.root / f"{name}.tar.gz", {f"{name}/{p}": data for p, data in files.items()})

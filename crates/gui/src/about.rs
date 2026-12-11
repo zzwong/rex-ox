@@ -1004,6 +1004,14 @@ impl Render for AboutWindow {
                                     )
                                     .child(
                                         div()
+                                            .debug_selector(|| "about-libghostty-vt".into())
+                                            .mt(px(1.0))
+                                            .text_size(px(12.0))
+                                            .text_color(muted)
+                                            .child(library_line()),
+                                    )
+                                    .child(
+                                        div()
                                             .mt(px(1.0))
                                             .text_size(px(12.0))
                                             .text_color(muted)
@@ -1121,6 +1129,11 @@ pub(crate) fn open_and_check(report: Report, theme: Theme, cx: &mut App) -> anyh
 /// Whether an About window is on screen to show an install's result.
 pub(crate) fn is_open(cx: &App) -> bool {
     cx.windows().into_iter().any(|window| window.downcast::<AboutWindow>().is_some())
+}
+
+/// The terminal library this build links, as `--version` names it.
+fn library_line() -> String {
+    format!("libghostty-vt {}", rex_core::version::libghostty_vt())
 }
 
 fn shown(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<WindowHandle<AboutWindow>> {
@@ -1518,6 +1531,16 @@ mod tests {
         });
         let mut window = VisualTestContext::from_window(handle.into(), &app);
         assert_eq!(window.window_title().as_deref(), Some("About Rex Ox"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn about_names_the_linked_libghostty_vt() {
+        let line = library_line();
+        assert!(line.starts_with("libghostty-vt ") && line.ends_with(rex_core::version::libghostty_vt()), "{line}");
+        assert_ne!(rex_core::version::libghostty_vt(), "unknown");
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        assert!(drawn(&mut app, handle, "about-libghostty-vt"));
     }
 
     #[::core::prelude::v1::test]

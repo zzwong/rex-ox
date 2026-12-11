@@ -46,7 +46,7 @@ rex-tui ls              # list sessions
 rex-tui ls --json        # list session IDs and labels for scripts
 rex-tui probe           # test a Rex terminal using a temporary session
 rex-tui -S rex.example.test     # replace with your Rex server's address
-rex-tui --version       # version and build commit
+rex-tui --version       # versions and build commit
 ```
 
 `probe` creates a temporary `rex-tui-probe` session on the selected server,

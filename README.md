@@ -159,7 +159,7 @@ cd rex-ox
 
 To build a release, check out its exact tag with `git checkout vX.Y.Z` (replace `vX.Y.Z` with the tag), or use [Build from an archive](docs/building.md#build-from-an-archive).
 
-Install the [Linux development packages and the pinned Rust and Zig toolchains](docs/building.md#building). Then point `ZIG` at the Zig executable, build both clients, and check that `--version` prints the workspace version from `Cargo.toml` and the short commit hash for the commit or tag you checked out:
+Install the [Linux development packages and the pinned Rust and Zig toolchains](docs/building.md#building). Then point `ZIG` at the Zig executable, build both clients, and check that `--version` prints the workspace version from `Cargo.toml` and the short commit hash for the commit or tag you checked out, followed by the libghostty-vt version:
 
 ```sh
 export ZIG=/absolute/path/to/zig

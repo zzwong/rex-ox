@@ -157,8 +157,9 @@ verify_install() {
     verify_payload "$stage" "$evidence/$label-payload-sha256.txt"
     for binary in rex-gui rex-tui; do
         actual=$("${user[@]}" HOME="$work/version-home" timeout 15s "/usr/bin/$binary" --version)
-        [[ $actual =~ \(([0-9a-f]{7,40})\)$ && $actual == "$binary $version (${BASH_REMATCH[1]})" &&
-           $commit == "${BASH_REMATCH[1]}"* ]] ||
+        # Only the older package may predate the libghostty-vt suffix.
+        [[ $actual =~ ^"$binary $version ("([0-9a-f]{7,40})\)( libghostty-vt [0-9][-+.0-9A-Za-z]*)?$ &&
+           $commit == "${BASH_REMATCH[1]}"* && ($label == old || -n ${BASH_REMATCH[2]}) ]] ||
             fail "The installed $binary did not report the expected version and commit."
         printf '%s\n' "$actual"
         sha256sum -- "/usr/bin/$binary"
