@@ -357,6 +357,7 @@ pub(crate) enum TabMoveUnavailable {
     NoTab,
     OnlyTab,
     MovePending,
+    NoOtherSession,
 }
 
 impl TabMoveUnavailable {
@@ -367,6 +368,7 @@ impl TabMoveUnavailable {
             Self::NoTab => "No tab to move",
             Self::OnlyTab => "This is the session's only tab",
             Self::MovePending => "Another tab move is pending",
+            Self::NoOtherSession => "No other session",
         }
     }
 }

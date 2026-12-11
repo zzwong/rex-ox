@@ -887,6 +887,8 @@ pub(super) fn reason_line<'a>(item: &Item, unavailable: Option<&'a str>) -> Opti
             item.action,
             Action::Run(
                 Command::FloatTab(None)
+                    | Command::MoveTabToNewWindow
+                    | Command::MoveTabToSession(_)
                     | Command::ShowPaneWindow
                     | Command::RestartServer
                     | Command::UploadToPane

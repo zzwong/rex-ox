@@ -19,6 +19,7 @@ const DESTINATION: &str = "This request must name the host that sent it.";
 const MOVED: &str = "The window changed before it could act.";
 const TWO_WINDOWS: &str = "More than one window shows this session. Name a pane or restore the tab to the main window.";
 const GONE: &str = "The window closed before it could act.";
+const TAB_MOVE_NOT_READY: &str = "The window is changing sessions or waiting for an updated session view. Try again.";
 const NOTICE_TIME: Duration = Duration::from_secs(5);
 const NOTICE_LIMIT: usize = 4;
 
@@ -246,6 +247,15 @@ impl Workspace {
             }
             Plan::Command { command: Command::SendKey(key), block } => {
                 self.send_remote_key(key, block.as_deref(), cx);
+            }
+            // A held shortcut skips a move it can't send, but a remote caller would read that as success.
+            Plan::Command { command: Command::MoveTabToSession(forward), .. } => {
+                use super::transfer_tab::NotSent;
+                self.send_adjacent_tab_move(forward, cx).map_err(|why| match why {
+                    NotSent::Unavailable(why) => tab_move_refusal(why),
+                    NotSent::NotReady => refused(TAB_MOVE_NOT_READY),
+                    NotSent::Disconnected => refused(super::transfer_tab::NOT_CONNECTED),
+                })?;
             }
             Plan::Command { command: Command::ShowTabWindow(tab), .. } => {
                 self.show_tab_window(tab.as_deref(), cx).map_err(refused)?;
@@ -559,13 +569,7 @@ impl Pending {
         let (mut plan, _) = ws.remote_plan(&self.payload, &settings, false, fetched)?;
         match &mut plan {
             Plan::Command { command: Command::MoveTabToNewWindow, .. } => {
-                ws.tab_for_new_window(None).map_err(|why| {
-                    let code = match why {
-                        crate::tab_menu::TabMoveUnavailable::RequiresRevision => Code::NotSupported,
-                        _ => Code::Refused,
-                    };
-                    Refusal::new(code, why.message())
-                })?;
+                ws.tab_for_new_window(None).map_err(tab_move_refusal)?;
             }
             Plan::Command { command: Command::FloatTab(None), .. } => {
                 ws.can_float_tab(None).map_err(refused)?;
@@ -606,6 +610,14 @@ impl Pending {
     }
 }
 
+fn tab_move_refusal(why: crate::tab_menu::TabMoveUnavailable) -> Refusal {
+    let code = match why {
+        crate::tab_menu::TabMoveUnavailable::RequiresRevision => Code::NotSupported,
+        _ => Code::Refused,
+    };
+    Refusal::new(code, why.message())
+}
+
 fn uses_current_tab(plan: &Plan) -> bool {
     matches!(
         plan,
@@ -617,6 +629,7 @@ fn uses_current_tab(plan: &Plan) -> bool {
                 | Command::PrevTab
                 | Command::MoveTab(_)
                 | Command::MoveTabToNewWindow
+                | Command::MoveTabToSession(_)
                 | Command::ShowTabWindow(None)
                 | Command::MoveIntoCurrentTab(_)
                 | Command::FloatTab(None)

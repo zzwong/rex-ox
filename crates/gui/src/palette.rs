@@ -547,6 +547,8 @@ impl Palette {
 struct CommandAvailability {
     connected: bool,
     tab_move: Option<TabMoveUnavailable>,
+    /// Why the active tab can't move to the previous or the next session.
+    tab_to_session: [Option<TabMoveUnavailable>; 2],
     tab_float: Option<&'static str>,
     tab_window_show: Option<&'static str>,
     tab_window_restore: bool,
@@ -560,6 +562,9 @@ impl CommandAvailability {
         match action {
             Action::Run(Command::UndoClose) => (!self.connected).then_some(UNDO_CLOSE_DISCONNECTED),
             Action::Run(Command::MoveTabToNewWindow) => self.tab_move.map(TabMoveUnavailable::message),
+            Action::Run(Command::MoveTabToSession(forward)) => {
+                self.tab_to_session[usize::from(*forward)].map(TabMoveUnavailable::message)
+            }
             Action::Run(Command::FloatTab(None)) => self.tab_float,
             Action::Run(Command::ShowTabWindow(None)) => self.tab_window_show,
             Action::Run(Command::RestoreTabWindow(None)) => {
@@ -989,6 +994,7 @@ impl Workspace {
         CommandAvailability {
             connected: self.close_connection().is_some(),
             tab_move: self.tab_for_new_window(None).err(),
+            tab_to_session: [false, true].map(|forward| self.adjacent_tab_transfer(forward).err()),
             tab_float: self.can_float_tab(None).err(),
             tab_window_show: self.tab_to_show_in_window(None).err(),
             tab_window_restore: self.tab_window_to_restore(None).is_some(),

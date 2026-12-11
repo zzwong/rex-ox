@@ -470,6 +470,27 @@ session list. Rex has no conditional destroy, so the client leaves the
 destination alone rather than risk closing a program another client has put
 there.
 
+### Move Tab to Previous Session and Move Tab to Next Session
+
+On API r22 and newer, **Move Tab to Previous Session** and **Move Tab to
+Next Session** move the tab in front, including its running programs, to
+the session above or below the shown one in the sidebar. The last session
+wraps to the first, as with **Previous Session** and **Next Session**.
+Sessions that are closing are skipped. Once Rex confirms the move, the
+window shows the tab in its new session, so holding a bound key keeps
+moving it. A key that repeats while a move is in flight is ignored. A
+**Remote Control** request is refused instead when the window is changing
+sessions, is waiting for an updated session view, or can't send the move,
+so the caller can try again.
+
+Both actions move the tab the same way as dropping it on that session's
+label in the sidebar, then show it there. They are disabled for a
+session's only tab, whichever **Closing last tab** choice is set, and when
+there is no other session. They have no default keys: assign them in
+**Settings > Shortcuts**, or bind `client.tab.move_to_previous_session` and
+`client.tab.move_to_next_session` in Rex. If a move isn't confirmed, check
+both sessions; the client doesn't retry.
+
 ### Show Tab in Its Own Window
 
 Choose **Show Tab in Its Own Window** in a tab's menu or in the palette.
