@@ -1330,7 +1330,8 @@ The five lifecycle probes passed at all nine server and revision
 combinations up to stable 1.0.1 in the matrix below. On the 1.0.2 builds,
 the control and terminal probe passed on snapshot.3099 at r32, r33, r36 and
 r39 and on preview.2 at r37. The file transfer probe passed at r39 and r37,
-and the pairing probe at r33, r39 and r37. Both stall probes and the
+and the pairing probe at r33, r39 and r37. On snapshot.3126 the pairing
+probe passed at r30, r33, r36 and r39. Both stall probes and the
 quiet-stream probe passed at r39. At r20, the filesystem probe checks
 refusal. The pairing probe also passed on stable at r27, r29, r30 and r31,
 on snapshot.2742 at r27, and on snapshot.2683 capped at r20.
@@ -1360,8 +1361,8 @@ quiet-stream probe passed at r39. On X11 and headless GNOME Wayland,
 **Undo Close** for a tab and a session, an upload, and **Forward Port…**,
 and **Settings > Server** kept **Start Server** unavailable for this build.
 `rex-tui` attached, split, closed a pane and brought it back with
-**Undo close** in a PTY. Only r39 was checked on snapshot.3126, without
-TLS, SSH or Program Resume. On this build, `rex open` refuses a sign-in
+**Undo close** in a PTY. Apart from the pairing probe, only r39 was checked
+on snapshot.3126, without TLS, SSH or Program Resume. On this build, `rex open` refuses a sign-in
 link whose `redirect_uri` is a loopback port when `rex-gui` is attached,
 because the CLI adds a `forward` argument that `rex-gui` does not accept.
 
@@ -1438,8 +1439,8 @@ The same file holds more opt-in probes, run the same way by name:
 - `local_pairing_wire_contract` checks status, bootstrap and the four
   non-opening calls in the pairing table. It needs a fresh lab Unix socket
   and no relay. Expect `off` and inactive-device `not_found` on stable r31,
-  capped r30, and the 1.0.2 builds at r33, r37 and r39 (the only 1.0.2 pins
-  it ran at). For the stable refusal controls, cap at r29 or r27. For
+  capped r30, snapshot.3099 at r33 and r39, preview.2 at r37, and
+  snapshot.3126 at r30, r33, r36 and r39. For the stable refusal controls, cap at r29 or r27. For
   servers without these methods, use snapshot.2742 at r27 or snapshot.2683
   capped at r20. Never run it on a server with a pairing window or paired
   devices.
