@@ -174,11 +174,13 @@ impl ResizePreview {
         }
     }
 
-    pub fn rebuild(&mut self, grid: (u16, u16), cell_px: (u32, u32)) {
+    /// `bold_bright` is the mirror's, so the preview draws bold text as the mirror does.
+    pub fn rebuild(&mut self, grid: (u16, u16), cell_px: (u32, u32), bold_bright: bool) {
         if let Some(source) = &self.source
             && let Ok(pane) = source.copy.pane_at(grid.0, grid.1, cell_px, 4 * usize::from(grid.1))
         {
             let mut term = Box::new(Term::new(pane));
+            term.set_bold_bright(bold_bright);
             term.refresh();
             self.shown = Some(Shown { grid, cell_px, key: source.key, term });
         }
@@ -259,7 +261,7 @@ mod tests {
     ) -> Wake {
         let wake = preview.prepare_source(mirror, key, now, encode);
         if preview.rebuild_distance(grid, cell_px).is_some() {
-            preview.rebuild(grid, cell_px);
+            preview.rebuild(grid, cell_px, false);
         }
         wake
     }

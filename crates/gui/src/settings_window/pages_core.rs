@@ -27,6 +27,7 @@ use crate::icons::{IconName, compact};
 use crate::{
     a11y::Control,
     activity::TabMark,
+    settings::{BoldBright, MinimizedFloatCorner, RenderBoldItalic, Settings, SidebarSwipeMode, TerminalFontWeight},
     settings::{
         CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, FONT_SIZE_STEP, FONT_SIZES, FontFace,
         FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor, IconStyle,
@@ -34,7 +35,6 @@ use crate::{
         TAB_ICON_LIMIT, TabIconColor, TerminalAnchoring, ToolbarBehavior, ToolbarLayout, pane_fade_at_stop,
         pane_fade_stop, pane_fade_stops,
     },
-    settings::{MinimizedFloatCorner, RenderBoldItalic, Settings, SidebarSwipeMode, TerminalFontWeight},
     shell_command::parse_startup_command,
     stage::{FONT_FAMILY, FONT_SIZE, Metrics, set_span},
     term::{Look, Span},
@@ -1428,6 +1428,7 @@ impl SettingsWindow {
         let cursor_open = self.menu_is_open("term-cursor-style");
         let style_open = self.menu_is_open("term-font-style");
         let blink_open = self.menu_is_open("term-blink-speed");
+        let bold_bright_open = self.menu_is_open("term-bold-bright");
 
         let family_menu = family_open.then(|| self.font_picker_menu(theme, cx));
         // A family with faces of its own is chosen among them; one with a
@@ -1482,6 +1483,11 @@ impl SettingsWindow {
         let blink_menu = blink_open.then(|| {
             enum_dropdown(self, "term-blink-menu", BlinkSpeed::ALL, self.data.blink_speed, theme, cx, |sw, v| {
                 sw.data.blink_speed = v;
+            })
+        });
+        let bold_bright_menu = bold_bright_open.then(|| {
+            enum_dropdown(self, "term-bold-bright-menu", BoldBright::ALL, self.data.bold_bright, theme, cx, |sw, v| {
+                sw.data.bold_bright = v;
             })
         });
 
@@ -1761,6 +1767,23 @@ impl SettingsWindow {
                             sw.data.force_theme_palette = !sw.data.force_theme_palette;
                             sw.save_and_notify(cx);
                         }),
+                    ),
+                    theme,
+                )
+                .into_any_element(),
+                self.row(
+                    "Bold text uses bright colors",
+                    Some("Draw bold text in the theme's bright ANSI colors always, or for light or dark themes."),
+                    kit::dropdown(
+                        self.popup_trigger(
+                            "term-bold-bright-btn",
+                            "Bold text uses bright colors",
+                            self.data.bold_bright.label(),
+                            "term-bold-bright",
+                            theme,
+                            cx,
+                        ),
+                        bold_bright_menu,
                     ),
                     theme,
                 )
@@ -2635,7 +2658,7 @@ fn lacks_a_style(family: &str, cx: &App) -> bool {
     id == ts.resolve_font(&regular.clone().bold()) || id == ts.resolve_font(&regular.italic())
 }
 
-impl_enum_label!(TerminalFontWeight, RenderBoldItalic, CharacterSpacingUnit);
+impl_enum_label!(TerminalFontWeight, RenderBoldItalic, CharacterSpacingUnit, BoldBright);
 
 impl_enum_label!(
     HeaderMode,

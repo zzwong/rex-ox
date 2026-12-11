@@ -89,7 +89,9 @@ impl Workspace {
         }
         match msg {
             DataMsg::Open { block, nonce } => {
-                if let Some(open) = self.terminals.prepare_open(block, nonce, &self.display_defaults.args) {
+                let bold_bright = self.bold_bright();
+                let opened = self.terminals.prepare_open(block, nonce, &self.display_defaults.args, bold_bright);
+                if let Some(open) = opened {
                     let block = open.block();
                     // An installed stream opening proves the block is live,
                     // even one that closed earlier and came back by Undo Close,

@@ -565,6 +565,7 @@ impl Settings {
             self.force_theme_palette != def.force_theme_palette,
             json!(self.force_theme_palette),
         );
+        set_or_remove(map, "bold_bright", self.bold_bright != def.bold_bright, json!(self.bold_bright.key()));
         set_or_remove(map, "cursor_style", self.cursor_style != def.cursor_style, json!(self.cursor_style.key()));
         set_or_remove(map, "blink_speed", self.blink_speed != def.blink_speed, json!(self.blink_speed.key()));
         set_or_remove(

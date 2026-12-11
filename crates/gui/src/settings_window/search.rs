@@ -282,6 +282,13 @@ pub const ROWS: &[Row] = &[
     ),
     row(TERMINAL, Some("Colors"), "Improve text contrast", "Adjust unreadable text against its background"),
     row(TERMINAL, Some("Colors"), "Force theme palette for text", "Map text colors to the nearest theme color"),
+    row(
+        TERMINAL,
+        Some("Colors"),
+        "Bold text uses bright colors",
+        "Draw bold text in the theme's bright ANSI colors always, or for light or dark themes",
+    )
+    .with_keywords(&["bold is bright", "bold color", "light themes", "dark themes"]),
     row(TERMINAL, Some("Cursor"), "Cursor style", "Block, bar or underline"),
     row(TERMINAL, Some("Cursor"), "Blink speed", "Off, slow, normal, fast or custom"),
     row(TERMINAL, Some("Cursor"), "Blink interval", "The time between cursor blinks at the custom speed"),
