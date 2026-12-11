@@ -28,6 +28,10 @@ gpui-base = { git = "https://github.com/zzwong/gpui-base", rev = "eb5a3837a37a30
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 # Reports the AT-SPI expanded state only when it is set (see patches/).
 accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
+# libghostty-vt 1.1.0, which no published ghostty-vt release wraps yet (see
+# patches/). The safe crate's version must name the same library release.
+ghostty-vt = { path = "vendor/ghostty-vt" }
+ghostty-vt-sys = { path = "vendor/ghostty-vt-sys" }
 
 [profile.dev.package]
 # GPUI is too slow to use unoptimized, and its debug info dominates link time.

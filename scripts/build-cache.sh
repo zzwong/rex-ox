@@ -88,6 +88,16 @@ lock_entry() {
     ' "$here/Cargo.lock"
 }
 
+# Prints one digest of every file's path and bytes under directory $1.
+vendor_digest() {
+    (
+        cd "$1" &&
+            find . -type f | LC_ALL=C sort | while IFS= read -r file; do
+                printf '%s  %s\n' "$(sha256 "$file")" "$file"
+            done
+    ) | sha256
+}
+
 # Finds the Zig the build script would run, in its order: ZIG, then a `zig`
 # of the pinned series on PATH, then mise. With none, the version mise.toml
 # pins stands in for it: that is the Zig a build here would use, and it lets
@@ -138,16 +148,27 @@ compute_key() {
 $fields
 EOF
     case $sys_source in
-    registry+*) ;;
+    registry+*)
+        [ -n "$sys_checksum" ] || {
+            why="Cargo.lock has no checksum for ghostty-vt-sys"
+            return 1
+        }
+        ;;
+    '')
+        # Cargo.lock records no checksum for a path crate, so the vendored
+        # files stand in for it: GHOSTTY.lock names the library release and
+        # its tarballs, and build.rs the Zig flags.
+        [ -n "$sys_version" ] && [ -f "$here/vendor/ghostty-vt-sys/GHOSTTY.lock" ] || {
+            why="Cargo.lock has no ghostty-vt-sys from a registry or vendor/ghostty-vt-sys"
+            return 1
+        }
+        sys_checksum=vendor:$(vendor_digest "$here/vendor/ghostty-vt-sys")
+        ;;
     *)
-        why="Cargo.lock has no ghostty-vt-sys from a registry"
+        why="Cargo.lock has no ghostty-vt-sys from a registry or vendor/ghostty-vt-sys"
         return 1
         ;;
     esac
-    [ -n "$sys_checksum" ] || {
-        why="Cargo.lock has no checksum for ghostty-vt-sys"
-        return 1
-    }
     # These replace the pinned source or Zig's standard library, which the
     # Cargo.lock checksum then no longer describes. GHOSTTY_VT_FROM_SOURCE
     # would also take precedence over GHOSTTY_VT_LIB_DIR.
@@ -273,9 +294,13 @@ begin_store() {
 }
 
 # The OUT_DIR of ghostty-vt-sys's build script in cargo's JSON messages.
+# A registry package ID ends in #ghostty-vt-sys@VERSION, and a path package
+# ID in /ghostty-vt-sys#VERSION.
 out_dir() {
     printf '%s\n' "$1" |
-        sed -n "/\"reason\":\"build-script-executed\"/{/#ghostty-vt-sys@/s/.*\"out_dir\":\"\([^\"]*\)\".*/\1/p;}" |
+        grep '"reason":"build-script-executed"' |
+        grep -E '"package_id":"[^"]*(#ghostty-vt-sys@|/ghostty-vt-sys#)' |
+        sed -n 's/.*"out_dir":"\([^"]*\)".*/\1/p' |
         tail -n 1
 }
 

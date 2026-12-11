@@ -57,10 +57,11 @@ Both commands print the client name, Cargo package version, and source
 commit. Check that both the version and commit match the tag or checkout
 you built. The first build needs network access for Cargo's locked registry
 and Git dependencies.
-On Linux, `ghostty-vt-sys` builds `libghostty-vt` with Zig. For the pinned
-release, it downloads the source and Zig dependency tarballs from
-`release.files.ghostty.org` and checks both SHA-256s against the crate's
-`GHOSTTY.lock`. Zig uses the extracted dependencies without fetching packages.
+On Linux, `ghostty-vt-sys` builds `libghostty-vt` 1.1.0 with Zig, from the
+copy in `vendor/ghostty-vt-sys`. For the pinned release, it downloads the
+source and Zig dependency tarballs from `release.files.ghostty.org` and
+checks both SHA-256s against the crate's `GHOSTTY.lock`. Zig uses the
+extracted dependencies without fetching packages.
 The vendored GPUI patches are already applied; [`patches/`](../patches/) is a
 record, not a build step.
 
@@ -266,17 +267,19 @@ link one library. `status` shows the cache key and the stored entries, and
 
 An entry's key is a hash of what reaches the Zig build: the `ghostty-vt-sys`
 version and checksum in `Cargo.lock`, the Zig version, the target triple
-(`CARGO_BUILD_TARGET`, else the host), and `GHOSTTY_VT_CPU`. A change to any
-of them is a different entry, and the library is built again. With no Zig on
-the machine, the version `mise.toml` pins stands in for it. The variables
-include the archive's sha256, so the build stops on a corrupted file. The
-variables from `env` hold for the shell that evaluated them, so evaluate them
-again after switching branches or changing one of those inputs; a miss then
-takes them back. `run` has no such upkeep. `GHOSTTY_SOURCE_DIR`,
-`GHOSTTY_VT_FROM_SOURCE`, `GHOSTTY_ZIG_SYSTEM_DIR`, and `ZIG_LIB_DIR` turn
-the cache off. Builds in one shell should either all use the variables or
-none: switching reruns `ghostty-vt-sys`'s build script and rebuilds the
-crates above it.
+(`CARGO_BUILD_TARGET`, else the host), and `GHOSTTY_VT_CPU`. For the
+vendored `ghostty-vt-sys`, which has no checksum in `Cargo.lock`, a digest
+of the paths and bytes of `vendor/ghostty-vt-sys` replaces the checksum. A
+change to any of them is a different entry, and the library is built again.
+With no Zig on the machine, the version `mise.toml` pins stands in for it.
+The variables include the archive's sha256, so the build stops on a
+corrupted file. The variables from `env` hold for the shell that evaluated
+them, so evaluate them again after switching branches or changing one of
+those inputs; a miss then takes them back. `run` has no such upkeep.
+`GHOSTTY_SOURCE_DIR`, `GHOSTTY_VT_FROM_SOURCE`, `GHOSTTY_ZIG_SYSTEM_DIR`,
+and `ZIG_LIB_DIR` turn the cache off. Builds in one shell should either all
+use the variables or none: switching reruns `ghostty-vt-sys`'s build script
+and rebuilds the crates above it.
 
 ### Kache, an opt-in compiler cache
 

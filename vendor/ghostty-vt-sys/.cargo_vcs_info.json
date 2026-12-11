@@ -1,0 +1,6 @@
+{
+  "git": {
+    "sha1": "29fd092d3f25685deb8dc11eec9cc8a5c731a80f"
+  },
+  "path_in_vcs": "crates/ghostty-vt-sys"
+}

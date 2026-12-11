@@ -61,3 +61,6 @@ gpui-pre-linux-0.3.16-file-drop-release.patch
 gpui-pre-0.3.16-original-text-example.patch
 gpui-pre-0.3.16-emoji-sprite-bounds.patch
 gpui-pre-0.3.16-sync-open-window.patch
+
+ghostty-vt-sys-0.9.0-libghostty-vt-1.1.0.patch
+ghostty-vt-0.9.0-libghostty-vt-1.1.0.patch
