@@ -11,7 +11,7 @@ use crate::{
     ABOUT_REX_OX, DESKTOP_APP_ID, DESKTOP_APP_NAME, RESTART_REX_OX,
     chrome::{client_frame_insets, frame_corner_radii, frame_resize_clearance, window_frame},
     diagnostics::Report,
-    icons::{APP_LOGO, IconName, compact, icon, sized},
+    icons::{APP_LOGO, IconName, icon, sized},
     links, scrollbars,
     settings_window::kit::{self, ButtonStyle},
     theme::{Theme, color},
@@ -29,10 +29,13 @@ const UNSIGNED_DETAIL: &str =
     "Rex Ox didn't check the release signature because cosign isn't on the PATH it was started with.";
 
 /// The window, shadow included: the frame gives 20 px a side to the drop
-/// shadow, leaving this for what it draws. The height fits a pending
-/// restart. A refused update, with its command, scrolls.
-const WIDTH: f32 = 480.0;
-const HEIGHT: f32 = 520.0;
+/// shadow, leaving this for what it draws. The window opens at `HEIGHT`,
+/// about what an idle install needs, and then takes its content's height,
+/// up to `MAX_HEIGHT` or the display's height, as the Mac's About does.
+const WIDTH: f32 = 500.0;
+const HEIGHT: f32 = 500.0;
+const MIN_HEIGHT: f32 = 320.0;
+const MAX_HEIGHT: f32 = 720.0;
 /// How long the copy confirmation stays under the button.
 const COPIED: Duration = Duration::from_millis(3600);
 
@@ -68,6 +71,12 @@ pub struct AboutWindow {
     copied: Option<(Copied, Instant)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The content height the window was last sized to. Only a change in
+    /// it resizes the window, so a size set by anyone else stands.
+    fitted: Option<Pixels>,
+    /// The window height the last frame was laid out at. A resize can land
+    /// before that frame's bounds are replaced, so the two are read together.
+    laid_out: Pixels,
     update_focus: FocusHandle,
     restart_cancel_focus: FocusHandle,
     restart_confirm_focus: FocusHandle,
@@ -151,6 +160,8 @@ impl AboutWindow {
             copied: None,
             focus,
             scroll: ScrollHandle::new(),
+            fitted: None,
+            laid_out: px(0.0),
             update_focus: cx.focus_handle(),
             restart_cancel_focus: cx.focus_handle(),
             restart_confirm_focus: cx.focus_handle(),
@@ -333,6 +344,26 @@ impl AboutWindow {
         cx.notify();
     }
 
+    /// Sizes the window to the content laid out in the last frame, so a
+    /// short state leaves no empty band and a long one doesn't scroll.
+    fn fit_height(&mut self, window: &mut Window, cx: &App) {
+        let Some(content) = self.scroll.bounds_for_item(0) else { return };
+        let height = content.size.height;
+        if height <= px(0.0) || self.fitted == Some(height) {
+            return;
+        }
+        self.fitted = Some(height);
+        let viewport = window.viewport_size();
+        // The title bar and the frame's insets sit outside the scrolling area.
+        let chrome = self.laid_out - self.scroll.bounds().size.height;
+        let screen = window.display(cx).map(|display| display.visible_bounds().size.height);
+        let max = screen.map_or(px(MAX_HEIGHT), |screen| screen.min(px(MAX_HEIGHT)));
+        let target = (chrome + height).ceil().min(max).max(px(MIN_HEIGHT));
+        if (target - viewport.height).abs() >= px(1.0) {
+            window.resize(size(viewport.width, target));
+        }
+    }
+
     pub(crate) fn apply_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
@@ -454,7 +485,7 @@ impl AboutWindow {
         if copy.can_install() {
             return Status {
                 line: String::new(),
-                ..Status::advice(IconName::Download, "Rex Ox can update this copy for you.")
+                ..Status::advice(IconName::Download, "Rex Ox can update this copy.")
             };
         }
         let icon = if matches!(**copy, RunningCopy::Source) { IconName::Code } else { IconName::Package };
@@ -881,22 +912,26 @@ impl Render for AboutWindow {
         let Edges { right: resize_right, bottom: resize_bottom, .. } = frame_resize_clearance(decorations);
         let muted = color(theme.muted);
 
-        let copied = self.copied.map(|(which, _)| {
-            div()
-                .mt(px(8.0))
+        self.laid_out = window.viewport_size().height;
+        // The content's height is known once the frame is laid out.
+        cx.on_next_frame(window, |about, window, cx| about.fit_height(window, cx));
+
+        // The confirmation takes the caption's line for a moment, so copying
+        // doesn't resize the window.
+        let caption = match self.copied {
+            Some((which, _)) => div()
                 .flex()
+                .justify_center()
                 .items_center()
                 .gap(px(5.0))
-                .text_size(px(11.5))
-                .text_color(muted)
-                .child(compact(IconName::Check).text_color(color(theme.ok)))
+                .child(sized(IconName::Check, 13.0).text_color(color(theme.ok)))
                 .child(match which {
                     Copied::Version => "Copied version info",
                     Copied::Debug => "Copied debug info",
                     Copied::Command => "Copied update command",
-                })
-                .into_any_element()
-        });
+                }),
+            None => div().child("Unofficial client for Rex. Not affiliated with or endorsed by Superlogical."),
+        };
 
         let close = cx.listener(|_, _, window: &mut Window, _| window.remove_window());
         let content = div()
@@ -934,72 +969,78 @@ impl Render for AboutWindow {
                             .mb(resize_bottom)
                             .flex()
                             .flex_col()
-                            .items_center()
-                            .pl(px(24.0))
-                            .pr(px(24.0) - resize_right)
-                            .pt(px(4.0))
-                            .pb(px(18.0) - resize_bottom)
-                            .child(img(APP_LOGO).size(px(88.0)).flex_shrink_0())
                             .child(
                                 div()
-                                    .mt(px(14.0))
-                                    .text_size(px(16.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(DESKTOP_APP_NAME),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(4.0))
-                                    .text_size(px(12.5))
-                                    .child(format!("Version {}", self.report.version_only())),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(1.0))
-                                    .text_size(px(12.0))
-                                    .text_color(muted)
-                                    .child(format!("Rex Server {}", self.report.server_version())),
-                            )
-                            .child(div().mt(px(6.0)).child(self.render_changelog(&theme)))
-                            .child(div().mt(px(20.0)).w_full().flex_shrink_0().child(self.render_updates(&theme, cx)))
-                            .child(
-                                div()
-                                    .mt(px(16.0))
+                                    .flex_shrink_0()
                                     .flex()
+                                    .flex_col()
                                     .items_center()
-                                    .gap(px(6.0))
-                                    .child(kit::icon_button(
-                                        "about-copy-version",
-                                        IconName::Copy,
-                                        "Copy Version Info",
-                                        ButtonStyle::Neutral,
-                                        true,
-                                        &theme,
-                                        cx.listener(|about, _, _, cx| about.copy(Copied::Version, cx)),
-                                    ))
-                                    .child(kit::button(
-                                        "about-copy-debug",
-                                        "Copy Debug Info",
-                                        ButtonStyle::Neutral,
-                                        true,
-                                        &theme,
-                                        cx.listener(|about, _, _, cx| about.copy(Copied::Debug, cx)),
-                                    )),
-                            )
-                            .children(copied)
-                            .child(
-                                // Short states leave the slack above the caption,
-                                // so a copy confirmation moves nothing else.
-                                div()
-                                    .mt_auto()
-                                    .pt(px(14.0))
-                                    .w_full()
-                                    .whitespace_normal()
-                                    .text_center()
-                                    .text_size(px(11.0))
-                                    .text_color(muted)
+                                    .pl(px(24.0))
+                                    .pr(px(24.0) - resize_right)
+                                    .pt(px(4.0))
+                                    .pb(px(18.0) - resize_bottom)
+                                    .child(img(APP_LOGO).size(px(88.0)).flex_shrink_0())
                                     .child(
-                                        "Unofficial client for Rex. Not affiliated with or endorsed by Superlogical.",
+                                        div()
+                                            .mt(px(14.0))
+                                            .text_size(px(16.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(DESKTOP_APP_NAME),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(4.0))
+                                            .text_size(px(12.5))
+                                            .child(format!("Version {}", self.report.version_only())),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(1.0))
+                                            .text_size(px(12.0))
+                                            .text_color(muted)
+                                            .child(format!("Rex Server {}", self.report.server_version())),
+                                    )
+                                    .child(div().mt(px(6.0)).child(self.render_changelog(&theme)))
+                                    .child(
+                                        div()
+                                            .mt(px(20.0))
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .child(self.render_updates(&theme, cx)),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(16.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(kit::icon_button(
+                                                "about-copy-version",
+                                                IconName::Copy,
+                                                "Copy Version Info",
+                                                ButtonStyle::Neutral,
+                                                true,
+                                                &theme,
+                                                cx.listener(|about, _, _, cx| about.copy(Copied::Version, cx)),
+                                            ))
+                                            .child(kit::button(
+                                                "about-copy-debug",
+                                                "Copy Debug Info",
+                                                ButtonStyle::Neutral,
+                                                true,
+                                                &theme,
+                                                cx.listener(|about, _, _, cx| about.copy(Copied::Debug, cx)),
+                                            )),
+                                    )
+                                    .child(
+                                        caption
+                                            .mt(px(14.0))
+                                            .min_h(px(16.0))
+                                            .w_full()
+                                            .whitespace_normal()
+                                            .text_center()
+                                            .text_size(px(11.0))
+                                            .text_color(muted),
                                     ),
                             ),
                     )
@@ -1089,7 +1130,7 @@ fn shown(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<WindowHan
 fn open_window(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<WindowHandle<AboutWindow>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
-        window_min_size: Some(size(px(WIDTH), px(HEIGHT))),
+        window_min_size: Some(size(px(WIDTH), px(MIN_HEIGHT))),
         is_resizable: false,
         app_id: Some(DESKTOP_APP_ID.into()),
         icon: crate::icons::window_icon(cx.compositor_name()),
@@ -1382,7 +1423,6 @@ mod tests {
                     let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
                     open_window(report, Theme::kiln(), cx).unwrap()
                 });
-                cx.simulate_window_resize(handle.into(), size(px(WIDTH), px(420.0)));
                 cx.simulate_window_decorations_change(
                     handle.into(),
                     Decorations::Client { tiling: Default::default() },
@@ -1399,6 +1439,12 @@ mod tests {
                         })
                         .unwrap()
                 });
+                // The window takes the new content's height first. A size
+                // set after that stands, and this one makes it scroll.
+                let mut window = VisualTestContext::from_window(handle.into(), cx);
+                window.update(|window, cx| window.draw(cx).clear(cx));
+                cx.update(|_, cx| handle.update(cx, |about, window, cx| about.fit_height(window, cx)).unwrap());
+                cx.simulate_window_resize(handle.into(), size(px(WIDTH), px(420.0)));
                 let mut window = VisualTestContext::from_window(handle.into(), cx);
                 let thumb = |window: &mut VisualTestContext| {
                     window.update(|window, cx| {
@@ -1914,6 +1960,29 @@ mod tests {
             let bounds = view.debug_bounds(button).unwrap();
             assert!(!opener.intersects(&bounds), "{button} overlaps the restart opener");
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn about_takes_its_contents_height_up_to_a_cap() {
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, RunningCopy::Other);
+        let fitted = |app: &mut TestAppContext| {
+            let mut view = VisualTestContext::from_window(handle.into(), app);
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            handle.update(app, |about, window, cx| about.fit_height(window, cx)).unwrap();
+            let mut view = VisualTestContext::from_window(handle.into(), app);
+            view.update(|window, _| window.bounds().size.height)
+        };
+        let short = fitted(&mut app);
+        assert!(short < px(HEIGHT) && short >= px(MIN_HEIGHT), "{short:?}");
+        handle
+            .update(&mut app, |about, _, cx| {
+                about.mutation_message = "Lab Alpha needs a longer line. ".repeat(80);
+                cx.notify();
+            })
+            .unwrap();
+        let long = fitted(&mut app);
+        assert_eq!(long, px(MAX_HEIGHT), "past the cap, the content scrolls");
     }
 
     #[::core::prelude::v1::test]
