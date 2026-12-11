@@ -29,6 +29,7 @@ mod drag_resize;
 mod find;
 mod float_resize;
 mod float_shelf;
+mod folder_io;
 mod forward;
 mod fuzzy;
 mod ghostty_config;

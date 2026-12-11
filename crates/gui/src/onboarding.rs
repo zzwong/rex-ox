@@ -742,7 +742,7 @@ impl Workspace {
         self.onboarding_done = onboarding;
         match target {
             Some(id) => self.switch_to(id),
-            None => self.new_session(),
+            None => self.new_session_after_onboarding(),
         }
         cx.notify();
     }

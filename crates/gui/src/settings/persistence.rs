@@ -520,6 +520,12 @@ impl Settings {
         );
 
         set_or_remove(map, "startup_command", !self.startup_command.is_empty(), json!(self.startup_command));
+        set_or_remove(
+            map,
+            "new_session_default_folder",
+            !self.new_session_default_folder.is_empty(),
+            json!(self.new_session_default_folder),
+        );
         set_or_remove(map, "font_style", self.font_style != def.font_style, json!(self.font_style.key()));
         if let Some(face) = &self.font_face {
             map.insert("font_face".to_owned(), json!({"family": face.family, "style": face.style}));

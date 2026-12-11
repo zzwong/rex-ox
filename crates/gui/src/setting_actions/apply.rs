@@ -119,7 +119,7 @@ impl Decl {
         let next = if value.is_none() { self.next_choice(s) } else { None };
         let value = value.or(next.as_ref());
         if let Some(v) = value
-            && !v.is_object()
+            && (!v.is_object() || matches!(self.kind, Kind::ValidatedText { .. }))
             && !self.takes(v)
         {
             return if matches!(self.kind, Kind::ValidatedText { .. }) {

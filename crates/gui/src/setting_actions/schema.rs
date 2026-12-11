@@ -204,15 +204,22 @@ impl Decl {
         }
     }
 
+    pub(crate) fn requires_text_argument(&self) -> bool {
+        matches!(self.kind, Kind::ValidatedText { required: true, .. })
+    }
+
     /// The local value a request's argument object asks for, or why this
     /// action can't take it. `None` leaves the choice of what to run to the caller.
     pub fn arguments(&self, args: Option<&Value>) -> Result<Option<Value>, String> {
-        let Some(args) = args else { return Ok(None) };
+        let missing = || {
+            if self.requires_text_argument() { Err("needs a string “value”".to_owned()) } else { Ok(None) }
+        };
+        let Some(args) = args else { return missing() };
         let Some(map) = args.as_object() else {
             return Err("takes its arguments as a JSON object".to_owned());
         };
         if map.is_empty() {
-            return Ok(None);
+            return missing();
         }
         if matches!(self.kind, Kind::Status { .. }) {
             for (key, value) in map {
@@ -308,7 +315,11 @@ impl Decl {
                 "type": "object",
             });
         }
-        json!({"type": "object", "properties": {"value": value}, "additionalProperties": false})
+        let mut schema = json!({"type": "object", "properties": {"value": value}, "additionalProperties": false});
+        if self.requires_text_argument() {
+            schema["required"] = json!(["value"]);
+        }
+        schema
     }
 
     /// Whether `value` is one this action can take, before any setting is

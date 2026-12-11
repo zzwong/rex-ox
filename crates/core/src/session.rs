@@ -14,10 +14,11 @@ mod server;
 mod sizing;
 
 pub use attachment::{
-    AttachOutcome, AttachedHost, HostSwitchError, HostTarget, LaunchTarget, attach, attach_on_connection,
+    AttachOutcome, AttachedHost, HostShell, HostSwitchError, HostTarget, LaunchTarget, attach, attach_on_connection,
     attach_on_connection_observed, bootstrap_launch_targets, confirm_launch_target, confirmed_pane_view,
-    connect_host_target, connect_host_target_observed, connect_host_target_with_command, pick, pick_launch_target,
-    pick_session, pick_session_on_connection, read_exact_host_view, select_attached_pane, switch,
+    connect_host_target, connect_host_target_observed, connect_host_target_with_command,
+    connect_host_target_with_shell, pick, pick_launch_target, pick_session, pick_session_on_connection,
+    read_exact_host_view, select_attached_pane, switch,
 };
 use create::{CreateSession, NewWindow, is_create_unconfirmed};
 pub use list::bootstrap_inventory;

@@ -114,25 +114,45 @@ impl Workspace {
         let attach_target = target.clone();
         let remote_control_host = self.settings.remote_control_source(&self.local_server, &server);
         let argv = self.startup_argv(&server);
+        let folder = self.new_session_folder(&server);
         let handle = self.rt.spawn(async move {
             let label = (!client_label.trim().is_empty()).then_some(client_label.trim());
             let limit = if is_ssh { SSH_HOST_SWITCH_TIMEOUT } else { HOST_SWITCH_TIMEOUT };
             let list_at = Instant::now();
             let mut attach_outcome = None;
-            match session::connect_host_target_observed(
+            let mut folder_notice = None;
+            let shell = session::HostShell {
+                argv: argv.as_deref(),
+                new_session_cwd: folder.as_deref().map(|folder| {
+                    let notice = &mut folder_notice;
+                    Box::pin(async move {
+                        let (cwd, fallback) = super::shell_creation::resolve_new_session_folder(Some(folder)).await;
+                        *notice = fallback;
+                        cwd
+                    }) as _
+                }),
+            };
+            match session::connect_host_target_with_shell(
                 &server,
                 "rex-gui",
                 label,
                 attach_target,
                 limit,
-                argv.as_deref(),
+                shell,
                 &mut attach_outcome,
             )
             .await
             {
                 Ok(attached) => {
-                    if let Err(mpsc::error::SendError(Msg::HostSwitchReady { attached, .. })) = tx
-                        .send(Msg::HostSwitchReady { seq, host_name: display_name, attached, list_at, attach_outcome })
+                    if let Err(mpsc::error::SendError(Msg::HostSwitchReady { attached, .. })) =
+                        tx.send(Msg::HostSwitchReady {
+                            seq,
+                            host_name: display_name,
+                            attached,
+                            list_at,
+                            attach_outcome,
+                            folder_notice,
+                        })
                     {
                         attached.ctl.close();
                     }

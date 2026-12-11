@@ -799,6 +799,10 @@ fn registry() -> Vec<Entry> {
             Refused("Change Startup Command from the workspace or Settings."),
             crate::setting_actions::STARTUP_COMMAND_ACTION,
         ),
+        set(
+            Refused("Change Default folder from the workspace or Settings."),
+            crate::setting_actions::NEW_SESSION_DEFAULT_FOLDER_ACTION,
+        ),
         set(App, "client.setting.terminal.typography.font"),
         set(App, "client.setting.terminal.typography.size"),
         row("Increase Font Size", Command::TextSize(Some(1.0)))
@@ -1229,6 +1233,7 @@ pub fn shortcut_command(id: &str) -> Option<Command> {
     let (base, value) = split_shortcut_id(id);
     let entry = by_shortcut(base)?;
     match (&entry.run, value) {
+        (Run::Setting, None) if crate::setting_actions::find(entry.name?)?.requires_text_argument() => None,
         (_, None) => entry.command(),
         (Run::GoToTab, Some(index)) => index.parse::<usize>().ok().map(Command::GoToTabNumber),
         (Run::Setting, Some(value)) => Some(Command::Setting(entry.name?, Some(serde_json::json!(value)))),
@@ -1256,6 +1261,7 @@ pub fn shortcut_action(id: &str) -> Option<(&'static str, Option<serde_json::Val
     let entry = by_shortcut(base)?;
     let name = entry.name?;
     match (value, &entry.run) {
+        (None, Run::Setting) if crate::setting_actions::find(name)?.requires_text_argument() => None,
         (None, _) => Some((name, None)),
         (Some(index), Run::GoToTab) => Some((name, Some(serde_json::json!({"index": index.parse::<u64>().ok()?})))),
         (Some(value), Run::Setting) => {
@@ -2241,6 +2247,7 @@ mod tests {
             "More Opaque Window",
             "More Translucent Window",
             "Change Startup Command",
+            "Change New Session Default Folder",
             "Change Terminal Font",
             "Change Terminal Font Size",
             "Increase Font Size",

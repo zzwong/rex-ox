@@ -362,6 +362,7 @@ fn host_switch_ignores_late_completion_with_colliding_ids() {
                         });
                         ws.on_msg(
                             Msg::HostSwitchReady {
+                                folder_notice: None,
                                 attach_outcome: Some(session::AttachOutcome::Replied),
                                 seq,
                                 host_name: "Host B".into(),

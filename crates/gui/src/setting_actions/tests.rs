@@ -28,17 +28,23 @@ fn every_setting_action_has_an_explicit_remote_scope() {
     }
 }
 
-/// Settings > Shortcuts gives every setting a slot of its own, and one
-/// per value of a choice this build knows, so a key can set a value
-/// without opening anything.
+/// Settings > Shortcuts gives value-free actions a slot and offers a
+/// separate binding for each known fixed choice.
 #[test]
 fn every_setting_has_a_shortcuts_row() {
     let entries = crate::settings::default_shortcuts();
     for d in DECLS {
-        let row = entries.iter().find(|e| e.id == d.name).unwrap_or_else(|| panic!("{} has no row", d.name));
-        assert_eq!(row.group, "Settings", "{}", d.name);
-        assert!(crate::keybind::command(d.name).is_some(), "{} runs nothing", d.name);
-        assert_eq!(crate::commands::shortcut_action(d.name).map(|a| a.0), Some(d.name), "{} isn't declared", d.name);
+        if !d.requires_text_argument() {
+            let row = entries.iter().find(|e| e.id == d.name).unwrap_or_else(|| panic!("{} has no row", d.name));
+            assert_eq!(row.group, "Settings", "{}", d.name);
+            assert!(crate::keybind::command(d.name).is_some(), "{} runs nothing", d.name);
+            assert_eq!(
+                crate::commands::shortcut_action(d.name).map(|a| a.0),
+                Some(d.name),
+                "{} isn't declared",
+                d.name
+            );
+        }
         for value in d.bindable_values() {
             let id = format!("{}={value}", d.name);
             assert!(entries.iter().any(|e| e.id == id), "{id} has no row");
@@ -345,6 +351,7 @@ const MAC: &[(&str, &str)] = &[
     ("client.setting.terminal.path_browser.recent_paths", "Show Recently Used Paths"),
     ("client.setting.terminal.titles.prefer_generated", "Prefer Generated Titles"),
     ("client.setting.terminal.shell.command", "Startup Command"),
+    ("client.setting.terminal.new_sessions.default_folder", "New Session Default Folder"),
     ("client.setting.remote_hosts.ssh.agent", "SSH Agent"),
     ("client.setting.remote_hosts.ssh.custom_path", "SSH Agent Socket"),
     ("client.setting.developer.mode.enabled", "Developer Mode"),
@@ -433,6 +440,9 @@ fn samples(d: &Decl) -> Vec<Value> {
         // System is the only key that changes the field by itself; the
         // named presets and Custom go through the workspace.
         return vec![json!("system")];
+    }
+    if d.name == NEW_SESSION_DEFAULT_FOLDER_ACTION {
+        return vec![json!("~/Lab Projects"), json!("")];
     }
     match &d.kind {
         Kind::Toggle { .. } => vec![json!(true), json!(false)],
@@ -524,6 +534,56 @@ fn startup_command_action_declares_optional_text_and_has_a_shortcut() {
 }
 
 #[::core::prelude::v1::test]
+fn new_session_default_folder_action_requires_text_in_scripts_and_key_bindings() {
+    let name = NEW_SESSION_DEFAULT_FOLDER_ACTION;
+    let actions = crate::actions::ClientActions::new();
+    let expected = json!({
+        "name": name,
+        "kind": "client",
+        "title": "New Session Default Folder",
+        "args": {
+            "type": "object", "properties": {"value": {"type": "string"}},
+            "additionalProperties": false, "required": ["value"]
+        }
+    });
+    assert_eq!(declared_setting_without_search_metadata(name), expected);
+    assert!(!crate::settings::default_shortcuts().iter().any(|entry| entry.id == name));
+    assert_eq!(crate::commands::shortcut_action(name), None);
+    assert_eq!(crate::commands::shortcut_command(name), None);
+    for args in [None, Some(json!({})), Some(json!({"value": null})), Some(json!({"value": {}}))] {
+        assert_eq!(actions.command(name, args.as_ref()), None);
+    }
+    for folder in ["~/Lab Projects", ""] {
+        let id = format!("{name}={folder}");
+        let (action, args) = crate::commands::shortcut_action(&id).unwrap();
+        let command = Some(Command::Setting(name, Some(json!(folder))));
+        assert_eq!(action, name);
+        assert_eq!(args, Some(json!({"value": folder})));
+        assert_eq!(actions.command(action, args.as_ref()), command);
+        assert_eq!(crate::commands::shortcut_command(&id), command);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn new_session_default_folder_action_is_refused_by_remote_control() {
+    use crate::remote::{Code, Refusal, Shown, check};
+
+    let shown = Shown {
+        session_id: "lab",
+        blocks: &[],
+        block_tabs: &Default::default(),
+        focused: None,
+        sessions: None,
+        tabs: &Default::default(),
+    };
+    let payload = json!({"action": NEW_SESSION_DEFAULT_FOLDER_ACTION, "args": {"value": "~/Lab Projects"}});
+    assert_eq!(
+        check(&payload, &shown, &crate::actions::ClientActions::new(), true),
+        Err(Refusal::new(Code::Refused, "Change Default folder from the workspace or Settings."))
+    );
+}
+
+#[::core::prelude::v1::test]
 fn dock_badge_action_declares_an_app_scoped_boolean_switch() {
     let name = "client.setting.notifications.activity.dock_badge";
     let actions = crate::actions::ClientActions::new();
@@ -604,6 +664,27 @@ fn startup_command_action_validates_before_mutating_and_does_not_echo_values() {
     decl.apply(&mut settings, Some(&json!(" \t"))).unwrap();
     assert!(settings.startup_command.is_empty());
     assert_eq!(decl.state(&settings), "Default login shell");
+}
+
+#[::core::prelude::v1::test]
+fn new_session_default_folder_action_validates_before_mutating() {
+    let decl = find(NEW_SESSION_DEFAULT_FOLDER_ACTION).unwrap();
+    let mut settings = Settings::default();
+    let folder = "/var/tmp/Lab Projects";
+    let input = format!(" {folder} \t");
+    decl.apply(&mut settings, Some(&json!(&input))).unwrap();
+    assert_eq!(settings.new_session_default_folder, folder);
+    assert_eq!(decl.state(&settings), "Custom folder");
+    assert_eq!(decl.typed(&input).unwrap()[0].action, Action::Run(Command::Setting(decl.name, Some(json!(folder)))));
+
+    for bad in [None, Some(json!({})), Some(json!("projects")), Some(json!("/lab\n")), Some(json!("/lab\0"))] {
+        assert!(decl.apply(&mut settings, bad.as_ref()).is_err());
+        assert_eq!(settings.new_session_default_folder, folder);
+    }
+    assert!(decl.typed("projects").unwrap().is_empty());
+    assert!(decl.typed("/lab\n").unwrap().is_empty());
+    decl.apply(&mut settings, Some(&json!(" \t"))).unwrap();
+    assert_eq!(settings, Settings::default());
 }
 
 #[::core::prelude::v1::test]
@@ -1617,6 +1698,10 @@ fn schemas_declare_the_value_each_takes() {
         let s = d.schema();
         if !d.has_steps() && !matches!(d.kind, Kind::Status { .. }) {
             assert_eq!(s["additionalProperties"], false, "{}", d.name);
+        }
+        if d.name == NEW_SESSION_DEFAULT_FOLDER_ACTION {
+            assert_eq!(s["required"], json!(["value"]));
+            continue;
         }
         assert!(s.get("required").is_none(), "{} runs without a value", d.name);
     }

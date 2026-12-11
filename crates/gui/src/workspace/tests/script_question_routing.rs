@@ -171,6 +171,7 @@ fn buffered_question_does_not_follow_the_window_to_another_host() {
                     });
                     ws.on_msg(
                         Msg::HostSwitchReady {
+                            folder_notice: None,
                             attach_outcome: None,
                             seq: 1,
                             host_name: "Host B".into(),

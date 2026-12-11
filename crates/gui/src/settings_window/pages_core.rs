@@ -15,6 +15,7 @@ use rex_core::program::Program;
 
 use super::{
     SettingsWindow,
+    default_folder::{DEFAULT_FOLDER_BUTTON, DEFAULT_FOLDER_CAPTION},
     kit::{self, ButtonStyle, text_field_box},
     model::{
         AnimationStyle, BlinkSpeed, ColorScheme, CustomSchemes, Fade, FontFaceInfo, HeaderMode, LinkHandling, Page,
@@ -2000,8 +2001,45 @@ impl SettingsWindow {
             .into_any_element(),
         ];
         col = col.child(kit::section_heading("Resizing", true, theme)).child(kit::card(theme, resizing_rows));
-        col = col.child(self.selection_and_paths_sections(terminal, theme, cx));
-        col.child(self.startup_command_section(theme, cx)).into_any_element()
+        col.child(self.selection_and_paths_sections(terminal, theme, cx))
+            .child(self.startup_command_section(theme, cx))
+            .child(self.new_sessions_section(theme, cx))
+            .into_any_element()
+    }
+
+    fn new_sessions_section(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = self.data.new_session_default_folder.as_str();
+        let shown = if path.is_empty() { "~" } else { path };
+        let hover = kit::control_hover(theme);
+        let picker = div()
+            .id(DEFAULT_FOLDER_BUTTON)
+            .role(Role::Button)
+            .aria_label("Default folder")
+            .aria_description(shown.to_owned())
+            .max_w(px(244.0))
+            .h(px(26.0))
+            .px(px(12.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(kit::hairline(theme))
+            .bg(kit::control_bg(theme))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(|sw, _, window, cx| sw.open_default_folder(window, cx)))
+            .child(div().flex_shrink_0().child(compact(IconName::Folder)))
+            .child(
+                div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().child(shown.to_owned()),
+            );
+        let row = self.row("Default folder", None, self.primary_element("Default folder", picker, cx), theme);
+        div()
+            .child(kit::section_heading("New Sessions", true, theme))
+            .child(kit::card(theme, vec![row.into_any_element()]))
+            .child(kit::footnote(DEFAULT_FOLDER_CAPTION, theme))
     }
 
     pub(super) fn revert_startup_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {

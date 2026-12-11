@@ -5,8 +5,10 @@ use rex_core::session::{
 };
 use serde_json::{Value, json};
 
+use crate::folder_io::FolderIo;
+
 use super::{
-    Ordered, Workspace, ordered_queue::FocusRoute, presenter_window::surface_target::SurfaceTarget,
+    Msg, Ordered, Workspace, ordered_queue::FocusRoute, presenter_window::surface_target::SurfaceTarget,
     shell_creation_error,
 };
 
@@ -134,7 +136,11 @@ impl Workspace {
     }
 
     pub fn new_session(&mut self) {
-        self.create_session_with_label(None);
+        self.create_session_with_label(None, true);
+    }
+
+    pub(crate) fn new_session_after_onboarding(&mut self) {
+        self.create_session_with_label(None, false);
     }
 
     fn prepare_session_creation(
@@ -145,32 +151,40 @@ impl Workspace {
         Some(attachments.socket_on(self.accepted_epoch()).create(input))
     }
 
-    pub(crate) fn spawn_session_creation(&mut self, input: session::create::CreateSession, has_command: bool) {
-        use session::create::{Create, CreateSession};
-        let Some(create) = self.prepare_session_creation(input) else { return };
-        self.spawn_session_switch(None, move |_| async move {
-            create.await.map_err(|e| {
-                if has_command && !session::create::is_create_unconfirmed(&e) {
-                    shell_creation_error(CreateSession::METHOD, true, e)
-                } else {
-                    e
-                }
-            })
-        });
-    }
-
     pub fn create_session(&mut self, label: String) {
-        self.create_session_with_label(Some(label));
+        self.create_session_with_label(Some(label), true);
     }
 
-    fn create_session_with_label(&mut self, label: Option<String>) {
+    fn create_session_with_label(&mut self, label: Option<String>, use_default_folder: bool) {
         if self.is_switching() {
             return;
         }
         self.choose_switch_target();
+        use session::create::{Create, CreateSession};
+
         let argv = self.startup_argv(self.endpoint());
-        let input = session::create::CreateSession::shell(label.as_deref(), argv.as_deref());
-        self.spawn_session_creation(input, argv.is_some());
+        let folder = use_default_folder.then(|| self.new_session_folder(self.endpoint())).flatten();
+        let tx = self.msg_tx.clone();
+        self.spawn_session_switch(None, move |socket| async move {
+            let (cwd, notice) = resolve_new_session_folder(folder.as_deref()).await;
+            let input = CreateSession::shell_in(label.as_deref(), argv.as_deref(), cwd.as_deref());
+            let id = socket.create(input).await.map_err(|e| {
+                if argv.is_some() && !session::create::is_create_unconfirmed(&e) {
+                    shell_creation_error(CreateSession::METHOD, true, e)
+                } else {
+                    e
+                }
+            })?;
+            if let Some(notice) = notice {
+                let _ = tx.send(Msg::SessionFolderFallback(notice));
+            }
+            Ok(id)
+        });
+    }
+
+    pub(super) fn new_session_folder(&self, destination: &str) -> Option<String> {
+        let value = &self.settings.new_session_default_folder;
+        (allows_startup_argv(destination, &self.local_server) && !value.is_empty()).then(|| value.clone())
     }
 
     pub(crate) fn startup_argv(&self, destination: &str) -> Option<Vec<String>> {
@@ -373,6 +387,30 @@ fn startup_argv_for(destination: &str, local_server: &str, value: &str) -> Optio
         return None;
     }
     crate::shell_command::parse_startup_command(value).ok().flatten()
+}
+
+static FOLDER_METADATA: FolderIo = FolderIo::new();
+
+pub(super) async fn resolve_new_session_folder(folder: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(folder) = folder else { return (None, None) };
+    let home = std::env::home_dir().filter(|home| home.is_absolute());
+    let path = crate::settings::expand_home_path(folder, home.as_deref())
+        .and_then(|path| path.into_os_string().into_string().ok());
+    let cwd = if let Some(path) = path {
+        // An unavailable mount should not hold up session creation indefinitely.
+        let checked = path.clone();
+        let is_dir = FOLDER_METADATA.read(move || std::fs::metadata(checked).is_ok_and(|meta| meta.is_dir()));
+        tokio::time::timeout(std::time::Duration::from_secs(2), is_dir)
+            .await
+            .is_ok_and(|result| result == Some(true))
+            .then_some(path)
+    } else {
+        None
+    };
+    let notice = cwd
+        .is_none()
+        .then(|| format!("Default folder “{folder}” isn’t available. The session starts in your home folder."));
+    (cwd, notice)
 }
 
 /// The session every window keeps after the last one closed: the oldest of

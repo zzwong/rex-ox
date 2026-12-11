@@ -879,6 +879,7 @@ fn host_replaced_during_dial_does_not_take_over_at_handoff() {
                     // Deliver the ready message without polling the dial task: the candidate is a loopback fixture.
                     ws.on_msg(
                         Msg::HostSwitchReady {
+                            folder_notice: None,
                             attach_outcome: None,
                             seq,
                             host_name: "Build host".into(),

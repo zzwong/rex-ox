@@ -16,7 +16,7 @@ use crate::{
         ActivityKind, BLINK_INTERVAL, BLINK_STEP, BlinkSpeed, CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX,
         CharacterSpacingUnit, EnumSetting, FONT_SIZE_STEP, FONT_SIZES, FONT_WEIGHTS, HIGHLIGHT_OPACITY,
         HIGHLIGHT_OPACITY_STEP, HighlightColor, LINE_HEIGHT_PCT, LINE_HEIGHT_STEP, OPACITY, PADDING, PADDING_STEP,
-        PANE_FADE_AMOUNT, SOUND_VOLUME_STEP, Settings, TAB_ICON_LIMIT,
+        PANE_FADE_AMOUNT, SOUND_VOLUME_STEP, Settings, TAB_ICON_LIMIT, parse_new_session_default_folder,
     },
     shell_command::parse_startup_command,
 };
@@ -37,6 +37,7 @@ pub use schema::parse_font_fallbacks;
 
 pub const LAST_TAB_CLOSING_ACTION: &str = "client.setting.interface.tab_closing.last_tab";
 pub const STARTUP_COMMAND_ACTION: &str = "client.setting.terminal.shell.command";
+pub(crate) const NEW_SESSION_DEFAULT_FOLDER_ACTION: &str = "client.setting.terminal.new_sessions.default_folder";
 /// Font style, which also takes a face the terminal font installs.
 pub const FONT_STYLE_ACTION: &str = "client.setting.terminal.typography.style";
 /// Links That Open Apps, which only the window's own controls may change.
@@ -111,6 +112,10 @@ pub enum Kind {
         is_set: fn(&Settings) -> bool,
         set: fn(&mut Settings, &str) -> Result<(), String>,
         empty: &'static str,
+        filled: &'static str,
+        set_title: &'static str,
+        /// The action requires `value`; the palette can still open the editor without it.
+        required: bool,
     },
     /// An ordered list of names, replaced as a whole.
     TextList(TextList),
@@ -1391,11 +1396,39 @@ pub static DECLS: &[Decl] = &[
                 Ok(())
             },
             empty: "Default login shell",
+            filled: "Custom command",
+            set_title: "Set Command",
+            required: false,
         },
     }
     .with_search_metadata(
         "Settings",
         "shell zsh bash fish executable arguments launch startup login command setting preference",
+    ),
+    Decl {
+        name: NEW_SESSION_DEFAULT_FOLDER_ACTION,
+        title: "New Session Default Folder",
+        keywords: None,
+        category: None,
+        row: Some("Default folder"),
+        shown: Some(Shown::Change("New Session Default Folder")),
+        listed: true,
+        field: "new_session_default_folder",
+        kind: Kind::ValidatedText {
+            is_set: |settings| !settings.new_session_default_folder.is_empty(),
+            set: |settings, folder| {
+                settings.new_session_default_folder = parse_new_session_default_folder(folder)?.to_owned();
+                Ok(())
+            },
+            empty: "Home directory",
+            filled: "Custom folder",
+            set_title: "Set Folder",
+            required: true,
+        },
+    }
+    .with_search_metadata(
+        "Settings",
+        "new session working directory cwd folder directory path default home setting preference",
     ),
     Decl {
         name: SSH_AGENT,
@@ -1537,7 +1570,7 @@ impl Decl {
             category: self.category,
             run: Run::Setting,
             repeats: false,
-            // Settings > Shortcuts gives every setting a slot of its own.
+            // Keep the ID for bindings that include an explicit value.
             shortcut: Some(self.name),
             row: self.listed,
             palette_step: None,

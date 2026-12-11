@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use crate::control::{self, Control, Event, ProbeError};
 use crate::view::{SessionView, Window};
 
-use super::create::{NewWindow, is_create_unconfirmed};
+use super::create::{CreateSession, NewWindow, is_create_unconfirmed};
 use super::list::{
     SessionEntry, bootstrap_inventory, entries, entry, list_sessions, list_sessions_on_connection, list_sessions_seq,
 };
@@ -201,6 +201,35 @@ pub async fn connect_host_target_observed(
     argv: Option<&[String]>,
     attach_outcome: &mut Option<AttachOutcome>,
 ) -> std::result::Result<AttachedHost, HostSwitchError> {
+    connect_host_target_with_shell(
+        server,
+        name,
+        label,
+        target,
+        timeout,
+        HostShell { argv, ..HostShell::default() },
+        attach_outcome,
+    )
+    .await
+}
+
+#[derive(Default)]
+pub struct HostShell<'a> {
+    pub argv: Option<&'a [String]>,
+    /// Resolve the optional working directory only when an explicit create can be sent.
+    pub new_session_cwd: Option<futures_util::future::BoxFuture<'a, Option<String>>>,
+}
+
+pub async fn connect_host_target_with_shell(
+    server: &str,
+    name: &str,
+    label: Option<&str>,
+    target: HostTarget,
+    timeout: std::time::Duration,
+    shell: HostShell<'_>,
+    attach_outcome: &mut Option<AttachOutcome>,
+) -> std::result::Result<AttachedHost, HostSwitchError> {
+    let HostShell { argv, new_session_cwd } = shell;
     *attach_outcome = None;
     // If the overall preflight deadline lands during a mutation, the
     // missing reply does not tell us whether that mutation took effect.
@@ -269,9 +298,14 @@ pub async fn connect_host_target_observed(
                 (sessions, seq, id.clone(), Some(label.clone()))
             }
             HostTarget::CreateSession(session_name) => {
+                let cwd = match new_session_cwd {
+                    Some(cwd) => cwd.await,
+                    None => None,
+                };
+                let input = CreateSession::shell_in(session_name.as_deref(), argv, cwd.as_deref());
                 deadline_error = HostSwitchError::CreateUnconfirmed;
                 uncertain_create = Some((ctl.clone(), connection, "session.list", json!({})));
-                let created = create_session_with_command(&ctl, connection, session_name.as_deref(), argv).await;
+                let created = async { ctl.prepare_creation(connection)?.with(input).session_id().await }.await;
                 deadline_error = HostSwitchError::OpenCreatedSessionFailed;
                 let id = match created {
                     Ok(id) => id,

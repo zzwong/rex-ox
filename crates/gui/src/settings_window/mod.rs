@@ -1,5 +1,6 @@
 //! Standalone Rex Settings window matching Rex Beta (b01–b07).
 
+mod default_folder;
 mod detail_focus;
 mod font_picker;
 #[cfg(test)]
@@ -159,6 +160,8 @@ pub struct SettingsWindow {
     font_preview_metrics: RefCell<Option<Rc<Metrics>>>,
 
     startup_command_input: Entity<TextareaState>,
+    default_folder_input: Entity<TextareaState>,
+    default_folder_listing: default_folder::Listing,
     pub custom_font_input: Entity<InputState>,
     pub fallback_font_input: Entity<InputState>,
     pub font_search_input: Entity<InputState>,
@@ -366,6 +369,10 @@ impl SettingsWindow {
             state.set_value(&data.startup_command, window, cx);
             state
         });
+        let default_folder_input = cx.new(|cx| {
+            // Validate the pasted path as written, rather than stripping tabs or line breaks.
+            TextareaState::new(window, cx).placeholder("~").submit_on_enter(true).soft_wrap(false)
+        });
         let custom_font_input = make_input("Custom font family", data.font_family.as_deref().unwrap_or(""), window, cx);
         let fallback_font_input = make_input("Fallback font family (e.g. Symbols Nerd Font)", "", window, cx);
         let font_search_input = make_input("Search fonts", "", window, cx);
@@ -427,6 +434,11 @@ impl SettingsWindow {
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary: false, shift: false } => sw.commit_startup_command(window, cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&default_folder_input, window, |sw, _, ev, window, cx| match ev {
+                InputEvent::Change => sw.list_default_folders(window, cx),
+                InputEvent::PressEnter { secondary: false, shift: false } => sw.apply_default_folder(cx),
                 _ => {}
             }),
             cx.subscribe_in(&custom_font_input, window, |sw, entity, ev, _, cx| {
@@ -591,6 +603,8 @@ impl SettingsWindow {
             installed_fonts: cx.text_system().all_font_names(),
             font_preview_metrics: RefCell::default(),
             startup_command_input,
+            default_folder_input,
+            default_folder_listing: Default::default(),
             custom_font_input,
             fallback_font_input,
             font_search_input,
@@ -711,6 +725,7 @@ impl SettingsWindow {
             Modal::ThemeEditor => self.render_theme_editor(window, cx),
             Modal::ImportTheme { requested } => Some(self.render_import_modal(requested, theme, decorations, cx)),
             Modal::Host { editing } => self.render_host_modal(editing, theme, window, cx),
+            Modal::DefaultFolder => Some(self.render_default_folder(theme, decorations, cx)),
             _ => None,
         }
     }
@@ -770,6 +785,8 @@ impl SettingsWindow {
                 self.reveal_host_tab(window, cx);
             } else if matches!(self.modal, Some(Modal::ThemeEditor)) {
                 self.reveal_theme_reset_tab(window, cx);
+            } else if matches!(self.modal, Some(Modal::DefaultFolder)) {
+                self.reveal_default_folder_row(window, cx);
             }
             return;
         }
@@ -942,6 +959,7 @@ impl SettingsWindow {
 
     pub fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
         self.enter_modal_focus(window, cx);
+        self.default_folder_listing = Default::default();
         self.open_menu = None;
         self.host_menu = None;
         self.theme_menu = None;
@@ -971,6 +989,7 @@ impl SettingsWindow {
             self.theme_import_task = None;
         }
         self.modal = None;
+        self.default_folder_listing = Default::default();
         self.open_menu = None;
         self.host_menu = None;
         self.theme_menu = None;
@@ -1010,6 +1029,7 @@ impl SettingsWindow {
 
     fn save_and_notify_result(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
         let previous_command = self.saved_base.startup_command.clone();
+        let previous_folder = self.saved_base.new_session_default_folder.clone();
         let previous_socket = self.saved_base.ssh_agent_socket.clone();
         let (next, error) = match self.data.save_changes(&self.saved_base) {
             Ok(saved) => {
@@ -1023,13 +1043,17 @@ impl SettingsWindow {
             let inputs_changed = next.font_family != self.data.font_family
                 || next.client_label != self.data.client_label
                 || next.startup_command != self.data.startup_command;
+            let folder_changed = next.new_session_default_folder != self.data.new_session_default_folder;
             self.adopt_settings(next, error.is_none(), cx);
-            if inputs_changed || socket_merged {
+            if inputs_changed || socket_merged || folder_changed {
                 let handle = self.window_handle;
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |sw, window, cx| {
                         if inputs_changed {
                             sw.sync_inputs(&previous_command, window, cx);
+                        }
+                        if folder_changed {
+                            sw.sync_default_folder_input(&previous_folder, window, cx);
                         }
                         if socket_merged {
                             sw.sync_ssh_agent_input(window, cx);
@@ -1066,9 +1090,11 @@ impl SettingsWindow {
     pub fn sync_from_workspace(&mut self, next: Settings, window: &mut Window, cx: &mut Context<Self>) {
         self.saved_base = next.clone();
         let previous_command = self.data.startup_command.clone();
+        let previous_folder = self.data.new_session_default_folder.clone();
         let previous_socket = self.data.ssh_agent_socket.clone();
         self.adopt_settings(next, true, cx);
         self.sync_inputs(&previous_command, window, cx);
+        self.sync_default_folder_input(&previous_folder, window, cx);
         if self.data.ssh_agent_socket != previous_socket {
             self.ssh_agent_custom = !self.data.ssh_agent_socket.trim().is_empty();
             self.sync_ssh_agent_input(window, cx);

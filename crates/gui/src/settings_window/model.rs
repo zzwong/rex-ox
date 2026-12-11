@@ -257,6 +257,7 @@ pub enum Modal {
     Pair,
     /// Confirmation before every recorded shortcut goes back to its default.
     ConfirmResetShortcuts,
+    DefaultFolder,
 }
 
 /// Live connection state of a configured remote host shown in Settings.

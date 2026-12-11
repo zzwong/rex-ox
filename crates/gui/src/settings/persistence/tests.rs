@@ -524,6 +524,25 @@ fn startup_command_round_trips_as_text_and_clear_removes_the_key() {
 }
 
 #[test]
+fn new_session_default_folder_round_trips_and_clear_removes_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"future_flag":true}"#).unwrap();
+    let base = Settings::load_from_path(&path);
+    let selected = Settings::parse_json(&json!({"new_session_default_folder": "  ~/Lab Projects \t"}));
+    assert_eq!(selected.new_session_default_folder, "~/Lab Projects");
+    let saved = selected.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(saved, selected);
+    assert_eq!(Settings::load_from_path(&path), selected);
+    assert_eq!(read_root_checked(&path).unwrap()["new_session_default_folder"], "~/Lab Projects");
+
+    base.save_changes_to_path(&selected, &path).unwrap();
+    let root = read_root_checked(&path).unwrap();
+    assert!(!root.contains_key("new_session_default_folder"));
+    assert_eq!(root["future_flag"], true);
+}
+
+#[test]
 fn saving_the_startup_command_replaces_an_old_readable_file_with_a_private_one() {
     use std::os::unix::fs::PermissionsExt;
 

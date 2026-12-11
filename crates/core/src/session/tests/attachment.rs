@@ -1431,6 +1431,42 @@ async fn connect_host_target_create_session_named_and_unnamed() {
 }
 
 #[tokio::test]
+async fn cross_host_create_resolves_cwd_only_for_an_explicit_new_session() {
+    for explicit in [false, true] {
+        let dir = TempSockDir::new("create-cwd");
+        let sock = dir.sock();
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let server = spawn_mock_server(listener, MockScript { created_id: "s-new", ..Default::default() });
+        let target = if explicit { HostTarget::CreateSession(None) } else { HostTarget::Default };
+        let mut reads = 0;
+        let cwd = async {
+            reads += 1;
+            Some("/lab/alpha".to_owned())
+        };
+        let argv = shell_argv();
+        let shell = HostShell { argv: Some(&argv), new_session_cwd: Some(Box::pin(cwd)) };
+        let attached = connect_host_target_with_shell(
+            &sock,
+            "rex-gui",
+            None,
+            target,
+            std::time::Duration::from_secs(2),
+            shell,
+            &mut None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reads, usize::from(explicit));
+        attached.ctl.close();
+        let log = server.await.unwrap();
+        let create = &log.calls.iter().find(|(method, _)| method == "session.create").unwrap().1;
+        let options = &create["initial_windows"][0]["layout"]["block"]["options"];
+        assert_eq!(options["command"], json!(argv));
+        assert_eq!(options.get("cwd").and_then(Value::as_str), explicit.then_some("/lab/alpha"));
+    }
+}
+
+#[tokio::test]
 async fn connect_host_target_default_picks_first_or_creates_main() {
     let tmp = TempSockDir::new("default-empty");
     let sock = tmp.sock();
