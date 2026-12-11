@@ -41,7 +41,6 @@ development before that launch.
 ### Changed
 
 - Releases no longer include `install-release.sh`. Run `install.sh --update` with your existing bin and data roots to move a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer. There is no previous version to roll back to until the next update. To verify a download before installing, use Cosign and `jq` as described in [Verify a Sigstore release offline](https://github.com/zzwong/rex-ox/blob/v1.3.0/docs/releasing.md#verify-a-sigstore-release-offline).
-- Linux release notes start with the command that updates an existing install to that release, ahead of **What's new**.
 - `rex-gui` and `rex-tui` offer Rex API revisions r20 to r39, up from r20 to r31. They use r39 with Rex 1.0.2-snapshot.3099 and r37 with 1.0.2-preview.2, and still use r31 with stable 1.0.1. **Undo Close** keeps working on these servers: from r33 the clients ask Rex to hold a closed pane, tab or session for 60 seconds in the form those revisions expect.
 - Scroll bars in `rex-gui` stay hidden until you scroll, then fade out about a second after scrolling stops. Move the pointer to a list's edge to show its scroll bar and drag it. With **Animation style** set to **Off**, scroll bars disappear without fading.
 - The window's **Minimize**, **Maximize** and **Close** buttons now line up with the pane header buttons: the same size, the same distance from the window edge, and the same row when they sit beside a pane header. Hovering the window's **Close** shows the same red wash as a pane's **Close**.
@@ -71,10 +70,6 @@ development before that launch.
 - Run `install.sh --update` to upgrade an existing install. For tarballs, it keeps the previous release so you can switch back offline with `install.sh --rollback`.
 - The one-line installer uses native packages on AArch64 Ubuntu, Debian, and Fedora. Fedora Atomic and older AArch64 releases without a native package still use a per-user tarball.
 - Choose **Keep session** under **Closing last tab** in **Settings > Interface > Closing tabs** to leave a session open when you close its last tab or its program exits. **Close session** remains the default.
-
-### Changed
-
-- Linux release notes start with changes for that version and show the one-line install and package manager commands.
 
 ### Fixed
 

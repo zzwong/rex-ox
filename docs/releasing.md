@@ -25,35 +25,12 @@ bump at least the minor version. In the release change, rename
 section for **What's new** and stops if that section is missing or empty.
 Merge that change before tagging.
 
-## Source releases
-
-`v1.0.0` is source only and must stay that way. For a source-only release,
-review the commit and selected history using the
-[candidate privacy checklist](#candidate-privacy-checklist). Make the
-archive with `git archive` from the exact tag, as in
-[Build from an archive](building.md#build-from-an-archive). Do not archive a
-working directory. Source releases do not use the
-**Linux release candidate** workflow.
-
-From a clean Ubuntu machine and a clean Fedora machine, without GitHub
-credentials or local project state:
-
-1. Clone the repository over HTTPS, check out the exact tag and run the
-   [locked build and version checks](building.md#building).
-2. Repeat from the tag's source archive in an empty directory. Both clients
-   must report the Cargo version and the tagged commit's short hash from
-   both builds.
-3. Open the **What's new** link in **About Rex Ox** and **Settings**.
-   Check that both links open without signing in to GitHub.
-
-Publish the source release against the checked tag. Do not attach binary
-packages to a source-only release.
-
 ## Maintainer setup
 
 Use the [**Linux release candidate**][release-workflow] workflow in
 `zzwong/rex-ox`. Pushing a tag runs CI only. Dispatch the workflow
 explicitly on the tag to build a candidate. It never publishes a release.
+`v1.0.0` is source only and has no binary packages.
 
 [release-workflow]: ../.github/workflows/release-linux.yml
 
@@ -684,14 +661,13 @@ install from known-compromised bytes.
 
 ## Candidate privacy checklist
 
-Run this checklist for source and binary releases, including the history
-that you plan to publish:
+Run this checklist for every release:
 
 [retained-art]: package-notices.md#retained-artwork-and-mark-use
 
-- Include [retained artwork and mark use][retained-art] in the history and
-  release review. History and forge attachments can include artwork or
-  data that the candidate tree has since dropped.
+- Include [retained artwork and mark use][retained-art] in the release
+  review. Forge attachments can include artwork or data that the candidate
+  tree has dropped.
 - Scan the candidate offline from a clean, detached index. Take paths
   from `git ls-files -z` and read the indexed bytes, including hidden
   files, filenames, binary metadata and archive members. Check for keys,
@@ -699,12 +675,8 @@ that you plan to publish:
   captures. Test the scanner in a scratch index with a key-shaped file
   and a synthetic absolute home path. Both must alert without printing
   their contents. This scan does not check pinned asset hashes.
-- Scan the selected history offline, including later renamed or deleted
-  files. Inspect every reachable tree, commit and annotated tag message,
-  plus author, committer and tagger identities for the same categories.
-  Review CI configuration separately before any export.
-- Keep a private list of findings by category, commit or tag ID, field,
-  path, line or archive member, and disposition. Do not include matched
+- Keep a private list of findings by category, path, line or archive
+  member, and disposition. Do not include matched
   values or upload the list. Review each exemption for required
   attributions, intentional compatibility identifiers and synthetic
   fixtures with a documented purpose.
