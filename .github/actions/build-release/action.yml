@@ -4,9 +4,6 @@ inputs:
   arch:
     description: Native architecture assigned by the workflow.
     required: true
-  mode:
-    description: Admitted rehearsal or release mode.
-    required: true
   sha:
     description: Full lowercase commit SHA of the admitted tag.
     required: true
@@ -25,9 +22,6 @@ inputs:
   source-attempt:
     description: Build run attempt that admitted the tag.
     required: true
-  cleared-source:
-    description: Exact tag ref and SHA cleared for public artifact upload by the maintainer.
-    required: false
 outputs:
   artifact-id:
     description: Immutable ID of the uploaded artifact.
@@ -115,24 +109,12 @@ runs:
       shell: bash
       env:
         ARCH: ${{ inputs.arch }}
-        MODE: ${{ inputs.mode }}
         TAG: ${{ inputs.tag }}
         VERSION: ${{ inputs.version }}
         PACKAGE_SHA: ${{ inputs.sha }}
         CI_RUN: ${{ inputs.ci-run }}
         CI_ATTEMPT: ${{ inputs.ci-attempt }}
       run: bash scripts/release/build-hosted.sh receipt
-
-    - name: Require redistribution and privacy clearance for public upload
-      shell: bash
-      env:
-        CLEARED_SOURCE: ${{ inputs.cleared-source }}
-        PACKAGE_SHA: ${{ inputs.sha }}
-      run: |
-        if [[ $CLEARED_SOURCE != "$GITHUB_REF@$PACKAGE_SHA" ]]; then
-          echo 'Public artifact upload is disabled for this ref and commit. Review redistribution and privacy before setting LINUX_CANDIDATE_PUBLIC_REF.' >&2
-          exit 1
-        fi
 
     - name: Upload the qualified files for this target
       id: upload
@@ -148,12 +130,9 @@ runs:
       id: deb-failure
       if: failure() && steps.deb.outcome == 'failure'
       shell: bash
-      env:
-        CLEARED_SOURCE: ${{ inputs.cleared-source }}
-        PACKAGE_SHA: ${{ inputs.sha }}
       run: |
         evidence="$RUNNER_TEMP/rex-ox-candidate/work/debian-evidence"
-        if [[ $CLEARED_SOURCE == "$GITHUB_REF@$PACKAGE_SHA" && -d $evidence ]]; then
+        if [[ -d $evidence ]]; then
           python3 -I -B scripts/stage-deb-rehearsal-evidence.py --failed \
             "$evidence" "$RUNNER_TEMP/debian-candidate-failure"
           echo 'staged=true' >> "$GITHUB_OUTPUT"

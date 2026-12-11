@@ -36,7 +36,7 @@ def source_claims(tag, commit):
 
 
 class MaintainerProofTests(unittest.TestCase):
-    tag = "rehearsal-linux-007"
+    tag = "v1.2.3-rc.7"
 
     @classmethod
     def setUpClass(cls):
@@ -79,8 +79,8 @@ class MaintainerProofTests(unittest.TestCase):
     def proof(self, key):
         return self.docs / self.checker.proof_name(self.records[key][0])
 
-    def publish(self, mode="rehearse", tag=None, **overrides):
-        env = self.approved | dict(MODE=mode, TAG=tag or self.tag, VERSION=TAG[1:], SOURCE_SHA=COMMIT,
+    def publish(self, tag=None, **overrides):
+        env = self.approved | dict(TAG=tag or self.tag, VERSION=TAG[1:], SOURCE_SHA=COMMIT,
                                    GITHUB_OUTPUT=str(self.work / "outputs")) | overrides
         self.checker.publish(self.work, env)
 
@@ -178,14 +178,14 @@ class MaintainerProofTests(unittest.TestCase):
                 with patch.dict(os.environ, PATH=""), self.assertRaisesRegex(ValueError, "Cosign 3.1.6 on PATH"):
                     verify_blob(manifest, bundle, "v1.2.0", root, commit=commit)
 
-    def test_rehearsal_and_production_claims_cannot_substitute_for_each_other(self):
+    def test_candidate_and_release_claims_cannot_substitute_for_each_other(self):
         self.write_set()
-        self.refused("could not be verified", mode="release", tag=TAG)
-        self.refused("workspace version tag", mode="release")
-        self.refused("workspace version tag", tag=TAG)
+        self.refused("could not be verified", tag=TAG)
+        self.refused("workspace version tag", tag="v1.2.3-rc.0")
+        self.refused("workspace version tag", tag="v1.2.4-rc.7")
         self.write_set(TAG)
         self.refused("could not be verified")
-        self.publish(mode="release", tag=TAG)
+        self.publish(tag=TAG)
 
     def test_stale_pin_extra_file_changed_bytes_and_swapped_proofs_fail(self):
         self.write_set()
@@ -209,7 +209,7 @@ class MaintainerProofTests(unittest.TestCase):
     def test_wrong_exact_identity_and_claims_or_untrusted_time_fail(self):
         self.write_set()
         for name, options in (
-                ("tag", {"tag": "rehearsal-linux-008"}), ("issuer", {"issuer": "https://issuer.example.invalid"}),
+                ("tag", {"tag": "v1.2.3-rc.8"}), ("issuer", {"issuer": "https://issuer.example.invalid"}),
                 ("workflow", {"workflow": ".github/workflows/preview.yml"}), ("repo", {"repo": "other-fixture/rex-ox"}),
                 ("legacy commit", {"commit": NEXT_COMMIT}), ("legacy ref", {"source_ref": "refs/heads/main"}),
                 ("legacy repo", {"source_repo": "other-fixture/rex-ox"}),

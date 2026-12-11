@@ -207,7 +207,7 @@ esac
                     expected = (f"publish=true\nref={ref}\nrelease={case_env['LATEST_RELEASE']}\n"
                                 f"artifact=github-pages-{case_env['GITHUB_RUN_ATTEMPT']}\n") if ref else ""
                     self.assertEqual(output, expected)
-            for tag in ("v2.3", "v2.3.4-rc.1", "v2.3.4+build", "v02.3.4", "V2.3.4", "rehearsal-linux-234"):
+            for tag in ("v2.3", "v2.3.4-rc.1", "v2.3.4+build", "v02.3.4", "V2.3.4"):
                 with self.subTest(tag=tag):
                     result, output = self.run_pages_step(
                         script, env | {"GITHUB_REF": f"refs/tags/{tag}", "RELEASE_TAG": tag, "API_STATUS": "1"})
@@ -549,9 +549,8 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
         self.assertIn("permissions:\n      contents: read\n      actions: read\n", candidate)
         self.assertNotRegex(candidate, r"id-token:|: write\b")
         guard = candidate.split("- name: Require the protected signing environment before requesting approval\n", 1)[1]
-        self.assertIn("(inputs.mode == 'release' && vars.ENABLE_RELEASE_SIGNING == 'true') ||\n", guard)
-        self.assertIn("(inputs.mode == 'rehearse' && vars.ENABLE_REHEARSAL_SIGNING == 'true')\n", guard)
-        self.assertIn('run: bash scripts/release/sign-manifests.sh environment "$MODE"', guard)
+        self.assertIn("if: vars.ENABLE_RELEASE_SIGNING == 'true'\n", guard)
+        self.assertIn("run: bash scripts/release/sign-manifests.sh environment release", guard)
         self.assertLess(candidate.index("uses: ./.github/actions/verify-release"), candidate.index(guard))
 
     def test_candidate_downloads_only_the_same_run_producers_by_id(self):
@@ -562,7 +561,7 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
         self.assertEqual(len(downloads), 2)
         recheck = next(step for step in steps if "recheck the tag" in step.lower())
         verify = next(step for step in steps if "scripts/release/prepare-manifests.py" in step)
-        self.assertIn('scripts/release/approved-source.sh "$MODE" "$SOURCE_SHA"', recheck)
+        self.assertIn('scripts/release/approved-source.sh "$SOURCE_SHA"', recheck)
         self.assertIn('scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA" "$CI_RUN" "$CI_ATTEMPT"', recheck)
         self.assertIn("GH_TOKEN: ${{ github.token }}", recheck)
         for arch, prefix in (("x86_64", "x86"), ("aarch64", "arm")):
@@ -592,41 +591,33 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
         self.assertIn('"$GITHUB_WORKFLOW_SHA"', summary)
         self.assertIn('"$MANIFEST_ID" "$MANIFEST_DIGEST"', summary)
 
-    def test_uncleared_release_cannot_build_and_neither_mode_can_upload(self):
+    def test_dispatch_gate_admits_only_a_protected_tag_with_its_full_sha(self):
         _, jobs = self.candidate_jobs()
         script = textwrap.dedent(jobs["approved-source"].split("        run: |\n", 1)[1].split("\n\n", 1)[0])
-        action = BUILD.read_text().split("Require redistribution and privacy clearance", 1)[1]
-        upload_gate = textwrap.dedent(action.split("      run: |\n", 1)[1].split("\n\n", 1)[0])
-        sha = "a" * 40
-        for mode, tag in (("release", "v1.2.3"), ("rehearse", "rehearsal-linux-321")):
-            with self.subTest(mode=mode):
-                ref = f"refs/tags/{tag}"
-                env = {"GITHUB_REPOSITORY": "zzwong/rex-ox", "GITHUB_EVENT_NAME": "workflow_dispatch",
-                                    "GITHUB_REF": ref, "GITHUB_REF_TYPE": "tag", "REF_PROTECTED": "true",
-                                    "INPUT_SHA": sha, "PACKAGE_SHA": sha, "MODE": mode}
-                for approval in ("", f"{ref}@{'b' * 40}", f"{ref}@{sha}"):
-                    cleared = approval == f"{ref}@{sha}"
-                    env["CLEARED_SOURCE"] = approval
-                    for gate, allowed in ((script, cleared or mode == "rehearse"), (upload_gate, cleared)):
-                        result = run(["bash", "-eo", "pipefail", "-c", gate], env, inherit=True,
-                                     text=True, capture_output=True)
-                        self.assertEqual(result.returncode == 0, allowed, result.stderr)
+        env = {"GITHUB_REPOSITORY": "zzwong/rex-ox", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF_TYPE": "tag", "REF_PROTECTED": "true", "INPUT_SHA": "a" * 40}
+        for change in ({}, {"REF_PROTECTED": "false"}, {"GITHUB_REF_TYPE": "branch"}, {"INPUT_SHA": "A" * 40},
+                       {"GITHUB_EVENT_NAME": "push"}, {"GITHUB_REPOSITORY": "example/fork"}):
+            with self.subTest(change=change):
+                result = run(["bash", "-eo", "pipefail", "-c", script], env | change, inherit=True,
+                             text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, not change, result.stderr)
 
-    def test_upload_uses_only_explicit_receipt_paths_after_checks_and_clearance(self):
+    def test_upload_uses_only_explicit_receipt_paths_after_checks(self):
         action = BUILD.read_text()
         steps = [action.index(step) for step in (
             "Verify the published Debian upgrade baseline", "Build and smoke-test the native tarball",
             "Wrap and qualify the Fedora RPM", "Wrap the Debian package", "Check the packaged legal files",
-            "Record the qualified files", "Require redistribution and privacy clearance", "uses: actions/upload-artifact@",
+            "Record the qualified files", "uses: actions/upload-artifact@",
         )]
         self.assertEqual(steps, sorted(steps))
-        baseline, *_, notices, _, _, upload = steps
+        baseline, *_, notices, _, upload = steps
         self.assertNotRegex(action[baseline:notices], r"(?m)^ +(if|continue-on-error):")
         self.assertIn("path: ${{ steps.receipt.outputs.files }}", action[upload:])
         self.assertIn("value: ${{ steps.upload.outputs.artifact-digest }}", action)
         self.assertIn("value: ${{ steps.receipt.outputs.receipt-sha }}", action)
 
-    def test_debian_failure_stages_only_cleared_guest_diagnostics(self):
+    def test_debian_failure_stages_only_guest_diagnostics(self):
         action = BUILD.read_text()
         failure = action.split("- name: Stage Debian guest diagnostics after a failure\n", 1)[1]
         stage, upload = failure.split("\n    - name: Retain Debian guest diagnostics", 1)
@@ -639,24 +630,16 @@ printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO
             root = Path(temp)
             work = root / "rex-ox-candidate" / "work"
             evidence = work / "debian-evidence"
+            output, staged = root / "output", root / "debian-candidate-failure"
+            env = {"RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output)}
+            run(["bash", "-eo", "pipefail", "-c", script], env, inherit=True, cwd=ROOT, check=True)
+            self.assertFalse(output.exists() or staged.exists())
             evidence.mkdir(parents=True)
             (evidence / "ubuntu-upgrade.log").write_text("Fixture upgrade output\n")
             (work / "not-guest-evidence.deb").write_text("Synthetic package bytes\n")
-            ref, sha = "refs/tags/rehearsal-linux-321", "a" * 40
-            output = root / "output"
-            env = {"RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output),
-                                "GITHUB_REF": ref, "PACKAGE_SHA": sha}
-            for approval in ("", f"{ref}@{sha.upper()}", f"{ref}@{sha}"):
-                with self.subTest(approval=approval):
-                    run(["bash", "-eo", "pipefail", "-c", script], env | {"CLEARED_SOURCE": approval},
-                        inherit=True, cwd=ROOT, check=True)
-                    staged = root / "debian-candidate-failure"
-                    if approval == f"{ref}@{sha}":
-                        self.assertEqual(output.read_text(), "staged=true\n")
-                        self.assertEqual({path.name for path in staged.iterdir()}, {"ubuntu-upgrade.log"})
-                    else:
-                        self.assertFalse(output.exists())
-                        self.assertFalse(staged.exists())
+            run(["bash", "-eo", "pipefail", "-c", script], env, inherit=True, cwd=ROOT, check=True)
+            self.assertEqual(output.read_text(), "staged=true\n")
+            self.assertEqual({path.name for path in staged.iterdir()}, {"ubuntu-upgrade.log"})
 
     def test_candidate_refuses_incomplete_deleted_mismatched_and_mixed_handoffs(self):
         gate = VERIFY.read_text().split("      run: |\n", 1)[1].split("\n\n    - ", 1)[0]
@@ -728,13 +711,10 @@ esac
                          "github.repository == 'zzwong/rex-ox' && github.event_name == 'workflow_dispatch' && "
                          "github.ref_type == 'tag' && github.ref_protected && "
                          "needs.approved-source.outputs.build-attempt == github.run_attempt && "
-                         "((inputs.mode == 'release' && startsWith(github.ref, 'refs/tags/v') && "
-                         "vars.ENABLE_RELEASE_SIGNING == 'true') || "
-                         "(inputs.mode == 'rehearse' && startsWith(github.ref, 'refs/tags/rehearsal-linux-') && "
-                         "vars.ENABLE_REHEARSAL_SIGNING == 'true'))")
+                         "startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_RELEASE_SIGNING == 'true'")
         environment = job.split("    environment:\n", 1)[1].split("    permissions:\n", 1)[0]
         self.assertEqual(environment,
-                         "      name: ${{ inputs.mode == 'release' && 'release-sign' || 'rehearsal-sign' }}\n"
+                         "      name: release-sign\n"
                          "      url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/"
                          "${{ github.run_id }}/attempts/${{ github.run_attempt }}#summary\n")
 
@@ -758,10 +738,7 @@ esac
         approved = "needs.approved-source.outputs."
         candidate = "needs.candidate.outputs."
         self.assertCountEqual(re.findall(r"(?m)^      (\w+): \$\{\{ (.+) \}\}$", env), [
-            ("MODE", "inputs.mode"),
             ("ENABLE_RELEASE_SIGNING", "vars.ENABLE_RELEASE_SIGNING"),
-            ("ENABLE_REHEARSAL_SIGNING", "vars.ENABLE_REHEARSAL_SIGNING"),
-            ("CLEARED_SOURCE", "vars.LINUX_CANDIDATE_PUBLIC_REF"),
             ("TAG", approved + "tag"), ("VERSION", approved + "version"), ("SOURCE_SHA", approved + "sha"),
             ("SOURCE_ATTEMPT", approved + "build-attempt"), ("CI_RUN", approved + "ci-run"),
             ("CI_ATTEMPT", approved + "ci-attempt"), ("MANIFEST_ID", candidate + "artifact-id"),
@@ -813,11 +790,11 @@ esac
         self.assertIn("actions: read", proof)
         self.assertNotIn("create-draft.sh", proof)
         self.assertNotIn("environment:", proof)
-        for guard in ("success()", "needs.proof-check.result == 'success'", "inputs.mode == 'release'",
+        for guard in ("success()", "needs.proof-check.result == 'success'",
                       "vars.ENABLE_BINARY_DRAFTS == 'true'", "needs.proof-check.outputs.draft-ready == 'true'",
                       "github.repository == 'zzwong/rex-ox'",
                       "github.event_name == 'workflow_dispatch'", "github.ref_type == 'tag'", "github.ref_protected",
-                      "startsWith(github.ref, 'refs/tags/v')", "github.ref != 'refs/tags/v1.0.0'",
+                      "startsWith(github.ref, 'refs/tags/v')",
                       "needs.proof-check.outputs.attempt == github.run_attempt"):
             self.assertIn(guard, draft.split("    runs-on:", 1)[0])
         self.assertIn("environment:\n      name: release-draft", draft)

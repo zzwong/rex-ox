@@ -18,8 +18,9 @@ The workspace shares one version across `rex-gui`, `rex-tui` and
 - Bump the patch version for bug fixes with nothing new to learn.
 
 Use the numeric `X.Y.Z` in `Cargo.toml` and `Cargo.lock` and the exact tag
-`vX.Y.Z`. If `Unreleased` in `CHANGELOG.md` has an Added or Changed entry,
-bump at least the minor version. In the release change, rename
+`vX.Y.Z`, or `vX.Y.Z-rc.N` for a release candidate. If `Unreleased` in
+`CHANGELOG.md` has an Added or Changed entry, bump at least the minor
+version. In the release change, rename
 `Unreleased` to the version and date and add a fresh empty
 `## [Unreleased]` section above it. The release workflow uses the dated
 section for **What's new** and stops if that section is missing or empty.
@@ -34,10 +35,10 @@ explicitly on the tag to build a candidate. It never publishes a release.
 
 [release-workflow]: ../.github/workflows/release-linux.yml
 
-- Protect `main`. Add tag rulesets for `rehearsal-linux-*` and `v*` that
-  restrict creation, updates and deletion. Limit who can create tags to
-  people who can release reviewed code. Do not give a branch the same
-  name as a release or rehearsal tag, or a tag the same name as `main`.
+- Protect `main`. Add a tag ruleset for `v*` that restricts creation,
+  updates and deletion. Limit who can create tags to people who can
+  release reviewed code. Do not give a branch the same name as a release
+  tag, or a tag the same name as `main`.
 - Under **Settings > Environments**, create these environments. In each,
   set **Required reviewers** to one user (the maintainer). Turn off
   **Allow administrators to bypass configured protection rules**. Leave
@@ -47,7 +48,6 @@ explicitly on the tag to build a candidate. It never publishes a release.
 
   | Environment | Tag rule |
   | --- | --- |
-  | `rehearsal-sign` | `rehearsal-linux-*` |
   | `release-sign` | `v*` |
   | `release-draft` | `v*` |
 
@@ -55,7 +55,7 @@ explicitly on the tag to build a candidate. It never publishes a release.
   pinned actions used by the workflow. The signing job needs GitHub Actions
   OIDC and build provenance attestations. The draft uses its job token.
   The release workflow has no signing key or release secret.
-- Before any `release` dispatch, turn on **Enable release immutability**
+- Before any dispatch, turn on **Enable release immutability**
   under **Settings > General > Releases** in the repository. With
   authenticated GitHub CLI access, require this read-only check to return
   `true`. Use GitHub CLI 2.102.0 or later for the verification commands in
@@ -67,22 +67,18 @@ explicitly on the tag to build a candidate. It never publishes a release.
 
 In the repository's **Settings > Secrets and variables > Actions**, set
 these under **Variables** only when needed. Use the exact lowercase
-value `true` for the three toggles; leave them unset when not in use.
+value `true`. Set both before the first candidate's dispatch. They stay
+set through later candidates and the final release, where the required
+reviewers still gate each use. Step 8 of the release procedure deletes
+them.
 
-| Variable | When to set it |
+| Variable | What it allows |
 | --- | --- |
-| `LINUX_CANDIDATE_PUBLIC_REF` | After privacy and redistribution review for the exact candidate, set `refs/tags/<tag>@<sha>` with its full lowercase commit SHA. |
-| `ENABLE_REHEARSAL_SIGNING` | For a signed rehearsal after configuring `rehearsal-sign`. |
-| `ENABLE_RELEASE_SIGNING` | For the release after a full signed rehearsal passes with the same `.github/` and `scripts/release/` as the release commit. |
-| `ENABLE_BINARY_DRAFTS` | For the release after the full signed rehearsal passes and `release-draft` is configured. Set it before dispatch. |
+| `ENABLE_RELEASE_SIGNING` | Signing in `release-sign`. |
+| `ENABLE_BINARY_DRAFTS` | One draft in `release-draft`. |
 
-Actions artifact uploads count as distribution. Record the review of the
-exact candidate and its [package notices](package-notices.md) before
-setting `LINUX_CANDIDATE_PUBLIC_REF`. A passing build or a package's
-licence metadata does not grant redistribution rights. Without a matching
-`LINUX_CANDIDATE_PUBLIC_REF`, a rehearsal can build and test but stops
-before the package uploads. Release mode stops before building. Clear all
-four variables when finished.
+Actions artifact uploads count as distribution. A passing build or a
+package's licence metadata does not grant redistribution rights.
 
 ### What approval protects
 
@@ -105,24 +101,29 @@ because GitHub does not offer a draft-only token. The reviewed workflow
 limits its use of that token to creating and auditing one draft. Do not
 run with another release writer active for the same tag.
 
-## Rehearse the release
+## Publish a release candidate
 
-Keep production signing and drafts disabled until this rehearsal passes.
-Use a reviewed commit on protected `main` with a workspace version newer
-than the shared Debian upgrade baseline in
-`scripts/release/deb-baseline-v2.json`. Source admission refuses versions
-at or below this pin. Use a new protected `rehearsal-linux-<digits>` tag
-with a suffix of 1 to 64 digits. Set `tag` to that tag and `sha` to the
+Test each release as a GitHub prerelease before publishing it. Merge the
+release change from [Choosing the version](#choosing-the-version) first,
+because the candidate's numeric version must equal the workspace version
+and needs its `CHANGELOG.md` section. The workspace version must also be
+newer than the Debian upgrade baseline in
+`scripts/release/deb-baseline-v2.json`. Set `tag` to `vX.Y.Z-rc.N` with
+the next unused `N` from 1 to 999 and no leading zero, and `sha` to the
 reviewed full lowercase commit SHA.
 
-1. Check `CHANGELOG.md` before tagging. Include a nonempty `## [X.Y.Z]`
+1. Run the [privacy checklist](#candidate-privacy-checklist) on the exact
+   commit and record its redistribution review, including its
+   [package notices](package-notices.md). The candidate is the first
+   public distribution of that commit's packages.
+2. Check `CHANGELOG.md` before tagging. Include a nonempty `## [X.Y.Z]`
    section for the workspace version. Source admission checks this
    section before the workflow builds or signs packages. Use only
    `### Added`, `### Changed`, `### Fixed`, `### Removed`,
    `### Deprecated` or `### Security` as subheadings. Use Markdown
    instead of raw HTML. HTML comments are allowed.
-2. Create and push the rehearsal tag, without force. With `origin` pointing
-   to `zzwong/rex-ox`, run:
+3. Create and push the tag, without force. With `origin` pointing to
+   `zzwong/rex-ox`, run:
 
    ```sh
    git tag -a "$tag" -m "$tag" "$sha"
@@ -131,50 +132,53 @@ reviewed full lowercase commit SHA.
 
    Wait for `checks` and `dependencies` to pass on the same current CI
    attempt for that tag push and SHA. Both must pass before dispatch.
-3. Set `LINUX_CANDIDATE_PUBLIC_REF` to `refs/tags/$tag@$sha` and set
-   `ENABLE_REHEARSAL_SIGNING` to `true`. Dispatch
+4. Confirm release immutability is enabled. Set `ENABLE_RELEASE_SIGNING`
+   and `ENABLE_BINARY_DRAFTS` to `true` if an earlier candidate has not.
+   Dispatch
    **Linux release candidate** on the tag itself:
 
    ```sh
    gh workflow run release-linux.yml --repo zzwong/rex-ox --ref "$tag" \
-       -f mode=rehearse -f sha="$sha"
+       -f sha="$sha"
    ```
-4. Complete the [signing review](#review-the-build-and-approve-signing).
-   Require verification of all four proofs. If signing fails, check the
-   workflow log. If the bundle format changes, stop and qualify support on
-   both native targets before enabling release signing.
-5. A signed rehearsal passes only when **Verify signed release inventory**
-   succeeds on the current run attempt. Check that its summary lists the
-   proposed notes and all 20 attachments and confirms no release or draft
-   was created. The signed proofs authenticate only the rehearsal tag.
-6. Before enabling production signing, check the proofs offline on clean
-   x86-64 and AArch64 systems with networking disabled. Use the reviewed
-   source, system Python, and Cosign on `PATH`. Use a version that
-   supports the trusted root, bundle and GitHub workflow claim options in
-   `verify-blob`. Download the unsigned manifest artifact and verified
-   proof artifact. Set `manifests` to a private directory containing only
-   the four manifests and `proofs` to another containing only their four
-   bundles. Set `version` from the reviewed workspace and use the `tag`
-   and `sha` you dispatched:
+5. Follow steps 2 to 5 of
+   [Publish a signed binary release](#publish-a-signed-binary-release).
+   The workflow signs under `release-sign` with the candidate's own ref
+   and creates the draft with `prerelease: true` and `make_latest`
+   `false`.
+6. Confirm that release immutability is still enabled. Leave
+   **Set as a pre-release** selected and choose **Publish release**. The
+   Pages workflow skips prereleases. Check that GitHub did not make the
+   candidate latest:
 
    ```sh
-   /usr/bin/python3 -I -B scripts/release/check-proofs.py verify \
-       rehearse "$tag" "$version" "$sha" "$manifests" "$proofs"
+   gh release view "$tag" --repo zzwong/rex-ox \
+       --json tagName,isPrerelease,isDraft
+   gh api repos/zzwong/rex-ox/releases/latest --jq .tag_name
    ```
 
-   This checks the proofs against the reviewed ref and commit. A rehearsal
-   proof does not authorize a public package.
-7. Delete `ENABLE_REHEARSAL_SIGNING` and `LINUX_CANDIDATE_PUBLIC_REF` when
-   the rehearsal ends, before you set up the release:
+   Require `isPrerelease: true`, `isDraft: false` and the previous
+   stable tag as latest. Pages, the default installer and the desktop
+   update checks reject a candidate tag returned as latest. They do not
+   fall back, so stable discovery can fail until you mark the previous
+   release as latest, as in
+   [If a published release is bad](#if-a-published-release-is-bad).
+7. On x86-64 and AArch64, set `REX_OX_BIN` and `XDG_DATA_HOME` to empty
+   test roots and install the previous release's tarball. Install the
+   candidate over it with the command in its notes. Launch both clients
+   against an [isolated lab server](lab.md). Close them, run
+   `sh install.sh --rollback` offline with the same roots, and check
+   that both clients report the previous version.
 
-   ```sh
-   gh variable delete ENABLE_REHEARSAL_SIGNING --repo zzwong/rex-ox
-   gh variable delete LINUX_CANDIDATE_PUBLIC_REF --repo zzwong/rex-ox
-   ```
+A candidate reports the same version as its final release. Testers roll
+back or remove a candidate before installing the final release. If a
+candidate fails, fix it on `main`, add any notes to the same
+`CHANGELOG.md` section, and tag the next candidate number. Never reuse,
+move or unprotect a tag.
 
 ### Review the build and approve signing
 
-Use this review in both modes:
+Use this review for candidates and releases:
 
 1. Check that `package-x86_64` and `package-aarch64` built fresh on native
    Ubuntu 24.04 runners and finished in the same attempt. Each job tests
@@ -210,8 +214,7 @@ If a job fails or an artifact expires, do not combine attempts or rerun
 signing alone. Start a new dispatch and review and approve again. If tag
 CI was rerun, wait for both jobs to pass on its new current attempt before
 that dispatch. If the source changes, use a new tag; for a version tag,
-choose a new version. When `LINUX_CANDIDATE_PUBLIC_REF` matches the
-candidate, a failed build can leave Debian failure logs in
+choose a new version. A failed build can leave Debian failure logs in
 `linux-<arch>-debian-failure-attempt-<N>` for five days.
 
 If the baseline download or verification fails, the build stops. The
@@ -233,26 +236,21 @@ git fetch origin main &&
 ```
 
 Stop if a command fails or the reported version differs from `${tag#v}`.
-Set `rehearsal_sha` to the commit that passed the full signed rehearsal.
-Require this comparison to show no changes before proceeding:
+Set `candidate_sha` to the commit of the last candidate that passed
+[Publish a release candidate](#publish-a-release-candidate). Require this
+comparison to show no changes before proceeding:
 
 ```sh
-git diff --exit-code "$rehearsal_sha" "$sha" -- \
+git diff --exit-code "$candidate_sha" "$sha" -- \
     .github/ scripts/release/
 ```
 
-1. Complete the privacy and redistribution reviews. Create and push the
-   tag with the two Git commands in the rehearsal procedure. Wait for
-   `checks` and `dependencies` on the current tag CI attempt. Confirm
-   release immutability is enabled. Set `LINUX_CANDIDATE_PUBLIC_REF` to
-   `refs/tags/$tag@$sha`, `ENABLE_RELEASE_SIGNING` to `true`, and
-   `ENABLE_BINARY_DRAFTS` to `true`. Dispatch **Linux release candidate**
-   on the tag itself:
+The candidate qualifies only what it built. The final commit, installer
+and packages can differ, so the release gets its own install checks.
 
-   ```sh
-   gh workflow run release-linux.yml --repo zzwong/rex-ox --ref "$tag" \
-       -f mode=release -f sha="$sha"
-   ```
+1. Complete the privacy and redistribution reviews. Create and push the
+   tag, wait for tag CI, check that both variables are still set and
+   dispatch as in steps 3 and 4 of the candidate procedure.
 
 2. Complete the [signing review](#review-the-build-and-approve-signing).
    In **Verify signed release inventory**, check the tag, source SHA, CI
@@ -282,10 +280,11 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    ```
 
    Compare the peeled SHA (`^{}`) if present, or the tag SHA otherwise,
-   with the reviewed commit. Require `draft: true`, `prerelease: false`
-   and the exact tag, title and notes. Compare every asset's name, size
-   and SHA-256. If GitHub omits a digest, set `asset_id` to the asset's
-   `id` and hash the bytes. Set `file` to a fresh path for each download:
+   with the reviewed commit. Require `draft: true`, `prerelease: true`
+   for a candidate or `false` for a release, and the exact tag, title and
+   notes. Compare every asset's name, size and SHA-256. If GitHub omits a
+   digest, set `asset_id` to the asset's `id` and hash the bytes. Set
+   `file` to a fresh path for each download:
 
    ```sh
    gh api -H 'Accept: application/octet-stream' \
@@ -323,19 +322,15 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    download instructions. On clean x86-64 and AArch64 systems without
    GitHub credentials, download `install.sh` from the tag. With Cosign
    on `PATH`, run `sh install.sh --tarball --version "$tag"` into empty
-   roots and check both installed clients with `--version`. On each
-   architecture, also download the native RPM and `.deb` with their
-   manifests and bundles and run
-   the [offline verification checks](#verify-a-sigstore-release-offline)
-   without installing the packages. Hold the announcement if any check
-   fails. GitHub's release attestation covers the tag and assets, not the
-   editable release notes or the installer downloaded separately.
+   roots and check both installed clients with `--version`. Step 5
+   verified the native packages offline. Hold the announcement if any
+   check fails. GitHub's release attestation covers the tag and assets,
+   not the editable release notes or the installer downloaded separately.
 8. After these checks pass, delete the release variables:
 
    ```sh
    gh variable delete ENABLE_RELEASE_SIGNING --repo zzwong/rex-ox
    gh variable delete ENABLE_BINARY_DRAFTS --repo zzwong/rex-ox
-   gh variable delete LINUX_CANDIDATE_PUBLIC_REF --repo zzwong/rex-ox
    ```
 9. Move the amd64 and arm64 Debian upgrade baselines to the same
    published release in a separate pull request. Work on a branch whose
@@ -399,8 +394,8 @@ git diff --exit-code "$rehearsal_sha" "$sha" -- \
    ```
 
    After both checks pass, remove the scratch directory with
-   `rm -rf -- "$scratch"`. Run a new release rehearsal from a commit
-   with the updated pins, a newer workspace version and the required
+   `rm -rf -- "$scratch"`. The next release candidate needs a commit with
+   the updated pins, a newer workspace version and the required
    `CHANGELOG.md` section for that version.
 
 ### If draft creation fails
@@ -651,8 +646,8 @@ gh attestation verify "$package" --repo zzwong/rex-ox \
 
 The first checks the file against the immutable release's attestation.
 The second checks build provenance from **Linux release candidate** on
-the exact source ref and rejects rehearsal refs. Neither replaces the
-signed manifest check or authenticates the installer or release notes.
+the exact source ref. Neither replaces the signed manifest check or
+authenticates the installer or release notes.
 
 ## Update format compatibility
 
@@ -682,7 +677,7 @@ identity if its path changes. Keep these inputs in sync:
 
 Check both Debian upgrade baselines against the updated root.
 
-Run a full signed rehearsal on both native targets. Do not take
+Publish and test a release candidate on both native targets. Do not take
 replacement trust inputs from release assets.
 If you suspect a compromise, stop signing and installing, revoke affected
 access, and tell recipients which releases to avoid. Do not recover an

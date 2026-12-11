@@ -67,8 +67,10 @@ class GitHubReleaseAPI:
             raise ValueError("GitHub returned an invalid release response.") from None
 
     def create(self, plan):
+        # Read-back cannot see make_latest, so it checks prerelease. A stable draft keeps GitHub's default.
+        latest = {"make_latest": "false"} if plan.prerelease else {}
         body = json.dumps({"tag_name": plan.tag, "target_commitish": plan.commit, "name": plan.title,
-                           "body": plan.notes, "draft": True, "prerelease": False}).encode("utf-8")
+                           "body": plan.notes, "draft": True, "prerelease": plan.prerelease} | latest).encode("utf-8")
         with self.request("POST", API, f"/{RELEASES}", body=body, headers={"Content-Type": "application/json"}) as response:
             return self.read_json(response, 201)
 
@@ -109,7 +111,7 @@ def require_absent(api, tag):
 
 
 def require_draft(release, identifier, plan):
-    if not (release_id(release) == identifier and release.get("draft") is True and release.get("prerelease") is False
+    if not (release_id(release) == identifier and release.get("draft") is True and release.get("prerelease") is plan.prerelease
             and release.get("tag_name") == plan.tag and release.get("name") == plan.title and release.get("body") == plan.notes):
         raise ValueError("The release ID, draft or prerelease state, tag, title, or notes differ from the reviewed draft.")
 
@@ -124,10 +126,8 @@ def require_attachment(record, asset):
 
 
 def write_and_audit(api, plan, *, last_check, open_asset, hash_stream, record_id, confirm_source, report_success):
-    if plan.tag == "v1.0.0":
+    if plan.tag.startswith("v1.0.0"):
         raise ValueError("v1.0.0 is source only. Do not create a binary draft for this tag.")
-    if plan.mode != "release":
-        raise ValueError("Draft creation requires release mode.")
     creating, identifier = False, None
     try:
         with ExitStack() as stack:

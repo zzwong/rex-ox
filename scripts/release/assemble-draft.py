@@ -56,7 +56,7 @@ class Attachment:
 
 @dataclass(frozen=True)
 class Draft:
-    mode: str
+    prerelease: bool
     tag: str
     commit: str
     title: str
@@ -64,7 +64,7 @@ class Draft:
     assets: tuple[Attachment, ...]
 
 
-def notes(version, commit, x86_receipt, arm_receipt, changes):
+def notes(tag, version, commit, x86_receipt, arm_receipt, changes):
     # A change to package qualification must not silently change what the notes claim.
     install_checks = {
         "x86_64": ["debian-13-deb-fresh", "debian-13-deb-upgrade", "fedora-44-rpm", "ubuntu-24.04-deb-fresh",
@@ -85,8 +85,62 @@ def notes(version, commit, x86_receipt, arm_receipt, changes):
     deb_package = f"rex-ox_{version}-1_amd64.deb"
     arm_deb_package = f"rex-ox_{version}-1_arm64.deb"
     baseline_tag = receipt.load_pins("amd64")["tag"]
-    tag = f"v{version}"
     recipient_notes = RECIPIENT_VERIFICATION_NOTES.format(tag=tag)
+    details = f"""Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` is source only.
+
+## Packages and install checks
+
+| Package | Minimum client glibc | Checks passed on this build |
+|---|---|---|
+| x86-64 tarball | {x86_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 |
+| AArch64 tarball | {arm_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 and with a client cap at r20 |
+| Fedora x86-64 RPM | {x86_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
+| Fedora AArch64 RPM | {arm_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
+| amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
+| arm64 Debian package | {arm_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
+
+The glibc versions describe the client binaries. The RPM and Debian package managers also check system dependencies. The desktop checks use X11 in containers; they do not qualify Wayland or hardware rendering.
+
+## Verify before installing
+
+| Package | File (`PACKAGE`) | Signed manifest (`MANIFEST`) |
+|---|---|---|
+| x86-64 tarball | `{x86_tar}` | `{x86}` |
+| AArch64 tarball | `{arm_tar}` | `{arm}` |
+| Fedora x86-64 RPM | `{rpm}` | `{x86}` |
+| Fedora AArch64 RPM | `{arm_rpm}` | `{arm}` |
+| amd64 Debian package | `{deb_package}` | `{deb}` |
+| arm64 Debian package | `{arm_deb_package}` | `{arm_deb}` |
+
+{recipient_notes}
+
+### Check GitHub attestations (optional)
+
+For extra online checks with GitHub CLI 2.102.0 or later, replace `PACKAGE` with the downloaded package's path:
+
+```sh
+gh release verify-asset {tag} PACKAGE --repo {REPO}
+gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/{tag}
+```
+
+The first command checks that the file matches GitHub's release attestation for the exact tag. The second checks build provenance from the release workflow on that exact ref. Neither replaces the signed manifest check or authenticates the installer or release notes.
+"""
+    if tag != f"v{version}":
+        return f"""## Try this release candidate
+
+This prerelease is for testing. The one-line installer and **About Rex Ox** keep offering the latest stable release. Close `rex-gui` and `rex-tui`. In a private directory, download the installer from the `{tag}` tag and install the candidate per user, in empty test roots or over an existing tarball install, which it keeps for `--rollback`:
+
+```sh
+curl -q -fsS -o install.sh https://raw.githubusercontent.com/{REPO}/refs/tags/{tag}/scripts/install.sh && sh install.sh --tarball --version {tag}
+```
+
+The candidate reports the same version as its final release. Run `sh install.sh --rollback` with the same roots, or remove the candidate, before you install another candidate or the final release. The `.deb` and RPM below share the final release's version, so verify them if you like, but don't install them.
+
+## What's new
+
+{changes}
+
+{details}"""
     return f"""## Update
 
 Close `rex-gui` and `rex-tui`. In a private directory, download the installer from the `{tag}` tag and update your install to this release:
@@ -147,49 +201,11 @@ On Fedora 44 (AArch64):
 sudo dnf install ./{arm_rpm}
 ```
 
-Source commit: [`{commit}`](https://github.com/{REPO}/commit/{commit}). `v1.0.0` is source only.
-
-## Packages and install checks
-
-| Package | Minimum client glibc | Checks passed on this build |
-|---|---|---|
-| x86-64 tarball | {x86_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 |
-| AArch64 tarball | {arm_glibc} | Ubuntu 24.04 with Rex Server 1.0.1 at API r31 and with a client cap at r20 |
-| Fedora x86-64 RPM | {x86_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
-| Fedora AArch64 RPM | {arm_glibc} | Install, run with Rex Server 1.0.1, and remove on Fedora 44 |
-| amd64 Debian package | {x86_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
-| arm64 Debian package | {arm_glibc} | Fresh install and upgrade from the signed `{baseline_tag}` release on Ubuntu 24.04 and Debian 13; package regression checks on Ubuntu 24.04 |
-
-The glibc versions describe the client binaries. The RPM and Debian package managers also check system dependencies. The desktop checks use X11 in containers; they do not qualify Wayland or hardware rendering.
-
-## Verify before installing
-
-| Package | File (`PACKAGE`) | Signed manifest (`MANIFEST`) |
-|---|---|---|
-| x86-64 tarball | `{x86_tar}` | `{x86}` |
-| AArch64 tarball | `{arm_tar}` | `{arm}` |
-| Fedora x86-64 RPM | `{rpm}` | `{x86}` |
-| Fedora AArch64 RPM | `{arm_rpm}` | `{arm}` |
-| amd64 Debian package | `{deb_package}` | `{deb}` |
-| arm64 Debian package | `{arm_deb_package}` | `{arm_deb}` |
-
-{recipient_notes}
-
-### Check GitHub attestations (optional)
-
-For extra online checks with GitHub CLI 2.102.0 or later, replace `PACKAGE` with the downloaded package's path:
-
-```sh
-gh release verify-asset {tag} PACKAGE --repo {REPO}
-gh attestation verify PACKAGE --repo {REPO} --signer-workflow {REPO}/{WORKFLOW} --source-ref refs/tags/{tag}
-```
-
-The first command checks that the file matches GitHub's release attestation for the exact tag. The second checks build provenance from the release workflow on that ref and rejects rehearsal refs. Neither replaces the signed manifest check or authenticates the installer or release notes.
-"""
+{details}"""
 
 
 def assemble(scratch, env):
-    mode, tag, version, commit = source(env)
+    tag, version, commit = source(env)
     changes = release_changes(version, commit, env)
     downloads = scratch / "downloads"
     handoffs = packages.read_packages(downloads / "x86", downloads / "arm", scratch, env | {"PACKAGE_SHA": commit})
@@ -215,7 +231,7 @@ def assemble(scratch, env):
             with path.open("xb") as stream:
                 stream.write(content)
             assets.append(Attachment(path, len(content), proofs.digest(content)))
-    proofs.verify_set(mode, tag, version, commit, manifests, bundles, expected=env, scratch_parent=scratch)
+    proofs.verify_set(tag, version, commit, manifests, bundles, expected=env, scratch_parent=scratch)
 
     for source_receipt, *_ in handoffs:
         pairs, _ = receipt.handoff_limits(source_receipt, reading=True)
@@ -228,18 +244,18 @@ def assemble(scratch, env):
     for asset in assets:
         asset.path.chmod(0o400)
     x86, arm = (handoff[0] for handoff in handoffs)
-    return Draft(mode, tag, commit, f"Rex Ox v{version}", notes(version, commit, x86, arm, changes),
+    return Draft(tag != f"v{version}", tag, commit, f"Rex Ox {tag}", notes(tag, version, commit, x86, arm, changes),
                  tuple(sorted(assets, key=lambda asset: asset.name)))
 
 
 def source(env):
-    inputs = tuple(env[key] for key in ("MODE", "TAG", "VERSION", "SOURCE_SHA"))
+    inputs = tuple(env[key] for key in ("TAG", "VERSION", "SOURCE_SHA"))
     proofs.ref_for(*inputs)
     return inputs
 
 
 def admit(env, *, writing):
-    mode, tag, _, commit = source(env)
+    tag, _, commit = source(env)
     ref = f"refs/tags/{tag}"
     if (env.get("GITHUB_SERVER_URL") != "https://github.com" or env.get("GITHUB_REPOSITORY") != REPO
             or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or env.get("GITHUB_REF_TYPE") != "tag"
@@ -247,12 +263,10 @@ def admit(env, *, writing):
             or env.get("GITHUB_SHA") != commit or env.get("GITHUB_WORKFLOW_SHA") != commit
             or env.get("GITHUB_WORKFLOW_REF") != f"{REPO}/{WORKFLOW}@{ref}"):
         raise ValueError("Use the release workflow from the admitted protected tag in zzwong/rex-ox.")
-    if env.get("CLEARED_SOURCE") != f"{ref}@{commit}":
-        raise ValueError("Set LINUX_CANDIDATE_PUBLIC_REF only after reviewing privacy and redistribution for this tag and commit.")
     fields(env, ("CI_RUN", "CI_ATTEMPT"), POSITIVE)
     artifact_bindings(env, signed=True)
     if writing:
-        if (mode != "release" or env.get("GITHUB_JOB") != "draft" or env.get("ENABLE_BINARY_DRAFTS") != "true"
+        if (env.get("GITHUB_JOB") != "draft" or env.get("ENABLE_BINARY_DRAFTS") != "true"
                 or env.get("PROOF_ATTEMPT") != env["GITHUB_RUN_ATTEMPT"]):
             raise ValueError("Draft creation requires ENABLE_BINARY_DRAFTS=true and a signed release inventory from this attempt.")
         fields(env, ("REVIEW_SHA",), DIGEST)
@@ -261,7 +275,7 @@ def admit(env, *, writing):
 def check_run(env, *, writing):
     repo_id = current_attempt(env, writing=writing)
     check_artifacts(env, signed=True, repo_id=repo_id)
-    if env["MODE"] == "release" and env.get("ENABLE_BINARY_DRAFTS") == "true":
+    if env.get("ENABLE_BINARY_DRAFTS") == "true":
         return draft_environment(env, writing=writing)
     return ""
 
@@ -270,7 +284,7 @@ def review_digest(plan, env, environment):
     inputs = artifact_bindings(env, signed=True)
     run = [env[key] for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "CI_RUN", "CI_ATTEMPT")]
     inventory = [(item.name, item.size, item.digest) for item in plan.assets]
-    content = [plan.mode, plan.tag, plan.commit, plan.title, plan.notes, inventory, run, inputs, environment]
+    content = [plan.prerelease, plan.tag, plan.commit, plan.title, plan.notes, inventory, run, inputs, environment]
     return proofs.digest(json.dumps(content, sort_keys=True).encode("utf-8"))
 
 
@@ -281,13 +295,10 @@ def summary(plan, env, review, *, url=None):
                   "Before using **Publish release**, confirm that release immutability is still enabled, review the notes, "
                   "and recheck the live tag and attachment digests. After publishing, confirm `.immutable` is `true` "
                   "and run `gh release verify` for the exact tag.\n", file=stream)
-        elif plan.mode == "rehearse":
-            print("## Rehearsal: proposed release draft\n\nNo release or draft was created. "
-                  "The proposed notes describe the version, but these proofs authenticate the rehearsal tag only.\n", file=stream)
         else:
             print("## Verified release inventory\n\nNo release or draft was created. Review this exact run attempt, "
                   "the attachment digests, and the notes. Draft approval, when enabled, permits one new unpublished draft.\n", file=stream)
-        print(f"Source: `{plan.tag}` at `{plan.commit}`. Build run {env['GITHUB_RUN_ID']}, attempt {env['GITHUB_RUN_ATTEMPT']}. "
+        print(f"Source: `{plan.tag}`{' (prerelease)' if plan.prerelease else ''} at `{plan.commit}`. Build run {env['GITHUB_RUN_ID']}, attempt {env['GITHUB_RUN_ATTEMPT']}. "
               f"Tag CI run {env['CI_RUN']}, attempt {env['CI_ATTEMPT']}. Review SHA-256: `{review}`.\n", file=stream)
         print("| Handoff | Artifact ID | Archive SHA-256 |\n|---|---:|---|", file=stream)
         for label, (identifier, digest, _) in artifact_bindings(env, signed=True).items():

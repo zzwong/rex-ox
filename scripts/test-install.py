@@ -768,6 +768,8 @@ class InstallTests(unittest.TestCase):
             with self.subTest(os_id=os_id):
                 self.run_installer(tag=RC_TAG, os_id=os_id, error=f"sh install.sh --tarball --version {RC_TAG}")
                 self.assertEqual(self.events, [])
+        self.run_installer("--tarball", tag="v1.0.0-rc.1", error="v1.0.0 is source only")
+        self.assertEqual(self.events, [])
         self.routes[f"{REPO}/releases/latest"] = (302, f"{REPO}/releases/tag/{RC_TAG}")
         self.run_installer("--tarball", tag=None, error="Choose an exact tag (vX.Y.Z).")
         self.assertEqual(self.requests, [f"{REPO}/releases/latest"])

@@ -131,7 +131,7 @@ build_deb() {
 
 dry_run=false
 if [[ -v HOSTED_RELEASE_DRY_RUN ]]; then
-    [[ $HOSTED_RELEASE_DRY_RUN == true && -z ${MODE:-} && -z ${TAG:-} &&
+    [[ $HOSTED_RELEASE_DRY_RUN == true && -z ${TAG:-} &&
         ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REF_TYPE:-} == branch &&
         ${GITHUB_REF:-} == refs/heads/?* && ${PACKAGE_SHA:-} =~ ^[0-9a-f]{40}$ &&
         $PACKAGE_SHA == "${GITHUB_SHA:-}" ]] ||

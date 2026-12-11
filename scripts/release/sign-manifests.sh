@@ -12,9 +12,8 @@ check_environment() {
     local environment pattern config id reviewer repo=repos/zzwong/rex-ox
     case $1 in
         release) environment=release-sign pattern='v*' ;;
-        rehearse) environment=rehearsal-sign pattern='rehearsal-linux-*' ;;
         draft) environment=release-draft pattern='v*' ;;
-        *) refuse 'Choose rehearse, release, or draft.' ;;
+        *) refuse 'Choose release or draft.' ;;
     esac
     # A named environment alone is not an approval gate. GitHub can create
     # a missing one with no protection rules when the deployment starts.
@@ -54,10 +53,10 @@ if [[ $# == 2 && $1 == environment || $# == 3 && $1 == environment && $2 == draf
     exit
 fi
 [[ $# == 1 && $1 == preflight || $# == 2 && ( $1 == sign || $1 == verify ) ]] ||
-    refuse 'Usage: sign-manifests.sh environment MODE | preflight | sign PRIVATE_DIR | verify PRIVATE_DIR'
+    refuse 'Usage: sign-manifests.sh environment release|draft | preflight | sign PRIVATE_DIR | verify PRIVATE_DIR'
 
 admit() {
-    local number='(0|[1-9][0-9]{0,9})' positive='^[1-9][0-9]{0,19}$' digest
+    local number='(0|[1-9][0-9]{0,9})' positive='^[1-9][0-9]{0,19}$' digest rc
     [[ ${GITHUB_SERVER_URL:-} == https://github.com && ${GITHUB_REPOSITORY:-} == zzwong/rex-ox &&
        ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REF_TYPE:-} == tag &&
        ${GITHUB_REF_PROTECTED:-} == true ]] || refuse 'Use a protected tag dispatch in zzwong/rex-ox.'
@@ -66,15 +65,10 @@ admit() {
        ${GITHUB_REF:-} == "refs/tags/${TAG:-}" &&
        ${GITHUB_WORKFLOW_REF:-} == "zzwong/rex-ox/.github/workflows/release-linux.yml@$GITHUB_REF" ]] ||
         refuse 'The tag, workflow and source must match the admitted commit.'
-    case ${MODE:-} in
-        release) [[ ${ENABLE_RELEASE_SIGNING:-} == true && $TAG == "v$VERSION" && $TAG != v1.0.0 ]] ||
-            refuse 'Release signing requires ENABLE_RELEASE_SIGNING=true and the exact version tag other than v1.0.0.' ;;
-        rehearse) [[ ${ENABLE_REHEARSAL_SIGNING:-} == true && $TAG =~ ^rehearsal-linux-[0-9]{1,64}$ ]] ||
-            refuse 'Rehearsal signing requires ENABLE_REHEARSAL_SIGNING=true and a rehearsal-linux-<digits> tag.' ;;
-        *) refuse 'Choose rehearse or release.' ;;
-    esac
-    [[ ${CLEARED_SOURCE:-} == "$GITHUB_REF@$SOURCE_SHA" ]] ||
-        refuse 'Review redistribution and privacy for this tag and commit before setting LINUX_CANDIDATE_PUBLIC_REF.'
+    rc=${TAG#"v$VERSION"}
+    [[ ${ENABLE_RELEASE_SIGNING:-} == true && $TAG == "v$VERSION$rc" && $rc =~ ^(-rc\.[1-9][0-9]{0,2})?$ &&
+       $TAG != v1.0.0* ]] ||
+        refuse 'Signing requires ENABLE_RELEASE_SIGNING=true and the version tag or a candidate tag, other than v1.0.0.'
     [[ ${GITHUB_RUN_ID:-} =~ $positive && ${GITHUB_RUN_ATTEMPT:-} =~ $positive &&
        ${CI_RUN:-} =~ $positive && ${CI_ATTEMPT:-} =~ $positive && ${MANIFEST_ID:-} =~ $positive &&
        ${SOURCE_ATTEMPT:-} == "$GITHUB_RUN_ATTEMPT" ]] ||
@@ -117,7 +111,7 @@ check_manifest_artifact() {
 recheck_source_and_ci() {
     # Use the original admission checks so changes on GitHub cannot be hidden
     # by an older checkout or a successful job carried over from another attempt.
-    GITHUB_OUTPUT=/dev/null bash "$scripts/approved-source.sh" "$MODE" "$SOURCE_SHA"
+    GITHUB_OUTPUT=/dev/null bash "$scripts/approved-source.sh" "$SOURCE_SHA"
     GITHUB_OUTPUT=/dev/null GITHUB_STEP_SUMMARY=/dev/null \
         bash "$scripts/require-tag-ci.sh" "$TAG" "$SOURCE_SHA" "$CI_RUN" "$CI_ATTEMPT"
     current_attempt
@@ -132,7 +126,7 @@ unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 case $1 in
     preflight)
         current_attempt
-        check_environment "$MODE" approved
+        check_environment release approved
         check_manifest_artifact
         scratch=$(mktemp -d -- "$RUNNER_TEMP/release-sign.XXXXXXXX")
         printf 'scratch=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
@@ -146,7 +140,7 @@ case $1 in
             cosign=$(type -P cosign) || refuse 'Install Cosign 3.1.6 on PATH before signing.'
             cosign=$(realpath -- "$cosign")
             recheck_source_and_ci
-            check_environment "$MODE" approved
+            check_environment release approved
             check_manifest_artifact
             names=$(/usr/bin/python3 -I -B "$scripts/check-proofs.py" stage "$scratch")
             mapfile -t documents <<< "$names"

@@ -94,7 +94,7 @@ guest state.
 
 Use this manual matrix to check packages built with the candidate
 wrapper against the Rex preview and snapshot fixtures. It is separate
-from the candidate rehearsal.
+from the **Linux package preview** qualification above.
 
 Build and smoke-test two different versions of the x86-64 release tarball in
 Ubuntu 24.04 using `scripts/build-cache.sh run -- scripts/package-linux.sh

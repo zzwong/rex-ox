@@ -58,13 +58,12 @@ def signing_config():
     return data
 
 
-def ref_for(mode, tag, version, sha):
+def ref_for(tag, version, sha):
     if (not re.fullmatch(VERSION, version) or max(map(len, version.split("."))) > 10
             or not re.fullmatch(COMMIT, sha)):
         raise ValueError("Use a canonical workspace version and a full lowercase source SHA.")
-    if not ((mode == "rehearse" and re.fullmatch(r"rehearsal-linux-[0-9]{1,64}", tag))
-            or (mode == "release" and tag == f"v{version}" and tag != "v1.0.0")):
-        raise ValueError("Use a rehearsal-linux-<digits> tag in rehearse mode, or the exact workspace version tag (other than v1.0.0) in release mode.")
+    if not re.fullmatch(rf"v{re.escape(version)}(?:-rc\.[1-9][0-9]{{0,2}})?", tag) or tag.startswith("v1.0.0"):
+        raise ValueError("Use the workspace version tag vX.Y.Z or a candidate tag vX.Y.Z-rc.N, other than v1.0.0.")
     return f"refs/tags/{tag}"
 
 
@@ -97,7 +96,7 @@ def require_deb_bindings(manifests):
 
 
 def _run_source(env):
-    source = tuple(env[name] for name in ("MODE", "TAG", "VERSION", "SOURCE_SHA"))
+    source = tuple(env[name] for name in ("TAG", "VERSION", "SOURCE_SHA"))
     ref_for(*source)
     return source
 
@@ -131,7 +130,7 @@ def restore_documents(download, expected, envelope_digest, *, member_limit, labe
 
 def stage(scratch, env):
     root, config = trusted_root(), signing_config()
-    _, _, version, sha = _run_source(env)
+    _, version, sha = _run_source(env)
     expected = documents(version)
     contents = restore_documents(scratch / "download", {name for name, _ in expected.values()},
                                  env["MANIFEST_DIGEST"], member_limit=MAX_BYTES, label="manifest")
@@ -157,8 +156,8 @@ def proof_name(name):
     return name + ".sigstore.json"
 
 
-def verify_set(mode, tag, version, sha, manifests, proofs, *, expected=None, scratch_parent=SNAPSHOT_BASE):
-    ref_for(mode, tag, version, sha)
+def verify_set(tag, version, sha, manifests, proofs, *, expected=None, scratch_parent=SNAPSHOT_BASE):
+    ref_for(tag, version, sha)
     records = documents(version)
     names = {name for name, _ in records.values()}
     proof_names = {proof_name(name) for name in names}
@@ -220,23 +219,13 @@ def publish(scratch, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    verify = commands.add_parser("verify", help="verify the four local proofs offline with Cosign and the committed Sigstore root")
-    verify.add_argument("mode", choices=("rehearse", "release"))
-    verify.add_argument("tag", help="independently supplied exact tag")
-    verify.add_argument("version", help="independently supplied workspace version")
-    verify.add_argument("sha", help="independently supplied full source commit")
-    verify.add_argument("manifests", type=Path, help="directory with the four manifests only")
-    verify.add_argument("proofs", type=Path, help="directory with the four matching bundles only")
     for name, help_text in (("stage", "check the unsigned artifact before signing"),
                             ("publish", "verify and stage the proofs for upload")):
         command = commands.add_parser(name, help=help_text)
         command.add_argument("scratch", type=Path, help="private signing directory from this workflow job")
     args = parser.parse_args()
     try:
-        if args.command == "verify":
-            for name, data, _ in verify_set(args.mode, args.tag, args.version, args.sha, args.manifests, args.proofs).values():
-                print(f"{digest(data)}  {name}")
-        elif args.command == "stage":
+        if args.command == "stage":
             print(*stage(args.scratch, os.environ), sep="\n")
         else:
             publish(args.scratch, os.environ)
