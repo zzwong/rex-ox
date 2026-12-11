@@ -352,7 +352,7 @@ Rex server. The default `scripts/check.sh` does not run this suite.
 
 ### Check the copy you opened
 
-Open **About Rex Ox** and look under **How to update**. The app checks the
+Open **About Rex Ox** and look at its update card. The app checks the
 copy you opened, even if your shell finds a different copy first. Opening
 this window does not start a release check or change the install. On a
 tarball install made with the one-line installer, About can install the

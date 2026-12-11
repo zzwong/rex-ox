@@ -75,7 +75,7 @@ impl RunningCopy {
         }
     }
 
-    /// The advice under **How to update**. Empty where the window's own
+    /// The advice About's update card shows. Empty where the window's own
     /// buttons are the next step.
     pub(crate) fn guidance(&self) -> &'static str {
         match self {

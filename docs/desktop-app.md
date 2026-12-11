@@ -114,10 +114,13 @@ Rex Ox saves this setting. It does not affect the separate manual flow in
 
 ## Update from About Rex Ox
 
-**About Rex Ox** shows how to update the copy you opened under **How to
-update**. On a tarball install made with the one-line installer, it runs the
-installer for you. Rex Ox reads the install's bin and data directories from
-the installer's records, not from its own environment.
+**About Rex Ox** shows the version you opened and the Rex Server version.
+**Copy Version Info** adds the commit and the API revisions. Below them, a
+card shows how to update the copy you opened, with the next step as a
+button at its right. Its last line names the install method. On a tarball
+install made with the one-line installer, About runs the installer for
+you. Rex Ox reads the install's bin and data directories from the
+installer's records, not from its own environment.
 
 1. Choose **Check for updates**. If a newer release is out, About shows the
    running and offered versions and **Install update**.
@@ -125,10 +128,12 @@ the installer's records, not from its own environment.
    into it with `--update` for this install. About shows "Downloading
    version", then "Installing version". The installer checks the release
    as it does in a terminal and switches only as its last step. It checks
-   the release's signature when `cosign` is installed, and About says when
-   it wasn't checked.
+   the release's signature when `cosign` is installed. When it wasn't
+   checked, the card's last line says "Signature not checked".
 3. Choose **Restart Rex Ox**, then **Restart now**, or choose **Later** to
-   keep working. Your sessions and a running `rex-tui` stay open.
+   keep working. Your sessions and a running `rex-tui` stay open. If
+   **Restart Rex Ox** is unavailable, the line under it says why, for
+   example while other Rex Ox windows are open.
 
 When the installer has recorded the release it replaced, About also offers
 **Use previous version**. It runs `install.sh --rollback` from the copy

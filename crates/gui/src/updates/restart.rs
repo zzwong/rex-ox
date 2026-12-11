@@ -71,23 +71,53 @@ impl Restart {
     }
 }
 
-pub(crate) fn blocked(cx: &App) -> Option<&'static str> {
+/// Why **Restart Rex Ox** can't run now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Blocked {
+    /// This process can't start the copy that replaces it.
+    Unmanaged,
+    OtherWindows,
+    Transfers,
+}
+
+impl Blocked {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Unmanaged => "Close Rex Ox and open it the way you started it to use the installed version.",
+            Self::OtherWindows => {
+                "Close your other Rex Ox windows before restarting, or reopen the app yourself later."
+            }
+            Self::Transfers => "Wait for transfers to finish before restarting Rex Ox.",
+        }
+    }
+
+    /// The reason in a few words, to fit under the button it disables.
+    pub(crate) fn brief(self) -> &'static str {
+        match self {
+            Self::Unmanaged => "Reopen Rex Ox to use it",
+            Self::OtherWindows => "Close other windows first",
+            Self::Transfers => "Wait for transfers to finish",
+        }
+    }
+}
+
+pub(crate) fn blocked(cx: &App) -> Option<Blocked> {
     if !cx.try_global::<RestartContext>().is_some_and(|context| context.allowed) {
-        return Some("Close Rex Ox and open it the way you started it to use the installed version.");
+        return Some(Blocked::Unmanaged);
     }
     let workspaces = crate::workspace::workspace_windows(cx);
     if workspaces.len() != 1 || cx.windows().len() > 2 {
-        return Some("Close your other Rex Ox windows before restarting, or reopen the app yourself later.");
+        return Some(Blocked::OtherWindows);
     }
     if workspaces[0].read(cx).is_ok_and(|ws| ws.restart_blocked_by_transfer(cx)) {
-        return Some("Wait for transfers to finish before restarting Rex Ox.");
+        return Some(Blocked::Transfers);
     }
     None
 }
 
 pub(crate) fn start(tarball: &Tarball, cx: &mut App) -> Result<(), &'static str> {
-    if let Some(reason) = blocked(cx) {
-        return Err(reason);
+    if let Some(blocked) = blocked(cx) {
+        return Err(blocked.reason());
     }
     const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
     let restart = cx.global::<RestartContext>().gate.clone();

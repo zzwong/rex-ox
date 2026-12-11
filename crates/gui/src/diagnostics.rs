@@ -95,17 +95,6 @@ impl Report {
         format!("{}, API {}", self.app_version, offered_api_range())
     }
 
-    /// The server's version and API revision, as the Developer card and the
-    /// About window show them.
-    pub fn server_info(&self) -> String {
-        match &self.server {
-            Some(s) => format!("{} (API r{})", s.rex_version, s.api_revision),
-            // The About window puts "Rex Server" in front of it.
-            None if self.connected => "unknown".to_owned(),
-            None => "not connected".to_owned(),
-        }
-    }
-
     /// What this window runs, without the API range: a copy's toast names it
     /// beside the server's version, which the API range would crowd out.
     pub fn version_only(&self) -> &str {
@@ -115,12 +104,16 @@ impl Report {
     /// The line under a copy toast: the versions of this window and of the
     /// server it is connected to.
     pub fn copy_summary(&self) -> String {
-        let server = match &self.server {
-            Some(s) => s.rex_version.as_str(),
+        format!("rex-gui {}, Rex Server {}", self.version_only(), self.server_version())
+    }
+
+    /// The server's version without its API revision, as About heads it.
+    pub fn server_version(&self) -> &str {
+        match &self.server {
+            Some(s) => &s.rex_version,
             None if self.connected => "unknown",
             None => "not connected",
-        };
-        format!("rex-gui {}, Rex Server {server}", self.version_only())
+        }
     }
 
     pub fn version_info(&self) -> String {
@@ -313,15 +306,15 @@ mod tests {
         let mut r = report(Some(version()));
         r.app_version = "0.1.3 (ed2312c)".to_owned();
         assert_eq!(r.copy_summary(), "rex-gui 0.1.3, Rex Server 0.1.0-snapshot.2683");
-        assert_eq!(r.server_info(), "0.1.0-snapshot.2683 (API r25)");
+        assert_eq!(r.server_version(), "0.1.0-snapshot.2683");
 
         let mut waiting = report(None);
         waiting.app_version = "0.1.3 (ed2312c)".to_owned();
         assert_eq!(waiting.copy_summary(), "rex-gui 0.1.3, Rex Server unknown");
-        assert_eq!(waiting.server_info(), "unknown");
+        assert_eq!(waiting.server_version(), "unknown");
         waiting.connected = false;
         assert_eq!(waiting.copy_summary(), "rex-gui 0.1.3, Rex Server not connected");
-        assert_eq!(waiting.server_info(), "not connected");
+        assert_eq!(waiting.server_version(), "not connected");
     }
 
     /// The commit, which `app_version` carries in brackets, is left out of

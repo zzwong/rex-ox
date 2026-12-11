@@ -20,8 +20,6 @@ type Delivery = Box<dyn FnOnce(Ended, RunningCopy) + Send>;
 
 const BUSY: &str = "Rex Ox is already changing the installed version. Wait for it to finish.";
 const UNSTARTED: &str = "Couldn't start the installer. Nothing was switched.";
-const UNSIGNED: &str =
-    "Rex Ox didn't check the release signature because cosign isn't on the PATH it was started with.";
 
 struct Owner(Entity<Writer>);
 impl Global for Owner {}
@@ -60,6 +58,11 @@ pub(crate) struct Finished {
     pub(crate) refresh_required: bool,
     /// The terminal command for an update the built-in installer refused.
     pub(crate) command: Option<String>,
+    /// The job didn't do what it was asked, or can't tell whether it did.
+    pub(crate) failed: bool,
+    /// The installer switched to a release without checking its signature,
+    /// because `cosign` was not on the `PATH`.
+    pub(crate) unsigned: bool,
 }
 
 impl Running {
@@ -242,6 +245,8 @@ impl Writer {
             self.selected = Some((tarball.selected.clone(), version.clone()));
         }
         let (message, refresh_required) = result_line(request, &ended, &copy);
+        let failed = matches!(ended, Ended::Refused(_) | Ended::Unstarted | Ended::Unknown);
+        let unsigned = matches!(ended, Ended::Done { unchanged: false, unsigned: true, .. });
         // A later release can change what the installer expects. The current
         // installer from the project site may still take the update.
         let command = matches!((request, &ended), (Request::Update, Ended::Refused(_)))
@@ -252,15 +257,21 @@ impl Writer {
                 super::notice::settled(version, cx);
             }
             if !crate::about::is_open(cx) {
-                let failed = matches!(ended, Ended::Refused(_) | Ended::Unstarted | Ended::Unknown);
                 let text = unattended_line(&ended);
                 cx.defer(move |cx| tell_a_workspace(text, failed, cx));
             }
         }
         cx.refresh_windows();
         self.serial += 1;
-        self.finished =
-            Some(Finished { serial: self.serial, copy: Arc::new(copy), message, refresh_required, command });
+        self.finished = Some(Finished {
+            serial: self.serial,
+            copy: Arc::new(copy),
+            message,
+            refresh_required,
+            command,
+            failed,
+            unsigned,
+        });
         cx.notify();
     }
 }
@@ -299,8 +310,7 @@ fn result_line(request: Request, ended: &Ended, after: &RunningCopy) -> (String,
             );
         }
     };
-    let unsigned = matches!(ended, Ended::Done { unchanged: false, unsigned: true, .. }).then_some(UNSIGNED);
-    ([line.as_str()].into_iter().chain(unsigned).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" "), false)
+    (line, false)
 }
 
 /// What a workspace says when an install ends with About Rex Ox closed.
