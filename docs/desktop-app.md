@@ -1312,13 +1312,16 @@ program's loopback address on the host and opens the sign-in link unchanged.
 The forward is listed in **Forward Port…**, where you can stop it. Five
 seconds after the first connection that sent data has ended, it stops
 listening, and it closes once its connections finish. Without a callback, it
-closes after 10 minutes. Another request for the same port restarts the 10
-minutes, or replaces the forward when the program now listens on another
-address. If the port is already in use on this computer, including on `::1`
-for a `localhost` redirect, `rex-gui` shows an error and does not open the
-link. Ports below 1024 and programs that listen on a non-loopback address
-are refused. Without a listening program, or on a server reached through a
-Unix socket, the link opens as it does for other links, with no forward.
+closes after 10 minutes. A second approved request reuses the forward only
+if it is still accepting connections and the bind address and the program's
+address match. Reuse restarts the 10 minutes. Otherwise, `rex-gui` replaces
+the forward. If the port is already in use on this computer, including on
+`::1` for a `localhost` redirect, even when the request would reuse a
+forward, `rex-gui` shows an error and does not open the link. Ports below
+1024 and programs that listen on a non-loopback address are refused. Without
+a listener reported by `rex open`, or without a matching loopback redirect
+in the link's query, `rex-gui` handles the link as before. It does not start
+a sign-in forward. The same holds on a server reached through a Unix socket.
 
 While the forward is open, the page the link opens can send requests to that
 port, and they reach the program on the host. `rex-tui` does not start

@@ -255,7 +255,12 @@ struct Setup {
     job: Job,
     prepared: Option<tunnel::PreparedOpen>,
     replaced: Option<String>,
+    /// Keeps a reused sign-in forward from closing until the request ends.
+    hold: Option<tunnel::SignInHold>,
 }
+
+/// A job, the forward it replaces and, for a reuse, the hold on it.
+type Chosen = (Job, Option<String>, Option<tunnel::SignInHold>);
 
 enum SetupError {
     Stale,
@@ -508,7 +513,7 @@ impl OpenSource {
                 .flatten()
                 .ok_or(SetupError::Stale)?
         };
-        let (mut job, mut replaced) = choose(cx, job)?;
+        let (mut job, mut replaced, mut hold) = choose(cx, job)?;
         // A sign-in forward to a different target on the same port must
         // give the port up before its replacement can listen there.
         if let (Job::SignIn { port, .. }, Some(block)) = (&job, &replaced) {
@@ -538,9 +543,15 @@ impl OpenSource {
                 .map_err(SetupError::Failed)?,
             );
             // A block can close while discovery is in flight.
-            (job, replaced) = choose(cx, job)?;
+            (job, replaced, hold) = choose(cx, job)?;
         }
-        Ok(Setup { job, prepared, replaced })
+        // The reused forward's limit restarts now, so it can't run out while
+        // the server takes the reply.
+        if let (Some(_), Job::Reuse { block, .. }) = (&hold, &job) {
+            let epoch = self.epoch;
+            this.update(cx, |ws, cx| ws.renew_sign_in(epoch, block, cx)).map_err(|_| SetupError::Stale)?;
+        }
+        Ok(Setup { job, prepared, replaced, hold })
     }
 
     async fn prepare(
@@ -681,7 +692,7 @@ impl Workspace {
                         return Err(SetupError::Stale);
                     }
                     drop(attach);
-                    let Setup { job, prepared, replaced } = source.setup(job, &rt, &this, cx, permitted).await?;
+                    let Setup { job, prepared, replaced, .. } = source.setup(job, &rt, &this, cx, permitted).await?;
                     let ready =
                         source.prepare(job, prepared, &rt, &this, cx, permitted).await.map_err(SetupError::Failed)?;
                     Ok((ready, replaced))
@@ -824,7 +835,8 @@ impl Workspace {
             // request can choose a slot.
             let _start = if job.forwards() { Some(gate.lock().await) } else { None };
             let permitted = |ws: &Workspace| open.permitted(ws, grant.as_ref());
-            let Setup { job, prepared, replaced } = match open.source.setup(job, &rt, &this, cx, permitted).await {
+            let Setup { job, prepared, replaced, hold } = match open.source.setup(job, &rt, &this, cx, permitted).await
+            {
                 Ok(setup) => setup,
                 Err(error) => {
                     let (refusal, reason) = match error {
@@ -911,11 +923,6 @@ impl Workspace {
                     // the new one; retiring it any earlier closed a working
                     // endpoint whenever discovery, the tunnel or the reply failed.
                     ws.retire_replaced_forward(open.source.epoch, replaced.as_deref());
-                    if let Ready::Reused(_, block) = &target
-                        && provisional.as_deref() != Some(block.as_str())
-                    {
-                        ws.renew_sign_in(open.source.epoch, block, cx);
-                    }
                     ws.finish_open(target, cx);
                 } else if let Some(block) = provisional
                     && let Some(i) = ws.forwards.iter().position(|f| f.tunnel.block == block)
@@ -923,6 +930,8 @@ impl Workspace {
                     tunnel = Some(ws.forwards.remove(i).tunnel);
                 }
             });
+            // The browser has the link now, so its callback may close the forward.
+            drop(hold);
             if let Some(Ready::Forwarded(_, forward)) = ready {
                 tunnel = Some(forward.tunnel);
             }
@@ -1016,40 +1025,48 @@ impl Workspace {
         }
     }
 
-    /// Identifies a replacement without ending it before the new forward is committed.
-    fn choose_open_forward(&self, job: Job) -> Result<(Job, Option<String>), SetupError> {
+    /// Identifies a replacement without ending it before the new forward is
+    /// committed. A reused sign-in forward comes with a hold on it.
+    fn choose_open_forward(&self, job: Job) -> Result<Chosen, SetupError> {
         let key = match &job {
             Job::Forward { host, port, .. } => OpenKey::Link(host, *port),
             Job::SignIn { port, .. } => OpenKey::SignIn(*port),
-            _ => return Ok((job, None)),
+            _ => return Ok((job, None, None)),
         };
         let replaced = match self.open_forward_slot(key) {
             OpenSlot::Reuse(i) => {
                 let f = &self.forwards[i];
                 let open = f.open.as_ref().expect("the reuse slot belongs to an automatic forward");
                 let block = f.tunnel.block.clone();
+                if let Job::SignIn { target, port, bind, also, .. } = &job {
+                    let same = *target == open.host
+                        && matches!(open.kind, OpenKind::SignIn { bind: held, .. } if held == *bind);
+                    // A `localhost` redirect may reach the other loopback
+                    // family, which this forward doesn't hold.
+                    if same && let Some(also) = also {
+                        tunnel::ensure_free(*also, *port).map_err(SetupError::Failed)?;
+                    }
+                    // A forward to another target, or one that has begun to
+                    // close after its callback, gives the port to a new one.
+                    let Some(hold) = same.then(|| f.tunnel.hold_open()).flatten() else {
+                        return Ok((job, Some(block), None));
+                    };
+                    let Job::SignIn { url, .. } = job else { unreachable!() };
+                    return Ok((Job::Reuse { url, block }, None, Some(hold)));
+                }
                 let url = match (job, &open.kind) {
                     (Job::Forward { url, .. }, OpenKind::Link { name }) => {
                         forwarded_url(url, name, f.tunnel.local.port()).map_err(SetupError::Failed)?
                     }
-                    (Job::SignIn { url, target, bind, .. }, OpenKind::SignIn { bind: held, .. })
-                        if (target.as_str(), bind) == (open.host.as_str(), *held) && !f.tunnel.is_closing() =>
-                    {
-                        url
-                    }
-                    // The program listens elsewhere now, or the forward has
-                    // served its callback and is giving up the port, so the
-                    // port gets a new forward.
-                    (job @ Job::SignIn { .. }, OpenKind::SignIn { .. }) => return Ok((job, Some(block))),
                     _ => unreachable!("a slot is reused only by a forward of its own kind"),
                 };
-                return Ok((Job::Reuse { url, block }, None));
+                return Ok((Job::Reuse { url, block }, None, None));
             }
             OpenSlot::Create => None,
             OpenSlot::Replace(i) => Some(self.forwards[i].tunnel.block.clone()),
             OpenSlot::Full => return Err(SetupError::Full),
         };
-        Ok((job, replaced))
+        Ok((job, replaced, None))
     }
 
     fn plan_open(&self, payload: &Value, local: bool) -> Result<(Job, Approval), remote::Refusal> {

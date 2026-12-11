@@ -769,7 +769,12 @@ impl Fixture<'_> {
     }
 
     fn open_sign_in_with(&mut self, port: u16, forward: Value, uid: u32) -> String {
-        let url = SIGN_IN.replace("{port}", &port.to_string());
+        self.open_sign_in_via("localhost", port, forward, uid)
+    }
+
+    /// Opens a sign-in link whose redirect names `redirect_host`.
+    fn open_sign_in_via(&mut self, redirect_host: &str, port: u16, forward: Value, uid: u32) -> String {
+        let url = SIGN_IN.replace("localhost", redirect_host).replace("{port}", &port.to_string());
         let principal = json!({"kind": "peer", "transport": "unix", "uid": uid});
         let mut payload = open_payload(&url, 10_000, principal);
         payload["args"]["forward"] = forward;
@@ -1015,11 +1020,10 @@ fn a_sign_in_forward_closes_itself_after_the_callback() {
 
         let data = f.data_listener(data);
         f.callback(&data, port);
-        let served = std::time::Instant::now();
 
-        // The forward closes on its own once its grace period has passed.
+        // The forward closes on its own once its grace period has passed;
+        // `rex_core::tunnel`'s tests check the grace period itself.
         let close = f.next(SIGN_IN_GRACE + Duration::from_secs(3)).expect("the forward closed");
-        assert!(served.elapsed() >= SIGN_IN_GRACE, "the forward stayed open for its grace period");
         assert_eq!(close["method"], "block.close");
         assert_eq!(close["payload"], json!({"block_id": DIAL, "session_id": "fixture"}));
         f.answer(&close, Value::Null);
@@ -1086,5 +1090,69 @@ fn a_sign_in_forward_that_served_its_callback_is_replaced_not_reused() {
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err(), "the new forward listens on the port");
         let _ = hold.send(());
         assert_eq!(f.rt.block_on(page).unwrap(), b"GET /done HTTP/1.1\r\n\r\n");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_reused_sign_in_forward_stays_open_while_its_reply_is_pending() {
+    let data = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    data.set_nonblocking(true).unwrap();
+    let address = format!("http://{}", data.local_addr().unwrap());
+    fixture("a_reused_sign_in_forward_stays_open_while_its_reply_is_pending", &address, move |f| {
+        let port = free_port();
+        let url = f.open_sign_in(port);
+        f.approve_sign_in();
+        f.start_sign_in(port, "127.0.0.1", DIAL);
+        assert_eq!(f.wait_for_open().as_str(), url);
+        let data = f.data_listener(data);
+
+        // While the server takes the reuse's reply, the first sign-in's
+        // callback arrives and the first request's limit runs out.
+        f.app.advance_clock(Duration::from_secs(9 * 60));
+        f.open_sign_in(port);
+        f.approve_sign_in();
+        let reply = f.reply(true);
+        f.callback(&data, port);
+        f.app.advance_clock(Duration::from_secs(2 * 60));
+        std::thread::sleep(SIGN_IN_GRACE * 3);
+        f.answer(&reply, Value::Null);
+        assert_eq!(f.wait_for_handoff(1).as_str(), url);
+        f.quiet(2, 1);
+        f.update(|ws, _, _| assert!(!ws.forwards[0].tunnel.is_closing(), "the reused forward still accepts"));
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err(), "the port still listens");
+
+        // The callback for the request that reused it closes the forward.
+        f.callback(&data, port);
+        let close = f.next(SIGN_IN_GRACE + Duration::from_secs(3)).expect("the forward closed");
+        assert_eq!(close["method"], "block.close");
+        assert_eq!(close["payload"], json!({"block_id": DIAL, "session_id": "fixture"}));
+        f.answer(&close, Value::Null);
+        f.quiet(2, 0);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn reusing_a_sign_in_forward_for_localhost_refuses_a_port_taken_on_ipv6() {
+    fixture("reusing_a_sign_in_forward_for_localhost_refuses_a_port_taken_on_ipv6", UNGRANTED, |f| {
+        let port = free_port();
+        let forward = || json!({"port": port, "host": "localhost", "address": "127.0.0.1"});
+        let url = f.open_sign_in_via("127.0.0.1", port, forward(), 1001);
+        f.approve_sign_in();
+        f.start_sign_in(port, "127.0.0.1", DIAL);
+        assert_eq!(f.wait_for_open().as_str(), url);
+        let Ok(_ipv6) = std::net::TcpListener::bind(("::1", port)) else {
+            eprintln!("skipped: this machine has no IPv6 loopback");
+            return;
+        };
+
+        // A `localhost` redirect to the same port could reach the other
+        // listener on `::1`, so the forward isn't reused.
+        f.open_sign_in_via("localhost", port, forward(), 1001);
+        f.approve_sign_in();
+        let reply = f.reply(false);
+        let message = format!("Port {port} is in use on this computer.");
+        assert_eq!(reply["payload"]["error"]["message"], message);
+        f.answer(&reply, Value::Null);
+        f.prompt_free_failure(&format!("Couldn't open the sign-in link: {message}"), 1, 1);
     });
 }

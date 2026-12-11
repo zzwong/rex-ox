@@ -12,7 +12,7 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -98,7 +98,25 @@ pub struct Forward {
     activate: Option<oneshot::Sender<()>>,
     finished: Option<oneshot::Receiver<()>>,
     closed: watch::Receiver<()>,
-    closing: Arc<AtomicBool>,
+    closing: Arc<Mutex<Closing>>,
+}
+
+/// Whether a sign-in forward has begun to close, and how many approved
+/// requests are counting on it to stay open.
+#[derive(Default)]
+struct Closing {
+    started: bool,
+    holds: usize,
+}
+
+/// Keeps a sign-in forward from starting to close while it lives. See
+/// [`Forward::hold_open`].
+pub struct SignInHold(Arc<Mutex<Closing>>);
+
+impl Drop for SignInHold {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).holds -= 1;
+    }
 }
 
 /// Starts forwarding `local_port` here (0 or a taken port picks a free one)
@@ -182,14 +200,21 @@ pub async fn prepare_sign_in(
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => return Err(PortInUse(port).into()),
         Err(e) => return Err(anyhow::Error::from(e).context("listening on this machine")),
     };
-    // Only a taken port matters here; a machine without that family is fine.
-    if let Some(also) = also
-        && let Err(e) = std::net::TcpListener::bind((also, port))
-        && e.kind() == io::ErrorKind::AddrInUse
-    {
-        return Err(PortInUse(port).into());
+    if let Some(also) = also {
+        ensure_free(also, port)?;
     }
     Ok(PreparedForward(listener))
+}
+
+/// Refuses a loopback `port` that something on this machine holds at
+/// `address`. Only a taken port matters; a machine without that address
+/// family is fine.
+pub fn ensure_free(address: IpAddr, port: u16) -> Result<()> {
+    ensure!(address.is_loopback(), "a sign-in forward listens only on loopback addresses");
+    match std::net::TcpListener::bind((address, port)) {
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => Err(PortInUse(port).into()),
+        _ => Ok(()),
+    }
 }
 
 /// Queues a sign-in forward on the originating connection, before its
@@ -286,8 +311,8 @@ fn start_forward(
         // The listener drops before the sender, so a closed signal means the
         // port is free.
         let listening = Listening { listener, _closed: closed_tx };
-        let closing = Arc::new(AtomicBool::new(false));
-        let closing_flag = closing.clone();
+        let closing = Arc::new(Mutex::new(Closing::default()));
+        let closing_state = closing.clone();
         let accept = tokio::spawn(async move {
             if let Some(ready) = ready
                 && ready.await.is_err()
@@ -300,8 +325,13 @@ fn start_forward(
                 tokio::select! {
                     ended = streams.join_next(), if !streams.is_empty() => {
                         if finish.is_some() && closing_at.is_none() && matches!(ended, Some(Ok(true))) {
-                            closing_at = Some(tokio::time::Instant::now() + grace);
-                            closing_flag.store(true, Ordering::Relaxed);
+                            // While a request holds the forward, its own
+                            // callback is still to come.
+                            let mut state = closing_state.lock().unwrap_or_else(|e| e.into_inner());
+                            if state.holds == 0 {
+                                state.started = true;
+                                closing_at = Some(tokio::time::Instant::now() + grace);
+                            }
                         }
                     },
                     _ = tokio::time::sleep_until(closing_at.unwrap_or_else(tokio::time::Instant::now)),
@@ -364,7 +394,19 @@ impl Forward {
     /// Whether a sign-in forward has served its callback and is about to
     /// stop listening, or already has.
     pub fn is_closing(&self) -> bool {
-        self.closing.load(Ordering::Relaxed)
+        self.closing.lock().unwrap_or_else(|e| e.into_inner()).started
+    }
+
+    /// Keeps a sign-in forward accepting until the hold drops: a connection
+    /// that ends meanwhile doesn't start its grace period. `None` once the
+    /// forward has begun to close, which no hold can undo.
+    pub fn hold_open(&self) -> Option<SignInHold> {
+        let mut state = self.closing.lock().unwrap_or_else(|e| e.into_inner());
+        if state.started {
+            return None;
+        }
+        state.holds += 1;
+        Some(SignInHold(self.closing.clone()))
     }
 
     /// Resolves once this forward no longer holds its local port.
@@ -924,7 +966,7 @@ mod tests {
     #[tokio::test]
     async fn a_sign_in_forward_closes_after_the_first_connection_that_carried_a_request() {
         timeout(TEST_LIMIT, async {
-            let (ctl, control_peer) = control(3, true).await;
+            let (ctl, control_peer) = control(4, true).await;
             let data = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", data.local_addr().unwrap());
             let port = free_port();
@@ -953,6 +995,17 @@ mod tests {
             idle_ws.send(Message::Close(None)).await.unwrap();
             assert!(timeout(Duration::from_millis(200), &mut finished).await.is_err());
 
+            // A callback that ends while an approved request holds the
+            // forward leaves it open for that request's own callback.
+            let hold = forward.hold_open().expect("an open forward can be held");
+            let mut earlier = TcpStream::connect(forward.local).await.unwrap();
+            let mut earlier_ws = data_peer(&data).await;
+            send_up(&mut earlier, &mut earlier_ws, b'E').await;
+            earlier_ws.send(Message::Close(None)).await.unwrap();
+            assert!(timeout(grace * 2, &mut finished).await.is_err());
+            assert!(!forward.is_closing());
+            drop(hold);
+
             let mut callback = TcpStream::connect(forward.local).await.unwrap();
             let mut ws = data_peer(&data).await;
             send_up(&mut callback, &mut ws, b'G').await;
@@ -967,6 +1020,7 @@ mod tests {
             send_up(&mut success, &mut success_ws, b'S').await;
             released.await;
             assert!(forward.is_closing(), "a forward that served its callback is closing");
+            assert!(forward.hold_open().is_none(), "no request can keep a closing forward");
             assert!(ended.elapsed() >= grace, "the port stayed open for the grace period");
             assert!(TcpStream::connect(forward.local).await.is_err(), "the port is free again");
             assert!(timeout(Duration::from_millis(100), &mut finished).await.is_err(), "a connection is still open");
