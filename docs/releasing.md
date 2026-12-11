@@ -517,22 +517,47 @@ remove it before you install another candidate or that final release.
 
 #### Remove a one-line tarball install
 
-Close both clients. Use the data root you installed into: `XDG_DATA_HOME`
-or `~/.local/share`. In that root, `.rex-ox-installer-v1/bin-root` records
-where the installer put the client links. Check targets with `readlink`.
-Remove these links only if their targets are inside
-`.rex-ox-installer-v1/current/` in that data root:
+Close both clients. Check that `sh install.sh --help` lists `--uninstall`.
+If it doesn't, [download the installer](https://zzwong.github.io/rex-ox/install.sh)
+and check again, or use `scripts/install.sh` from a checkout that has the
+option.
 
-- `rex-gui` and `rex-tui` in the recorded bin root.
-- `applications/io.github.zzwong.RexOx.desktop` in the data root.
-- `icons/hicolor/*/apps/io.github.zzwong.RexOx.png` in the data root.
-- `doc/rex-ox/THIRD-PARTY-NOTICES.txt` and `licenses/rex-ox/LICENSE` in
-  the data root.
+Run the installer offline with the same `REX_OX_BIN` and `XDG_DATA_HOME`
+roots, if set. For relative install paths, run from the original working
+directory or use the original absolute paths. If you set `XDG_CONFIG_HOME`
+or `XDG_STATE_HOME` when starting the clients, pass those values to the
+installer too. The installer uses `findmnt` and `jq` to check the store
+for mounts.
 
-Then delete `.rex-ox-installer-v1` from the data root. Leave any other
-files in the bin and data roots. To switch to a system package, run the
-one-line installer again without `--tarball` after removing these links
-and the release store.
+```sh
+sh install.sh --uninstall
+```
+
+The installer removes its client, launcher, icon and notice links, then
+removes the release store and any saved rollback release. It names any
+files or links that replaced its links and leaves them in place. It keeps
+Rex Ox settings and state stored outside the release store, and leaves
+Rex servers and sessions alone. Before removing the store, move any
+settings or state you put inside it, including files you access through
+a symlink.
+
+Use `apt` or `dnf` to remove a system package. If the installer finds a
+system package and no tarball install at these roots, it prints the
+package removal command without running it. If both installs exist,
+only the tarball install is removed. To switch to a system package,
+see [Manual install](../README.md#manual-install).
+
+Directories the installer created outside the store, such as
+`~/.local/share/doc/rex-ox`, stay in place. Uninstall does not stop a
+running client, but the client cannot update or restart from the removed
+install. If you still have a `v1.1.0` or `v1.2.0` exact-tag tarball install,
+[move it to the one-line layout](#update-or-roll-back-a-one-line-install)
+with `--update` first.
+
+If removal is interrupted and the store is intact, rerun the command
+with the same roots. The installer refuses removal if a profile directory
+points into the store, if ownership records are missing, or if an existing
+release pointer is invalid. Leave the store in place.
 
 ### Install a fresh tarball
 

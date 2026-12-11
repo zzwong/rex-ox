@@ -111,6 +111,8 @@ curl -fsSLo install.sh https://zzwong.github.io/rex-ox/install.sh &&
 
 `--update` installs the latest release, or the one you choose with `--version vX.Y.Z`. It upgrades a system package with `apt` or `dnf`; use them to roll back. For tarball installs, it keeps the previous release: keep `install.sh` and run `sh install.sh --rollback` with the same install roots to switch back offline. It also moves a `v1.1.0` or `v1.2.0` exact-tag tarball install to the one-line installer, without a previous release to roll back to. See [One-line install](docs/releasing.md#one-line-install) for options and verification.
 
+To remove a one-line tarball install offline, close both clients and run `sh install.sh --uninstall` with the same install roots. See [Remove a one-line tarball install](docs/releasing.md#remove-a-one-line-tarball-install) if you set custom settings or state paths, or if the installer does not list that option in `--help`.
+
 ### Arch Linux
 
 There is no AUR package yet. Install the runtime libraries, then run the one-line installer, which puts both clients in `~/.local/bin`:

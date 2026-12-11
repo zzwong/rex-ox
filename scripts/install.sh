@@ -277,6 +277,7 @@ safe_dir() (
     safe_dir "${parent:-/}"
     exists "$1" || return 0
     [ -d "$1" ] && [ ! -L "$1" ] || die "Expected a directory without symlinks at $1."
+    if [ "$mode" = uninstall ] && ! [ -x "$1" ]; then die "Cannot search the directory at $1. Nothing was removed."; fi
     access=$(stat -c '%u %a' -- "$1") || die "Could not check directory permissions at $1."
     owner=${access% *} permissions=0${access#* }
     [ "$owner" = "$uid" ] || [ "$owner" = 0 ] || die "Directory belongs to another user: $1"
@@ -308,11 +309,15 @@ literal_link() {
     [ "$(readlink -n -- "$1" && printf .)" = "$2." ]
 }
 
-check_link() {
+check_link_path() {
     case $bin/ in "$1/"*) die "The bin root overlaps an install file: $1" ;; esac
     case $data/ in "$1/"*) die "The data root overlaps an install file: $1" ;; esac
     parent=${1%/*}
     if [ -d "$parent" ]; then user_dir "$parent"; else safe_dir "$parent"; fi
+}
+
+check_link() {
+    check_link_path "$1"
     if exists "$1"; then
         [ -n "$owned" ] && literal_link "$1" "$store/current/$2" && return 0
         [ -n "$legacy_version" ] && literal_link "$1" "$legacy/current/payload/$2" && return 0
@@ -479,6 +484,12 @@ check_roots() {
             [ -d "$store/$old" ] && [ ! -L "$store/$old" ] || die 'The current tarball release is missing.'
             user_dir "$store/$old"
         fi
+    fi
+    if [ "$mode" = uninstall ]; then
+        # A data-only receipt can belong to a source install with a different bin root.
+        if legacy_records; then die 'Move this exact-tag install to the one-line layout with --update before running --uninstall.'; fi
+        if [ -n "$owned" ]; then links check_uninstall_link; fi
+        return
     fi
     if legacy_records || exists "$data/$marker_name"; then
         [ "$mode" != rollback ] || die 'Finish adopting this exact-tag install with --update. Adoption does not save a previous version.'
@@ -713,6 +724,72 @@ rollback_tarball() {
     printf '%s\n' "$output"
 }
 
+check_uninstall_link() {
+    check_link_path "$1"
+    if literal_link "$1" "$store/current/$2" && ! [ -w "${1%/*}" ]; then
+        die "Cannot remove the install link at $1. Nothing was removed."
+    fi
+}
+
+remove_link() {
+    check_link_path "$1"
+    if literal_link "$1" "$store/current/$2"; then
+        rm -f -- "$1" || die "Could not remove the install link at $1."
+    elif exists "$1"; then
+        say "Left $1 in place: it is not the installer's link."
+    fi
+}
+
+check_profile_path() {
+    resolved=$(realpath -m -- "$1") || die "Could not resolve the profile path at $1."
+    case "$resolved/" in
+        "$store/"*) die "The release store contains a settings or state path at $resolved. Nothing was removed." ;;
+    esac
+}
+
+check_uninstall_store() {
+    for profile_root in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_STATE_HOME:-$HOME/.local/state}" \
+        "$HOME/.config" "$HOME/.local/state"; do
+        check_profile_path "$profile_root"
+        for profile in "$profile_root/rex-gui" "$profile_root/rex-tui" "$profile_root/rex"; do
+            check_profile_path "$profile"
+            for entry in "$profile"/* "$profile"/.[!.]* "$profile"/..?*; do
+                if [ -L "$entry" ]; then check_profile_path "$entry"; fi
+            done
+        done
+    done
+    for tool in find findmnt jq; do need "$tool"; done
+    no_store_mounts "$store" || die "Could not rule out mounts in $store. Nothing was removed."
+    # Refuse permissions that would leave an incomplete store after recursive deletion.
+    [ -w "$data" ] && [ -x "$data" ] || die "Cannot remove the store from $data. Nothing was removed."
+    blocked=$(find -P "$store" -xdev -type d \( ! -readable -o ! -writable -o ! -executable \) -print -quit) ||
+        die "Could not check permissions in $store. Nothing was removed."
+    [ -z "$blocked" ] || die "Cannot remove the directory at $blocked. Nothing was removed."
+}
+
+uninstall_tarball() {
+    if [ -z "$owned" ]; then
+        kind=deb query_status=0
+        native_release >/dev/null 2>&1 || query_status=$?
+        case $query_status in
+            0|2) die 'Rex Ox is present as a system package. Run sudo apt remove rex-ox.' ;;
+        esac
+        kind=rpm
+        if native_release >/dev/null 2>&1; then die 'Rex Ox is installed as a system package. Run sudo dnf remove rex-ox.'; fi
+        say 'Nothing to remove at these roots.'
+        return
+    fi
+    check_uninstall_store
+    # Keep the store until every public link has been checked and removed or left in place.
+    links remove_link
+    user_dir "$store"
+    # Finish this step on exit signals to avoid leaving half-removed records.
+    (trap '' HUP INT TERM; rm -rf --one-file-system -- "$store") ||
+        die "Could not remove the tarball store at $store."
+    say "Removed the one-line tarball install at $store and its remaining install links."
+    say 'Rex Ox settings and state were kept in XDG_CONFIG_HOME and XDG_STATE_HOME (by default ~/.config and ~/.local/state).'
+}
+
 warn_tarball_path() {
     for client in rex-gui rex-tui; do
         resolved=$(command -v "$client") || resolved=''
@@ -748,8 +825,11 @@ need_native_tools() {
 }
 
 prepare_tarball_roots() {
-    for tool in flock mkdir ln mv head readlink; do need "$tool"; done
-    if [ "$mode" != rollback ]; then for tool in tar gzip install; do need "$tool"; done; fi
+    for tool in flock head readlink; do need "$tool"; done
+    if [ "$mode" != uninstall ]; then
+        for tool in mkdir ln mv; do need "$tool"; done
+        if [ "$mode" != rollback ]; then for tool in tar gzip install; do need "$tool"; done; fi
+    fi
     [ -d "$HOME" ] || die 'HOME must be an existing directory.'
     case "$bin/" in "$store/"*) die 'Choose a bin path outside the tarball store.' ;; esac
     case "$data/" in "$legacy/"*) die 'Choose a data path outside the old tarball store.' ;; esac
@@ -758,6 +838,7 @@ prepare_tarball_roots() {
     flock -n 9 || die 'Another Rex Ox install is running for this home directory.'
     lock_tarball_roots
     check_roots
+    [ "$mode" != uninstall ] || return 0
     if [ -n "$owned" ] && [ -z "$legacy_version" ]; then prune_switches; fi
     prune_stages
 }
@@ -821,16 +902,18 @@ main() {
             --help)
                 printf '%s\n' 'Usage: sh install.sh [--update] [--version vX.Y.Z] [--tarball]' \
                     '       sh install.sh --rollback' \
+                    '       sh install.sh --uninstall' \
                     'Install both Rex Ox clients from the latest GitHub release, or choose an exact tag.' \
                     'Use --tarball to install per user even on a system with a native package.' \
                     'Testers can pass --tarball --version vX.Y.Z-rc.N to try a release candidate in test roots.' \
                     'Use --update to upgrade an existing install. For tarballs, it keeps the previous release.' \
                     'Use --rollback offline with the same install roots. Roll back system packages with apt or dnf.' \
+                    'Use --uninstall offline with the same install roots. It removes a one-line tarball install and keeps settings.' \
                     'REX_OX_BIN defaults to ~/.local/bin. XDG_DATA_HOME defaults to ~/.local/share.' \
                     'Relative install paths are resolved from the working directory.'
                 return ;;
-            --update|--rollback)
-                [ "$mode" = install ] || die 'Choose either --update or --rollback.'
+            --update|--rollback|--uninstall)
+                [ "$mode" = install ] || die 'Choose only one of --update, --rollback or --uninstall.'
                 mode=${1#--} ;;
             --version) [ "$#" -ge 2 ] && [ -n "$2" ] || die 'Pass an exact tag after --version.'; tag=$2; shift ;;
             --tarball) kind=tar ;;
@@ -838,10 +921,14 @@ main() {
         esac
         shift
     done
-    if [ "$mode" = rollback ]; then
-        [ -z "$tag" ] || die '--rollback uses the saved release, not --version.'
-        kind=tar
-    fi
+    case $mode in
+        rollback)
+            [ -z "$tag" ] || die '--rollback uses the saved release, not --version.'
+            kind=tar ;;
+        uninstall)
+            [ -z "$tag$kind" ] || die '--uninstall cannot be combined with --version or --tarball.'
+            kind=tar ;;
+    esac
     # Only an explicit tag can select a candidate. It shares its package version
     # with the final release, so it never replaces a system package.
     rc=${tag##*-rc.}
@@ -882,6 +969,11 @@ main() {
     fi
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
+    if [ "$mode" = uninstall ]; then
+        prepare_tarball_roots
+        uninstall_tarball
+        return
+    fi
     if [ "$mode" = rollback ]; then
         prepare_tarball_roots
         rollback_tarball

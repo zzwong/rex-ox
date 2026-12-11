@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- Run `install.sh --uninstall` offline to remove a one-line tarball install and its saved rollback release. It keeps settings and state stored outside the release store.
 - **Move Tab to Previous Session** and **Move Tab to Next Session** move the tab in front, with its running programs, to the neighboring session in the sidebar and show it there. They are palette rows and bindable actions under the Mac's names, `client.tab.move_to_previous_session` and `client.tab.move_to_next_session`, and need Rex API r22.
 - **Settings > Terminal > New Sessions > Default folder** sets where the first terminal in a new session starts on This Computer. If the folder is unavailable, the session opens in the server's default folder and shows a notice.
 - The [accessibility guide](docs/desktop-app.md#accessibility) explains screen reader support, keyboard controls, and reduced motion.
