@@ -48,13 +48,15 @@ async fn local_pairing_wire_contract() {
     );
     assert!(matches!(
         (version.rex_version.as_str(), info.server_max_revision, expected),
-        ("1.0.2-snapshot.3099", 39, 30..=39)
+        ("1.0.2-snapshot.3133" | "1.0.2-preview.3", 41, 30..=41)
+            | ("1.0.2-snapshot.3126", 40, 30..=40)
+            | ("1.0.2-snapshot.3099", 39, 30..=39)
             | ("1.0.2-preview.2", 37, 30..=37)
             | ("1.0.1", 31, 27 | 29 | 30 | 31)
             | ("0.1.0-snapshot.2742", 27, 27)
             | ("0.1.0-snapshot.2683", 25, 20)
     ));
-    let supports_pairing = (30..=39).contains(&expected);
+    let supports_pairing = (30..=41).contains(&expected);
     for snapshot in [&status, &bootstrap["server_status"]] {
         assert!(snapshot["instance_id"].as_str().is_some());
         if supports_pairing {

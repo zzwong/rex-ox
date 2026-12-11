@@ -34,8 +34,8 @@ fi
 [[ -r $driver ]] || { echo 'Missing native Mesa lavapipe ICD.' >&2; exit 2; }
 vulkan=("VK_ICD_FILENAMES=$driver")
 printf 'Native executor: linux/%s (%s), lavapipe: %s\n' "$guest" "$arch" "$driver"
-if [[ -n $revision && ! $revision =~ ^(2[0-9]|3[0-9])$ ]]; then
-    echo 'SMOKE_API_REVISION must be between 20 and 39.' >&2
+if [[ -n $revision && ! $revision =~ ^(2[0-9]|3[0-9]|4[01])$ ]]; then
+    echo 'SMOKE_API_REVISION must be between 20 and 41.' >&2
     exit 2
 fi
 here=$(dirname -- "$(realpath -e -- "$0")")

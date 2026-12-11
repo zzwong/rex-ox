@@ -441,9 +441,9 @@ program exits:
 
 - **Close session** (default) normally closes the session too. The app keeps
   the session if it is the host's only one or the checks find other work,
-  such as a detached pane. Another client can still add work after the last
-  check. When you type `exit` in the last shell, cleanup can wait for an
-  earlier **Undo Close** hold to expire.
+  such as a detached pane or audio block. Another client can still add
+  work after the last check. When you type `exit` in the last shell,
+  cleanup can wait for an earlier **Undo Close** hold to expire.
 - **Keep session** closes only the selected tab or pane. Work outside that
   target stays live. If no tabs remain, the session shows **New Tab** and
   **Close Session**. The same empty stage appears when the last program

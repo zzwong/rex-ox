@@ -2456,6 +2456,8 @@ mod tests {
         };
         let ready = |negotiated_revision| compatible(31, negotiated_revision);
         assert_eq!(compatible(31, Some(31)), ServerCompatibility::Full);
+        assert_eq!(compatible(41, Some(41)), ServerCompatibility::Full);
+        assert_eq!(compatible(40, Some(40)), ServerCompatibility::Full);
         assert_eq!(compatible(39, Some(39)), ServerCompatibility::Full);
         assert_eq!(compatible(37, Some(37)), ServerCompatibility::Full);
         assert_eq!(compatible(39, Some(33)), ServerCompatibility::Full);

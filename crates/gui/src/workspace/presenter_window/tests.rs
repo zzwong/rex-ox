@@ -107,8 +107,8 @@ fn split_drop_finds_a_fitting_native_width_before_a_quantized_divider_jump() {
 #[::core::prelude::v1::test]
 fn pane_windows_require_a_revision_with_qualified_addressed_keys() {
     assert!(!pane_window_revision(None));
-    for revision in 19..=40 {
-        assert_eq!(pane_window_revision(Some(revision)), matches!(revision, 20 | 24 | 30..=39), "r{revision}");
+    for revision in 19..=42 {
+        assert_eq!(pane_window_revision(Some(revision)), matches!(revision, 20 | 24 | 30..=41), "r{revision}");
     }
 }
 
