@@ -12,13 +12,9 @@ You do not need to rebuild it.
 Both use the same published baseline release. The Debian checks run only
 when the workspace version is newer than that release.
 
-After a pass, the job keeps `qualification.json` and named text files in
-`debian-rehearsal-evidence-attempt-<N>`, including the GUI library audit
-from each fresh row. The record hashes the source files. Files named
-`*-excerpt.txt` contain only the final lines of those sources. After a
-failure, check the job log and `debian-rehearsal-failure-attempt-<N>` for
-build and guest evidence. A failure before the build step may leave no
-artifact. Both artifacts expire after five days.
+After a pass, the job summary lists the status of each row. If a row
+fails, read the job log. It names the failing row or evidence file and,
+when a guest exits with an error, prints that guest's log.
 
 Each job checks its baseline `.deb` and tarball against the architecture's
 SHA-256 pins in `scripts/release/deb-baseline-v2.json`. The verifier uses

@@ -214,8 +214,9 @@ If a job fails or an artifact expires, do not combine attempts or rerun
 signing alone. Start a new dispatch and review and approve again. If tag
 CI was rerun, wait for both jobs to pass on its new current attempt before
 that dispatch. If the source changes, use a new tag; for a version tag,
-choose a new version. A failed build can leave Debian failure logs in
-`linux-<arch>-debian-failure-attempt-<N>` for five days.
+choose a new version. If a Debian qualification row fails, read the job
+log. It names the failing row or evidence file and, when a guest exits
+with an error, prints that guest's log.
 
 If the baseline download or verification fails, the build stops. The
 workflow does not fall back to a baseline built from source.

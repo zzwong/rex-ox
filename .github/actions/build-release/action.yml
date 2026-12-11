@@ -89,7 +89,6 @@ runs:
       run: bash scripts/release/build-hosted.sh rpm
 
     - name: Wrap the Debian package and qualify it on Ubuntu 24.04 and Debian 13
-      id: deb
       shell: bash
       env:
         ARCH: ${{ inputs.arch }}
@@ -125,24 +124,3 @@ runs:
         retention-days: 5
         if-no-files-found: error
         compression-level: 0
-
-    - name: Stage Debian guest diagnostics after a failure
-      id: deb-failure
-      if: failure() && steps.deb.outcome == 'failure'
-      shell: bash
-      run: |
-        evidence="$RUNNER_TEMP/rex-ox-candidate/work/debian-evidence"
-        if [[ -d $evidence ]]; then
-          python3 -I -B scripts/stage-deb-rehearsal-evidence.py --failed \
-            "$evidence" "$RUNNER_TEMP/debian-candidate-failure"
-          echo 'staged=true' >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Retain Debian guest diagnostics after a failure
-      if: failure() && steps.deb-failure.outputs.staged == 'true'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: linux-${{ inputs.arch }}-debian-failure-attempt-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/debian-candidate-failure/
-        retention-days: 5
-        if-no-files-found: ignore
