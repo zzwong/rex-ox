@@ -1,10 +1,95 @@
+use std::sync::Arc;
+
+use gpui_wgpu::CosmicTextSystem;
 use serde_json::json;
 
 use super::*;
 use crate::{
+    marks::test_scene::SceneProbe,
     palette::{CommandAvailability, rows::mode_items},
     tab_menu::TabMoveUnavailable,
+    workspace::tests::{test_workspace_child, test_workspace_root},
 };
+
+struct RowScene {
+    item: Item,
+    width: f32,
+    look: crate::anything::Look,
+}
+
+impl Render for RowScene {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::kiln();
+        let m = crate::fuzzy::score("st", &self.item.title).unwrap();
+        card(&theme, self.width).child(row(&self.item, &m, false, true, &theme, &self.look, None))
+    }
+}
+
+#[::core::prelude::v1::test]
+fn palette_detail_yields_to_the_painted_title() {
+    if !test_workspace_child(module_path!(), "palette_detail_yields_to_the_painted_title", |_, _| {}) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let probe = SceneProbe::default();
+    let mut app = probe.app_with_text_system(Arc::new(CosmicTextSystem::new("IBM Plex Sans")));
+    let theme = Theme::kiln();
+    let mut paint = |width, title, detail: Option<&str>, keys| {
+        let item = Item { detail: detail.map(str::to_owned), keys, ..Item::new(title, Action::Back) };
+        let window = app
+            .open_window(size(px(width), px(80.0)), |window, cx| {
+                gpui_kit::init(cx);
+                let workspace = cx.new(|cx| test_workspace_root(rt.handle(), window, cx));
+                let look = crate::anything::Look::of(workspace.read(cx), Instant::now());
+                cx.new(|_| RowScene { item, width, look })
+            })
+            .unwrap();
+        app.update_window(window.into(), |_, window, _| {
+            let scene = probe.capture(window);
+            let bounds = |colors: &[Hsla]| {
+                scene
+                    .glyphs
+                    .iter()
+                    .filter(|glyph| colors.contains(&glyph.color))
+                    .map(|glyph| glyph.bounds.intersect(&glyph.content_mask.bounds))
+                    .filter(|glyph| !glyph.is_empty())
+                    .reduce(|a, b| a.union(&b))
+            };
+            (
+                bounds(&[color(theme.text), color(theme.accent)]).unwrap(),
+                bounds(&[color(theme.faint)]),
+                bounds(&[color(theme.muted)]),
+            )
+        })
+        .unwrap()
+    };
+
+    let title = "Stop Forwarding 127.0.0.1:48650";
+    let detail = Some("127.0.0.1:48650 on the lab server");
+    let (wide_title, wide_detail, _) = paint(720.0, title, detail, None);
+    let (title_ink, detail_ink, _) = paint(360.0, title, detail, None);
+    let detail_ink = detail_ink.expect("the detail still has room to paint");
+    assert!(title_ink.right() <= detail_ink.left(), "title {title_ink:?} overlaps detail {detail_ink:?}");
+    assert_eq!(title_ink, wide_title, "the full title should fit");
+    assert!(detail_ink.size.width < wide_detail.unwrap().size.width);
+
+    let long_title = "Stop Forwarding a very long synthetic endpoint that takes more than the width of one row";
+    let keys = Some("Ctrl+P".to_owned());
+    let (short_title, detail, shortcut) = paint(360.0, "Stop", Some("Lab"), keys.clone());
+    let (short_only, _, shortcut_only) = paint(360.0, "Stop", None, keys.clone());
+    let (_, wide_short_detail, _) = paint(720.0, "Stop", Some("Lab"), keys.clone());
+    let (wide_long, _, _) = paint(960.0, long_title, Some("Lab"), keys.clone());
+    let (long, long_detail, long_shortcut) = paint(360.0, long_title, Some("Lab"), keys);
+    assert_eq!(short_title, short_only);
+    let shortcut = shortcut.expect("a trailing shortcut");
+    assert_eq!(Some(shortcut), shortcut_only);
+    assert_eq!(Some(shortcut), long_shortcut);
+    assert_eq!(detail, wide_short_detail);
+    assert!(detail.unwrap().right() < shortcut.left());
+    assert!(long.size.width < wide_long.size.width);
+    assert!(long.right() < shortcut.left());
+    assert!(long_detail.is_none(), "an overlong title leaves no room for detail");
+}
 
 #[::core::prelude::v1::test]
 fn command_option_exports_selection_and_availability_without_changing_row_id() {
