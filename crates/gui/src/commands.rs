@@ -386,6 +386,18 @@ fn registry() -> Vec<Entry> {
             .named("client.tab.move_to_new_window")
             .with_search_metadata("Tab", "move tab new window tear off detach separate pop out own")
             .shortcut("client.tab.move_to_new_window"),
+        row("Move Tab to Previous Session", Command::MoveTabToSession(false))
+            .session()
+            .named("client.tab.move_to_previous_session")
+            .repeats()
+            .with_search_metadata("Tab", "move tab previous session back up transfer send")
+            .shortcut("client.tab.move_to_previous_session"),
+        row("Move Tab to Next Session", Command::MoveTabToSession(true))
+            .session()
+            .named("client.tab.move_to_next_session")
+            .repeats()
+            .with_search_metadata("Tab", "move tab next session forward down transfer send")
+            .shortcut("client.tab.move_to_next_session"),
         row("Float Tab", Command::FloatTab(None))
             .session()
             .named("client.tab.float")
@@ -1434,6 +1446,8 @@ mod tests {
         ("client.tab.move.backward", "Move Tab Backward"),
         ("client.tab.move.forward", "Move Tab Forward"),
         ("client.tab.move_to_new_window", "Move Tab to New Window"),
+        ("client.tab.move_to_previous_session", "Move Tab to Previous Session"),
+        ("client.tab.move_to_next_session", "Move Tab to Next Session"),
         ("client.tab.mute", "Mute Tab"),
         ("client.tab.unread", "Mark as Unread"),
         // Pane
@@ -2168,6 +2182,8 @@ mod tests {
             "Go to Anything…",
             "New Window",
             "Move Tab to New Window",
+            "Move Tab to Previous Session",
+            "Move Tab to Next Session",
             "Float Tab",
             "Show Previous Tab",
             "Show Next Tab",

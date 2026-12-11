@@ -1,11 +1,23 @@
-//! A tab drop onto another session on the shown connection.
+//! A tab drop onto another session on the shown connection, or a keyboard
+//! move to the session before or after the shown one.
 
 use std::sync::Arc;
 
 use super::*;
-use crate::{attention::TabTransfer, chrome::tab_drag::Scope};
+use crate::{attention::TabTransfer, chrome::tab_drag::Scope, tab_menu::TabMoveUnavailable};
 
 const NOT_CONFIRMED: &str = "Tab move not confirmed; check both sessions";
+pub(crate) const NOT_CONNECTED: &str = "Couldn't move the tab: not connected";
+
+/// Why a move of the active tab to a neighboring session sent nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotSent {
+    Unavailable(TabMoveUnavailable),
+    /// The window is switching, or its session view is older than its last confirmed move.
+    NotReady,
+    /// The ordered queue is closed.
+    Disconnected,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
@@ -26,7 +38,15 @@ pub(super) struct Transfers {
 }
 
 enum Pending {
-    ToSession { stamp: Stamp, source: String, destination: String, attention: Arc<TabTransfer> },
+    ToSession {
+        stamp: Stamp,
+        source: String,
+        destination: String,
+        attention: Arc<TabTransfer>,
+        /// The tab to show in the destination once the move is confirmed, and
+        /// the scope the window must still be in for that.
+        follow: Option<(String, Scope)>,
+    },
     ToNewWindow(Stamp),
 }
 
@@ -165,16 +185,66 @@ impl Workspace {
         destination: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_transfer_tab(&scope, &tab)
-            || destination.is_empty()
-            || destination == scope.session
-            || self.sessions.position(&destination).is_none()
-            || self.ending.contains(&destination)
+        // A closed queue already shows its notice, and a drop has no caller waiting for a reply.
+        let _ = self.start_tab_transfer(scope, tab, destination, false, cx);
+    }
+
+    /// The active tab and the session it would move to: the next or previous
+    /// one in the sidebar order, wrapping like Next Session and Previous Session.
+    pub(crate) fn adjacent_tab_transfer(&self, forward: bool) -> Result<(&str, &str), TabMoveUnavailable> {
+        let tab = self.tab_for_new_window(None)?;
+        let shown = self.shown_id();
+        let ids: Vec<&str> = self
+            .sessions
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .filter(|id| *id == shown || !self.ending.contains(*id))
+            .collect();
+        let destination = command_dispatch::cycle(&ids, shown, forward).ok_or(TabMoveUnavailable::NoOtherSession)?;
+        Ok((tab, destination))
+    }
+
+    pub(crate) fn move_active_tab_to_adjacent_session(&mut self, forward: bool, cx: &mut Context<Self>) {
+        // A held key repeats while the previous move is in flight or the window follows it, so those
+        // skips stay silent. A closed queue has already shown its own notice.
+        if let Err(NotSent::Unavailable(why)) = self.send_adjacent_tab_move(forward, cx)
+            && why != TabMoveUnavailable::MovePending
         {
-            return;
+            self.toast(why.message(), false);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn send_adjacent_tab_move(&mut self, forward: bool, cx: &mut Context<Self>) -> Result<(), NotSent> {
+        let scope = self.tab_transfer_scope().ok_or(NotSent::NotReady)?;
+        let (tab, destination) = self.adjacent_tab_transfer(forward).map_err(NotSent::Unavailable)?;
+        let (tab, destination) = (tab.to_owned(), destination.to_owned());
+        self.start_tab_transfer(scope, tab, destination, true, cx)
+    }
+
+    fn can_start_tab_transfer(&self, scope: &Scope, tab: &str, destination: &str) -> bool {
+        self.can_transfer_tab(scope, tab)
+            && !destination.is_empty()
+            && destination != scope.session
+            && self.sessions.position(destination).is_some()
+            && !self.ending.contains(destination)
+    }
+
+    fn start_tab_transfer(
+        &mut self,
+        scope: Scope,
+        tab: String,
+        destination: String,
+        follow: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), NotSent> {
+        if !self.can_start_tab_transfer(&scope, &tab, &destination) {
+            return Err(NotSent::NotReady);
         }
         let attention = self.attention.capture_tab_transfer(&scope.session, &tab, &destination);
         let moves_stage = self.main_tab_id() == Some(&tab);
+        let follow = follow.then(|| (tab.clone(), scope.clone()));
         let job = TransferTab {
             connection: scope.connection,
             source: scope.session.clone(),
@@ -184,13 +254,15 @@ impl Workspace {
         };
         let focus = moves_stage.then(|| self.expect_compound_focus()).flatten();
         if !self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::TransferTab(job, focus)).is_ok()) {
-            self.toast("Couldn't move the tab: not connected", true);
+            self.toast(NOT_CONNECTED, true);
             cx.notify();
-            return;
+            return Err(NotSent::Disconnected);
         }
         let stamp = Stamp { incarnation: scope.incarnation, connection: scope.connection };
-        self.tab_transfers.pending = Some(Pending::ToSession { stamp, source: scope.session, destination, attention });
+        self.tab_transfers.pending =
+            Some(Pending::ToSession { stamp, source: scope.session, destination, attention, follow });
         cx.notify();
+        Ok(())
     }
 
     pub(super) fn tab_transferred(&mut self, stamp: Stamp, outcome: Outcome, cx: &mut Context<Self>) {
@@ -199,13 +271,19 @@ impl Workspace {
         {
             return;
         }
-        let Some(Pending::ToSession { source, destination, attention, .. }) = self.tab_transfers.pending.take() else {
+        let Some(Pending::ToSession { source, destination, attention, follow, .. }) = self.tab_transfers.pending.take()
+        else {
             return;
         };
         match outcome {
             Outcome::Moved { source_revision, destination_revision } if stamp.current(self) => {
+                // Don't pull the window away from a session, host or place the user has since chosen.
+                let follow = follow.filter(|(_, scope)| self.current_tab_scope(scope)).map(|(tab, _)| tab);
                 let revisions = [(source, source_revision), (destination, destination_revision)];
                 self.apply_tab_transfer(&attention, &revisions);
+                if let Some(tab) = follow {
+                    self.switch_to_tab(revisions[1].0.clone(), Some(tab));
+                }
                 let origin = self.surface.window_handle;
                 let server = self.endpoint().to_owned();
                 // A peer may already have installed the new view; it won't get
@@ -441,6 +519,172 @@ mod tests {
         show_test_session(ws, "s");
         ws.on_view(view("s", 4, &["w", "other"]));
         ws.sessions.load(vec![SessionEntry { id: "d".into(), label: "Destination".into() }], 0, ws.sessions.epoch());
+    }
+
+    fn active_view(session: &str, revision: u64, tabs: &[&str]) -> Value {
+        let mut view = view(session, revision, tabs);
+        view["active_window_id"] = json!(tabs[0]);
+        view
+    }
+
+    fn show_active(ws: &mut Workspace, ctl: &Control, rt: &Handle, queue: OrderedTx) {
+        setup_source(ws, ctl, rt, queue);
+        ws.on_view(active_view("s", 5, &["w", "other"]));
+    }
+
+    fn load_sessions(ws: &mut Workspace, ids: &[&str]) {
+        let entries = ids.iter().map(|id| SessionEntry { id: (*id).into(), label: format!("Lab {id}") }).collect();
+        ws.sessions.load(entries, 0, ws.sessions.epoch());
+    }
+
+    #[::core::prelude::v1::test]
+    fn adjacent_moves_pick_the_neighbor_in_sidebar_order_and_wrap() {
+        with_test_workspace(module_path!(), "adjacent_moves_pick_the_neighbor_in_sidebar_order_and_wrap", |ws, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let (ctl, _events, _peer) = rt.block_on(test_control_peer());
+            ws.update(cx, |ws, _, _| {
+                let (queue, _jobs) = ordered_queue::channel();
+                show_active(ws, &ctl, rt.handle(), queue);
+                load_sessions(ws, &["a", "s", "d"]);
+                assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "d")));
+                assert_eq!(ws.adjacent_tab_transfer(false), Ok(("w", "a")));
+                load_sessions(ws, &["s", "d", "a"]);
+                assert_eq!(ws.adjacent_tab_transfer(false), Ok(("w", "a")));
+                load_sessions(ws, &["d", "a", "s"]);
+                assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "d")));
+                ws.ending.insert("d".into());
+                assert_eq!(ws.adjacent_tab_transfer(true), Ok(("w", "a")));
+                ws.ending.insert("a".into());
+                assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::NoOtherSession));
+                ws.ending.clear();
+                load_sessions(ws, &["s"]);
+                assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::NoOtherSession));
+                load_sessions(ws, &["s", "d"]);
+                ws.on_view(active_view("s", 6, &["w"]));
+                assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::OnlyTab));
+            })
+            .unwrap();
+            ctl.close();
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_keyboard_move_shows_the_tab_in_its_new_session_once_confirmed() {
+        with_test_workspace(
+            module_path!(),
+            "a_keyboard_move_shows_the_tab_in_its_new_session_once_confirmed",
+            |ws, cx| {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
+                ws.update(cx, |ws, _, cx| {
+                    let (queue, mut jobs) = ordered_queue::channel();
+                    show_active(ws, &ctl, rt.handle(), queue);
+                    ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
+                    load_sessions(ws, &["s", "d"]);
+                    ws.move_active_tab_to_adjacent_session(false, cx);
+                    let Ok(Ordered::TransferTab(job, _)) = jobs.try_recv() else { panic!("move was not submitted") };
+                    assert_eq!((job.source.as_str(), job.tab.as_str(), job.destination.as_str()), ("s", "w", "d"));
+
+                    // A held key repeats while the move is in flight: nothing is sent and nothing is said.
+                    ws.move_active_tab_to_adjacent_session(false, cx);
+                    assert!(jobs.try_recv().is_err());
+                    assert!(ws.toast.is_none());
+                    assert_eq!(ws.adjacent_tab_transfer(true), Err(TabMoveUnavailable::MovePending));
+
+                    let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
+                    ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
+                    assert!(!ws.tab_transfer_pending());
+                    assert!(ws.is_switching(), "the window did not follow the tab");
+                    // The switch selects the moved tab in the destination before attaching;
+                    // sidebar refreshes of both sessions may come first.
+                    let focus = rt.block_on(async {
+                        loop {
+                            let frame = tokio::time::timeout(Duration::from_secs(2), peer.next())
+                                .await
+                                .expect("no focus request")
+                                .unwrap()
+                                .unwrap();
+                            let request: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+                            if request["method"] != "session.view" {
+                                break request;
+                            }
+                        }
+                    });
+                    assert_eq!(focus["method"], "session.focus_window");
+                    assert_eq!(focus["payload"], json!({"session_id": "d", "window_id": "w"}));
+                })
+                .unwrap();
+                ctl.close();
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_keyboard_move_does_not_follow_after_the_user_navigates_elsewhere() {
+        with_test_workspace(
+            module_path!(),
+            "a_keyboard_move_does_not_follow_after_the_user_navigates_elsewhere",
+            |ws, cx| {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let (ctl, _events, _peer) = rt.block_on(test_control_peer());
+                ws.update(cx, |ws, _, cx| {
+                    let (queue, mut jobs) = ordered_queue::channel();
+                    show_active(ws, &ctl, rt.handle(), queue);
+                    ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
+                    load_sessions(ws, &["s", "d"]);
+                    ws.move_active_tab_to_adjacent_session(true, cx);
+                    assert!(jobs.try_recv().is_ok());
+                    // Host switches, Back and Forward all advance this navigation generation, and the
+                    // source session stays shown until the new place arrives.
+                    ws.choose_switch_target();
+                    assert_eq!(ws.shown_id(), "s");
+                    assert!(!ws.is_switching());
+
+                    let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
+                    ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
+                    assert!(!ws.tab_transfer_pending());
+                    assert!(!ws.is_switching(), "the window followed the tab after the user navigated");
+                    assert_eq!(ws.shown_id(), "s");
+                })
+                .unwrap();
+                ctl.close();
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session() {
+        with_test_workspace(
+            module_path!(),
+            "a_drop_and_an_unconfirmed_keyboard_move_stay_in_the_source_session",
+            |ws, cx| {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let (ctl, _events, _peer) = rt.block_on(test_control_peer());
+                ws.update(cx, |ws, _, cx| {
+                    let (queue, mut jobs) = ordered_queue::channel();
+                    show_active(ws, &ctl, rt.handle(), queue);
+                    ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), "s".into()));
+                    load_sessions(ws, &["s", "d"]);
+                    let stamp = Stamp { incarnation: 1, connection: ctl.connection() };
+
+                    ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
+                    assert!(jobs.try_recv().is_ok());
+                    ws.tab_transferred(stamp, Outcome::Moved { source_revision: 5, destination_revision: 11 }, cx);
+                    assert!(!ws.is_switching());
+                    assert_eq!(ws.shown_id(), "s");
+
+                    ws.on_view(active_view("s", 6, &["w", "other"]));
+                    ws.move_active_tab_to_adjacent_session(true, cx);
+                    assert!(jobs.try_recv().is_ok());
+                    ws.tab_transferred(stamp, Outcome::NotConfirmed, cx);
+                    assert_eq!(ws.toast.as_ref().map(|t| t.text.as_ref()), Some(NOT_CONFIRMED));
+                    assert!(!ws.is_switching());
+                    assert!(jobs.try_recv().is_err(), "an unconfirmed move was retried");
+                })
+                .unwrap();
+                ctl.close();
+            },
+        );
     }
 
     #[::core::prelude::v1::test]

@@ -1009,6 +1009,20 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn move_tab_to_an_adjacent_session_acts_on_the_shown_sessions_active_tab() {
+        for (action, forward) in
+            [("client.tab.move_to_previous_session", false), ("client.tab.move_to_next_session", true)]
+        {
+            assert_eq!(foreign(action, "s1", "b9"), run(Command::MoveTabToSession(forward), None));
+            assert_eq!(foreign(action, "s2", "b9"), refusal(Code::Refused, "This window doesn't show session \"s2\"."));
+            assert_eq!(
+                shown_and_check(json!({"action": action, "args": {"window_id": "w2"}})),
+                refusal(Code::Refused, &format!("{action} takes no arguments."))
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn float_tab_only_acts_on_the_shown_sessions_active_tab() {
         let action = "client.tab.float";
         assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::Session);

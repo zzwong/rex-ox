@@ -134,6 +134,9 @@ pub enum Command {
     MoveTab(bool),
     /// Transfer the current tab to a session in a new workspace window.
     MoveTabToNewWindow,
+    /// Transfer the current tab to the next session in the list, or the
+    /// previous one, and show it there.
+    MoveTabToSession(bool),
     ShowTabWindow(Option<String>),
     RestoreTabWindow(Option<String>),
     FloatTab(Option<String>),
@@ -598,6 +601,7 @@ impl Workspace {
             Command::MoveTabToNewWindow => {
                 return self.move_active_tab_to_new_window(gpui_linux::x11_user_event_time(), cx);
             }
+            Command::MoveTabToSession(forward) => return self.move_active_tab_to_adjacent_session(forward, cx),
             cmd @ (Command::ShowTabWindow(_) | Command::RestoreTabWindow(_)) => {
                 let result = match cmd {
                     Command::ShowTabWindow(tab) => self.show_tab_window(tab.as_deref(), cx),
@@ -1246,7 +1250,7 @@ pub(crate) fn move_session_payload(ids: &[&str], session: &str, forward: bool) -
 
 /// The ID after `current` in `ids`, or before it, wrapping around. `None`
 /// when there is nothing else to go to.
-fn cycle<'a>(ids: &[&'a str], current: &str, forward: bool) -> Option<&'a str> {
+pub(super) fn cycle<'a>(ids: &[&'a str], current: &str, forward: bool) -> Option<&'a str> {
     let at = ids.iter().position(|id| *id == current)?;
     if ids.len() < 2 {
         return None;

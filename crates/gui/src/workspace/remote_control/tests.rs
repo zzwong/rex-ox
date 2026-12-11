@@ -942,6 +942,64 @@ fn remote_positions_do_not_follow_a_pending_session_switch() {
 }
 
 #[::core::prelude::v1::test]
+fn a_remote_tab_move_is_refused_unless_it_is_queued() {
+    workspace_peer("a_remote_tab_move_is_refused_unless_it_is_queued", |window, app, rt, peer, _| {
+        let action = "client.tab.move_to_next_session";
+        let (queue, mut jobs) = crate::workspace::ordered_queue::channel();
+        app.update(|cx| {
+            window
+                .update(cx, |ws, _, cx| {
+                    let mut view = two_panes();
+                    view["active_window_id"] = view["windows"][0]["window_id"].clone();
+                    view["windows"].as_array_mut().unwrap().push(json!({"window_id": "w-spare"}));
+                    crate::workspace::tests::show_test_snapshot(ws, view);
+                    ws.ordered_tx = Some(queue);
+                    let entries = ["s0", "s1", "s2"]
+                        .map(|id| rex_core::session::SessionEntry { id: id.into(), label: format!("Lab {id}") });
+                    ws.sessions.load(entries.into(), 0, ws.sessions.epoch());
+                    ws.switches.attempt = Some(1);
+                    ws.switches.navigation = ws.navigation;
+                    run(ws, "switching", action, Value::Null, Value::Null, cx);
+                })
+                .unwrap()
+        });
+        let reply = reply_only(rt, peer, "switching", "refused");
+        assert_eq!(reply["payload"]["error"]["message"], TAB_MOVE_NOT_READY);
+        assert!(jobs.try_recv().is_err());
+
+        let (closed, closed_jobs) = crate::workspace::ordered_queue::channel();
+        drop(closed_jobs);
+        let mut open = None;
+        app.update(|cx| {
+            window
+                .update(cx, |ws, _, cx| {
+                    assert!(!ws.tab_transfer_pending());
+                    ws.switches.attempt = None;
+                    open = ws.ordered_tx.replace(closed);
+                    run(ws, "closed", action, Value::Null, Value::Null, cx);
+                })
+                .unwrap()
+        });
+        let reply = reply_only(rt, peer, "closed", "refused");
+        assert_eq!(reply["payload"]["error"]["message"], crate::workspace::transfer_tab::NOT_CONNECTED);
+
+        app.update(|cx| {
+            window
+                .update(cx, |ws, _, cx| {
+                    assert!(!ws.tab_transfer_pending());
+                    ws.ordered_tx = open.take();
+                    run(ws, "ready", action, Value::Null, Value::Null, cx);
+                })
+                .unwrap()
+        });
+        let reply = receive(rt, peer);
+        assert_eq!(reply["payload"], json!({"call_id": "ready", "result": null}));
+        assert!(jobs.try_recv().is_ok());
+        app.update(|cx| window.update(cx, |ws, _, _| assert!(ws.tab_transfer_pending())).unwrap());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn queued_undo_close_refuses_a_relative_focus_request() {
     workspace_peer("queued_undo_close_refuses_a_relative_focus_request", |window, app, rt, peer, _| {
         let (tx, mut ordered) = ordered_queue::channel();

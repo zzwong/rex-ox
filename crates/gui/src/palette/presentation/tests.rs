@@ -37,6 +37,20 @@ fn float_tab_reason_has_a_line_below_its_title() {
 }
 
 #[::core::prelude::v1::test]
+fn move_tab_reasons_have_a_line_below_their_titles() {
+    let reason = TabMoveUnavailable::OnlyTab.message();
+    for (title, command) in [
+        ("Move Tab to New Window", Command::MoveTabToNewWindow),
+        ("Move Tab to Previous Session", Command::MoveTabToSession(false)),
+        ("Move Tab to Next Session", Command::MoveTabToSession(true)),
+    ] {
+        let item = Item::new(title, Action::Run(command));
+        assert_eq!(reason_line(&item, Some(reason)), Some(reason), "{title}");
+        assert!(row_height(&item, Some(reason)) > row_height(&item, None), "{title}");
+    }
+}
+
+#[::core::prelude::v1::test]
 fn transfer_checks_are_independent_of_the_highlight() {
     let mut item = Item::new("notes.txt", Action::Dir(Step::Pick { path: "/fixture/notes.txt".into(), dir: false }));
     for checked in [false, true] {
