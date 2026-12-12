@@ -6,6 +6,10 @@ development before that launch.
 
 ## [Unreleased]
 
+### Changed
+
+- `rex-gui` reads the desktop theme while connecting to the display and uses it from the first frame.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added
