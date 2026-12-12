@@ -395,9 +395,7 @@ impl Workspace {
 
     fn pending_presenter_pane_focus(&self) -> Option<&LocalPaneFocus> {
         self.local_pane_focus.as_ref().filter(|focus| match &focus.main {
-            Some(main) => {
-                self.presenters.has_assignments() && main.state(focus, self.snapshot()) == MainFocusState::Waiting
-            }
+            Some(main) => self.keeps_main_tab() && main.state(focus, self.snapshot()) == MainFocusState::Waiting,
             None => self.pane_focus_pending_at(focus, self.view_floor()),
         })
     }
@@ -481,7 +479,7 @@ impl Workspace {
         let tab = self.main_tab_id();
         self.pending_pane_focus()
             .and_then(|focus| focus.block.as_deref())
-            .filter(|block| !self.presenters.keeps_main_tab() || view.window_of(block).and_then(|w| w.id()) == tab)
+            .filter(|block| !self.keeps_main_tab() || view.window_of(block).and_then(|w| w.id()) == tab)
             .or_else(|| self.stage_focused_block())
     }
 
@@ -618,6 +616,17 @@ impl Workspace {
             return;
         }
         let Some((method, payload)) = self.addressed_focus(method, payload) else { return };
+        if !self.allows_quick_rpc(method, &payload) {
+            return;
+        }
+        let surface = if self.is_quick_terminal()
+            && let Some(id) = payload["block_id"].as_str()
+        {
+            let Some(target) = self.quick_pane_target(id) else { return };
+            Some(target)
+        } else {
+            None
+        };
         self.expect_focus_change();
         let navigation = self.navigation;
         let connection = self.accepted_epoch();
@@ -650,6 +659,7 @@ impl Workspace {
             self.sync_main_tab_shelf();
         }
         let mut completed = self.expect_focus_target(block, None, Some(main));
+        completed.surface = surface;
         let ignore_missing = matches!(errors, FocusErrors::IgnoreMissing);
         if let FocusErrors::AnythingTab(tab) = errors {
             completed.tab_pick = Some((connection, navigation, self.shown_id().to_owned(), tab));
@@ -745,21 +755,22 @@ impl Workspace {
         self.presenter_focus_order.queue(&tx, connection, "session.focus_block", payload, Some(completed), false);
     }
 
-    pub(super) fn queue_script_action(&mut self, payload: Value) {
-        if !self.presenters.has_assignments() {
+    pub(super) fn queue_script_action(&mut self, payload: Value, target: Option<SurfaceTarget>) {
+        if !self.keeps_main_tab() {
             self.call_ordered("client.action", payload);
             return;
         }
         let Some(tx) = self.ordered_tx.clone() else { return };
         let Some(connection) = self.forward_connection() else { return };
-        let completed = self.expect_binding_focus();
+        let mut completed = self.expect_binding_focus();
+        completed.surface = target;
         self.presenter_focus_order.queue(&tx, connection, "client.action", payload, Some(completed), false);
     }
 
     pub(super) fn expect_binding_focus(&mut self) -> FocusCompletion {
-        debug_assert!(self.presenters.has_assignments());
+        debug_assert!(self.keeps_main_tab());
         self.expect_focus_change();
-        let tab = self.main_tab_id().filter(|_| self.presenters.keeps_main_tab()).map(str::to_owned);
+        let tab = self.main_tab_id().filter(|_| self.keeps_main_tab()).map(str::to_owned);
         let main = MainFocus {
             since: self.view_floor(),
             tab,

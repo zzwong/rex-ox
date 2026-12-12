@@ -70,6 +70,9 @@ impl Workspace {
     }
 
     pub(crate) fn queue_undoable_close(&mut self, connection: u64, method: &'static str, payload: Value) {
+        if !self.allows_quick_rpc(method, &payload) {
+            return;
+        }
         let handled = match method {
             "session.close_window" => payload["session_id"]
                 .as_str()
@@ -80,7 +83,13 @@ impl Workspace {
         if handled {
             return;
         }
-        self.queue_close(crate::closing::UndoableClose::new(method, payload, connection, self.implicit_end.clone()));
+        let mut close = crate::closing::UndoableClose::new(method, payload, connection, self.implicit_end.clone());
+        if self.is_quick_terminal() {
+            let Some((_, block, _)) = close.pane_address() else { return };
+            let Some(target) = self.quick_pane_target(block) else { return };
+            close = close.for_surface(target);
+        }
+        self.queue_close(close);
     }
 
     pub(crate) fn close_ordered(&mut self, method: &'static str, payload: Value) {

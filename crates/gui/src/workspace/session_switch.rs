@@ -100,6 +100,9 @@ impl Workspace {
     }
 
     pub(super) fn go_to_tab(&mut self, tab: TabTarget, intent: SwitchIntent) {
+        if self.role == super::WorkspaceRole::Quick {
+            return;
+        }
         // Positions follow the order the window shows, including a drop
         // the server has not echoed yet, or wait for the destination view.
         let awaiting_destination = self.tab_target_awaits_destination();
@@ -158,6 +161,12 @@ impl Workspace {
     }
 
     pub(super) fn show_session(&mut self, id: String, target: SessionTarget) {
+        // Both picker requests and exact jumps pass here before any focus RPC.
+        if self.role == super::WorkspaceRole::Quick
+            && (id != self.shown_id() || !matches!(target, SessionTarget::Restored))
+        {
+            return;
+        }
         if matches!(target, SessionTarget::ExactTab(_)) && self.tab_pick_blocked() {
             self.toast(TAB_PICK_FAILED, true);
             return;
@@ -209,6 +218,9 @@ impl Workspace {
         F: FnOnce(Socket) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = anyhow::Result<String>> + Send,
     {
+        if self.role == super::WorkspaceRole::Quick && !matches!(destination, SessionTarget::Restored) {
+            return;
+        }
         let Some(attachments) = self.attachments.clone() else { return };
         let Some(seq) = self.switches.begin_session(self.navigation) else { return };
         let (connection, tx) = (self.accepted_epoch(), self.msg_tx.clone());

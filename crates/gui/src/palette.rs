@@ -1141,6 +1141,26 @@ impl Workspace {
             }
             None => return,
         };
+        // A queued row can bypass command dispatch by opening a step or
+        // submitting the picker's mutation directly.
+        if action.shortcut_command().is_some_and(|cmd| !self.allows_quick_command(cmd))
+            || (self.is_quick_terminal()
+                && matches!(
+                    action,
+                    Action::MoveToTab(..)
+                        | Action::Switch(_)
+                        | Action::PickSession(_)
+                        | Action::Tab(_)
+                        | Action::Go(..)
+                        | Action::GoObserved { .. }
+                        | Action::AddHost(_)
+                        | Action::Confirmed(_)
+                        | Action::Rename(Target::Session(_) | Target::Tab(_), _)
+                        | Action::RestoreSessionName(..)
+                ))
+        {
+            return;
+        }
         if matches!(action, Action::Transfer(_))
             && !self.palette.as_ref().is_some_and(|p| Some(p.input.entity_id()) == transfer_input)
         {

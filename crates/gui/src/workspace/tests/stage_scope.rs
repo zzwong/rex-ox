@@ -48,7 +48,9 @@ fn rex_active_tab_reads_are_not_stage_queries() {
             "anything.rs" => &[
                 "fn push_current_host_ordinary(ws: &Workspace, include_current_session: bool, out: &mut Vec<Place>) { let recent = recent_panes(ws.history.recent()); let snapshot = ws.snapshot().raw(); let focused = session::focused_block(snapshot);",
             ],
-            "workspace/remote_control.rs" => &["let tab = ws.snapshot().active_window();"],
+            "workspace/remote_control.rs" => {
+                &["let tab = if ws.is_quick_terminal() { ws.stage_tab() } else { ws.snapshot().active_window() };"]
+            }
             "workspace/switching.rs" => &["view.active_window().and_then(|w| w.id())"],
             // Reconnect checks whether Rex already focused the exact target before sending another choice.
             "workspace/session_switch.rs" => &[

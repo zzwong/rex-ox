@@ -96,14 +96,15 @@ impl Workspace {
         else {
             return;
         };
-        let block = target.block;
+        let block = target.block.clone();
         if self.chosen_pane() != Some(&block) {
             return;
         }
         let Some(connection) = self.forward_connection() else { return };
         let Some((tx, input)) = self.ordered_tx.clone().zip(self.input.as_ref()) else { return };
         let (key, answered) = input.defer_binding_key(connection, self.shown_id(), &block, key.to_json(), prefix);
-        let focus = self.expect_binding_focus();
+        let mut focus = self.expect_binding_focus();
+        focus.surface = self.is_quick_terminal().then_some(target);
         let _ = tx.send(Ordered::BindingKey { key, answered, focus });
         self.prepare_terminal_input(&block, cx);
         self.note_pane_key();

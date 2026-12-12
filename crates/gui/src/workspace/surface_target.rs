@@ -1,12 +1,14 @@
 //! An addressed input event may outlive the view or window that received it.
 
+use std::sync::Arc;
+
 use gpui_kit::Context;
 
 use rex_core::view::SessionView;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::workspace::{
-    Msg, SurfaceKey, Workspace,
+    FocusCompletion, Msg, SurfaceKey, Workspace,
     presenters::{Presenter, ResolvedScope, layer_contains},
 };
 
@@ -18,6 +20,8 @@ pub(crate) struct SurfaceTarget {
     pub(in crate::workspace) session: String,
     pub(in crate::workspace) connection: u64,
     surface: Presenter,
+    // Main can adopt a different tab without changing attachment or presenter.
+    pub(in crate::workspace) quick_tab: Option<Arc<str>>,
     incarnation: u64,
     direct: u64,
 }
@@ -30,7 +34,12 @@ impl SurfaceTarget {
         }
     }
 
-    pub(crate) fn is_in_layer_view(&self, ws: &Workspace, view: SessionView<'_>) -> bool {
+    pub(crate) fn matches_close_view(&self, ws: &Workspace, view: SessionView<'_>) -> bool {
+        if let Some(tab) = &self.quick_tab {
+            return view.session_id() == Some(&self.session)
+                && view.window_of(&self.block).and_then(|window| window.id()) == Some(tab)
+                && ws.presenters.presents(&ws.presenter_identity(), view, Some(tab), self.surface, &self.block);
+        }
         let Presenter::Window(token) = self.surface else { return false };
         view.session_id() == Some(&self.session)
             && matches!(ws.presenters.scope(token).and_then(|scope| scope.resolve_in(view)),
@@ -58,8 +67,31 @@ impl SurfaceTarget {
         response.await.ok()
     }
 
+    pub(in crate::workspace) async fn submit_binding<T: Send + 'static>(
+        self,
+        messages: &mpsc::UnboundedSender<Msg>,
+        focus: &FocusCompletion,
+        request: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> Option<T> {
+        // This binding owns a pending focus receipt until its effects are observed.
+        // Don't mistake that receipt for a competing change of focus.
+        let own = focus.reply.subscribe();
+        self.submit(messages, move |ws, target| {
+            let tab = target.quick_tab.as_deref()?;
+            if !ws.server_stage_focus_matches(tab, &target.block)
+                || ws.pending_pane_focus().is_some_and(|pending| !pending.revision.same_channel(&own))
+            {
+                return None;
+            }
+            request()
+        })
+        .await
+    }
+
     pub(in crate::workspace) fn is_current(&self, ws: &Workspace) -> bool {
-        self.is_live(ws) && ws.surface_presents(self.surface, &self.block)
+        self.is_live(ws)
+            && self.quick_tab.as_deref().is_none_or(|tab| ws.main_tab_id() == Some(tab))
+            && ws.surface_presents(self.surface, &self.block)
     }
 
     pub(in crate::workspace) fn can_release(&self, ws: &Workspace) -> bool {
@@ -107,8 +139,12 @@ impl Workspace {
         self.presenters.has_assignments()
     }
 
+    pub(in crate::workspace) fn keeps_main_tab(&self) -> bool {
+        self.role == crate::workspace::WorkspaceRole::Quick || self.presenters.keeps_main_tab()
+    }
+
     pub(crate) fn main_stage_requires_address(&self) -> bool {
-        self.has_presenter_windows() || self.post_restore.is_some()
+        self.keeps_main_tab() || self.post_restore.is_some()
     }
 
     pub(in crate::workspace) fn surface_presents(&self, surface: Presenter, block: &str) -> bool {
@@ -124,6 +160,11 @@ impl Workspace {
         self.is_terminal_block(block).then(|| self.presented_block_target(surface, block)).flatten()
     }
 
+    pub(in crate::workspace) fn quick_pane_target(&self, block: &str) -> Option<SurfaceTarget> {
+        debug_assert!(self.is_quick_terminal());
+        self.presented_block_target(Presenter::Main, block)
+    }
+
     pub(in crate::workspace) fn presented_block_target(
         &self,
         surface: Presenter,
@@ -134,6 +175,7 @@ impl Workspace {
             session: self.shown_id().into(),
             connection: self.accepted_epoch(),
             surface,
+            quick_tab: if self.is_quick_terminal() { Some(self.main_tab_id()?.into()) } else { None },
             incarnation: self.incarnation(),
             direct: self.last_direct_epoch(),
         };

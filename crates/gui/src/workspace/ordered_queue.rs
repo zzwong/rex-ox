@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use futures::FutureExt as _;
 use rex_core::{
     control::{self, Control},
     input::QueuedKeyTarget,
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 
 use super::{
-    Attachments, FocusCompletion, Msg, UndoOutcome, Workspace, image_paste, move_tab, navigation,
+    Attachments, FocusCompletion, Msg, SurfaceTarget, UndoOutcome, Workspace, image_paste, move_tab, navigation,
     pane_write::{self, FailedPaneInput, PaneWrite},
     tiled_drag, transfer_tab,
     undo_close::undo_result,
@@ -28,6 +29,11 @@ pub(super) enum Ordered {
     PaneDrop(tiled_drag::protocol::PaneDrop),
     FloatTab(super::float_tab::Job),
     PresenterLayout(super::presenter_layout::Job),
+    QuickDock {
+        source: SurfaceTarget,
+        anchor: SurfaceTarget,
+        payload: Value,
+    },
     TiledHover(tiled_drag::hover::Focus),
     SetTheme {
         connection: u64,
@@ -573,6 +579,22 @@ pub(super) async fn run_ordered(
                 job.run(&worker, &replies).await;
                 continue;
             }
+            Ordered::QuickDock { source, anchor, payload } => {
+                let worker = worker.clone();
+                let method = "session.move_block";
+                let answer = source
+                    .submit(&replies, move |ws, source| {
+                        use super::presenter_layout::has_block;
+                        let layers = ws.stage_tab()?.raw()["layers"].as_array()?;
+                        (anchor.is_current(ws)
+                            && layers.iter().any(|layer| has_block(layer, "floating", &source.block))
+                            && layers.iter().any(|layer| has_block(layer, "tiled", &anchor.block)))
+                        .then(|| worker.request_on_connection(source.connection, method, payload))
+                    })
+                    .await;
+                let Some(answer) = answer else { continue };
+                (method.to_owned(), answer.await, false)
+            }
             Ordered::TiledHover(job) => {
                 job.run(&worker, &replies).await;
                 continue;
@@ -582,13 +604,17 @@ pub(super) async fn run_ordered(
                 ("block.method".to_owned(), result, false)
             }
             Ordered::Focus { connection, method, payload, sent, completed, ignore_missing, error_notice } => {
-                let answer = if let Some(target) = completed.as_ref().and_then(|focus| focus.surface.clone()) {
+                let answer = if let Some(focus) = completed.as_ref()
+                    && let Some(target) = focus.surface.clone()
+                {
                     let worker = worker.clone();
-                    target
-                        .submit(&replies, move |_, _| {
-                            FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload))
-                        })
-                        .await
+                    let submit =
+                        move || FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload));
+                    if method == "client.action" {
+                        target.submit_binding(&replies, focus, submit).await
+                    } else {
+                        target.submit(&replies, move |_, _| submit()).await
+                    }
                 } else {
                     FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload))
                 };
@@ -647,7 +673,15 @@ pub(super) async fn run_ordered(
                 continue;
             }
             Ordered::BindingKey { key, answered, focus } => {
-                key.send().await;
+                if let Some(target) = focus.surface.clone() {
+                    // A binding already has a reserved lane slot. Release it on this UI turn;
+                    // dropping the deferred key instead cancels the slot.
+                    if target.submit_binding(&replies, &focus, move || key.send().now_or_never()).await.is_none() {
+                        continue;
+                    }
+                } else {
+                    key.send().await;
+                }
                 focus.observe(&worker, &replies, answered.await == Ok(false)).await;
                 continue;
             }
@@ -833,9 +867,44 @@ pub(super) async fn run_ordered(
 }
 
 impl Workspace {
+    // Menus and pending picks can submit RPCs without dispatching a command.
+    // Dedicated attachment and split jobs have their own lease checks.
+    pub(super) fn allows_quick_rpc(&self, method: &str, payload: &Value) -> bool {
+        if !self.is_quick_terminal() {
+            return true;
+        }
+        if payload["session_id"].as_str().is_some_and(|id| id != self.shown_id()) {
+            return false;
+        }
+        let here = |field: &str| {
+            payload[field].as_str().is_some_and(|id| self.surface_presents(super::presenters::Presenter::Main, id))
+        };
+        match method {
+            "session.focus_block"
+            | "session.float_block"
+            | "session.zoom_block"
+            | "session.set_block_label"
+            | "block.close" => here("block_id"),
+            "session.move_block" => here("block_id") && here("anchor_block_id"),
+            "session.resize_pane" => here("before_block_id") && here("after_block_id"),
+            "session.set_layer_state" => payload["layer_id"].as_str().is_some_and(|id| {
+                self.stage_tab().is_some_and(|tab| {
+                    tab.raw()["layers"]
+                        .as_array()
+                        .is_some_and(|layers| layers.iter().any(|layer| layer["layer_id"] == id))
+                })
+            }),
+            "session.view" | "session.list" | "session.list_blocks" => true,
+            _ => !method.starts_with("session."),
+        }
+    }
+
     /// Calls a method in the background. Its effect comes back as events,
     /// and a failure shows as a toast.
     pub fn call(&self, method: &str, payload: Value) {
+        if !self.allows_quick_rpc(method, &payload) {
+            return;
+        }
         let Some(ctl) = self.installed_control().cloned() else { return };
         let route = if uses_server_focus(method, &payload) {
             if self.main_stage_requires_address() {
@@ -877,13 +946,25 @@ impl Workspace {
 
     /// Like `call`, but in order with the other ordered calls.
     pub fn call_ordered(&self, method: &str, payload: Value) {
-        if self.main_stage_requires_address() && uses_server_focus(method, &payload) {
+        if !self.allows_quick_rpc(method, &payload)
+            || (self.main_stage_requires_address() && uses_server_focus(method, &payload))
+        {
             return;
         }
         if let Some(tx) = &self.ordered_tx {
-            let job = match self.remote_control.dispatch_connection() {
-                Some(connection) => Ordered::RemoteCall(connection, method.to_owned(), payload),
-                None => Ordered::Call(method.to_owned(), payload),
+            let job = if self.is_quick_terminal() && method == "session.move_block" {
+                let target = |field: &str| self.quick_pane_target(payload[field].as_str()?);
+                let Some(source) = target("block_id") else { return };
+                let Some(anchor) = target("anchor_block_id") else { return };
+                if self.remote_control.dispatch_connection().is_some_and(|epoch| epoch != source.connection) {
+                    return;
+                }
+                Ordered::QuickDock { source, anchor, payload }
+            } else {
+                match self.remote_control.dispatch_connection() {
+                    Some(connection) => Ordered::RemoteCall(connection, method.to_owned(), payload),
+                    None => Ordered::Call(method.to_owned(), payload),
+                }
             };
             let _ = tx.send(job);
         }
