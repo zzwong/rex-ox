@@ -88,9 +88,8 @@ fn anything_at_the_socket_path_or_listening_without_it_refuses() {
     {
         assert_eq!(decide_with(&[("socket", socket)]), Err(Unavailable::Occupied), "{socket}");
     }
-    for listener in ["yes", ""] {
-        assert_eq!(decide_with(&[("listener", listener)]), Err(Unavailable::UnlinkedListener), "{listener}");
-    }
+    assert_eq!(decide_with(&[("listener", "yes")]), Err(Unavailable::UnlinkedListener));
+    assert_eq!(decide_with(&[("listener", "")]), Err(Unavailable::ListenerUnknown));
 }
 
 #[test]
@@ -357,6 +356,56 @@ fn the_commands_run_under_sh() {
     assert!(made.is_dir());
     assert_eq!(made.permissions().mode() & 0o777, 0o700);
     assert_eq!(host.launches().lines().count(), 1);
+}
+
+#[test]
+fn both_listener_checks_handle_all_three_results_under_errexit() {
+    let host = Host::new();
+    let table = host.path("run/unix");
+    let under_errexit = |command: &str| {
+        command.replacen("sh -c '", "sh -c 'set -e; ", 1).replace("/proc/net/unix", "$XDG_RUNTIME_DIR/unix")
+    };
+    let check = under_errexit(CHECK);
+    let start = under_errexit(START);
+    let offer = || decide(&lab(), &host.run(&check, ""));
+
+    std::fs::write(&table, "").unwrap();
+    let checked = offer().unwrap();
+    let input = format!("{}\n{}\n{}\n", checked.launcher, checked.socket, checked.file);
+    let launch = || outcome(&host.run(&start, &input), false, None);
+    assert!(launch().is_ok());
+    assert_eq!(host.launches().lines().count(), 1);
+
+    std::fs::write(&table, &checked.socket).unwrap();
+    assert_eq!(offer(), Err(Unavailable::UnlinkedListener));
+    assert_eq!(launch(), Err(Failure::UnlinkedListener));
+
+    std::fs::remove_file(&table).unwrap();
+    assert_eq!(offer(), Err(Unavailable::ListenerUnknown));
+    assert_eq!(launch(), Err(Failure::ListenerUnknown));
+    assert_eq!(host.launches().lines().count(), 1);
+}
+
+#[test]
+fn an_unreadable_socket_table_blocks_the_offer() {
+    let host = Host::new();
+    let check = CHECK.replace("/proc/net/unix", "$XDG_RUNTIME_DIR/missing");
+    let refusal = decide(&lab(), &host.run(&check, "")).unwrap_err();
+    assert_eq!(refusal.message(), "Could not confirm whether a server is listening at the socket.");
+}
+
+#[test]
+fn an_unreadable_socket_table_after_the_offer_blocks_the_launch() {
+    let host = Host::new();
+    let checked = decide(&lab(), &host.run(CHECK, "")).unwrap();
+    let input = format!("{}\n{}\n{}\n", checked.launcher, checked.socket, checked.file);
+    let start = START.replace("/proc/net/unix", "$XDG_RUNTIME_DIR/missing");
+    let result = outcome(&host.run(&start, &input), false, None);
+    assert_eq!(host.launches(), "");
+    assert_eq!(
+        result.unwrap_err().message(),
+        "Could not confirm whether a server is listening at the socket. Nothing was started."
+    );
 }
 
 #[test]
