@@ -39,6 +39,7 @@ fn disconnect_and_remove_leave_the_palette_with_no_remote_host() {
         name: name.to_owned(),
         icon: IconName::Server,
         listed,
+        settings_index: 0,
         remote_id: remote.then(|| name.to_owned()),
         paused: false,
     };

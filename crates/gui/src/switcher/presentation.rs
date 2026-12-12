@@ -342,6 +342,7 @@ impl Workspace {
                         .child(
                             div()
                                 .id("switcher-list")
+                                .debug_selector(|| "switcher-list".into())
                                 .when(surface.is_some(), |list| list.role(Role::List).aria_label("Session results"))
                                 .relative()
                                 .h(px(view_h))

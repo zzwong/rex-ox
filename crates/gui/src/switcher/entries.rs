@@ -42,8 +42,8 @@ pub enum Listed {
     Remote,
 }
 
-/// A configured host, in the host palette's order: the window's own, This
-/// Computer, then each remote host, each once, with names told apart.
+/// A distinct host. The host palette moves the window's own host to the
+/// top after numbering duplicate names in settings order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedHost {
     pub canonical: String,
@@ -51,6 +51,8 @@ pub struct ListedHost {
     pub name: String,
     pub icon: IconName,
     pub listed: Listed,
+    /// Position in `hosts_in_settings_order`. Saved host IDs need not be unique.
+    pub settings_index: usize,
     /// Its ID in Settings > Remote Hosts, when it's one of those.
     pub remote_id: Option<String>,
     pub paused: bool,
@@ -208,8 +210,12 @@ fn lowercase(s: &str) -> impl Iterator<Item = (char, usize)> + '_ {
     s.chars().enumerate().flat_map(|(i, c)| c.to_lowercase().map(move |l| (l, i)))
 }
 
+fn name_chars(s: &str) -> impl Iterator<Item = char> + '_ {
+    lowercase(s).map(|(c, _)| c)
+}
+
 fn same_name(a: &str, b: &str) -> bool {
-    lowercase(a).map(|(c, _)| c).eq(lowercase(b).map(|(c, _)| c))
+    name_chars(a).eq(name_chars(b))
 }
 
 fn display_label(s: &SessionEntry) -> String {
@@ -219,94 +225,75 @@ fn display_label(s: &SessionEntry) -> String {
 /// Disambiguates duplicate display names across distinct hosts without revealing
 /// raw addresses.
 pub fn disambiguate_host_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let raw: Vec<&str> = names.into_iter().collect();
-    let mut totals = std::collections::HashMap::<String, usize>::new();
-    for name in &raw {
-        *totals.entry(name.to_ascii_lowercase()).or_default() += 1;
-    }
     let mut seen = std::collections::HashMap::<String, usize>::new();
-    raw.into_iter()
+    names
+        .into_iter()
         .map(|name| {
-            let key = name.to_ascii_lowercase();
-            let count = seen.entry(key.clone()).or_default();
+            let count = seen.entry(name_chars(name).collect()).or_default();
             *count += 1;
-            if totals.get(&key).copied().unwrap_or(0) > 1 && *count > 1 {
-                format!("{name} ({})", *count)
-            } else {
-                name.to_owned()
-            }
+            if *count > 1 { format!("{name} ({})", *count) } else { name.to_owned() }
         })
         .collect()
 }
 
-fn strip_host_prefix<'a>(q: &'a str, host_name: &str) -> Option<&'a str> {
-    let h_chars: Vec<char> = host_name.chars().collect();
-    if h_chars.is_empty() {
-        return None;
-    }
-    let mut iter = q.char_indices();
-    for hc in h_chars {
-        let (_, qc) = iter.next()?;
-        if qc.to_lowercase().ne(hc.to_lowercase()) {
-            return None;
-        }
-    }
-    let rest_start = iter.next().map_or(q.len(), |(idx, _)| idx);
-    let rest = &q[rest_start..];
-    let name = rest.strip_prefix(':')?.trim();
-    (!name.is_empty()).then_some(name)
+enum HostCreate {
+    Ready(usize, String),
+    Unavailable(usize),
+    Ambiguous(String),
 }
 
-/// Parses explicit cross-host create syntax, `"<name> on <host>"` or
-/// `"<host>: <name>"`, against loaded hosts. Returns
-/// `(host_index, session_name)`. It only adds create actions: listed
-/// sessions still match the whole query.
-pub fn parse_host_create_query(query: &str, hosts: &[HostSnapshot<'_>]) -> Option<(usize, String)> {
-    let q = query.trim();
-    if q.is_empty() || hosts.len() <= 1 {
+/// A configured name may match several hosts even if the picker has numbered
+/// their display names. Only an unqualified query can fall back to local creation.
+fn parse_host_create_query(q: &str, hosts: &[&HostSnapshot<'_>], names: &[String]) -> Option<HostCreate> {
+    if hosts.len() <= 1 {
         return None;
     }
-    let loaded: Vec<(usize, &HostSnapshot<'_>)> =
-        hosts.iter().enumerate().filter(|(_, h)| matches!(h.state, HostState::Loaded { .. })).collect();
-
+    let resolve = |host: &str, name: &str| {
+        if host.is_empty() || name.is_empty() {
+            return None;
+        }
+        let matches: Vec<_> = hosts
+            .iter()
+            .enumerate()
+            .filter(|(i, h)| same_name(&h.name, host) || same_name(&names[*i], host))
+            .map(|(i, _)| i)
+            .collect();
+        match matches.as_slice() {
+            [] => None,
+            &[i] if matches!(hosts[i].state, HostState::Loaded { .. }) => Some(HostCreate::Ready(i, name.to_owned())),
+            &[i] => Some(HostCreate::Unavailable(i)),
+            _ => {
+                let labels = matches.iter().map(|&i| names[i].as_str()).collect::<Vec<_>>().join(", ");
+                Some(HostCreate::Ambiguous(format!("Multiple hosts match: {labels}")))
+            }
+        }
+    };
     for (idx, _) in q.char_indices().rev() {
         if let Some(tail) = q[idx..].get(..4)
             && tail.eq_ignore_ascii_case(" on ")
+            && let Some(target) = resolve(q[idx + 4..].trim(), q[..idx].trim())
         {
-            let name = q[..idx].trim();
-            let host_part = q[idx + 4..].trim();
-            if !name.is_empty() && !host_part.is_empty() {
-                let mut matched = loaded.iter().filter(|(_, h)| same_name(&h.name, host_part));
-                if let (Some(&(hi, _)), None) = (matched.next(), matched.next()) {
-                    return Some((hi, name.to_owned()));
-                }
-            }
+            return Some(target);
         }
     }
-
-    let mut by_len = loaded;
-    by_len.sort_by(|a, b| b.1.name.len().cmp(&a.1.name.len()).then(a.0.cmp(&b.0)));
-    for (hi, h) in by_len {
-        if let Some(name) = strip_host_prefix(q, &h.name) {
-            return Some((hi, name.to_owned()));
-        }
-    }
-    None
+    // Prefer the longest exact host prefix, including names containing a colon.
+    q.rmatch_indices(':').find_map(|(idx, _)| resolve(&q[..idx], q[idx + 1..].trim()))
 }
 
 pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
     let q = query.trim();
     let multi_host = hosts.len() > 1;
+    let mut hosts: Vec<_> = hosts.iter().collect();
+    hosts.sort_by_key(|h| (!h.is_local, h.settings_index.unwrap_or(usize::MAX)));
+    let names = disambiguate_host_names(hosts.iter().map(|h| h.name.as_str()));
     let current_host = hosts.iter().enumerate().find(|(_, h)| h.is_current);
     let current_connected = current_host.is_some_and(|(_, h)| matches!(h.state, HostState::Loaded { .. }));
-
-    let mut grouped: Vec<_> = hosts.iter().enumerate().collect();
-    grouped.sort_by_key(|(_, h)| (!h.is_local, h.settings_index.unwrap_or(usize::MAX)));
-    let host_header = |host: &HostSnapshot<'_>| {
+    let host_header = |i: usize| {
+        let host = &hosts[i];
         (multi_host || host.disconnected).then(|| Entry::HostHeader {
             host_canonical: host.canonical.clone(),
             host_address: host.address.clone(),
-            host_name: host.name.clone(),
+            host_name: names[i].clone(),
             host_icon: host.icon,
             is_current_host: host.is_current,
             online: matches!(host.state, HostState::Loaded { .. }),
@@ -321,24 +308,27 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
             },
         })
     };
-    let session_row = |host: &HostSnapshot<'_>, s: &SessionEntry, label, label_matches| Entry::Session {
-        host_canonical: host.canonical.clone(),
-        host_address: host.address.clone(),
-        host_name: host.name.clone(),
-        is_current_host: host.is_current,
-        offline: host.state.sessions_are_offline(),
-        id: s.id.clone(),
-        label,
-        current: host.current_session == Some(s.id.as_str()),
-        label_matches,
+    let session_row = |i: usize, s: &SessionEntry, label, label_matches| {
+        let host = &hosts[i];
+        Entry::Session {
+            host_canonical: host.canonical.clone(),
+            host_address: host.address.clone(),
+            host_name: names[i].clone(),
+            is_current_host: host.is_current,
+            offline: host.state.sessions_are_offline(),
+            id: s.id.clone(),
+            label,
+            current: host.current_session == Some(s.id.as_str()),
+            label_matches,
+        }
     };
 
     let mut out = Vec::new();
     if q.is_empty() {
-        for (_, host) in grouped {
-            out.extend(host_header(host));
+        for (i, host) in hosts.iter().enumerate() {
+            out.extend(host_header(i));
             if let Some(sessions) = host.state.sessions() {
-                out.extend(sessions.iter().map(|s| session_row(host, s, display_label(s), vec![])));
+                out.extend(sessions.iter().map(|s| session_row(i, s, display_label(s), vec![])));
             }
             match host.state {
                 HostState::Loaded { .. } => {}
@@ -349,7 +339,7 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
                     out.push(Entry::ResumeHost {
                         host_canonical: host.canonical.clone(),
                         host_address: host.address.clone(),
-                        host_name: host.name.clone(),
+                        host_name: names[i].clone(),
                     });
                 }
                 HostState::Disconnected(msg) if !multi_host => {
@@ -360,21 +350,21 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
                     out.push(Entry::RetryHost {
                         host_canonical: host.canonical.clone(),
                         host_address: host.address.clone(),
-                        host_name: host.name.clone(),
+                        host_name: names[i].clone(),
                         reason: err.label(),
                         show_host: !multi_host,
                     });
                 }
             }
         }
-        if current_connected && let Some((_, ch)) = current_host {
+        if current_connected && let Some((i, ch)) = current_host {
             if !out.is_empty() {
                 out.push(Entry::Separator);
             }
             out.push(Entry::NewSession {
                 host_canonical: ch.canonical.clone(),
                 host_address: ch.address.clone(),
-                host_name: ch.name.clone(),
+                host_name: names[i].clone(),
                 is_current_host: true,
                 query: None,
             });
@@ -386,85 +376,73 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
         return out;
     }
 
-    let host_create = parse_host_create_query(q, hosts);
+    // A qualifier controls creation, but session names still match the whole query.
+    let target = parse_host_create_query(q, &hosts, &names);
     let mut offline_hits = HashSet::new();
-    for (hi, host) in grouped {
-        let Some(sessions) = host.state.sessions() else { continue };
+    for (hi, host) in hosts.iter().enumerate() {
         let mut hits = Vec::new();
-        for s in sessions {
+        for s in host.state.sessions().unwrap_or_default() {
             let label = display_label(s);
             if let Some(matched) = match_session(q, &label) {
-                hits.push(session_row(host, s, label, matched));
+                hits.push(session_row(hi, s, label, matched));
             }
         }
-        if !hits.is_empty() {
-            if host.state.sessions_are_offline() {
-                offline_hits.insert(hi);
-            }
-            out.extend(host_header(host));
-            out.extend(hits);
+        if !hits.is_empty() && host.state.sessions_are_offline() {
+            offline_hits.insert(hi);
         }
-    }
-
-    // Explicit create / new-session actions per targeted or current host.
-    let mut create_rows: Vec<Entry> = Vec::new();
-    let host_has_session = |host: &HostSnapshot<'_>, name: &str| match host.state {
-        HostState::Loaded { sessions, .. } => sessions.iter().any(|s| same_name(&display_label(s), name)),
-        _ => false,
-    };
-
-    // A qualified name the host already has gets no Create. Say so, and leave
-    // Enter on nothing rather than an unnamed New Session the user didn't ask for.
-    if let Some((target_idx, ref parsed_name)) = host_create
-        && host_has_session(&hosts[target_idx], parsed_name)
-    {
-        create_rows.push(Entry::Notice { text: format!("{} already has “{parsed_name}”", hosts[target_idx].name) });
-    }
-
-    if let Some((target_idx, ref parsed_name)) = host_create
-        && !hosts[target_idx].is_current
-    {
-        let h = &hosts[target_idx];
-        if !host_has_session(h, parsed_name) {
-            create_rows.push(Entry::Create {
-                host_canonical: h.canonical.clone(),
-                host_address: h.address.clone(),
-                host_name: h.name.clone(),
-                is_current_host: false,
-                query: parsed_name.clone(),
-                multi_host: true,
+        if matches!(target, Some(HostCreate::Unavailable(i)) if i == hi) {
+            out.push(Entry::Notice {
+                text: format!("{}: {}", names[hi], crate::host_picker::state_label(&host.state)),
             });
+        } else if !hits.is_empty() {
+            out.extend(host_header(hi));
         }
-        create_rows.push(Entry::NewSession {
-            host_canonical: h.canonical.clone(),
-            host_address: h.address.clone(),
-            host_name: h.name.clone(),
-            is_current_host: false,
-            query: None,
-        });
+        out.extend(hits);
     }
 
-    if current_connected && let Some((cur_idx, ch)) = current_host {
+    let mut create_rows = Vec::new();
+    let unqualified = target.is_none();
+    let can_create = matches!(target, None | Some(HostCreate::Ready(..)));
+    match target {
+        Some(HostCreate::Ready(i, name)) => {
+            let host = &hosts[i];
+            let taken = host.state.sessions().unwrap_or_default().iter().any(|s| same_name(&display_label(s), &name));
+            if taken {
+                create_rows.push(Entry::Notice { text: format!("{} already has “{name}”", names[i]) });
+            } else {
+                create_rows.push(Entry::Create {
+                    host_canonical: host.canonical.clone(),
+                    host_address: host.address.clone(),
+                    host_name: names[i].clone(),
+                    is_current_host: host.is_current,
+                    query: name,
+                    multi_host,
+                });
+            }
+            if !host.is_current {
+                create_rows.push(Entry::NewSession {
+                    host_canonical: host.canonical.clone(),
+                    host_address: host.address.clone(),
+                    host_name: names[i].clone(),
+                    is_current_host: false,
+                    query: None,
+                });
+            }
+        }
+        Some(HostCreate::Ambiguous(text)) => create_rows.push(Entry::Notice { text }),
+        Some(HostCreate::Unavailable(_)) | None => {}
+    }
+    if current_connected
+        && can_create
+        && let Some((cur_idx, ch)) = current_host
+    {
         // Cached hits can't be opened, so only live hits suppress a named New Session.
         let live_match = out.iter().any(|e| matches!(e, Entry::Session { offline: false, .. }));
-        let no_matches = !live_match && host_create.is_none();
-        if let Some((idx, name)) = &host_create
-            && *idx == cur_idx
-            && !host_has_session(ch, name)
-        {
-            create_rows.push(Entry::Create {
-                host_canonical: ch.canonical.clone(),
-                host_address: ch.address.clone(),
-                host_name: ch.name.clone(),
-                is_current_host: true,
-                query: name.clone(),
-                multi_host,
-            });
-        }
+        let no_matches = !live_match && unqualified;
         create_rows.push(Entry::NewSession {
             host_canonical: ch.canonical.clone(),
             host_address: ch.address.clone(),
-            host_name: ch.name.clone(),
+            host_name: names[cur_idx].clone(),
             is_current_host: true,
             query: no_matches.then(|| q.to_owned()),
         });
@@ -483,11 +461,11 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
         .iter()
         .enumerate()
         .filter(|(i, h)| offline_hits.contains(i) && !h.is_current)
-        .filter_map(|(_, h)| match h.state {
+        .filter_map(|(i, h)| match h.state {
             HostState::OfflineWithSessions { error, .. } => Some(Entry::RetryHost {
                 host_canonical: h.canonical.clone(),
                 host_address: h.address.clone(),
-                host_name: h.name.clone(),
+                host_name: names[i].clone(),
                 reason: error.label(),
                 show_host: true,
             }),
@@ -516,13 +494,13 @@ pub(crate) fn first_selection(entries: &[Entry], query: &str) -> Option<usize> {
         {
             return Some(i);
         }
-    } else if let Some(i) = entries
-        .iter()
-        .position(|e| matches!(e, Entry::Session { offline: false, .. }))
-        .or_else(|| entries.iter().position(|e| matches!(e, Entry::Session { .. })))
-    {
-        // The top live match, since a cached row from an offline host can't be opened.
+    } else if let Some(i) = entries.iter().position(|e| matches!(e, Entry::Session { offline: false, .. })) {
         return Some(i);
+    } else if entries.iter().any(|e| matches!(e, Entry::Notice { .. }))
+        && !entries.iter().any(|e| matches!(e, Entry::NewSession { .. }))
+    {
+        // Leave Enter idle until a live match or the requested create action is available.
+        return None;
     }
     // Add Remote Host is always listed, so it is never the default: a picker opened
     // while its hosts are still loading would keep it selected once sessions arrive.
