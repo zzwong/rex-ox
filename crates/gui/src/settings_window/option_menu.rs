@@ -28,6 +28,7 @@ type Pick = dyn Fn(&mut SettingsWindow, usize, &mut Window, &mut Context<Setting
 
 struct Choices {
     menu: ContextMenu<usize>,
+    scroll: ScrollHandle,
     pick: Rc<Pick>,
 }
 
@@ -123,7 +124,12 @@ impl SettingsWindow {
         if let Some(choices) = choices.as_mut().filter(|choices| choices.menu.entries == entries) {
             choices.pick = pick;
         } else {
-            *choices = Some(Choices { menu: choice_menu(entries), pick });
+            let menu = choice_menu(entries);
+            let scroll = ScrollHandle::new();
+            if let Some(index) = menu.selected {
+                scroll.scroll_to_item(index);
+            }
+            *choices = Some(Choices { menu, scroll, pick });
         }
         let choices = choices.as_ref().expect("rendered options");
         menu.rendered.set(true);
@@ -131,7 +137,7 @@ impl SettingsWindow {
         kit::popup_menu(
             id_prefix,
             &choices.menu.entries,
-            Some((&menu.focus, choices.menu.selected)),
+            Some((&menu.focus, choices.menu.selected, &choices.scroll)),
             theme,
             cx.listener(move |sw, interaction, window, cx| {
                 if !sw.menu_is_open(id) {
@@ -179,7 +185,17 @@ impl SettingsWindow {
         } else if plain && matches!(key, "space" | "enter") && event.is_held {
             MenuKey::Handled
         } else if plain || key == "shift" {
-            menu.choices.borrow_mut().as_mut().map_or(MenuKey::Pass, |choices| choices.menu.key(key))
+            menu.choices.borrow_mut().as_mut().map_or(MenuKey::Pass, |choices| {
+                let before = choices.menu.selected;
+                let result = choices.menu.key(key);
+                // Pointer scrolling must not snap back to the old highlight on redraw.
+                if before != choices.menu.selected
+                    && let Some(index) = choices.menu.selected
+                {
+                    choices.scroll.scroll_to_item(index);
+                }
+                result
+            })
         } else {
             MenuKey::Pass
         };
@@ -203,6 +219,68 @@ mod tests {
         settings::{ActivityKind, Settings},
         settings_window::{model::Page, open_with},
     };
+
+    #[::core::prelude::v1::test]
+    fn quick_host_menu_scrolls_and_reveals_the_keyboard_choice() {
+        use crate::settings::{ColorScheme, QuickTerminalHost};
+        use crate::settings_window::{
+            Section,
+            scrollbar_tests::{open, sample, wheel},
+            search,
+        };
+        use serde_json::json;
+        crate::workspace::tests::with_test_clipboard_workspace(
+            module_path!(),
+            "quick_host_menu_scrolls_and_reveals_the_keyboard_choice",
+            |_, app| {
+                let mut view = open(app, Section::Interface, ColorScheme::Light, 600.0);
+                let rows: Vec<_> = (1..=30)
+                    .map(|id| {
+                        json!({
+                            "id":id.to_string(), "name":format!("Lab {id}"), "address":format!("/lab/{id}.sock")
+                        })
+                    })
+                    .collect();
+                view.update(|sw, window, cx| {
+                    window.activate_window();
+                    sw.data.remote_hosts = Settings::parse_json(&json!({"remote_hosts":rows})).remote_hosts;
+                    sw.data.quick_terminal_host = QuickTerminalHost::configured(&sw.data.remote_hosts[29]);
+                    let hit = search::results("Host", &sw.data.shortcuts, Some(Section::Interface)).remove(0);
+                    sw.choose_search_result(&hit, window, cx);
+                });
+                for _ in 0..4 {
+                    sample(app, &view);
+                }
+                view.update(|sw, window, cx| {
+                    let trigger = sw.control_focus("if-quick-host-btn", cx);
+                    sw.toggle_option_menu("if-quick-host", trigger, window, cx);
+                });
+                sample(app, &view);
+                let scroll =
+                    view.update(|sw, _, _| sw.option_menu().unwrap().choices.borrow().as_ref().unwrap().scroll.clone());
+                assert!(scroll.max_offset().y > px(0.));
+                let viewport = scroll.bounds();
+                assert!(viewport.top() >= px(0.) && viewport.bottom() <= px(600.));
+                let visible = |index| {
+                    let row = scroll.bounds_for_item(index).unwrap();
+                    assert!(
+                        row.top() + scroll.offset().y >= viewport.top()
+                            && row.bottom() + scroll.offset().y <= viewport.bottom()
+                    );
+                };
+                visible(30);
+                let bottom = scroll.offset().y;
+                wheel(&mut view, viewport.center(), 4.);
+                sample(app, &view);
+                assert!(scroll.offset().y > bottom);
+                for (key, index) in [("down", 0), ("up", 30)] {
+                    view.update(|sw, window, cx| assert!(sw.option_menu_key(&test_key(key), window, cx)));
+                    sample(app, &view);
+                    visible(index);
+                }
+            },
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn hidden_dropdowns_close_and_leave_focus_on_the_page() {

@@ -164,7 +164,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let on_accent = theme.on_accent();
-        let show_local = !rex_core::server::same_server(self.endpoint(), &self.local_server);
+        let quick = self.is_quick_terminal();
+        let show_local = !quick && !rex_core::server::same_server(self.endpoint(), &self.local_server);
         let local_server = self.local_server.clone();
         let can_resume = self.is_configured_target(self.endpoint());
         let title = match (can_resume, away) {
@@ -202,13 +203,11 @@ impl Workspace {
             .child(
                 div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme.text)).child(title),
             )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(color(theme.muted))
-                    .text_center()
-                    .child("Disconnected from this host. Your sessions keep running on the server."),
-            )
+            .child(div().text_size(px(12.5)).text_color(color(theme.muted)).text_center().child(if quick {
+                "To change hosts, choose Host in Settings > Interface > Quick Terminal, then reopen Quick Terminal."
+            } else {
+                "Disconnected from this host. Your sessions keep running on the server."
+            }))
             .child(
                 div()
                     .mt(px(6.0))
@@ -219,6 +218,7 @@ impl Workspace {
                         d.child(
                             div()
                                 .id("paused-resume-btn")
+                                .debug_selector(|| "paused-resume-btn".into())
                                 .h(px(30.0))
                                 .px(px(14.0))
                                 .rounded(px(7.0))
@@ -242,6 +242,7 @@ impl Workspace {
                         d.child(
                             div()
                                 .id("paused-local-btn")
+                                .debug_selector(|| "paused-local-btn".into())
                                 .h(px(30.0))
                                 .px(px(14.0))
                                 .rounded(px(7.0))

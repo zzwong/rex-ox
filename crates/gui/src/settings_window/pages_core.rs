@@ -28,7 +28,10 @@ use crate::icons::{IconName, compact};
 use crate::{
     a11y::Control,
     activity::TabMark,
-    settings::{BoldBright, MinimizedFloatCorner, RenderBoldItalic, Settings, SidebarSwipeMode, TerminalFontWeight},
+    settings::{
+        BoldBright, MinimizedFloatCorner, QuickTerminalHost, RenderBoldItalic, Settings, SidebarSwipeMode,
+        TerminalFontWeight,
+    },
     settings::{
         CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, FONT_SIZE_STEP, FONT_SIZES, FontFace,
         FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor, INACTIVE_OPACITY_MAX,
@@ -273,6 +276,44 @@ pub(crate) fn current_face(settings: &Settings, faces: &[FontFaceInfo]) -> Optio
     faces.iter().min_by_key(|face| (face.italic != italic, face.weight.abs_diff(weight))).cloned()
 }
 
+const THIS_COMPUTER: &str = "This Computer";
+
+fn quick_host_options(settings: &Settings) -> Vec<(QuickTerminalHost, String)> {
+    use crate::workspace::attach_failure::{endpoint_host_label, safe_host_name};
+    use std::collections::HashSet;
+
+    let mut options = vec![(QuickTerminalHost::Local, THIS_COMPUTER.to_owned())];
+    for host in &settings.remote_hosts {
+        let name = host.name.trim();
+        let label = if safe_host_name(name) { name } else { "Remote host" };
+        options.push((QuickTerminalHost::configured(host), label.to_owned()));
+    }
+    let duplicates = |options: &[(QuickTerminalHost, String)]| {
+        let mut seen = HashSet::new();
+        options
+            .iter()
+            .filter(|(_, label)| !seen.insert(label.as_str()))
+            .map(|(_, label)| label.clone())
+            .collect::<HashSet<_>>()
+    };
+    let names = duplicates(&options);
+    for ((_, label), host) in options[1..].iter_mut().zip(&settings.remote_hosts) {
+        if names.contains(label) {
+            // Never put a socket path, SSH login or raw authority in a menu label.
+            let endpoint = endpoint_host_label(&host.address).unwrap_or_else(|| "Remote".into());
+            *label = format!("{label} · {endpoint}");
+        }
+    }
+    let collisions = duplicates(&options);
+    for ((_, label), host) in options[1..].iter_mut().zip(&settings.remote_hosts) {
+        if collisions.contains(label) {
+            let tag = QuickTerminalHost::fingerprint(&host.id);
+            *label = format!("{} · {label}", &tag[..8]);
+        }
+    }
+    options
+}
+
 impl SettingsWindow {
     pub fn render_interface_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut col = div().flex().flex_col();
@@ -474,7 +515,8 @@ impl SettingsWindow {
             })
         });
         let mut pane_rows = vec![
-            self.row(
+            self.row_with_search_mark(
+                "Panes: Pane style",
                 "Pane style",
                 None,
                 kit::segmented(
@@ -482,7 +524,7 @@ impl SettingsWindow {
                     "Pane style",
                     &pane_opts,
                     theme,
-                    Some(&self.primary_focus("Pane style", "if-pane-style", cx)),
+                    Some(&self.primary_focus("Panes: Pane style", "if-pane-style", cx)),
                     cx.listener(|sw, &idx, _, cx| {
                         sw.data.pane_style = if idx == 0 { PaneStyle::Comfortable } else { PaneStyle::Compact };
                         sw.save_and_notify(cx);
@@ -669,7 +711,112 @@ impl SettingsWindow {
             ],
         ));
 
-        col.into_any_element()
+        col.child(self.quick_terminal_sections(theme, cx)).into_any_element()
+    }
+
+    fn quick_terminal_sections(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let choice = &self.data.quick_terminal_host;
+        let options = quick_host_options(&self.data);
+        let selected =
+            options.iter().find(|(value, _)| value == choice).map_or("Choose a host…", |(_, label)| label.as_str());
+        let menu = self.menu_is_open("if-quick-host").then(|| {
+            let items: Vec<_> = options.iter().map(|(value, label)| (label.as_str(), value == choice)).collect();
+            let choices: Vec<_> = options.iter().map(|(value, _)| value.clone()).collect();
+            self.render_option_menu("if-quick-host-menu", &items, theme, cx, move |sw, index, _, cx| {
+                if let Some(value) = choices.get(index) {
+                    sw.data.quick_terminal_host = value.clone();
+                    sw.save_and_notify(cx);
+                }
+            })
+        });
+        let rows = vec![
+            self.disabled_row(
+                "Shortcut",
+                Some("Set the in-app shortcut in Shortcuts."),
+                kit::disabled_button("if-quick-shortcut", "Record Shortcut", theme),
+                theme,
+            )
+            .into_any_element(),
+            self.row(
+                "Host",
+                Some("Applies the next time you open Quick Terminal."),
+                kit::dropdown(
+                    self.popup_trigger("if-quick-host-btn", "Host", selected, "if-quick-host", theme, cx),
+                    menu,
+                ),
+                theme,
+            )
+            .into_any_element(),
+            self.row(
+                "Close when focus is lost",
+                Some("Hide the window without closing the session."),
+                self.toggle_switch(
+                    "if-quick-close",
+                    "Close when focus is lost",
+                    self.data.quick_terminal_close_on_blur,
+                    theme,
+                    cx,
+                    cx.listener(|sw, _, _, cx| {
+                        sw.data.quick_terminal_close_on_blur = !sw.data.quick_terminal_close_on_blur;
+                        if sw.save_and_notify(cx) && !sw.data.quick_terminal_close_on_blur {
+                            crate::quick_terminal::cancel_pending_blur(cx);
+                        }
+                    }),
+                ),
+                theme,
+            )
+            .into_any_element(),
+        ];
+        let opacity = format!("{:.0}% opacity", self.data.opacity * 100.0);
+        let window_rows = vec![
+            self.disabled_row(
+                "Open on",
+                Some("Wayland chooses the display."),
+                kit::disabled_popup("if-quick-display", "Open on", "Display containing mouse", theme),
+                theme,
+            )
+            .into_any_element(),
+            self.disabled_row(
+                "Toolbar",
+                Some("Pane controls follow Pane header behavior."),
+                kit::disabled_popup("if-quick-toolbar", "Toolbar", "Always show", theme),
+                theme,
+            )
+            .into_any_element(),
+            self.disabled_row("Pin to", None, kit::disabled_popup("if-quick-pin", "Pin to", "Off", theme), theme)
+                .into_any_element(),
+            self.disabled_row(
+                "Hide during screen sharing",
+                Some("Screen sharing can capture this window."),
+                kit::disabled_switch("if-quick-sharing", "Hide during screen sharing", false, theme),
+                theme,
+            )
+            .into_any_element(),
+            self.disabled_row("Style", None, kit::disabled_popup("if-quick-style", "Style", "Inherit", theme), theme)
+                .into_any_element(),
+            self.disabled_row(
+                "Pane style",
+                None,
+                kit::disabled_popup("if-quick-pane", "Pane style", self.data.pane_style.label(), theme),
+                theme,
+            )
+            .into_any_element(),
+            self.disabled_row(
+                "Transparency",
+                None,
+                kit::disabled_popup("if-quick-opacity", "Transparency", &opacity, theme),
+                theme,
+            )
+            .into_any_element(),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .child(kit::section_heading("Quick Terminal", true, theme))
+            .child(kit::card(theme, rows))
+            .child(kit::section_heading("Quick Terminal Window", true, theme))
+            .child(kit::card(theme, window_rows))
+            .into_any_element()
     }
 
     pub fn render_tabs_subpage(&self, theme: &Theme, step: Pixels, cx: &mut Context<Self>) -> AnyElement {
@@ -2749,6 +2896,28 @@ mod tests {
         icons::AppIcons,
         toolbar::{TAB_ICON, TAB_ICON_HEIGHT, stack_step, tab_icons_width},
     };
+
+    #[test]
+    fn quick_host_labels_distinguish_local_and_duplicate_names_without_exposing_addresses() {
+        let mut settings = Settings::parse_json(&serde_json::json!({"remote_hosts":[
+            {"id":"a", "name":"This Computer", "address":"ssh://private@alpha.invalid"},
+            {"id":"b", "name":"Lab", "address":"https://beta.invalid"},
+            {"id":"c", "name":"Lab", "address":"https://gamma.invalid"},
+            {"id":"d", "name":"Lab", "address":"/private/a.sock"},
+            {"id":"e", "name":"Lab", "address":"/private/b.sock"}
+        ]}));
+        let options = super::quick_host_options(&settings);
+        let labels: Vec<_> = options.iter().map(|(_, label)| label.as_str()).collect();
+        assert_eq!(labels[0], "This Computer");
+        assert_eq!(labels[1], "This Computer · alpha.invalid");
+        assert_eq!(labels[2], "Lab · beta.invalid");
+        assert_eq!(labels[3], "Lab · gamma.invalid");
+        assert_eq!(labels.iter().collect::<std::collections::HashSet<_>>().len(), labels.len());
+        assert!(!labels.join(" ").contains("private"));
+        settings.remote_hosts.reverse();
+        let reordered = super::quick_host_options(&settings);
+        assert!(options.iter().all(|option| reordered.contains(option)));
+    }
 
     struct TabIconPreview(Settings);
 

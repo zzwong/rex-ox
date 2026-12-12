@@ -12,7 +12,12 @@ use crate::{
     workspace::tests::{with_test_clipboard_workspace, with_test_native_input_workspace},
 };
 
-fn open(app: &mut TestApp, section: Section, scheme: ColorScheme, height: f32) -> TestAppWindow<SettingsWindow> {
+pub(super) fn open(
+    app: &mut TestApp,
+    section: Section,
+    scheme: ColorScheme,
+    height: f32,
+) -> TestAppWindow<SettingsWindow> {
     app.open_window_with_options(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -38,7 +43,7 @@ fn open(app: &mut TestApp, section: Section, scheme: ColorScheme, height: f32) -
     )
 }
 
-fn sample<V: Render + 'static>(app: &mut TestApp, window: &TestAppWindow<V>) -> Vec<Quad> {
+pub(super) fn sample<V: Render + 'static>(app: &mut TestApp, window: &TestAppWindow<V>) -> Vec<Quad> {
     app.update(|cx| {
         cx.update_window(window.handle().into(), |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -61,7 +66,7 @@ fn thumbs(quads: &[Quad], ink: Hsla) -> Vec<Quad> {
     matches
 }
 
-fn wheel(window: &mut TestAppWindow<SettingsWindow>, position: Point<Pixels>, dy: f32) {
+pub(super) fn wheel(window: &mut TestAppWindow<SettingsWindow>, position: Point<Pixels>, dy: f32) {
     window.simulate_event(ScrollEvent { position, delta: ScrollDelta::Lines(point(0.0, dy)), ..Default::default() });
 }
 

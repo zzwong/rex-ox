@@ -583,7 +583,7 @@ pub(super) fn popup_entries(items: &[(&str, bool)]) -> Vec<Entry<usize>> {
 pub(super) fn popup_menu(
     id_prefix: &'static str,
     entries: &[Entry<usize>],
-    cursor: Option<(&FocusHandle, Option<usize>)>,
+    cursor: Option<(&FocusHandle, Option<usize>, &ScrollHandle)>,
     theme: &Theme,
     interact: impl Fn(&PopupInteraction, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -594,10 +594,11 @@ pub(super) fn popup_menu(
     let radio = cursor.is_some();
     for (idx, entry) in entries.iter().enumerate() {
         let Entry::Item(item) = entry else { continue };
-        let hot = item.enabled && cursor.is_some_and(|(_, selected)| selected == Some(idx));
+        let hot = item.enabled && cursor.is_some_and(|(_, selected, _)| selected == Some(idx));
         let hover = interact.clone();
         let pick = interact.clone();
         let row = menu_row(SharedString::from(format!("{id_prefix}-item-{idx}")))
+            .flex_shrink_0()
             .role(if radio { Role::MenuItemRadio } else { Role::MenuItem })
             .aria_label(item.label.clone())
             .when(radio, |d| d.aria_toggled(if item.checked { Toggled::True } else { Toggled::False }))
@@ -613,9 +614,14 @@ pub(super) fn popup_menu(
             .child(item.label.clone());
         inner = inner.child(Control::new(row, item.enabled));
     }
-    if let Some((focus, _)) = cursor {
+    if let Some((focus, _, scroll)) = cursor {
         // The menu is painted separately from its trigger, so it owns the active descendant.
-        inner.id(id_prefix).role(Role::Menu).track_focus(focus).into_any_element()
+        inner
+            .id(id_prefix)
+            .role(Role::Menu)
+            .track_focus(focus)
+            .when(entries.len() > 10, |d| d.max_h(px(288.0)).overflow_y_scroll().track_scroll(scroll))
+            .into_any_element()
     } else {
         inner.into_any_element()
     }

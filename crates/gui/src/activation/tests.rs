@@ -529,6 +529,7 @@ fn failed_quick_publication_closes_before_attach_but_excluded_processes_can_open
                 crate::workspace::open_quick_workspace(
                     rt.handle().clone(),
                     "unix:///fixture/absent.sock".into(),
+                    "unix:///fixture/absent.sock".into(),
                     None,
                     cx,
                 )
