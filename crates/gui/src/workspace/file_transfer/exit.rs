@@ -62,7 +62,7 @@ impl Workspace {
         true
     }
 
-    pub(in crate::workspace) fn transfer_exit_pending(&self, cx: &App) -> bool {
+    pub(crate) fn transfer_exit_pending(&self, cx: &App) -> bool {
         cx.try_global::<TransferExits>()
             .is_some_and(|exits| exits.quitting || exits.closing.contains_key(&self.surface.window_handle.window_id()))
     }

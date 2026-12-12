@@ -145,7 +145,7 @@ mod transfer_tab;
 mod undo_close;
 pub use undo_close::UndoOutcome;
 mod window_resize;
-mod window_state;
+pub(crate) mod window_state;
 pub(crate) use move_tab::{last_window_quits, pending_ssh_tunnels, quit_if_idle};
 use ordered_queue::{Ordered, OrderedTx, focus_target_gone, run_ordered};
 use pane_focus::{FocusCompletion, FocusOrder, FocusView, LocalPaneFocus};
@@ -912,23 +912,26 @@ impl Opening {
     }
 }
 
-fn window_options(cx: &App) -> (WindowOptions, window_state::Launch) {
+fn ordinary_options(cx: &App) -> (WindowOptions, window_state::Launch) {
     let shadow = if cx.compositor_name() == "X11" { 2.0 * crate::chrome::WINDOW_SHADOW } else { 0.0 };
     // X11 measures the minimum against the CSD buffer; reserve the shared shadow on both sides
     // so its visible frame matches Wayland's 720 × 524 minimum.
     let minimum = size(px(720. + shadow), px(524. + shadow));
     let launch = window_state::Launch::new(cx, minimum);
-    let options = WindowOptions {
-        window_bounds: Some(launch.bounds),
-        window_min_size: Some(minimum),
+    let options =
+        WindowOptions { window_bounds: Some(launch.bounds), window_min_size: Some(minimum), ..window_options(cx) };
+    (options, launch)
+}
+
+pub(crate) fn window_options(cx: &App) -> WindowOptions {
+    WindowOptions {
         app_id: Some(crate::DESKTOP_APP_ID.into()),
         icon: crate::icons::window_icon(cx.compositor_name()),
         window_decorations: Some(WindowDecorations::Client),
         // Required for client-side rounded corners and drop shadows on Linux.
         window_background: WindowBackgroundAppearance::Transparent,
         ..gpui_kit::component::TitleBar::window_options()
-    };
-    (options, launch)
+    }
 }
 
 /// Opens a workspace window on `server`. Each window has its own
@@ -942,13 +945,39 @@ pub fn open_workspace(
     publication: crate::activation::Publication,
     cx: &mut App,
 ) -> anyhow::Result<()> {
+    window_state::install(cx);
+    let (options, launch) = ordinary_options(cx);
+    open_window(rt, local_server, server, opening, started_via_cli_server, options, Some((launch, publication)), cx)?;
+    Ok(())
+}
+
+pub(crate) fn open_quick_workspace(
+    rt: Handle,
+    local_server: String,
+    source: Option<crate::quick_terminal::placement::Source>,
+    cx: &mut App,
+) -> anyhow::Result<WindowHandle<Workspace>> {
+    let options = crate::quick_terminal::placement::ordinary_options(source, cx);
+    open_window(rt, local_server.clone(), local_server, Opening::QuickTerminal, false, options, None, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_window(
+    rt: Handle,
+    local_server: String,
+    server: String,
+    opening: Opening,
+    started_via_cli_server: bool,
+    options: WindowOptions,
+    ordinary: Option<(window_state::Launch, crate::activation::Publication)>,
+    cx: &mut App,
+) -> anyhow::Result<WindowHandle<Workspace>> {
     // Only a launch falls back; a host resumed or switched to on purpose
     // shows why it failed.
     let falls_back = crate::last_session::falls_back(&opening, &server, &local_server, started_via_cli_server);
     let activation_runtime = rt.clone();
     let transferred = matches!(opening, Opening::Transferred { .. });
-    window_state::install(cx);
-    let (options, launch) = window_options(cx);
+    let (launch, publication) = ordinary.unzip();
     let handle = cx.open_window_sync(options, |window, cx| {
         crate::chrome::watch_window_buttons(window);
         if transferred
@@ -961,7 +990,11 @@ pub fn open_workspace(
             });
         }
         cx.new(|cx| {
-            launch.apply(window, cx);
+            if let Some(launch) = launch {
+                launch.apply(window, cx);
+            } else {
+                crate::quick_terminal::placement::correct_initial_size(window, cx);
+            }
             Workspace::build_base(
                 rt,
                 local_server,
@@ -975,13 +1008,13 @@ pub fn open_workspace(
         })
     })?;
     // A bare starter must publish before it can attach or create a session.
-    let warning = match crate::activation::publish(handle, &activation_runtime, cx) {
-        Ok(()) => false,
-        Err(error) if matches!(publication, crate::activation::Publication::Required) => {
+    let warning = match publication.map(|p| (p, crate::activation::publish(handle, &activation_runtime, cx))) {
+        None | Some((_, Ok(()))) => false,
+        Some((crate::activation::Publication::Required, Err(error))) => {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             return Err(error.context(crate::activation::Unpublished));
         }
-        Err(error) => {
+        Some((_, Err(error))) => {
             eprintln!("rex-gui: {}: {error:#}", crate::activation::Unpublished);
             true
         }
@@ -993,7 +1026,8 @@ pub fn open_workspace(
             ws.toast("Desktop relaunch is unavailable for this window.", true);
             cx.notify();
         }
-    })
+    })?;
+    Ok(handle)
 }
 
 pub(crate) use notifications::raise_window;
@@ -1004,6 +1038,16 @@ pub fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
 }
 
 impl Workspace {
+    pub(crate) fn quick_dialog_open(&self, window: &Window) -> bool {
+        window.has_active_prompt()
+            || self.ssh_ask.is_some()
+            || self.pending_terminal_link.is_some()
+            || self.has_script_question_card()
+            || self.file_choice.is_some()
+            || self.file_transfer.choosing()
+            || self.surface.marked_text.is_some()
+    }
+
     fn refresh_motion(&mut self, cx: &mut App) -> bool {
         let next = motion::configured(self.settings.animation_style, cx);
         if next == self.motion {
@@ -1124,7 +1168,7 @@ impl Workspace {
     ) -> Self {
         let role =
             if matches!(opening, Some(Opening::QuickTerminal)) { WorkspaceRole::Quick } else { WorkspaceRole::Normal };
-        let first_run = opening.is_some_and(Self::walkthrough_on_open);
+        let first_run = role == WorkspaceRole::Normal && opening.is_some_and(Self::walkthrough_on_open);
         let (terminals, (inbox, data_rx)) = TerminalStreams::new();
         let (msg_tx, msg_rx) = mpsc::unbounded_channel();
         let focus = cx.focus_handle();
@@ -1150,7 +1194,9 @@ impl Workspace {
 
         // A platform resize can be followed by mouse-up before another layout.
         cx.observe_window_bounds(window, |ws, window, cx| {
-            window_state::observe(window, cx, false);
+            if !ws.is_quick_terminal() {
+                window_state::observe(window, cx, false);
+            }
             if ws.geometry_bounds_changed(window) {
                 cx.notify();
             }
@@ -1162,20 +1208,29 @@ impl Workspace {
         cx.observe_window_activation(window, |ws, window, cx| {
             ws.surface.window_active = window.is_window_active();
             ws.badge_front_changed(cx);
-            crate::activation::focus_changed(window, cx);
-            // With several windows, the one used last is the one to reopen.
-            if ws.surface.window_active {
-                window_state::observe(window, cx, true);
-                crate::global_shortcut::focused(window, cx);
-                ws.remember_shown();
+            if ws.is_quick_terminal() {
+                crate::quick_terminal::activation_changed(window, cx);
             } else {
-                window_state::blur(window, cx);
+                crate::activation::focus_changed(window, cx);
+                // With several windows, the one used last is the one to reopen.
+                if ws.surface.window_active {
+                    window_state::observe(window, cx, true);
+                    crate::global_shortcut::focused(window, cx);
+                    ws.remember_shown();
+                } else {
+                    window_state::blur(window, cx);
+                }
+            }
+            if !ws.surface.window_active {
                 // Ctrl can be released while another window has the keyboard.
                 ws.surface.link_ctrl = false;
                 ws.sidebar_swipe = Default::default();
                 ws.surface.typed_by = None;
                 ws.surface.empty_preedit = EmptyPreedit::Idle;
                 ws.surface.held_terminal_keys.clear();
+                if let Some(pending) = &mut ws.pending_attach {
+                    pending.quick_keys.clear();
+                }
                 ws.sidebar_resize = None;
                 ws.surface.header_press = None;
                 ws.sidebar_top_press = None;
@@ -1225,6 +1280,9 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let close_window_sub = cx.on_window_closed(move |cx, closed| {
             if closed == window_id {
+                if role == WorkspaceRole::Quick {
+                    crate::quick_terminal::closed(closed, cx);
+                }
                 presenter_window::retire_closed_workspace(workspace.clone(), cx);
                 let _ = workspace.update(cx, |ws, _| {
                     ws.cancel_geometry_capture();
@@ -1716,16 +1774,18 @@ impl Workspace {
                     self.pane_window_notice(token, text, fallback);
                 }
             }
-            Msg::Attached { id, attachment, notice, attach_outcome } => {
+            Msg::Attached { id, mut attachment, notice, attach_outcome } => {
                 let matches_workspace = match (&attachment.quick, self.role) {
                     (Some(target), WorkspaceRole::Quick) => target.matches(self.endpoint()),
                     (None, WorkspaceRole::Normal) => true,
                     _ => false,
                 };
-                if !matches_workspace || !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
+                let Some(pending) = self.pending_attach.as_mut().filter(|p| matches_workspace && p.accepts(id)) else {
                     attachment.ctl.close();
                     return;
-                }
+                };
+                let quick_keys = std::mem::take(&mut pending.quick_keys);
+                let expected = attachment.quick.as_mut().and_then(|quick| quick.input_destination.take());
                 let choice = self.switches.take_startup_exact(Some(id));
                 if choice.is_some() {
                     // An explicit destination takes precedence over the walkthrough.
@@ -1734,6 +1794,9 @@ impl Workspace {
                 let connection = attachment.connection;
                 self.arm_close_with_session(&attachment.session_id, &attachment.view);
                 let installed = self.finish_attached(attachment, cx);
+                if installed && !quick_keys.is_empty() {
+                    self.replay_quick_keys(quick_keys, expected, cx);
+                }
                 self.connection_receipt.finish_attempt(
                     AttemptKey::Startup(id),
                     attach_outcome,

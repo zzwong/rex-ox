@@ -59,7 +59,51 @@ impl HeldKey {
 
 pub(super) type HeldKeys = HashMap<u32, HeldKey>;
 
+pub(super) enum QuickKey {
+    Down(RexKey, Option<PhysicalKey>),
+    Up(u32, Modifiers),
+}
+
+impl QuickKey {
+    fn holds(keys: &[Self], code: u32) -> bool {
+        keys.iter()
+            .rev()
+            .find_map(|event| match event {
+                Self::Down(_, Some(key)) if key.code == code => Some(true),
+                Self::Up(key, _) if *key == code => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+}
+
 impl Workspace {
+    pub(super) fn replay_quick_keys(
+        &mut self,
+        keys: Vec<QuickKey>,
+        expected: Option<(String, Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if expected.is_some_and(|(session, tab)| {
+            session != self.shown_id() || tab.is_some_and(|tab| self.main_tab_id() != Some(tab.as_str()))
+        }) {
+            self.toast_wrapped(
+                "The Quick Terminal session or tab changed. Keys typed while opening were discarded.",
+                true,
+            );
+            return;
+        }
+        let Some(target) = self.main_surface_target(cx) else { return };
+        for event in keys {
+            match event {
+                QuickKey::Down(key, physical) => {
+                    self.send_main_surface_key(Some(target.clone()), key, &[], physical, cx)
+                }
+                QuickKey::Up(code, mods) => self.release_presenter_key_code(code, mods),
+            }
+        }
+    }
+
     fn terminal_key_connection(&self) -> u64 {
         // A resumed client keeps its attachment even before the workspace handles Back.
         let attached = self.last_direct_epoch();
@@ -235,6 +279,20 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if target.is_none()
+            && self.is_quick_terminal()
+            && self.shown_id().is_empty()
+            && prefix.is_empty()
+            && let Some(pending) = self.pending_attach.as_mut()
+            && pending.active_id().is_some()
+            && pending.quick_keys.len() < 64
+            && (key.action == "press"
+                || (key.action == "repeat"
+                    && physical.is_some_and(|key| QuickKey::holds(&pending.quick_keys, key.code))))
+        {
+            pending.quick_keys.push(QuickKey::Down(key, physical));
+            return;
+        }
         if self.main_window_input_pending() {
             return;
         }
@@ -273,7 +331,12 @@ impl Workspace {
         if let Some(prior) = prior.filter(|prior| prior.input.is_some()) {
             prior.repeat(&key, prefix, false);
         } else if let Some(mut physical) = physical {
-            physical.pair_release &= !repeat && prefix.is_empty() && self.reports_key_releases(&target.block);
+            // Quick Terminal can replay presses before the follower's first snapshot.
+            // Keep the physical pair until the pane can tell us it doesn't need releases.
+            let unknown_mode =
+                self.is_quick_terminal() && self.terminals.get(&target.block).is_none_or(|term| !term.pane.ready());
+            physical.pair_release &=
+                !repeat && prefix.is_empty() && (unknown_mode || self.reports_key_releases(&target.block));
             let hold = input.physical_key_on_connection(
                 &target.session,
                 (target.connection, &target.block),
@@ -397,6 +460,13 @@ impl Workspace {
     }
 
     fn release_presenter_key_code(&mut self, code: u32, mods: Modifiers) {
+        // Even a full buffer must take the one matching release for each held key.
+        if let Some(pending) = &mut self.pending_attach
+            && QuickKey::holds(&pending.quick_keys, code)
+        {
+            pending.quick_keys.push(QuickKey::Up(code, mods));
+            return;
+        }
         let Some(held) = self.surface.held_terminal_keys.remove(&code) else { return };
         held.release_surface(self, mods);
     }

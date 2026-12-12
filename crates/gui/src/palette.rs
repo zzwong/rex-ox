@@ -1053,9 +1053,11 @@ impl Workspace {
             self.after_palette_closed(window, cx, |ws, _, cx| ws.queue_pane_clipboard(allow_image, cx));
             return;
         }
+        let quick_toggle = action == Action::Run(Command::ToggleQuickTerminal);
         self.pending_action = self.palette_dispatch(action, cx);
-        if exit_accepted {
-            // Commit the exit before another pointer event can finish a drag.
+        if exit_accepted || quick_toggle {
+            // Commit an exit before another pointer event can finish a drag.
+            // Capture the X11 gesture time before the toggle defers the open.
             self.run_pending(window, cx);
         }
         cx.notify();

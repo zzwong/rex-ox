@@ -39,6 +39,7 @@ pub enum Command {
     FocusBlock(String),
     NewSession,
     ToggleVisibility,
+    ToggleQuickTerminal,
     ToggleSidebar,
     Copy,
     Paste,
@@ -315,7 +316,7 @@ impl Workspace {
             | DismissNotice | ModeExit | ModeExitAll | SendKey(_) | Copy | Paste | SelectAll | CopyMode
             | InCopyMode(..) | Find | FindNext(_) | ClearTerminal | ResetTerminal | PromptJump(_) | ScrollPage(_)
             | ScrollEdge(_) | ScrollLines(_) | ScrollPages(_) | TextSize(_) | CopyPaneId | ShowProgramResume
-            | InsertPath | InsertFile | GoToDirectory | UploadToPane | DownloadFromPane => true,
+            | InsertPath | InsertFile | GoToDirectory | UploadToPane | DownloadFromPane | ToggleQuickTerminal => true,
             _ => false,
         }
     }
@@ -455,6 +456,9 @@ impl Workspace {
                 if window.is_window_active() {
                     window.minimize_window();
                 }
+            }
+            Command::ToggleQuickTerminal => {
+                crate::quick_terminal::toggle(crate::quick_terminal::Trigger::local(window), cx);
             }
             Command::About => self.open_about(window, cx),
             Command::OpenSessions if self.quick_switcher_enabled() => {
@@ -836,6 +840,7 @@ impl Workspace {
             | Command::Quit
             | Command::Help
             | Command::ToggleVisibility
+            | Command::ToggleQuickTerminal
             | Command::About
             | Command::InstallAgents
             | Command::OpenSessions

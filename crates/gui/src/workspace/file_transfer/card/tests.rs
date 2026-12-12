@@ -23,6 +23,43 @@ fn start_card_job(transfers: &mut Transfers, direction: Direction, rt: &tokio::r
 }
 
 #[::core::prelude::v1::test]
+fn quick_hide_cancel_keeps_the_window_and_transfer() {
+    use crate::workspace::{Command, tests::with_test_clipboard_workspace, workspace_windows};
+
+    with_test_clipboard_workspace(module_path!(), "quick_hide_cancel_keeps_the_window_and_transfer", |main, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        app.update(|cx| {
+            crate::quick_terminal::install(rt.handle(), "unix:///fixture/no-server.sock".into(), cx);
+            main.update(cx, |ws, w, cx| ws.command_in(Command::ToggleQuickTerminal, w, cx)).unwrap();
+        });
+        let quick = app.update(|cx| workspace_windows(cx).into_iter().find(|h| *h != main).unwrap());
+        app.update(|cx| {
+            quick
+                .update(cx, |ws, w, _| {
+                    start_card_job(&mut ws.file_transfer, Direction::Upload, &rt);
+                    w.activate_window();
+                })
+                .unwrap()
+        });
+        app.run_until_parked();
+        for _ in 0..2 {
+            app.update(|cx| quick.update(cx, |ws, w, cx| ws.command_in(Command::ToggleQuickTerminal, w, cx)).unwrap());
+            app.update(|cx| {
+                quick
+                    .update(cx, |ws, w, cx| {
+                        assert!(ws.palette.is_some());
+                        ws.palette_accept(w, cx);
+                        ws.run_pending(w, cx);
+                        assert!(ws.palette.is_none());
+                        assert_eq!(ws.file_transfer.running(), Some(Direction::Upload));
+                    })
+                    .unwrap()
+            });
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn the_download_card_uses_only_the_exact_published_path() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 

@@ -66,6 +66,7 @@ mod pane_decor;
 mod popover;
 mod program_gallery;
 mod qr;
+mod quick_terminal;
 mod remote;
 mod rename;
 mod resize_preview;
@@ -313,6 +314,7 @@ fn main() -> Result<ExitCode> {
             badge::BadgeController::install(desired, cx);
             attention::watch(cx);
         }
+        quick_terminal::install(&handle, local_server.clone(), cx);
         global_shortcut::install(&handle, cx);
         desktop_text::install(&handle, cx);
         // A first run has the walkthrough to open, whatever an earlier

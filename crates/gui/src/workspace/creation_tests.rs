@@ -464,6 +464,67 @@ fn quick_refused_view_does_not_supply_the_original_tab() {
     quick_attachment_view("quick_refused_view_does_not_supply_the_original_tab", "different");
 }
 
+#[::core::prelude::v1::test]
+fn quick_first_key_waits_for_the_accepted_attempt_and_original_tab() {
+    with_test_workspace(
+        module_path!(),
+        "quick_first_key_waits_for_the_accepted_attempt_and_original_tab",
+        |handle, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let (ctl, events, mut peer) = rt.block_on(test_control_peer());
+            handle
+                .update(cx, |ws, _, cx| {
+                    ws.start_opening(Opening::QuickTerminal);
+                    ws.send_key(rex_core::keys::RexKey::typed('a'), cx);
+                    ws.pending_attach.as_mut().unwrap().suspend();
+                    ws.start_opening(Opening::QuickTerminal);
+                    ws.send_key(rex_core::keys::RexKey::typed('b'), cx);
+                    let id = ws.pending_attach.as_ref().unwrap().active_id().unwrap();
+                    ws.rt = rt.handle().clone();
+                    quick_session::load_target(ws.endpoint())
+                        .unwrap()
+                        .remember_attached("shown", Some("original"))
+                        .unwrap();
+                    let view = json!({"session_id":"shown", "revision":1, "active_window_id":"peer", "windows":[
+                        {"window_id":"original", "focused_block_id":"left", "layers":[{"kind":"tiled",
+                            "layout":{"block_id":"left"}, "blocks":[{"block_id":"left"}]}]},
+                        {"window_id":"peer", "focused_block_id":"other", "layers":[{"kind":"tiled",
+                            "layout":{"block_id":"other"}, "blocks":[{"block_id":"other"}]}]}
+                    ]});
+                    let attachment = Attachment {
+                        quick: Some(quick_session::load_target(ws.endpoint()).unwrap()),
+                        connection: ctl.connection(),
+                        ctl,
+                        events,
+                        session_id: "shown".into(),
+                        view,
+                        sessions: vec![],
+                        seq: 0,
+                        list_at: Instant::now(),
+                        instance_id: None,
+                    };
+                    ws.on_msg(Msg::Attached { id, attachment, notice: None, attach_outcome: None }, cx);
+                })
+                .unwrap();
+            rt.block_on(async {
+                timeout(SHORT, async {
+                    loop {
+                        let rpc = request(&mut peer).await;
+                        answer(&mut peer, &rpc, json!({"payload":{}})).await;
+                        if rpc["method"] == "client.key" {
+                            assert_eq!(rpc["payload"]["block_id"], "left");
+                            assert_eq!(rpc["payload"]["key"]["text"], "b", "{rpc}");
+                            break;
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+            });
+        },
+    );
+}
+
 fn quick_attachment_view(name: &str, view_session: &'static str) {
     with_test_workspace(module_path!(), name, move |workspace, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

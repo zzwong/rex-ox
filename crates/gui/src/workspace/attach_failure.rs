@@ -108,6 +108,9 @@ pub(super) struct PendingAttach {
     suspended: Option<RetryTarget>,
     task: Option<tokio::task::JoinHandle<()>>,
     pub(super) transferred: bool,
+    // Keys received between mapping and the first admitted view belong to
+    // this attempt only, never to Retry or a replacement connection.
+    pub(super) quick_keys: Vec<super::terminal_keys::QuickKey>,
 }
 
 impl PendingAttach {
@@ -115,6 +118,7 @@ impl PendingAttach {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+            quick_keys: Vec::new(),
             transferred: matches!(
                 target,
                 RetryTarget::Original(Opening::Transferred { .. }) | RetryTarget::Unconfirmed(Unconfirmed::Transfer)
@@ -134,6 +138,7 @@ impl PendingAttach {
     }
 
     pub(super) fn suspend(&mut self) {
+        self.quick_keys.clear();
         if let Some(target) = self.progress.0.lock().unwrap().take() {
             self.suspended = Some(target);
         }
