@@ -17,6 +17,7 @@ fn new_windows_and_empty_servers_create_but_existing_sessions_only_attach() {
     use InitialSession::{Attach, Create, Resolve, Transfer};
 
     let existing = [session::SessionEntry { id: "id".into(), label: "work".into() }];
+    assert!(Opening::QuickTerminal.initial_session(&existing).is_err());
     assert_eq!(Opening::NewSession(Box::default()).initial_session(&existing).unwrap(), Create(None));
     let titled = Opening::NewSession(Box::new(crate::launch_request::Shell {
         label: Some("Lab Alpha".into()),
@@ -1771,7 +1772,7 @@ pub(crate) fn test_workspace_root_at(
         endpoint.into(),
         endpoint.into(),
         Default::default(),
-        false,
+        None,
         false,
         window,
         cx,

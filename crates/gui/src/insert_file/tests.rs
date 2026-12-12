@@ -698,7 +698,7 @@ fn a_chooser_cannot_follow_the_window_to_another_host() {
                             "local-fixture".into(),
                             server,
                             Default::default(),
-                            false,
+                            None,
                             false,
                             window,
                             cx,

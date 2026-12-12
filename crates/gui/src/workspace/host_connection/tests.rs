@@ -299,6 +299,7 @@ fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
                     Msg::Attached {
                         id: pending.active_id().unwrap(),
                         attachment: Attachment {
+                            quick: None,
                             connection: ctl.connection(),
                             ctl,
                             events,

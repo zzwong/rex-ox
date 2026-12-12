@@ -106,6 +106,7 @@ pub(crate) use presenter_window::surface_target::SurfaceTarget;
 mod presenters;
 pub(crate) use presenter_closes::CloseTicket;
 pub(crate) use presenters::Token as PresenterToken;
+mod quick_session;
 mod remote_control;
 pub(crate) mod resume_card;
 mod script_actions;
@@ -447,6 +448,7 @@ pub enum Link {
 }
 
 pub struct Workspace {
+    role: WorkspaceRole,
     pub rt: Handle,
     pub local_server: String,
     pub(crate) restart_probe: crate::server_restart::Probe,
@@ -772,6 +774,7 @@ const DRAIN_BUDGET: Duration = Duration::from_millis(8);
 const MAX_JOINED: usize = 1 << 20;
 
 pub struct Attachment {
+    quick: Option<quick_session::Target>,
     connection: u64,
     instance_id: Option<String>,
     ctl: Control,
@@ -822,9 +825,17 @@ impl ClosesWith {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspaceRole {
+    Normal,
+    Quick,
+}
+
 /// Which session a workspace window opens on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Opening {
+    /// Only the Quick Terminal identity on the chosen host.
+    QuickTerminal,
     /// An explicit session query, or with no query, the first session or a new main.
     Pick(Option<String>),
     /// The session with this ID, else the first one, else a new one named
@@ -890,6 +901,7 @@ impl Opening {
         let existing = match self {
             Self::NewSession(shell) => return Ok(InitialSession::Create(shell.label.as_deref())),
             Self::Exact(_) => anyhow::bail!("exact openings require target confirmation"),
+            Self::QuickTerminal => anyhow::bail!("Quick Terminal requires its host record"),
             Self::Transferred { id, tab, name } => return Ok(InitialSession::Transfer { id, tab, name }),
             Self::Pick(Some(query)) => return Ok(InitialSession::Resolve(query)),
             Self::Pick(None) => sessions.first(),
@@ -934,7 +946,6 @@ pub fn open_workspace(
     let falls_back = crate::last_session::falls_back(&opening, &server, &local_server, started_via_cli_server);
     let activation_runtime = rt.clone();
     let transferred = matches!(opening, Opening::Transferred { .. });
-    let first_run = Workspace::walkthrough_on_open(&opening);
     window_state::install(cx);
     let (options, launch) = window_options(cx);
     let handle = cx.open_window_sync(options, |window, cx| {
@@ -955,7 +966,7 @@ pub fn open_workspace(
                 local_server,
                 server,
                 Default::default(),
-                first_run,
+                Some(&opening),
                 started_via_cli_server,
                 window,
                 cx,
@@ -1004,7 +1015,7 @@ impl Workspace {
     fn walkthrough_on_open(opening: &Opening) -> bool {
         // The walkthrough must not take over a window opened on an explicit session or command.
         let explicit = match opening {
-            Opening::Pick(Some(_)) | Opening::Exact(_) => true,
+            Opening::Pick(Some(_)) | Opening::Exact(_) | Opening::QuickTerminal => true,
             Opening::NewSession(shell) => shell.launched,
             _ => false,
         };
@@ -1013,6 +1024,9 @@ impl Workspace {
 
     fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
+        if matches!(opening, Opening::QuickTerminal) {
+            self.role = WorkspaceRole::Quick;
+        }
         self.closes_with_session = ClosesWith::for_opening(&opening);
         self.launch_window |= self.closes_with_session == ClosesWith::Created;
         if self.settings.is_host_paused(self.endpoint()) {
@@ -1062,7 +1076,7 @@ impl Workspace {
             local_server,
             attached.server,
             std::mem::take(&mut sidebar.picker),
-            false,
+            None,
             false,
             window,
             cx,
@@ -1076,6 +1090,7 @@ impl Workspace {
         }
         ws.finish_attached(
             Attachment {
+                quick: None,
                 connection: attached.connection,
                 instance_id: attached.instance_id,
                 ctl: attached.ctl,
@@ -1101,11 +1116,14 @@ impl Workspace {
         local_server: String,
         server: String,
         host_sessions: crate::switcher::HostSessionCache,
-        first_run: bool,
+        opening: Option<&Opening>,
         started_via_cli_server: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let role =
+            if matches!(opening, Some(Opening::QuickTerminal)) { WorkspaceRole::Quick } else { WorkspaceRole::Normal };
+        let first_run = opening.is_some_and(Self::walkthrough_on_open);
         let (terminals, (inbox, data_rx)) = TerminalStreams::new();
         let (msg_tx, msg_rx) = mpsc::unbounded_channel();
         let focus = cx.focus_handle();
@@ -1444,6 +1462,7 @@ impl Workspace {
             onboarding_footer_focus: None,
             onboarding_return: None,
             onboarding_done: None,
+            role,
             first_run,
             falls_back: false,
             closes_with_session: ClosesWith::Never,
@@ -1583,7 +1602,7 @@ impl Workspace {
     fn finish_attached(&mut self, att: Attachment, cx: &mut Context<Self>) -> bool {
         self.clear_geometry_drags();
         self.pending_attach = None;
-        let Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id } = att;
+        let Attachment { quick, connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id } = att;
         let bootstrap = self.control_state.begin_bootstrap(connection);
         self.sidebar_control_since = Some(Instant::now());
         let landing = self.displayed.begin_bootstrap(session_id.clone(), connection);
@@ -1639,6 +1658,13 @@ impl Workspace {
         self.attention.attached();
         self.pump_events(events, cx);
         let installed = self.apply_view(view);
+        if let Some(target) = quick {
+            // The direct attachment stands even when its view did not pass admission.
+            let tab = if installed { self.stage_tab().and_then(|tab| tab.id()) } else { None };
+            if target.remember_attached(self.shown_id(), tab).is_err() {
+                self.toast("Could not save the Quick Terminal session.", true);
+            }
+        }
         let fallback = self.installed_control().and_then(Control::resolved_fallback);
         self.show_bare_http_notice(fallback, cx);
         if let Some(tab) = self.main_tab_id().filter(|tab| self.attention.tab(self.shown_id(), tab).unread) {
@@ -1687,7 +1713,12 @@ impl Workspace {
                 }
             }
             Msg::Attached { id, attachment, notice, attach_outcome } => {
-                if !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
+                let matches_workspace = match (&attachment.quick, self.role) {
+                    (Some(target), WorkspaceRole::Quick) => target.matches(self.endpoint()),
+                    (None, WorkspaceRole::Normal) => true,
+                    _ => false,
+                };
+                if !matches_workspace || !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
                     attachment.ctl.close();
                     return;
                 }
@@ -2018,7 +2049,9 @@ impl Workspace {
                         self.retire_tab_menu();
                         self.cancel_navigation_step();
                     }
-                    if self.closes_with_session.is(self.displayed.shown_id()) {
+                    if self.role == WorkspaceRole::Quick {
+                        self.quick_session_destroyed(cx);
+                    } else if self.closes_with_session.is(self.displayed.shown_id()) {
                         self.close_with_session(cx);
                     } else {
                         self.shown_session_closed();
@@ -2378,6 +2411,10 @@ impl Workspace {
     /// change the tabs and panes; the others' change the list of sessions
     /// and their activity.
     fn on_server_event(&mut self, seq: u64, ev: &Value, source: clipboard::Source<'_>, cx: &mut Context<Self>) {
+        // A queued destruction from an old socket cannot close a restored Quick Terminal.
+        if self.role == WorkspaceRole::Quick && ev["type"] == "session_destroyed" && !self.current_control(source.0) {
+            return;
+        }
         let before = self.sessions.entries.clone();
         let sessions_changed = self.sessions.apply(seq, ev);
         if sessions_changed {
@@ -2429,6 +2466,10 @@ impl Workspace {
                 self.displayed.forget_announcements(id);
                 self.badge_views.remove(id);
                 self.sidebar_state.forget_session(id);
+                if self.role == WorkspaceRole::Quick && id == self.shown_id() && !id.is_empty() {
+                    self.quick_session_destroyed(cx);
+                    return;
+                }
             }
             Some("session_event") => {
                 let session = ev["payload"]["session_id"].as_str().unwrap_or_default();
@@ -2507,6 +2548,9 @@ impl Workspace {
     /// says it's gone, asks the server: a session this window just made
     /// may not be in the list yet.
     fn check_shown(&mut self) {
+        if self.role == WorkspaceRole::Quick && self.was_destroyed() {
+            return;
+        }
         match self.displayed.observe_inventory(&self.sessions) {
             ShownInventory::Listed => return,
             ShownInventory::ListedAfterDestroy => {
@@ -2548,6 +2592,13 @@ impl Workspace {
 
     pub(crate) fn closes_with(&self, session: &str) -> bool {
         self.closes_with_session.is(session)
+    }
+
+    fn quick_session_destroyed(&mut self, cx: &mut Context<Self>) {
+        if quick_session::forget_if_current(self.endpoint(), self.shown_id()).is_err() {
+            eprintln!("rex-gui: could not clear the Quick Terminal session");
+        }
+        self.close_with_session(cx);
     }
 
     /// The command this window was opened for has ended with its session,
@@ -3023,8 +3074,8 @@ impl Workspace {
                 return;
             };
             window.replace_root(cx, move |window, cx| {
-                let first_run = Self::walkthrough_on_open(&opening);
-                let mut ws = Self::build_base(rt, local_server, server, Default::default(), first_run, cli, window, cx);
+                let mut ws =
+                    Self::build_base(rt, local_server, server, Default::default(), Some(&opening), cli, window, cx);
                 ws.launch_window = launch_window;
                 ws.start_opening(opening);
                 if let Some(choice) = choice
@@ -3046,7 +3097,8 @@ impl Workspace {
 
     /// Records the shown session as the one to reopen on the next launch.
     fn remember_shown(&self) {
-        if self.record_held
+        if self.role == WorkspaceRole::Quick
+            || self.record_held
             || self.launch_window
             || matches!(self.status(), Link::Paused { .. } | Link::Failed(_) | Link::StartupFailed(_))
         {

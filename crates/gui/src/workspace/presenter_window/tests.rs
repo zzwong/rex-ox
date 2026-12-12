@@ -2322,6 +2322,7 @@ fn finishing_bootstrap_retires_windows_even_with_the_same_session_and_tab() {
                     let connection = ctl.connection();
                     assert!(ws.finish_attached(
                         Attachment {
+                            quick: None,
                             connection,
                             ctl: ctl.clone(),
                             events,
