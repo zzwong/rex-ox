@@ -1,5 +1,7 @@
 # ghostty-vt
 
+Modified by the rex-ox project; see [patches/README.md](../../patches/README.md).
+
 Safe Rust API for [libghostty-vt](https://ghostty.org), the terminal
 emulation library extracted from the Ghostty terminal emulator.
 [`ghostty-vt-sys`](https://crates.io/crates/ghostty-vt-sys) links the
@@ -25,8 +27,8 @@ getter returns `Result`. The differences:
   newer terminal options (device attributes, XTVERSION, ENQ, terminfo name,
   title report, scrollback and clipboard limits, resize behavior, mode
   defaults, Kitty image limits), OSC 5522 clipboard writes, render state
-  overscan, row ids, `next_dirty`, `clean`, the `search` module, the
-  `snapshot` module, and the `terminfo` and `shell_integration` modules.
+  overscan, row ids, `next_dirty`, `clean`, and the `search`, `snapshot`
+  and `terminfo` modules.
 
 Handles are `!Send + !Sync`: drive a terminal from one thread.
 
@@ -34,9 +36,7 @@ Handles are `!Send + !Sync`: drive a terminal from one thread.
 
 `terminfo::dir()` writes the compiled `xterm-ghostty` terminfo database to a
 cache directory once and returns the path for `TERMINFO`.
-`shell_integration::resources_dir()` does the same for Ghostty's bash, zsh,
-fish, elvish and nushell integration scripts and returns the path for
-`GHOSTTY_RESOURCES_DIR`. `GHOSTTY_VT_CACHE_DIR` overrides the cache root.
+`GHOSTTY_VT_CACHE_DIR` overrides the cache root.
 
 ## Features
 
@@ -52,6 +52,6 @@ build.
 
 ## License
 
-Apache-2.0. Ghostty's terminfo source and shell integration scripts are MIT
-(see `LICENSE-GHOSTTY`). Files adapted from libghostty-vt say so in their
-header.
+The Rust crate uses Apache-2.0 (see `LICENSE`). Files adapted from
+libghostty-vt say so in their headers. Ghostty's terminfo source and
+compiled entries use MIT (see `LICENSE-GHOSTTY`).

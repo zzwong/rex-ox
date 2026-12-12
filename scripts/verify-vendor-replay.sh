@@ -81,6 +81,36 @@ unpack_crate "$4" "$core-$core_version" "$core_sha256" "$core"
 unpack_crate "$5" "$vtsys-$vtsys_version" "$vtsys_sha256" "$vtsys"
 unpack_crate "$6" "$vt-$vt_version" "$vt_sha256" "$vt"
 
+require_vt_files() {
+    for path do
+        [ -f "$path" ] && [ ! -L "$path" ] || fail "missing $vt/$path (expected a regular file)"
+    done
+}
+
+check_vt_resources() (
+    cd "$1"
+    set -- resources/terminfo/ghostty.terminfo resources/terminfo/67/ghostty resources/terminfo/78/xterm-ghostty
+    require_vt_files "$@"
+    extra=$(find resources ! -type d ! -path "$1" ! -path "$2" ! -path "$3" -print -quit)
+    [ -z "$extra" ] || fail "unexpected $vt/$extra; only the three reviewed terminfo files may remain"
+)
+
+# Remove only the reviewed files. A refresh must not silently omit a new
+# script or keep the old scripts under a different name.
+(
+    cd "$scratch/$vt"
+    dir=resources/shell-integration
+    [ -d "$dir" ] && [ ! -L "$dir" ] || fail "missing $vt/$dir (expected a directory)"
+    set -- "$dir/bash/bash-preexec.sh" "$dir/bash/ghostty.bash" \
+        "$dir/elvish/lib/ghostty-integration.elv" "$dir/fish/vendor_conf.d/ghostty-shell-integration.fish" \
+        "$dir/nushell/vendor/autoload/ghostty.nu" "$dir/zsh/.zshenv" "$dir/zsh/ghostty-integration" \
+        src/shell_integration.rs
+    require_vt_files "$@"
+    rm "$@"
+    find "$dir" -depth -type d -empty -delete
+)
+check_vt_resources "$scratch/$vt"
+
 # Omit source-only media without a retained grant and the demos that need it.
 # Do not embed the omitted files as deleted lines or binary blobs in a patch.
 (
@@ -133,6 +163,10 @@ while IFS= read -r entry || [ -n "$entry" ]; do
     patch -d "$scratch/$tree" -p3 --fuzz=0 --batch --forward --quiet \
         --no-backup-if-mismatch --reject-file=- <"$patches/$entry" || fail "could not apply patches/$entry with fuzz=0"
 done <"$patches/series"
+
+# Reject unexpected resources on either side before the diff can print them.
+check_vt_resources "$scratch/$vt"
+check_vt_resources "$here/vendor/$vt"
 
 # Do not show the previous sample if the checkout or replay differs.
 checkout_example=$here/vendor/$core/examples/text_wrapper.rs

@@ -25,6 +25,7 @@ Modified crates (see patches/README.md in the source checkout):
   with a change to caret timers in inactive windows.
 * vendor/ghostty-vt-sys and vendor/ghostty-vt 0.9.0+ghostty-vt.1.1.0:
   published 0.9.0+ghostty-vt.1.0.1 crates changed to build libghostty-vt 1.1.0.
+  The safe crate omits Ghostty's shell integration scripts and module.
 These crates use Apache-2.0. Their upstream licence files appear in the Rust
 notices below.
 * vendor/accesskit_atspi_common 0.21.2: published crate with an expanded-state

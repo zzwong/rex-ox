@@ -48,6 +48,59 @@ expect 'vendor/ghostty-vt-sys matches the replay'
 expect 'vendor/ghostty-vt matches the replay'
 echo "ok   $label"
 
+# Model a refresh with a new archive pin in the scratch verifier only.
+mkdir "$scratch/refresh"
+tar -xzf "$6" -C "$scratch/refresh"
+resources=$(cd "$scratch"/refresh/ghostty-vt-*/resources && pwd)
+checkout=$scratch/vendor/ghostty-vt/resources
+marker=synthetic-ghostty-script
+printf '%s\n' "$marker" >"$scratch/script"
+find "$resources/shell-integration" -type f -exec cp "$scratch/script" {} \;
+
+check_refresh() {
+    label=$1
+    shift
+    tar -czf "$scratch/refresh.crate" -C "$scratch/refresh" .
+    sum=$(sha256sum <"$scratch/refresh.crate")
+    awk -v digest="${sum%% *}" '/^vt_sha256=/ { $0 = "vt_sha256=" digest } { print }' \
+        "$here/scripts/verify-vendor-replay.sh" >"$verify"
+    check 1 "$label" "$1" "$2" "$3" "$4" "$5" "$scratch/refresh.crate"
+}
+
+expect_resource_error() {
+    expect "$1"
+    if grep -Fq -- "$marker" "$log"; then
+        printf 'FAIL %s leaked script contents into replay output\n' "$label" >&2
+        exit 1
+    fi
+    echo "ok   $label"
+}
+
+# A path change on both sides would otherwise produce a clean diff.
+mv "$resources/shell-integration" "$resources/shell-hooks"
+cp -R "$resources/shell-hooks" "$checkout/"
+check_refresh 'renamed Ghostty script directory' "$@"
+expect_resource_error 'missing ghostty-vt/resources/shell-integration (expected a directory)'
+rm -r "$checkout/shell-hooks"
+mv "$resources/shell-hooks" "$resources/shell-integration"
+
+script=$resources/shell-integration/zsh/.zshenv
+mv "$script" "$scratch/zshenv"
+check_refresh 'missing Ghostty script' "$@"
+expect_resource_error 'missing ghostty-vt/resources/shell-integration/zsh/.zshenv'
+mv "$scratch/zshenv" "$script"
+
+cp "$scratch/script" "$resources/shell-integration/extra.sh"
+check_refresh 'extra Ghostty script in archive' "$@"
+expect_resource_error 'unexpected ghostty-vt/resources/shell-integration/extra.sh'
+cp "$here/scripts/verify-vendor-replay.sh" "$verify"
+
+mkdir "$checkout/shell-hooks"
+cp "$scratch/script" "$checkout/shell-hooks/extra.sh"
+check 1 'unexpected Ghostty checkout resource' "$@"
+expect_resource_error 'unexpected ghostty-vt/resources/shell-hooks/extra.sh'
+rm -r "$checkout/shell-hooks"
+
 # A checkout mismatch must stop before the general diff prints example content.
 sample=$scratch/vendor/gpui-pre/examples/text_wrapper.rs
 marker=synthetic-wrapping-example-drift
