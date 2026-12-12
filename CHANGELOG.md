@@ -6,6 +6,10 @@ development before that launch.
 
 ## [Unreleased]
 
+### Changed
+
+- Terminal programs redraw sooner after you resize a window in Rex Ox. During a drag, Rex Ox groups further size changes until you pause.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added
