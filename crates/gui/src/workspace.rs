@@ -1198,6 +1198,7 @@ impl Workspace {
             if !ws.is_quick_terminal() {
                 window_state::observe(window, cx, false);
             }
+            ws.observe_window_viewport(window, cx);
             if ws.geometry_bounds_changed(window) {
                 cx.notify();
             }
