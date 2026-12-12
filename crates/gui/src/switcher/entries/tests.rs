@@ -93,7 +93,7 @@ fn multi_host_groups_by_host_and_keeps_duplicates_unambiguous() {
 }
 
 #[::core::prelude::v1::test]
-fn search_matches_session_and_host_names_with_isolated_retry() {
+fn search_matches_session_names_not_host_names_with_isolated_retry() {
     let local_s = [entry("1", "api"), entry("2", "docs")];
     let studio_s = [entry("10", "api"), entry("11", "frontend")];
     let hosts = [
@@ -105,17 +105,14 @@ fn search_matches_session_and_host_names_with_isolated_retry() {
         host("staging", "Staging", false, HostState::Failed(ProbeError::TimedOut)),
     ];
 
-    let r = build_entries(&hosts, "studio api");
-    assert_eq!(summary(&r), ["== Studio ==", "api", "---", "New@Studio", "New Session"]);
-    assert!(matches!(&r[1], Entry::Session { label_matches, .. } if label_matches == &[0, 1, 2]));
-    assert_eq!(match_session("api studio", "api", "Studio").unwrap().1, [0, 1, 2]);
+    let r = build_entries(&hosts, "api");
+    assert_eq!(summary(&r), ["== This Computer ==", "api", "== Studio ==", "api", "---", "New Session"]);
+    assert!(matches!(&r[3], Entry::Session { label_matches, .. } if label_matches == &[0, 1, 2]));
 
-    let r = build_entries(&hosts, "Studio");
-    assert_eq!(summary(&r), ["== Studio ==", "api", "frontend", "---", "New@Studio", "New Session"]);
-    assert_eq!(summary(&build_entries(&hosts, "Switch to Studio")), ["New Session “Switch to Studio”"]);
-    let r = build_entries(&hosts, "stag");
-    assert_eq!(summary(&r), ["New Session “stag”", "---", "RETRY Staging: Timed out"]);
-    assert_eq!(first_selection(&r, "stag"), Some(0));
+    // A host's name neither lists its sessions nor adds rows for it.
+    for query in ["studio api", "Studio", "Switch to Studio", "stag"] {
+        assert_eq!(summary(&build_entries(&hosts, query)), [format!("New Session “{query}”")]);
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -135,12 +132,11 @@ fn disconnected_current_host_does_not_offer_create_or_new_session() {
     assert_eq!(step_selection(&r, None, 1, true), Some(3), "the arrow keys still reach it");
     assert_eq!(step_selection(&r, Some(3), 1, true), Some(3));
     assert_eq!(summary(&build_entries(&hosts, "work")), ["[No matching sessions]"]);
-    assert_eq!(summary(&build_entries(&hosts, "stud")), ["[Studio: Loading sessions…]"]);
+    // Host status rows stay in the unfiltered list, not in results for a host's name.
+    assert_eq!(summary(&build_entries(&hosts, "stud")), ["[No matching sessions]"]);
 
     hosts[1].state = HostState::Failed(ProbeError::TimedOut);
-    let r = build_entries(&hosts, "stud");
-    assert_eq!(summary(&r), ["RETRY Studio: Timed out"]);
-    assert_eq!(first_selection(&r, "stud"), Some(0));
+    assert_eq!(summary(&build_entries(&hosts, "stud")), ["[No matching sessions]"]);
     assert_eq!(summary(&build_entries(&hosts, "studio:work")), ["[No matching sessions]"]);
 
     let remote = [entry("10", "deploy")];
@@ -150,11 +146,9 @@ fn disconnected_current_host_does_not_offer_create_or_new_session() {
     let i = resolve_selection(&r, selected.as_ref().unwrap()).unwrap();
     assert!(matches!(&r[i], Entry::Session { id, .. } if id == "10"));
 
-    for (state, status) in
-        [(HostState::Loading, "[This Computer: Loading sessions…]"), (HostState::Paused, "RESUME This Computer")]
-    {
+    for state in [HostState::Loading, HostState::Paused] {
         hosts[0].state = state;
-        assert_eq!(summary(&build_entries(&hosts, "this")), [status]);
+        assert_eq!(summary(&build_entries(&hosts, "this")), ["[No matching sessions]"]);
         assert_eq!(summary(&build_entries(&hosts, "work")), ["[No matching sessions]"]);
     }
 }
@@ -312,7 +306,7 @@ fn explicit_remote_create_queries_target_named_host_without_hijacking_enter() {
         host("staging", "Staging", false, HostState::Failed(ProbeError::TimedOut)),
     ];
 
-    for q in ["studio deploy", "studio: deploy", "studio:deploy", "studio/deploy", "deploy on studio"] {
+    for q in ["studio: deploy", "studio:deploy", "deploy on studio", "deploy on STUDIO"] {
         let r = build_entries(&hosts, q);
         assert!(
             matches!(
@@ -327,22 +321,30 @@ fn explicit_remote_create_queries_target_named_host_without_hijacking_enter() {
         assert_eq!(first_selection(&r, q), Some(0), "query {q:?} should select Create at index 0");
     }
 
+    // Without "on" or a colon, a host's name is part of the session name.
+    for q in ["studio deploy", "studio/deploy"] {
+        assert_eq!(summary(&build_entries(&hosts, q)), [format!("New Session “{q}”")]);
+    }
+
     // Longest exact host prefix wins for disambiguated host names like `Studio (2)`.
-    let r = build_entries(&hosts, "Studio (2) canary");
+    let r = build_entries(&hosts, "Studio (2): canary");
     assert!(matches!(
         &r[0],
         Entry::Create { host_canonical, is_current_host: false, query, .. }
             if host_canonical == "studio2" && query == "canary"
     ));
 
-    // A qualified query for an existing session selects it without offering a duplicate Create.
-    let r = build_entries(&hosts, "api on studio");
-    assert_eq!(first_selection(&r, "api on studio"), Some(1));
-    assert!(matches!(
-        &r[1],
-        Entry::Session { host_canonical, id, .. } if host_canonical == "studio" && id == "10"
-    ));
-    assert_eq!(summary(&r), ["== Studio ==", "api", "---", "New@Studio", "New Session"]);
+    // A qualified name that already exists on the host offers no duplicate Create and
+    // lists no session, since session rows match the whole query. It says the name is
+    // taken, and Enter has nothing to do rather than create an unnamed session.
+    for (q, name) in [("api on studio", "api"), ("Studio: API", "API")] {
+        let r = build_entries(&hosts, q);
+        assert_eq!(summary(&r), [format!("[Studio already has “{name}”]"), "New@Studio".into(), "New Session".into()]);
+        assert_eq!(first_selection(&r, q), None, "query {q:?}");
+    }
+    let r = build_entries(&hosts, "This Computer: api");
+    assert_eq!(summary(&r), ["[This Computer already has “api”]", "New Session"]);
+    assert_eq!(first_selection(&r, "This Computer: api"), None);
 
     let r = build_entries(&hosts, "This Computer:deploy");
     assert_eq!(summary(&r), ["+deploy@This Computer", "New Session"]);
@@ -360,7 +362,7 @@ fn disconnected_current_host_allows_remote_create_only() {
         host("local", "This Computer", true, HostState::Disconnected("Disconnected")),
         host("studio", "Studio", false, HostState::Loaded { sessions: &[], refreshing: false }),
     ];
-    let r = build_entries(&hosts, "studio deploy");
+    let r = build_entries(&hosts, "studio: deploy");
     assert_eq!(summary(&r), ["+deploy@Studio", "New@Studio"]);
     assert!(
         matches!(&r[0], Entry::Create { host_canonical, is_current_host: false, .. } if host_canonical == "studio")
@@ -504,7 +506,7 @@ fn no_match_offers_one_new_session_named_by_the_query() {
 }
 
 #[::core::prelude::v1::test]
-fn paused_host_appears_in_search_only_when_name_matches_and_never_hijacks_create() {
+fn paused_host_stays_out_of_search_and_never_hijacks_create() {
     let local_s = [entry("1", "api")];
     let hosts = [
         HostSnapshot {
@@ -517,7 +519,7 @@ fn paused_host_appears_in_search_only_when_name_matches_and_never_hijacks_create
     assert_eq!(summary(&build_entries(&hosts, "api")), ["== This Computer ==", "api", "---", "New Session"]);
     assert_eq!(summary(&build_entries(&hosts, "work")), ["New Session “work”"]);
     let stud = build_entries(&hosts, "stud");
-    assert_eq!(summary(&stud), ["New Session “stud”", "---", "RESUME Studio"]);
+    assert_eq!(summary(&stud), ["New Session “stud”"]);
     assert_eq!(first_selection(&stud, "stud"), Some(0));
     assert_eq!(summary(&build_entries(&hosts, "work on studio")), ["New Session “work on studio”"]);
 
@@ -540,5 +542,194 @@ fn paused_host_appears_in_search_only_when_name_matches_and_never_hijacks_create
             "---",
             "Add Remote Host…",
         ]
+    );
+}
+
+fn issue_hosts<'a>(local: &'a [SessionEntry], remote: &'a [SessionEntry]) -> [HostSnapshot<'a>; 2] {
+    [
+        HostSnapshot {
+            current_session: Some("1"),
+            ..host("local", "This Computer", true, HostState::Loaded { sessions: local, refreshing: false })
+        },
+        host("beta", "Lab Beta", false, HostState::Loaded { sessions: remote, refreshing: false }),
+    ]
+}
+
+#[::core::prelude::v1::test]
+fn filter_lists_sessions_whose_names_contain_the_query_ignoring_host_names() {
+    let local = [entry("1", "api"), entry("2", "docs"), entry("3", "website"), entry("4", "ci"), entry("5", "release")];
+    let remote = [entry("6", "staging")];
+    let hosts = issue_hosts(&local, &remote);
+
+    // "This Computer" contains an s and a t, but only session names count.
+    assert_eq!(summary(&build_entries(&hosts, "st")), ["== Lab Beta ==", "staging", "---", "New Session"]);
+    for query in ["s", "S"] {
+        assert_eq!(
+            summary(&build_entries(&hosts, query)),
+            ["== This Computer ==", "docs", "website", "release", "== Lab Beta ==", "staging", "---", "New Session"]
+        );
+    }
+    assert_eq!(summary(&build_entries(&hosts, "computer")), ["New Session “computer”"]);
+    assert_eq!(summary(&build_entries(&hosts, "lab beta")), ["New Session “lab beta”"]);
+    // A subsequence that isn't a substring doesn't match.
+    assert_eq!(summary(&build_entries(&hosts, "wbs")), ["New Session “wbs”"]);
+}
+
+#[::core::prelude::v1::test]
+fn matched_characters_are_the_substring_in_the_session_name() {
+    let local = [entry("1", "website"), entry("2", "release"), entry("3", "Café Été"), entry("4", "ci")];
+    let hosts = issue_hosts(&local, &[]);
+    let matches = |query| {
+        build_entries(&hosts, query)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Session { label, label_matches, .. } => Some((label, label_matches)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let one = |label: &str, positions: &[usize]| vec![(label.to_owned(), positions.to_vec())];
+    assert_eq!(matches("SITE"), one("website", &[3, 4, 5, 6]));
+    // The first occurrence, not the tightest or latest one.
+    assert_eq!(matches("se"), one("release", &[5, 6]));
+    assert_eq!(matches("ÉT"), one("Café Été", &[5, 6]));
+    assert_eq!(matches(" ci "), one("ci", &[0, 1]));
+    assert_eq!(matches("e"), [("website".to_owned(), vec![1]), ("release".to_owned(), vec![1])]);
+    assert!(matches("wbs").is_empty(), "a scattered subsequence doesn't match");
+    assert!(matches("websites").is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn matches_keep_host_and_session_order_and_the_first_is_highlighted() {
+    let local = [entry("1", "api"), entry("2", "docs"), entry("3", "website"), entry("4", "ci"), entry("5", "release")];
+    let remote = [entry("6", "staging"), entry("7", "s")];
+    let hosts = issue_hosts(&local, &remote);
+
+    let r = build_entries(&hosts, "s");
+    assert_eq!(
+        summary(&r),
+        ["== This Computer ==", "docs", "website", "release", "== Lab Beta ==", "staging", "s", "---", "New Session"]
+    );
+    // An exact name further down doesn't take the highlight from the top row.
+    let first = first_selection(&r, "s");
+    assert_eq!(first, Some(1));
+    assert_eq!(r[1].selection_key(), Some(SelectionKey::Session { host_canonical: "local".into(), id: "2".into() }));
+    let mut key = None;
+    seed_selection(&r, "s", &mut key);
+    assert_eq!(key, r[1].selection_key());
+
+    // Shortcut numbers count the visible sessions from 1, past host headers.
+    assert_eq!(session_shortcuts(&r).collect::<Vec<_>>(), [(1, "1"), (2, "2"), (3, "3"), (5, "4"), (6, "5")]);
+    let r = build_entries(&hosts, "st");
+    assert_eq!(session_shortcuts(&r).collect::<Vec<_>>(), [(1, "1")]);
+    assert_eq!(first_selection(&r, "st"), Some(1));
+}
+
+#[::core::prelude::v1::test]
+fn host_names_that_contain_the_query_add_no_rows_to_a_miss() {
+    let local = [entry("1", "api")];
+    let cached = [entry("9", "notes")];
+    let hosts = [
+        HostSnapshot {
+            current_session: Some("1"),
+            ..host("local", "This Computer", true, HostState::Loaded { sessions: &local, refreshing: false })
+        },
+        host("loaded", "Studio Loaded", false, HostState::Loaded { sessions: &[], refreshing: false }),
+        host("paused", "Studio Paused", false, HostState::Paused),
+        host("loading", "Studio Loading", false, HostState::Loading),
+        host("failed", "Studio Failed", false, HostState::Failed(ProbeError::TimedOut)),
+        host(
+            "offline",
+            "Studio Offline",
+            false,
+            HostState::OfflineWithSessions { error: ProbeError::TimedOut, sessions: &cached },
+        ),
+    ];
+    for query in ["studio", "Studio Loaded", "paused", "loading", "failed", "offline"] {
+        let r = build_entries(&hosts, query);
+        assert_eq!(summary(&r), [format!("New Session “{query}”")], "query {query:?}");
+        assert_eq!(first_selection(&r, query), Some(0));
+    }
+    // Every host's row is still in the unfiltered list.
+    let all = summary(&build_entries(&hosts, ""));
+    for row in ["== Studio Loaded ==", "RESUME", "== Studio Loading (Loading…) ==", "RETRY: Timed out"] {
+        assert!(all.iter().any(|r| r == row), "{row:?} missing from {all:?}");
+    }
+    // A cached session that matches still brings its host's Retry.
+    assert_eq!(
+        summary(&build_entries(&hosts, "note")),
+        [
+            "== Studio Offline (Offline) ==",
+            "notes",
+            "---",
+            "New Session “note”",
+            "---",
+            "RETRY Studio Offline: Timed out"
+        ]
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_literal_session_name_that_looks_qualified_is_listed_on_its_own_host() {
+    let local = [entry("1", "api"), entry("2", "Studio: deploy")];
+    let studio = [entry("10", "deploy")];
+    let mut hosts = [
+        HostSnapshot {
+            current_session: Some("1"),
+            ..host("local", "This Computer", true, HostState::Loaded { sessions: &local, refreshing: false })
+        },
+        host("studio", "Studio", false, HostState::Loaded { sessions: &studio, refreshing: false }),
+    ];
+    // Studio's own "deploy" doesn't contain the whole query, so only the literal name is listed.
+    let r = build_entries(&hosts, "Studio: deploy");
+    assert_eq!(
+        summary(&r),
+        ["== This Computer ==", "Studio: deploy", "---", "[Studio already has “deploy”]", "New@Studio", "New Session"]
+    );
+    assert_eq!(first_selection(&r, "Studio: deploy"), Some(1));
+    assert!(matches!(&r[1], Entry::Session { host_canonical, id, .. } if host_canonical == "local" && id == "2"));
+
+    hosts[1].state = HostState::Loaded { sessions: &[], refreshing: false };
+    let r = build_entries(&hosts, "Studio: deploy");
+    assert_eq!(
+        summary(&r),
+        ["== This Computer ==", "Studio: deploy", "---", "+deploy@Studio", "New@Studio", "New Session"]
+    );
+    assert_eq!(first_selection(&r, "Studio: deploy"), Some(1));
+}
+
+#[::core::prelude::v1::test]
+fn case_matching_follows_lowercase_forms_that_expand() {
+    // The highlighted positions of `query` in a lone session named `label`.
+    let highlight = |query: &str, label: &str| {
+        let sessions = [entry("1", label)];
+        let only = [host("local", "This Computer", true, HostState::Loaded { sessions: &sessions, refreshing: false })];
+        build_entries(&only, query).into_iter().find_map(|e| match e {
+            Entry::Session { label_matches, .. } => Some(label_matches),
+            _ => None,
+        })
+    };
+    // İ lowercases to i and a combining dot, two characters for one.
+    let dotted = "\u{e9}\u{130}z";
+    assert_eq!(highlight("i\u{307}z", dotted), Some(vec![1, 2]));
+    assert_eq!(highlight("\u{130}", dotted), Some(vec![1]));
+    assert_eq!(highlight("i", dotted), Some(vec![1]));
+    assert_eq!(highlight("Z", dotted), Some(vec![2]), "positions after an expansion stay on their characters");
+    assert_eq!(highlight("\u{130}ab", "x\u{130}AB"), Some(vec![1, 2, 3]));
+    assert_eq!(highlight("ÉT", "Café Été"), Some(vec![5, 6]));
+
+    // A qualified create of a name that exists in another case offers no duplicate.
+    let studio = [entry("10", "café")];
+    let local = [entry("1", "api")];
+    let hosts = [
+        HostSnapshot {
+            current_session: Some("1"),
+            ..host("local", "This Computer", true, HostState::Loaded { sessions: &local, refreshing: false })
+        },
+        host("studio", "Studio", false, HostState::Loaded { sessions: &studio, refreshing: false }),
+    ];
+    assert_eq!(
+        summary(&build_entries(&hosts, "CAFÉ on Studio")),
+        ["[Studio already has “CAFÉ”]", "New@Studio", "New Session"]
     );
 }

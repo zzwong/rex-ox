@@ -337,6 +337,25 @@ active tab's panes appear as cards. The app supports Wayland and X11.
 Hold Ctrl+Shift alone in the active workspace to show the keys that currently
 select its tabs.
 
+Unless the experimental quick switcher is on, **Change Session…** lists the
+sessions on each host. Typing in its **Filter or create…** field keeps the
+sessions whose names contain the text, ignoring case and spaces at either
+end, in the same host and session order. Host names don't match. The first
+session you can open is highlighted, so Enter opens it; a session cached
+from an offline host can't be opened. Matched letters are highlighted in
+each row, and Ctrl+1 to Ctrl+9 choose the listed sessions from the top.
+When no session matches and the current host is connected, the list shows
+only **New Session “name”**, which creates a session with the typed name.
+
+To create a session on another host, type `name on Host` or `Host: name`.
+The list offers **Create “name” on Host** below any session whose name
+contains the whole text. If the host already has a session with that name,
+the list says so, and Enter does nothing. Escape clears the field, and
+Escape on an empty field closes the picker. Chosen in the **Command
+Palette**, **Change Session…** shows the same list inside the palette,
+without Ctrl+1 to Ctrl+9. There, Escape on an empty field returns to the
+command list.
+
 Most workspace shortcuts use Ctrl and Shift, so plain Ctrl keys reach the
 terminal except for Ctrl+PageUp/Down and the text size keys. Keys reach Rex as
 the physical keys they are, on any keyboard layout, so a program sees the

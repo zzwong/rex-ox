@@ -537,13 +537,12 @@ impl PickerRow<'_> {
                     )
                 })
             }
-            Entry::ResumeHost { host_name, show_host, .. } => {
+            Entry::ResumeHost { .. } => {
                 let ink = if lit { on_accent } else { color(theme.muted) };
                 let hint = if lit { on_accent.opacity(0.9) } else { color(theme.accent) };
-                let text = if *show_host { format!("{host_name}: Paused") } else { "Paused".to_owned() };
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Play).text_color(if lit { on_accent } else { color(theme.muted) }))
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).child(text))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).child("Paused"))
                         .child(
                             div()
                                 .flex_shrink_0()

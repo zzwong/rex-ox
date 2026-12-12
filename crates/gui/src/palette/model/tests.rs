@@ -18,7 +18,11 @@ fn back_restores_the_saved_step_query_and_selection() {
     assert!(model.query.is_empty());
     assert_eq!(model.selected, 0);
     let key = |depth, query| {
-        key_role("escape", false, &Field { depth, query, root_search: depth == 0, browsing: false, at_end: true })
+        key_role(
+            "escape",
+            false,
+            &Field { depth, query, root_search: depth == 0, session_picker: false, browsing: false, at_end: true },
+        )
     };
     assert_eq!(key(model.under.len(), ""), Some(Role::Back));
     let (query, placeholder, first) = model.pop().unwrap();

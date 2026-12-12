@@ -1,4 +1,5 @@
-//! Matching typed text against names, for the palette and the switcher.
+//! Matching typed text against names, for the palette, its pickers and the
+//! sidebar filter. The session picker matches substrings instead.
 //!
 //! The query's characters must appear in order. Matches at the start of a
 //! word, and runs of consecutive characters, score higher, so "nt" finds
