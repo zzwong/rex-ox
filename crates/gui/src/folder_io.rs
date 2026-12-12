@@ -1,4 +1,16 @@
+use std::path::Path;
+
+use rustix::fs::{Access, AtFlags, CWD, accessat};
 use tokio::sync::{Semaphore, oneshot};
+
+pub(crate) fn check_working_directory(path: &Path) -> Result<(), &'static str> {
+    let meta = path.metadata().map_err(|_| "no such folder")?;
+    if !meta.is_dir() {
+        return Err("not a folder");
+    }
+    // Entering a directory requires search permission, not permission to list it.
+    accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS).map_err(|_| "cannot enter folder")
+}
 
 pub(crate) struct FolderIo(Semaphore);
 

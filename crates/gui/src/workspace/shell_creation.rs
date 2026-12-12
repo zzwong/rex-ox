@@ -5,7 +5,7 @@ use rex_core::session::{
 };
 use serde_json::{Value, json};
 
-use crate::folder_io::FolderIo;
+use crate::folder_io::{FolderIo, check_working_directory};
 
 use super::{
     Msg, Ordered, Workspace, ordered_queue::FocusRoute, presenter_window::surface_target::SurfaceTarget,
@@ -389,7 +389,7 @@ fn startup_argv_for(destination: &str, local_server: &str, value: &str) -> Optio
     crate::shell_command::parse_startup_command(value).ok().flatten()
 }
 
-static FOLDER_METADATA: FolderIo = FolderIo::new();
+static FOLDER_CHECK: FolderIo = FolderIo::new();
 
 pub(super) async fn resolve_new_session_folder(folder: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(folder) = folder else { return (None, None) };
@@ -399,8 +399,8 @@ pub(super) async fn resolve_new_session_folder(folder: Option<&str>) -> (Option<
     let cwd = if let Some(path) = path {
         // An unavailable mount should not hold up session creation indefinitely.
         let checked = path.clone();
-        let is_dir = FOLDER_METADATA.read(move || std::fs::metadata(checked).is_ok_and(|meta| meta.is_dir()));
-        tokio::time::timeout(std::time::Duration::from_secs(2), is_dir)
+        let usable = FOLDER_CHECK.read(move || check_working_directory(checked.as_ref()).is_ok());
+        tokio::time::timeout(std::time::Duration::from_secs(2), usable)
             .await
             .is_ok_and(|result| result == Some(true))
             .then_some(path)

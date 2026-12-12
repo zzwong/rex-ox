@@ -43,8 +43,8 @@ impl Request {
         }
     }
 
-    /// Resolves the folder against `working_dir` and checks it exists, so a
-    /// missing folder stops the launch before any window or session opens.
+    /// Resolves the folder against `working_dir` and checks that the terminal
+    /// can enter it before any window or session opens.
     pub fn shell(self, working_dir: impl FnOnce() -> std::io::Result<PathBuf>) -> Result<Shell> {
         let Self { command, dir, title } = self;
         let cwd = match (dir, &command) {
@@ -71,10 +71,8 @@ fn absolute(dir: &Path, working_dir: impl FnOnce() -> std::io::Result<PathBuf>) 
 }
 
 fn existing_folder(path: &Path, option: &str) -> Result<String> {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => bail!("{option} {}: not a folder", path.display()),
-        Err(_) => bail!("{option} {}: no such folder", path.display()),
+    if let Err(reason) = crate::folder_io::check_working_directory(path) {
+        bail!("{option} {}: {reason}", path.display());
     }
     match path.to_str() {
         Some(path) => Ok(path.to_owned()),
@@ -165,6 +163,24 @@ mod tests {
         let request = Request { command: Some(secret), ..Request::default() };
         let error = request.shell(|| Err(std::io::ErrorKind::NotFound.into())).unwrap_err().to_string();
         assert_eq!(error, "-e: the current folder is unavailable");
+    }
+
+    #[test]
+    fn dir_refuses_a_folder_without_search_permission() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let lab = lab_dir();
+        let path = lab.path();
+        let request = Request { dir: Some(path.to_str().unwrap().into()), ..Request::default() };
+        let original = path.metadata().unwrap().permissions();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let result = request.shell(|| Ok(path.to_owned()));
+        std::fs::set_permissions(path, original).unwrap();
+
+        assert_eq!(result.unwrap_err().to_string(), format!("--dir {}: cannot enter folder", path.display()));
     }
 
     #[test]
