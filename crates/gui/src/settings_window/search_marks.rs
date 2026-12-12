@@ -787,6 +787,54 @@ mod mark_tests {
     }
 
     #[::core::prelude::v1::test]
+    fn quick_terminal_and_main_pane_style_results_highlight_their_own_rows() {
+        use super::super::scrollbar_tests::{open, sample};
+        use crate::settings::ColorScheme;
+        crate::workspace::tests::with_test_clipboard_workspace(
+            module_path!(),
+            "quick_terminal_and_main_pane_style_results_highlight_their_own_rows",
+            |_, app| {
+                let mut view = open(app, Section::General, ColorScheme::Light, 600.);
+                view.update(|sw, window, _| {
+                    window.activate_window();
+                    sw.use_test_search_cue_clock();
+                    sw.system_motion = Style::Off;
+                });
+                sample(app, &view);
+                let mut positions = Vec::new();
+                for section in ["Panes", "Quick Terminal Window"] {
+                    view.update(|sw, window, cx| {
+                        sw.search_input.update(cx, |input, cx| input.focus(window, cx));
+                        let hit = search::results("Pane style", &sw.data.shortcuts, Some(Section::Interface))
+                            .into_iter()
+                            .find(|hit| hit.crumb == Some(section) && hit.title == "Pane style")
+                            .unwrap();
+                        sw.choose_search_result(&hit, window, cx);
+                    });
+                    for _ in 0..4 {
+                        sample(app, &view);
+                    }
+                    view.update(|sw, window, cx| {
+                        let scroll = sw.detail_scroll(ScrollId::Page(Page::Section(Section::Interface)));
+                        let mark = sw.landing.mark.as_ref().expect("active spotlight");
+                        assert!(mark.started.is_some());
+                        let row = mark.frame.get().expect("mounted row").row;
+                        assert_eq!(row.intersect(&scroll.bounds()), row);
+                        positions.push(row.top() - scroll.offset().y);
+                        if section == "Panes" {
+                            assert!(sw.control_focus("if-pane-style", cx).is_focused(window));
+                        } else {
+                            assert!(sw.page_heading.is_focused(window));
+                            assert_eq!(sw.landing_notice(), Some(("Pane style: Not on Linux yet", false)));
+                        }
+                    });
+                }
+                assert!(positions[1] > positions[0]);
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
     fn selection_reveals_once_and_focuses_without_activation_or_stale_work() {
         use super::super::model::{ServerCheckFailure, ServerLiveInfo};
         use crate::workspace::tests::with_test_clipboard_workspace;
