@@ -311,7 +311,7 @@ pub(crate) struct LinuxPlatform {
     transition_waiter: RefCell<Option<oneshot::Sender<anyhow::Result<()>>>>,
 }
 
-/// What a Wayland connection may use at startup, before the platform starts any threads.
+/// Resources for the initial display connection only. A later switch uses fresh defaults.
 #[derive(Default)]
 struct StartupEnvironment {
     #[cfg(feature = "wayland")]
@@ -320,6 +320,8 @@ struct StartupEnvironment {
     /// started us already opened.
     #[cfg(feature = "wayland")]
     wayland_socket: Option<std::os::unix::net::UnixStream>,
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    gpu_context: gpui_wgpu::GpuContext,
 }
 
 impl LinuxPlatform {
@@ -336,11 +338,23 @@ impl LinuxPlatform {
         allowed_modes: WindowingModes,
         #[cfg_attr(not(feature = "wayland"), allow(unused_variables))] activation_token: Option<String>,
     ) -> Self {
+        // Take the inherited socket before starting any threads. Vulkan discovery
+        // can then run alongside font setup without touching either display.
+        #[cfg(feature = "wayland")]
+        let wayland_socket = crate::linux::take_wayland_socket_from_environment();
         let startup = StartupEnvironment {
             #[cfg(feature = "wayland")]
             activation_token,
             #[cfg(feature = "wayland")]
-            wayland_socket: crate::linux::take_wayland_socket_from_environment(),
+            wayland_socket,
+            #[cfg(any(feature = "wayland", feature = "x11"))]
+            gpu_context: if cfg!(target_os = "linux")
+                && select_backend(allowed_modes, &GraphicalEnvironment::detect()).is_some()
+            {
+                gpui_wgpu::SharedGpuContext::discover_vulkan()
+            } else {
+                Default::default()
+            },
         };
         Self::with_startup_environment(allowed_modes, startup)
     }
@@ -417,12 +431,8 @@ impl LinuxPlatform {
     ///
     /// `startup` is only given for the connection made when the platform is created.
     #[cfg_attr(
-        not(feature = "wayland"),
-        allow(
-            unused_variables,
-            reason = "only Wayland uses the startup environment, and without a display backend \
-                      `Backend` has no variants"
-        )
+        not(any(feature = "wayland", feature = "x11")),
+        allow(unused_variables, reason = "without a display backend `Backend` has no variants")
     )]
     fn connect(
         &self,
@@ -444,6 +454,7 @@ impl LinuxPlatform {
                         loop_handle,
                         common,
                         environment,
+                        startup.gpu_context,
                         startup.wayland_socket,
                         activation_token,
                     )?,
@@ -454,6 +465,7 @@ impl LinuxPlatform {
                 loop_handle,
                 common,
                 environment,
+                startup.gpu_context,
             )?)),
         }
     }
@@ -2329,6 +2341,52 @@ mod display_mode_tests {
     /// Set in the child process that runs a scenario, naming the scenario to run.
     const SCENARIO_ENV: &str = "GPUI_LINUX_DISPLAY_MODE_SCENARIO";
     const MISSING_WAYLAND_DISPLAY: &str = "/gpui-test/wayland-display-does-not-exist";
+
+    #[cfg(all(target_os = "linux", feature = "test-support", feature = "x11", feature = "wayland"))]
+    #[test]
+    #[ignore = "run alone in a private Xvfb lab with lavapipe"]
+    fn x11_startup_consumes_discovery_and_builds_five_pipelines() {
+        open_x11_window(false);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support", feature = "x11", feature = "wayland"))]
+    #[test]
+    #[ignore = "run alone in a private Xvfb lab with lavapipe and software GL"]
+    fn x11_startup_continues_to_gl_after_discovery_panic() {
+        open_x11_window(true);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support", feature = "x11", feature = "wayland"))]
+    fn open_x11_window(panic: bool) {
+        use gpui_wgpu::{startup_tests::PIPELINE_BUILDS, wgpu::Backend};
+        use std::sync::atomic::Ordering;
+
+        let authority = env::var("XAUTHORITY").unwrap();
+        assert!(authority.ends_with("/xvfb.auth") && authority.contains("/rex-lab/"));
+        assert_eq!(env::var("DISPLAY").unwrap(), env::var("REX_TEST_X11_DISPLAY").unwrap());
+        let platform = Rc::new(LinuxPlatform::new(WindowingModes::X11));
+        let shared = platform.startup_environment.borrow().as_ref().unwrap().gpu_context.clone();
+        let expected = shared.intercept_discovery(panic);
+        Application::with_platform(platform).run(move |cx| {
+            PIPELINE_BUILDS.store(0, Ordering::Relaxed);
+            cx.open_window_sync(
+                WindowOptions {
+                    window_decorations: Some(gpui::WindowDecorations::Client),
+                    window_background: gpui::WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| Blank),
+            ).unwrap();
+            if panic {
+                assert_eq!(shared.current_backend(), Backend::Gl);
+            } else {
+                assert_eq!(shared.current_instance(), expected);
+                assert_eq!(PIPELINE_BUILDS.load(Ordering::Relaxed), 5);
+            }
+            // calloop clears the stop flag as it enters run, after this callback.
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
 
     #[cfg(feature = "wayland")]
     #[test]

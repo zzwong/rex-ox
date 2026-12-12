@@ -367,7 +367,6 @@ pub(crate) struct WaylandClientState {
     serial_tracker: SerialTracker,
     globals: Globals,
     pub gpu_context: GpuContext,
-    pub compositor_gpu: Option<CompositorGpuHint>,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
     wl_seat_name: Option<u32>,
     wl_pointer: Option<wl_pointer::WlPointer>,
@@ -1052,6 +1051,7 @@ impl WaylandConnection {
         handle: LoopHandle<'static, ()>,
         common: Rc<RefCell<LinuxCommon>>,
         environment: &GraphicalEnvironment,
+        gpu_context: GpuContext,
         inherited_socket: Option<UnixStream>,
         activation_token: Option<String>,
     ) -> anyhow::Result<Self> {
@@ -1110,8 +1110,7 @@ impl WaylandConnection {
             Ok(())
         })?;
 
-        let compositor_gpu = detect_compositor_gpu();
-        let gpu_context = Rc::new(RefCell::new(None));
+        gpu_context.set_compositor_gpu(detect_compositor_gpu());
 
         let (frame_ping, frame_ping_source) =
             calloop::ping::make_ping().context("failed to create Wayland frame ping")?;
@@ -1143,7 +1142,6 @@ impl WaylandConnection {
             serial_tracker: SerialTracker::new(),
             globals,
             gpu_context,
-            compositor_gpu,
             wl_seat: seat,
             wl_seat_name: Some(seat_name),
             wl_pointer: None,
@@ -1417,13 +1415,11 @@ impl WaylandConnection {
         });
 
         let appearance = state.common.borrow().appearance;
-        let compositor_gpu = state.compositor_gpu.take();
 
         let (window, surface_id) = WaylandWindow::new(
             handle,
             state.globals.clone(),
             state.gpu_context.clone(),
-            compositor_gpu,
             WaylandClientStatePtr(Rc::downgrade(&self.0)),
             params,
             appearance,

@@ -14,7 +14,7 @@ use gpui::{
     WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
     px,
 };
-use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_wgpu::{WgpuRenderer, WgpuSurfaceConfig};
 
 use gpui_util::{ResultExt, collections::FxHashSet, maybe};
 use raw_window_handle as rwh;
@@ -253,6 +253,67 @@ struct RawWindow {
 unsafe impl Send for RawWindow {}
 unsafe impl Sync for RawWindow {}
 
+#[test]
+#[ignore = "requires a private Xvfb lab with two screens"]
+fn shared_renderer_adopts_context_across_x_screens() -> anyhow::Result<()> {
+    use as_raw_xcb_connection::AsRawXcbConnection;
+
+    let display = std::ffi::CString::new(std::env::var("REX_TEST_X11_DISPLAY")?)?;
+    let authority = std::env::var("XAUTHORITY")?;
+    assert!(authority.ends_with("/xvfb.auth") && authority.contains("/rex-lab/"));
+    let (xcb, _) = XCBConnection::connect(Some(&display))?;
+    let window = |screen_id: usize| -> anyhow::Result<RawWindow> {
+        let screen = &xcb.setup().roots[screen_id];
+        let window_id = xcb.generate_id()?;
+        xcb.create_window(
+            screen.root_depth, window_id, screen.root, 0, 0, 128, 128, 0,
+            xproto::WindowClass::INPUT_OUTPUT, screen.root_visual, &Default::default(),
+        )?.check()?;
+        Ok(RawWindow {
+            connection: xcb.as_raw_xcb_connection() as *mut _,
+            screen_id,
+            window_id,
+            visual_id: screen.root_visual,
+        })
+    };
+    let config = || WgpuSurfaceConfig {
+        size: gpui::size(DevicePixels(128), DevicePixels(128)),
+        transparent: true,
+        preferred_present_mode: None,
+    };
+    for discovered in [false, true] {
+        let shared = if discovered {
+            gpui_wgpu::SharedGpuContext::discover_vulkan()
+        } else {
+            gpui_wgpu::GpuContext::default()
+        };
+        #[cfg(all(target_os = "linux", feature = "test-support"))]
+        let expected = discovered.then(|| shared.intercept_discovery(false));
+        let hint = gpui_wgpu::CompositorGpuHint { vendor_id: 1, device_id: 2 };
+        shared.set_compositor_gpu(Some(hint));
+        let first = WgpuRenderer::new(shared.clone(), &window(0)?, config())?;
+        let second = window(1)?;
+        let mut renderer = WgpuRenderer::new(shared.clone(), &second, config())?;
+        // Adopt a healthy shared device without inducing hardware loss.
+        renderer.recover(&second)?;
+        drop(first);
+
+        #[cfg(all(target_os = "linux", feature = "test-support"))]
+        {
+            if let Some(instance) = expected {
+                assert_eq!(shared.current_instance(), instance);
+            }
+            // A missing context forces a new adapter search. Recovery rejects
+            // software devices, so the private lavapipe lab cannot replace it.
+            shared.clear_device();
+            gpui_wgpu::startup_tests::LAST_HINT.set(None);
+            assert!(renderer.recover(&second).is_err());
+            assert_eq!(gpui_wgpu::startup_tests::LAST_HINT.get(), Some(hint));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
@@ -482,7 +543,6 @@ impl X11WindowState {
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
         gpu_context: gpui_wgpu::GpuContext,
-        compositor_gpu: Option<CompositorGpuHint>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
         client_side_decorations_supported: bool,
@@ -793,6 +853,10 @@ impl X11WindowState {
 
             xcb_flush(xcb);
 
+            // GPUI applies decorations before setting the requested appearance.
+            // Match Rex's transparent windows throughout both steps to avoid
+            // configuring and building pipelines for an unused opaque surface.
+            let background_appearance = WindowBackgroundAppearance::Transparent;
             let mut renderer = {
                 let raw_window = RawWindow {
                     connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
@@ -806,14 +870,10 @@ impl X11WindowState {
                     // Note: this has to be done after the GPU init, or otherwise
                     // the sizes are immediately invalidated.
                     size: query_render_extent(xcb, x_window)?,
-                    // We set it to transparent by default, even if we have client-side
-                    // decorations, since those seem to work on X11 even without `true` here.
-                    // If the window appearance changes, then the renderer will get updated
-                    // too
-                    transparent: false,
+                    transparent: background_appearance != WindowBackgroundAppearance::Opaque,
                     preferred_present_mode: None,
                 };
-                WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
+                WgpuRenderer::new(gpu_context, &raw_window, config)?
             };
 
             renderer.set_subpixel_layout(is_bgr);
@@ -892,7 +952,7 @@ impl X11WindowState {
                 hidden: false,
                 appearance,
                 handle,
-                background_appearance: WindowBackgroundAppearance::Opaque,
+                background_appearance,
                 client_side_decorations_supported,
                 decorations: WindowDecorations::Server,
                 last_insets: [0, 0, 0, 0],
@@ -967,7 +1027,6 @@ impl X11Window {
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
         gpu_context: gpui_wgpu::GpuContext,
-        compositor_gpu: Option<CompositorGpuHint>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
         client_side_decorations_supported: bool,
@@ -986,7 +1045,6 @@ impl X11Window {
                 client,
                 executor,
                 gpu_context,
-                compositor_gpu,
                 params,
                 xcb,
                 client_side_decorations_supported,
@@ -1826,11 +1884,7 @@ impl PlatformWindow for X11Window {
             .upgrade()
             .map(|ref_cell| {
                 let state = ref_cell.borrow();
-                state
-                    .gpu_context
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|ctx| ctx.supports_dual_source_blending())
+                state.gpu_context.supports_dual_source_blending()
             })
             .unwrap_or_default()
     }

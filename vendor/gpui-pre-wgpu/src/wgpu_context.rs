@@ -13,6 +13,105 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::TextureFormat;
 
+/// One display connection's first window consumes the discovery result. Device
+/// recovery and later connections must discover the hardware again.
+#[derive(Default)]
+pub struct SharedGpuContext {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) current: std::cell::RefCell<Option<crate::wgpu_renderer::WindowContext>>,
+    #[cfg(not(target_family = "wasm"))]
+    discovery: std::cell::Cell<Option<std::io::Result<std::thread::JoinHandle<VulkanAdapters>>>>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) compositor_gpu: std::cell::Cell<Option<CompositorGpuHint>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type VulkanAdapters = (wgpu::Instance, Vec<wgpu::Adapter>);
+
+#[cfg(not(target_family = "wasm"))]
+impl SharedGpuContext {
+    /// Vulkan can load drivers without a display. EGL, adapter selection and
+    /// device creation still need the actual window and compositor hint.
+    pub fn discover_vulkan() -> std::rc::Rc<Self> {
+        Self::spawn_discovery(|| {
+            let instance = WgpuContext::instance_with_backends(None, wgpu::Backends::VULKAN);
+            let adapters = gpui::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+            (instance, adapters)
+        })
+    }
+
+    fn spawn_discovery(discover: impl FnOnce() -> VulkanAdapters + Send + 'static) -> std::rc::Rc<Self> {
+        let worker = std::thread::Builder::new()
+            .name("Vulkan discovery".into())
+            .spawn(discover);
+        std::rc::Rc::new(Self {
+            discovery: Some(worker).into(),
+            ..Default::default()
+        })
+    }
+
+    pub(crate) fn take_discovery(&self) -> Option<anyhow::Result<VulkanAdapters>> {
+        // Driver calls cannot be cancelled safely. As with synchronous discovery,
+        // wait for them rather than racing GL against a detached driver thread.
+        let worker = self.discovery.take()?;
+        Some(worker.context("starting Vulkan discovery").and_then(|worker| {
+            worker.join().map_err(|_| anyhow::anyhow!("Vulkan discovery panicked"))
+        }))
+    }
+
+    /// The hint belongs to the display connection, even when a different window
+    /// recreates the device after the original window has closed.
+    pub fn set_compositor_gpu(&self, hint: Option<CompositorGpuHint>) {
+        self.compositor_gpu.set(hint);
+    }
+
+    pub fn supports_dual_source_blending(&self) -> bool {
+        self.current
+            .borrow()
+            .as_ref()
+            .is_some_and(|ctx| ctx.gpu.supports_dual_source_blending())
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub mod startup_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    // The private X11 test runs alone. Startup can build pipelines on multiple threads.
+    pub static PIPELINE_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        pub static LAST_HINT: std::cell::Cell<Option<CompositorGpuHint>> = const { std::cell::Cell::new(None) };
+    }
+
+    impl SharedGpuContext {
+        /// Inspect the real worker's result and control what reaches the window thread.
+        pub fn intercept_discovery(&self, panic: bool) -> wgpu::Instance {
+            let (instance, adapters) = self.take_discovery().expect("startup worker").unwrap();
+            assert!(!adapters.is_empty());
+            assert!(adapters.iter().all(|a| a.get_info().backend == wgpu::Backend::Vulkan));
+            let expected = instance.clone();
+            self.discovery.set(Some(Ok(std::thread::spawn(move || {
+                assert!(!panic, "simulated discovery panic");
+                (instance, adapters)
+            }))));
+            expected
+        }
+
+        pub fn current_instance(&self) -> wgpu::Instance {
+            self.current.borrow().as_ref().unwrap().gpu.instance.clone()
+        }
+
+        pub fn current_backend(&self) -> wgpu::Backend {
+            self.current.borrow().as_ref().unwrap().gpu.adapter.get_info().backend
+        }
+
+        pub fn clear_device(&self) {
+            self.current.take();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct WgpuContext {
     pub instance: wgpu::Instance,
@@ -127,7 +226,7 @@ impl raw_window_handle::HasDisplayHandle for WebDisplaySource {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompositorGpuHint {
     pub vendor_id: u32,
     pub device_id: u32,
@@ -141,7 +240,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
+        Self::new_with_options(instance, surface, config, compositor_gpu, false, None)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -151,24 +250,28 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
+        Self::new_with_options(instance, surface, config, compositor_gpu, true, None)
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn new_with_options(
+    pub(crate) fn new_with_options(
         instance: wgpu::Instance,
         surface: &wgpu::Surface<'_>,
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         reject_software: bool,
+        discovered: Option<Vec<wgpu::Adapter>>,
     ) -> anyhow::Result<Self> {
         let device_id_filter = Self::device_id_filter();
+        let adapters = discovered.unwrap_or_else(|| {
+            gpui::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+        });
 
         // Select an adapter by actually testing surface configuration with the real device.
         // This is the only reliable way to determine compatibility on hybrid GPU systems.
         let (adapter, device, queue, dual_source_blending, color_texture_format) =
             gpui::block_on(Self::select_adapter_and_device(
-                &instance,
+                adapters,
                 device_id_filter,
                 surface,
                 config,
@@ -560,7 +663,7 @@ impl WgpuContext {
     /// Wayland compositor runs on the Intel GPU).
     #[cfg(not(target_family = "wasm"))]
     async fn select_adapter_and_device(
-        instance: &wgpu::Instance,
+        mut adapters: Vec<wgpu::Adapter>,
         device_id_filter: Option<u32>,
         surface: &wgpu::Surface<'_>,
         config: &WgpuSurfaceConfig,
@@ -573,8 +676,6 @@ impl WgpuContext {
         bool,
         TextureFormat,
     )> {
-        let mut adapters: Vec<_> = instance.enumerate_adapters(wgpu::Backends::all()).await;
-
         if adapters.is_empty() {
             anyhow::bail!("No GPU adapters found");
         }
@@ -583,6 +684,8 @@ impl WgpuContext {
             log::info!("ZED_DEVICE_ID filter: {:#06x}", device_id);
         }
 
+        #[cfg(all(target_os = "linux", feature = "test-support"))]
+        startup_tests::LAST_HINT.set(compositor_gpu.copied());
         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
 
         // Log all available adapters (in sorted order)
@@ -833,6 +936,16 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::{DeviceErrorState, parse_pci_id};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_workers_do_not_request_synchronous_vulkan_discovery() {
+        let connection = super::SharedGpuContext::spawn_discovery(|| panic!("driver panic"));
+        assert!(connection.take_discovery().unwrap().is_err());
+        assert!(connection.take_discovery().is_none());
+        connection.discovery.set(Some(Err(std::io::ErrorKind::WouldBlock.into())));
+        assert!(connection.take_discovery().unwrap().is_err());
+    }
 
     #[test]
     fn device_errors_are_observed_independently() {

@@ -47,7 +47,7 @@ screen-capture = [
     "gpui/screen-capture",
     "scap",
 ]
-test-support = ["gpui/test-support"]
+test-support = ["gpui/test-support", "gpui_wgpu?/test-support"]
 wayland = [
     "dep:accesskit_unix",
     "gpui_wgpu",
