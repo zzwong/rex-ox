@@ -1236,6 +1236,7 @@ fn check_terminal_key_tap(name: &str, tap: Tap) {
 
 mod key_release;
 pub(crate) mod script_question_keys;
+mod settings_button;
 
 fn assert_copy_mode_input(
     name: &str,

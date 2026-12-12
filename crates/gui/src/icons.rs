@@ -86,6 +86,7 @@ icon_assets!(
         ScrollText,
         Search,
         Server,
+        Settings,
         Settings2,
         SlidersHorizontal,
         Sparkles,

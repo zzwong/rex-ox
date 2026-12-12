@@ -300,6 +300,7 @@ impl Workspace {
         // new things at its inner one.
         const NEW_SESSION: &str = "New Session";
         const ADD_REMOTE_HOST: &str = "Add Remote Host";
+        const SETTINGS: &str = crate::toolbar::SETTINGS;
         const CLEAR_FILTER: &str = "Clear filter";
         const RETRY: &str = "Retry";
         let bottom_buttons = div()
@@ -334,6 +335,18 @@ impl Workspace {
                         ws.open_palette(crate::palette::Mode::AddHost, window, cx);
                     }))
                     .map(|d| hint_tip(d, "sidebar-add-host", ADD_REMOTE_HOST, None, true, theme)),
+            )
+            .child(
+                icon_button("sidebar-settings", theme)
+                    .role(Role::Button)
+                    .aria_label(SETTINGS)
+                    .child(icon(IconName::Settings))
+                    .on_click(cx.listener(|ws, _, window, cx| {
+                        ws.command_in(Command::OpenSettings, window, cx);
+                    }))
+                    .map(|d| {
+                        hint_tip(d, "sidebar-settings", SETTINGS, self.keys.hint(&Command::OpenSettings), true, theme)
+                    }),
             );
         let bottom_row = div()
             .id("sidebar-bottom")

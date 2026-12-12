@@ -460,6 +460,13 @@ in the title row. The first-run appearance step offers all four toolbar
 layouts too. **Find** reserves top toolbar space only in layouts with a title
 row above the panes.
 
+The gear button opens **Settings**, or focuses it if it is already open. It
+ends the toolbar's buttons, after **New Tab**, and hides and reveals with the
+toolbar. With a sidebar shown, it ends the sidebar's bottom row instead,
+after **New Session** and **Add Remote Host**. With the sidebar hidden, open
+**Settings** with its shortcut or from the **Command Palette**. The Quick
+Terminal has no gear button.
+
 **Navigate Back** follows the pane visits Rex recorded for your identity on
 this server, including visits in other tabs and sessions. At the oldest
 cached stop, Back asks Rex for an earlier visit. **Navigate Forward**
