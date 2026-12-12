@@ -9,7 +9,7 @@ use super::{
     GridView, Metrics, RADIUS, StageFrame, cursor_blink_state, cursor_shape, float_drawn_bounds,
     geometry::{INSET, PaddingPaper, badge_origin, padding_regions, preedit_bounds, progress_track},
     hitboxes::StageCursor,
-    paper_mask, text_origin,
+    note, paper_mask, text_origin,
 };
 use crate::{
     float_resize,
@@ -370,7 +370,7 @@ impl Workspace {
                         paint_link(rows, row_origin, m, theme.accent, *show, *flash, window);
                     }
                 });
-                self.paint_badges(block, t, r, top_inset, m, window, cx);
+                self.paint_badges(block, t, r, m, window, cx);
                 if preview.is_some() {
                     return;
                 }
@@ -1122,16 +1122,7 @@ impl Workspace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_badges(
-        &self,
-        block: &str,
-        t: &Term,
-        r: Bounds<Pixels>,
-        top_inset: f32,
-        m: &Metrics,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn paint_badges(&self, block: &str, t: &Term, r: Bounds<Pixels>, m: &Metrics, window: &mut Window, cx: &mut App) {
         let theme = &self.theme;
         // Copy mode's badge takes the bottom right corner while it's on, so
         // the scroll position gives way rather than sit under it.
@@ -1150,24 +1141,58 @@ impl Workspace {
                 cx,
             );
         }
-        let note = match (t.pane.exit_code, self.term_error(block)) {
-            (Some(code), _) => Some((format!("exited {code}"), if code == 0 { theme.ok } else { theme.danger })),
-            (None, Some(why)) => Some((why.to_owned(), theme.danger)),
-            _ => None,
-        };
-        if let Some((text, c)) = note {
-            let side = pill_size(&text, m, window);
-            pill(
-                &text,
-                point(r.right() - px(INSET) - side.width, r.origin.y + px(top_inset + INSET)),
-                side,
-                c,
-                theme.chrome,
-                m,
-                window,
-                cx,
-            );
+        // Drawn where this frame's layout put it, which hover and presses use too.
+        if let (Some(note), Some(b)) = (self.pane_note(block, t.pane.exit_code), self.surface.note_bounds.get(block)) {
+            note::paint_note(&note, *b, theme, window, cx);
         }
+    }
+
+    /// Where each drawn pane's note goes this frame, from the panes' current
+    /// bounds and their headers as far as they have slid in.
+    pub(super) fn place_notes(&mut self, drawn: &[(String, Bounds<Pixels>)], window: &Window) {
+        let placed = drawn
+            .iter()
+            .filter_map(|(block, r)| {
+                if self.block_presentation(block).view != rex_core::block_view::View::Terminal {
+                    return None;
+                }
+                let t = self.terminals.get(block).filter(|t| t.pane.ready())?;
+                let note = self.pane_note(block, t.pane.exit_code)?;
+                Some((block.clone(), note::note_bounds(&note, *r, self.pane_note_top(block, *r), window)))
+            })
+            .collect();
+        self.surface.note_bounds = placed;
+    }
+
+    /// The part of `block`'s note that a press or hover can reach, inside
+    /// the pane's drawn bounds `r`.
+    pub(crate) fn note_hit(&self, block: &str, r: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        self.surface.note_bounds.get(block).map(|b| b.intersect(&r)).filter(|b| !b.is_empty())
+    }
+
+    /// What the note at `block`'s top right says: how its program ended,
+    /// or else why its terminal stopped.
+    pub(crate) fn pane_note(&self, block: &str, exit_code: Option<i64>) -> Option<note::Note> {
+        match (exit_code, self.term_error(block)) {
+            (Some(code), _) => Some(note::exit_note(code, self.terminals.exit_error(block))),
+            (None, Some(why)) => Some(note::error_note(why)),
+            _ => None,
+        }
+    }
+
+    /// How far below the top of `block`, drawn at `r`, its note sits: under
+    /// the reserved space for a header, and under a tiled pane's bar where
+    /// it is painted now, so a sliding bar never lies over it.
+    pub(super) fn pane_note_top(&self, block: &str, r: Bounds<Pixels>) -> f32 {
+        let bar = self
+            .surface
+            .placement
+            .float_of(block)
+            .is_none()
+            .then(|| self.painted_tiled_bar(block, r))
+            .flatten()
+            .map_or(0.0, |hb| (hb.bottom() - r.origin.y).as_f32());
+        note::note_top(self.pane_inset(block, r), bar)
     }
 
     /// What to draw for links in `block`: the rows of each, how far the

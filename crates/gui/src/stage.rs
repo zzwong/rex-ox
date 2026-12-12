@@ -14,6 +14,7 @@ use crate::{
 
 mod geometry;
 mod hitboxes;
+pub(crate) mod note;
 mod paint;
 mod pinch;
 mod pointer;
@@ -238,6 +239,9 @@ impl Workspace {
             moving |= self.update_hovered_button(None, cx);
         }
         let pointer = self.surface.pointer.filter(|_| !over_shelf);
+        // Hover is judged against this frame's panes, and the notes are
+        // placed again once the bars have moved, as they will be painted.
+        self.place_notes(&hits.drawn, window);
         if self.surface.drag.is_none() {
             moving |= self.refresh_header_hover(pointer);
         }
@@ -246,6 +250,7 @@ impl Workspace {
                 moving |= self.sample_tiled_header(block, now);
             }
         }
+        self.place_notes(&hits.drawn, window);
         let interactive = self.surface.key.allows_stage_input();
         #[cfg(feature = "terminal-a11y-lab")]
         if interactive {

@@ -577,6 +577,64 @@ fn keep_session_shows_the_empty_stage_after_the_last_program_exits() {
 }
 
 #[::core::prelude::v1::test]
+fn a_child_exited_event_keeps_its_error_until_the_next_exit() {
+    with_test_workspace(module_path!(), "a_child_exited_event_keeps_its_error_until_the_next_exit", |ws, app| {
+        ws.update(app, |ws, window, cx| {
+            show_test_session(ws, "lab");
+            let exited = |payload: Value| json!({"name":"child_exited", "block_id":"pane", "payload":payload});
+            let signal = exited(json!({"exit_code": -1, "error": "signal: terminated"}));
+            ws.on_block_event(1, &signal, (0, Instant::now(), window), cx);
+            assert_eq!(ws.terminals.exit_error("pane"), Some("signal: terminated"));
+            ws.on_block_event(2, &exited(json!({"exit_code": 0})), (0, Instant::now(), window), cx);
+            assert_eq!(ws.terminals.exit_error("pane"), None);
+        })
+        .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_signal_belongs_to_the_program_that_reported_it() {
+    with_test_workspace(module_path!(), "a_signal_belongs_to_the_program_that_reported_it", |ws, app| {
+        ws.update(app, |ws, window, cx| {
+            show_test_session(ws, "lab");
+            let event = |name, payload: Value| json!({"name":name, "block_id":"pane", "payload":payload});
+            let signal = event("child_exited", json!({"exit_code": -1, "error": "signal: terminated"}));
+            let started = |pid| event("process_changed", json!({"foreground": {"pid": pid, "name": "sh"}}));
+            let text = |ws: &Workspace, code| ws.pane_note("pane", Some(code)).map(|n| n.text);
+            let mut seq = 0;
+            let mut send =
+                |ws: &mut Workspace, ev: &Value, window: &mut gpui_kit::Window, cx: &mut Context<Workspace>| {
+                    seq += 1;
+                    ws.on_block_event(seq, ev, (0, Instant::now(), window), cx);
+                };
+
+            // The stream's exit record arrives before the control event.
+            assert_eq!(text(ws, -1).as_deref(), Some("Exited -1"));
+            send(ws, &signal, window, cx);
+            assert_eq!(text(ws, -1).as_deref(), Some("Terminated"));
+
+            // A foreground process reported after the exit drops the signal.
+            send(ws, &started(41), window, cx);
+            assert_eq!(ws.terminals.exit_error("pane"), None);
+            assert_eq!(text(ws, -1).as_deref(), Some("Exited -1"));
+
+            // The control event arrives first, then the stream's code.
+            send(ws, &signal, window, cx);
+            assert_eq!(text(ws, -1).as_deref(), Some("Terminated"));
+
+            // The next program's clean exit reaches the stream before its own
+            // event, and before anything says it started: it still reads Exited.
+            assert_eq!(text(ws, 0).as_deref(), Some("Exited"));
+            send(ws, &started(42), window, cx);
+            assert_eq!(text(ws, 0).as_deref(), Some("Exited"));
+            send(ws, &event("child_exited", json!({"exit_code": 0})), window, cx);
+            assert_eq!(text(ws, 0).as_deref(), Some("Exited"));
+        })
+        .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_shell_command_exit_invalidates_the_open_anything_picker() {
     use crate::{activity::TabMark, palette::Mode, shell_roles::ShellRole};
 

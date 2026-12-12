@@ -784,7 +784,13 @@ impl Workspace {
     pub(crate) fn refresh_header_hover(&mut self, at: Option<Point<Pixels>>) -> bool {
         let zone = at.and_then(|p| {
             let (Surface::Tiled(block), r) = self.header_surface_at(p)? else { return None };
-            let reach = if self.header_live(block) { HEADER + HOVER_SLACK } else { HEADER };
+            let live = self.header_live(block);
+            // The exit note moves down under a bar that is up, and must stay
+            // reachable there. Where it rests, it must not call the bar.
+            if self.note_hit(block, r).is_some_and(|b| b.contains(&p)) {
+                return live.then(|| block.to_owned());
+            }
+            let reach = if live { HEADER + HOVER_SLACK } else { HEADER };
             (p.y < r.origin.y + px(reach)).then(|| block.to_owned())
         });
         let mut changed = self.expire_reveal();
