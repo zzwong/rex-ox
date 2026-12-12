@@ -737,8 +737,11 @@ impl Workspace {
         if !self.presenters.is_active() {
             // Nothing is drawn during suspension, so that time cannot count
             // as evidence that a misfit has settled. Keep the size hold itself.
-            for hold in self.parked_surfaces.values_mut().filter_map(|surface| surface.drop_size_hold.as_mut()) {
-                hold.misfit = None;
+            for surface in self.parked_surfaces.values_mut() {
+                surface.cursor_blink_timer = None;
+                if let Some(hold) = &mut surface.drop_size_hold {
+                    hold.misfit = None;
+                }
             }
         }
         // Restore (including misfit recovery) ends the surface's hold. Main
@@ -1718,6 +1721,16 @@ impl PresenterWindow {
                     }
                 })
                 .detach();
+                cx.observe_window_visibility(window, |this: &mut Self, _, _, cx| {
+                    if let Some(key) = this.stage {
+                        let owner = this.owner.clone();
+                        cx.defer(move |cx| {
+                            key.update(&owner, cx, |ws, _| ws.reset_cursor_blink_at(Instant::now()));
+                        });
+                        cx.notify();
+                    }
+                })
+                .detach();
                 cx.observe_window_activation(window, move |this: &mut Self, window, cx| {
                     crate::activation::focus_changed(window, cx);
                     let active = window.is_window_active();
@@ -1737,6 +1750,7 @@ impl PresenterWindow {
                             if ws
                                 .with_surface(SurfaceKey::Presenter(token), |ws| {
                                     ws.surface.window_active = active;
+                                    ws.reset_cursor_blink_at(Instant::now());
                                     if !active {
                                         ws.surface.link_ctrl = false;
                                         ws.cancel_geometry_capture();

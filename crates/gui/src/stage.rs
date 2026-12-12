@@ -72,11 +72,10 @@ pub fn cursor_blink_state(
     let Some(half) = half else {
         return (true, None);
     };
-    let half_ms = half.as_millis().max(1);
-    let elapsed_ms = elapsed.as_millis();
-    let visible = (elapsed_ms / half_ms).is_multiple_of(2);
-    let rem_ms = (half_ms - (elapsed_ms % half_ms)).max(1) as u64;
-    (visible, Some(Duration::from_millis(rem_ms)))
+    let half = half.max(Duration::from_millis(1));
+    let visible = (elapsed.as_nanos() / half.as_nanos()).is_multiple_of(2);
+    let phase = Duration::from_nanos((elapsed.as_nanos() % half.as_nanos()) as u64);
+    (visible, Some(half - phase))
 }
 
 /// A closed pane's card, folding away where it was.
@@ -214,6 +213,38 @@ impl Element for Stage {
 }
 
 impl Workspace {
+    fn schedule_cursor_blink(&mut self, due: Option<Instant>, window: &Window, cx: &mut Context<Self>) {
+        if self.surface.cursor_blink_timer.as_ref().map(|(at, _)| *at) == due {
+            return;
+        }
+        // Dropping the task unregisters its sleep. Only the window that drew
+        // this cursor needs a frame, not every observer of the workspace.
+        self.surface.cursor_blink_timer = due.map(|at| {
+            let sleep = {
+                let _runtime = self.rt.enter();
+                tokio::time::sleep_until(at.into())
+            };
+            let key = self.surface.key;
+            let generation = self.surface.cursor_blink_gen;
+            let task = cx.spawn_in(window, async move |owner, cx| {
+                sleep.await;
+                let _ = cx.update(|window, cx| {
+                    key.update(&owner, cx, |ws, _| {
+                        if ws.take_cursor_blink(generation, at) && window.is_visible() && window.is_window_active() {
+                            window.refresh();
+                        }
+                    });
+                });
+            });
+            (at, task)
+        });
+    }
+
+    fn take_cursor_blink(&mut self, generation: u64, at: Instant) -> bool {
+        self.surface.cursor_blink_gen == generation
+            && self.surface.cursor_blink_timer.take_if(|(due, _)| *due == at).is_some()
+    }
+
     fn prepare_stage(&mut self, hits: StageHits, window: &mut Window, cx: &mut Context<Self>) -> StageFrame {
         let now = Instant::now();
         self.surface.tiled_drop_presentation.settle_finished(&self.surface.pane_motion);

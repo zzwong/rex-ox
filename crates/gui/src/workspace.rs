@@ -1228,6 +1228,7 @@ impl Workspace {
         // window without letting it draw again.
         cx.observe_window_activation(window, |ws, window, cx| {
             ws.surface.window_active = window.is_window_active();
+            ws.reset_cursor_blink_at(Instant::now());
             ws.badge_front_changed(cx);
             if ws.is_quick_terminal() {
                 crate::quick_terminal::activation_changed(window, cx);
@@ -1269,6 +1270,7 @@ impl Workspace {
         .detach();
         cx.observe_window_visibility(window, |ws, visibility, _, cx| {
             ws.sidebar_window_visible = visibility.is_visible();
+            ws.reset_cursor_blink_at(Instant::now());
             ws.reconcile_sidebar_hosts();
             cx.notify();
         })

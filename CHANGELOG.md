@@ -15,6 +15,7 @@ development before that launch.
 
 - Terminal programs redraw sooner after you resize a window in Rex Ox. During a drag, Rex Ox groups further size changes until you pause.
 - `rex-gui` opens the first window faster on Linux by looking for Vulkan adapters while it loads fonts. On X11, it also skips building graphics pipelines for an unused opaque background.
+- `rex-gui` cancels pending cursor blinks when you type, hide the cursor or switch away from the window.
 
 ## [1.4.0] - 2026-12-12
 

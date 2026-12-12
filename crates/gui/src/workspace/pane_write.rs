@@ -236,7 +236,7 @@ impl Workspace {
     pub fn reset_cursor_blink_at(&mut self, now: Instant) {
         self.surface.cursor_blink_at = now;
         self.surface.cursor_blink_gen = self.surface.cursor_blink_gen.wrapping_add(1);
-        self.surface.cursor_blink_armed = None;
+        self.surface.cursor_blink_timer = None;
     }
 
     pub(crate) fn clear_scroll_overlays(&mut self, block: &str) -> bool {

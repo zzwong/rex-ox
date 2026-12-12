@@ -279,6 +279,7 @@ impl Render for Workspace {
                 if side == 0 { row.children(buttons).children(toggle) } else { row.children(toggle).children(buttons) };
             overlays.push(if side == 0 { clip.left(pad) } else { clip.right(pad) }.child(row));
         }
+        let mut drawing_stage = false;
         let stage = match self.status() {
             Link::Paused { host_name, .. } => self.paused_stage(host_name, HostAway::Paused, normal, cx),
             Link::Disconnected { host_name, .. } => self.paused_stage(host_name, HostAway::Disconnected, normal, cx),
@@ -291,9 +292,15 @@ impl Render for Workspace {
                     crate::images::release_window_textures(std::mem::take(&mut self.surface.images), window);
                     self.presented_stage(tab, *token, normal, cx)
                 }
-                None => stage::stage(cx.entity(), stage_bounds_moving).into_any_element(),
+                None => {
+                    drawing_stage = true;
+                    stage::stage(cx.entity(), stage_bounds_moving).into_any_element()
+                }
             },
         };
+        if !drawing_stage {
+            self.surface.cursor_blink_timer = None;
+        }
         let title_inset = if title_strip { TITLE_H } else { 0.0 };
         let pane_strip = (navigation && layout.has_sidebar())
             .then(|| title_inset + stage::pane_area_insets(layout, self.settings.pane_style).top);

@@ -1682,7 +1682,7 @@ pub(crate) fn with_test_clipboard_workspace_configured_at(
     if !test_workspace_child(module, name, configure_child) {
         return;
     }
-    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     // The Linux headless backend has no clipboard.
     let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
     let mut app =
