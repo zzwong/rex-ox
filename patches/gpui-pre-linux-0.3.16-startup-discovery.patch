@@ -1,0 +1,230 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/platform.rs b/vendor/gpui-pre-linux/src/linux/platform.rs
+index 202673aa..0c7efbcb 100644
+--- a/vendor/gpui-pre-linux/src/linux/platform.rs
++++ b/vendor/gpui-pre-linux/src/linux/platform.rs
+@@ -311,7 +311,7 @@ pub(crate) struct LinuxPlatform {
+     transition_waiter: RefCell<Option<oneshot::Sender<anyhow::Result<()>>>>,
+ }
+
+-/// What a Wayland connection may use at startup, before the platform starts any threads.
++/// Resources for the initial display connection only. A later switch uses fresh defaults.
+ #[derive(Default)]
+ struct StartupEnvironment {
+     #[cfg(feature = "wayland")]
+@@ -320,6 +320,8 @@ struct StartupEnvironment {
+     /// started us already opened.
+     #[cfg(feature = "wayland")]
+     wayland_socket: Option<std::os::unix::net::UnixStream>,
++    #[cfg(any(feature = "wayland", feature = "x11"))]
++    gpu_context: gpui_wgpu::GpuContext,
+ }
+
+ impl LinuxPlatform {
+@@ -336,11 +338,23 @@ impl LinuxPlatform {
+         allowed_modes: WindowingModes,
+         #[cfg_attr(not(feature = "wayland"), allow(unused_variables))] activation_token: Option<String>,
+     ) -> Self {
++        // Take the inherited socket before starting any threads. Vulkan discovery
++        // can then run alongside font setup without touching either display.
++        #[cfg(feature = "wayland")]
++        let wayland_socket = crate::linux::take_wayland_socket_from_environment();
+         let startup = StartupEnvironment {
+             #[cfg(feature = "wayland")]
+             activation_token,
+             #[cfg(feature = "wayland")]
+-            wayland_socket: crate::linux::take_wayland_socket_from_environment(),
++            wayland_socket,
++            #[cfg(any(feature = "wayland", feature = "x11"))]
++            gpu_context: if cfg!(target_os = "linux")
++                && select_backend(allowed_modes, &GraphicalEnvironment::detect()).is_some()
++            {
++                gpui_wgpu::SharedGpuContext::discover_vulkan()
++            } else {
++                Default::default()
++            },
+         };
+         Self::with_startup_environment(allowed_modes, startup)
+     }
+@@ -417,12 +431,8 @@ impl LinuxPlatform {
+     ///
+     /// `startup` is only given for the connection made when the platform is created.
+     #[cfg_attr(
+-        not(feature = "wayland"),
+-        allow(
+-            unused_variables,
+-            reason = "only Wayland uses the startup environment, and without a display backend \
+-                      `Backend` has no variants"
+-        )
++        not(any(feature = "wayland", feature = "x11")),
++        allow(unused_variables, reason = "without a display backend `Backend` has no variants")
+     )]
+     fn connect(
+         &self,
+@@ -444,6 +454,7 @@ impl LinuxPlatform {
+                         loop_handle,
+                         common,
+                         environment,
++                        startup.gpu_context,
+                         startup.wayland_socket,
+                         activation_token,
+                     )?,
+@@ -454,6 +465,7 @@ impl LinuxPlatform {
+                 loop_handle,
+                 common,
+                 environment,
++                startup.gpu_context,
+             )?)),
+         }
+     }
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index ebd4196b..0a037f87 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -1052,6 +1052,7 @@ impl WaylandConnection {
+         handle: LoopHandle<'static, ()>,
+         common: Rc<RefCell<LinuxCommon>>,
+         environment: &GraphicalEnvironment,
++        gpu_context: GpuContext,
+         inherited_socket: Option<UnixStream>,
+         activation_token: Option<String>,
+     ) -> anyhow::Result<Self> {
+@@ -1111,7 +1112,6 @@ impl WaylandConnection {
+         })?;
+
+         let compositor_gpu = detect_compositor_gpu();
+-        let gpu_context = Rc::new(RefCell::new(None));
+
+         let (frame_ping, frame_ping_source) =
+             calloop::ping::make_ping().context("failed to create Wayland frame ping")?;
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/window.rs b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+index 975ce1f8..101c6ca2 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+@@ -2007,11 +2007,7 @@ impl PlatformWindow for WaylandWindow {
+     fn is_subpixel_rendering_supported(&self) -> bool {
+         let client = self.borrow().client.get_client();
+         let state = client.borrow();
+-        state
+-            .gpu_context
+-            .borrow()
+-            .as_ref()
+-            .is_some_and(|ctx| ctx.supports_dual_source_blending())
++        state.gpu_context.supports_dual_source_blending()
+     }
+
+     fn minimize(&self) {
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index aaccec1b..68952f29 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -432,6 +432,7 @@ impl X11Connection {
+         handle: LoopHandle<'static, ()>,
+         common: Rc<RefCell<LinuxCommon>>,
+         environment: &GraphicalEnvironment,
++        gpu_context: GpuContext,
+     ) -> anyhow::Result<Self> {
+         let display = environment
+             .x11_display
+@@ -596,7 +597,7 @@ impl X11Connection {
+                 last_location: Point::new(px(0.0), px(0.0)),
+                 current_count: 0,
+                 pinch_scale: 1.0,
+-                gpu_context: Rc::new(RefCell::new(None)),
++                gpu_context,
+                 compositor_gpu,
+                 scale_factor,
+
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/window.rs b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+index 03cf8fdc..5f305612 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+@@ -253,6 +253,43 @@ struct RawWindow {
+ unsafe impl Send for RawWindow {}
+ unsafe impl Sync for RawWindow {}
+
++#[test]
++#[ignore = "requires a private Xvfb lab with two screens"]
++fn shared_renderer_adopts_context_across_x_screens() -> anyhow::Result<()> {
++    use as_raw_xcb_connection::AsRawXcbConnection;
++
++    let display = std::ffi::CString::new(std::env::var("REX_TEST_X11_DISPLAY")?)?;
++    let authority = std::env::var("XAUTHORITY")?;
++    assert!(authority.ends_with("/xvfb.auth") && authority.contains("/rex-lab/"));
++    let (xcb, _) = XCBConnection::connect(Some(&display))?;
++    let window = |screen_id: usize| -> anyhow::Result<RawWindow> {
++        let screen = &xcb.setup().roots[screen_id];
++        let window_id = xcb.generate_id()?;
++        xcb.create_window(
++            screen.root_depth, window_id, screen.root, 0, 0, 128, 128, 0,
++            xproto::WindowClass::INPUT_OUTPUT, screen.root_visual, &Default::default(),
++        )?.check()?;
++        Ok(RawWindow {
++            connection: xcb.as_raw_xcb_connection() as *mut _,
++            screen_id,
++            window_id,
++            visual_id: screen.root_visual,
++        })
++    };
++    let config = || WgpuSurfaceConfig {
++        size: gpui::size(DevicePixels(128), DevicePixels(128)),
++        transparent: true,
++        preferred_present_mode: None,
++    };
++    let second = window(1)?;
++    // Recovery creates a display-bound instance synchronously. Exercise the
++    // other window's adoption path without inducing an actual device loss.
++    let shared = gpui_wgpu::GpuContext::default();
++    let _first = WgpuRenderer::new(shared.clone(), &window(0)?, config(), None)?;
++    let mut renderer = WgpuRenderer::new(shared, &second, config(), None)?;
++    renderer.recover(&second)
++}
++
+ #[derive(Default)]
+ pub struct Callbacks {
+     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+@@ -793,6 +830,10 @@ impl X11WindowState {
+
+             xcb_flush(xcb);
+
++            // GPUI applies decorations before setting the requested appearance.
++            // Match Rex's transparent windows throughout both steps to avoid
++            // configuring and building pipelines for an unused opaque surface.
++            let background_appearance = WindowBackgroundAppearance::Transparent;
+             let mut renderer = {
+                 let raw_window = RawWindow {
+                     connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
+@@ -806,11 +847,7 @@ impl X11WindowState {
+                     // Note: this has to be done after the GPU init, or otherwise
+                     // the sizes are immediately invalidated.
+                     size: query_render_extent(xcb, x_window)?,
+-                    // We set it to transparent by default, even if we have client-side
+-                    // decorations, since those seem to work on X11 even without `true` here.
+-                    // If the window appearance changes, then the renderer will get updated
+-                    // too
+-                    transparent: false,
++                    transparent: background_appearance != WindowBackgroundAppearance::Opaque,
+                     preferred_present_mode: None,
+                 };
+                 WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
+@@ -892,7 +929,7 @@ impl X11WindowState {
+                 hidden: false,
+                 appearance,
+                 handle,
+-                background_appearance: WindowBackgroundAppearance::Opaque,
++                background_appearance,
+                 client_side_decorations_supported,
+                 decorations: WindowDecorations::Server,
+                 last_insets: [0, 0, 0, 0],
+@@ -1826,11 +1863,7 @@ impl PlatformWindow for X11Window {
+             .upgrade()
+             .map(|ref_cell| {
+                 let state = ref_cell.borrow();
+-                state
+-                    .gpu_context
+-                    .borrow()
+-                    .as_ref()
+-                    .is_some_and(|ctx| ctx.supports_dual_source_blending())
++                state.gpu_context.supports_dual_source_blending()
+             })
+             .unwrap_or_default()
+     }

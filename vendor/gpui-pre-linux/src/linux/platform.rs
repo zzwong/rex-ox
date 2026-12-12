@@ -311,7 +311,7 @@ pub(crate) struct LinuxPlatform {
     transition_waiter: RefCell<Option<oneshot::Sender<anyhow::Result<()>>>>,
 }
 
-/// What a Wayland connection may use at startup, before the platform starts any threads.
+/// Resources for the initial display connection only. A later switch uses fresh defaults.
 #[derive(Default)]
 struct StartupEnvironment {
     #[cfg(feature = "wayland")]
@@ -320,6 +320,8 @@ struct StartupEnvironment {
     /// started us already opened.
     #[cfg(feature = "wayland")]
     wayland_socket: Option<std::os::unix::net::UnixStream>,
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    gpu_context: gpui_wgpu::GpuContext,
 }
 
 impl LinuxPlatform {
@@ -336,11 +338,23 @@ impl LinuxPlatform {
         allowed_modes: WindowingModes,
         #[cfg_attr(not(feature = "wayland"), allow(unused_variables))] activation_token: Option<String>,
     ) -> Self {
+        // Take the inherited socket before starting any threads. Vulkan discovery
+        // can then run alongside font setup without touching either display.
+        #[cfg(feature = "wayland")]
+        let wayland_socket = crate::linux::take_wayland_socket_from_environment();
         let startup = StartupEnvironment {
             #[cfg(feature = "wayland")]
             activation_token,
             #[cfg(feature = "wayland")]
-            wayland_socket: crate::linux::take_wayland_socket_from_environment(),
+            wayland_socket,
+            #[cfg(any(feature = "wayland", feature = "x11"))]
+            gpu_context: if cfg!(target_os = "linux")
+                && select_backend(allowed_modes, &GraphicalEnvironment::detect()).is_some()
+            {
+                gpui_wgpu::SharedGpuContext::discover_vulkan()
+            } else {
+                Default::default()
+            },
         };
         Self::with_startup_environment(allowed_modes, startup)
     }
@@ -417,12 +431,8 @@ impl LinuxPlatform {
     ///
     /// `startup` is only given for the connection made when the platform is created.
     #[cfg_attr(
-        not(feature = "wayland"),
-        allow(
-            unused_variables,
-            reason = "only Wayland uses the startup environment, and without a display backend \
-                      `Backend` has no variants"
-        )
+        not(any(feature = "wayland", feature = "x11")),
+        allow(unused_variables, reason = "without a display backend `Backend` has no variants")
     )]
     fn connect(
         &self,
@@ -444,6 +454,7 @@ impl LinuxPlatform {
                         loop_handle,
                         common,
                         environment,
+                        startup.gpu_context,
                         startup.wayland_socket,
                         activation_token,
                     )?,
@@ -454,6 +465,7 @@ impl LinuxPlatform {
                 loop_handle,
                 common,
                 environment,
+                startup.gpu_context,
             )?)),
         }
     }
