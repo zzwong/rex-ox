@@ -1487,6 +1487,7 @@ impl Workspace {
             &self.keys,
         )
         .into_iter()
+        .filter(|entry| !matches!(entry, Entry::Item(item) if item.action.as_ref().is_some_and(|cmd| !self.allows_quick_command(cmd))))
         .map(|entry| match entry {
             Entry::Item(ref item) if item.action == Some(Command::ShowPaneWindow) => {
                 match self.pane_window_scope(Some(block)) {

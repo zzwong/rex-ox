@@ -449,6 +449,7 @@ pub enum Link {
 
 pub struct Workspace {
     role: WorkspaceRole,
+    quick_generation: Option<u64>,
     pub rt: Handle,
     pub local_server: String,
     pub(crate) restart_probe: crate::server_restart::Probe,
@@ -1463,6 +1464,7 @@ impl Workspace {
             onboarding_return: None,
             onboarding_done: None,
             role,
+            quick_generation: None,
             first_run,
             falls_back: false,
             closes_with_session: ClosesWith::Never,
@@ -1657,14 +1659,16 @@ impl Workspace {
         self.remember_shown();
         self.attention.attached();
         self.pump_events(events, cx);
-        let installed = self.apply_view(view);
         if let Some(target) = quick {
-            // The direct attachment stands even when its view did not pass admission.
-            let tab = if installed { self.stage_tab().and_then(|tab| tab.id()) } else { None };
-            if target.remember_attached(self.shown_id(), tab).is_err() {
+            // The direct attachment stands even if its view fails admission.
+            // Only apply_view can adopt a tab from the incoming inventory.
+            self.surface.selected_tab = target.saved_tab(self.shown_id());
+            self.quick_generation = target.remember_attached(self.shown_id(), None).ok();
+            if self.quick_generation.is_none() {
                 self.toast("Could not save the Quick Terminal session.", true);
             }
         }
+        let installed = self.apply_view(view);
         let fallback = self.installed_control().and_then(Control::resolved_fallback);
         self.show_bare_http_notice(fallback, cx);
         if let Some(tab) = self.main_tab_id().filter(|tab| self.attention.tab(self.shown_id(), tab).unread) {
@@ -2854,6 +2858,9 @@ impl Workspace {
         let arriving = admitted.snapshot();
         if matches!(arriving.raw().get("windows"), Some(Value::Array(_) | Value::Null)) {
             self.remote_control.accepted_view();
+            if self.role == WorkspaceRole::Quick {
+                self.resolve_quick_tab(arriving);
+            }
         }
         let rev = arriving.revision();
         self.reconcile_ordinary_pane_focus(rev);
@@ -2870,8 +2877,7 @@ impl Workspace {
                 return;
             }
             // A commit already carries its captured target while the main tab is pinned.
-            let focus_moved = (matches!(ws.surface.key, SurfaceKey::Presenter(_))
-                || (ws.post_restore.is_none() && !ws.presenters.keeps_main_tab()))
+            let focus_moved = (matches!(ws.surface.key, SurfaceKey::Presenter(_)) || !ws.main_stage_requires_address())
                 && ws.stage_focus_in(arriving) != ws.stage_focused_block();
             if focus_moved {
                 ws.surface.typed_by = None;

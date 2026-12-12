@@ -156,7 +156,7 @@ impl Workspace {
     }
 
     fn create_session_with_label(&mut self, label: Option<String>, use_default_folder: bool) {
-        if self.is_switching() {
+        if self.is_quick_terminal() || self.is_switching() {
             return;
         }
         self.choose_switch_target();
@@ -195,6 +195,7 @@ impl Workspace {
     pub(super) fn call_beside_focus(&mut self, place: ShellPlace, cx: &mut Context<Self>) {
         let addressed = self.main_stage_requires_address();
         match place {
+            ShellPlace::Tab if !self.allows_quick_command(&super::Command::NewTab) => {}
             ShellPlace::Tab => self.queue_shell(NewWindow::new(self.shown_id(), Value::Null), false, None, cx),
             ShellPlace::Split(direction, side) => {
                 let mut split = NewSplit::new(self.shown_id(), Value::Null, direction, side);
@@ -206,7 +207,16 @@ impl Workspace {
                     self.target_block()
                 };
                 let implicit = split.anchor_id.is_none();
-                self.queue_shell(split, implicit, None, cx);
+                let target = if self.is_quick_terminal() {
+                    let Some(target) = split.anchor_id.as_deref().and_then(|block| self.quick_pane_target(block))
+                    else {
+                        return;
+                    };
+                    Some(target)
+                } else {
+                    None
+                };
+                self.queue_shell(split, implicit, target, cx);
             }
             ShellPlace::Floating => {
                 let window_id = if addressed {
@@ -251,7 +261,8 @@ impl Workspace {
         surface: Option<SurfaceTarget>,
         cx: &mut Context<Self>,
     ) {
-        let navigation = if surface.is_none() { self.selecting_focus() } else { self.navigation };
+        let presented = surface.is_some() && !self.is_quick_terminal();
+        let navigation = if presented { self.navigation } else { self.selecting_focus() };
         let connection = self.accepted_epoch();
         let Some((tx, ctl)) =
             self.ordered_tx.clone().zip(self.installed_control()).filter(|_| self.current_control(connection))
@@ -260,14 +271,15 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let presented = surface.is_some();
         let source = surface
-            .map(|target| target.block)
+            .as_ref()
+            .map(|target| target.block.clone())
             .or_else(|| self.target_block())
             .filter(|id| self.snapshot().block(id).is_some_and(|block| session::is_terminal(block.raw())));
         let session = input.session_id().to_owned();
         let route = implicit.then(|| tx.focus_route());
-        let (create, has_command) = self.prepare_shell(ctl, connection, input, source, route);
+        let quick_target = surface.filter(|_| self.is_quick_terminal());
+        let (create, has_command) = self.prepare_shell(ctl, connection, input, source, route, quick_target);
         let pick = if T::METHOD == "session.new_window" && self.presenters.keeps_main_tab() {
             self.surface.main_tab_creation =
                 self.shown_command_target().map(|scope| MainTabCreation { scope, navigation, created: None });
@@ -353,7 +365,9 @@ impl Workspace {
         input: T,
         source: Option<String>,
         route: Option<FocusRoute>,
+        quick_target: Option<SurfaceTarget>,
     ) -> (CreateShell, bool) {
+        let submission = quick_target.map(|target| (target, self.msg_tx.clone()));
         let argv = self.startup_argv(self.endpoint());
         let has_command = argv.is_some();
         let create = ctl.prepare_creation(connection).map(|action| action.with(input));
@@ -362,7 +376,12 @@ impl Workspace {
                 Ok(create) => create.prepare_shell(source.as_deref(), argv.as_deref()).await,
                 Err(error) => return Some(Err(error)),
             };
-            let answer = FocusRoute::submit(route, || create.request_shell_created())?;
+            // The anchor may have changed tabs during the working-directory lookup.
+            let answer = if let Some((target, messages)) = submission {
+                target.submit(&messages, move |_, _| Some(create.request_shell_created())).await?
+            } else {
+                FocusRoute::submit(route, || create.request_shell_created())?
+            };
             Some(answer.await)
         });
         (create, has_command)

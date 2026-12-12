@@ -279,7 +279,7 @@ impl Workspace {
     /// Runs `cmd` on `block` rather than on the focused pane, so a click
     /// on another pane's button needn't wait for the server to move focus.
     pub fn command_on(&mut self, block: &str, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.stage_input_in(window) {
+        if !self.stage_input_in(window) || (self.is_quick_terminal() && !self.pointer_pane_current(block)) {
             return;
         }
         let before = self.surface.target.replace(block.to_owned());
@@ -296,6 +296,30 @@ impl Workspace {
         self.settings.developer_mode && self.settings.new_quick_switcher
     }
 
+    pub(crate) fn is_quick_terminal(&self) -> bool {
+        self.role == super::WorkspaceRole::Quick
+    }
+
+    /// Only commands that stay on the Quick Terminal's stage are available.
+    /// Check again at dispatch: a picker or request can outlive its target.
+    pub(crate) fn allows_quick_command(&self, cmd: &Command) -> bool {
+        if !self.is_quick_terminal() {
+            return true;
+        }
+        use Command::*;
+        match cmd {
+            FocusBlock(block) => self.surface_presents(super::presenters::Presenter::Main, block),
+            SplitRight | SplitDown | SplitLeft | SplitUp | SplitBestFit | Focus(_) | FocusNoWrap(_) | CyclePane(_)
+            | ResizePane(..) | BalanceSplits | Zoom | FloatPane | MinimizePane | RestoreFloat(_) | MinimizeFloats
+            | RevealHeader | RenamePane | ClosePane | Close | CloseWindow | OpenPalette | HighlightListRow(_)
+            | DismissNotice | ModeExit | ModeExitAll | SendKey(_) | Copy | Paste | SelectAll | CopyMode
+            | InCopyMode(..) | Find | FindNext(_) | ClearTerminal | ResetTerminal | PromptJump(_) | ScrollPage(_)
+            | ScrollEdge(_) | ScrollLines(_) | ScrollPages(_) | TextSize(_) | CopyPaneId | ShowProgramResume
+            | InsertPath | InsertFile | GoToDirectory | UploadToPane | DownloadFromPane => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn command_in_with_intent(
         &mut self,
         cmd: Command,
@@ -304,7 +328,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use crate::palette::Mode;
-        if !self.stage_input_in(window) {
+        if !self.stage_input_in(window) || !self.allows_quick_command(&cmd) {
             return;
         }
         let cmd = match cmd {
@@ -567,7 +591,7 @@ impl Workspace {
     }
 
     pub fn command(&mut self, cmd: Command, cx: &mut Context<Self>) {
-        if !self.surface.key.allows_stage_input() {
+        if !self.surface.key.allows_stage_input() || !self.allows_quick_command(&cmd) {
             return;
         }
         use crate::anything::Aim;
@@ -746,6 +770,10 @@ impl Workspace {
                 return;
             }
             Command::FocusBlock(block) => {
+                if self.is_quick_terminal() {
+                    self.submit_focus("session.focus_block", json!({"session_id": s, "block_id": block}));
+                    return;
+                }
                 self.switch_to_place(self.shown_id().to_owned(), Some(Aim::Pane(block)));
                 return;
             }

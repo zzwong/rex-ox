@@ -122,6 +122,45 @@ fn parked_stage_does_not_take_text_before_or_after_retirement() {
 }
 
 #[test]
+fn quick_preedit_keeps_its_pane_when_a_peer_changes_focus() {
+    use crate::workspace::{WorkspaceRole, creation_tests::request, tests::seed_test_terminal_follower};
+
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "quick_preedit_keeps_its_pane_when_a_peer_changes_focus",
+        |main, app| {
+            app.run_until_parked();
+            let (rt, mut peer) = app.update(|cx| {
+                main.update(cx, |ws, window, cx| {
+                    let fixture = install_test_terminal_peer(ws);
+                    ws.role = WorkspaceRole::Quick;
+                    for id in ["left", "right", "near", "far", "other-pane"] {
+                        seed_test_terminal_follower(ws, id);
+                    }
+                    assert!(window.is_window_active());
+                    ws.on_view(view());
+                    ws.replace_and_mark_text_in_range(None, "a", None, window, cx);
+                    let mut incoming = view();
+                    incoming["revision"] = json!(2);
+                    incoming["active_window_id"] = json!("other");
+                    incoming["windows"][0]["focused_block_id"] = json!("right");
+                    ws.on_view(incoming);
+                    assert_eq!(ws.stage_focused_block(), Some("right"));
+                    ws.replace_text_in_range(None, "á", window, cx);
+                    fixture
+                })
+                .unwrap()
+            });
+            rt.block_on(async {
+                let commit = timeout(Duration::from_secs(3), request(&mut peer)).await.unwrap();
+                assert_eq!(commit["method"], "client.key");
+                assert_eq!(commit["payload"]["block_id"], "left");
+            });
+        },
+    );
+}
+
+#[test]
 fn view_focus_clears_parked_preedit_but_preserves_pinned_main() {
     with_test_workspace(module_path!(), "view_focus_clears_parked_preedit_but_preserves_pinned_main", |main, cx| {
         let mut incoming = view();

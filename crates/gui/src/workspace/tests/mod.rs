@@ -248,6 +248,11 @@ pub(crate) fn test_terminal_registration(
     (ws.terminals.inbox_generation(), ws.terminals.installed_count(), follower)
 }
 
+pub(crate) fn pin_test_quick_tab(ws: &mut Workspace) {
+    ws.role = WorkspaceRole::Quick;
+    ws.surface.selected_tab = Some(ws.main_tab_id().unwrap().to_owned());
+}
+
 pub(crate) fn focused_pane_view(flavor: &str) -> Value {
     json!({"active_window_id":"w1", "windows":[{
         "window_id":"w1", "focused_block_id":"b1",

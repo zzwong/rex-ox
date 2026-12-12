@@ -348,7 +348,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.transfer_exit_pending(cx) {
+        if self.role == WorkspaceRole::Quick || self.transfer_exit_pending(cx) {
             return;
         }
         let host_name = crate::host_picker::redacted_endpoint_label(&server).unwrap_or(host_name);

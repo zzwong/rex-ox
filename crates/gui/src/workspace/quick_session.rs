@@ -212,7 +212,6 @@ impl Target {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn attached(&self) -> Option<(&str, Option<&str>)> {
         match &self.identity {
             Record::Attached { session_id, tab_id } => Some((session_id, tab_id.as_deref())),
@@ -295,15 +294,28 @@ impl Target {
         key(endpoint).is_ok_and(|host| host == self.host)
     }
 
-    pub(super) fn remember_attached(mut self, id: &str, tab: Option<&str>) -> Result<()> {
-        ensure!(!id.trim().is_empty());
-        let original = match &self.identity {
-            Record::Attached { session_id, tab_id } if session_id == id => tab_id.as_deref(),
-            _ => None,
-        };
-        let tab_id = original.or(tab).filter(|id| !id.trim().is_empty()).map(str::to_owned);
-        self.replace(Record::Attached { session_id: id.into(), tab_id })
+    pub(super) fn saved_tab(&self, id: &str) -> Option<String> {
+        self.attached().filter(|(session, _)| *session == id)?.1.map(str::to_owned)
     }
+
+    pub(super) fn remember_attached(mut self, id: &str, tab: Option<&str>) -> Result<u64> {
+        ensure!(!id.trim().is_empty());
+        let tab_id = self.saved_tab(id).or_else(|| tab.filter(|id| !id.trim().is_empty()).map(str::to_owned));
+        self.replace(Record::Attached { session_id: id.into(), tab_id })?;
+        Ok(self.generation)
+    }
+}
+
+pub(super) fn replace_tab(endpoint: &str, id: &str, generation: u64, tab: Option<&str>) -> Result<u64> {
+    // A late view must not overwrite a newer opening or its pending create.
+    update(&path()?, &key(endpoint)?, |current| {
+        ensure!(
+            current.generation == generation
+                && matches!(&current.record, Record::Attached { session_id, .. } if session_id == id)
+        );
+        ensure!(tab.is_none_or(|id| !id.trim().is_empty()));
+        Ok(Record::Attached { session_id: id.into(), tab_id: tab.map(str::to_owned) })
+    })
 }
 
 pub(super) fn forget_if_current(endpoint: &str, id: &str) -> Result<()> {
@@ -388,7 +400,9 @@ mod tests {
         }
         load_target(ALPHA).unwrap().remember_attached("one", Some("original")).unwrap();
         let stale = load_target(ALPHA).unwrap();
+        let generation = stale.generation();
         forget_if_current(ALPHA, "one").unwrap();
+        assert!(replace_tab(ALPHA, "one", generation, Some("late")).is_err());
         assert!(stale.remember_attached("one", Some("late")).is_err());
         assert_eq!(load_target(ALPHA).unwrap().identity, Record::Vacant {});
     }

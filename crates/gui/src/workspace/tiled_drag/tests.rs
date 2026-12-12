@@ -1250,6 +1250,24 @@ fn wheel_does_not_reach_the_terminal_until_tiled_capture_ends() {
 }
 
 #[test]
+fn quick_rejects_the_same_tiled_drag_an_ordinary_workspace_accepts() {
+    with_drag_stage("quick_rejects_the_same_tiled_drag_an_ordinary_workspace_accepts", |ws, cx, rx, press, target| {
+        let gesture = || [down(press), motion(target.center(), Some(MouseButton::Left))];
+        input(ws, cx, gesture());
+        assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
+        dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
+        assert_consume_cancelled(ws, cx, target.center());
+        ws.update(cx, |ws, _, _| crate::workspace::tests::pin_test_quick_tab(ws)).unwrap();
+        input(ws, cx, gesture());
+        assert!(!matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(_))));
+        input(ws, cx, [up(target.center())]);
+        while let Ok(job) = rx.try_recv() {
+            assert!(!matches!(job, Ordered::PaneDrop(_)));
+        }
+    });
+}
+
+#[test]
 fn a_zoom_cancels_the_drag_even_before_the_stage_repaints() {
     with_drag_stage("a_zoom_cancels_the_drag_even_before_the_stage_repaints", |ws, cx, rx, press, target| {
         let mid = target.center();

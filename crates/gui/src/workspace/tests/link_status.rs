@@ -334,6 +334,32 @@ enum Hold {
 }
 
 #[::core::prelude::v1::test]
+fn quick_reopen_uses_the_saved_tab_on_a_new_attachment() {
+    with_test_workspace(module_path!(), "quick_reopen_uses_the_saved_tab_on_a_new_attachment", |workspace, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        workspace
+            .update(app, |ws, _, cx| {
+                quick_session::load_target(ws.endpoint())
+                    .unwrap()
+                    .remember_attached("fixture", Some("wanted"))
+                    .unwrap();
+                ws.start_opening(Opening::QuickTerminal);
+                let id = ws.pending_attach.as_ref().and_then(PendingAttach::active_id).unwrap();
+                ws.rt = rt.handle().clone();
+                let (ctl, events, _peer) = rt.block_on(test_control_peer());
+                let mut msg = test_attachment(id, ctl, events, false);
+                let Msg::Attached { attachment, .. } = &mut msg else { unreachable!() };
+                attachment.quick = Some(quick_session::load_target(ws.endpoint()).unwrap());
+                ws.on_msg(msg, cx);
+                assert_eq!(ws.snapshot().active_window_id(), Some("previous"));
+                assert_eq!(ws.main_tab_id(), Some("wanted"));
+                assert_eq!(ws.stage_focused_block(), Some("pane"));
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn quick_late_or_wrong_host_attachment_cannot_commit_identity() {
     with_test_workspace(
         module_path!(),

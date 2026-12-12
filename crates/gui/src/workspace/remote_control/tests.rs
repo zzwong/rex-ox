@@ -914,6 +914,115 @@ fn host_replaced_during_dial_does_not_take_over_at_handoff() {
     });
 }
 
+fn quick_peer_focus(ws: &mut Workspace) {
+    crate::workspace::tests::bootstrap_test_display(ws, "s1", ws.accepted_epoch());
+    ws.role = crate::workspace::WorkspaceRole::Quick;
+    ws.surface.selected_tab = Some("w1".into());
+    let mut view = two_panes();
+    view["windows"][0]["layers"][0]["layout"] = json!({"split":{
+        "direction":"horizontal", "ratio":0.5, "before":{"block_id":"b1"}, "after":{"block_id":"b2"}
+    }});
+    let mut peer = focused_pane_view("com.superlogical.terminal.shell")["windows"][0].take();
+    peer["window_id"] = json!("peer");
+    peer["focused_block_id"] = json!("hidden");
+    peer["layers"][0]["blocks"][0]["block_id"] = json!("hidden");
+    peer["layers"][0]["layout"] = json!({"block_id":"hidden"});
+    view["windows"].as_array_mut().unwrap().push(peer);
+    view["active_window_id"] = json!("peer");
+    crate::workspace::tests::show_test_snapshot(ws, view);
+    assert_eq!(ws.main_focused_block(), Some("b1"));
+    assert!(ws.surface_target(crate::workspace::presenters::Presenter::Main, "b1").is_some());
+    assert_eq!(ws.server_focused_block().as_deref(), Some("hidden"));
+}
+
+#[::core::prelude::v1::test]
+fn quick_remote_paste_refuses_the_peers_hidden_focus() {
+    workspace_peer("quick_remote_paste_refuses_the_peers_hidden_focus", |window, app, rt, peer, _| {
+        app.update(|cx| {
+            window
+                .update(cx, |ws, _, cx| {
+                    quick_peer_focus(ws);
+                    ws.perform_requested(
+                        ws.accepted_epoch(),
+                        &json!({"call_id":"paste", "action":"pane.paste", "session_id":"s1", "block_id":"hidden"}),
+                        cx,
+                    );
+                })
+                .unwrap()
+        });
+        reply_only(rt, peer, "paste", "refused");
+        expect_no_request(rt, peer);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_remote_send_key_uses_the_visible_focus_and_rechecks_at_dispatch() {
+    workspace_peer(
+        "quick_remote_send_key_uses_the_visible_focus_and_rechecks_at_dispatch",
+        |window, app, rt, peer, _| {
+            app.update(|cx| {
+                window
+                    .update(cx, |ws, _, cx| {
+                        quick_peer_focus(ws);
+                        let ctl = ws.installed_control().unwrap().clone();
+                        ws.input = Some(rex_core::input::TerminalInput::new(ctl, rt.handle().clone(), |error| {
+                            panic!("{error}")
+                        }));
+                        crate::workspace::tests::seed_test_terminal_follower(ws, "b1");
+                        run(ws, "visible", "pane.send_key", json!({"key":"a"}), Value::Null, cx);
+                    })
+                    .unwrap()
+            });
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let rpc = receive(rt, peer);
+                match rpc["method"].as_str().unwrap() {
+                    "client.key" => assert_eq!(rpc["payload"]["block_id"], "b1"),
+                    "client.reply" => assert_eq!(rpc["payload"], json!({"call_id":"visible", "result":null})),
+                    _ => panic!("unexpected request: {rpc}"),
+                }
+                seen.push(rpc["method"].clone());
+                rt.block_on(crate::workspace::creation_tests::answer(peer, &rpc, json!({"payload":{}})));
+            }
+            assert!(seen.contains(&json!("client.key")) && seen.contains(&json!("client.reply")));
+            app.update(|cx| {
+                window
+                    .update(cx, |ws, _, cx| {
+                        ws.perform_requested(
+                            ws.accepted_epoch(),
+                            &json!({"call_id":"late", "action":"pane.send_key", "session_id":"s1", "args":{"key":"b"}}),
+                            cx,
+                        );
+                        let mut changed = ws.snapshot().raw().clone();
+                        changed["windows"][0]["focused_block_id"] = json!("b2");
+                        crate::workspace::tests::show_test_snapshot(ws, changed);
+                    })
+                    .unwrap()
+            });
+            reply_only(rt, peer, "late", "refused");
+            expect_no_request(rt, peer);
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn quick_requested_tab_command_reports_refusal() {
+    workspace_peer("quick_requested_tab_command_reports_refusal", |window, app, rt, peer, _| {
+        app.update(|cx| {
+            window
+                .update(cx, |ws, window, cx| {
+                    ws.role = crate::workspace::WorkspaceRole::Quick;
+                    let plan = Plan::Command { command: Command::NewTab, block: None };
+                    assert!(ws.perform(plan, window, cx).is_err());
+                    run(ws, "tab", "client.tab.goto", json!({"index":1}), Value::Null, cx);
+                })
+                .unwrap();
+        });
+        reply_only(rt, peer, "tab", "refused");
+        expect_no_request(rt, peer);
+    });
+}
+
 #[::core::prelude::v1::test]
 fn remote_positions_do_not_follow_a_pending_session_switch() {
     workspace_peer("remote_positions_do_not_follow_a_pending_session_switch", |window, app, rt, peer, _| {

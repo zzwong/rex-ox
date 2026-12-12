@@ -480,11 +480,9 @@ impl Workspace {
     }
 
     fn reconcile_presenter_scope(&mut self) {
-        if !self.presenters.keeps_main_tab() {
+        if !self.keeps_main_tab() {
             self.surface.selected_tab = None;
             self.surface.main_tab_creation = None;
-        }
-        if !self.presenters.has_assignments() {
             self.clear_presenter_focus();
         }
     }
@@ -588,7 +586,7 @@ impl Workspace {
             target.connection,
             self.implicit_end.clone(),
         )
-        .for_pane_window(target);
+        .for_surface(target);
         self.queue_close(close);
     }
 
@@ -810,6 +808,9 @@ impl Workspace {
 
 impl Workspace {
     pub(crate) fn tab_to_show_in_window(&self, tab: Option<&str>) -> Result<&str, &'static str> {
+        if !self.allows_quick_command(&super::Command::ShowTabWindow(None)) {
+            return Err("Quick Terminal keeps its tab in this window.");
+        }
         let tab = tab.or_else(|| self.main_tab_id()).ok_or("Select a tab to show in its own window.")?;
         let view = self.snapshot();
         let tab = view.window(tab).and_then(|tab| tab.id()).ok_or("This tab is no longer open.")?;
@@ -1162,6 +1163,9 @@ impl Workspace {
     }
 
     pub(crate) fn pane_window_scope(&self, block: Option<&str>) -> Result<Scope, &'static str> {
+        if !self.allows_quick_command(&super::Command::ShowPaneWindow) {
+            return Err("Quick Terminal keeps its panes in this window.");
+        }
         let block = block.ok_or("Choose a floating pane")?;
         let view = self.snapshot();
         let tab = view.window_of(block).and_then(|tab| tab.id()).ok_or("This pane is no longer open")?;

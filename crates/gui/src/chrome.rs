@@ -121,12 +121,15 @@ impl Render for Workspace {
         let layout = self.settings.toolbar_layout;
         let above = !layout.has_sidebar();
         let content_width = self.sidebar_content_width(viewport.width.as_f32());
-        let target = if self.sidebar_open && !above { content_width } else { 0.0 };
+        let navigation = !self.is_quick_terminal();
+        let target = if navigation && self.sidebar_open && !above { content_width } else { 0.0 };
         if target == 0.0 || !window.is_visible() || self.sidebar_resize.is_some_and(|drag| drag.layout != layout) {
             self.sidebar_resize = None;
         }
         let snap_sidebar_layout = std::mem::take(&mut self.toolbar.snap_sidebar_layout);
-        if self.sidebar_resize.is_some() {
+        if !navigation {
+            self.sidebar.snap(0.0);
+        } else if self.sidebar_resize.is_some() {
             self.sidebar.snap(content_width);
         } else if snap_sidebar_layout || (narrow_changed && self.surface.stage_window.is_none()) {
             self.sidebar.snap(target);
@@ -179,7 +182,9 @@ impl Render for Workspace {
         // How far the bar reaches in from its edge of the window, which is
         // where overlays it opens hang from: the strip's edge while the
         // toolbar is away, or the sidebar's top row while it is out.
-        let bar_h = if layout.has_sidebar() {
+        let bar_h = if !navigation {
+            0.0
+        } else if layout.has_sidebar() {
             TITLE_H * reveal
         } else if folds {
             crate::toolbar::TOOLBAR_STRIP + TOOLBAR_H * reveal
@@ -193,7 +198,7 @@ impl Render for Workspace {
         self.toolbar.window_buttons =
             window_buttons(window, cx, layout.has_sidebar() && (!sidebar_shown || !layout.is_right()));
         let [left, right] = self.toolbar.window_buttons;
-        let bar = if layout.has_sidebar() {
+        let bar = if !navigation || layout.has_sidebar() {
             div().into_any_element()
         } else {
             self.titlebar(&interface, now, &mut animating, layout_t, bar_slot, viewport, window, cx).into_any_element()
@@ -235,7 +240,7 @@ impl Render for Workspace {
         let mut overlays = Vec::new();
         let controls = if transient_buttons { &interface } else { normal };
         for (side, group) in overlay_groups.into_iter().enumerate().filter(|_| shown > 0.001) {
-            let toggle = (title_strip && !sidebar_shown && side == usize::from(layout.is_right()))
+            let toggle = (navigation && title_strip && !sidebar_shown && side == usize::from(layout.is_right()))
                 .then(|| self.sidebar_control(crate::toolbar::SidebarControl::Toggle, false, controls, window, cx));
             let buttons = group.render(side == 0, controls, window);
             if buttons.is_none() && toggle.is_none() {
@@ -401,7 +406,9 @@ impl Render for Workspace {
             d.child(body).children(below)
         });
 
-        let root = root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx));
+        let root = root.when(navigation, |root| {
+            root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx))
+        });
         let root = root.children(overlays).children(self.onboarding_overlay(&interface, frame_origin, cx));
         let root = root.children(self.chip_overlay(&interface, frame_origin, now, &mut animating));
         let root = root.children(self.switcher_overlay(&interface, now, &mut animating, hang, viewport, cx));

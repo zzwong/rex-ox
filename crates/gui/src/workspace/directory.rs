@@ -5,22 +5,28 @@ use serde_json::json;
 use super::Workspace;
 use crate::dirs::{self, RecentPath};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PathBrowserConnection {
     pub generation: u64,
     pub incarnation: u64,
+    pub quick_tab: Option<std::sync::Arc<str>>,
 }
 
 impl Workspace {
     pub(crate) fn path_browser_connection(&self, session: &str, block: &str) -> Option<PathBrowserConnection> {
         // Back can make the new socket current before the shown session is reattached.
         let generation = self.last_direct_epoch();
-        (self.current_control(generation)
-            && !self.is_switching()
-            && self.switches.host.is_none()
-            && session == self.shown_id()
-            && self.has_terminal(session, block))
-        .then_some(PathBrowserConnection { generation, incarnation: self.incarnation() })
+        if !self.current_control(generation)
+            || self.is_switching()
+            || self.switches.host.is_some()
+            || session != self.shown_id()
+            || !self.has_terminal(session, block)
+        {
+            return None;
+        }
+        // Recompute membership at each commit, including after the foreground check.
+        let quick_tab = if self.is_quick_terminal() { self.quick_pane_target(block)?.quick_tab } else { None };
+        Some(PathBrowserConnection { generation, incarnation: self.incarnation(), quick_tab })
     }
 
     pub(crate) fn write_path_text(
@@ -31,7 +37,8 @@ impl Workspace {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
-        if self.path_browser_connection(session, block) != Some(connection) || !self.terminals.contains(block) {
+        if self.path_browser_connection(session, block).as_ref() != Some(&connection) || !self.terminals.contains(block)
+        {
             return None;
         }
         self.prepare_terminal_input(block, cx);
@@ -59,7 +66,7 @@ impl Workspace {
         // Later keys must wait for the check. Ctrl-U and Enter must reach the shell as keys, not bracketed text.
         let Some(reservation) = input.reserve_paste(&session, &block, false) else { return };
         // The supervisor could have replaced the socket while we reserved the slot.
-        if self.path_browser_connection(&session, &block) != Some(connection) {
+        if self.path_browser_connection(&session, &block).as_ref() != Some(&connection) {
             return;
         }
         let payload = json!({"session_id": session, "block_id": block, "args": {}});

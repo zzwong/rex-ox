@@ -314,7 +314,7 @@ impl Workspace {
         if !self.is_terminal_block(block) {
             return;
         }
-        if self.has_presenter_windows() || self.focus_order.pane_input_pending(self.accepted_epoch()) {
+        if self.keeps_main_tab() || self.focus_order.pane_input_pending(self.accepted_epoch()) {
             self.queue_pane_text(block.to_owned(), text, cx);
             return;
         }
