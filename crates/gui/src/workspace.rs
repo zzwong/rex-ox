@@ -681,7 +681,7 @@ pub struct Workspace {
     /// A window opened to run one command ends with that command's session.
     closes_with_session: ClosesWith,
     /// A launch window leaves the session to reopen to the user's other
-    /// windows: its own session ends with it.
+    /// windows, even after switching hosts. Only the close rule is session-specific.
     launch_window: bool,
     /// A pause before the first attachment must not turn a move into a best-effort restore.
     pending_attach: Option<attach_failure::PendingAttach>,
@@ -1053,6 +1053,7 @@ impl Workspace {
         mut sidebar: host_sidebar::Handoff,
         fallback: Option<String>,
         intent: SwitchIntent,
+        launch_window: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1066,6 +1067,7 @@ impl Workspace {
             window,
             cx,
         );
+        ws.launch_window = launch_window;
         ws.remote_control.pin_host(remote_control_host);
         ws.restore_host_sidebar(sidebar, window, cx);
         if let Some(text) = fallback {
@@ -2167,6 +2169,7 @@ impl Workspace {
                             );
                             // Remember a committed host switch even if Diagnostics did not sample it.
                             let diagnostics_destination_epoch = ws.diagnostics_destination_epoch + 1;
+                            let launch_window = ws.launch_window;
                             let image_paste = ws.image_paste.clone();
                             let file_choice = ws.file_choice.take();
                             let released_drop = ws.take_retired_file_drop();
@@ -2183,6 +2186,7 @@ impl Workspace {
                                     sidebar,
                                     fallback,
                                     intent,
+                                    launch_window,
                                     window,
                                     cx,
                                 );

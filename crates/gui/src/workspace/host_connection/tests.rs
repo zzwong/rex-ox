@@ -1,5 +1,8 @@
 use super::*;
-use crate::workspace::{NotificationRaise, tests::with_test_workspace};
+use crate::workspace::{
+    ClosesWith, NotificationRaise,
+    tests::{bootstrap_test_display, test_control_peer, with_test_workspace, with_test_workspace_then},
+};
 
 fn pending_switch(
     ws: &mut Workspace,
@@ -171,6 +174,97 @@ fn repeat_click_does_not_restore_progress_during_transfer_exit_or_pause() {
                 .unwrap();
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn launch_window_host_switch_leaves_last_session_unchanged() {
+    assert_host_switch_last_session("launch_window_host_switch_leaves_last_session_unchanged", true);
+}
+
+#[::core::prelude::v1::test]
+fn ordinary_window_host_switch_saves_the_new_host_and_session() {
+    assert_host_switch_last_session("ordinary_window_host_switch_saves_the_new_host_and_session", false);
+}
+
+fn assert_host_switch_last_session(name: &str, launch_window: bool) {
+    use crate::{
+        last_session::{self, LastSession},
+        settings::Settings,
+    };
+    use serde_json::json;
+
+    with_test_workspace_then(module_path!(), name, true, move |handle, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, events, peer) = rt.block_on(test_control_peer());
+        let endpoint = format!("http://{}", peer.get_ref().local_addr().unwrap());
+        let path = Settings::settings_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            json!({"remote_hosts": [{"id": "lab-beta", "name": "Lab Beta", "address": endpoint}]}).to_string(),
+        )
+        .unwrap();
+
+        let previous = LastSession { server: "https://previous.example.invalid".into(), session_id: "previous".into() };
+        last_session::store_at(&last_session::path().unwrap(), &previous).unwrap();
+        let old = handle.entity(cx).unwrap().entity_id();
+        let session_id = "shared-session";
+        handle
+            .update(cx, |ws, _, cx| {
+                ws.rt = rt.handle().clone();
+                ws.settings = Settings::load_from_path(&path);
+                // Session IDs can match across hosts without carrying over the close rule.
+                bootstrap_test_display(ws, session_id, 0);
+                if launch_window {
+                    ws.launch_window = true;
+                    ws.closes_with_session = ClosesWith::Session { id: session_id.into(), block: Some("pane".into()) };
+                }
+                let seq = ws.switches.next_host_seq();
+                ws.switches.host = Some(PendingHostSwitch {
+                    seq,
+                    address: endpoint.clone(),
+                    remote_control_host: ws.settings.remote_control_source(&ws.local_server, &endpoint),
+                    target: session::HostTarget::Default,
+                    intent: SwitchIntent::Chosen,
+                    handle: rt.spawn(std::future::pending()),
+                    sidebar_close: None,
+                    notification_raise: None,
+                });
+                ws.on_msg(
+                    Msg::HostSwitchReady {
+                        seq,
+                        host_name: "Lab Beta".into(),
+                        attached: session::AttachedHost {
+                            server: endpoint.clone(),
+                            instance_id: None,
+                            connection: ctl.connection(),
+                            ctl,
+                            events,
+                            session_id: session_id.into(),
+                            view: json!({"session_id": session_id, "revision": 1, "windows": []}),
+                            sessions: vec![session::SessionEntry { id: session_id.into(), label: "Lab".into() }],
+                            seq: 0,
+                        },
+                        list_at: Instant::now(),
+                        attach_outcome: None,
+                        folder_notice: None,
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        move |cx| {
+            let _fixture = (rt, peer);
+            let new = handle.entity(cx).unwrap();
+            assert_ne!(new.entity_id(), old);
+            let ws = new.read(cx);
+            assert_eq!(ws.endpoint(), endpoint);
+            assert_eq!(ws.shown_id(), session_id);
+            assert_eq!(ws.closes_with_session, ClosesWith::Never);
+            let next = LastSession { server: endpoint, session_id: session_id.into() };
+            assert_eq!(last_session::load(), Some(if launch_window { previous } else { next }));
+        }
+    });
 }
 
 #[::core::prelude::v1::test]
