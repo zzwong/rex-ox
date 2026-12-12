@@ -1123,6 +1123,34 @@ mod tests {
     const UNREAD: TabFlags = TabFlags { unread: true, muted: false };
     const MUTED: TabFlags = TabFlags { unread: false, muted: true };
 
+    #[tokio::test]
+    async fn idle_profile_follows_external_replacements_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let path = state.join("rex-gui/attention.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let profile = Profile::open(path.clone());
+        let mut updates = profile.updates.subscribe();
+        for flags in [UNREAD, MUTED, UNREAD, TabFlags::default()] {
+            if flags == TabFlags::default() {
+                fs::remove_file(&path).unwrap();
+            } else {
+                disk::update_at(&path, |memory| memory.set_tab("/run/a.sock", "s", "w", flags, SystemTime::now()))
+                    .unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(5), updates.changed()).await.unwrap().unwrap();
+            assert_eq!(profile.read(|memory| memory.tab("/run/a.sock", "s", "w")), flags);
+            if flags == MUTED {
+                fs::rename(&state, dir.path().join("old")).unwrap();
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                // Force reconciliation without waiting for the fallback interval.
+                profile.flush(Duration::ZERO);
+                tokio::time::timeout(Duration::from_secs(5), updates.changed()).await.unwrap().unwrap();
+                assert_eq!(profile.read(|memory| memory.tab("/run/a.sock", "s", "w")), TabFlags::default());
+            }
+        }
+    }
+
     #[test]
     fn tab_edits_leave_a_heartbeat_while_another_process_holds_the_lock() {
         use std::{sync::mpsc, thread};

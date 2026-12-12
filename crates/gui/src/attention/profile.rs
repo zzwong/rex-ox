@@ -1,11 +1,17 @@
 use std::{
     io,
+    os::unix::fs::MetadataExt,
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, Weak, mpsc},
+    sync::{
+        Arc, Condvar, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
+use notify::{Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::watch;
 
 use super::{
@@ -14,7 +20,9 @@ use super::{
     edits::{Edit, Pending},
 };
 
-const POLL: Duration = Duration::from_secs(1);
+// Reconcile changes inotify cannot report, such as an ancestor directory
+// being replaced or a write from another machine on a shared filesystem.
+const RECONCILE: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(1);
 
 /// The UI only shares memory with the writer, never its file lock or I/O.
@@ -176,10 +184,42 @@ impl Profile {
     }
 }
 
+// Saves replace the file, so watch the directory. Use the same coalescing
+// wake as local edits without keeping the writer alive after the last user.
+fn watch_directory(profile: &Arc<Profile>, stale: Arc<AtomicBool>) -> Option<RecommendedWatcher> {
+    let dir = profile.path.parent()?;
+    let parent = dir.to_owned();
+    let weak = Arc::downgrade(profile);
+    let config = notify::Config::default().with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
+    let mut watcher = RecommendedWatcher::new(
+        move |event: notify::Result<Event>| {
+            let Some(profile) = weak.upgrade() else { return };
+            if let Ok(event) = event
+                && !event.need_rescan()
+                && !event.paths.is_empty()
+                && !event.paths.contains(&parent)
+            {
+                if !event.paths.contains(&profile.path) {
+                    return;
+                }
+            } else {
+                stale.store(true, Ordering::Release);
+            }
+            let _ = profile.wake.try_send(());
+        },
+        config,
+    )
+    .ok()?;
+    watcher.watch(dir, RecursiveMode::NonRecursive).ok()?;
+    Some(watcher)
+}
+
 fn run(weak: Weak<Profile>, rx: mpsc::Receiver<()>, mut cache: MemoryCache) {
     let mut in_flight = Pending::default();
     let mut retrying = false;
-    let mut next = Instant::now() + POLL;
+    let mut watcher: Option<((u64, u64), RecommendedWatcher)> = None;
+    let stale = Arc::new(AtomicBool::new(false));
+    let mut next = Instant::now();
     loop {
         if rx.recv_timeout(next.saturating_duration_since(Instant::now())) == Err(mpsc::RecvTimeoutError::Disconnected)
         {
@@ -189,6 +229,14 @@ fn run(weak: Weak<Profile>, rx: mpsc::Receiver<()>, mut cache: MemoryCache) {
             continue;
         }
         let Some(profile) = weak.upgrade() else { return };
+        // Install before the read so a concurrent replacement cannot fall
+        // between the initial snapshot and the start of observation.
+        // An ancestor rename can leave a live watch on the old directory.
+        let dir =
+            profile.path.parent().and_then(|p| p.metadata().ok()).filter(|m| m.is_dir()).map(|m| (m.dev(), m.ino()));
+        if stale.swap(false, Ordering::AcqRel) || watcher.as_ref().map(|(id, _)| *id) != dir {
+            watcher = dir.and_then(|id| watch_directory(&profile, stale.clone()).map(|watch| (id, watch)));
+        }
         let result = profile.sync(&mut cache, &mut in_flight);
         let report = {
             let mut s = profile.state.lock().unwrap();
@@ -207,8 +255,10 @@ fn run(weak: Weak<Profile>, rx: mpsc::Receiver<()>, mut cache: MemoryCache) {
                     RETRY
                 } else if s.dirty() {
                     Duration::ZERO
+                } else if watcher.is_some() {
+                    RECONCILE
                 } else {
-                    POLL
+                    RETRY
                 };
             report
         };
