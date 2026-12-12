@@ -96,6 +96,7 @@ pub(crate) struct Observer {
 }
 
 pub(crate) struct Updates {
+    first_scan: mpsc::Receiver<()>,
     palettes: watch::Receiver<Arc<Palettes>>,
     notices: tokio::sync::mpsc::Receiver<&'static str>,
 }
@@ -112,7 +113,7 @@ pub(crate) fn start() -> (Observer, Updates) {
     let (status, notices) = tokio::sync::mpsc::channel(1);
     let wake = Arc::<Wake>::default();
     let signal = wake.clone();
-    let (ready, first) = mpsc::sync_channel(1);
+    let (ready, first_scan) = mpsc::sync_channel(1);
     let worker = thread::spawn(move || {
         observe(
             move || follow::resolve(&roots, &dirs, &cwd, home.as_deref()),
@@ -124,10 +125,7 @@ pub(crate) fn start() -> (Observer, Updates) {
             },
         );
     });
-    // Seed the first window before it can send terminal defaults. The reader
-    // confirms the watch set first, or signals immediately if setup needs a retry.
-    let _ = first.recv();
-    (Observer { wake, worker: Some(worker) }, Updates { palettes, notices })
+    (Observer { wake, worker: Some(worker) }, Updates { first_scan, palettes, notices })
 }
 
 impl Drop for Observer {
@@ -141,6 +139,9 @@ impl Drop for Observer {
 
 impl Updates {
     pub(crate) fn install(mut self, cx: &mut App) {
+        // Let GPUI connect to the display during the scan, but seed the palette
+        // before any window can draw or send terminal defaults.
+        let _ = self.first_scan.recv();
         install(self.palettes, cx);
         cx.spawn(async move |cx| {
             while let Some(message) = self.notices.recv().await {
