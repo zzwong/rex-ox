@@ -16,6 +16,23 @@ RESIZE = re.compile(r"control up request block\.method/resize block=(\S+)(?: gri
 LAYOUT = re.compile(r"(\d+) size-layout (\d+) (\S+) (\d+)x(\d+) (\S+)x(\S+) (\S+)$")
 
 
+def first_changed_layout(lines, window, block, since, previous_grid):
+    for line in lines:
+        if (m := LAYOUT.fullmatch(line)) and int(m[1]) >= since and (int(m[2]), m[3]) == (window, block):
+            grid = (int(m[4]), int(m[5]))
+            if grid != previous_grid:
+                return int(m[1]), grid
+
+
+def size_event(lines, kind, window, block, grid, since):
+    target = f"size-{kind} {window} {block} {grid[0]}x{grid[1]}"
+    for line in lines:
+        stamp, _, event = line.partition(" ")
+        if event == target and int(stamp) >= since:
+            return True
+    return False
+
+
 def resize_requests(text, aliases):
     requests = []
     for line in text.splitlines():
@@ -332,20 +349,35 @@ class SizingLab(LiveLab):
         before_return = self.view().revision
         # The first change after a pause goes straight to the PTY. Return the
         # card while the next grid in the same drag is still a candidate.
-        start, index = time.monotonic_ns(), len(self.requests())
+        surface, block = self.surface, self.blocks["F"]
+        index, start = len(self.requests()), time.monotonic_ns()
         self.move_resize(self.presenter, 820, 155, 560, 336)
         first = self.wait(lambda: self.requests()[index:], "first resize in the drag")
-        require(first == [("F", self.grid("F", self.surface, start))], "unexpected leading resize")
+        lines = self.trace.read_text().splitlines()
+        layout = first_changed_layout(lines, surface, block, start, kernel["F"])
+        require(layout and first == [("F", layout[1])], "unexpected leading resize")
+        first_grid = layout[1]
+        require(not size_event(lines, "waiting", surface, block, first_grid, start),
+                "first resize was queued instead of leading")
+        require(size_event(lines, "leading", surface, block, first_grid, start), "missing leading resize trace")
         index += 1
         start = time.monotonic_ns()
         self.move_resize(self.presenter, 820, 155, 535, 310)
-        prefix = f"size-waiting {self.surface} {self.blocks['F']} "
         end = time.monotonic() + WAIT
+        second = None
         while time.monotonic() < end:
-            if any(prefix in line and int(line.split()[0]) >= start for line in self.trace.read_text().splitlines()):
-                break
+            lines = self.trace.read_text().splitlines()
+            if second := first_changed_layout(lines, surface, block, start, first_grid):
+                second_at, second_grid = second
+                if size_event(lines, "waiting", surface, block, second_grid, second_at):
+                    break
+                # Bounds callbacks can precede layout. Use the GUI's burst
+                # classification rather than timing the driver's two calls.
+                require(not size_event(lines, "leading", surface, block, second_grid, second_at),
+                        "inter-resize interval expired: the second resize started a new burst")
             time.sleep(0.002)
         else:
+            require(second, "no changed grid after the second resize")
             require(False, "no candidate queued in the old float presenter")
         self.display.run([RESTORE])
         self.retired()
