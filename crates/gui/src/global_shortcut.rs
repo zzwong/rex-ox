@@ -87,24 +87,28 @@ pub fn focused(window: &Window, cx: &mut App) {
         return;
     }
     if let Some(handle) = window.window_handle().downcast::<Workspace>() {
-        let open = workspace_windows(cx);
-        let controller = cx.global_mut::<DesktopShortcut>();
-        if controller.awaiting_focus.as_ref().is_some_and(|(target, _)| *target == handle) {
-            controller.awaiting_focus = None;
-        }
-        let recent = &mut controller.recent;
-        recent.retain(|w| *w != handle && open.contains(w));
-        recent.push(handle);
+        // Focus is reported inside a Workspace update; its role can be read
+        // only after that borrow ends.
+        cx.defer(move |cx| {
+            let open: Vec<_> = workspace_windows(cx).into_iter().filter(|w| visibility_workspace(*w, cx)).collect();
+            let controller = cx.global_mut::<DesktopShortcut>();
+            if remember_visibility_focus(handle, &mut controller.recent, &open)
+                && controller.awaiting_focus.as_ref().is_some_and(|(target, _)| *target == handle)
+            {
+                controller.awaiting_focus = None;
+            }
+        });
     }
 }
 
 fn toggle(token: &str, cx: &mut App) {
     let open = workspace_windows(cx);
-    let handle = cx
-        .active_window()
-        .and_then(|w| w.downcast::<Workspace>())
-        .or_else(|| cx.global::<DesktopShortcut>().recent.iter().rev().find(|w| open.contains(w)).copied())
-        .or_else(|| open.first().copied());
+    let handle = visibility_target(
+        cx.active_window().and_then(|w| w.downcast::<Workspace>()),
+        &cx.global::<DesktopShortcut>().recent,
+        &open,
+        |w| visibility_workspace(w, cx),
+    );
     if let Some(handle) = handle {
         let _ = handle.update(cx, |_, w, cx| {
             if w.is_window_active() {
@@ -126,6 +130,32 @@ fn toggle(token: &str, cx: &mut App) {
             }
         });
     }
+}
+
+fn visibility_workspace(handle: WindowHandle<Workspace>, cx: &App) -> bool {
+    handle.read(cx).is_ok_and(|ws| !ws.is_quick_terminal())
+}
+
+fn remember_visibility_focus<T: Copy + PartialEq>(handle: T, recent: &mut Vec<T>, eligible: &[T]) -> bool {
+    recent.retain(|w| *w != handle && eligible.contains(w));
+    if !eligible.contains(&handle) {
+        return false;
+    }
+    recent.push(handle);
+    true
+}
+
+fn visibility_target<T: Copy + PartialEq>(
+    active: Option<T>,
+    recent: &[T],
+    open: &[T],
+    mut eligible: impl FnMut(T) -> bool,
+) -> Option<T> {
+    let mut available = |handle: &T| open.contains(handle) && eligible(*handle);
+    active
+        .filter(&mut available)
+        .or_else(|| recent.iter().rev().copied().find(&mut available))
+        .or_else(|| open.iter().copied().find(&mut available))
 }
 
 fn listening(cx: &App) -> bool {
@@ -218,6 +248,78 @@ fn shown_trigger(description: &str) -> String {
     let key: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
     parts.push(key);
     parts.join("+")
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::{remember_visibility_focus, visibility_target};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Window {
+        Quick,
+        Alpha,
+        Beta,
+        Closed,
+    }
+
+    use Window::*;
+
+    fn target(active: Option<Window>, recent: &[Window], open: &[Window]) -> Option<Window> {
+        visibility_target(active, recent, open, |w| w != Quick)
+    }
+
+    #[test]
+    fn focusing_quick_terminal_does_not_add_it_to_recent_workspaces() {
+        let mut recent = vec![Alpha, Closed, Beta, Quick];
+        assert!(!remember_visibility_focus(Quick, &mut recent, &[Alpha, Beta]));
+        assert_eq!(recent, [Alpha, Beta]);
+        assert!(!remember_visibility_focus(Quick, &mut recent, &[]));
+        assert!(recent.is_empty());
+    }
+
+    #[test]
+    fn focusing_a_regular_workspace_updates_recent_order() {
+        let mut recent = vec![Alpha, Quick, Beta, Closed];
+        assert!(remember_visibility_focus(Alpha, &mut recent, &[Alpha, Beta]));
+        assert_eq!(recent, [Beta, Alpha]);
+    }
+
+    #[test]
+    fn active_quick_terminal_uses_the_last_regular_workspace() {
+        assert_eq!(target(Some(Quick), &[Alpha, Beta, Quick], &[Quick, Alpha, Beta]), Some(Beta));
+    }
+
+    #[test]
+    fn inactive_quick_terminal_does_not_replace_the_active_workspace() {
+        assert_eq!(target(Some(Alpha), &[Beta, Quick], &[Quick, Alpha, Beta]), Some(Alpha));
+    }
+
+    #[test]
+    fn quick_terminal_in_recent_history_is_skipped() {
+        assert_eq!(target(None, &[Alpha, Quick], &[Quick, Alpha]), Some(Alpha));
+    }
+
+    #[test]
+    fn quick_terminal_is_not_a_fallback() {
+        assert_eq!(target(None, &[], &[Quick, Alpha]), Some(Alpha));
+        assert_eq!(target(None, &[Quick], &[Quick, Alpha]), Some(Alpha));
+    }
+
+    #[test]
+    fn quick_terminal_as_the_only_workspace_is_never_targeted() {
+        for active in [Some(Quick), None] {
+            for recent in [&[Quick][..], &[][..]] {
+                assert_eq!(target(active, recent, &[Quick]), None);
+            }
+        }
+    }
+
+    #[test]
+    fn closed_workspaces_are_not_active_or_recent_candidates() {
+        assert_eq!(target(Some(Closed), &[Alpha, Closed, Quick], &[Quick, Alpha]), Some(Alpha));
+        assert_eq!(target(Some(Closed), &[Closed, Quick], &[Quick]), None);
+        assert_eq!(target(None, &[Closed], &[]), None);
+    }
 }
 
 #[cfg(test)]

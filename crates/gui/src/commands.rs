@@ -19,6 +19,7 @@ pub(crate) const NAVIGATE_BACK: &str = "Navigate Back";
 pub(crate) const NAVIGATE_FORWARD: &str = "Navigate Forward";
 pub(crate) const TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
 pub(crate) const VISIBILITY_ACTION: &str = "client.visibility.toggle";
+pub(crate) const QUICK_TERMINAL_ACTION: &str = "client.quick_terminal.toggle";
 pub(crate) const SHOW_TAB_WINDOW: &str = "Show Tab in Its Own Window";
 pub(crate) const RESTORE_TAB_WINDOW: &str = "Restore to This Window";
 pub(crate) const SHOW_TAB_WINDOW_ACTION: &str = "client.tab.show_in_own_window";
@@ -1183,6 +1184,16 @@ fn registry() -> Vec<Entry> {
             .with_search_metadata("Pane", "floating pane separate desktop window detach pop out")
             .session()
             .shortcut(SHOW_PANE_WINDOW_ACTION),
+    );
+    out.push(
+        Entry::row("Toggle Quick Terminal", Command::ToggleQuickTerminal)
+            .named(QUICK_TERMINAL_ACTION)
+            .shortcut(QUICK_TERMINAL_ACTION)
+            .local_only()
+            .with_search_metadata(
+                "App",
+                "quick terminal quake dropdown drop down hotkey window global summon toggle_quick_terminal",
+            ),
     );
     out
 }
@@ -2408,6 +2419,7 @@ mod tests {
             "Show Tab in Its Own Window",
             "Restore to This Window",
             SHOW_PANE_WINDOW,
+            "Toggle Quick Terminal",
         ];
         let settings = crate::settings::Settings {
             developer_mode: true,
@@ -2431,6 +2443,55 @@ mod tests {
         }
         let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, expected);
+    }
+
+    #[::core::prelude::v1::test]
+    fn quick_terminal_palette_and_shortcut_share_a_local_nonrepeating_command() {
+        let cmd = Command::ToggleQuickTerminal;
+        let entry = by_shortcut(QUICK_TERMINAL_ACTION).unwrap();
+        assert_eq!(entry.name, Some(QUICK_TERMINAL_ACTION));
+        assert_eq!(entry.title, "Toggle Quick Terminal");
+        assert_eq!(entry.category, Some("App"));
+        assert_eq!(
+            entry.keywords,
+            Some("quick terminal quake dropdown drop down hotkey window global summon toggle_quick_terminal")
+        );
+        assert_eq!(entry.scope, Scope::LocalOnly);
+        assert!(entry.row);
+        assert!(!entry.repeats);
+        assert!(!repeats(&cmd));
+        assert!(!opens_list(&cmd));
+        assert_eq!(shortcut_command(QUICK_TERMINAL_ACTION), Some(cmd.clone()));
+        assert_eq!(shortcut_for(&cmd), Some(QUICK_TERMINAL_ACTION));
+        assert_eq!(shortcut_action(QUICK_TERMINAL_ACTION), Some((QUICK_TERMINAL_ACTION, None)));
+
+        let settings = crate::settings::Settings::default();
+        let keys = crate::keybind::Keymap::new(&settings.shortcuts);
+        assert!(keys.hint(&cmd).is_none());
+        let rows = commands(&keys, &settings);
+        let row = rows.iter().find(|row| row.title == "Toggle Quick Terminal").unwrap();
+        assert_eq!(row.action, Action::Run(cmd));
+        assert_eq!(row.keywords, entry.keywords.unwrap());
+        assert!(row.keys.is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn quick_terminal_accepts_a_user_shortcut_without_a_default_key() {
+        let mut settings = crate::settings::Settings::default();
+        let shortcut = settings.shortcuts.iter_mut().find(|s| s.id == QUICK_TERMINAL_ACTION).unwrap();
+        assert_eq!(shortcut.group, "App");
+        assert_eq!(shortcut.label(), "Toggle Quick Terminal");
+        assert!(shortcut.default_keys.is_empty());
+        assert!(shortcut.effective_keys().is_empty());
+        assert!(shortcut.custom_keys.is_none());
+        shortcut.custom_keys = Some(vec!["Ctrl+Alt+F12".to_owned()]);
+
+        let cmd = Command::ToggleQuickTerminal;
+        let keys = crate::keybind::Keymap::new(&settings.shortcuts);
+        assert_eq!(crate::workspace::shortcut(&stroke("Ctrl+Alt+F12"), &keys), Some(cmd.clone()));
+        let row = commands(&keys, &settings).into_iter().find(|row| row.action == Action::Run(cmd.clone())).unwrap();
+        assert_eq!(row.title, "Toggle Quick Terminal");
+        assert_eq!(row.keys.as_deref(), Some("Ctrl+Alt+F12"));
     }
 
     #[::core::prelude::v1::test]

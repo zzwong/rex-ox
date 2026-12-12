@@ -619,7 +619,11 @@ impl Workspace {
         }
         // Keep the pane gutters, but don't stack a full outer gutter under
         // the toolbar. The pane's own header and text padding sit below it.
-        let insets = pane_area_insets(self.settings.toolbar_layout, self.settings.pane_style);
+        let insets = if self.is_quick_terminal() {
+            Edges::all(self.gap())
+        } else {
+            pane_area_insets(self.settings.toolbar_layout, self.settings.pane_style)
+        };
         let area = Bounds {
             origin: point(bounds.origin.x + px(insets.left), bounds.origin.y + px(insets.top)),
             size: Size {

@@ -122,10 +122,15 @@ impl Workspace {
         })
     }
 
+    fn sidebar_observers_eligible(&self) -> bool {
+        !self.is_quick_terminal()
+            && self.sidebar_window_visible
+            && self.sidebar_open
+            && self.settings.toolbar_layout.has_sidebar()
+    }
+
     fn receipt_observer(&self, host: &SidebarHost) -> Option<(ObserverId, ObserverPhase)> {
-        if !self.sidebar_window_visible
-            || !self.sidebar_open
-            || !self.settings.toolbar_layout.has_sidebar()
+        if !self.sidebar_observers_eligible()
             || host.is_current
             || !self.sidebar_host_is_listed(host)
             || crate::host_link::is_disconnected(&host.address)
@@ -141,7 +146,7 @@ impl Workspace {
     }
 
     pub(crate) fn reconcile_sidebar_hosts(&mut self) {
-        let visible = self.sidebar_window_visible && self.sidebar_open && self.settings.toolbar_layout.has_sidebar();
+        let visible = self.sidebar_observers_eligible();
         let shown = self.sidebar_watched_canonicals();
         if self.host_sidebar.configuration.as_ref().is_some_and(|(v, remotes, last_shown)| {
             *v == visible && *remotes == self.settings.remote_hosts && *last_shown == shown

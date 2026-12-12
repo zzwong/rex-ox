@@ -173,6 +173,8 @@ pub(super) struct Target {
     path: PathBuf,
     host: String,
     identity: Record,
+    // Creating a replacement can change identity before the view arrives.
+    pub(super) input_destination: Option<(String, Option<String>)>,
     generation: u64,
     // Serialize from before inventory through accepted attachment. A second
     // window must not act on an inventory that predates the first create.
@@ -187,7 +189,12 @@ pub(super) fn load_target(endpoint: &str) -> Result<Target> {
         File::options().write(true).create(true).truncate(false).open(path.with_extension(format!("{host}.lock")))?;
     opening.try_lock()?;
     let Entry { generation, record: identity } = read(&path)?.hosts.remove(&host).unwrap_or_default();
-    Ok(Target { path, host, identity, generation, _opening: opening })
+    let input_destination = match &identity {
+        Record::Attached { session_id, tab_id } => Some((session_id.clone(), tab_id.clone())),
+        Record::Pending { session_id: Some(id) } => Some((id.clone(), None)),
+        _ => None,
+    };
+    Ok(Target { path, host, identity, input_destination, generation, _opening: opening })
 }
 
 #[derive(Debug)]

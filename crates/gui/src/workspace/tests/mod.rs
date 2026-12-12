@@ -1724,7 +1724,12 @@ pub(crate) fn test_workspace_child(
     let module = module.split_once("::").unwrap().1;
     let name = format!("{module}::{name}");
     if std::env::var(CHILD).as_deref() != Ok(&name) {
-        let home = tempfile::Builder::new().prefix("rex-ox-notice-actions-").tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::Builder::new()
+            .prefix("rex-ox-notice-actions-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .args(["--exact", &name, "--nocapture"])
@@ -1732,6 +1737,7 @@ pub(crate) fn test_workspace_child(
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_STATE_HOME", home.path().join("state"))
+            .env("XDG_RUNTIME_DIR", home.path())
             .env_remove("REX_GUI_BOUNDS")
             .env_remove("WAYLAND_SOCKET")
             .env_remove("XDG_ACTIVATION_TOKEN");

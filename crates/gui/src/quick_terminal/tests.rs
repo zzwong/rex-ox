@@ -1,0 +1,289 @@
+use super::*;
+use crate::workspace::{
+    last_window_quits,
+    tests::{test_workspace_child, with_test_clipboard_workspace},
+    workspace_windows,
+};
+use gpui_kit::{TestApp, px, size};
+use std::fs;
+
+type Handle = WindowHandle<Workspace>;
+
+fn fixture(name: &str, test: impl FnOnce(Handle, &mut TestApp)) {
+    with_test_clipboard_workspace(module_path!(), name, |main, app| {
+        // The UI can map and close windows without polling the network runtime.
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        app.update(|cx| {
+            install(rt.handle(), "unix:///fixture/no-server.sock".into(), cx);
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        });
+        app.run_until_parked();
+        test(main, app);
+    });
+}
+
+fn owner(app: &mut TestApp) -> Option<Handle> {
+    app.update(|cx| cx.global::<Controller>().handle())
+}
+
+fn toggle_from(source: Handle, app: &mut TestApp) {
+    app.update(|cx| {
+        source.update(cx, |ws, window, cx| ws.command_in(Command::ToggleQuickTerminal, window, cx)).unwrap()
+    });
+    app.run_until_parked();
+}
+
+fn focus(handle: Handle, app: &mut TestApp) {
+    app.update(|cx| handle.update(cx, |_, w, _| w.activate_window()).unwrap());
+    app.run_until_parked();
+}
+
+#[test]
+fn double_press_maps_one_window_and_inactive_toggle_requests_focus() {
+    fixture("double_press_maps_one_window_and_inactive_toggle_requests_focus", |main, app| {
+        app.update(|cx| {
+            main.update(cx, |ws, w, cx| {
+                ws.command_in(Command::ToggleQuickTerminal, w, cx);
+                ws.command_in(Command::ToggleQuickTerminal, w, cx);
+            })
+            .unwrap()
+        });
+        app.run_until_parked();
+        let quick = owner(app).unwrap();
+        app.update(|cx| {
+            assert_eq!(workspace_windows(cx).len(), 2);
+            assert!(quick.read(cx).unwrap().is_quick_terminal());
+            assert!(!last_window_quits(cx));
+        });
+        focus(quick, app);
+        focus(main, app);
+        app.advance_clock(BLUR - Duration::from_millis(1));
+        toggle_from(main, app);
+        app.advance_clock(BLUR);
+        assert_eq!(owner(app), Some(quick));
+        assert_eq!(app.update(|cx| quick.is_active(cx)), Some(true));
+        toggle_from(quick, app);
+        assert_eq!(owner(app), None);
+        assert!(app.update(|cx| last_window_quits(cx)));
+    });
+}
+
+#[test]
+fn quick_stage_has_equal_gutters_without_a_toolbar() {
+    use crate::settings::{PaneStyle, ToolbarLayout};
+    use gpui_kit::AppContext as _;
+    fixture("quick_stage_has_equal_gutters_without_a_toolbar", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        for layout in [ToolbarLayout::Above, ToolbarLayout::Below, ToolbarLayout::Left, ToolbarLayout::Right] {
+            for style in [PaneStyle::Comfortable, PaneStyle::Compact] {
+                app.update(|cx| {
+                    quick
+                        .update(cx, |ws, _, cx| {
+                            ws.settings.toolbar_layout = layout;
+                            ws.settings.pane_style = style;
+                            cx.notify();
+                        })
+                        .unwrap();
+                });
+                app.run_until_parked();
+                app.update(|cx| {
+                    let frame =
+                        cx.update_window(quick.into(), |_, window, _| crate::chrome::visible_frame(window)).unwrap();
+                    let ws = quick.read(cx).unwrap();
+                    assert_eq!(ws.surface.stage_area, frame.inset(px(ws.gap())), "{layout:?} {style:?}");
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn denied_initial_focus_never_arms_blur() {
+    fixture("denied_initial_focus_never_arms_blur", |_, app| {
+        app.update(|cx| {
+            let c = cx.global_mut::<Controller>();
+            c.phase = Phase::Shown { active: false };
+            assert!(!c.focus(false));
+            assert!(!c.focus(true));
+            assert!(c.focus(false));
+            assert!(!c.focus(false));
+            c.phase = Phase::Closing;
+            assert!(!c.focus(true));
+            assert_eq!(c.phase, Phase::Closing);
+        });
+    });
+}
+
+#[test]
+fn manual_close_invalidates_blur_and_releases_profile_only_on_close() {
+    fixture("manual_close_invalidates_blur_and_releases_profile_only_on_close", |main, app| {
+        let dir = crate::last_session::state_dir().unwrap();
+        let other = lock_profile(&dir).unwrap();
+        toggle_from(main, app);
+        assert!(owner(app).is_none());
+        assert_eq!(app.update(|cx| cx.global::<Controller>().phase), Phase::Hidden);
+        drop(other);
+        toggle_from(main, app);
+        let first = owner(app).unwrap();
+        focus(first, app);
+        focus(main, app);
+        assert!(lock_profile(&dir).is_err());
+        app.update(|cx| first.update(cx, |_, w, _| w.remove_window()).unwrap());
+        assert!(owner(app).is_none());
+        toggle_from(main, app);
+        let next = owner(app).unwrap();
+        app.update(|cx| closed(first.window_id(), cx));
+        app.advance_clock(BLUR * 2);
+        assert_ne!(first, next);
+        assert_eq!(owner(app), Some(next));
+        app.update(|cx| main.update(cx, |_, w, _| w.remove_window()).unwrap());
+        assert!(app.update(|cx| last_window_quits(cx)));
+        focus(next, app);
+        toggle_from(next, app);
+        assert!(app.update(|cx| cx.windows().is_empty()));
+        assert!(lock_profile(&dir).is_ok());
+    });
+}
+
+#[test]
+fn owned_prompt_protects_the_inactive_window() {
+    fixture("owned_prompt_protects_the_inactive_window", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        focus(quick, app);
+        let _answer = app.update(|cx| {
+            cx.set_prompt_builder(gpui_kit::fallback_prompt_renderer);
+            quick.update(cx, |_, w, cx| w.prompt(gpui_kit::PromptLevel::Info, "Lab", None, &["OK"], cx)).unwrap()
+        });
+        focus(main, app);
+        app.advance_clock(BLUR * 2);
+        assert_eq!(owner(app), Some(quick));
+    });
+}
+
+#[test]
+fn composition_delays_hide_until_it_ends() {
+    fixture("composition_delays_hide_until_it_ends", |main, app| {
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        focus(quick, app);
+        app.update(|cx| quick.update(cx, |ws, _, _| ws.surface.marked_text = Some("a".into())).unwrap());
+        focus(main, app);
+        app.advance_clock(BLUR * 2);
+        assert_eq!(owner(app), Some(quick));
+        app.update(|cx| quick.update(cx, |ws, _, _| ws.surface.marked_text = None).unwrap());
+        app.advance_clock(BLUR * 2);
+        assert_eq!(owner(app), None);
+    });
+}
+
+#[test]
+fn resizing_then_blurring_quick_leaves_ordinary_history_alone() {
+    fixture("resizing_then_blurring_quick_leaves_ordinary_history_alone", |main, app| {
+        let dir = crate::last_session::state_dir().unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join("workspace-window.json"), dir.join("last-session.json")];
+        for file in &files {
+            fs::write(file, "Lab Alpha").unwrap();
+        }
+        toggle_from(main, app);
+        let quick = owner(app).unwrap();
+        focus(quick, app);
+        app.update(|cx| quick.update(cx, |_, w, _| w.resize(size(px(543.), px(321.)))).unwrap());
+        focus(main, app);
+        app.advance_clock(BLUR * 5);
+        app.run_until_parked();
+        assert!(owner(app).is_none());
+        for file in &files {
+            assert_eq!(fs::read_to_string(file).unwrap(), "Lab Alpha");
+        }
+    });
+}
+
+fn lock_dir() -> std::path::PathBuf {
+    crate::last_session::state_dir().unwrap().join(".rex-ox-quick-terminal")
+}
+
+#[test]
+fn quick_lock_contends_across_runtime_environments_and_state_aliases() {
+    const NAME: &str = "quick_lock_contends_across_runtime_environments_and_state_aliases";
+    if !test_workspace_child(module_path!(), NAME, |child, home| {
+        let runtime = home.join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        child.env("XDG_RUNTIME_DIR", runtime);
+    }) {
+        return;
+    }
+    let profile = crate::last_session::state_dir().unwrap();
+    if std::env::var_os("REX_TEST_CONTENDER").is_some() {
+        assert!(matches!(
+            lock_profile(&profile).unwrap_err().downcast_ref::<fs::TryLockError>(),
+            Some(fs::TryLockError::WouldBlock)
+        ));
+        return;
+    }
+    let state = profile.parent().unwrap();
+    fs::create_dir_all(&profile).unwrap();
+    let alias = state.with_file_name("alias");
+    std::os::unix::fs::symlink(state, &alias).unwrap();
+    let _owner = lock_profile(&profile).unwrap();
+    let test = format!("{}::{NAME}", module_path!().split_once("::").unwrap().1);
+    let mut failures = Vec::new();
+    for (path, runtime) in [(state, false), (alias.as_path(), true)] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", &test]).env("REX_TEST_CONTENDER", "1").env("XDG_STATE_HOME", path);
+        if !runtime {
+            child.env_remove("XDG_RUNTIME_DIR");
+        }
+        let output = child.output().unwrap();
+        if !output.status.success() || !String::from_utf8_lossy(&output.stdout).contains("1 passed") {
+            failures.push(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn quick_lock_supports_fresh_and_existing_profiles_with_group_umask() {
+    if !test_workspace_child(
+        module_path!(),
+        "quick_lock_supports_fresh_and_existing_profiles_with_group_umask",
+        |_, _| {},
+    ) {
+        return;
+    }
+    rustix::process::umask(Mode::WOTH);
+    let profile = crate::last_session::state_dir().unwrap();
+    let existing = profile.with_file_name("existing");
+    fs::create_dir_all(&existing).unwrap();
+    assert!(!profile.exists());
+    let _fresh = lock_profile(&profile).unwrap();
+    let _existing = lock_profile(&existing).unwrap();
+    assert_eq!(fs::metadata(&existing).unwrap().mode() & 0o777, 0o775);
+    assert_eq!(fs::metadata(lock_dir()).unwrap().mode() & 0o777, 0o700);
+    for path in [profile, existing] {
+        assert!(matches!(
+            lock_profile(&path).unwrap_err().downcast_ref::<fs::TryLockError>(),
+            Some(fs::TryLockError::WouldBlock)
+        ));
+    }
+}
+
+#[test]
+fn owner_lock_rejects_redirected_or_shared_files() {
+    if !test_workspace_child(module_path!(), "owner_lock_rejects_redirected_or_shared_files", |_, _| {}) {
+        return;
+    }
+    let profile = crate::last_session::state_dir().unwrap();
+    drop(lock_profile(&profile).unwrap());
+    let file = fs::read_dir(lock_dir()).unwrap().next().unwrap().unwrap().path();
+    let other = lock_dir().join("other");
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&other, &file).unwrap();
+    assert!(lock_profile(&profile).is_err());
+    fs::remove_file(&file).unwrap();
+    drop(lock_profile(&profile).unwrap());
+    fs::hard_link(file, other).unwrap();
+    assert!(lock_profile(&profile).is_err());
+}

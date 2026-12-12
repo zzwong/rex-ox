@@ -491,6 +491,24 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn quick_terminal_is_local_only_before_target_and_argument_validation() {
+        let action = crate::commands::QUICK_TERMINAL_ACTION;
+        assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::LocalOnly);
+        for payload in [
+            json!({"action": action}),
+            json!({"action": action, "session_id": "s1", "block_id": "b1"}),
+            json!({"action": action, "session_id": "other", "block_id": "stale"}),
+            json!({"action": action, "args": {"confirmed": true}}),
+            json!({"action": action, "args": [true]}),
+        ] {
+            assert_eq!(
+                shown_and_check(payload),
+                refusal(Code::Refused, "client.quick_terminal.toggle must be invoked in the window.")
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn showing_a_pane_in_a_window_resolves_only_within_the_shown_session() {
         let action = crate::commands::SHOW_PANE_WINDOW_ACTION;
         assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::Session);

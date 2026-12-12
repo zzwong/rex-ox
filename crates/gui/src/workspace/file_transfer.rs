@@ -501,6 +501,10 @@ impl Transfers {
         ours
     }
 
+    pub(super) fn choosing(&self) -> bool {
+        matches!(self.waiting, Some((_, Wait::Chooser)))
+    }
+
     pub(crate) fn abandon_chooser(&mut self, flow: u64) {
         if self.waiting == Some((flow, Wait::Chooser)) {
             self.waiting = None;

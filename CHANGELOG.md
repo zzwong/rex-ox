@@ -6,6 +6,10 @@ development before that launch.
 
 ## [Unreleased]
 
+### Added
+
+- **Toggle Quick Terminal** opens a floating window on the listed `quick-terminal` session. Its programs and split panes survive closing the window.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added

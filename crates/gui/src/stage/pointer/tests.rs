@@ -829,6 +829,75 @@ mod report_dispatch {
     }
 
     #[test]
+    fn quick_terminal_passes_new_swipes_and_claimed_tails_to_terminal_history() {
+        with_test_native_input_workspace(
+            module_path!(),
+            "quick_terminal_passes_new_swipes_and_claimed_tails_to_terminal_history",
+            |workspace, cx| {
+                use TouchPhase::{Ended, Moved, Started};
+                let (_rt, _peer) = workspace
+                    .update(cx, |ws, _, _| {
+                        let peer = crate::workspace::tests::install_test_terminal_peer(ws);
+                        tracking_panes(ws, &b"Lab line\r\n".repeat(200), false);
+                        ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.settings.sidebar_swipe = SidebarSwipeMode::Swipe;
+                        ws.settings.trackpad_gestures = true;
+                        ws.settings.smooth_scrolling = false;
+                        ws.settings.smooth_terminal_resizing = false;
+                        ws.sidebar_open = true;
+                        peer
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let position = at(cx.read(|app| workspace.read(app).unwrap().surface.painted_grids["b1"]), 2.5);
+                let plain = Modifiers::default();
+                finger_scroll(cx, position, plain, Started, -4.0, 1.0);
+                assert!(cx.read(|app| workspace.read(app).unwrap().sidebar_swipe.in_progress()));
+                finger_scroll(cx, position, plain, Moved, -2.0, 1.0);
+                cx.read(|app| {
+                    let ws = workspace.read(app).unwrap();
+                    assert!(!ws.sidebar_open);
+                    assert!(ws.sidebar_swipe.in_progress());
+                });
+
+                // Keep the claimed stream to exercise capture as well as new-stream admission.
+                workspace
+                    .update(cx, |ws, _, _| {
+                        crate::workspace::tests::pin_test_quick_tab(ws);
+                        ws.sidebar_open = true;
+                        assert!(ws.sidebar_swipe.in_progress());
+                    })
+                    .unwrap();
+                let viewport = |app: &App| {
+                    let ws = workspace.read(app).unwrap();
+                    ws.terminals.get("b1").unwrap().pane.terminal().unwrap().scrollbar().unwrap().offset
+                };
+                let before_tail = cx.read(viewport);
+                finger_scroll(cx, position, plain, Moved, -2.0, 1.0);
+                assert_ne!(cx.read(viewport), before_tail, "an ineligible claimed tail must reach history");
+                assert!(!cx.read(|app| workspace.read(app).unwrap().sidebar_swipe.in_progress()));
+                finger_scroll(cx, position, plain, Ended, 0.0, 0.0);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let position = at(cx.read(|app| workspace.read(app).unwrap().surface.painted_grids["b1"]), 2.5);
+
+                let before_swipe = cx.read(viewport);
+                for (phase, x) in [(Started, -4.0), (Moved, -2.0)] {
+                    finger_scroll(cx, position, plain, phase, x, 1.0);
+                    cx.read(|app| {
+                        let ws = workspace.read(app).unwrap();
+                        assert!(ws.is_quick_terminal());
+                        assert!(ws.sidebar_open);
+                        assert!(!ws.sidebar_swipe.in_progress(), "compact chrome must not reserve a swipe");
+                        assert!(ws.test_writes.take().is_empty());
+                    });
+                }
+                assert_ne!(cx.read(viewport), before_swipe, "a new horizontal gesture must still scroll history");
+                finger_scroll(cx, position, plain, Ended, 0.0, 0.0);
+            },
+        );
+    }
+
+    #[test]
     fn sidebar_swipe_ignores_a_hover_header_over_the_terminal_grid() {
         with_test_native_input_workspace(
             module_path!(),
