@@ -109,17 +109,22 @@ impl Workspace {
                 ActionOrigin::Key(_) => "key",
                 ActionOrigin::Palette => "palette",
             };
-            let Some(block) =
-                self.target_block().filter(|block| self.surface_presents(super::presenters::Presenter::Main, block))
-            else {
-                return;
+            let Some(block) = self.target_block() else { return };
+            let target = if self.is_quick_terminal() {
+                let Some(target) = self.quick_pane_target(&block) else { return };
+                Some(target)
+            } else {
+                if !self.surface_presents(super::presenters::Presenter::Main, &block) {
+                    return;
+                }
+                None
             };
             let mut payload =
                 json!({"action": action, "origin": origin, "session_id": self.shown_id(), "block_id": block});
             if let Some(args) = args {
                 payload["args"] = args;
             }
-            self.queue_script_action(payload);
+            self.queue_script_action(payload, target);
         }
         self.redraw_entered_stage(cx);
     }

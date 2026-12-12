@@ -35,6 +35,23 @@ impl Workspace {
         self.main_surface().selected_tab_in(self.snapshot())
     }
 
+    pub(super) fn resolve_quick_tab(&mut self, view: SessionView<'_>) {
+        // Only an admitted inventory can retire the original selection. A peer
+        // changing focus does not change this window's tab or Rex's layout.
+        let tab = self.stage_tab_entry_in(view).and_then(|(_, tab)| tab.id());
+        let previous = self.surface.selected_tab.as_deref();
+        if previous == tab || (tab.is_none() && view.windows().next().is_some()) {
+            return;
+        }
+        if let Some(generation) = self.quick_generation {
+            match super::quick_session::replace_tab(self.endpoint(), self.shown_id(), generation, tab) {
+                Ok(next) => self.quick_generation = Some(next),
+                Err(_) => self.toast("Could not save the Quick Terminal tab.", true),
+            }
+        }
+        self.surface.selected_tab = tab.map(str::to_owned);
+    }
+
     pub(super) fn choose_main_tab(&mut self, tab: &str) {
         if self.presenters.keeps_main_tab() && self.surface.selected_tab.as_deref() != Some(tab) {
             self.surface.selected_tab = Some(tab.to_owned());
@@ -292,6 +309,9 @@ impl Workspace {
     /// Moves `block` into the tab `window_id`, to the right of that tab's
     /// focused pane, and focuses it there. False when the tab has no tiled pane.
     pub fn move_block_to_tab(&mut self, block: &str, window_id: &str) -> bool {
+        if self.is_quick_terminal() {
+            return false;
+        }
         let Some(anchor) = self.snapshot().window(window_id).and_then(|w| session::tab_anchor(w.raw())) else {
             return false;
         };

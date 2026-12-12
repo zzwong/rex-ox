@@ -64,6 +64,13 @@ fn card_panes(layout: &Value) -> Vec<&str> {
     panes
 }
 
+pub(super) fn has_block(layer: &Value, kind: &str, block: &str) -> bool {
+    layer["kind"] == kind
+        && matches!(layer["state"].as_str(), None | Some("normal"))
+        && layer_contains(&layer["layout"], block)
+        && layer["blocks"].as_array().is_some_and(|blocks| blocks.iter().any(|entry| entry["block_id"] == block))
+}
+
 impl Capture {
     fn matches(&self, view: SessionView<'_>) -> bool {
         let Some(scope) = self.scope.resolve_in(view) else { return false };
@@ -72,14 +79,6 @@ impl Capture {
         }
         let Some(tab) = view.window(&self.tab) else { return false };
         let Some(layers) = tab.raw()["layers"].as_array() else { return false };
-        let has_block = |layer: &Value, kind: &str, block: &str| {
-            layer["kind"] == kind
-                && matches!(layer["state"].as_str(), None | Some("normal"))
-                && layer_contains(&layer["layout"], block)
-                && layer["blocks"]
-                    .as_array()
-                    .is_some_and(|blocks| blocks.iter().any(|entry| entry["block_id"] == block))
-        };
         layers.iter().any(|layer| layer["layer_id"] == self.layer && has_block(layer, "floating", &self.target.block))
             && match &self.action {
                 // Minimize hides the whole card, not panes that joined it after the click.

@@ -299,6 +299,18 @@ impl Workspace {
         mode: &Mode,
         quick_switch: Option<QuickSwitch>,
     ) -> Option<(Vec<Item>, usize, SharedString)> {
+        if self.is_quick_terminal()
+            && !matches!(
+                mode,
+                Mode::Commands
+                    | Mode::RestoreFloats
+                    | Mode::Rename(Target::Pane(_))
+                    | Mode::Transfer(_)
+                    | Mode::Dirs(_)
+            )
+        {
+            return None;
+        }
         let all = usize::MAX;
         Some(match mode {
             Mode::Commands => {
@@ -322,6 +334,10 @@ impl Workspace {
                     })
                 }));
                 insert_after(&mut items, &Action::Run(Command::MinimizeFloats), floats, Group::Pane);
+                if self.is_quick_terminal() {
+                    items.retain(|row| row.action.shortcut_command().is_some_and(|cmd| self.allows_quick_command(cmd)));
+                    return Some((items, all, "Search commands…".into()));
+                }
                 insert_after(&mut items, &Action::OpenStep(Mode::Modes), script_rows(self), Group::Keys);
                 let typed_only = items.len();
                 items.extend(anything(self).into_iter().map(|i| {

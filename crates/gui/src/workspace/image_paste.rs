@@ -231,7 +231,7 @@ impl PasteTarget {
         self.session_is_shown(ws)
             && ws.terminal_presence(&self.session, &self.block) == Some(true)
             && self.surface.as_ref().map_or_else(
-                || !ws.has_presenter_windows() || ws.surface_presents(Presenter::Main, &self.block),
+                || !ws.keeps_main_tab() || ws.surface_presents(Presenter::Main, &self.block),
                 |target| target.is_current(ws),
             )
     }
@@ -298,7 +298,7 @@ impl Workspace {
         if !self.surface.key.allows_stage_input() || self.main_window_input_pending() {
             return;
         }
-        if self.has_presenter_windows() {
+        if self.keeps_main_tab() {
             let target = match block {
                 Some(block) if self.main_pane_is_lent(&block) => {
                     self.hint_lent_pane(cx);

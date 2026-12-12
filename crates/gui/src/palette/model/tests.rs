@@ -61,7 +61,7 @@ fn refresh_keeps_only_the_exact_eligible_target() {
 #[test]
 fn listing_reply_must_belong_to_the_active_step_connection_and_search() {
     let identity = Arc::new(());
-    let connection = PathBrowserConnection { generation: 2, incarnation: 4 };
+    let connection = || PathBrowserConnection { generation: 2, incarnation: 4, quick_tab: None };
     let asked = dirs::ListQuery::new("~/", "ap");
     let browse = Browse {
         identity: identity.clone(),
@@ -80,7 +80,7 @@ fn listing_reply_must_belong_to_the_active_step_connection_and_search() {
         asked: Some(asked.clone()),
         host: Some("/lab.sock".into()),
         session: "s".into(),
-        connection,
+        connection: connection(),
         bound: None,
         picked: Default::default(),
     };
@@ -88,11 +88,11 @@ fn listing_reply_must_belong_to_the_active_step_connection_and_search() {
     let accepts = |identity: &Arc<()>, conn, request, query: &str| {
         browse.accepts_snapshot(&mode, identity, conn, request, &asked, query)
     };
-    assert!(accepts(&identity, connection, 3, "~/ap"));
-    assert!(!accepts(&Arc::new(()), connection, 3, "~/ap"));
-    assert!(!accepts(&identity, PathBrowserConnection { incarnation: 5, ..connection }, 3, "~/ap"));
-    assert!(!accepts(&identity, connection, 2, "~/ap"));
-    assert!(!accepts(&identity, connection, 3, "~/other/ap"));
-    assert!(!accepts(&identity, connection, 3, "~/app"));
-    assert!(!browse.accepts_snapshot(&Mode::Commands, &identity, connection, 3, &asked, "~/ap"));
+    assert!(accepts(&identity, connection(), 3, "~/ap"));
+    assert!(!accepts(&Arc::new(()), connection(), 3, "~/ap"));
+    assert!(!accepts(&identity, PathBrowserConnection { incarnation: 5, ..connection() }, 3, "~/ap"));
+    assert!(!accepts(&identity, connection(), 2, "~/ap"));
+    assert!(!accepts(&identity, connection(), 3, "~/other/ap"));
+    assert!(!accepts(&identity, connection(), 3, "~/app"));
+    assert!(!browse.accepts_snapshot(&Mode::Commands, &identity, connection(), 3, &asked, "~/ap"));
 }

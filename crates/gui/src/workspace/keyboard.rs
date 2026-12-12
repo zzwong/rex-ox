@@ -645,7 +645,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.note_pane_key();
-        if self.has_presenter_windows() {
+        if self.keeps_main_tab() {
             by.target = Some(self.main_surface_target(cx));
         }
         by.set_physical_commit(ev, physical);

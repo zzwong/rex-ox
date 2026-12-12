@@ -214,7 +214,7 @@ impl Workspace {
     }
 
     pub(crate) fn can_drag_tiled(&self, block: &str) -> bool {
-        if !self.surface.key.allows_stage_input() {
+        if !self.surface.key.allows_stage_input() || self.role == super::WorkspaceRole::Quick {
             return false;
         }
         let caps = self.pane_drop_capabilities();

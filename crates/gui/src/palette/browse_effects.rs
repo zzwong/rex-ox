@@ -58,7 +58,7 @@ impl Workspace {
             asked: None,
             host,
             session: session.clone(),
-            connection,
+            connection: connection.clone(),
             bound,
             picked: Default::default(),
         });
@@ -90,7 +90,7 @@ impl Workspace {
     /// A reply may arrive after the original connection, session or pane is no longer shown.
     fn browse_connection(&mut self, identity: &Arc<()>, cx: &mut Context<Self>) -> Option<PathBrowserConnection> {
         let browse = self.matching_browse(identity)?;
-        let connection = browse.connection;
+        let connection = browse.connection.clone();
         match browse.bound.as_ref().map(|b| b.binding.clone()) {
             Some(binding) => self.current_transfer_control(&binding, cx).map(|_| connection),
             None => self.path_browser_connection(&browse.session, &browse.block),
@@ -98,7 +98,7 @@ impl Workspace {
     }
 
     fn browse_active(&mut self, identity: &Arc<()>, cx: &mut Context<Self>) -> bool {
-        let Some(expected) = self.matching_browse(identity).map(|b| b.connection) else { return false };
+        let Some(expected) = self.matching_browse(identity).map(|b| b.connection.clone()) else { return false };
         self.browse_connection(identity, cx) == Some(expected)
     }
 
@@ -286,9 +286,9 @@ impl Workspace {
     ) {
         let Some(b) = self.matching_browse(identity).filter(|b| !b.purpose.transfers()) else { return };
         let (connection, session, block, record) =
-            (b.connection, b.session.clone(), b.block.clone(), b.host.clone().zip(choice));
+            (b.connection.clone(), b.session.clone(), b.block.clone(), b.host.clone().zip(choice));
         self.after_palette_closed(window, cx, |ws, _, cx| {
-            if ws.path_browser_connection(&session, &block) != Some(connection) {
+            if ws.path_browser_connection(&session, &block).as_ref() != Some(&connection) {
                 ws.toast("The pane changed; reopen the path browser", false);
                 return;
             }

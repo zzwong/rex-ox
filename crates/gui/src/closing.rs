@@ -312,7 +312,7 @@ pub(crate) struct UndoableClose {
     implicit_end: ImplicitEnd,
     presenter: Option<CloseTicket>,
     presenter_tab: Option<String>,
-    pane_window: Option<SurfaceTarget>,
+    surface: Option<SurfaceTarget>,
     keep: Option<CloseOthers>,
 }
 
@@ -344,7 +344,7 @@ impl UndoableClose {
             implicit_end,
             presenter: None,
             presenter_tab: None,
-            pane_window: None,
+            surface: None,
             keep: None,
         }
     }
@@ -376,8 +376,8 @@ impl UndoableClose {
         ))
     }
 
-    pub(crate) fn for_pane_window(mut self, target: SurfaceTarget) -> Self {
-        self.pane_window = Some(target);
+    pub(crate) fn for_surface(mut self, target: SurfaceTarget) -> Self {
+        self.surface = Some(target);
         self
     }
 
@@ -535,11 +535,11 @@ impl UndoableClose {
             }
             (self.method, socket.request(self.method, self.payload))
         };
-        let answer = if let Some(origin) = self.pane_window {
+        let answer = if let Some(origin) = self.surface {
             let current = fresh.unwrap_or(view);
             origin
                 .submit(replies, move |ws, target| {
-                    target.is_in_layer_view(ws, rex_core::view::SessionView::of(&current)).then(submit)
+                    target.matches_close_view(ws, rex_core::view::SessionView::of(&current)).then(submit)
                 })
                 .await
         } else {
@@ -595,6 +595,9 @@ impl Workspace {
     /// Closes `session` and everything in it. The shown session hands the
     /// window over as it does when anything else closes it.
     pub fn close_session(&mut self, session: &str, confirmed: bool) {
+        if self.is_quick_terminal() {
+            return;
+        }
         let Some(connection) = self.close_connection() else { return };
         if !self.ending.insert(session.to_owned()) {
             return;
@@ -639,6 +642,9 @@ impl Workspace {
 
     /// Makes a tab in `session` and shows it there.
     pub fn new_tab_in(&mut self, session: String, cx: &mut Context<Self>) {
+        if !self.allows_quick_command(&Command::NewTab) {
+            return;
+        }
         if session == self.shown_id() {
             self.command(Command::NewTab, cx);
             return;
@@ -713,7 +719,7 @@ impl Workspace {
                     .text_color(color(theme.muted))
                     .child(format!("“{}” has no tabs", self.session_label())),
             )
-            .child(
+            .children(self.allows_quick_command(&Command::NewTab).then(|| {
                 div()
                     .flex()
                     .items_center()
@@ -739,8 +745,8 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .child("Close Session"),
-                    ),
-            )
+                    )
+            }))
             .into_any_element()
     }
 }

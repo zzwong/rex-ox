@@ -731,7 +731,8 @@ impl Workspace {
     }
 
     fn float_tab_blocked(&self) -> bool {
-        self.was_destroyed()
+        self.is_quick_terminal()
+            || self.was_destroyed()
             || self.is_switching()
             || self.switches.host.is_some()
             || self.tab_pick_blocked()

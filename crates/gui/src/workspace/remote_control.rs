@@ -114,7 +114,7 @@ struct Destination {
 
 impl Destination {
     fn capture(ws: &Workspace, workspace: EntityId) -> Self {
-        let tab = ws.snapshot().active_window();
+        let tab = if ws.is_quick_terminal() { ws.stage_tab() } else { ws.snapshot().active_window() };
         let pane = tab.and_then(|tab| Some(Location::new(ws.shown_id(), tab.id()?, tab.focused_block_id()?)));
         Self {
             workspace,
@@ -209,13 +209,35 @@ fn restrict_host(
 }
 
 impl Workspace {
+    fn remote_focus(&self) -> Option<String> {
+        if self.is_quick_terminal() {
+            self.quick_pane_target(self.main_focused_block()?).map(|target| target.block)
+        } else {
+            self.server_focused_block()
+        }
+    }
+
     pub(super) fn check_remote_send_key(&self, target: Option<&str>) -> Result<(), Refusal> {
-        let focused = self.server_focused_block();
+        let focused = self.remote_focus();
         if target.is_some() && target != focused.as_deref() {
             return Err(Refusal::new(Code::Refused, "pane.send_key only works on the focused pane."));
         }
         if !focused.is_some_and(|block| self.is_terminal_block(&block)) {
             return Err(Refusal::new(Code::Refused, "pane.send_key needs a terminal pane."));
+        }
+        Ok(())
+    }
+
+    fn check_quick_plan(&self, plan: &Plan) -> Result<(), Refusal> {
+        if let Plan::Command { command, block } = plan {
+            if !self.allows_quick_command(command) {
+                return Err(refused("This command is unavailable in Quick Terminal."));
+            }
+            if self.role == super::WorkspaceRole::Quick
+                && block.as_deref().is_some_and(|id| self.quick_pane_target(id).is_none())
+            {
+                return Err(refused("That pane is not visible in Quick Terminal."));
+            }
         }
         Ok(())
     }
@@ -227,6 +249,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), crate::remote::Refusal> {
         use crate::remote::{Code, Plan, Refusal};
+        self.check_quick_plan(&plan)?;
         match plan {
             Plan::Command { command: Command::Setting(name, value), .. } => {
                 self.change_setting(name, value, true, window, cx).map_err(|err| Refusal::new(Code::Internal, err))?;
@@ -246,7 +269,15 @@ impl Workspace {
                 self.commit_appearance(None, window, cx).map_err(|err| Refusal::new(Code::Internal, err))?;
             }
             Plan::Command { command: Command::SendKey(key), block } => {
-                self.send_remote_key(key, block.as_deref(), cx);
+                if self.role == super::WorkspaceRole::Quick {
+                    let target = self.main_surface_target(cx).ok_or_else(|| refused(MOVED))?;
+                    if block.as_deref().is_some_and(|id| id != target.block) {
+                        return Err(refused(MOVED));
+                    }
+                    self.send_main_surface_key(Some(target), key, &[], None, cx);
+                } else {
+                    self.send_remote_key(key, block.as_deref(), cx);
+                }
             }
             // A held shortcut skips a move it can't send, but a remote caller would read that as success.
             Plan::Command { command: Command::MoveTabToSession(forward), .. } => {
@@ -297,7 +328,7 @@ impl Workspace {
         target: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let Some(block) = self.server_focused_block().filter(|block| self.is_terminal_block(block)) else { return };
+        let Some(block) = self.remote_focus().filter(|block| self.is_terminal_block(block)) else { return };
         if target.is_some_and(|target| target != block) {
             return;
         }
@@ -400,7 +431,9 @@ impl Workspace {
             .filter(|(b, _)| !self.terminals.is_suppressed(b))
             .collect();
         let blocks: Vec<_> = block_tabs.keys().map(|b| (*b).to_owned()).collect();
-        let focused = self.server_focused_block().filter(|id| !self.terminals.is_suppressed(id));
+        // Focused commands can discard an explicit address once it matches focus.
+        // Resolve against the same stage at receipt and again at deferred dispatch.
+        let focused = self.remote_focus().filter(|id| !self.terminals.is_suppressed(id));
         let sessions: Vec<_> = self.sessions.entries.iter().map(|e| e.id.clone()).collect();
         let mut tabs: HashMap<String, Vec<String>> = self
             .sessions
@@ -437,6 +470,7 @@ impl Workspace {
             return Err(refused("The requested tab is no longer available."));
         }
         let mut plan = remote::check(payload, &shown, &self.actions, true)?;
+        self.check_quick_plan(&plan)?;
         match &plan {
             Plan::Command { command: Command::Host(..), .. } => {
                 let source = self.remote_control.host.as_ref().ok_or_else(|| refused(DENIED))?;
@@ -469,7 +503,7 @@ impl Workspace {
         {
             return Err(refused("The window is changing its focused pane."));
         }
-        if focus_relative && self.server_focused_block().is_some_and(|id| self.terminals.is_suppressed(&id)) {
+        if focus_relative && focused.is_none() && (self.is_quick_terminal() || self.server_focused_block().is_some()) {
             return Err(refused(MOVED));
         }
         if scope == Some(Scope::Pane)
@@ -581,7 +615,7 @@ impl Pending {
                 ws.check_remote_send_key(block.as_deref())?;
                 // Do not let a relative key follow a later focus change in the input queue.
                 if block.is_none() {
-                    *block = ws.server_focused_block();
+                    *block = ws.remote_focus();
                 }
             }
             _ => {}

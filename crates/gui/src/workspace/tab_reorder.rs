@@ -7,6 +7,9 @@ use super::{Msg, Workspace};
 
 impl Workspace {
     pub(crate) fn submit_tab_reorder(&mut self, session: String, movement: TabMove) {
+        if self.is_quick_terminal() {
+            return;
+        }
         // A drop while the last move waits goes out when it resolves, so it is
         // neither lost nor sent over an order the server has not applied.
         if self.tab_reorder.pending(&session) {

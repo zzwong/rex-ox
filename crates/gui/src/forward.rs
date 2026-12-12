@@ -236,7 +236,7 @@ impl Workspace {
 
     fn forward_target_current(&self, target: &Target) -> bool {
         self.endpoint() == target.server
-            && self.path_browser_connection(&target.session, &target.block) == Some(target.connection)
+            && self.path_browser_connection(&target.session, &target.block).as_ref() == Some(&target.connection)
     }
 
     pub(crate) fn forward_hint_destination(&self, stamp: Stamp, listener: &Listener) -> Option<(String, u16)> {
