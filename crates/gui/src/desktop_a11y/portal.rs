@@ -1,9 +1,9 @@
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, pin::Pin, time::Duration};
 
-use futures::{FutureExt, Stream, StreamExt};
+use futures::{FutureExt, StreamExt, stream::Peekable};
 use zbus::{
     Connection, MatchRule, Message, MessageStream, Variant,
-    fdo::{DBusProxy, NameOwnerChanged},
+    fdo::{DBusProxy, NameOwnerChanged, NameOwnerChangedStream},
     message::{Sequence, Type},
     names::UniqueName,
     proxy::CacheProperties,
@@ -50,12 +50,14 @@ fn preference(value: &Variant<'_>) -> Option<bool> {
     value.downcast_ref::<u32>().ok().map(|n| n == 1)
 }
 
-async fn read(connection: &Connection, owner: &UniqueName<'_>) -> Option<Appearance> {
-    // Use the verified unique name so a read cannot activate the portal during a handoff.
+async fn read(connection: &Connection, owner: Option<&UniqueName<'_>>) -> Option<Appearance> {
+    // Only the startup read without subscriptions uses the well-known name.
+    // Live reads stay pinned to the verified owner, even during a handoff.
+    let destination = owner.map_or(DESTINATION, UniqueName::as_str);
     let namespaces = [APPEARANCE].as_slice();
-    let call = connection.call_method(Some(owner.as_str()), PATH, Some(INTERFACE), "ReadAll", &namespaces);
+    let call = connection.call_method(Some(destination), PATH, Some(INTERFACE), "ReadAll", &namespaces);
     let reply = tokio::time::timeout(TIMEOUT, call).await.ok()?.ok()?;
-    if reply.header().sender() != Some(owner) {
+    if owner.is_some() && reply.header().sender() != owner {
         return None;
     }
     let body = reply.body();
@@ -67,50 +69,93 @@ async fn read(connection: &Connection, owner: &UniqueName<'_>) -> Option<Appeara
     })
 }
 
-async fn before_handoff<T>(
-    owners: &mut (impl Stream<Item = NameOwnerChanged> + Unpin),
-    work: impl Future<Output = T>,
-) -> Result<T, Option<NameOwnerChanged>> {
-    let result = tokio::select! {
-        biased;
-        changed = owners.next() => return Err(changed),
-        result = work => result,
-    };
-    // The socket reader can queue an ownership change between the two polls.
-    match owners.next().now_or_never() {
-        Some(changed) => Err(changed),
-        None => Ok(result),
+struct Signals {
+    owners: Peekable<NameOwnerChangedStream>,
+    changes: Peekable<MessageStream>,
+}
+
+impl Signals {
+    async fn next_change(&mut self) -> Result<Message, Option<NameOwnerChanged>> {
+        // Leave the setting queued if the owner stream invalidates our current tenure.
+        tokio::select! {
+            biased;
+            changed = self.owners.next() => return Err(changed),
+            _ = Pin::new(&mut self.changes).peek() => {},
+        }
+        // The socket reader can queue an ownership change between the two polls.
+        if let Some(changed) = self.owners.next().now_or_never() {
+            return Err(changed);
+        }
+        self.changes.next().await.and_then(Result::ok).ok_or(None)
     }
 }
 
 async fn refresh(
     connection: &Connection,
     owner: &UniqueName<'_>,
-    owners: &mut (impl Stream<Item = NameOwnerChanged> + Unpin),
+    since: Sequence,
+    signals: &mut Signals,
     signal: Appearance,
     current: &mut Update,
     update: &impl Fn(Update),
-) -> Result<(), Option<NameOwnerChanged>> {
+) -> Result<bool, Option<NameOwnerChanged>> {
     let fallback = signal.or(current.appearance);
-    let first = before_handoff(owners, read(connection, owner)).await?.unwrap_or_default();
-    current.appearance = first.or(fallback);
-    current.motion_ready |= current.appearance.reduced_motion.is_some();
-    update(*current);
-    if !first.complete() {
-        // Publish available fields before waiting for a backend to fill the gaps.
-        let retry = before_handoff(owners, async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            read(connection, owner).await
-        })
-        .await?
-        .unwrap_or_default();
-        let resolved = Update { appearance: first.or(retry).or(fallback), motion_ready: true };
-        if resolved != *current {
+    let mut rescan = false;
+    let mut newer = Appearance::default();
+    let mut first = Appearance::default();
+    for retry in [false, true] {
+        let work = async {
+            if retry {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            read(connection, Some(owner)).await.unwrap_or_default()
+        };
+        tokio::pin!(work);
+        let mut apply_signal = |change: Message| {
+            if let Some(signal) = setting_change(&change, owner, since) {
+                if signal == Appearance::default() {
+                    // The signal names a setting but cannot tell us its new value.
+                    rescan = true;
+                    return;
+                }
+                // Even a repeat of the visible value protects this field from an older reply.
+                newer = signal.or(newer);
+                let appearance = signal.or(current.appearance);
+                let motion_ready = current.motion_ready || appearance.reduced_motion.is_some();
+                let resolved = Update { appearance, motion_ready };
+                if resolved != *current {
+                    *current = resolved;
+                    update(resolved);
+                }
+            }
+        };
+        let snapshot = loop {
+            tokio::select! {
+                biased;
+                snapshot = &mut work => break snapshot,
+                change = signals.next_change() => apply_signal(change?),
+            }
+        };
+        // The socket reader can queue ownership and setting changes before waking the reply.
+        while let Some(change) = signals.next_change().now_or_never() {
+            apply_signal(change?);
+        }
+
+        // A retry fills gaps in the first snapshot. Neither read supersedes a signal
+        // received while this refresh was pending, including during the first read.
+        let appearance = newer.or(first).or(snapshot).or(fallback);
+        let motion_ready = current.motion_ready || appearance.reduced_motion.is_some() || retry;
+        let resolved = Update { appearance, motion_ready };
+        if resolved != *current || (!retry && newer == Appearance::default()) {
             *current = resolved;
             update(resolved);
         }
+        if retry || snapshot.complete() {
+            break;
+        }
+        first = snapshot;
     }
-    Ok(())
+    Ok(rescan)
 }
 
 async fn initial_owner(bus: &DBusProxy<'_>) -> (Option<UniqueName<'static>>, Sequence) {
@@ -129,7 +174,11 @@ async fn initial_owner(bus: &DBusProxy<'_>) -> (Option<UniqueName<'static>>, Seq
     }
 }
 
-fn setting_change(message: &Message) -> Option<Appearance> {
+fn setting_change(message: &Message, owner: &UniqueName<'_>, since: Sequence) -> Option<Appearance> {
+    // The same unique connection can own the name again after releasing it.
+    if message.header().sender() != Some(owner) || message.recv_position() <= since {
+        return None;
+    }
     let body = message.body();
     let (APPEARANCE, key, value) = body.deserialize::<(&str, &str, Variant<'_>)>().ok()? else { return None };
     match key {
@@ -164,36 +213,39 @@ async fn watch_connection(connection: &Connection, update: impl Fn(Update)) {
     })
     .await;
     let Ok(Ok((bus, owners, changes))) = streams else {
-        update(Update { motion_ready: true, ..Update::default() });
+        let appearance = read(connection, None).await.unwrap_or_default();
+        update(Update { appearance, motion_ready: true });
         return;
     };
     let (mut owner, initial_position) = initial_owner(&bus).await;
-    let mut owners = owners.peekable();
+    let mut signals = Signals { owners: owners.peekable(), changes };
     let mut since = Sequence::default();
     // The lookup reflects any handoff ahead of its reply. Keep signals from the
     // verified owner's tenure, including those queued before the reply arrived.
-    while let Some(Some(changed)) = std::pin::Pin::new(&mut owners).peek().now_or_never() {
+    while let Some(Some(changed)) = Pin::new(&mut signals.owners).peek().now_or_never() {
         let position = changed.message().recv_position();
         if position > initial_position {
             break;
         }
         since = position;
-        let _ = owners.next().await;
+        let _ = signals.owners.next().await;
     }
     let mut current = Update::default();
     let mut next_read = Some(Appearance::default());
-    tokio::pin!(changes);
     loop {
         let changed = match (owner.as_ref(), next_read.take()) {
             (Some(name), Some(signal)) => {
-                match refresh(connection, name, &mut owners, signal, &mut current, &update).await {
-                    Ok(()) => continue,
+                match refresh(connection, name, since, &mut signals, signal, &mut current, &update).await {
+                    Ok(rescan) => {
+                        next_read = rescan.then(Appearance::default);
+                        continue;
+                    }
                     Err(changed) => changed,
                 }
             }
             (None, Some(_)) => {
                 // An owner may have arrived while startup was waiting for activation.
-                if let Some(changed) = owners.next().now_or_never() {
+                if let Some(changed) = signals.owners.next().now_or_never() {
                     changed
                 } else {
                     current.motion_ready = true;
@@ -201,17 +253,12 @@ async fn watch_connection(connection: &Connection, update: impl Fn(Update)) {
                     continue;
                 }
             }
-            (_, None) => match before_handoff(&mut owners, changes.as_mut().peek()).await {
+            (_, None) => match signals.next_change().await {
                 Err(changed) => changed,
-                Ok(Some(Ok(change))) => {
-                    // The same unique connection can own the name again after releasing it.
-                    if owner.is_some() && change.header().sender() == owner.as_ref() && change.recv_position() > since {
-                        next_read = setting_change(change);
-                    }
-                    let _ = changes.next().await;
+                Ok(change) => {
+                    next_read = owner.as_ref().and_then(|name| setting_change(&change, name, since));
                     continue;
                 }
-                Ok(Some(Err(_)) | None) => break,
             },
         };
         let Some(changed) = changed else { break };

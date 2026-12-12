@@ -883,6 +883,107 @@ fn find_opens_on_presenters_pane() {
     });
 }
 #[::core::prelude::v1::test]
+fn detached_find_stays_legible_through_contrast_toggles() {
+    detached_field_stays_legible("detached_find_stays_legible_through_contrast_toggles", false);
+}
+
+#[::core::prelude::v1::test]
+fn detached_rename_stays_legible_through_contrast_toggles() {
+    detached_field_stays_legible("detached_rename_stays_legible_through_contrast_toggles", true);
+}
+
+fn detached_field_stays_legible(name: &str, rename: bool) {
+    use gpui_kit::component::Theme as ComponentTheme;
+
+    use crate::{desktop_a11y::SystemContrast, settings::ColorScheme, themes::contrast_ratio};
+
+    with_test_clipboard_workspace(module_path!(), name, move |owner, app| {
+        let paper = Theme::paper();
+        let (_rt, _peer, presenter) = app.update(|cx| {
+            owner
+                .update(cx, |ws, _, cx| {
+                    ws.settings.color_scheme = ColorScheme::Dark;
+                    ws.settings.theme_dark = Some("Paper".into());
+                    ws.settings.tint_with_theme = true;
+                    ws.motion = crate::motion::Style::Off;
+                    ws.set_theme(paper.clone(), cx);
+                })
+                .unwrap();
+            let action = if rename { "pane.rename" } else { "client.find.open" };
+            setup_scoped_commands(owner, cx, action, true, true)
+        });
+        let input = app.update(|cx| {
+            presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
+            cx.update_window(presenter.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            press(presenter, cx, &binding_press());
+            let token = presenter.read(cx).unwrap().token;
+            owner
+                .update(cx, |ws, _, _| {
+                    ws.with_surface(SurfaceKey::Presenter(token), |ws| {
+                        if rename {
+                            ws.stage_rename().unwrap().input.clone()
+                        } else {
+                            ws.active_find().unwrap().input.clone()
+                        }
+                    })
+                    .unwrap()
+                })
+                .unwrap()
+        });
+        app.update(|cx| {
+            presenter
+                .update(cx, |_, window, cx| {
+                    input.update(cx, |state, cx| state.replace("Lab sample", window, cx));
+                })
+                .unwrap()
+        });
+        for high in [false, true, false] {
+            app.update(|cx| SystemContrast::publish(high, cx));
+            app.update(|cx| {
+                cx.update_window(presenter.into(), |root, window, cx| {
+                    window.draw(cx).clear(cx);
+                    assert!(input.read(cx).focus_handle(cx).is_focused(window));
+                    assert_eq!(input.read(cx).value().as_ref(), "Lab sample");
+                    let painter = root.downcast::<PresenterWindow>().unwrap();
+                    assert_eq!(painter.read(cx).theme, paper, "the presenter strip and terminal keep their theme");
+                    let scale = window.scale_factor();
+                    let quads = window.painted_quads();
+                    let strip_height = px(crate::chrome::TITLE_H).scale(scale);
+                    assert!(
+                        quads.iter().any(|q| {
+                            q.bounds.size.height == strip_height && q.background.as_solid() == Some(color(paper.chrome))
+                        }),
+                        "the title strip keeps its normal background"
+                    );
+                    assert!(
+                        quads.iter().any(|q| {
+                            q.bounds.size.height > strip_height && q.background.as_solid() == Some(color(paper.bg))
+                        }),
+                        "the presenter keeps its terminal backdrop"
+                    );
+                    let (height, radius) = if rename { (30.0, 8.0) } else { (crate::chrome::FIND_BAR_H, 10.0) };
+                    let quad = quads
+                        .iter()
+                        .find(|q| {
+                            q.bounds.size.height == px(height).scale(scale)
+                                && q.corner_radii.top_left == px(radius).scale(scale)
+                                && q.background.as_solid().is_some_and(|c| c.a == 1.0)
+                        })
+                        .expect("painted overlay card");
+                    let rgb = |c: Hsla| u32::from(c.to_rgb()) >> 8;
+                    let ground = rgb(quad.background.as_solid().unwrap());
+                    let ink = rgb(ComponentTheme::global(cx).colors.foreground);
+                    assert!(contrast_ratio(ink, ground) >= 7.0, "contrast={high}: #{ink:06x} on #{ground:06x}");
+                    assert_eq!(ground, if high { 0x202020 } else { paper.raised });
+                    assert_eq!(ink, if high { 0xffffff } else { paper.text });
+                })
+                .unwrap()
+            });
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn find_next_opens_on_presenters_pane() {
     local_test("find_next_opens_on_presenters_pane", "client.find.next", |ws| {
         assert_eq!(ws.active_find().unwrap().block, TARGET);
