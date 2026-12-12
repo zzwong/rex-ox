@@ -14,7 +14,6 @@ use parking_lot::Mutex;
 #[cfg(not(target_family = "wasm"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use smallvec::SmallVec;
-use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
@@ -228,7 +227,7 @@ struct WgpuBindGroupLayouts {
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
-pub type GpuContext = Rc<RefCell<Option<WgpuContext>>>;
+pub type GpuContext = Rc<crate::SharedGpuContext>;
 
 enum InstanceData {
     Storage(wgpu::Buffer),
@@ -347,26 +346,22 @@ impl WgpuRenderer {
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
-        let window_handle = window
-            .window_handle()
-            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
-
-        let mut ctx_ref = gpu_context.borrow_mut();
+        let mut ctx_ref = gpu_context.current.borrow_mut();
         let (surface, context, creation) = match ctx_ref.as_mut() {
             Some(context) => {
-                let surface = create_surface(&context.instance, window_handle.as_raw())?;
-                context.check_compatible_with_surface(&surface)?;
-                (surface, context, RendererCreation::AdditionalWindow)
+                let surface = context.create_surface(window)?;
+                context.gpu.check_compatible_with_surface(&surface)?;
+                (surface, &context.gpu, RendererCreation::AdditionalWindow)
             }
             None => {
                 let (surface, context) = create_context_for_window(
                     window,
-                    window_handle.as_raw(),
                     &config,
                     compositor_gpu,
                     true,
+                    gpu_context.take_discovery(),
                 )?;
-                (surface, ctx_ref.insert(context), RendererCreation::OnScreen)
+                (surface, &ctx_ref.insert(context).gpu, RendererCreation::OnScreen)
             }
         };
 
@@ -2090,17 +2085,19 @@ impl WgpuRenderer {
     /// different instance will cause a "Device does not exist" panic because
     /// the wgpu device is bound to its originating instance.
     #[cfg(not(target_family = "wasm"))]
-    pub fn replace_surface<W: HasWindowHandle>(
+    pub fn replace_surface<W>(
         &mut self,
         window: &W,
         config: WgpuSurfaceConfig,
         instance: &wgpu::Instance,
-    ) -> anyhow::Result<()> {
-        let window_handle = window
-            .window_handle()
-            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
-
-        let surface = create_surface(instance, window_handle.as_raw())?;
+    ) -> anyhow::Result<()>
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + Clone + 'static,
+    {
+        let display = self.context.as_ref()
+            .and_then(|shared| shared.current.borrow().as_ref().map(|ctx| ctx.display))
+            .unwrap_or(SurfaceDisplay::Instance);
+        let surface = instance.create_surface(display.target(window))?;
 
         let width = (config.size.width.0 as u32).max(1);
         let height = (config.size.height.0 as u32).max(1);
@@ -2174,13 +2171,10 @@ impl WgpuRenderer {
 
         // Check if another window already recovered the context
         let needs_new_context = gpu_context
+            .current
             .borrow()
             .as_ref()
-            .is_none_or(|ctx| ctx.device_lost());
-
-        let window_handle = window
-            .window_handle()
-            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
+            .is_none_or(|ctx| ctx.gpu.device_lost());
 
         let config = WgpuSurfaceConfig {
             size: gpui::Size {
@@ -2196,7 +2190,7 @@ impl WgpuRenderer {
 
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
-            *gpu_context.borrow_mut() = None;
+            *gpu_context.current.borrow_mut() = None;
 
             // Wait briefly for the GPU driver to stabilize, then try to
             // recreate the context without software renderers. If this fails
@@ -2206,22 +2200,21 @@ impl WgpuRenderer {
 
             let (surface, new_context) = create_context_for_window(
                 window,
-                window_handle.as_raw(),
                 &config,
                 self.compositor_gpu,
                 false,
+                None,
             )?;
-            *gpu_context.borrow_mut() = Some(new_context);
+            *gpu_context.current.borrow_mut() = Some(new_context);
             surface
         } else {
-            let ctx_ref = gpu_context.borrow();
-            let instance = &ctx_ref.as_ref().unwrap().instance;
-            create_surface(instance, window_handle.as_raw())?
+            let ctx_ref = gpu_context.current.borrow();
+            ctx_ref.as_ref().unwrap().create_surface(window)?
         };
 
         let gpu_context = Rc::clone(gpu_context);
-        let ctx_ref = gpu_context.borrow();
-        let context = ctx_ref.as_ref().expect("context should exist");
+        let ctx_ref = gpu_context.current.borrow();
+        let context = &ctx_ref.as_ref().expect("context should exist").gpu;
 
         self.state = RendererState::Released;
         self.atlas.handle_device_lost(context);
@@ -2785,47 +2778,96 @@ fn instance_range(range: Range<usize>) -> Range<u32> {
 }
 
 #[cfg(not(target_family = "wasm"))]
+pub(crate) struct WindowContext {
+    pub(crate) gpu: WgpuContext,
+    display: SurfaceDisplay,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl WindowContext {
+    fn create_surface<W>(&self, window: &W) -> Result<wgpu::Surface<'static>>
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + Clone + 'static,
+    {
+        Ok(self.gpu.instance.create_surface(self.display.target(window))?)
+    }
+}
+
+// A discovered instance has no display. For a display-bound instance, reuse
+// its handle: two X screens on one connection have different display handles
+// and wgpu rejects a second, nonidentical handle.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy)]
+enum SurfaceDisplay {
+    Instance,
+    Window,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl SurfaceDisplay {
+    fn target<W>(self, window: &W) -> wgpu::SurfaceTarget<'static>
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + Clone + 'static,
+    {
+        match self {
+            Self::Instance => wgpu::SurfaceTarget::from_window_without_display(window.clone()),
+            Self::Window => window.clone().into(),
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn create_context_for_window<W>(
     window: &W,
-    raw_window_handle: raw_window_handle::RawWindowHandle,
     config: &WgpuSurfaceConfig,
     compositor_gpu: Option<CompositorGpuHint>,
     allow_software: bool,
-) -> Result<(wgpu::Surface<'static>, WgpuContext)>
+    mut discovery: Option<crate::VulkanAdapters>,
+) -> Result<(wgpu::Surface<'static>, WindowContext)>
 where
     W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
 {
     let mut errors = Vec::new();
     let mut software_candidates = Vec::new();
     for &backends in WgpuContext::backend_candidates() {
-        let instance =
-            WgpuContext::instance_with_backends(Some(Box::new(window.clone())), backends);
-        let surface = match create_surface(&instance, raw_window_handle) {
+        let (instance, adapters, display) = match discovery.take() {
+            Some((instance, adapters)) if backends == wgpu::Backends::VULKAN => {
+                (instance, Some(adapters), SurfaceDisplay::Window)
+            }
+            _ => (
+                WgpuContext::instance_with_backends(Some(Box::new(window.clone())), backends),
+                None,
+                SurfaceDisplay::Instance,
+            ),
+        };
+        let surface = match instance.create_surface(display.target(window)) {
             Ok(surface) => surface,
             Err(error) => {
                 errors.push(format!("{backends:?}: {error:#}"));
                 continue;
             }
         };
-        match WgpuContext::new_rejecting_software(
+        match WgpuContext::new_with_options(
             instance.clone(),
             &surface,
             config,
             compositor_gpu,
+            true,
+            adapters,
         ) {
-            Ok(context) => return Ok((surface, context)),
+            Ok(gpu) => return Ok((surface, WindowContext { gpu, display })),
             Err(error) => {
                 errors.push(format!("{backends:?}: {error:#}"));
                 if allow_software {
-                    software_candidates.push((backends, instance, surface));
+                    software_candidates.push((backends, instance, surface, display));
                 }
             }
         }
     }
     // A hardware GL adapter should still win over a CPU Vulkan adapter.
-    for (backends, instance, surface) in software_candidates {
+    for (backends, instance, surface, display) in software_candidates {
         match WgpuContext::new(instance, &surface, config, compositor_gpu) {
-            Ok(context) => return Ok((surface, context)),
+            Ok(gpu) => return Ok((surface, WindowContext { gpu, display })),
             Err(error) => errors.push(format!("{backends:?} (software): {error:#}")),
         }
     }
@@ -2833,22 +2875,6 @@ where
         "No GPU adapter found that can configure the display surface: {}",
         errors.join("; ")
     )
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn create_surface(
-    instance: &wgpu::Instance,
-    raw_window_handle: raw_window_handle::RawWindowHandle,
-) -> anyhow::Result<wgpu::Surface<'static>> {
-    unsafe {
-        instance
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                // Fall back to the display handle already provided via InstanceDescriptor::display.
-                raw_display_handle: None,
-                raw_window_handle,
-            })
-            .map_err(|e| anyhow::anyhow!("{e}"))
-    }
 }
 
 struct RenderingParameters {

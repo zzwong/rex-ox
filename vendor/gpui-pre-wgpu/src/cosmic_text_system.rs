@@ -430,21 +430,32 @@ impl CosmicTextSystemState {
             "DejaVu Sans",
             "Liberation Sans",
         ];
+        use std::process::{Child, Stdio};
+
         let fontconfig = |command, args: &[&str]| {
             gpui_util::new_std_command(command)
                 .args(args)
                 // Escape the hyphen so Fontconfig reads it as part of the family name.
                 .arg(r"sans\-serif:lang=en")
-                .output()
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        let families = |child: std::io::Result<Child>| {
+            child
+                .and_then(Child::wait_with_output)
                 .ok()
                 .filter(|output| output.status.success())
                 .and_then(|output| String::from_utf8(output.stdout).ok())
                 .unwrap_or_default()
         };
-        // Keep unpruned results for ranking, but use the alias expansion to exclude
-        // unrelated families: `fc-match --all` ranks every installed face.
+        // The queries are independent. Start both before waiting. `fc-match --all`
+        // ranks every face, so we still need the alias expansion to filter it.
         let ranked = fontconfig("fc-match", &["--all", "--format", "%{family[0]}\n"]);
         let expanded = fontconfig("fc-pattern", &["-c", "--format", r"%{[]family{%{family}\n}}"]);
+        let ranked = families(ranked);
+        let expanded = families(expanded);
         // Fontconfig ignores case and blanks in family names. Keep the original
         // spelling for fontdb, which looks up the family by its stored name.
         let family_key = |family: &str| {

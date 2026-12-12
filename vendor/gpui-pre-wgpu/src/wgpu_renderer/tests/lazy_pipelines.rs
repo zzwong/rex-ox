@@ -6,6 +6,7 @@ use gpui::{
     RenderGlyphParams, ScaledPixels, point, px, size,
 };
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
