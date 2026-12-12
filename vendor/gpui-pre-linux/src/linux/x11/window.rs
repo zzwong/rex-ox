@@ -14,7 +14,7 @@ use gpui::{
     WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
     px,
 };
-use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_wgpu::{WgpuRenderer, WgpuSurfaceConfig};
 
 use gpui_util::{ResultExt, collections::FxHashSet, maybe};
 use raw_window_handle as rwh;
@@ -281,13 +281,37 @@ fn shared_renderer_adopts_context_across_x_screens() -> anyhow::Result<()> {
         transparent: true,
         preferred_present_mode: None,
     };
-    let second = window(1)?;
-    // Recovery creates a display-bound instance synchronously. Exercise the
-    // other window's adoption path without inducing an actual device loss.
-    let shared = gpui_wgpu::GpuContext::default();
-    let _first = WgpuRenderer::new(shared.clone(), &window(0)?, config(), None)?;
-    let mut renderer = WgpuRenderer::new(shared, &second, config(), None)?;
-    renderer.recover(&second)
+    for discovered in [false, true] {
+        let shared = if discovered {
+            gpui_wgpu::SharedGpuContext::discover_vulkan()
+        } else {
+            gpui_wgpu::GpuContext::default()
+        };
+        #[cfg(all(target_os = "linux", feature = "test-support"))]
+        let expected = discovered.then(|| shared.intercept_discovery(false));
+        let hint = gpui_wgpu::CompositorGpuHint { vendor_id: 1, device_id: 2 };
+        shared.set_compositor_gpu(Some(hint));
+        let first = WgpuRenderer::new(shared.clone(), &window(0)?, config())?;
+        let second = window(1)?;
+        let mut renderer = WgpuRenderer::new(shared.clone(), &second, config())?;
+        // Adopt a healthy shared device without inducing hardware loss.
+        renderer.recover(&second)?;
+        drop(first);
+
+        #[cfg(all(target_os = "linux", feature = "test-support"))]
+        {
+            if let Some(instance) = expected {
+                assert_eq!(shared.current_instance(), instance);
+            }
+            // A missing context forces a new adapter search. Recovery rejects
+            // software devices, so the private lavapipe lab cannot replace it.
+            shared.clear_device();
+            gpui_wgpu::startup_tests::LAST_HINT.set(None);
+            assert!(renderer.recover(&second).is_err());
+            assert_eq!(gpui_wgpu::startup_tests::LAST_HINT.get(), Some(hint));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -519,7 +543,6 @@ impl X11WindowState {
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
         gpu_context: gpui_wgpu::GpuContext,
-        compositor_gpu: Option<CompositorGpuHint>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
         client_side_decorations_supported: bool,
@@ -850,7 +873,7 @@ impl X11WindowState {
                     transparent: background_appearance != WindowBackgroundAppearance::Opaque,
                     preferred_present_mode: None,
                 };
-                WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
+                WgpuRenderer::new(gpu_context, &raw_window, config)?
             };
 
             renderer.set_subpixel_layout(is_bgr);
@@ -1004,7 +1027,6 @@ impl X11Window {
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
         gpu_context: gpui_wgpu::GpuContext,
-        compositor_gpu: Option<CompositorGpuHint>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
         client_side_decorations_supported: bool,
@@ -1023,7 +1045,6 @@ impl X11Window {
                 client,
                 executor,
                 gpu_context,
-                compositor_gpu,
                 params,
                 xcb,
                 client_side_decorations_supported,

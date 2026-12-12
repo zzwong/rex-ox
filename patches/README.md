@@ -147,7 +147,7 @@ standalone `Cargo.lock`. The patch series is:
 34. `gpui-pre-linux-0.3.16-portal-layout-owner.patch`: subscribe before reading each settings portal owner's button layout and discard obsolete replies and signals. Keep the last layout while the portal has no owner. Report no preference when a new owner has no layout. Apply after Linux entries 1–33. Run `tools/lab/titlebar_followups.py --case restart` on X11 and Wayland. Remove this patch when the locked GPUI follows portal ownership and passes the same checks.
 35. `gpui-pre-linux-0.3.16-x11-compose-held-key.patch`: remember when the focus rejects Compose on the initial press, even if its keysym does not start a sequence. A modifier change can give the same held key a Compose keysym. Apply after Linux entries 1–34. Remove when the locked GPUI passes the X11 `tools/lab/tab_menu_compose.py` check.
 36. `gpui-pre-linux-0.3.16-file-drop-release.patch`: report the release position and identity before a delayed URI list arrives on X11 and Wayland. Keep the existing enter, motion, submit and exit events in order. Apply after Linux entries 1–35 and the matching GPUI core patch. Run `cargo test --locked -p gpui-pre-linux --lib`, `cargo test --locked -p rex-gui --bin rex-gui insert_file::`, and `tools/lab/file_drop.py` on X11 and native GNOME Wayland. Remove when GPUI exposes equivalent release and cancellation boundaries and passes those checks.
-37. `gpui-pre-linux-0.3.16-startup-discovery.patch`: start Vulkan discovery after taking the Wayland startup environment and before loading fonts. Pass the result only to the initial display connection. Start the X11 renderer and window state with the transparent background Rex requests, so applying decorations does not build an unused opaque pipeline set. Apply after Linux entries 1–36 and renderer entry 14. Check the first frame, a second window and `tools/lab/renderer_startup.py` on X11 and Wayland. With `REX_TEST_X11_DISPLAY` and `XAUTHORITY` set to a private two-screen Xvfb lab, run `cargo test --locked -p gpui-pre-linux --lib shared_renderer_adopts_context_across_x_screens -- --ignored`. Remove when GPUI overlaps discovery and uses the requested background from the start.
+37. `gpui-pre-linux-0.3.16-startup-discovery.patch`: start Vulkan discovery after taking the Wayland startup environment and before loading fonts. Pass the result only to the initial display connection. Keep the compositor GPU hint on that connection's shared context for recovery from any window. Start the X11 renderer and window state with the transparent background Rex requests, so applying decorations does not build an unused opaque pipeline set. Apply after Linux entries 1–36 and renderer entry 14. Check the first frame, a second window and `tools/lab/renderer_startup.py` on X11 and Wayland. For the startup tests, add both `vendor/gpui-pre-linux` and `vendor/gpui-pre-wgpu` to the scratch workspace described in renderer entry 6. Set `REX_TEST_X11_DISPLAY`, `DISPLAY` and `XAUTHORITY` to a private two-screen Xvfb lab with lavapipe and software GL. Run `cargo test -p gpui-pre-linux --features test-support --lib NAME -- --ignored` separately for `shared_renderer_adopts_context_across_x_screens`, `x11_startup_consumes_discovery` and `x11_startup_continues_to_gl`. These check both instance sources, recovery selection, first-window pipeline counts and GL fallback. Remove when GPUI overlaps discovery, retains the hint and uses the requested background from the start.
 
 ## Renderer
 
@@ -251,9 +251,13 @@ which has no 0.3.16 revision. The patch series is:
     Vulkan instance and its adapters from a worker. Supply the display handle
     with each surface only if the instance has none. Keep adapter ordering,
     device creation, surface checks and GL fallback on the window thread.
-    Start both Fontconfig queries before
-    waiting for either and keep the same family and weight selection. Apply
-    after renderer entries 1–13. Run the serial renderer tests above and
+    A failed discovery worker skips Vulkan. Driver calls cannot be safely
+    cancelled, so the window thread still waits for a stalled driver.
+    Collect both Fontconfig queries concurrently with a shared 250 ms
+    startup budget. Workers start cleanup at 225 ms and reap their own
+    helpers even if cleanup outlasts the window thread's deadline.
+    Keep completed results and the existing built-in family and weight rules.
+    Apply after renderer entries 1–13. Run the serial renderer tests above and
     `cargo test --locked -p rex-gui --test ui_font_fallback`. Remove with the
     matching Linux patch when GPUI supports display-independent discovery and
     resolves fallback fonts without serial helper launches.

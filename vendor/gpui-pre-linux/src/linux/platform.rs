@@ -2342,6 +2342,52 @@ mod display_mode_tests {
     const SCENARIO_ENV: &str = "GPUI_LINUX_DISPLAY_MODE_SCENARIO";
     const MISSING_WAYLAND_DISPLAY: &str = "/gpui-test/wayland-display-does-not-exist";
 
+    #[cfg(all(target_os = "linux", feature = "test-support", feature = "x11", feature = "wayland"))]
+    #[test]
+    #[ignore = "run alone in a private Xvfb lab with lavapipe"]
+    fn x11_startup_consumes_discovery_and_builds_five_pipelines() {
+        open_x11_window(false);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support", feature = "x11", feature = "wayland"))]
+    #[test]
+    #[ignore = "run alone in a private Xvfb lab with lavapipe and software GL"]
+    fn x11_startup_continues_to_gl_after_discovery_panic() {
+        open_x11_window(true);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support", feature = "x11", feature = "wayland"))]
+    fn open_x11_window(panic: bool) {
+        use gpui_wgpu::{startup_tests::PIPELINE_BUILDS, wgpu::Backend};
+        use std::sync::atomic::Ordering;
+
+        let authority = env::var("XAUTHORITY").unwrap();
+        assert!(authority.ends_with("/xvfb.auth") && authority.contains("/rex-lab/"));
+        assert_eq!(env::var("DISPLAY").unwrap(), env::var("REX_TEST_X11_DISPLAY").unwrap());
+        let platform = Rc::new(LinuxPlatform::new(WindowingModes::X11));
+        let shared = platform.startup_environment.borrow().as_ref().unwrap().gpu_context.clone();
+        let expected = shared.intercept_discovery(panic);
+        Application::with_platform(platform).run(move |cx| {
+            PIPELINE_BUILDS.store(0, Ordering::Relaxed);
+            cx.open_window_sync(
+                WindowOptions {
+                    window_decorations: Some(gpui::WindowDecorations::Client),
+                    window_background: gpui::WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| Blank),
+            ).unwrap();
+            if panic {
+                assert_eq!(shared.current_backend(), Backend::Gl);
+            } else {
+                assert_eq!(shared.current_instance(), expected);
+                assert_eq!(PIPELINE_BUILDS.load(Ordering::Relaxed), 5);
+            }
+            // calloop clears the stop flag as it enters run, after this callback.
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
     #[cfg(feature = "wayland")]
     #[test]
     fn platform_retains_the_supplied_startup_token() {

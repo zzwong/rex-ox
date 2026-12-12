@@ -295,9 +295,6 @@ pub struct WgpuRenderer {
     /// Shared GPU context for device recovery coordination (unused on WASM).
     #[allow(dead_code)]
     context: Option<GpuContext>,
-    /// Compositor GPU hint for adapter selection (unused on WASM).
-    #[allow(dead_code)]
-    compositor_gpu: Option<CompositorGpuHint>,
     state: RendererState,
     surface_config: wgpu::SurfaceConfiguration,
     atlas: Arc<WgpuAtlas>,
@@ -341,7 +338,6 @@ impl WgpuRenderer {
         gpu_context: GpuContext,
         window: &W,
         config: WgpuSurfaceConfig,
-        compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self>
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
@@ -357,7 +353,7 @@ impl WgpuRenderer {
                 let (surface, context) = create_context_for_window(
                     window,
                     &config,
-                    compositor_gpu,
+                    gpu_context.compositor_gpu.get(),
                     true,
                     gpu_context.take_discovery(),
                 )?;
@@ -373,7 +369,6 @@ impl WgpuRenderer {
             surface,
             config,
             matches!(creation, RendererCreation::OnScreen),
-            compositor_gpu,
             atlas,
             creation,
         )
@@ -406,7 +401,6 @@ impl WgpuRenderer {
             surface,
             config,
             false,
-            None,
             atlas,
             RendererCreation::OnScreen,
         )
@@ -518,7 +512,6 @@ impl WgpuRenderer {
         surface: wgpu::Surface<'static>,
         config: WgpuSurfaceConfig,
         surface_configured: bool,
-        compositor_gpu: Option<CompositorGpuHint>,
         atlas: Arc<WgpuAtlas>,
         creation: RendererCreation,
     ) -> anyhow::Result<Self> {
@@ -538,7 +531,6 @@ impl WgpuRenderer {
 
         Ok(Self {
             context: gpu_context,
-            compositor_gpu,
             state: RendererState::Ready { surface, core },
             surface_config,
             atlas,
@@ -904,6 +896,8 @@ impl PipelineInputs {
         };
         #[cfg(all(test, target_os = "linux"))]
         tests::lazy_pipelines::record_build(name);
+        #[cfg(all(target_os = "linux", feature = "test-support"))]
+        crate::startup_tests::PIPELINE_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(&format!("{name}_layout")),
             bind_group_layouts: &bind_group_layouts,
@@ -2201,7 +2195,7 @@ impl WgpuRenderer {
             let (surface, new_context) = create_context_for_window(
                 window,
                 &config,
-                self.compositor_gpu,
+                gpu_context.compositor_gpu.get(),
                 false,
                 None,
             )?;
@@ -2226,7 +2220,6 @@ impl WgpuRenderer {
             surface,
             config,
             needs_new_context,
-            self.compositor_gpu,
             self.atlas.clone(),
             RendererCreation::Recovery,
         )?;
@@ -2822,7 +2815,7 @@ fn create_context_for_window<W>(
     config: &WgpuSurfaceConfig,
     compositor_gpu: Option<CompositorGpuHint>,
     allow_software: bool,
-    mut discovery: Option<crate::VulkanAdapters>,
+    mut discovery: Option<Result<crate::VulkanAdapters>>,
 ) -> Result<(wgpu::Surface<'static>, WindowContext)>
 where
     W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
@@ -2831,8 +2824,12 @@ where
     let mut software_candidates = Vec::new();
     for &backends in WgpuContext::backend_candidates() {
         let (instance, adapters, display) = match discovery.take() {
-            Some((instance, adapters)) if backends == wgpu::Backends::VULKAN => {
+            Some(Ok((instance, adapters))) if backends == wgpu::Backends::VULKAN => {
                 (instance, Some(adapters), SurfaceDisplay::Window)
+            }
+            Some(Err(error)) if backends == wgpu::Backends::VULKAN => {
+                errors.push(format!("{backends:?}: {error:#}"));
+                continue;
             }
             _ => (
                 WgpuContext::instance_with_backends(Some(Box::new(window.clone())), backends),

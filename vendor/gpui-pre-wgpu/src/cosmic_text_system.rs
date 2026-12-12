@@ -430,32 +430,8 @@ impl CosmicTextSystemState {
             "DejaVu Sans",
             "Liberation Sans",
         ];
-        use std::process::{Child, Stdio};
-
-        let fontconfig = |command, args: &[&str]| {
-            gpui_util::new_std_command(command)
-                .args(args)
-                // Escape the hyphen so Fontconfig reads it as part of the family name.
-                .arg(r"sans\-serif:lang=en")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-        };
-        let families = |child: std::io::Result<Child>| {
-            child
-                .and_then(Child::wait_with_output)
-                .ok()
-                .filter(|output| output.status.success())
-                .and_then(|output| String::from_utf8(output.stdout).ok())
-                .unwrap_or_default()
-        };
-        // The queries are independent. Start both before waiting. `fc-match --all`
-        // ranks every face, so we still need the alias expansion to filter it.
-        let ranked = fontconfig("fc-match", &["--all", "--format", "%{family[0]}\n"]);
-        let expanded = fontconfig("fc-pattern", &["-c", "--format", r"%{[]family{%{family}\n}}"]);
-        let ranked = families(ranked);
-        let expanded = families(expanded);
+        // `fc-match --all` ranks every face, so use the alias expansion to filter it.
+        let [ranked, expanded] = fontconfig::families();
         // Fontconfig ignores case and blanks in family names. Keep the original
         // spelling for fontdb, which looks up the family by its stored name.
         let family_key = |family: &str| {
@@ -1692,6 +1668,244 @@ fn has_color_glyphs(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb:
             .unwrap_or(false)
     })
     .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+mod fontconfig {
+    use std::{
+        io::{self, Read},
+        os::{fd::OwnedFd, unix::net::UnixStream},
+        process::{Child, Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    // The slower query typically takes about 14 ms. Allow slower font setups
+    // without letting a stuck helper hold up the first window indefinitely.
+    const STARTUP_BUDGET: Duration = Duration::from_millis(250);
+
+    pub(super) fn families() -> [String; 2] {
+        let query = |program: &str, args: &[&str]| {
+            let mut command = gpui_util::new_std_command(program);
+            // Escape the hyphen so Fontconfig reads it as part of the family name.
+            command.args(args).arg(r"sans\-serif:lang=en");
+            command
+        };
+        collect(
+            [
+                query("fc-match", &["--all", "--format", "%{family[0]}\n"]),
+                query(
+                    "fc-pattern",
+                    &["-c", "--format", r"%{[]family{%{family}\n}}"],
+                ),
+            ],
+            STARTUP_BUDGET,
+        )
+    }
+
+    fn collect(commands: [Command; 2], budget: Duration) -> [String; 2] {
+        let deadline = Instant::now() + budget;
+        // Reserve the last 25 ms for kill and reap. Neither a blocked exec nor
+        // a kernel wait for a dying helper should hold up the window thread.
+        let stop = deadline - Duration::from_millis(25);
+        let (send, receive) = std::sync::mpsc::channel();
+        for (index, command) in commands.into_iter().enumerate() {
+            let send = send.clone();
+            let _ = thread::Builder::new().name("Fontconfig".into()).spawn(move || {
+                let output = run(command, stop).unwrap_or_default();
+                let _ = send.send((index, output));
+            });
+        }
+        drop(send);
+        let mut results = [String::new(), String::new()];
+        while let Ok((index, output)) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            results[index] = output;
+        }
+        results
+    }
+
+    struct Helper(Child);
+
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            // An error such as ECHILD does not establish ownership of a live PID.
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    fn run(mut command: Command, stop: Instant) -> io::Result<String> {
+        // A socket lets the reader time out even if another process inherits stdout.
+        let (mut reader, writer) = UnixStream::pair()?;
+        if Instant::now() >= stop {
+            return Ok(String::new());
+        }
+        let mut helper = Helper(command
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(OwnedFd::from(writer)))
+            .stderr(Stdio::null())
+            .spawn()?);
+        drop(command); // Close our copy of the writer so EOF is observable.
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 8192];
+        while let Some(remaining) = stop.checked_duration_since(Instant::now()) {
+            reader.set_read_timeout(Some(remaining))?;
+            match reader.read(&mut chunk) {
+                // A helper can close stdout before exiting. Never wait unboundedly for status.
+                Ok(0) => match helper.0.try_wait()? {
+                    Some(status) if status.success() => return Ok(String::from_utf8(bytes).unwrap_or_default()),
+                    Some(_) => break,
+                    None => thread::sleep(Duration::from_millis(1).min(remaining)),
+                },
+                // Bound memory if a broken helper writes continuously.
+                Ok(n) if bytes.len() + n > 8 * 1024 * 1024 => break,
+                Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(String::new())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{
+            fs,
+            os::unix::fs::DirBuilderExt,
+            path::PathBuf,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        struct Scratch(PathBuf);
+
+        impl Scratch {
+            fn new() -> Self {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                loop {
+                    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+                    let path = std::env::temp_dir().join(format!(
+                        "gpui-fontconfig-{}-{index}",
+                        std::process::id(),
+                    ));
+                    match fs::DirBuilder::new().mode(0o700).create(&path) {
+                        Ok(()) => return Self(path),
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => panic!("failed to create helper directory: {error}"),
+                    }
+                }
+            }
+
+            fn command(&self, name: &str, script: &str) -> Command {
+                let mut command = Command::new("/bin/sh");
+                command
+                    .current_dir(&self.0)
+                    .arg("-c")
+                    .arg(format!("printf '%s\\n' \"$$\" > \"$0.pid\" || exit 1\n{script}"))
+                    .arg(name);
+                command
+            }
+
+            fn assert_reaped(&self, names: [&str; 2]) {
+                // Cleanup can outlast the startup budget on a busy machine.
+                // A zombie still has a /proc entry. Check before sleep exits on its own.
+                let deadline = Instant::now() + Duration::from_millis(500);
+                for name in names {
+                    let pid = fs::read_to_string(self.0.join(format!("{name}.pid"))).unwrap();
+                    let proc = PathBuf::from("/proc").join(pid.trim());
+                    while proc.try_exists().unwrap() {
+                        assert!(Instant::now() < deadline, "{name} PID {pid} was not reaped");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
+        }
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn fontconfig_drains_large_stdout_and_discards_stderr_from_both_helpers() {
+            // Neither helper can finish until its sibling writes more than a
+            // socket buffer. Starting both but draining them serially fails.
+            let script = r#"
+                printf '%1048576s' '' >&2 || exit 1
+                printf '%1048576s' '' || exit 1
+                : > "$0.ready" || exit 1
+                i=0
+                while [ ! -f "$1.ready" ]; do
+                    [ "$i" -lt 100 ] || exit 1
+                    i=$((i + 1))
+                    /bin/sleep 0.01
+                done
+                printf '%s\n' "$0"
+            "#;
+            let scratch = Scratch::new();
+            let mut ranked = scratch.command("ranked", script);
+            ranked.arg("expanded");
+            let mut expanded = scratch.command("expanded", script);
+            expanded.arg("ranked");
+            let [ranked, expanded] = collect([ranked, expanded], Duration::from_secs(5));
+            scratch.assert_reaped(["ranked", "expanded"]);
+            for (output, suffix) in [(ranked, "ranked\n"), (expanded, "expanded\n")] {
+                let padding = output.strip_suffix(suffix).expect("missing stdout suffix");
+                assert_eq!(padding.len(), 1024 * 1024);
+                assert!(padding.bytes().all(|byte| byte == b' '));
+            }
+        }
+
+        #[test]
+        fn fontconfig_timeout_keeps_successful_sibling_in_either_order() {
+            for stalled in [0, 1] {
+                let scratch = Scratch::new();
+                let names = ["ranked", "expanded"];
+                let commands = std::array::from_fn(|i| {
+                    let script = if i == stalled {
+                        // Keep the same PID, but exit on its own if the timeout is broken.
+                        "printf 'partial\\n'; exec /bin/sleep 3"
+                    } else {
+                        "printf 'family\\n'"
+                    };
+                    scratch.command(names[i], script)
+                });
+                let start = Instant::now();
+                let results = collect(commands, STARTUP_BUDGET);
+                let elapsed = start.elapsed();
+                scratch.assert_reaped(names);
+                assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+                assert_eq!(results[stalled], "");
+                assert_eq!(results[1 - stalled], "family\n");
+            }
+        }
+
+        #[test]
+        fn fontconfig_reaps_both_helpers_even_if_one_closes_stdout() {
+            let scratch = Scratch::new();
+            let commands = [
+                scratch.command("ranked", "exec /bin/sleep 3"),
+                scratch.command("expanded", "exec /bin/sleep 3 >&-"),
+            ];
+            let start = Instant::now();
+            assert_eq!(collect(commands, STARTUP_BUDGET), ["", ""]);
+            assert!(start.elapsed() < Duration::from_secs(2));
+            scratch.assert_reaped(["ranked", "expanded"]);
+        }
+
+        #[test]
+        fn fontconfig_discards_stdout_from_a_failed_helper() {
+            let scratch = Scratch::new();
+            let failed = scratch.command("failed", "printf 'not a result\\n'; exit 1");
+            let success = scratch.command("success", "printf 'family\\n'");
+            let results = collect([failed, success], Duration::from_secs(5));
+            scratch.assert_reaped(["failed", "success"]);
+            assert_eq!(results, ["", "family\n"]);
+        }
+    }
 }
 
 #[cfg(test)]

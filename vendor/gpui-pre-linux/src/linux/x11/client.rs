@@ -223,7 +223,6 @@ pub struct X11ClientState {
     pub(crate) pinch_scale: f32,
 
     pub(crate) gpu_context: GpuContext,
-    pub(crate) compositor_gpu: Option<CompositorGpuHint>,
 
     pub(crate) scale_factor: f32,
 
@@ -566,7 +565,7 @@ impl X11Connection {
         let clipboard = Clipboard::new(display).context("Failed to initialize clipboard")?;
 
         let screen = &xcb_connection.setup().roots[x_root_index];
-        let compositor_gpu = detect_compositor_gpu(&xcb_connection, screen);
+        gpu_context.set_compositor_gpu(detect_compositor_gpu(&xcb_connection, screen));
 
         let xcb_connection = Rc::new(xcb_connection);
 
@@ -598,7 +597,6 @@ impl X11Connection {
                 current_count: 0,
                 pinch_scale: 1.0,
                 gpu_context,
-                compositor_gpu,
                 scale_factor,
 
                 xkb_context,
@@ -2043,7 +2041,6 @@ impl X11Client {
         {
             state.cancel_finger_scroll_in(parent.x_window);
         }
-        let compositor_gpu = state.compositor_gpu.take();
         let supports_xinput_gestures = state.supports_xinput_gestures;
         let is_bgr = state
             .resource_database
@@ -2054,7 +2051,6 @@ impl X11Client {
             X11ClientStatePtr(Rc::downgrade(&self.0)),
             state.common.borrow().foreground_executor.clone(),
             state.gpu_context.clone(),
-            compositor_gpu,
             params,
             &xcb_connection,
             client_side_decorations_supported,

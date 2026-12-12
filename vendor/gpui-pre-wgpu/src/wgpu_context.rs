@@ -20,7 +20,9 @@ pub struct SharedGpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) current: std::cell::RefCell<Option<crate::wgpu_renderer::WindowContext>>,
     #[cfg(not(target_family = "wasm"))]
-    discovery: std::cell::Cell<Option<std::thread::JoinHandle<VulkanAdapters>>>,
+    discovery: std::cell::Cell<Option<std::io::Result<std::thread::JoinHandle<VulkanAdapters>>>>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) compositor_gpu: std::cell::Cell<Option<CompositorGpuHint>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -31,23 +33,36 @@ impl SharedGpuContext {
     /// Vulkan can load drivers without a display. EGL, adapter selection and
     /// device creation still need the actual window and compositor hint.
     pub fn discover_vulkan() -> std::rc::Rc<Self> {
-        let discovery = std::thread::Builder::new()
-            .name("Vulkan discovery".into())
-            .spawn(|| {
-                let instance = WgpuContext::instance_with_backends(None, wgpu::Backends::VULKAN);
-                let adapters = gpui::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
-                (instance, adapters)
-            })
-            .log_err();
-        std::rc::Rc::new(Self {
-            current: Default::default(),
-            discovery: discovery.into(),
+        Self::spawn_discovery(|| {
+            let instance = WgpuContext::instance_with_backends(None, wgpu::Backends::VULKAN);
+            let adapters = gpui::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+            (instance, adapters)
         })
     }
 
-    pub(crate) fn take_discovery(&self) -> Option<VulkanAdapters> {
+    fn spawn_discovery(discover: impl FnOnce() -> VulkanAdapters + Send + 'static) -> std::rc::Rc<Self> {
+        let worker = std::thread::Builder::new()
+            .name("Vulkan discovery".into())
+            .spawn(discover);
+        std::rc::Rc::new(Self {
+            discovery: Some(worker).into(),
+            ..Default::default()
+        })
+    }
+
+    pub(crate) fn take_discovery(&self) -> Option<anyhow::Result<VulkanAdapters>> {
+        // Driver calls cannot be cancelled safely. As with synchronous discovery,
+        // wait for them rather than racing GL against a detached driver thread.
         let worker = self.discovery.take()?;
-        Some(worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        Some(worker.context("starting Vulkan discovery").and_then(|worker| {
+            worker.join().map_err(|_| anyhow::anyhow!("Vulkan discovery panicked"))
+        }))
+    }
+
+    /// The hint belongs to the display connection, even when a different window
+    /// recreates the device after the original window has closed.
+    pub fn set_compositor_gpu(&self, hint: Option<CompositorGpuHint>) {
+        self.compositor_gpu.set(hint);
     }
 
     pub fn supports_dual_source_blending(&self) -> bool {
@@ -55,6 +70,45 @@ impl SharedGpuContext {
             .borrow()
             .as_ref()
             .is_some_and(|ctx| ctx.gpu.supports_dual_source_blending())
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub mod startup_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    // The private X11 test runs alone. Startup can build pipelines on multiple threads.
+    pub static PIPELINE_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        pub static LAST_HINT: std::cell::Cell<Option<CompositorGpuHint>> = const { std::cell::Cell::new(None) };
+    }
+
+    impl SharedGpuContext {
+        /// Inspect the real worker's result and control what reaches the window thread.
+        pub fn intercept_discovery(&self, panic: bool) -> wgpu::Instance {
+            let (instance, adapters) = self.take_discovery().expect("startup worker").unwrap();
+            assert!(!adapters.is_empty());
+            assert!(adapters.iter().all(|a| a.get_info().backend == wgpu::Backend::Vulkan));
+            let expected = instance.clone();
+            self.discovery.set(Some(Ok(std::thread::spawn(move || {
+                assert!(!panic, "simulated discovery panic");
+                (instance, adapters)
+            }))));
+            expected
+        }
+
+        pub fn current_instance(&self) -> wgpu::Instance {
+            self.current.borrow().as_ref().unwrap().gpu.instance.clone()
+        }
+
+        pub fn current_backend(&self) -> wgpu::Backend {
+            self.current.borrow().as_ref().unwrap().gpu.adapter.get_info().backend
+        }
+
+        pub fn clear_device(&self) {
+            self.current.take();
+        }
     }
 }
 
@@ -172,7 +226,7 @@ impl raw_window_handle::HasDisplayHandle for WebDisplaySource {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompositorGpuHint {
     pub vendor_id: u32,
     pub device_id: u32,
@@ -630,6 +684,8 @@ impl WgpuContext {
             log::info!("ZED_DEVICE_ID filter: {:#06x}", device_id);
         }
 
+        #[cfg(all(target_os = "linux", feature = "test-support"))]
+        startup_tests::LAST_HINT.set(compositor_gpu.copied());
         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
 
         // Log all available adapters (in sorted order)
@@ -883,15 +939,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn discovery_is_shared_once_without_selecting_a_device() {
-        let connection = super::SharedGpuContext::discover_vulkan();
-        let first_window = connection.clone();
-        assert!(!connection.supports_dual_source_blending());
-        let (_, adapters) = first_window.take_discovery().expect("startup discovery");
-        assert!(adapters.iter().all(|a| a.get_info().backend == wgpu::Backend::Vulkan));
-        assert!(connection.current.borrow().is_none());
+    fn failed_workers_do_not_request_synchronous_vulkan_discovery() {
+        let connection = super::SharedGpuContext::spawn_discovery(|| panic!("driver panic"));
+        assert!(connection.take_discovery().unwrap().is_err());
         assert!(connection.take_discovery().is_none());
-        assert!(super::SharedGpuContext::default().take_discovery().is_none());
+        connection.discovery.set(Some(Err(std::io::ErrorKind::WouldBlock.into())));
+        assert!(connection.take_discovery().unwrap().is_err());
     }
 
     #[test]
