@@ -385,8 +385,11 @@ impl Workspace {
 
     pub(crate) fn over_folding_toolbar(&self, p: Point<Pixels>, window: &Window) -> bool {
         let layout = self.settings.toolbar_layout;
-        if layout.has_sidebar() || self.settings.toolbar_behavior == ToolbarBehavior::AlwaysShow {
-            // These toolbars take up space outside the stage.
+        if self.is_quick_terminal()
+            || layout.has_sidebar()
+            || self.settings.toolbar_behavior == ToolbarBehavior::AlwaysShow
+        {
+            // No toolbar overlaps the stage.
             return false;
         }
         let insets = client_frame_insets(window.window_decorations());

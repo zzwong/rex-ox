@@ -100,6 +100,121 @@ async fn expect_focus(peer: &mut TestPeer, block: &str) -> Value {
 }
 
 #[::core::prelude::v1::test]
+fn quick_held_and_released_keys_cross_attachment_in_order() {
+    quick_attach_keys("quick_held_and_released_keys_cross_attachment_in_order", "shown", "original", false);
+}
+
+#[::core::prelude::v1::test]
+fn quick_reopen_pairs_releases_before_and_after_the_first_snapshot() {
+    quick_attach_keys("quick_reopen_pairs_releases_before_and_after_the_first_snapshot", "shown", "original", true);
+}
+
+#[::core::prelude::v1::test]
+fn quick_missing_original_tab_discards_keys_before_enter() {
+    quick_attach_keys("quick_missing_original_tab_discards_keys_before_enter", "shown", "replacement", false);
+}
+
+#[::core::prelude::v1::test]
+fn quick_replacement_session_with_the_same_tab_id_discards_keys() {
+    quick_attach_keys("quick_replacement_session_with_the_same_tab_id_discards_keys", "new", "original", false);
+}
+
+fn quick_attach_keys(name: &str, session: &'static str, tab: &'static str, late_snapshot: bool) {
+    with_test_workspace(module_path!(), name, move |handle, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, events, mut peer) = rt.block_on(test_control_peer());
+        handle
+            .update(cx, |ws, window, cx| {
+                quick_session::load_target(ws.endpoint())
+                    .unwrap()
+                    .remember_attached("shown", Some("original"))
+                    .unwrap();
+                ws.start_opening(Opening::QuickTerminal);
+                ws.surface.focus.focus(window, cx);
+            })
+            .unwrap();
+        key(handle, cx, "enter", 36, "press");
+        key(handle, cx, "enter", 36, "release");
+        key(handle, cx, "f5", 71, "press");
+        key(handle, cx, "f5", 71, "repeat");
+        let replaced = session != "shown" || tab != "original";
+        handle
+            .update(cx, |ws, _, cx| {
+                let pending = ws.pending_attach.as_ref().unwrap();
+                assert!(!pending.quick_keys.is_empty());
+                let id = pending.active_id().unwrap();
+                ws.rt = rt.handle().clone();
+                if late_snapshot {
+                    assert!(ws.terminals.iter().next().is_none());
+                } else {
+                    let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
+                    terminal.vt_write(b"\x1b[>11u");
+                    install_test_mirror(ws, "left", Pane::for_terminal(terminal).unwrap());
+                }
+                let view = json!({"session_id":session, "revision":1, "active_window_id":tab, "windows":[
+                    {"window_id":tab, "focused_block_id":"left", "layers":[{"kind":"tiled",
+                        "layout":{"block_id":"left"}, "blocks":[{"block_id":"left"}]}]}
+                ]});
+                let attachment = Attachment {
+                    quick: Some(quick_session::load_target(ws.endpoint()).unwrap()),
+                    connection: ctl.connection(),
+                    ctl,
+                    events,
+                    session_id: session.into(),
+                    view,
+                    sessions: vec![],
+                    seq: 0,
+                    list_at: Instant::now(),
+                    instance_id: None,
+                };
+                ws.on_msg(Msg::Attached { id, attachment, notice: None, attach_outcome: None }, cx);
+                assert_eq!(ws.main_tab_id(), Some(tab));
+                if late_snapshot {
+                    assert!(ws.terminals.get("left").is_none());
+                    let from = ws.terminals.test_follower("left");
+                    ws.on_data(from.data(DataMsg::Open { block: "left".into(), nonce: 1 }), std::convert::identity);
+                    feed_test_terminal(ws, "left", &test_terminal_snapshot(20, 3, b"\x1b[>11u"));
+                    assert!(ws.reports_key_releases("left"));
+                }
+                assert!(!ws.surface.held_terminal_keys.contains_key(&36));
+                assert_eq!(ws.surface.held_terminal_keys.contains_key(&71), !replaced);
+            })
+            .unwrap();
+        key(handle, cx, "f5", 71, "repeat");
+        key(handle, cx, "f5", 71, "release");
+        handle
+            .update(cx, |ws, _, cx| {
+                assert!(ws.surface.held_terminal_keys.is_empty());
+                // A fresh key is a fence: no buffered input may precede it on a replacement.
+                ws.send_key(rex_core::keys::RexKey::typed('z'), cx);
+            })
+            .unwrap();
+        let mut sent = Vec::new();
+        rt.block_on(async {
+            loop {
+                let rpc = request(&mut peer).await;
+                answer(&mut peer, &rpc, json!({"handled":false})).await;
+                if rpc["method"] != "client.key" {
+                    continue;
+                }
+                assert_eq!(rpc["payload"]["block_id"], "left");
+                let key = &rpc["payload"]["key"];
+                if key["text"] == "z" {
+                    break;
+                }
+                sent.push(format!("{}:{}", key["key"].as_str().unwrap(), key["action"].as_str().unwrap()));
+            }
+        });
+        if replaced {
+            assert!(sent.is_empty(), "{sent:?}");
+            assert!(handle.read(cx).unwrap().toast.as_ref().is_some_and(|t| t.text.contains("discarded")));
+        } else {
+            assert_eq!(sent, ["enter:press", "enter:release", "f5:press", "f5:repeat", "f5:repeat", "f5:release"]);
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn same_key_repress_in_another_pane_waits_for_its_release() {
     with_test_workspace(module_path!(), "same_key_repress_in_another_pane_waits_for_its_release", |ws, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

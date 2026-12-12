@@ -778,6 +778,38 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn quick_terminal_declares_search_metadata_and_dispatches_locally() {
+        let name = crate::commands::QUICK_TERMINAL_ACTION;
+        let actions = ClientActions::new();
+        let declared = actions.declared();
+        let action = declared.iter().find(|action| action["name"] == name).unwrap();
+        assert_eq!(
+            *action,
+            json!({
+                "name": name,
+                "kind": "client",
+                "title": "Toggle Quick Terminal",
+                "category": "App",
+                "keywords": "quick terminal quake dropdown drop down hotkey window global summon toggle_quick_terminal",
+            })
+        );
+        assert_eq!(actions.command(name, None), Some(Command::ToggleQuickTerminal));
+        assert_eq!(actions.name_for_shortcut(name).as_deref(), Some(name));
+        assert_eq!(actions.entry(name).unwrap().scope, crate::commands::Scope::LocalOnly);
+
+        let defaults = crate::settings::default_shortcuts();
+        let request = keymap_request(&actions, &defaults);
+        for layer in request["defaults"].as_array().unwrap() {
+            assert!(layer["bindings"].as_array().unwrap().iter().all(|binding| binding["action"] != name));
+        }
+        let mut shortcuts = defaults;
+        shortcuts.iter_mut().find(|shortcut| shortcut.id == name).unwrap().custom_keys =
+            Some(vec!["Ctrl+Alt+F12".to_owned()]);
+        let request = keymap_request(&actions, &shortcuts);
+        assert_eq!(request["overrides"][0]["bindings"], json!([{"keys": ["ctrl+alt+f12"], "action": name}]));
+    }
+
+    #[::core::prelude::v1::test]
     fn declared_repeat_actions_match_the_mac_catalog() {
         let actions = ClientActions::new();
         let declared: Vec<_> = actions
@@ -1002,6 +1034,7 @@ mod tests {
             ("client.tab.show_in_own_window", "Show Tab in Its Own Window"),
             ("client.tab.restore_to_this_window", "Restore to This Window"),
             (crate::commands::SHOW_PANE_WINDOW_ACTION, crate::commands::SHOW_PANE_WINDOW),
+            (crate::commands::QUICK_TERMINAL_ACTION, "Toggle Quick Terminal"),
         ];
         let req = keymap_request(&ClientActions::new(), &crate::settings::default_shortcuts());
         for name in ["client.notice.dismiss", "pane.view_activity"] {
@@ -1201,6 +1234,7 @@ mod tests {
             ("client.tab.show_in_own_window", Some(Command::ShowTabWindow(None))),
             ("client.tab.restore_to_this_window", Some(Command::RestoreTabWindow(None))),
             (crate::commands::SHOW_PANE_WINDOW_ACTION, Some(Command::ShowPaneWindow)),
+            (crate::commands::QUICK_TERMINAL_ACTION, Some(Command::ToggleQuickTerminal)),
         ];
         for (name, cmd) in cases {
             assert_eq!(actions.command(name, None).as_ref(), cmd.as_ref(), "{name}");
@@ -1400,6 +1434,7 @@ mod tests {
             ("client.tab.show_in_own_window", Some("client.tab.show_in_own_window")),
             ("client.tab.restore_to_this_window", Some("client.tab.restore_to_this_window")),
             (crate::commands::SHOW_PANE_WINDOW_ACTION, Some(crate::commands::SHOW_PANE_WINDOW_ACTION)),
+            (crate::commands::QUICK_TERMINAL_ACTION, Some(crate::commands::QUICK_TERMINAL_ACTION)),
         ];
         let defaults = crate::settings::default_shortcuts();
         let got: Vec<(&str, Option<String>)> = defaults

@@ -148,6 +148,35 @@ fn moved_before_submission(name: &str, command: Command, change: Move) {
 }
 
 #[test]
+fn quick_terminal_toggle_is_allowed_in_both_roles_and_requires_a_window() {
+    use crate::{actions::ClientActions, commands::QUICK_TERMINAL_ACTION, workspace::WorkspaceRole};
+
+    with_test_workspace(
+        module_path!(),
+        "quick_terminal_toggle_is_allowed_in_both_roles_and_requires_a_window",
+        |handle, cx| {
+            handle
+                .update(cx, |ws, _, cx| {
+                    let command = ClientActions::new().command(QUICK_TERMINAL_ACTION, None).unwrap();
+                    assert_eq!(command, Command::ToggleQuickTerminal);
+                    assert!(!ws.is_quick_terminal());
+                    assert!(ws.allows_quick_command(&command));
+                    let (tx, mut rx) = crate::workspace::ordered_queue::channel();
+                    ws.ordered_tx = Some(tx);
+                    ws.command(command.clone(), cx);
+                    ws.role = WorkspaceRole::Quick;
+                    assert!(ws.allows_quick_command(&command));
+                    ws.command(command, cx);
+                    assert!(rx.try_recv().is_err());
+                    assert!(ws.palette.is_none());
+                    assert!(!ws.is_switching() && !ws.has_chosen_host_switch() && !ws.has_presenter_windows());
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[test]
 fn quick_keys_and_split_address_the_painted_pane_under_peer_focus() {
     use crate::workspace::{
         WorkspaceRole,

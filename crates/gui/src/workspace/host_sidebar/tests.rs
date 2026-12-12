@@ -129,6 +129,104 @@ fn observer_receipt_records_only_the_selected_subscription_and_revokes_it_when_h
 }
 
 #[test]
+fn quick_role_retires_sidebar_observers_and_their_receipt() {
+    with_fold_workspace("quick_role_retires_sidebar_observers_and_their_receipt", |ws, window, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        ws.rt = rt.handle().clone();
+        ws.sidebar_open = true;
+        ws.sidebar_window_visible = true;
+        ws.reconcile_sidebar_hosts();
+        let (observer, _, _) = ws.receipt_observers().find(|(_, name, _)| *name == "builder").unwrap();
+        let canonical = rex_core::server::canonical_address("unix:///builder.sock");
+        assert!(ws.sidebar_host_watched(&canonical));
+        let destination = ws.receipt_destination(window.window_handle().window_id(), cx.entity_id());
+        ws.start_observer_receipt(destination, observer, cx).unwrap();
+        assert!(ws.copy_receipt().is_some());
+
+        ws.role = super::super::WorkspaceRole::Quick;
+        assert!(ws.receipt_observers().next().is_none());
+        ws.reconcile_sidebar_hosts();
+        assert!(!ws.sidebar_host_watched(&canonical));
+        assert!(ws.copy_receipt().is_none());
+        for visible in [false, true] {
+            ws.sidebar_window_visible = visible;
+            ws.reconcile_sidebar_hosts();
+            assert!(!ws.sidebar_host_watched(&canonical));
+            assert!(ws.receipt_observers().next().is_none());
+        }
+        assert!(ws.sidebar_open);
+        assert!(ws.settings.toolbar_layout.has_sidebar());
+    });
+}
+
+#[test]
+fn quick_receives_saved_sidebar_settings_without_starting_observers() {
+    use crate::{
+        settings::ToolbarLayout,
+        workspace::tests::{open_test_workspace, with_test_clipboard_workspace},
+    };
+
+    with_test_clipboard_workspace(
+        module_path!(),
+        "quick_receives_saved_sidebar_settings_without_starting_observers",
+        |ordinary, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let quick = app.update(|cx| {
+                let quick = open_test_workspace(rt.handle(), cx);
+                quick
+                    .update(cx, |ws, _, _| {
+                        ws.role = super::super::WorkspaceRole::Quick;
+                        ws.sidebar_open = true;
+                        ws.sidebar_window_visible = true;
+                    })
+                    .unwrap();
+                quick
+            });
+            for layout in [ToolbarLayout::Left, ToolbarLayout::Above, ToolbarLayout::Right] {
+                app.update(|cx| {
+                    ordinary
+                        .update(cx, |ws, window, cx| {
+                            ws.rt = rt.handle().clone();
+                            ws.sidebar_open = true;
+                            ws.sidebar_window_visible = true;
+                            ws.settings.toolbar_layout = layout;
+                            ws.settings.remote_hosts = vec![remote("builder", "unix:///builder.sock")];
+                            if layout == ToolbarLayout::Right {
+                                ws.settings.remote_hosts.push(remote("logs", "unix:///logs.sock"));
+                            }
+                            ws.reconcile_sidebar_hosts();
+                            ws.save_settings(window, cx);
+                        })
+                        .unwrap();
+                });
+                app.run_until_parked();
+                app.update(|cx| {
+                    let expected = ordinary.read(cx).unwrap().settings.clone();
+                    let canonical = rex_core::server::canonical_address("unix:///builder.sock");
+                    assert_eq!(ordinary.read(cx).unwrap().sidebar_host_watched(&canonical), layout.has_sidebar());
+                    quick
+                        .update(cx, |ws, _, _| {
+                            assert!(ws.is_quick_terminal());
+                            assert_eq!(ws.settings, expected);
+                            assert_eq!(ws.settings_base, expected);
+                            assert!(ws.sidebar_open);
+                            for visible in [false, true] {
+                                ws.sidebar_window_visible = visible;
+                                ws.reconcile_sidebar_hosts();
+                                assert!(ws.receipt_observers().next().is_none());
+                                assert!(
+                                    ws.sidebar_hosts().iter().all(|host| !ws.sidebar_host_watched(&host.canonical))
+                                );
+                            }
+                        })
+                        .unwrap();
+                });
+            }
+        },
+    );
+}
+
+#[test]
 fn fresh_selection_waits_for_an_earlier_hosts_first_list_on_reconnect() {
     check_first_inventory_reveal("fresh_selection_waits_for_an_earlier_hosts_first_list_on_reconnect", true);
 }

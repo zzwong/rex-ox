@@ -1,4 +1,4 @@
-use gpui_kit::{Bounds, Pixels, Point, Size, Window, point, px, size};
+use gpui_kit::{App, Bounds, DisplayId, Pixels, Point, Size, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::{
@@ -78,6 +78,31 @@ pub(in crate::workspace) fn drop_bounds(
     let work_area = monitor_work_area(&connection, root, monitor);
     let logical = |n| px(n as f32 / scale);
     Some(place_drop(point(logical(x), logical(y)), desired, title_inset, work_area.map(logical), sizing))
+}
+
+/// GPUI exposes an X screen as one display, so RandR must select the
+/// pointer's monitor before its panel reservations can be applied.
+pub(crate) fn pointer_work_area(cx: &App) -> Option<(DisplayId, Bounds<i32>)> {
+    let (connection, _) = x11rb::connect(None).ok()?;
+    for (index, screen) in connection.setup().roots.iter().enumerate() {
+        let pointer = connection.query_pointer(screen.root).ok()?.reply().ok()?;
+        if !pointer.same_screen {
+            continue;
+        }
+        let display_id = DisplayId::new(index as u64);
+        cx.find_display(display_id)?;
+        let monitors = connection.randr_get_monitors(screen.root, true).ok().and_then(|request| request.reply().ok());
+        let monitor = match monitors {
+            Some(reply) if !reply.monitors.is_empty() => {
+                let monitor =
+                    monitor_at(&reply.monitors, [i32::from(pointer.root_x), i32::from(pointer.root_y), 1, 1])?;
+                [i32::from(monitor.x), i32::from(monitor.y), i32::from(monitor.width), i32::from(monitor.height)]
+            }
+            _ => [0, 0, i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels)],
+        };
+        return Some((display_id, monitor_work_area(&connection, screen.root, monitor)));
+    }
+    None
 }
 
 fn monitor_work_area(
@@ -267,6 +292,24 @@ mod tests {
         assert_eq!(best_work_area(&areas, left), Some(Bounds::new(point(-850, 48), size(850, 572))));
         assert_eq!(best_work_area(&areas, right), Some(Bounds::new(point(0, 0), size(1200, 970))));
         assert_eq!(best_work_area(&areas[..4], right), None);
+    }
+
+    #[test]
+    fn pointer_selects_one_offset_monitor_before_applying_its_panels() {
+        let monitors = [
+            MonitorInfo { x: -1600, width: 1600, height: 1000, primary: true, ..Default::default() },
+            MonitorInfo { y: -900, width: 1400, height: 948, ..Default::default() },
+        ];
+        let output = monitor_at(&monitors, [0, -100, 1, 1]).unwrap();
+        assert_eq!((output.x, output.y), (0, -900));
+        let monitor = Bounds::new(
+            point(i32::from(output.x), i32::from(output.y)),
+            size(i32::from(output.width), i32::from(output.height)),
+        );
+        let areas = [(-1600_i32) as u32, 48, 1600, 952, 0, (-852_i32) as u32, 1400, 900];
+        assert_eq!(best_work_area(&areas, monitor), Some(Bounds::new(point(0, -852), size(1400, 900))));
+        assert_eq!(monitor_at(&monitors, [-1, 100, 1, 1]).map(|m| m.x), Some(-1600));
+        assert!(monitor_at(&monitors, [0, 100, 1, 1]).is_none());
     }
 
     #[test]
