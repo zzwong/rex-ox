@@ -209,7 +209,7 @@ fn closing_a_workspace_drops_its_pending_release() {
                         "fixture".into(),
                         "fixture".into(),
                         Default::default(),
-                        false,
+                        None,
                         false,
                         window,
                         cx,

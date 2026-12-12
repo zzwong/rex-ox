@@ -5,7 +5,7 @@ use rex_core::session;
 use tokio::{runtime::Handle, sync::mpsc};
 
 use super::{
-    ExactOpening, Link, Msg, Opening, Toast, Workspace, attach_failure,
+    ExactOpening, Link, Msg, Opening, Toast, Workspace, WorkspaceRole, attach_failure,
     connection_receipt::{AttemptKey, AttemptKind},
     file_transfer,
     switching::{PendingHostSwitch, SwitchIntent, same_in_flight_target},
@@ -211,7 +211,8 @@ impl Workspace {
             self.stop_all_forwards();
         }
         self.reset_sidebar_hosts();
-        if !self.pending_attach.as_ref().is_some_and(|pending| pending.transferred)
+        if self.role != WorkspaceRole::Quick
+            && !self.pending_attach.as_ref().is_some_and(|pending| pending.transferred)
             && !self.has_chosen_host_switch()
             && (removed || !self.started_via_cli_server)
             && !rex_core::server::same_server(self.endpoint(), &self.local_server)
@@ -283,6 +284,7 @@ impl Workspace {
     fn reconnect_here(&mut self, exact: Option<ExactOpening>, window: &mut Window, cx: &mut Context<Self>) {
         let Link::Disconnected { resume_session, .. } = self.status() else { return };
         let opening = match exact {
+            _ if self.role == WorkspaceRole::Quick => Opening::QuickTerminal,
             Some(exact) => Opening::Exact(exact),
             None => resume_session.clone().map_or(Opening::Pick(None), Opening::Restore),
         };
@@ -317,7 +319,10 @@ impl Workspace {
             return;
         };
         // A previously shown session may have closed while the host was paused.
-        let opening = resume_session.clone().map_or(Opening::Pick(None), Opening::Restore);
+        let opening = match self.role {
+            WorkspaceRole::Quick => Opening::QuickTerminal,
+            WorkspaceRole::Normal => resume_session.clone().map_or(Opening::Pick(None), Opening::Restore),
+        };
         self.reopen_host(opening, window, cx);
     }
 

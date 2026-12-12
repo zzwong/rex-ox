@@ -21,9 +21,9 @@ use std::{
 
 use super::connection_receipt::AttemptKey;
 use super::{
-    Attachment, Command, InitialSession, Link, Msg, Opening, Workspace,
+    Attachment, Command, InitialSession, Link, Msg, Opening, Workspace, WorkspaceRole,
     host_connection::{HOST_SWITCH_TIMEOUT, SSH_HOST_SWITCH_TIMEOUT},
-    move_tab,
+    move_tab, quick_session,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +32,9 @@ pub(super) enum RetryTarget {
     NamedSession(String),
     ExactSession(String),
     CreatedSession(String),
+    SaveQuick { id: String, generation: u64 },
+    Quick { id: String, generation: u64 },
+    Superseded,
     Unconfirmed(Unconfirmed),
 }
 
@@ -48,6 +51,9 @@ impl RetryTarget {
             Self::Original(opening) => opening.initial_session(sessions),
             Self::NamedSession(id) | Self::ExactSession(id) | Self::CreatedSession(id) => {
                 Ok(InitialSession::Attach(id))
+            }
+            Self::SaveQuick { .. } | Self::Quick { .. } | Self::Superseded => {
+                anyhow::bail!("Quick Terminal requires a current operation")
             }
             Self::Unconfirmed(_) => anyhow::bail!("the server did not confirm the request"),
         }
@@ -252,6 +258,9 @@ impl StartupFailure {
         if let RetryTarget::Unconfirmed(kind) = retry {
             return Self::unconfirmed(kind);
         }
+        if let Some(problem) = e.downcast_ref::<quick_session::SelectionError>() {
+            return Self { kind: Kind::NamedSession, detail: problem.to_string(), retry };
+        }
         let selection_problem = e.downcast_ref::<NamedSessionError>();
         let detail = match phase {
             Phase::Resolve if control::is_unanswered(e) => {
@@ -365,14 +374,20 @@ impl StartupFailure {
         (self.kind == Kind::BareHost).then_some(&self.detail)
     }
 
-    fn presentation(&self, host: &str, endpoint: &str, is_local: bool) -> Presentation {
+    fn presentation_for(&self, host: &str, endpoint: &str, is_local: bool, role: WorkspaceRole) -> Presentation {
         use Action::*;
         if matches!(self.retry, RetryTarget::Unconfirmed(Unconfirmed::Create)) {
             return Presentation {
                 title: format!("{host} did not confirm the new session."),
-                detail: self.detail.clone(),
+                detail: match role {
+                    WorkspaceRole::Normal => self.detail.clone(),
+                    WorkspaceRole::Quick => quick_session::UNCERTAIN.into(),
+                },
                 chip: "Not confirmed",
-                actions: vec![ChangeHost, EditHost],
+                actions: match role {
+                    WorkspaceRole::Normal => vec![ChangeHost, EditHost],
+                    WorkspaceRole::Quick => vec![EditHost],
+                },
                 can_edit: !is_local,
             };
         }
@@ -422,7 +437,13 @@ impl StartupFailure {
         append_paragraph(&mut detail, &self.detail);
         if matches!(self.retry, RetryTarget::Unconfirmed(_)) {
             actions = vec![ChangeHost, EditHost];
-        } else if !is_local && actions.contains(&EditHost) {
+        }
+        if role == WorkspaceRole::Quick {
+            actions.retain(|action| *action != ChangeHost);
+            if matches!(self.retry, RetryTarget::Superseded) {
+                actions.clear();
+            }
+        } else if !is_local && actions.contains(&EditHost) && !matches!(self.retry, RetryTarget::Unconfirmed(_)) {
             append_paragraph(&mut detail, "If you change the address, select the corrected host with Switch Host.");
         }
         Presentation { title, detail, chip, actions, can_edit: !is_local }
@@ -537,10 +558,22 @@ pub enum StartupNotice {
     SessionFolderFallback(String),
 }
 
+fn retire_missing_quick(target: &mut quick_session::Target, progress: &Progress) -> anyhow::Error {
+    if target.retire_pending().is_err() {
+        return quick_session::SelectionError(
+            "Could not clear the missing Quick Terminal session. Check quick-terminal.json and retry.",
+        )
+        .into();
+    }
+    progress.settled(RetryTarget::Superseded);
+    quick_session::SelectionError("The session no longer exists. Reopen Quick Terminal.").into()
+}
+
 async fn attempt_with_shell(
     server: &str,
     label: Option<&str>,
     progress: Progress,
+    role: WorkspaceRole,
     shell: StartupShell<'_>,
     attach_outcome: &mut Option<AttachOutcome>,
 ) -> Result<(Attachment, Option<StartupNotice>), Box<StartupFailure>> {
@@ -562,7 +595,7 @@ async fn attempt_with_shell(
             .await
             .map_err(|error| Box::new(StartupFailure::exact(error, retry)))?;
         return Ok((
-            Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
+            Attachment { quick: None, connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
             None,
         ));
     }
@@ -577,9 +610,38 @@ async fn attempt_with_shell(
         let list_at = Instant::now();
         let named = matches!(retry, RetryTarget::Original(Opening::Pick(Some(_))) | RetryTarget::NamedSession(_));
         phase = if named { Phase::Resolve } else { Phase::List };
-        let (sessions, seq, instance_id) = session::bootstrap_inventory(&ctl, connection, named).await?;
+        let mut quick =
+            (role == WorkspaceRole::Quick).then(|| quick_session::load_target(server)).transpose().map_err(|_| {
+                quick_session::SelectionError("Could not read or lock quick-terminal.json. Check the file and retry.")
+            })?;
+        if matches!(retry, RetryTarget::Original(Opening::QuickTerminal))
+            && quick.as_ref().is_some_and(quick_session::Target::unresolved)
+        {
+            // Only a unique match can turn an unanswered create into an exact attach retry.
+            progress.settled(RetryTarget::Unconfirmed(Unconfirmed::Create));
+        }
+        let (sessions, seq, instance_id) =
+            session::bootstrap_inventory(&ctl, connection, named || quick.is_some()).await?;
         let mut notice = None;
-        let session_id = match retry.initial_session(&sessions)? {
+        let initial = match (&mut quick, &retry) {
+            (Some(target), RetryTarget::Original(Opening::QuickTerminal)) => target.choose_target(&sessions)?,
+            (Some(target), RetryTarget::SaveQuick { id, generation }) if target.accepts_save(*generation, id) => {
+                target.created(id)?;
+                InitialSession::Attach(id)
+            }
+            (Some(target), RetryTarget::Quick { id, generation }) if target.accepts_retry(*generation) => {
+                InitialSession::Attach(id)
+            }
+            (Some(_), _) => {
+                progress.settled(RetryTarget::Superseded);
+                return Err(quick_session::SelectionError(
+                    "Another window changed the Quick Terminal session. Reopen Quick Terminal.",
+                )
+                .into());
+            }
+            (None, _) => retry.initial_session(&sessions)?,
+        };
+        let session_id = match initial {
             InitialSession::Resolve(query) => {
                 let id = unique(session::pick_launch_target(&sessions, query))?;
                 // Retry checks the same ID even if another session acquires the name.
@@ -590,10 +652,16 @@ async fn attempt_with_shell(
                 unique(session::confirm_launch_target(&ctl, connection, id, &sessions).await?)?
             }
             InitialSession::Attach(id) => {
-                if !matches!(retry, RetryTarget::CreatedSession(_)) {
-                    progress.settled(RetryTarget::ExactSession(id.to_owned()));
+                let id = id.to_owned();
+                if let Some(target) = &mut quick {
+                    progress.settled(RetryTarget::Quick { id: id.clone(), generation: target.generation() });
+                    if target.pending_id() == Some(&id) && !sessions.iter().any(|row| row.id == id) {
+                        return Err(retire_missing_quick(target, &progress));
+                    }
+                } else if !matches!(retry, RetryTarget::CreatedSession(_)) {
+                    progress.settled(RetryTarget::ExactSession(id.clone()));
                 }
-                id.to_owned()
+                id
             }
             InitialSession::Transfer { id, tab, name } => {
                 phase = Phase::Attach;
@@ -625,7 +693,18 @@ async fn attempt_with_shell(
                 let (view, warning) = result?;
                 let session_id = id.to_owned();
                 return Ok((
-                    Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
+                    Attachment {
+                        quick: None,
+                        connection,
+                        ctl,
+                        events,
+                        session_id,
+                        view,
+                        sessions,
+                        seq,
+                        list_at,
+                        instance_id,
+                    },
                     warning.map(StartupNotice::Transfer),
                 ));
             }
@@ -637,7 +716,9 @@ async fn attempt_with_shell(
                     _ => None,
                 };
                 // A command from the command line replaces Startup command.
-                let argv = launch.and_then(|launch| launch.command.as_deref()).or(shell.argv);
+                let argv = launch
+                    .and_then(|launch| launch.command.as_deref())
+                    .or(shell.argv.filter(|_| role != WorkspaceRole::Quick));
                 // The command line's folder was checked before the window opened.
                 let (cwd, fallback) = match launch.and_then(|launch| launch.cwd.clone()) {
                     Some(cwd) => (Some(cwd), None),
@@ -650,8 +731,28 @@ async fn attempt_with_shell(
                 let input = CreateSession::shell_in(name, argv, cwd.as_deref());
                 phase = Phase::Create;
                 let mut target = progress.begin(Unconfirmed::Create)?;
+                if let Some(quick) = &mut quick
+                    && quick.begin_create().is_err()
+                {
+                    progress.settled(target);
+                    return Err(quick_session::SelectionError(
+                        "Could not save quick-terminal.json. No session was created.",
+                    )
+                    .into());
+                }
                 let created = async { ctl.prepare_creation(connection)?.with(input).session_id().await }.await;
                 let result = target.created(created);
+                if let Some(quick) = &mut quick {
+                    match &result {
+                        Ok(id) => {
+                            progress.settled(RetryTarget::SaveQuick { id: id.clone(), generation: quick.generation() });
+                            quick.created(id)?;
+                            target = RetryTarget::Quick { id: id.clone(), generation: quick.generation() };
+                        }
+                        Err(error) if !session::create::is_create_unconfirmed(error) => quick.refused()?,
+                        Err(_) => {}
+                    }
+                }
                 progress.settled(target);
                 if result.as_ref().is_err_and(session::create::is_create_unconfirmed) {
                     let ctl = ctl.clone();
@@ -664,9 +765,17 @@ async fn attempt_with_shell(
             }
         };
         phase = if named { Phase::AttachNamed } else { Phase::Attach };
-        let view = session::attach_on_connection_observed(&ctl, connection, &session_id, attach_outcome).await?;
+        let view = session::attach_on_connection_observed(&ctl, connection, &session_id, attach_outcome).await;
+        if let Err(error) = &view
+            && control::rpc_error_code(error) == Some("session_not_found")
+            && let Some(target) = &mut quick
+            && target.pending_id() == Some(&session_id)
+        {
+            return Err(retire_missing_quick(target, &progress));
+        }
+        let view = view?;
         anyhow::Ok((
-            Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
+            Attachment { quick, connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
             notice,
         ))
     };
@@ -679,6 +788,7 @@ impl Workspace {
             return;
         }
         if std::mem::take(&mut self.falls_back)
+            && self.role != WorkspaceRole::Quick
             && !self.has_chosen_host_switch()
             // An empty fallback host would create a second session for this launch.
             && !matches!(failure.retry, RetryTarget::CreatedSession(_) | RetryTarget::Unconfirmed(Unconfirmed::Create))
@@ -699,6 +809,9 @@ impl Workspace {
     pub(super) fn resume_initial_attach(&mut self, target: RetryTarget, cx: &mut Context<Self>) {
         self.falls_back = false;
         match target {
+            RetryTarget::Unconfirmed(Unconfirmed::Create) if self.role == WorkspaceRole::Quick => {
+                self.start_attach(RetryTarget::Original(Opening::QuickTerminal));
+            }
             RetryTarget::Unconfirmed(kind) => self.on_initial_failure(StartupFailure::unconfirmed(kind)),
             target => self.start_attach(target),
         }
@@ -712,8 +825,11 @@ impl Workspace {
             self.first_run = false;
         }
         let (server, tx, label) = (self.endpoint().to_owned(), self.msg_tx.clone(), self.settings.client_label.clone());
-        let argv = self.startup_argv(&server);
-        let folder = self.new_session_folder(&server);
+        let role = self.role;
+        let (argv, folder) = match role {
+            WorkspaceRole::Normal => (self.startup_argv(&server), self.new_session_folder(&server)),
+            WorkspaceRole::Quick => (None, None),
+        };
         let mut pending = PendingAttach::new(retry);
         let (id, progress) = (pending.id, pending.progress.clone());
         self.connection_receipt.start_attempt(AttemptKey::Startup(id));
@@ -721,7 +837,7 @@ impl Workspace {
             let label = (!label.trim().is_empty()).then_some(label.trim());
             let mut attach_outcome = None;
             let shell = StartupShell { argv: argv.as_deref(), folder: folder.as_deref() };
-            let msg = match attempt_with_shell(&server, label, progress, shell, &mut attach_outcome).await {
+            let msg = match attempt_with_shell(&server, label, progress, role, shell, &mut attach_outcome).await {
                 Ok((attachment, notice)) => Msg::Attached { id, attachment, notice, attach_outcome },
                 Err(failure) => Msg::Failed { id, failure: *failure, attach_outcome },
             };
@@ -734,7 +850,7 @@ impl Workspace {
 
     fn claim_startup_retry(&mut self) -> Option<RetryTarget> {
         let Link::StartupFailed(failure) = self.status() else { return None };
-        if matches!(failure.retry, RetryTarget::Unconfirmed(_)) {
+        if matches!(failure.retry, RetryTarget::Unconfirmed(_) | RetryTarget::Superseded) {
             return None;
         }
         let retry = failure.retry.clone();
@@ -800,7 +916,7 @@ impl Workspace {
         let Link::StartupFailed(failure) = self.status() else { return None };
         let is_local = rex_core::server::same_server(self.endpoint(), &self.local_server);
         let host = self.startup_host_name();
-        Some(failure.presentation(&host, self.endpoint(), is_local))
+        Some(failure.presentation_for(&host, self.endpoint(), is_local, self.role))
     }
 
     pub(crate) fn startup_host_name(&self) -> String {
