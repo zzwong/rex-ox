@@ -35,7 +35,7 @@ impl Trigger {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Hidden,
-    Opening,
+    Opening { source: Option<WindowId> },
     Shown { active: bool },
     Closing,
 }
@@ -117,8 +117,8 @@ fn lock_profile(profile: &Path) -> Result<File> {
 pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
     let controller = cx.global_mut::<Controller>();
     match controller.phase {
-        Phase::Opening | Phase::Closing => return false,
-        Phase::Hidden => controller.phase = Phase::Opening,
+        Phase::Opening { .. } | Phase::Closing => return false,
+        Phase::Hidden => controller.phase = Phase::Opening { source: trigger.source.map(|handle| handle.window_id()) },
         Phase::Shown { .. } => {}
     }
     controller.generation += 1;
@@ -142,6 +142,14 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
         });
     });
     true
+}
+
+/// The source may still have keyboard focus while the host is being checked.
+/// Don't deliver early typing to that pane or replay it on an unconfirmed host.
+pub(crate) fn opening_from(window: &Window, cx: &App) -> bool {
+    cx.try_global::<Controller>().is_some_and(|controller| {
+        matches!(controller.phase, Phase::Opening { source: Some(id) } if id == window.window_handle().window_id())
+    })
 }
 
 #[derive(PartialEq)]
@@ -460,6 +468,41 @@ mod preference_tests {
                 let quick = app.update(|cx| cx.global::<Controller>().handle().unwrap());
                 assert_fallback(main, quick, false, app);
             }
+        });
+    }
+
+    #[test]
+    fn keys_during_a_probe_do_not_reach_the_source_terminal() {
+        use futures::StreamExt;
+        use gpui_kit::{EntityInputHandler, KeyDownEvent, Keystroke};
+
+        fixture("keys_during_a_probe_do_not_reach_the_source_terminal", |main, app| {
+            select_remote();
+            Settings::update_committed(|s| s.remote_hosts[0].address = "unix:///fixture/b.sock".into()).unwrap();
+            let (rt, mut peer) = app.update(|cx| main.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap());
+            // Leave the controller runtime parked so that the probe cannot finish.
+            press(main, app);
+            app.update(|cx| {
+                main.update(cx, |ws, window, cx| {
+                    ws.on_key_down(
+                        &KeyDownEvent {
+                            keystroke: Keystroke::parse("enter").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    ws.replace_text_in_range(None, "a", window, cx);
+                    for back in [false, true] {
+                        ws.tab_key(back, None, window, cx);
+                    }
+                })
+                .unwrap();
+            });
+            rt.block_on(async {
+                assert!(tokio::time::timeout(Duration::from_millis(100), peer.next()).await.is_err());
+            });
         });
     }
 

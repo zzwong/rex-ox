@@ -395,7 +395,9 @@ configured remote host. Each host has its own session. Changing **Host**
 applies the next time you open the window. If the selected host is offline,
 paused, or disconnected when you open Quick Terminal, the window opens on
 **This Computer** without a notice. A slow host can also fall back if it
-doesn't answer the connection check within 300 ms.
+doesn't answer the connection check within 300 ms. Wait for the window to
+appear before typing. The terminal you opened it from ignores keys during
+the check.
 
 If the saved host was removed, matches more than one entry, now belongs to
 a different home server, or uses a relative Unix socket path, Quick Terminal
