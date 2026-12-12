@@ -6,6 +6,10 @@ development before that launch.
 
 ## [Unreleased]
 
+### Changed
+
+- `rex-gui` opens the first window faster on Linux by looking for Vulkan adapters while it loads fonts. On X11, it also skips building graphics pipelines for an unused opaque background.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added
