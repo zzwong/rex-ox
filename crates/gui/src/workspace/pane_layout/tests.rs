@@ -119,6 +119,89 @@ fn the_main_stage_removes_only_the_lent_float() {
 }
 
 #[test]
+fn quick_tab_survives_peer_focus_and_only_an_admitted_removal_replaces_it() {
+    use crate::workspace::{WorkspaceRole, presenter_window::Transition, quick_session, tests::bootstrap_test_display};
+
+    with_test_workspace(
+        module_path!(),
+        "quick_tab_survives_peer_focus_and_only_an_admitted_removal_replaces_it",
+        |handle, cx| {
+            handle
+                .update(cx, |ws, _, cx| {
+                    bootstrap_test_display(ws, "fixture", 1);
+                    ws.role = WorkspaceRole::Quick;
+                    ws.quick_generation = Some(
+                        quick_session::load_target(ws.endpoint()).unwrap().remember_attached("fixture", None).unwrap(),
+                    );
+                    ws.on_view(view());
+                    let mut peer = view();
+                    peer["revision"] = json!(3);
+                    peer["active_window_id"] = json!("other");
+                    ws.on_view(peer);
+                    ws.presenters_transition(Transition::AcceptedBack { continuous: false }, cx);
+                    assert!(!ws.has_presenter_windows());
+                    assert_eq!(ws.snapshot().active_window_id(), Some("other"));
+                    assert!(ws.offers_stage_size("left") && ws.offers_stage_size("right"));
+                    assert!(!ws.offers_stage_size("other-pane"));
+                    for id in ["left", "right", "other-pane"] {
+                        ws.terminals.install_sized_fixture(id, ready_pane(), (20, 4));
+                    }
+                })
+                .unwrap();
+            draw(handle, cx);
+            handle
+                .update(cx, |ws, _, _| {
+                    assert_eq!(ws.surface.stage_window.as_deref(), Some("main"));
+                    assert!(ws.surface.painted_grids.contains_key("left"));
+                    assert!(ws.surface.painted_grids.contains_key("right"));
+                    assert!(!ws.surface.painted_grids.contains_key("other-pane"));
+                    let saved = || quick_session::load_target("activity-test").unwrap().saved_tab("fixture");
+                    assert_eq!(saved().as_deref(), Some("main"));
+                    let mut removed = view();
+                    removed["windows"].as_array_mut().unwrap().remove(0);
+                    removed["active_window_id"] = json!("other");
+                    removed["revision"] = json!(2);
+                    assert!(!ws.apply_view(removed.clone()));
+                    assert_eq!(ws.main_tab_id(), Some("main"));
+                    assert_eq!(saved().as_deref(), Some("main"));
+                    removed["revision"] = json!(4);
+                    ws.on_view(removed);
+                    let mut returned = view();
+                    returned["revision"] = json!(5);
+                    ws.on_view(returned);
+                    assert_eq!(ws.main_tab_id(), Some("other"));
+                    assert_eq!(saved().as_deref(), Some("other"));
+                    assert!(!ws.offers_stage_size("left") && ws.offers_stage_size("other-pane"));
+                    ws.on_view(json!({"session_id":"fixture","revision":6,"windows":[]}));
+                    assert!(ws.shows_empty_session());
+                    assert_eq!(ws.main_tab_id(), None);
+                    assert_eq!(saved(), None);
+                    assert!(!ws.offers_stage_size("other-pane"));
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[test]
+fn ordinary_stage_follows_a_peers_active_tab() {
+    with_test_workspace(module_path!(), "ordinary_stage_follows_a_peers_active_tab", |handle, cx| {
+        handle
+            .update(cx, |ws, _, _| {
+                ws.on_view(view());
+                let mut peer = view();
+                peer["revision"] = json!(2);
+                peer["active_window_id"] = json!("other");
+                ws.on_view(peer);
+                assert_eq!(ws.main_tab_id(), Some("other"));
+                assert!(ws.offers_stage_size("other-pane"));
+                assert!(!ws.offers_stage_size("left"));
+            })
+            .unwrap();
+    });
+}
+
+#[test]
 fn local_main_tab_choice_changes_size_authority_before_server_focus() {
     with_test_workspace(
         module_path!(),

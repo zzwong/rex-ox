@@ -16,6 +16,20 @@ use crate::{
     workspace::PathBrowserConnection,
 };
 
+impl Workspace {
+    pub(crate) fn assert_quick_palette(&mut self) {
+        for mode in [Mode::Sessions, Mode::Anything, Mode::MoveToTab("left".into()), Mode::AddHost] {
+            assert!(self.page(&mode, None).is_none());
+        }
+        let (items, _, _) = self.page(&Mode::Commands, None).unwrap();
+        assert!(items.iter().any(|row| row.action == Action::Run(Command::SplitRight)));
+        for row in items {
+            assert!(matches!(&row.action, Action::Run(cmd) if self.allows_quick_command(cmd)), "{}", row.title);
+            assert!(!matches!(row.title.as_str(), "New Tab" | "Move Pane to New Tab" | "Change Session…"));
+        }
+    }
+}
+
 #[::core::prelude::v1::test]
 fn a_queued_tab_layout_row_keeps_its_named_orientation() {
     use crate::settings::ToolbarLayout::{Left, Right};
@@ -231,7 +245,7 @@ fn releasing_over_paste_after_leaving_insert_path_sends_nothing() {
                         narrowed: None,
                         host: None,
                         session: "fixture".into(),
-                        connection: PathBrowserConnection { generation: 1, incarnation: 1 },
+                        connection: PathBrowserConnection { generation: 1, incarnation: 1, quick_tab: None },
                         bound: None,
                         picked: Default::default(),
                         listing: Some(dirs::Listing {

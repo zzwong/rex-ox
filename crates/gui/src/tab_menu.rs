@@ -409,6 +409,9 @@ impl Workspace {
     }
 
     pub(crate) fn tab_for_transfer(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
+        if self.is_quick_terminal() {
+            return Err(TabMoveUnavailable::NoTab);
+        }
         transfer_tab(
             self.current_control_revision(),
             self.shown_id(),
@@ -511,6 +514,9 @@ impl Workspace {
         cx: &mut Context<Self>,
         from_activity: bool,
     ) {
+        if self.is_quick_terminal() {
+            return;
+        }
         self.with_palette_focus_change(window, cx, |ws, window, cx| {
             ws.activate_tab_menu(host, session, window_id, place, position, window, cx, from_activity);
         });

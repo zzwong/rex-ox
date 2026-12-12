@@ -622,7 +622,7 @@ fn changing_download_directory_replaces_the_selection_for_enter_and_ctrl_enter()
         asked: Some(dirs::ListQuery::new("~/", "")),
         host: None,
         session: "fixture".into(),
-        connection: PathBrowserConnection { generation: 1, incarnation: 1 },
+        connection: PathBrowserConnection { generation: 1, incarnation: 1, quick_tab: None },
         bound: None,
         picked: Default::default(),
     };

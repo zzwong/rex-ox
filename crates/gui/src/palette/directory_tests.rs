@@ -358,9 +358,60 @@ fn go_to_directory_rejects_idle_reply_after_reconnect() {
     check_confirmation("go_to_directory_rejects_idle_reply_after_reconnect", Reply::Reconnect);
 }
 
+fn pin_browser_pane(ws: &mut Workspace) {
+    let mut view = focused_pane_view("com.superlogical.terminal.shell");
+    view["windows"][0]["layers"][0]["layout"] = json!({"block_id":"b1"});
+    crate::workspace::tests::show_test_snapshot(ws, view);
+    crate::workspace::tests::pin_test_quick_tab(ws);
+}
+
+fn move_browser_pane(ws: &mut Workspace) {
+    let mut view = ws.snapshot().raw().clone();
+    let mut other = view["windows"][0].clone();
+    other["window_id"] = json!("peer");
+    view["windows"][0]["focused_block_id"] = json!("b2");
+    view["windows"][0]["layers"][0]["blocks"][0]["block_id"] = json!("b2");
+    view["windows"][0]["layers"][0]["layout"] = json!({"block_id":"b2"});
+    view["windows"].as_array_mut().unwrap().push(other);
+    crate::workspace::tests::show_test_snapshot(ws, view);
+    assert!(ws.is_terminal_block("b1"));
+    assert_eq!(ws.main_focused_block(), Some("b2"));
+}
+
+#[::core::prelude::v1::test]
+fn quick_insert_path_rechecks_the_pane_after_picker_confirmation() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "quick_insert_path_rechecks_the_pane_after_picker_confirmation",
+        |handle, app| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |ws, window, cx| {
+                        let (_rt, _peer) = install_test_terminal_peer(ws);
+                        tests::install_fixture_term(ws);
+                        pin_browser_pane(ws);
+                        tests::open_fixture_browser(ws, Purpose::Insert, "review's notes.txt", window, cx);
+                        ws.palette_enter_at(true, false, Instant::now(), window, cx);
+                        assert!(ws.pending_action.is_some());
+                        move_browser_pane(ws);
+                        ws.run_pending(window, cx);
+                        assert!(ws.test_writes.borrow().is_empty());
+                    })
+                    .unwrap()
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn quick_go_to_directory_rechecks_the_pane_after_process_lookup() {
+    check_confirmation("quick_go_to_directory_rechecks_the_pane_after_process_lookup", Reply::Moved);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reply {
     Idle,
+    Moved,
     Busy,
     MissingPid,
     Reconnect,
@@ -374,6 +425,9 @@ fn check_confirmation(name: &str, reply: Reply) {
                     let (rt, listener, peer) = install_test_terminal_peer_with_report(ws, |err| panic!("{err}"));
                     let ctl = ws.installed_control().unwrap().clone();
                     tests::install_fixture_term(ws);
+                    if reply == Reply::Moved {
+                        pin_browser_pane(ws);
+                    }
                     tests::open_fixture_browser(ws, Purpose::Go, "src", window, cx);
                     ws.palette_enter_at(true, false, Instant::now(), window, cx);
                     ws.run_pending(window, cx);
@@ -393,11 +447,14 @@ fn check_confirmation(name: &str, reply: Reply) {
         if reply != Reply::Reconnect {
             type_key(app);
         }
+        if reply == Reply::Moved {
+            app.update(|cx| workspace.update(cx, |ws, _, _| move_browser_pane(ws)).unwrap());
+        }
         rt.block_on(async {
             let payload = match reply {
                 Reply::Busy => json!({"child":{"pid":1}, "foreground":{"pid":2}}),
                 Reply::MissingPid => json!({"child":{"pid":1}}),
-                Reply::Idle | Reply::Reconnect => json!({"child":{"pid":1}, "foreground":{"pid":1}}),
+                Reply::Idle | Reply::Reconnect | Reply::Moved => json!({"child":{"pid":1}, "foreground":{"pid":1}}),
             };
             respond(&mut peer, &process, payload).await;
         });
