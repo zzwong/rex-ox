@@ -64,7 +64,7 @@ pub struct Surface {
     pub(crate) float_shelf: crate::float_shelf::FloatShelf,
     pub(crate) tiled_drop_presentation: tiled_drag::Presentation,
     pub(super) drag_previews: drag_geometry::Previews,
-    pub(super) window_resize_sample: Option<window_resize::WindowSample>,
+    pub(super) window_resizes: window_resize::WindowResizes,
     pub(super) drop_size_hold: Option<DropSizeHold>,
 
     // Painted state
@@ -228,7 +228,7 @@ impl Surface {
             cursor_blink_armed: None,
             stage_area: Bounds::default(),
             stage_frame: None,
-            window_resize_sample: None,
+            window_resizes: Default::default(),
             drop_size_hold: None,
             stage_zoom: None,
             copy: None,

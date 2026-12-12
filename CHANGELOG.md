@@ -10,6 +10,10 @@ development before that launch.
 
 - **Toggle Quick Terminal** opens a floating window on the listed `quick-terminal` session. Its programs and split panes survive closing the window.
 
+### Changed
+
+- Terminal programs redraw sooner after you resize a window in Rex Ox. During a drag, Rex Ox groups further size changes until you pause.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added

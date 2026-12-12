@@ -250,6 +250,25 @@ impl Workspace {
             && self.terminals.has_unsized_mirror(block)
     }
 
+    pub(crate) fn can_lead_stage_size(&self, block: &str) -> bool {
+        let Some((false, Some(location))) = self.terminals.size_offer(block, self.surface.key) else { return false };
+        let pane = self
+            .snapshot()
+            .block_at(location)
+            .filter(|pane| pane.id() == Some(block) && session::is_terminal(pane.raw()));
+        let Some(owner) = pane.and_then(|pane| pane.owner()) else { return false };
+        let connection = self.last_direct_epoch();
+        self.terminals.has_ready_sized_mirror(block)
+            && self.can_send_stage_size(connection)
+            && self.installed_control().and_then(|ctl| ctl.client_on_connection(connection)).as_deref() == Some(owner)
+    }
+
+    fn can_send_stage_size(&self, connection: u64) -> bool {
+        self.current_control(connection)
+            && !self.was_destroyed()
+            && !self.announced_after(self.shown_id(), self.view_floor())
+    }
+
     /// Asks the server for a block's size immediately (when `immediate` is set)
     /// or once the size has held still for `RESIZE_SETTLE`.
     pub fn want_size(
@@ -319,8 +338,7 @@ impl Workspace {
             SizeDecision::Send => {}
         }
         let session = self.displayed.shown_id();
-        if !self.current_control(connection) || self.was_destroyed() || self.announced_after(session, self.view_floor())
-        {
+        if !self.can_send_stage_size(connection) {
             return;
         }
         let Some(ctl) = self.installed_control().cloned() else { return };

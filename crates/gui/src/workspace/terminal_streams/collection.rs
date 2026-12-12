@@ -22,8 +22,7 @@ use crate::{
     workspace::{SurfaceKey, connection_receipt::StreamBinding},
 };
 
-/// A size must hold this long so a pane that animates or a window being
-/// dragged larger reflows once.
+/// Quiet interval for grouping resize offers during a drag or animation.
 pub(in crate::workspace) const RESIZE_SETTLE: Duration = Duration::from_millis(90);
 
 #[derive(Debug, PartialEq, Eq)]

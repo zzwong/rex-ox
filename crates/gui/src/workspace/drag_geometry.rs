@@ -78,7 +78,11 @@ impl Workspace {
     pub(crate) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
         if self.surface.stage_frame.as_ref().is_some_and(|frame| *frame != StageFrame::of(window)) {
             self.surface.stage_frame = None;
-            return self.cancel_tiled_drag() | self.cancel_geometry_capture();
+            let cancelled = self.cancel_tiled_drag() | self.cancel_geometry_capture();
+            if cancelled {
+                self.suppress_leading_window_resize(window);
+            }
+            return cancelled;
         }
         false
     }

@@ -145,6 +145,7 @@ mod transfer_tab;
 mod undo_close;
 pub use undo_close::UndoOutcome;
 mod window_resize;
+pub(crate) use window_resize::WindowResize;
 pub(crate) mod window_state;
 pub(crate) use move_tab::{last_window_quits, pending_ssh_tunnels, quit_if_idle};
 use ordered_queue::{Ordered, OrderedTx, focus_target_gone, run_ordered};
@@ -1197,6 +1198,7 @@ impl Workspace {
             if !ws.is_quick_terminal() {
                 window_state::observe(window, cx, false);
             }
+            ws.observe_window_viewport(window, cx);
             if ws.geometry_bounds_changed(window) {
                 cx.notify();
             }
