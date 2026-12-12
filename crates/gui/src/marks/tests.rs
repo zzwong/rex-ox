@@ -64,6 +64,18 @@ fn btop_uses_root_dimensions_without_a_view_box() {
 }
 
 #[::core::prelude::v1::test]
+fn buck2_colour_svg_has_no_export_metadata() {
+    let art = spec(Program::Buck2).colour.as_ref().unwrap();
+    let xml = roxmltree::Document::parse(std::str::from_utf8(art.bytes).unwrap()).unwrap();
+    for attr in xml.root().descendants().flat_map(|node| node.attributes()) {
+        assert!(
+            !matches!(attr.name(), "export-filename" | "export-xdpi" | "export-ydpi"),
+            "Buck2 colour SVG contains forbidden export metadata"
+        );
+    }
+}
+
+#[::core::prelude::v1::test]
 fn tilt_paths_inherit_no_fill_from_the_root() {
     let art = spec(Program::Tilt).colour.as_ref().unwrap();
     let tree = parse(art.bytes, false).unwrap();

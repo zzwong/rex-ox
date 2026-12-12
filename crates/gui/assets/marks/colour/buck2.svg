@@ -323,16 +323,10 @@
        style="fill:none;stroke:none;stroke-width:0.264583px;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1"
        d="M 43.873279,79.123084 V 161.20872 L 123.94379,219.49747 204.0169,160.1073 V 58.767651 l -66.50632,-42.54386 c 0.75653,60.126332 -49.315872,89.964359 -93.637301,62.899293 z"
        id="path1463"
-       sodipodi:nodetypes="ccccccc"
-       inkscape:export-filename="/Users/ndmitchell/fbsource/fbcode/hornfish/icon.png"
-       inkscape:export-xdpi="119.59731"
-       inkscape:export-ydpi="119.59731" />
+       sodipodi:nodetypes="ccccccc" />
     <g
        id="g240"
-       transform="matrix(0.236743,0,0,-0.26230554,-112.79803,401.06143)"
-       inkscape:export-filename="/Users/ndmitchell/fbsource/fbcode/hornfish/icon.png"
-       inkscape:export-xdpi="119.59731"
-       inkscape:export-ydpi="119.59731">
+       transform="matrix(0.236743,0,0,-0.26230554,-112.79803,401.06143)">
       <g
          id="g242">
         <path
@@ -344,10 +338,7 @@
     </g>
     <g
        id="g260"
-       transform="matrix(0.236743,0,0,-0.26230554,-112.79803,401.06143)"
-       inkscape:export-filename="/Users/ndmitchell/fbsource/fbcode/hornfish/icon.png"
-       inkscape:export-xdpi="119.59731"
-       inkscape:export-ydpi="119.59731">
+       transform="matrix(0.236743,0,0,-0.26230554,-112.79803,401.06143)">
       <g
          id="g262">
         <path
@@ -359,10 +350,7 @@
     </g>
     <g
        id="g272"
-       transform="matrix(0.236743,0,0,-0.26230554,-112.79803,401.06143)"
-       inkscape:export-filename="/Users/ndmitchell/fbsource/fbcode/hornfish/icon.png"
-       inkscape:export-xdpi="119.59731"
-       inkscape:export-ydpi="119.59731">
+       transform="matrix(0.236743,0,0,-0.26230554,-112.79803,401.06143)">
       <g
          id="g274">
         <g
