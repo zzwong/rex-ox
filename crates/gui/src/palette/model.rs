@@ -602,10 +602,6 @@ impl SessionStep {
                 entries.pop();
             }
         }
-        if !query.trim().is_empty() && entries.iter().any(|e| matches!(e, PickerEntry::Session { offline: false, .. }))
-        {
-            entries.retain(|e| !matches!(e, PickerEntry::Create { .. }));
-        }
         Self { query: query.to_owned(), entries, selection_lost: false }
     }
 
@@ -695,6 +691,9 @@ pub(super) struct Field<'a> {
     pub(super) depth: usize,
     /// A root search rather than a standalone prompt or form.
     pub(super) root_search: bool,
+    /// The session list, whose Escape clears a typed filter before it backs
+    /// out or closes, as the session picker popover's does.
+    pub(super) session_picker: bool,
     pub(super) browsing: bool,
     pub(super) query: &'a str,
     /// The caret is after the last character, with nothing selected.
@@ -723,6 +722,7 @@ pub(super) fn key_role(key: &str, ctrl: bool, f: &Field) -> Option<Role> {
     // is editing the path.
     let at_dir_end = f.browsing && !ctrl && f.at_end && nothing_narrowed && !f.query.is_empty();
     match key {
+        "escape" if f.session_picker && !f.query.is_empty() => Some(Role::Clear),
         "escape" if f.depth > 0 => Some(Role::Back),
         "escape" if f.root_search && !f.query.is_empty() => Some(Role::Clear),
         "escape" => Some(Role::Close),

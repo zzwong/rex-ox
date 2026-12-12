@@ -27,7 +27,8 @@ fn grouped_and_filtered_offline_rows_keep_their_number_and_arrow_selection() {
         let mut shortcuts = SessionShortcuts::default();
         let rows = build_entries(&hosts, query);
         if !query.is_empty() {
-            assert_eq!(first_selection(&rows, query), resolve_selection(&rows, &builder));
+            // The top match is highlighted, not the exact name below it.
+            assert_eq!(first_selection(&rows, query), Some(1));
         }
         shortcuts.note_drawn(shortcut_bindings(&rows));
         shortcuts.advance_frame();
@@ -46,8 +47,7 @@ fn grouped_and_filtered_offline_rows_keep_their_number_and_arrow_selection() {
         assert_eq!(step_selection(&rows, Some(local), 1, false), Some(remote));
         assert!(resolve_selection(&rows, &SelectionKey::RetryHost("builder".into())).is_some());
         if !query.is_empty() {
-            // The exact cached hit scores highest, but the best live hit is the default.
-            assert_eq!(first_selection(&rows, query), Some(other));
+            assert_eq!(first_selection(&rows, query), Some(local));
         }
 
         shortcuts.note_drawn(shortcut_bindings(&rows));
@@ -108,7 +108,7 @@ fn key_dispatch_waits_for_a_frame_when_a_probe_changes_a_digit() {
 }
 
 #[::core::prelude::v1::test]
-fn shortcuts_follow_session_order_across_groups_and_filtered_ranking() {
+fn shortcuts_follow_session_order_across_groups_and_filtered() {
     let local = [entry("1", "my deploy pipeline"), entry("2", "docs")];
     let remote = [entry("3", "my deploy release"), entry("4", "deploy"), entry("5", "Deploy"), entry("6", "frontend")];
     let hosts = [
@@ -131,14 +131,14 @@ fn shortcuts_follow_session_order_across_groups_and_filtered_ranking() {
             "== This Computer ==",
             "my deploy pipeline",
             "== Studio ==",
+            "my deploy release",
             "deploy",
             "Deploy",
-            "my deploy release",
             "---",
             "New Session"
         ]
     );
-    assert_eq!(first_selection(&filtered, "deploy"), Some(3));
+    assert_eq!(first_selection(&filtered, "deploy"), Some(1));
     let mut key = Keystroke { key: "1".into(), key_char: None, modifiers: SESSION_MODIFIERS };
     let mut shortcuts = SessionShortcuts::default();
     assert_eq!(session_shortcut_hint(&key.key), "Ctrl+1");

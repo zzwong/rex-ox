@@ -1,8 +1,8 @@
-use std::{cmp::Reverse, collections::HashSet};
+use std::collections::HashSet;
 
 use rex_core::{control::ProbeError, session::SessionEntry};
 
-use crate::{fuzzy, icons::IconName, popover::SEPARATOR_H};
+use crate::{icons::IconName, popover::SEPARATOR_H};
 
 use super::{HEADER_H, HostSessionCache, HostSessions, ROW_H};
 
@@ -109,7 +109,6 @@ pub enum Entry {
         id: String,
         label: String,
         current: bool,
-        score: i32,
         label_matches: Vec<usize>,
     },
     RetryHost {
@@ -123,7 +122,6 @@ pub enum Entry {
         host_canonical: String,
         host_address: String,
         host_name: String,
-        show_host: bool,
     },
     Create {
         host_canonical: String,
@@ -188,40 +186,30 @@ impl Entry {
     }
 }
 
-/// Scores `query` against `session_label` and `host_name` (direct label, host
-/// name, `"{host} {label}"`, and `"{label} {host}"`). Returns `(score, label_positions)`.
-pub fn match_session(query: &str, session_label: &str, host_name: &str) -> Option<(i32, Vec<usize>)> {
-    let q = query.trim();
+/// Where `query` first appears in `session_label`, ignoring case, as the
+/// label's character positions. Host names never match: a host's sessions
+/// are listed under it, so a match on its name would keep every one of them.
+pub fn match_session(query: &str, session_label: &str) -> Option<Vec<usize>> {
+    let q: Vec<char> = lowercase(query.trim()).map(|(c, _)| c).collect();
     if q.is_empty() {
-        return Some((0, Vec::new()));
+        return Some(Vec::new());
     }
-    let mut best: Option<(i32, Vec<usize>)> = None;
-    let mut consider = |score, label_positions| {
-        if best.as_ref().is_none_or(|(b, _)| score > *b) {
-            best = Some((score, label_positions));
-        }
-    };
+    let label: Vec<(char, usize)> = lowercase(session_label).collect();
+    let start = label.windows(q.len()).position(|w| w.iter().map(|(c, _)| c).eq(&q))?;
+    let mut positions: Vec<usize> = label[start..start + q.len()].iter().map(|&(_, i)| i).collect();
+    positions.dedup();
+    Some(positions)
+}
 
-    if let Some(m) = fuzzy::score(q, session_label) {
-        // Direct session-title matches win over host-only or cross-boundary hits.
-        consider(m.score + 20, m.positions);
-    }
-    if !host_name.is_empty() {
-        if let Some(m) = fuzzy::score(q, host_name) {
-            consider(m.score, Vec::new());
-        }
-        let host_first = format!("{host_name} {session_label}");
-        if let Some(m) = fuzzy::score(q, &host_first) {
-            let s_offset = host_name.chars().count() + 1;
-            consider(m.score + 10, m.positions.into_iter().filter_map(|p| p.checked_sub(s_offset)).collect());
-        }
-        let session_first = format!("{session_label} {host_name}");
-        if let Some(m) = fuzzy::score(q, &session_first) {
-            let s_chars = session_label.chars().count();
-            consider(m.score + 10, m.positions.into_iter().filter(|&p| p < s_chars).collect());
-        }
-    }
-    best
+/// Each character's lowercase form, which can be more than one character,
+/// paired with the position of the character it came from, so a match
+/// highlights the characters the user sees.
+fn lowercase(s: &str) -> impl Iterator<Item = (char, usize)> + '_ {
+    s.chars().enumerate().flat_map(|(i, c)| c.to_lowercase().map(move |l| (l, i)))
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    lowercase(a).map(|(c, _)| c).eq(lowercase(b).map(|(c, _)| c))
 }
 
 fn display_label(s: &SessionEntry) -> String {
@@ -265,18 +253,14 @@ fn strip_host_prefix<'a>(q: &'a str, host_name: &str) -> Option<&'a str> {
     }
     let rest_start = iter.next().map_or(q.len(), |(idx, _)| idx);
     let rest = &q[rest_start..];
-    let after_sep = rest
-        .strip_prefix(": ")
-        .or_else(|| rest.strip_prefix(':'))
-        .or_else(|| rest.strip_prefix('/'))
-        .or_else(|| rest.strip_prefix(' '))?;
-    let name = after_sep.trim();
+    let name = rest.strip_prefix(':')?.trim();
     (!name.is_empty()).then_some(name)
 }
 
-/// Parses explicit cross-host create syntax (`"<name> on <host>"` or
-/// `"<host> <name>"`, `"<host>: <name>"`, `"<host>/<name>"`) against
-/// loaded hosts. Returns `(host_index, session_name)`.
+/// Parses explicit cross-host create syntax, `"<name> on <host>"` or
+/// `"<host>: <name>"`, against loaded hosts. Returns
+/// `(host_index, session_name)`. It only adds create actions: listed
+/// sessions still match the whole query.
 pub fn parse_host_create_query(query: &str, hosts: &[HostSnapshot<'_>]) -> Option<(usize, String)> {
     let q = query.trim();
     if q.is_empty() || hosts.len() <= 1 {
@@ -292,8 +276,7 @@ pub fn parse_host_create_query(query: &str, hosts: &[HostSnapshot<'_>]) -> Optio
             let name = q[..idx].trim();
             let host_part = q[idx + 4..].trim();
             if !name.is_empty() && !host_part.is_empty() {
-                let want = host_part.to_lowercase();
-                let mut matched = loaded.iter().filter(|(_, h)| h.name.to_lowercase() == want);
+                let mut matched = loaded.iter().filter(|(_, h)| same_name(&h.name, host_part));
                 if let (Some(&(hi, _)), None) = (matched.next(), matched.next()) {
                     return Some((hi, name.to_owned()));
                 }
@@ -338,7 +321,7 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
             },
         })
     };
-    let session_row = |host: &HostSnapshot<'_>, s: &SessionEntry, label, (score, label_matches)| Entry::Session {
+    let session_row = |host: &HostSnapshot<'_>, s: &SessionEntry, label, label_matches| Entry::Session {
         host_canonical: host.canonical.clone(),
         host_address: host.address.clone(),
         host_name: host.name.clone(),
@@ -347,7 +330,6 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
         id: s.id.clone(),
         label,
         current: host.current_session == Some(s.id.as_str()),
-        score,
         label_matches,
     };
 
@@ -356,7 +338,7 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
         for (_, host) in grouped {
             out.extend(host_header(host));
             if let Some(sessions) = host.state.sessions() {
-                out.extend(sessions.iter().map(|s| session_row(host, s, display_label(s), (0, vec![]))));
+                out.extend(sessions.iter().map(|s| session_row(host, s, display_label(s), vec![])));
             }
             match host.state {
                 HostState::Loaded { .. } => {}
@@ -368,7 +350,6 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
                         host_canonical: host.canonical.clone(),
                         host_address: host.address.clone(),
                         host_name: host.name.clone(),
-                        show_host: false,
                     });
                 }
                 HostState::Disconnected(msg) if !multi_host => {
@@ -412,35 +393,33 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
         let mut hits = Vec::new();
         for s in sessions {
             let label = display_label(s);
-            let matched = match_session(q, &label, if multi_host { &host.name } else { "" }).or_else(|| {
-                let (target_idx, parsed_name) = host_create.as_ref()?;
-                if hi == *target_idx {
-                    fuzzy::score(parsed_name, &label).map(|m| (m.score + 20, m.positions))
-                } else {
-                    None
-                }
-            });
-            if let Some(matched) = matched {
-                hits.push((matched.0, session_row(host, s, label, matched)));
+            if let Some(matched) = match_session(q, &label) {
+                hits.push(session_row(host, s, label, matched));
             }
         }
         if !hits.is_empty() {
             if host.state.sessions_are_offline() {
                 offline_hits.insert(hi);
             }
-            hits.sort_by_key(|(score, _)| Reverse(*score));
             out.extend(host_header(host));
-            out.extend(hits.into_iter().map(|(_, entry)| entry));
+            out.extend(hits);
         }
     }
 
     // Explicit create / new-session actions per targeted or current host.
     let mut create_rows: Vec<Entry> = Vec::new();
-    let mut emitted_new_hosts: HashSet<String> = HashSet::new();
     let host_has_session = |host: &HostSnapshot<'_>, name: &str| match host.state {
-        HostState::Loaded { sessions, .. } => sessions.iter().any(|s| display_label(s).eq_ignore_ascii_case(name)),
+        HostState::Loaded { sessions, .. } => sessions.iter().any(|s| same_name(&display_label(s), name)),
         _ => false,
     };
+
+    // A qualified name the host already has gets no Create. Say so, and leave
+    // Enter on nothing rather than an unnamed New Session the user didn't ask for.
+    if let Some((target_idx, ref parsed_name)) = host_create
+        && host_has_session(&hosts[target_idx], parsed_name)
+    {
+        create_rows.push(Entry::Notice { text: format!("{} already has “{parsed_name}”", hosts[target_idx].name) });
+    }
 
     if let Some((target_idx, ref parsed_name)) = host_create
         && !hosts[target_idx].is_current
@@ -463,25 +442,12 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
             is_current_host: false,
             query: None,
         });
-        emitted_new_hosts.insert(h.canonical.clone());
-    }
-
-    for h in hosts.iter().filter(|h| !h.is_current && matches!(h.state, HostState::Loaded { .. })) {
-        if fuzzy::score(q, &h.name).is_some() && emitted_new_hosts.insert(h.canonical.clone()) {
-            create_rows.push(Entry::NewSession {
-                host_canonical: h.canonical.clone(),
-                host_address: h.address.clone(),
-                host_name: h.name.clone(),
-                is_current_host: false,
-                query: None,
-            });
-        }
     }
 
     if current_connected && let Some((cur_idx, ch)) = current_host {
         // Cached hits can't be opened, so only live hits suppress a named New Session.
         let live_match = out.iter().any(|e| matches!(e, Entry::Session { offline: false, .. }));
-        let no_matches = !live_match && host_create.is_none() && create_rows.is_empty();
+        let no_matches = !live_match && host_create.is_none();
         if let Some((idx, name)) = &host_create
             && *idx == cur_idx
             && !host_has_session(ch, name)
@@ -511,28 +477,20 @@ pub fn build_entries(hosts: &[HostSnapshot<'_>], query: &str) -> Vec<Entry> {
         out.extend(create_rows);
     }
 
-    // Recovery goes below create actions so it cannot hijack Enter.
+    // Recovery goes below create actions so it cannot hijack Enter. Only a
+    // host whose cached sessions matched offers it; a host's name never does.
     let status_rows: Vec<Entry> = hosts
         .iter()
         .enumerate()
-        .filter(|(i, h)| offline_hits.contains(i) || fuzzy::score(q, &h.name).is_some())
+        .filter(|(i, h)| offline_hits.contains(i) && !h.is_current)
         .filter_map(|(_, h)| match h.state {
-            HostState::Loading => Some(Entry::Notice { text: format!("{}: Loading sessions…", h.name) }),
-            HostState::Paused => Some(Entry::ResumeHost {
+            HostState::OfflineWithSessions { error, .. } => Some(Entry::RetryHost {
                 host_canonical: h.canonical.clone(),
                 host_address: h.address.clone(),
                 host_name: h.name.clone(),
+                reason: error.label(),
                 show_host: true,
             }),
-            HostState::Failed(err) | HostState::OfflineWithSessions { error: err, .. } if !h.is_current => {
-                Some(Entry::RetryHost {
-                    host_canonical: h.canonical.clone(),
-                    host_address: h.address.clone(),
-                    host_name: h.name.clone(),
-                    reason: err.label(),
-                    show_host: true,
-                })
-            }
             _ => None,
         })
         .collect();
@@ -558,20 +516,23 @@ pub(crate) fn first_selection(entries: &[Entry], query: &str) -> Option<usize> {
         {
             return Some(i);
         }
-    } else if let Some((i, _, _)) = entries
+    } else if let Some(i) = entries
         .iter()
-        .enumerate()
-        .filter_map(|(i, entry)| match entry {
-            Entry::Session { offline, score, .. } => Some((i, *offline, *score)),
-            _ => None,
-        })
-        .max_by_key(|&(i, offline, score)| (!offline, score, Reverse(i)))
+        .position(|e| matches!(e, Entry::Session { offline: false, .. }))
+        .or_else(|| entries.iter().position(|e| matches!(e, Entry::Session { .. })))
     {
+        // The top live match, since a cached row from an offline host can't be opened.
         return Some(i);
     }
     // Add Remote Host is always listed, so it is never the default: a picker opened
     // while its hosts are still loading would keep it selected once sessions arrive.
-    entries.iter().position(|e| e.is_selectable() && !matches!(e, Entry::AddRemoteHost))
+    // Typed text never defaults to an unnamed new session.
+    let typed = !query.trim().is_empty();
+    entries.iter().position(|e| {
+        e.is_selectable()
+            && !matches!(e, Entry::AddRemoteHost)
+            && !(typed && matches!(e, Entry::NewSession { query: None, .. } | Entry::HostHeader { .. }))
+    })
 }
 
 pub(super) fn seed_selection(entries: &[Entry], query: &str, selected_key: &mut Option<SelectionKey>) {

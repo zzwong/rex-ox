@@ -1736,6 +1736,7 @@ impl Workspace {
         let field = Field {
             depth: p.depth(),
             root_search: matches!(p.mode, Mode::Commands | Mode::Anything),
+            session_picker: p.mode == Mode::Sessions,
             browsing: matches!(p.mode, Mode::Dirs(_)),
             query: &query,
             at_end: {
@@ -1748,7 +1749,10 @@ impl Workspace {
             (Some(Role::Back), _) => {
                 self.pop_page(window, cx);
             }
-            (Some(Role::Clear), _) => self.browse_field(String::new(), window, cx),
+            (Some(Role::Clear), _) => {
+                self.browse_field(String::new(), window, cx);
+                self.refresh_palette_sessions(cx);
+            }
             (Some(Role::Close), _) => self.dismiss_palette(window, cx),
             (Some(Role::Up), _) => self.browse_up(window, cx),
             (Some(Role::Open), Some(Action::Dir(Step::Open(path) | Step::Pick { path, dir: true }))) => {

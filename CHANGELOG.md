@@ -25,6 +25,7 @@ development before that launch.
 
 ### Changed
 
+- Typing in **Filter or create…** in **Change Session…** keeps only the sessions whose names contain the text, ignoring case. Host names no longer match or add rows. Matching sessions stay in order, and Enter opens the first one you can open. Escape clears the field before it closes the picker or returns to the **Command Palette**. Create a session on another host with `name on Host` or `Host: name`. If that host already has the name, the list says so instead.
 - Set **Content opacity** and **Surface opacity** independently for inactive panes in **Settings > Interface > Customize panes > Inactive Panes**. Existing fade settings migrate with their appearance, and the Mac opacity and trackpad gesture action names work on Linux.
 - Both clients now offer Rex API revisions r20 to r41, up from r20 to r39. With Rex 1.0.2-preview.3 and 1.0.2-snapshot.3133 they use r41, and with 1.0.2-snapshot.3126 they use r40. Stable Rex Server 1.0.1 still uses r31. **Copy Version Info** shows "API r20–r41".
 - `scripts/install-local.sh --status` and `python3 scripts/release_ownership.py` are removed. **About Rex Ox** shows how the running copy was installed. When a file the source installer does not own blocks the install, the installer names the file instead of printing package update advice or commands to move files aside.

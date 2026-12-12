@@ -27,10 +27,6 @@ pub use cache::HOST_CACHE_TTL;
 pub(crate) use cache::probe_hosts;
 pub use cache::{HOST_PROBE_TIMEOUT, HostSessionCache, HostSessions};
 pub(crate) use entries::first_selection;
-#[allow(unused_imports, reason = "keep the switcher::match_session path")]
-pub use entries::match_session;
-#[allow(unused_imports, reason = "keep the switcher::parse_host_create_query path")]
-pub use entries::parse_host_create_query;
 pub use entries::{
     Entry, HostSnapshot, HostState, Listed, ListedHost, SelectionKey, build_entries, disambiguate_host_names,
 };
@@ -387,6 +383,12 @@ impl Workspace {
         cx.notify();
     }
 
+    fn clear_switcher_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.switcher.as_ref().map(|s| s.input.clone()) else { return };
+        input.update(cx, |i, cx| i.set_value("", window, cx));
+        self.switcher_refilter(window, cx);
+    }
+
     pub(crate) fn switcher_clamp_selection(&mut self, cx: &mut Context<Self>) {
         if !self.switcher.as_ref().is_some_and(|s| !s.reveal.closing) {
             return;
@@ -628,7 +630,12 @@ impl Workspace {
     fn switcher_navigation_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let (by, wrap) = match k.key.as_str() {
             "escape" => {
-                self.close_switcher(window, cx);
+                // As in the palette's session list: the first Escape only clears a typed filter.
+                if self.switcher_query(cx).is_empty() {
+                    self.close_switcher(window, cx);
+                } else {
+                    self.clear_switcher_query(window, cx);
+                }
                 cx.stop_propagation();
                 return;
             }
@@ -727,6 +734,44 @@ mod tests {
         assert_eq!(super::switcher_shortcut(&stroke("j"), None, &keys), Some(Command::HighlightListRow(true)));
     }
 
+    #[test]
+    fn escape_clears_a_typed_filter_before_it_closes_the_picker() {
+        use gpui_kit::{AppContext, KeyDownEvent, Keystroke, PlatformInput};
+
+        crate::workspace::tests::with_test_workspace(
+            module_path!(),
+            "escape_clears_a_typed_filter_before_it_closes_the_picker",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.open_switcher(window, cx);
+                        let input = ws.switcher.as_ref().unwrap().input.clone();
+                        input.update(cx, |i, cx| i.set_value("s", window, cx));
+                        ws.switcher_refilter(window, cx);
+                    })
+                    .unwrap();
+                let escape = |cx: &mut gpui_kit::App| {
+                    cx.update_window(workspace.into(), |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        let key = KeyDownEvent {
+                            keystroke: Keystroke::parse("escape").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        assert!(!window.dispatch_event(PlatformInput::KeyDown(key), cx).propagate);
+                    })
+                    .unwrap();
+                };
+                escape(cx);
+                let ws = workspace.read(cx).unwrap();
+                assert!(ws.switcher_is_open(), "the first Escape only clears the filter");
+                assert_eq!(ws.switcher_query(cx), "");
+                escape(cx);
+                assert!(!workspace.read(cx).unwrap().switcher_is_open(), "Escape on an empty filter closes");
+            },
+        );
+    }
+
     use super::{Entry, HostSnapshot, HostState, IconName, SessionEntry};
 
     pub(super) fn entry(id: &str, label: &str) -> SessionEntry {
@@ -763,13 +808,7 @@ mod tests {
                         format!("RETRY: {reason}")
                     }
                 }
-                Entry::ResumeHost { host_name, show_host, .. } => {
-                    if *show_host {
-                        format!("RESUME {host_name}")
-                    } else {
-                        "RESUME".into()
-                    }
-                }
+                Entry::ResumeHost { .. } => "RESUME".into(),
                 Entry::Create { query, host_name, multi_host, .. } => {
                     if *multi_host {
                         format!("+{query}@{host_name}")

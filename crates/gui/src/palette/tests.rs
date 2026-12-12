@@ -764,9 +764,48 @@ fn session_step_lists_hosts_filters_and_offers_creation_only_without_a_match() {
     assert_eq!(unmatched.new_session_shortcut_target(false), Some(named_key));
 
     hosts[0].state = HostState::Disconnected("Offline");
-    let remote_only = SessionStep::rows(build_entries(&hosts, "Sandbox"), "Sandbox");
+    let remote_only = SessionStep::rows(build_entries(&hosts, "Sandbox: work"), "Sandbox: work");
     assert!(remote_only.entries.iter().any(|e| matches!(e, PickerEntry::NewSession { is_current_host: false, .. })));
     assert_eq!(remote_only.new_session_shortcut_target(false), None);
+}
+
+#[::core::prelude::v1::test]
+fn session_step_keeps_a_qualified_create_below_a_literal_match() {
+    use switcher::{HostSnapshot, HostState, build_entries};
+
+    let local = [
+        session::SessionEntry { id: "local".into(), label: "api".into() },
+        session::SessionEntry { id: "literal".into(), label: "Studio: deploy".into() },
+    ];
+    let snapshot = |name: &str, is_local, sessions| HostSnapshot {
+        canonical: name.into(),
+        address: name.into(),
+        name: name.into(),
+        icon: IconName::Globe,
+        is_current: is_local,
+        is_local,
+        disconnected: false,
+        settings_index: None,
+        current_session: is_local.then_some("local"),
+        state: HostState::Loaded { sessions, refreshing: false },
+    };
+    let hosts = [snapshot("This Computer", true, &local), snapshot("Studio", false, &[])];
+    let query = "Studio: deploy";
+    let step = SessionStep::rows(build_entries(&hosts, query), query);
+    let literal = step.selection(None).unwrap();
+    assert!(matches!(&step.entries[literal], PickerEntry::Session { id, .. } if id == "literal"));
+    let create = step
+        .entries
+        .iter()
+        .position(
+            |e| matches!(e, PickerEntry::Create { host_name, query, .. } if host_name == "Studio" && query == "deploy"),
+        )
+        .expect("the named create on Studio stays listed");
+    assert!(create > literal);
+    assert_eq!(
+        step.chosen(create),
+        Some(Action::PickSession(SelectionKey::Create { host_canonical: "Studio".into(), query: "deploy".into() }))
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -890,7 +929,7 @@ fn a_save_reports_in_its_step_or_as_a_toast() {
 }
 
 fn field(depth: usize, browsing: bool, query: &str) -> Field<'_> {
-    Field { depth, root_search: !browsing, browsing, query, at_end: true }
+    Field { depth, root_search: !browsing, session_picker: false, browsing, query, at_end: true }
 }
 
 #[::core::prelude::v1::test]
@@ -903,6 +942,51 @@ fn escape_clears_root_search_and_closes_when_empty_but_backs_out_of_steps() {
     assert_eq!(key_role("escape", false, &field(2, true, "~/src/")), Some(Role::Back));
     let prompt = Field { root_search: false, ..field(0, false, "unsubmitted answer") };
     assert_eq!(key_role("escape", false, &prompt), Some(Role::Close));
+}
+
+#[::core::prelude::v1::test]
+fn escape_in_the_session_list_clears_a_typed_filter_first() {
+    let sessions = |depth, query| Field { session_picker: true, root_search: false, ..field(depth, false, query) };
+    assert_eq!(key_role("escape", false, &sessions(0, "s")), Some(Role::Clear));
+    assert_eq!(key_role("escape", false, &sessions(0, "")), Some(Role::Close));
+    assert_eq!(key_role("escape", false, &sessions(1, "s")), Some(Role::Clear));
+    assert_eq!(key_role("escape", false, &sessions(1, "")), Some(Role::Back));
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "escape_in_the_session_list_clears_a_typed_filter_first",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let type_filter = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                        let input = ws.palette.as_ref().unwrap().input.clone();
+                        input.update(cx, |i, cx| i.set_value("s", window, cx));
+                        ws.refresh_palette_sessions(cx);
+                    };
+                    let unfiltered = |ws: &Workspace| SessionStep::rows(ws.picker_entries(""), "");
+
+                    ws.open_palette(Mode::Sessions, window, cx);
+                    type_filter(ws, window, cx);
+                    assert!(ws.palette_role("escape", false, window, cx));
+                    let p = ws.palette.as_ref().unwrap();
+                    assert_eq!((p.mode.clone(), p.query(cx)), (Mode::Sessions, String::new()));
+                    assert!(p.sessions.same_results(&unfiltered(ws)), "the list shows every session again");
+                    assert!(ws.palette_role("escape", false, window, cx));
+                    assert!(ws.palette.is_none(), "Escape on an empty filter closes the palette");
+
+                    // Opened from the command list, the empty list backs out to it.
+                    ws.open_palette(Mode::Commands, window, cx);
+                    ws.push_page(Mode::Sessions, window, cx);
+                    type_filter(ws, window, cx);
+                    assert!(ws.palette_role("escape", false, window, cx));
+                    let p = ws.palette.as_ref().unwrap();
+                    assert_eq!((p.mode.clone(), p.query(cx)), (Mode::Sessions, String::new()));
+                    assert!(ws.palette_role("escape", false, window, cx));
+                    assert_eq!(ws.palette.as_ref().unwrap().mode, Mode::Commands);
+                })
+                .unwrap();
+        },
+    );
 }
 
 #[::core::prelude::v1::test]
