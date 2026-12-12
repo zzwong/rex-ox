@@ -96,7 +96,7 @@ fn lua_header_paints_failed_fallback_and_ready_artwork_above_the_veil() {
     if !test_workspace_child(module_path!(), NAME, |_, _| {}) {
         return;
     }
-    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let probe = SceneProbe::default();
     let mut app = probe.app();
     let window = app

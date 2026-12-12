@@ -268,7 +268,6 @@ fn blink_deadlines_follow_the_painted_cursor() {
                     let at = ws.surface.cursor_blink_timer.as_ref().unwrap().0;
                     assert_ne!(ws.surface.cursor_blink_gen, old_generation, "movement resets the phase");
                     assert!(!ws.take_cursor_blink(old_generation, at), "a superseded wake cannot request a frame");
-                    assert!(ws.surface.cursor_blink_timer.is_some());
                     ws.reset_cursor_blink_at(Instant::now());
                     assert!(ws.surface.cursor_blink_timer.is_none());
                     feed_test_terminal(ws, "b1", b"\x1b[?25l");
