@@ -160,7 +160,9 @@ seconds and removes its container; each row has at most two CPUs and 2 GiB
 of memory.
 
 The script installs with recommends disabled and checks file ownership,
-versions and tarball bytes. A fresh row installs only the new package and
+versions and tarball bytes. A fresh row first runs `apt-get upgrade` against
+its offline pool to update existing base packages without adding new ones.
+The row then installs only the new package and
 drives `/usr/bin/rex-tui` in a PTY before installing any smoke tools. It
 saves the app-only apt state and checks every shared object observed in the
 running GUI's `/proc` maps from launch through the final prompt against that
