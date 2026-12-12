@@ -201,6 +201,7 @@ mod tests {
             name: name.to_owned(),
             icon: IconName::Server,
             listed,
+            settings_index: 0,
             remote_id: remote.then(|| name.to_ascii_lowercase()),
             paused,
         }

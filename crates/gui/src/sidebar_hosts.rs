@@ -33,24 +33,20 @@ pub struct SidebarHost {
     pub is_current: bool,
 }
 
-/// Host order does not change when a listed host becomes current.
-pub fn ordered_hosts(local: &str, current: &str, remotes: &[RemoteHost]) -> Vec<SidebarHost> {
+/// The sidebar and pickers number duplicate names in this order, before
+/// hiding paused hosts or moving the current host to the top of a list.
+pub(crate) fn hosts_in_settings_order<'a>(
+    local: &str,
+    current: &str,
+    remotes: &'a [RemoteHost],
+) -> Vec<(SidebarHost, Option<&'a RemoteHost>)> {
     let local_canonical = server::canonical_address(local);
     let current_canonical = server::canonical_address(current);
     let mut seen = HashSet::from([local_canonical.clone()]);
-    let distinct_remotes: Vec<_> = remotes
-        .iter()
-        .filter_map(|host| {
-            let canonical = server::canonical_address(&host.address);
-            seen.insert(canonical.clone()).then_some((canonical, host))
-        })
-        .collect();
-    let active_remotes =
-        distinct_remotes.iter().filter(|(_, host)| !host.paused && server::address_refusal(&host.address).is_none());
     let mut hosts = Vec::new();
-    let mut add = |address: &str, remote: Option<&RemoteHost>, canonical: String| {
+    let mut add = |address: &str, remote: Option<&'a RemoteHost>, canonical: String| {
         let is_local = canonical == local_canonical;
-        hosts.push(SidebarHost {
+        let host = SidebarHost {
             address: address.to_owned(),
             name: redacted_endpoint_label(address)
                 .or_else(|| remote.and_then(|host| redacted_endpoint_label(&host.address)))
@@ -64,29 +60,44 @@ pub fn ordered_hosts(local: &str, current: &str, remotes: &[RemoteHost]) -> Vec<
             is_local,
             is_current: canonical == current_canonical,
             canonical,
-        });
+        };
+        hosts.push((host, remote));
     };
-    if active_remotes.clone().next().is_none() {
-        if current_canonical == local_canonical {
-            add(local, None, local_canonical.clone());
-        } else {
-            let configured = distinct_remotes.iter().find(|(canonical, _)| *canonical == current_canonical);
-            add(current, configured.map(|(_, host)| *host), current_canonical.clone());
-        }
-    } else {
-        add(local, None, local_canonical.clone());
-        for (canonical, host) in active_remotes {
-            add(&host.address, Some(host), canonical.clone());
-        }
-        if !seen.contains(&current_canonical) {
-            add(current, None, current_canonical.clone());
+    add(local, None, local_canonical.clone());
+    for remote in remotes {
+        let canonical = server::canonical_address(&remote.address);
+        if server::address_refusal(&remote.address).is_none() && seen.insert(canonical.clone()) {
+            add(&remote.address, Some(remote), canonical);
         }
     }
-    let names = disambiguate_host_names(hosts.iter().map(|h| h.name.as_str()));
-    for (host, name) in hosts.iter_mut().zip(names) {
-        host.name = name;
+    if !seen.contains(&current_canonical) {
+        add(current, None, current_canonical.clone());
     }
     hosts
+}
+
+/// Host order does not change when a listed host becomes current.
+pub fn ordered_hosts(local: &str, current: &str, remotes: &[RemoteHost]) -> Vec<SidebarHost> {
+    let hosts = hosts_in_settings_order(local, current, remotes);
+    let multi_host = hosts.iter().any(|(_, remote)| remote.is_some_and(|h| !h.paused));
+    let names = disambiguate_host_names(hosts.iter().map(|(h, _)| h.name.as_str()));
+    hosts
+        .into_iter()
+        .zip(names)
+        .filter_map(|((mut host, remote), name)| {
+            if multi_host {
+                if remote.is_some_and(|h| h.paused) {
+                    return None;
+                }
+            } else if !host.is_current {
+                return None;
+            } else if !host.is_local {
+                host.address = current.to_owned();
+            }
+            host.name = name;
+            Some(host)
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -796,6 +807,85 @@ mod tests {
         assert_eq!(&extra[..2], &hosts[..2]);
         assert_eq!(extra[3].name, "Current Server");
         assert!(extra[3].is_current);
+    }
+
+    #[test]
+    fn numbered_host_qualification_follows_configured_order_when_the_current_host_changes() {
+        use crate::{
+            switcher::{Entry, first_selection},
+            workspace::tests::{install_test_terminal_peer, open_test_workspace_at, with_test_workspace_at},
+        };
+
+        const FIRST: &str = "https://first.example.invalid";
+        const SECOND: &str = "https://second.example.invalid";
+        with_test_workspace_at(
+            module_path!(),
+            "numbered_host_qualification_follows_configured_order_when_the_current_host_changes",
+            FIRST,
+            |first, cx| {
+                let rt = first.read(cx).unwrap().rt.clone();
+                let second = open_test_workspace_at(&rt, SECOND, cx);
+                for workspace in [first, second] {
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            let (_rt, _peer) = install_test_terminal_peer(ws);
+                            ws.local_server = "/fixture/local.sock".into();
+                            ws.settings.remote_hosts = vec![
+                                RemoteHost {
+                                    id: "x".into(),
+                                    ..remote("Other", "https://other.example.invalid", false)
+                                },
+                                RemoteHost { id: "y".into(), ..remote("Étage", FIRST, false) },
+                                RemoteHost { id: "x".into(), ..remote("étage", SECOND, false) },
+                            ];
+                            for address in [FIRST, SECOND] {
+                                ws.host_sessions.set_loaded(
+                                    &server::canonical_address(address),
+                                    vec![],
+                                    Instant::now(),
+                                );
+                            }
+                            for query in ["deploy on étage (2)", "Étage (2): deploy"] {
+                                let rows = ws.picker_entries(query);
+                                let selected = first_selection(&rows, query).unwrap();
+                                let Entry::Create { host_address, .. } = &rows[selected] else {
+                                    panic!("expected Create")
+                                };
+                                assert_eq!(host_address, SECOND, "current host: {}", ws.endpoint());
+                            }
+                            let sidebar = ordered_hosts(&ws.local_server, ws.endpoint(), &ws.settings.remote_hosts);
+                            let headers: Vec<_> = ws
+                                .picker_entries("")
+                                .into_iter()
+                                .filter_map(|row| match row {
+                                    Entry::HostHeader { host_address, host_name, .. } => {
+                                        Some((host_address, host_name))
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            let listed = ws.listed_hosts();
+                            assert_eq!(listed[0].address, ws.endpoint());
+                            for (i, host) in sidebar.iter().enumerate() {
+                                let label = listed.iter().find(|h| h.canonical == host.canonical).unwrap();
+                                assert_eq!(label.name, host.name);
+                                assert_eq!(headers[i].0, host.address);
+                                assert_eq!(headers[i].1, host.name);
+                            }
+                        })
+                        .unwrap();
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_hidden_paused_host_keeps_its_number_in_the_sidebar() {
+        let local = "/fixture/local.sock";
+        let remotes =
+            [remote("Build", "first.example.invalid", true), remote("Build", "second.example.invalid", false)];
+        let sidebar = ordered_hosts(local, local, &remotes);
+        assert_eq!(sidebar.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["This Computer", "Build (2)"]);
     }
 
     #[test]

@@ -137,7 +137,7 @@ fn disconnected_current_host_does_not_offer_create_or_new_session() {
 
     hosts[1].state = HostState::Failed(ProbeError::TimedOut);
     assert_eq!(summary(&build_entries(&hosts, "stud")), ["[No matching sessions]"]);
-    assert_eq!(summary(&build_entries(&hosts, "studio:work")), ["[No matching sessions]"]);
+    assert_eq!(summary(&build_entries(&hosts, "studio:work")), ["[Studio: Offline]"]);
 
     let remote = [entry("10", "deploy")];
     hosts[1].state = HostState::Loaded { sessions: &remote, refreshing: false };
@@ -357,6 +357,89 @@ fn explicit_remote_create_queries_target_named_host_without_hijacking_enter() {
 }
 
 #[::core::prelude::v1::test]
+fn qualified_create_keeps_literal_matches_but_waits_for_the_target() {
+    let local = [entry("1", "deploy on Build"), entry("2", "Build: deploy")];
+    let cached = [entry("3", "logs on Build")];
+    let mut hosts = [
+        host("local", "This Computer", true, HostState::Loaded { sessions: &local, refreshing: false }),
+        host("build", "Build", false, HostState::Loading),
+    ];
+    for (state, status) in [
+        (HostState::Loading, "Loading…"),
+        (HostState::Failed(ProbeError::TimedOut), "Offline"),
+        (HostState::OfflineWithSessions { error: ProbeError::TimedOut, sessions: &cached }, "Offline"),
+        (HostState::Paused, "Paused"),
+        (HostState::Disconnected("Not connected"), "Not connected"),
+    ] {
+        hosts[1].disconnected = matches!(state, HostState::Disconnected(_));
+        hosts[1].state = state;
+        let header = format!("[Build: {status}]");
+        for query in ["deploy on Build", "Build: deploy"] {
+            let rows = build_entries(&hosts, query);
+            assert_eq!(summary(&rows), ["== This Computer ==", query, &header]);
+            assert_eq!(first_selection(&rows, query), Some(1), "query {query:?}");
+        }
+        for query in ["test on Build", "Build: test"] {
+            let rows = build_entries(&hosts, query);
+            assert_eq!(summary(&rows), [header.as_str()], "query {query:?}");
+            assert_eq!(first_selection(&rows, query), None, "query {query:?}");
+            assert_eq!(step_selection(&rows, None, 1, true), None);
+            assert_eq!(rows[0].selection_key(), None);
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn qualified_create_lists_a_cached_match_under_one_header_without_selecting_it() {
+    let cached = [entry("3", "logs on Build")];
+    let hosts = [
+        host("local", "This Computer", true, HostState::Loaded { sessions: &[], refreshing: false }),
+        host(
+            "build",
+            "Build",
+            false,
+            HostState::OfflineWithSessions { error: ProbeError::TimedOut, sessions: &cached },
+        ),
+    ];
+    let query = "logs on Build";
+    let rows = build_entries(&hosts, query);
+    assert_eq!(summary(&rows), ["[Build: Offline]", query, "---", "RETRY Build: Timed out"]);
+    assert_eq!(first_selection(&rows, query), None);
+}
+
+#[::core::prelude::v1::test]
+fn qualified_create_rejects_ambiguous_unicode_names_in_both_forms() {
+    let hosts = [
+        host("local", "This Computer", true, HostState::Loaded { sessions: &[], refreshing: false }),
+        host("upper", "Étage", false, HostState::Loaded { sessions: &[], refreshing: false }),
+        host("lower", "étage", false, HostState::Paused),
+    ];
+    for query in ["deploy on Étage", "étage: deploy"] {
+        let rows = build_entries(&hosts, query);
+        assert_eq!(summary(&rows), ["[Multiple hosts match: Étage, étage (2)]"]);
+        assert_eq!(first_selection(&rows, query), None);
+    }
+    assert_eq!(disambiguate_host_names(["Étage", "étage"]), ["Étage", "étage (2)"]);
+    assert_eq!(summary(&build_entries(&hosts, "Étage (2): deploy")), ["[étage (2): Paused]"]);
+}
+
+#[::core::prelude::v1::test]
+fn qualified_create_selects_the_requested_host_once_it_loads() {
+    let mut hosts = [
+        host("local", "This Computer", true, HostState::Loaded { sessions: &[], refreshing: false }),
+        host("build", "Build", false, HostState::Loading),
+    ];
+    let query = "deploy on Build";
+    let mut key = None;
+    seed_selection(&build_entries(&hosts, query), query, &mut key);
+    assert_eq!(key, None);
+
+    hosts[1].state = HostState::Loaded { sessions: &[], refreshing: false };
+    seed_selection(&build_entries(&hosts, query), query, &mut key);
+    assert_eq!(key, Some(SelectionKey::Create { host_canonical: "build".into(), query: "deploy".into() }));
+}
+
+#[::core::prelude::v1::test]
 fn disconnected_current_host_allows_remote_create_only() {
     let hosts = [
         host("local", "This Computer", true, HostState::Disconnected("Disconnected")),
@@ -521,7 +604,7 @@ fn paused_host_stays_out_of_search_and_never_hijacks_create() {
     let stud = build_entries(&hosts, "stud");
     assert_eq!(summary(&stud), ["New Session “stud”"]);
     assert_eq!(first_selection(&stud, "stud"), Some(0));
-    assert_eq!(summary(&build_entries(&hosts, "work on studio")), ["New Session “work on studio”"]);
+    assert_eq!(summary(&build_entries(&hosts, "work on studio")), ["[Studio: Paused]"]);
 
     let untrusted = [
         HostSnapshot {

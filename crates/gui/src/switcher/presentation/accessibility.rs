@@ -296,6 +296,19 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn qualified_create_announces_the_unavailable_host_status() {
+        let mut hosts = [
+            host("local", "This Computer", true, HostState::Loaded { sessions: &[], refreshing: false }),
+            host("build", "Build", false, HostState::Disconnected("Not connected")),
+        ];
+        hosts[1].disconnected = true;
+        let query = "Build: deploy";
+        let entries = build_entries(&hosts, query);
+        let selected = crate::switcher::first_selection(&entries, query);
+        assert_eq!(status_node(&entries, selected).label(), Some("Build: Not connected"));
+    }
+
+    #[::core::prelude::v1::test]
     fn moving_from_host_action_to_session_named_new_session_changes_spoken_status() {
         let sessions = [entry("remote-existing", "New Session")];
         let hosts = [

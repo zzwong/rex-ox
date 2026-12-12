@@ -2,8 +2,6 @@
 //! any configured remote hosts, with per-host probing, caching, retry, and
 //! explicit new-session actions.
 
-use std::collections::HashSet;
-
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
@@ -11,7 +9,6 @@ use gpui_kit::{
 use rex_core::{server, session::SessionEntry};
 
 use crate::{
-    icons::IconName,
     popover::Reveal,
     workspace::{Command, Workspace},
 };
@@ -199,17 +196,6 @@ impl Workspace {
         }
     }
 
-    fn host_icon_for(&self, address: &str) -> IconName {
-        if server::same_server(address, &self.local_server) {
-            return IconName::Monitor;
-        }
-        self.settings
-            .remote_hosts
-            .iter()
-            .find(|h| server::same_server(&h.address, address))
-            .map_or(IconName::Server, |h| h.icon.icon())
-    }
-
     fn current_entries_slice(&self) -> Vec<SessionEntry> {
         if self.sessions.entries.is_empty() {
             vec![SessionEntry { id: self.shown_id().to_owned(), label: self.session_label() }]
@@ -219,45 +205,44 @@ impl Workspace {
     }
 
     pub(crate) fn listed_hosts(&self) -> Vec<ListedHost> {
-        let remote =
-            |address: &str| self.settings.remote_hosts.iter().find(|h| server::same_server(&h.address, address));
-        let mut seen = HashSet::new();
-        let mut raw: Vec<(String, String, String, IconName, Listed)> = Vec::new();
-        let current_canonical = server::canonical_address(self.endpoint());
-        seen.insert(current_canonical.clone());
-        raw.push((
-            current_canonical,
-            self.endpoint().to_owned(),
-            self.current_host_name(),
-            self.host_icon_for(self.endpoint()),
-            Listed::Current,
-        ));
-        let local_canonical = server::canonical_address(&self.local_server);
-        if seen.insert(local_canonical.clone()) {
-            let local_name = self.settings.host_name(&self.local_server).unwrap_or_else(|| "This Computer".to_owned());
-            raw.push((local_canonical, self.local_server.clone(), local_name, IconName::Monitor, Listed::ThisComputer));
+        let mut hosts = self.configured_hosts();
+        let names = disambiguate_host_names(hosts.iter().map(|h| h.name.as_str()));
+        for (host, name) in hosts.iter_mut().zip(names) {
+            host.name = name;
         }
-        for h in &self.settings.remote_hosts {
-            if server::address_refusal(&h.address).is_some() {
-                continue;
-            }
-            let canon = server::canonical_address(&h.address);
-            if seen.insert(canon.clone()) {
-                raw.push((canon, h.address.clone(), h.name.clone(), h.icon.icon(), Listed::Remote));
-            }
-        }
-        let names = disambiguate_host_names(raw.iter().map(|h| h.2.as_str()));
-        raw.into_iter()
-            .zip(names)
-            .map(|((canonical, address, _, icon, listed), name)| {
-                let configured = remote(&address);
+        hosts.sort_by_key(|h| h.listed != Listed::Current);
+        hosts
+    }
+
+    fn configured_hosts(&self) -> Vec<ListedHost> {
+        crate::sidebar_hosts::hosts_in_settings_order(&self.local_server, self.endpoint(), &self.settings.remote_hosts)
+            .into_iter()
+            .enumerate()
+            .map(|(settings_index, (mut host, remote))| {
+                let listed = if host.is_current {
+                    host.address = self.endpoint().to_owned();
+                    if (!host.is_local && remote.is_none())
+                        || matches!(self.status(), crate::workspace::Link::StartupFailed(_))
+                    {
+                        host.name = self.current_host_name();
+                    }
+                    Listed::Current
+                } else if host.is_local {
+                    Listed::ThisComputer
+                } else {
+                    Listed::Remote
+                };
+                let remote = remote.or_else(|| {
+                    self.settings.remote_hosts.iter().find(|h| server::same_server(&h.address, &host.address))
+                });
                 ListedHost {
-                    canonical,
-                    remote_id: configured.map(|h| h.id.clone()),
-                    paused: configured.is_some_and(|h| h.paused),
-                    address,
-                    name,
-                    icon,
+                    canonical: host.canonical,
+                    settings_index,
+                    remote_id: remote.map(|h| h.id.clone()),
+                    paused: remote.is_some_and(|h| h.paused),
+                    address: host.address,
+                    name: host.name,
+                    icon: host.icon,
                     listed,
                 }
             })
@@ -318,7 +303,7 @@ impl Workspace {
         };
 
         let snapshots: Vec<HostSnapshot<'_>> = self
-            .listed_hosts()
+            .configured_hosts()
             .into_iter()
             .map(|h| {
                 let disconnected = crate::host_link::is_disconnected(&h.address);
@@ -346,10 +331,7 @@ impl Workspace {
                     is_current,
                     is_local,
                     disconnected,
-                    settings_index: h
-                        .remote_id
-                        .as_ref()
-                        .and_then(|id| self.settings.remote_hosts.iter().position(|h| &h.id == id)),
+                    settings_index: Some(h.settings_index),
                     current_session: is_current.then_some(self.shown_id()),
                     state,
                 }
@@ -772,7 +754,56 @@ mod tests {
         );
     }
 
-    use super::{Entry, HostSnapshot, HostState, IconName, SessionEntry};
+    #[cfg(debug_assertions)]
+    #[test]
+    fn qualified_create_status_ignores_hover_and_down_before_enter() {
+        crate::workspace::tests::with_test_native_input_workspace(
+            module_path!(),
+            "qualified_create_status_ignores_hover_and_down_before_enter",
+            |workspace, cx| {
+                let address = "https://build.example.invalid";
+                crate::host_link::disconnect(address);
+                cx.update(|_, cx| crate::workspace::bind_keys(cx));
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.motion = crate::motion::Style::Off;
+                        ws.settings.remote_hosts.push(crate::settings::RemoteHost {
+                            id: "build".into(),
+                            name: "Build".into(),
+                            address: address.into(),
+                            icon: crate::settings::HostIcon::Server,
+                            paused: false,
+                            home_key: None,
+                            allow_script_questions: false,
+                            script_questions_identity: None,
+                        });
+                        ws.open_switcher(window, cx);
+                        let input = ws.switcher.as_ref().unwrap().input.clone();
+                        input.update(cx, |i, cx| i.replace_all("Build: deploy", window, cx));
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let position = cx.debug_bounds("switcher-list").unwrap().center();
+                for hover in [true, false] {
+                    if hover {
+                        cx.simulate_mouse_move(position, None, Default::default());
+                    } else {
+                        cx.simulate_keystrokes("down");
+                    }
+                    workspace
+                        .update(cx, |ws, _, _| assert!(ws.switcher.as_ref().unwrap().selected_key.is_none()))
+                        .unwrap();
+                    cx.simulate_keystrokes("enter");
+                    workspace.update(cx, |ws, _, _| assert!(ws.switcher_is_open())).unwrap();
+                    assert!(crate::host_link::is_disconnected(address));
+                }
+            },
+        );
+    }
+
+    use super::{Entry, HostSnapshot, HostState, SessionEntry};
+    use crate::icons::IconName;
 
     pub(super) fn entry(id: &str, label: &str) -> SessionEntry {
         SessionEntry { id: id.into(), label: label.into() }

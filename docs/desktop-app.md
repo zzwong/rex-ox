@@ -348,16 +348,22 @@ If an unqualified query matches no session and the current host is
 connected, the list shows only **New Session “name”**, which creates a
 session with the typed name.
 
-To create a named session on another host whose sessions have loaded,
-type `name on Host` or `Host: name`. Session names still match the whole
-text, and **Create “name” on Host** appears below any matches. If the host
-already has a session with that name, the list shows a notice instead.
-Enter still opens a matching session; if nothing matches and the name is
-taken, Enter does nothing. Escape clears the field, and
-Escape on an empty field closes the picker. Chosen in the **Command
-Palette**, **Change Session…** shows the same list inside the palette,
-without Ctrl+1 to Ctrl+9. There, Escape on an empty field returns to the
-command list.
+To create a named session on another configured host, type `name on Host`
+or `Host: name`. Sessions whose names contain the whole text stay listed.
+Enter opens the first one you can open. If the host is loading, offline,
+paused or not connected, the list shows its status. If the host name
+matches several hosts, the list names them. In either case, the picker
+shows no create row and Enter does nothing if you can't open a match.
+
+Once a single host matches and its sessions have loaded, **Create “name”
+on Host** appears below any matches. If that host already has a session
+with the name, the list shows a notice instead. If nothing matches and the
+name is taken, Enter does nothing.
+
+Escape clears the field, and Escape on an empty field closes the picker.
+Chosen in the **Command Palette**, **Change Session…** shows the same list
+inside the palette, without Ctrl+1 to Ctrl+9. There, Escape on an empty
+field returns to the command list.
 
 Most workspace shortcuts use Ctrl and Shift, so plain Ctrl keys reach the
 terminal except for Ctrl+PageUp/Down and the text size keys. Keys reach Rex as
