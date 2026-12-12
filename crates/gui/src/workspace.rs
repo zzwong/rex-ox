@@ -2471,7 +2471,10 @@ impl Workspace {
                     for (tab, pending) in &mut self.outcomes {
                         pending.close_pane(b, tab);
                     }
-                    self.for_each_surface(|ws| ws.close_tiled_source(b));
+                    self.for_each_surface(|ws| {
+                        ws.close_tiled_source(b);
+                        ws.surface.note_bounds.remove(b);
+                    });
                     self.retire_pane_gestures(|block| block == b);
                     self.terminals.retire_follower(b);
                     self.theme_delivery.forget(b);
@@ -2579,6 +2582,8 @@ impl Workspace {
             Some("child_exited") => {
                 if let Some(block) = ev["block_id"].as_str() {
                     self.ends.child_exited(block);
+                    self.terminals.program_exited(block, fields["error"].as_str());
+                    cx.notify();
                 }
             }
             Some("clipboard_written") => self.on_clipboard_written(ev, source, cx),
@@ -2590,6 +2595,14 @@ impl Workspace {
                 if let Some(block) = ev["block_id"].as_str()
                     && self.activity.apply_front(self.displayed.shown_id(), block, fields, seq)
                 {
+                    // The saved exit error comes from a control event too, and
+                    // control events arrive in order, so a foreground process
+                    // reported here came after that exit. The capsule's hit area
+                    // follows the painted frame instead, because the exit code
+                    // that draws it comes from the data stream.
+                    if fields["foreground"]["pid"].is_u64() {
+                        self.terminals.program_started(block);
+                    }
                     self.invalidate_anything();
                     self.sync_pane_window_title(block, cx);
                 }
@@ -3046,6 +3059,7 @@ impl Workspace {
         }
         surface.find = None;
         surface.copy = None;
+        surface.note_bounds.clear();
         surface.held_terminal_keys.clear();
         surface.mouse_reports.forget(|_| true);
         surface.pane_motion.clear();

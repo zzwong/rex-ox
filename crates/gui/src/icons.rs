@@ -36,6 +36,8 @@ icon_assets!(
         ChevronRight,
         ChevronUp,
         CircleAlert,
+        CircleCheck,
+        CircleX,
         ClipboardPaste,
         Clock,
         Cloud,

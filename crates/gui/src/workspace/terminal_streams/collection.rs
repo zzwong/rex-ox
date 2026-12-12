@@ -59,6 +59,10 @@ pub(crate) struct TerminalStreams {
     /// can outlive its follower while the window reattaches.
     terms: HashMap<String, Term>,
     term_errors: HashMap<String, String>,
+    /// The error Rex gave with each block's `child_exited` event. The
+    /// stream's own record carries only the code, which is -1 for a signal.
+    /// It outlives the mirror, so a reattached pane still knows.
+    exit_errors: HashMap<String, String>,
     // A candidate may outlive a mirror, but cannot size a pane without one.
     settling: HashMap<String, SizeCandidate>,
     next_size_wake: u64,
@@ -130,6 +134,7 @@ impl TerminalStreams {
             streams: HashMap::new(),
             terms: HashMap::new(),
             term_errors: HashMap::new(),
+            exit_errors: HashMap::new(),
             settling: HashMap::new(),
             next_size_wake: 0,
             size_presenters: HashMap::new(),
@@ -164,6 +169,23 @@ impl TerminalStreams {
 
     pub(in crate::workspace) fn error(&self, block: &str) -> Option<&str> {
         self.term_errors.get(block).map(String::as_str)
+    }
+
+    pub(crate) fn program_exited(&mut self, block: &str, error: Option<&str>) {
+        match error {
+            Some(error) => self.exit_errors.insert(block.to_owned(), error.to_owned()),
+            None => self.exit_errors.remove(block),
+        };
+    }
+
+    /// A new program runs in `block`, so the last one's error no longer applies.
+    pub(crate) fn program_started(&mut self, block: &str) {
+        self.exit_errors.remove(block);
+    }
+
+    /// Why `block`'s program ended, such as "signal: terminated", if Rex said.
+    pub(crate) fn exit_error(&self, block: &str) -> Option<&str> {
+        self.exit_errors.get(block).map(String::as_str)
     }
 
     /// Prepare and install in one foreground turn, with presentation cleanup in between.
@@ -434,6 +456,7 @@ impl TerminalStreams {
         debug_assert!(self.is_suppressed(block));
         self.terms.remove(block);
         self.term_errors.remove(block);
+        self.exit_errors.remove(block);
     }
 
     /// Keeps terminals in every tab of the view. Closed blocks stay
@@ -442,6 +465,7 @@ impl TerminalStreams {
         self.streams.retain(|b, _| alive.contains(b.as_str()));
         self.terms.retain(|b, _| alive.contains(b.as_str()));
         self.term_errors.retain(|b, _| alive.contains(b.as_str()));
+        self.exit_errors.retain(|b, _| alive.contains(b.as_str()));
         self.size_presenters.retain(|b, _| alive.contains(b.as_str()));
     }
 
@@ -456,6 +480,7 @@ impl TerminalStreams {
     pub(in crate::workspace) fn retire_for_switch(&mut self) {
         self.release_terminals();
         self.size_presenters.clear();
+        self.exit_errors.clear();
     }
 
     fn release_terminals(&mut self) {

@@ -114,6 +114,9 @@ pub struct Surface {
     pub header_hover: Option<String>,
     /// A bar brought up by Reveal Pane Header, and when.
     pub header_reveal: Option<(String, Instant)>,
+    /// Where each drawn pane's exit or error note goes this frame, replaced
+    /// whole each frame. Paint, presses and the hover header all use it.
+    pub note_bounds: HashMap<String, Bounds<Pixels>>,
     /// A press on a pane header's empty space, which a drag turns into a
     /// window move in the sidebar layouts.
     pub header_press: Option<Point<Pixels>>,
@@ -186,6 +189,7 @@ impl Surface {
             header_shown: HashMap::new(),
             header_hover: None,
             header_reveal: None,
+            note_bounds: HashMap::new(),
             menu: None,
             target: None,
             hovered_link: None,

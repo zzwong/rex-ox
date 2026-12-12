@@ -721,6 +721,22 @@ impl Workspace {
         if ev.button == MouseButton::Left && self.surface.float_shelf.morph_covers_point(ev.position) {
             return;
         }
+        // The note at a pane's top right only reports. A primary press on it
+        // chooses the pane; other presses on it do nothing, rather than
+        // reaching the menu, a header or float gesture, or the program.
+        if !self.over_folding_toolbar(ev.position, window)
+            && let Some(block) = self.note_under(ev.position)
+        {
+            if ev.button == MouseButton::Left {
+                self.surface.focus.focus(window, cx);
+                self.surface.hover_focus.cancel();
+                self.surface.header_press = None;
+                self.focus_pane(&block, cx);
+            }
+            cx.stop_propagation();
+            self.redraw_entered_stage(cx);
+            return;
+        }
         if main
             && ev.button == MouseButton::Left
             && !self.over_folding_toolbar(ev.position, window)
@@ -964,6 +980,25 @@ impl Workspace {
             Press::Menu | Press::Nothing => {}
         }
         self.redraw_entered_stage(cx);
+    }
+
+    /// The frontmost pane at `p`, when `p` is on the note it draws. A
+    /// floating card in front, gutters included, hides whatever is behind it.
+    fn note_under(&self, p: Point<Pixels>) -> Option<String> {
+        let block = match float_resize::topmost_at(
+            &self.surface.placement,
+            &self.surface.painted,
+            p,
+            &self.surface.float_shelf,
+        ) {
+            Some((front, _)) => {
+                self.surface.painted.iter().rev().find(|(b, r)| front.blocks.contains(b) && r.contains(&p))?.0.clone()
+            }
+            None => self.pane_at(p)?,
+        };
+        let block = Some(block).filter(|block| self.pointer_pane_current(block))?;
+        let r = self.painted_bounds(&block)?;
+        self.note_hit(&block, r).is_some_and(|b| b.contains(&p)).then_some(block)
     }
 
     fn clear_pointer_selections(&mut self, block: &str) {
