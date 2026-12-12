@@ -59,29 +59,36 @@ impl Toast {
 pub(crate) fn activate_notification(activation: crate::notify::NotificationActivation, cx: &mut App) {
     let crate::notify::NotificationActivation { target, token } = activation;
     let token = token.as_deref();
-    let windows = workspace_windows(cx);
+    // Quick Terminal cannot change hosts, sessions or tabs to follow an alert.
+    // Exclude it before both live-view ranking and the fallback choices.
+    let windows: Vec<_> = workspace_windows(cx)
+        .into_iter()
+        .filter(|handle| handle.read(cx).is_ok_and(|ws| ws.can_present_notification(&target)))
+        .collect();
     // Prefer a live view of the reporting host, and of the session if possible.
     let on_host = windows
         .iter()
         .copied()
         .filter_map(|handle| {
             let ws = handle.read(cx).ok()?;
-            (rex_core::server::canonical_address(ws.endpoint()) == target.host
-                && !ws.settings.is_host_paused(ws.endpoint())
-                && ws.current_control(ws.last_direct_epoch()))
-            .then_some(((ws.shown_id() == target.session, handle.window_id() == target.source), handle))
+            ws.live_notification_host(&target.host)
+                .then_some(((ws.shown_id() == target.session, handle.window_id() == target.source), handle))
         })
         .max_by_key(|(priority, _)| *priority);
     let selected = on_host
         .map(|(_, handle)| handle)
         .or_else(|| windows.iter().copied().find(|w| w.window_id() == target.source))
-        .or_else(|| cx.active_window().and_then(|w| w.downcast::<Workspace>()))
+        .or_else(|| cx.active_window().and_then(|w| w.downcast::<Workspace>()).filter(|w| windows.contains(w)))
         .or_else(|| windows.first().copied());
     if let Some(handle) = selected {
         let _ = handle.update(cx, |ws, window, cx| {
             if on_host.is_some() {
                 if let Some(block) = target.block {
-                    ws.switch_to_exact_pane(target.session, block);
+                    if ws.is_quick_terminal() {
+                        ws.command(super::Command::FocusBlock(block), cx);
+                    } else {
+                        ws.switch_to_exact_pane(target.session, block);
+                    }
                 } else if target.session != ws.shown_id() {
                     ws.switch_to(target.session);
                 }
@@ -105,6 +112,20 @@ pub(super) fn activate_notification_window(window: &mut Window, cx: &mut App) {
 }
 
 impl Workspace {
+    fn live_notification_host(&self, host: &str) -> bool {
+        server::canonical_address(self.endpoint()) == host
+            && !self.settings.is_host_paused(self.endpoint())
+            && self.current_control(self.last_direct_epoch())
+    }
+
+    fn can_present_notification(&self, target: &crate::notify::NotificationTarget) -> bool {
+        !self.is_quick_terminal()
+            || (self.live_notification_host(&target.host)
+                && !self.was_destroyed()
+                && self.shown_id() == target.session
+                && target.block.as_deref().is_none_or(|block| self.quick_pane_target(block).is_some()))
+    }
+
     pub(super) fn on_shown_desktop_notification(&mut self, ev: &Value, fields: &Value, cx: &mut Context<Self>) {
         let (title, body) = (fields["title"].as_str().unwrap_or_default(), fields["body"].as_str().unwrap_or_default());
         let block = ev["block_id"].as_str().map(str::to_owned);
@@ -353,6 +374,10 @@ impl Workspace {
         self.toast = Some(Toast { detail: Some(detail.into()), copied: true, ..Toast::message(text, false) });
     }
 }
+
+#[cfg(test)]
+#[path = "notifications/tests.rs"]
+mod routing_tests;
 
 #[cfg(test)]
 mod tests {

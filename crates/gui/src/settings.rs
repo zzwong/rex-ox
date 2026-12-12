@@ -1153,6 +1153,7 @@ const SPECS: &[Spec] = &[
         &[
             ("app.leader", &["Ctrl+Shift+Space"]),
             ("app.palette", &["Ctrl+Shift+P"]),
+            (crate::commands::QUICK_TERMINAL_ACTION, &[]),
             ("app.settings", &["Ctrl+Shift+,"]),
             ("client.diagnostics", &["Ctrl+Shift+Alt+D"]),
             ("client.onboarding", &[]),

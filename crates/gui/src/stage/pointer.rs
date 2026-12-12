@@ -574,7 +574,8 @@ impl Workspace {
     }
 
     fn sidebar_swipe_allowed(&self, modifiers: Modifiers, window: &Window, cx: &App) -> bool {
-        self.settings.toolbar_layout.has_sidebar()
+        !self.is_quick_terminal()
+            && self.settings.toolbar_layout.has_sidebar()
             && self.settings.trackpad_gestures
             && self.sidebar_swipe.enabled(self.settings.sidebar_swipe, modifiers)
             && window.is_window_active()

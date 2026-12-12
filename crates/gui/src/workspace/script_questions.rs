@@ -95,17 +95,17 @@ impl Queue {
         self.calls().any(|call| &call.source == source && call.id == id)
     }
 
-    fn enqueue(&mut self, call: Call, prompt: Prompt, overlay: bool, now: Instant) -> Result<(), Call> {
+    fn enqueue(&mut self, call: Call, prompt: Prompt, defer: bool, now: Instant) -> Result<(), Call> {
         if self.waiting.len() >= WAITING_LIMIT {
             return Err(call);
         }
-        let explicit = self.typing(now) || overlay || self.shown.is_some() || !self.waiting.is_empty();
+        let explicit = self.typing(now) || defer || self.shown.is_some() || !self.waiting.is_empty();
         self.waiting.push_back(Question { call, prompt, explicit });
         Ok(())
     }
 
-    fn open(&mut self, explicit: bool, overlay: bool, now: Instant) -> Option<Prompt> {
-        let defer = overlay || self.typing(now);
+    fn open(&mut self, explicit: bool, defer: bool, now: Instant) -> Option<Prompt> {
+        let defer = defer || self.typing(now);
         let head = self.waiting.front_mut()?;
         head.explicit |= defer;
         if self.shown.is_some() || (!explicit && head.explicit) {
@@ -292,8 +292,12 @@ impl Workspace {
         redacted.or_else(|| saved.map(|host| host.name.clone())).unwrap_or_else(|| self.endpoint().trim().to_owned())
     }
 
-    fn question_overlays(&self, window: &Window, cx: &Context<Self>) -> bool {
-        self.pane_drag_captures_pointer()
+    fn defer_question(&self, window: &Window, cx: &Context<Self>) -> bool {
+        // Rex can ask both connections. Keep the background copy queued rather
+        // than opening a second card behind the window where the user is typing.
+        (!window.is_window_active()
+            && (self.is_quick_terminal() || crate::quick_terminal::active_on(self.endpoint(), cx)))
+            || self.pane_drag_captures_pointer()
             || self.overlay_has_keys(window, cx)
             || (self.activity_sidebar && self.activity_focus.is_focused(window))
             || self.question_modal(window)
@@ -362,8 +366,8 @@ impl Workspace {
         } else {
             match Prompt::parse(payload) {
                 Ok(prompt) => {
-                    let overlay = self.question_overlays(window, cx);
-                    if let Err(call) = self.script_questions.queue.enqueue(call, prompt, overlay, now) {
+                    let defer = self.defer_question(window, cx);
+                    if let Err(call) = self.script_questions.queue.enqueue(call, prompt, defer, now) {
                         self.decline_question(call, FULL);
                     }
                 }
@@ -445,8 +449,8 @@ impl Workspace {
         if self.has_script_question_card() && self.script_questions.queue.shown.is_none() {
             self.dismiss_palette(window, cx);
         }
-        let overlay = !self.script_questions.queue.waiting.is_empty() && self.question_overlays(window, cx);
-        if let Some(prompt) = self.script_questions.queue.open(false, overlay, now) {
+        let defer = !self.script_questions.queue.waiting.is_empty() && self.defer_question(window, cx);
+        if let Some(prompt) = self.script_questions.queue.open(false, defer, now) {
             self.reconcile_questions(now, true);
             if self.script_questions.queue.shown.is_some() {
                 self.show_script_question(prompt, self.question_host_name(), window, cx);

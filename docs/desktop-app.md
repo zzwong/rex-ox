@@ -383,6 +383,32 @@ then run `rex config reload`:
 rex.bind("ctrl+shift+j", function() return true end)
 ```
 
+### Show or hide Quick Terminal
+
+Press Ctrl+Shift+P and choose **Toggle Quick Terminal**. It opens the listed
+`quick-terminal` session on **This Computer**. Use **Split Right** in a pane
+header to run another program beside the first. The window stays on one tab.
+**New Tab** and **Change Session…** are unavailable.
+
+Choose **Toggle Quick Terminal** again or focus another window to hide it.
+An open dialog delays hiding on focus loss. A running file transfer may
+ask for confirmation. If the window is visible but inactive, the command
+asks for focus instead.
+
+Hiding closes the window, not the session. Reopening returns to the
+original tab and its split panes if that tab still exists. If the session
+or tab changed, Rex Ox discards keys you typed while the window opened
+and shows a notice. Selection, scroll position and **Find** don't carry
+over. Closing the last window quits Rex Ox.
+
+Set an in-app key under **Settings > Shortcuts > App**. There's no default
+key. **Toggle Visibility** still targets ordinary workspaces only.
+
+Rex Ox requests a centered window about half the available width and height.
+On X11 it prefers the display under the pointer. On Wayland the compositor
+chooses the position. The desktop can tile, move, cover or animate the
+window, or deny focus. Rex Ox doesn't animate the window opening.
+
 ### Show or hide a workspace from another app
 
 On GNOME Wayland, open **Settings > Shortcuts > Global > Toggle Visibility**

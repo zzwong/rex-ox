@@ -6,7 +6,7 @@ use gpui_kit::{App, Bounds, Context, Global, Pixels, Size, Task, Window, WindowB
 use serde_json::Value;
 
 mod persistence;
-pub(super) mod x11;
+pub(crate) mod x11;
 
 use persistence::{Lease, Profile};
 
@@ -56,7 +56,11 @@ pub(super) struct Launch {
 
 impl Launch {
     pub fn new(cx: &App, minimum: Size<Pixels>) -> Self {
-        let record = super::workspace_windows(cx).is_empty().then(|| Profile::load(&path()?)?.record).flatten();
+        // An ordinary source window can itself be in an update and unreadable.
+        let first_ordinary = super::workspace_windows(cx)
+            .iter()
+            .all(|handle| handle.read(cx).is_ok_and(|workspace| workspace.is_quick_terminal()));
+        let record = first_ordinary.then(|| Profile::load(&path()?)?.record).flatten();
         let displays = cx.displays();
         let display = cx.primary_display().or_else(|| (displays.len() == 1).then(|| displays[0].clone()));
         let maximum = display.map_or(size(px(f32::MAX), px(f32::MAX)), |d| d.visible_bounds().size);
