@@ -208,6 +208,11 @@ printf 'deb [trusted=yes] file:/pool ./\n' > "$work/pool.list"
 apt=(apt-get -o "Dir::Etc::sourcelist=$work/pool.list" -o Dir::Etc::sourceparts=-)
 inventory() { dpkg-query -W -f='${binary:Package}\t${Version}\t${Status}\n' | sort; }
 "${apt[@]}" update
+if $fresh; then
+    # Apply pool updates to installed packages only. Otherwise smoke tools can
+    # upgrade a base library after we snapshot the app's dependencies.
+    "${apt[@]}" upgrade -y --no-install-recommends
+fi
 inventory > "$evidence/base-packages.txt"
 purge_needed=true
 if ! $fresh; then
