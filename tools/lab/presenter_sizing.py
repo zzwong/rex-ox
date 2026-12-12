@@ -330,7 +330,14 @@ class SizingLab(LiveLab):
         self.capture("06-before-return")
         clip = self.start_clip() if self.args.clip and not self.wayland else None
         before_return = self.view().revision
+        # The first change after a pause goes straight to the PTY. Return the
+        # card while the next grid in the same drag is still a candidate.
         start, index = time.monotonic_ns(), len(self.requests())
+        self.move_resize(self.presenter, 820, 155, 560, 336)
+        first = self.wait(lambda: self.requests()[index:], "first resize in the drag")
+        require(first == [("F", self.grid("F", self.surface, start))], "unexpected leading resize")
+        index += 1
+        start = time.monotonic_ns()
         self.move_resize(self.presenter, 820, 155, 535, 310)
         prefix = f"size-waiting {self.surface} {self.blocks['F']} "
         end = time.monotonic() + WAIT

@@ -18,7 +18,7 @@ use crate::{
     resize_preview::{self, REBUILDS_PER_FRAME, Wake},
     split::{Divider, Float, Placement, place_stage_layer, place_stage_tab},
     term::{Frame, PaintedLinkView, RowPaint, Term, ViewStamp},
-    workspace::{Drag, Workspace},
+    workspace::{Drag, WindowResize, Workspace},
 };
 
 use super::{FONT_FAMILY, Ghost, Paper, RADIUS, ScrollRoute, StageHits};
@@ -600,8 +600,9 @@ impl Workspace {
             self.font_size.target()
         };
         // Consume the window sample even if the grid is still interpolating.
-        let discrete_window_change = self.sample_window_resize(window);
-        let discrete_resize = discrete_window_change && (!interactive || !self.font_moving) && !stage_bounds_moving;
+        let resize = self.sample_window_resize(window, cx);
+        let stable_metrics = (!interactive || !self.font_moving) && !stage_bounds_moving;
+        let discrete_resize = resize == WindowResize::Discrete && stable_metrics;
         let family = self.settings.font_family.as_deref().unwrap_or(FONT_FAMILY);
         if self.surface.metrics.as_ref().is_none_or(|m| m.needs_measure(family, size, &self.settings)) {
             self.surface.metrics = Some(Metrics::measure(window.text_system(), family, size, &self.settings));
@@ -820,6 +821,11 @@ impl Workspace {
                 }
             }
         }
+        // Ordinary offers use the drawn placement, which can include a pending split or float preview.
+        let leading_resize = resize == WindowResize::Leading
+            && stable_metrics
+            && self.surface.drag.is_none()
+            && self.geometry_previews().is_empty();
         let now_ms = images::clock_ms(now);
         let mut images_next: Option<u64> = None;
         let mut relaid = false;
@@ -859,7 +865,9 @@ impl Workspace {
                 );
             }
             if offers_size {
-                self.want_size(block, cols, rows, cell, self.can_resize_immediately(block), cx);
+                let immediate =
+                    self.can_resize_immediately(block) || (leading_resize && self.can_lead_stage_size(block));
+                self.want_size(block, cols, rows, cell, immediate, cx);
             }
             if placement.float_of(block).is_some_and(|f| restored.contains(&f.layer)) {
                 self.surface.pane_motion.insert(block.clone(), BoundsSpring::new(*rect, feel));
