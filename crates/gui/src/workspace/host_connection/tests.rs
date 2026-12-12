@@ -1,5 +1,8 @@
 use super::*;
-use crate::workspace::{NotificationRaise, tests::with_test_workspace};
+use crate::workspace::{
+    Attachment, ClosesWith, NotificationRaise,
+    tests::{bootstrap_test_display, connect_test_peer, with_test_workspace},
+};
 
 fn pending_switch(
     ws: &mut Workspace,
@@ -171,6 +174,153 @@ fn repeat_click_does_not_restore_progress_during_transfer_exit_or_pause() {
                 .unwrap();
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn launch_window_host_switch_leaves_last_session_unchanged() {
+    assert_host_switch_last_session("launch_window_host_switch_leaves_last_session_unchanged", SwitchCase::Launch);
+}
+
+#[::core::prelude::v1::test]
+fn ordinary_window_host_switch_saves_the_new_host_and_session() {
+    assert_host_switch_last_session("ordinary_window_host_switch_saves_the_new_host_and_session", SwitchCase::Ordinary);
+}
+
+#[::core::prelude::v1::test]
+fn launch_window_host_switch_then_reconnect_leaves_last_session_unchanged() {
+    assert_host_switch_last_session(
+        "launch_window_host_switch_then_reconnect_leaves_last_session_unchanged",
+        SwitchCase::LaunchReconnect,
+    );
+}
+
+#[derive(PartialEq)]
+enum SwitchCase {
+    Ordinary,
+    Launch,
+    LaunchReconnect,
+}
+
+fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
+    use crate::{
+        last_session::{self, LastSession},
+        settings::Settings,
+    };
+    use serde_json::json;
+
+    with_test_workspace(module_path!(), name, move |handle, cx| {
+        let launch_window = case != SwitchCase::Ordinary;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (ctl, events, _peer) = rt.block_on(connect_test_peer(&listener));
+        let path = Settings::settings_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            json!({"remote_hosts": [{"id": "lab-beta", "name": "Lab Beta", "address": endpoint}]}).to_string(),
+        )
+        .unwrap();
+
+        let previous = LastSession { server: "https://previous.example.invalid".into(), session_id: "previous".into() };
+        last_session::store_at(&last_session::path().unwrap(), &previous).unwrap();
+        let old = handle.entity(cx).unwrap().entity_id();
+        let session_id = "shared-session";
+        handle
+            .update(cx, |ws, _, cx| {
+                ws.rt = rt.handle().clone();
+                ws.settings = Settings::load_from_path(&path);
+                // Session IDs can match across hosts without carrying over the close rule.
+                bootstrap_test_display(ws, session_id, 0);
+                if launch_window {
+                    ws.launch_window = true;
+                    ws.closes_with_session = ClosesWith::Session { id: session_id.into(), block: Some("pane".into()) };
+                }
+                let seq = ws.switches.next_host_seq();
+                ws.switches.host = Some(PendingHostSwitch {
+                    seq,
+                    address: endpoint.clone(),
+                    remote_control_host: ws.settings.remote_control_source(&ws.local_server, &endpoint),
+                    target: session::HostTarget::Default,
+                    intent: SwitchIntent::Chosen,
+                    handle: rt.spawn(std::future::pending()),
+                    sidebar_close: None,
+                    notification_raise: None,
+                });
+                ws.on_msg(
+                    Msg::HostSwitchReady {
+                        seq,
+                        host_name: "Lab Beta".into(),
+                        attached: session::AttachedHost {
+                            server: endpoint.clone(),
+                            instance_id: None,
+                            connection: ctl.connection(),
+                            ctl,
+                            events,
+                            session_id: session_id.into(),
+                            view: json!({"session_id": session_id, "revision": 1, "windows": []}),
+                            sessions: vec![session::SessionEntry { id: session_id.into(), label: "Lab".into() }],
+                            seq: 0,
+                        },
+                        list_at: Instant::now(),
+                        attach_outcome: None,
+                        folder_notice: None,
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        let switched = handle.entity(cx).unwrap().entity_id();
+        assert_ne!(switched, old);
+        let ws = handle.read(cx).unwrap();
+        assert_eq!(ws.endpoint(), endpoint);
+        assert_eq!(ws.shown_id(), session_id);
+        assert_eq!(ws.closes_with_session, ClosesWith::Never);
+        let next = LastSession { server: endpoint.clone(), session_id: session_id.into() };
+        assert_eq!(last_session::load().as_ref(), Some(if launch_window { &previous } else { &next }));
+        if case != SwitchCase::LaunchReconnect {
+            return;
+        }
+
+        assert!(crate::host_link::disconnect(&endpoint));
+        handle.update(cx, |ws, _, cx| ws.host_links_changed(cx)).unwrap();
+        assert!(matches!(handle.read(cx).unwrap().status(), Link::Disconnected { .. }));
+        let (ctl, events, _reconnected_peer) = rt.block_on(connect_test_peer(&listener));
+        handle.update(cx, |ws, window, cx| ws.reconnect_host(window, cx)).unwrap();
+        assert_ne!(handle.entity(cx).unwrap().entity_id(), switched);
+        handle
+            .update(cx, |ws, _, cx| {
+                let pending = ws.pending_attach.as_ref().unwrap();
+                assert_eq!(
+                    pending.target(),
+                    Some(attach_failure::RetryTarget::Original(Opening::Restore(session_id.into())))
+                );
+                ws.on_msg(
+                    Msg::Attached {
+                        id: pending.active_id().unwrap(),
+                        attachment: Attachment {
+                            connection: ctl.connection(),
+                            ctl,
+                            events,
+                            session_id: session_id.into(),
+                            view: json!({"session_id": session_id, "revision": 1, "windows": []}),
+                            sessions: vec![session::SessionEntry { id: session_id.into(), label: "Lab".into() }],
+                            seq: 0,
+                            list_at: Instant::now(),
+                            instance_id: None,
+                        },
+                        notice: None,
+                        attach_outcome: None,
+                    },
+                    cx,
+                );
+                assert_eq!(ws.endpoint(), endpoint);
+                assert_eq!(ws.shown_id(), session_id);
+                assert_eq!(ws.closes_with_session, ClosesWith::Never);
+                assert_eq!(last_session::load(), Some(previous));
+            })
+            .unwrap();
+    });
 }
 
 #[::core::prelude::v1::test]
