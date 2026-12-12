@@ -1549,6 +1549,8 @@ pub static DECLS: &[Decl] = &[
 #[cfg(test)]
 pub const NO_ACTION: &[(&str, &str)] = &[
     ("shortcuts", "Settings > Shortcuts binds them one by one"),
+    ("quick_terminal_host", "a local window preference for where the next Quick Terminal connects"),
+    ("quick_terminal_close_on_blur", "a local window preference for hiding Quick Terminal on focus loss"),
     ("remote_hosts", "a list; the host actions add, remove, connect and disconnect hosts"),
     ("local_allow_script_questions", "a script must not grant permission to ask questions"),
     ("check_for_updates_automatically", "turns release checks on or off"),

@@ -386,20 +386,26 @@ rex.bind("ctrl+shift+j", function() return true end)
 ### Show or hide Quick Terminal
 
 Press Ctrl+Shift+P and choose **Toggle Quick Terminal**. It opens the listed
-`quick-terminal` session on **This Computer**. Use **Split Right** in a pane
-header to run another program beside the first. The window stays on one tab.
-**New Tab** and **Change Session…** are unavailable.
+`quick-terminal` session on **This Computer** by default. Use **Split Right**
+in a pane header to run another program beside the first. The window stays
+on one tab. **New Tab** and **Change Session…** are unavailable.
+
+In **Settings > Interface > Quick Terminal**, choose **Host** to use a
+configured remote host. Each host has its own session. Changing **Host**
+applies the next time you open the window. If you remove the host, choose
+another one before opening Quick Terminal again.
 
 Choose **Toggle Quick Terminal** again or focus another window to hide it.
 An open dialog delays hiding on focus loss. A running file transfer may
-ask for confirmation. If the window is visible but inactive, the command
-asks for focus instead.
+ask for confirmation. Turn off **Close when focus is lost** to leave the
+window open behind other windows. **Toggle Quick Terminal** asks for focus
+if the window is inactive. Once it has focus, the next toggle hides it.
 
-Hiding closes the window, not the session. Reopening returns to the
-original tab and its split panes if that tab still exists. If the session
-or tab changed, Rex Ox discards keys you typed while the window opened
-and shows a notice. Selection, scroll position and **Find** don't carry
-over. Closing the last window quits Rex Ox.
+Hiding closes the window, not the session. Each open takes time to reconnect
+to the host. You return to the original tab and its split panes if that tab
+still exists. If the session or tab changed, Rex Ox discards keys you typed
+while the window opened and shows a notice. Selection, scroll position and
+**Find** don't carry over. Closing the last window quits Rex Ox.
 
 Set an in-app key under **Settings > Shortcuts > App**. There's no default
 key. **Toggle Visibility** still targets ordinary workspaces only.

@@ -1471,6 +1471,8 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "play_sounds",
     "prefer_generated",
     "preserve_sidebar_width",
+    "quick_terminal_close_on_blur",
+    "quick_terminal_host",
     "recent_paths",
     "remote_control",
     "remote_hosts",
@@ -1517,6 +1519,30 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
 /// the Settings window never edits them.
 #[cfg(test)]
 pub const STATE_FIELDS: &[&str] = &["onboarded", "sidebar_width"];
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickTerminalHost {
+    Local,
+    Remote(String),
+    // A malformed explicit choice must not turn into a local connection.
+    Invalid,
+}
+
+impl QuickTerminalHost {
+    pub fn remote<'a>(&self, settings: &'a Settings) -> Option<&'a RemoteHost> {
+        let Self::Remote(id) = self else { return None };
+        let index = settings.remote_host_index(id)?;
+        let host = &settings.remote_hosts[index];
+        if id.trim().is_empty()
+            || settings.remote_hosts[index + 1..].iter().any(|h| h.id == *id)
+            || rex_core::server::check_address(&host.address).is_err()
+        {
+            return None;
+        }
+        Some(host)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -1592,6 +1618,8 @@ pub struct Settings {
     pub tint_with_theme: bool,
     pub toolbar_behavior: ToolbarBehavior,
     pub pane_style: PaneStyle,
+    pub quick_terminal_host: QuickTerminalHost,
+    pub quick_terminal_close_on_blur: bool,
     pub animation_style: AnimationStyle,
     pub icon_style: IconStyle,
     pub tabs_fill_space: bool,
@@ -1742,6 +1770,8 @@ impl Default for Settings {
             tint_with_theme: true,
             toolbar_behavior: ToolbarBehavior::default(),
             pane_style: PaneStyle::default(),
+            quick_terminal_host: QuickTerminalHost::Local,
+            quick_terminal_close_on_blur: true,
             animation_style: AnimationStyle::default(),
             icon_style: IconStyle::default(),
             tabs_fill_space: false,
@@ -1900,6 +1930,11 @@ impl Settings {
         s.tint_with_theme = v["tint_with_theme"].as_bool().unwrap_or(s.tint_with_theme);
         s.toolbar_behavior = v["toolbar_behavior"].as_str().and_then(ToolbarBehavior::parse).unwrap_or_default();
         s.pane_style = v["pane_style"].as_str().and_then(PaneStyle::parse).unwrap_or_default();
+        if let Some(host) = v.get("quick_terminal_host") {
+            s.quick_terminal_host = serde_json::from_value(host.clone()).unwrap_or(QuickTerminalHost::Invalid);
+        }
+        s.quick_terminal_close_on_blur =
+            v["quick_terminal_close_on_blur"].as_bool().unwrap_or(s.quick_terminal_close_on_blur);
         s.animation_style = v["animation_style"].as_str().and_then(AnimationStyle::parse).unwrap_or_default();
         s.icon_style = v["icon_style"].as_str().and_then(IconStyle::parse).unwrap_or_default();
         s.tabs_fill_space = v["tabs_fill_space"].as_bool().unwrap_or(s.tabs_fill_space);

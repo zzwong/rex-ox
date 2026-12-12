@@ -954,11 +954,12 @@ pub fn open_workspace(
 pub(crate) fn open_quick_workspace(
     rt: Handle,
     local_server: String,
+    server: String,
     source: Option<crate::quick_terminal::placement::Source>,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
     let options = crate::quick_terminal::placement::ordinary_options(source, cx);
-    open_window(rt, local_server.clone(), local_server, Opening::QuickTerminal, false, options, None, cx)
+    open_window(rt, local_server, server, Opening::QuickTerminal, false, options, None, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
