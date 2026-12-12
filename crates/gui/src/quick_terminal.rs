@@ -111,10 +111,11 @@ fn lock_profile(profile: &Path) -> Result<File> {
     Ok(lock)
 }
 
-pub(crate) fn toggle(trigger: Trigger, cx: &mut App) {
+/// Returns whether a toggle was scheduled, not whether the server attached.
+pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
     let controller = cx.global_mut::<Controller>();
     match controller.phase {
-        Phase::Opening | Phase::Closing => return,
+        Phase::Opening | Phase::Closing => return false,
         Phase::Hidden => controller.phase = Phase::Opening,
         Phase::Shown { .. } => {}
     }
@@ -133,6 +134,9 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) {
                     if matches!(error.downcast_ref::<std::fs::TryLockError>(), Some(std::fs::TryLockError::WouldBlock))
                     {
                         "Quick Terminal is open in another Rex Ox process.".to_owned()
+                    } else if error.is::<crate::activation::Unpublished>() {
+                        eprintln!("rex-gui: {error:#}");
+                        "Could not open Quick Terminal. Desktop activation is unavailable.".to_owned()
                     } else {
                         crate::window_open::report_failure("Quick Terminal", &error)
                     };
@@ -153,6 +157,7 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) {
             }
         });
     });
+    true
 }
 
 fn show(trigger: &Trigger, cx: &mut App) -> Result<()> {
