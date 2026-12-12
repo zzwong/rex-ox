@@ -1,5 +1,5 @@
-//! The Settings button sits at the outer end of the window's own buttons in
-//! every layout that has them, and the Quick Terminal leaves it out.
+//! The Settings button ends the toolbar's buttons, or the sidebar's bottom row
+//! when the sidebar is shown, and the Quick Terminal leaves it out.
 
 use gpui_kit::{Modifiers, VisualTestContext, WindowHandle, px, size};
 use serde_json::json;
@@ -110,6 +110,8 @@ fn quick_terminal_has_no_settings_button() {
             for sidebar in [true, false] {
                 revision += 1;
                 arrange(cx, workspace, layout, sidebar, WorkspaceRole::Quick, revision);
+                let painted = workspace.read_with(cx, |ws, _| !ws.surface.painted.is_empty()).unwrap();
+                assert!(painted, "{layout:?} sidebar {sidebar}: the Quick Terminal draws its pane");
                 assert!(cx.debug_bounds("toolbar-settings").is_none(), "{layout:?} sidebar {sidebar}");
                 assert!(cx.debug_bounds("sidebar-settings").is_none(), "{layout:?} sidebar {sidebar}");
             }
@@ -122,15 +124,17 @@ fn settings_windows(cx: &mut VisualTestContext) -> Vec<WindowHandle<SettingsWind
 }
 
 #[::core::prelude::v1::test]
-fn settings_button_opens_settings_and_then_reuses_it() {
-    with_window("settings_button_opens_settings_and_then_reuses_it", |workspace, cx| {
+fn settings_button_opens_settings_and_then_focuses_it() {
+    with_window("settings_button_opens_settings_and_then_focuses_it", |workspace, cx| {
         for (revision, (layout, id)) in
             (1..).zip([(ToolbarLayout::Above, "toolbar-settings"), (ToolbarLayout::Left, "sidebar-settings")])
         {
             arrange(cx, workspace, layout, true, WorkspaceRole::Normal, revision);
             let mut first = None;
             for click in 0..2 {
+                cx.update(|window, _| window.activate_window());
                 draw(cx);
+                assert_eq!(cx.update(|_, cx| cx.active_window()), Some(workspace.into()), "{layout:?} click {click}");
                 let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{layout:?}: {id} is drawn")).center();
                 cx.simulate_click(at, Modifiers::default());
                 cx.run_until_parked();
@@ -138,9 +142,11 @@ fn settings_button_opens_settings_and_then_reuses_it() {
                 assert_eq!(open.len(), 1, "{layout:?} click {click}: one Settings window serves the app");
                 let linked = workspace.read_with(cx, |ws, _| ws.settings_window).unwrap();
                 assert_eq!(linked, Some(open[0]), "{layout:?} click {click}: the click opened Settings");
-                // The second click goes to the window the first one opened,
-                // which open_settings activates.
                 assert_eq!(*first.get_or_insert(open[0]), open[0], "{layout:?} click {click}");
+                if click == 1 {
+                    let active = cx.update(|_, cx| cx.active_window());
+                    assert_eq!(active, Some(open[0].into()), "{layout:?}: the second click focuses the open Settings");
+                }
             }
             let open = settings_windows(cx);
             cx.update(|_, cx| open[0].update(cx, |_, window, _| window.remove_window()).unwrap());

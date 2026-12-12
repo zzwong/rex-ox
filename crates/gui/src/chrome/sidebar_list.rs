@@ -296,8 +296,8 @@ impl Workspace {
             )
             .map(|d| crate::bounds::watching(d, "sidebar-filter-box"));
 
-        // The bottom row holds the filter at its outer edge and what makes
-        // new things at its inner one.
+        // The bottom row holds the filter at one end and the row's buttons at
+        // the other.
         const NEW_SESSION: &str = "New Session";
         const ADD_REMOTE_HOST: &str = "Add Remote Host";
         const SETTINGS: &str = crate::toolbar::SETTINGS;
