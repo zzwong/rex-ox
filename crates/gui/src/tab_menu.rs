@@ -1103,7 +1103,9 @@ fn menu_card(
                 div()
                     .flex_shrink_0()
                     .text_size(px(HINT_SIZE))
-                    .text_color(if enabled { alpha(theme.muted, 0.9) } else { color(theme.muted) })
+                    .when(!theme.high_contrast || !enabled, |d| {
+                        d.text_color(if enabled { alpha(theme.muted, 0.9) } else { color(theme.muted) })
+                    })
                     .child(h)
             }));
         let row = match item {

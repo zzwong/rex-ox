@@ -90,7 +90,7 @@ pub fn card(theme: &Theme, open: f32) -> Div {
         .rounded(px(11.0))
         .bg(color(theme.raised))
         .border_1()
-        .border_color(if theme.dark { alpha(0xffffff, 0.09) } else { alpha(0x000000, 0.12) })
+        .border_color(theme.interface_edge(if theme.dark { alpha(0xffffff, 0.09) } else { alpha(0x000000, 0.12) }))
         .opacity(open.clamp(0.0, 1.0))
         .shadow(vec![
             BoxShadow {
@@ -141,5 +141,5 @@ pub fn separator(theme: &Theme) -> Div {
         .flex()
         .items_center()
         .px(px(12.0))
-        .child(div().h(px(1.0)).w_full().bg(alpha(theme.faint, 0.35)))
+        .child(div().h(px(1.0)).w_full().bg(theme.interface_edge(alpha(theme.faint, 0.35))))
 }

@@ -502,12 +502,15 @@ impl Workspace {
                 .into_any_element()
         });
         let now = std::time::Instant::now();
-        let menu = self.context_menu_overlay(&theme, origin, viewport, now, &mut animating, cx);
+        // The overlay fields need a surface that matches the component theme's contrast ink.
+        let interface = self.high_contrast.then(|| self.interface_theme());
+        let overlay_theme = interface.as_ref().unwrap_or(&theme);
+        let menu = self.context_menu_overlay(overlay_theme, origin, viewport, now, &mut animating, cx);
         let notice = self.pane_window_notice_overlay(cx);
         let overlays = self
-            .pane_rename_overlay(&theme, origin, viewport, cx)
+            .pane_rename_overlay(overlay_theme, origin, viewport, cx)
             .into_iter()
-            .chain(self.find_overlay(&theme, origin, now, &mut animating, viewport, cx))
+            .chain(self.find_overlay(overlay_theme, origin, now, &mut animating, viewport, cx))
             .chain(reselect)
             .chain(notice)
             .chain(menu)

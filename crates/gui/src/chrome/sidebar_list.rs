@@ -207,7 +207,10 @@ impl Workspace {
             .aria_label(filter_label.clone())
             .when(host_filter_active, |d| d.bg(alpha(theme.accent, 0.16)).text_color(color(theme.accent)))
             .track_focus(&self.sidebar_filter_button)
-            .focus_visible(|s| s.bg(color(theme.raised)).text_color(color(theme.accent)))
+            .focus_visible(|s| {
+                let s = s.bg(color(theme.raised)).text_color(color(theme.accent));
+                if theme.high_contrast { s.shadow(vec![crate::toolbar::focus_inset(theme)]) } else { s }
+            })
             .on_key_down(cx.listener(Self::sidebar_filter_button_key))
             .child(icon(IconName::ListFilter))
             // The click goes on the button, not on the tooltip's wrapper: the
@@ -241,7 +244,7 @@ impl Workspace {
                     .h(px(28.0))
                     .rounded(radius)
                     .border_1()
-                    .border_color(alpha(theme.faint, 0.22))
+                    .border_color(theme.interface_edge(alpha(theme.faint, 0.22)))
                     .child(compact(IconName::Search).text_color(if filter_focused {
                         color(theme.accent)
                     } else {
@@ -1130,6 +1133,7 @@ impl Workspace {
 
         div()
             .id("sidebar")
+            .when(theme.high_contrast, |d| d.bg(color(theme.chrome)).text_color(color(theme.text)))
             .relative()
             .w(px(width))
             .h_full()

@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     attachments::ShownLease,
+    desktop_a11y::SystemContrast,
     theme::{Theme, alpha, color},
 };
 
@@ -188,8 +189,16 @@ impl Workspace {
         self.sync_window_theme(cx);
     }
 
-    pub(crate) fn interface_theme(&self) -> Theme {
+    pub(crate) fn base_interface_theme(&self) -> Theme {
         self.theme.for_interface(self.settings.tint_with_theme, self.settings.effective_dark(self.system_dark))
+    }
+
+    pub(crate) fn interface_theme(&self) -> Theme {
+        self.theme.for_interface_with_contrast(
+            self.settings.tint_with_theme,
+            self.settings.effective_dark(self.system_dark),
+            self.high_contrast,
+        )
     }
 
     /// Whether bold text in this window's terminals uses bright colors now.
@@ -363,8 +372,8 @@ struct ComponentThemeBase {
 }
 
 impl ComponentThemeBase {
-    fn interface(&self, editor: Option<&Theme>) -> Theme {
-        editor.unwrap_or(&self.theme).for_interface(self.tint, self.effective_dark)
+    fn interface(&self, editor: Option<&Theme>, high_contrast: bool) -> Theme {
+        editor.unwrap_or(&self.theme).for_interface_with_contrast(self.tint, self.effective_dark, high_contrast)
     }
 }
 
@@ -380,9 +389,9 @@ pub fn sync_component_theme(theme: &Theme, tint: bool, effective_dark: bool, cx:
     }
 }
 
-fn refresh_component_theme(cx: &mut App) {
+pub(crate) fn refresh_component_theme(cx: &mut App) {
     if let Some(base) = cx.try_global::<ComponentThemeBase>() {
-        let interface = base.interface(EditorThemePreview::get(cx));
+        let interface = base.interface(EditorThemePreview::get(cx), SystemContrast::enabled(cx));
         apply_component_theme(&interface, cx);
     }
 }
@@ -406,7 +415,7 @@ fn apply_component_theme(theme: &Theme, cx: &mut App) {
         // highlights. A terminal theme's own selection color is often a
         // shade off its background (Heeler: #2b2c41 on #211f46) and
         // vanishes behind field text.
-        t.colors.selection = alpha(theme.accent, 0.35);
+        t.colors.selection = alpha(theme.accent, if theme.high_contrast { 0.25 } else { 0.35 });
     });
 }
 

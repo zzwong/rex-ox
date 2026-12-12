@@ -79,6 +79,7 @@ pub(crate) fn field_frame(
         radius,
         accent: theme.accent,
         dark: theme.dark,
+        opaque_ink: theme.high_contrast.then_some(theme.text),
         surface: surface.into(),
         enabled,
         shadowed: false,
@@ -108,6 +109,7 @@ pub(crate) struct FieldFrame {
     radius: Pixels,
     accent: u32,
     dark: bool,
+    opaque_ink: Option<u32>,
     surface: FieldSurface,
     enabled: bool,
     shadowed: bool,
@@ -225,7 +227,13 @@ impl Element for FieldFrame {
                 bounds.bottom_right().map(|edge| window.pixel_snap(edge)),
             );
             let width = window.pixel_snap(RING_WIDTH);
-            let (ink, opacity) = field_focus_ring(self.accent, self.dark, self.surface.0);
+            let surfaces = self.surface.0;
+            let (ink, opacity) = match self.opaque_ink {
+                Some(ink) if surfaces.into_iter().all(|surface| contrast_ratio(ink, surface) >= MIN_CONTRAST) => {
+                    (ink, 1.0)
+                }
+                _ => field_focus_ring(self.accent, self.dark, surfaces),
+            };
             window.paint_quad(quad(
                 bounds.extend(Edges::all(width)),
                 ring_radius(bounds, self.radius, width),

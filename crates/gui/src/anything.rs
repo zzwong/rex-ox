@@ -692,7 +692,8 @@ pub fn lead(p: &Place, plain_ink: Hsla, theme: &Theme, look: &Look) -> AnyElemen
 /// word and then the badges.
 pub fn trail(p: &Place, lit: bool, theme: &Theme, look: &Look) -> Option<AnyElement> {
     let first = p.records.first()?;
-    let soft = if lit { theme.on_accent().opacity(0.85) } else { color(theme.muted) };
+    let soft =
+        if lit { theme.on_accent().opacity(if theme.high_contrast { 1.0 } else { 0.85 }) } else { color(theme.muted) };
     let word = crate::toolbar::pill_word(first, p.progress);
     let badges = p.records.iter().map(|r| {
         let badge = match p.badge_progress(r, look.each) {

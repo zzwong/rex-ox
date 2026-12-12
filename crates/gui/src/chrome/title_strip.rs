@@ -210,7 +210,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let [left, right] = self.toolbar.window_buttons;
-        let bar = div().id("titlebar").h(px(bar_h)).flex_shrink_0();
+        let bar = div()
+            .id("titlebar")
+            .h(px(bar_h))
+            .flex_shrink_0()
+            .when(theme.high_contrast, |d| d.bg(color(theme.chrome)).text_color(color(theme.text)));
         let bar = if self.pane_drag_captures_pointer() { bar } else { window_drag(bar, cx) };
         // Folded away, the row is only the strip that drags the window; the
         // toolbar itself slides over the panes.
@@ -360,8 +364,9 @@ impl Workspace {
                 .map(|d| if below { d.bottom(at).border_t(px(1.0)) } else { d.top(at).border_b(px(1.0)) })
                 .h(px(TOOLBAR_H))
                 // Its own chrome, since it lies over the panes.
-                .bg(alpha(theme.chrome, self.settings.opacity))
-                .border_color(alpha(theme.faint, 0.25))
+                .bg(alpha(theme.chrome, if theme.high_contrast { 1.0 } else { self.settings.opacity }))
+                .when(theme.high_contrast, |d| d.text_color(color(theme.text)))
+                .border_color(theme.interface_edge(alpha(theme.faint, 0.25)))
                 .shadow(vec![BoxShadow {
                     color: alpha(0x000000, 0.18),
                     offset: point(px(0.0), px(if below { -6.0 } else { 6.0 })),

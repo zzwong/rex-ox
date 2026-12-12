@@ -72,6 +72,7 @@ pub struct Theme {
     pub faint: u32,
     pub accent: u32,
     pub(crate) untinted: bool,
+    pub(crate) high_contrast: bool,
     pub danger: u32,
     pub ok: u32,
     pub selection: u32,
@@ -171,6 +172,7 @@ impl Theme {
             faint: 0x5c5448,
             accent: 0xffb454,
             untinted: false,
+            high_contrast: false,
             danger: 0xe8705f,
             ok: 0xa8c97f,
             selection: 0xffb454,
@@ -202,6 +204,7 @@ impl Theme {
             faint: 0xb3a994,
             accent: 0xd9822b,
             untinted: false,
+            high_contrast: false,
             danger: 0xc0392b,
             ok: 0x4f7a28,
             selection: 0xd9822b,
@@ -219,9 +222,17 @@ impl Theme {
     /// terminal defaults, previews, and theme files: `bg` and `dark` here
     /// describe UI wells and control appearance, not the terminal.
     pub fn for_interface(&self, tint: bool, effective_dark: bool) -> Self {
+        self.for_interface_with_contrast(tint, effective_dark, false)
+    }
+
+    pub(crate) fn for_interface_with_contrast(&self, tint: bool, effective_dark: bool, high: bool) -> Self {
         let mut interface = self.clone();
-        if !tint {
-            let [chrome, bg, raised, text, muted, faint, accent, danger, ok] = if effective_dark {
+        if high || !tint {
+            let [chrome, bg, raised, text, muted, faint, accent, danger, ok] = if high && effective_dark {
+                [0x101010, 0x181818, 0x202020, 0xffffff, 0xe0e0e0, 0xc6c6c6, 0x8cc8ff, 0xffaaaa, 0xa6e3ae]
+            } else if high {
+                [0xf8f8f8, 0xffffff, 0xffffff, 0x000000, 0x262626, 0x424242, 0x00469b, 0x920b13, 0x13542d]
+            } else if effective_dark {
                 [0x191919, 0x212121, 0x242424, 0xf1f1f1, 0xb4b4b4, 0x989898, 0x5b9cf5, 0xf18781, 0x8fc899]
             } else {
                 [0xe9e9e9, 0xf0f0f0, 0xfafafa, 0x202020, 0x555555, 0x666666, 0x1f5fbf, 0xb3261e, 0x2b6b3b]
@@ -238,7 +249,12 @@ impl Theme {
             interface.danger = danger;
             interface.ok = ok;
         }
+        interface.high_contrast = high;
         interface
+    }
+
+    pub(crate) fn interface_edge(&self, normal: Hsla) -> Hsla {
+        if self.high_contrast { color(if self.dark { 0x909090 } else { 0x727272 }) } else { normal }
     }
 
     pub fn selection_opacity(&self) -> f32 {
@@ -400,6 +416,87 @@ mod tests {
             let on_accent = hex(interface.on_accent());
             assert_eq!(on_accent, if dark { 0x000000 } else { WHITE });
             assert!(contrast_ratio(interface.accent, on_accent) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn high_contrast_projection_follows_the_slot_for_pinned_and_default_themes() {
+        use crate::settings::{ColorScheme, Settings};
+
+        let settings =
+            Settings { theme_light: Some("Kiln".into()), theme_dark: Some("Paper".into()), ..Settings::default() };
+        for (dark, scheme, expected, edge) in [
+            (
+                true,
+                ColorScheme::Dark,
+                [0x101010, 0x181818, 0x202020, 0xffffff, 0xe0e0e0, 0xc6c6c6, 0x8cc8ff, 0xffaaaa, 0xa6e3ae],
+                0x909090,
+            ),
+            (
+                false,
+                ColorScheme::Light,
+                [0xf8f8f8, 0xffffff, 0xffffff, 0x000000, 0x262626, 0x424242, 0x00469b, 0x920b13, 0x13542d],
+                0x727272,
+            ),
+        ] {
+            let pinned = Settings { color_scheme: scheme, ..settings.clone() }.active_theme(!dark);
+            assert_ne!(pinned.dark, dark);
+            let normal_edge = alpha(0x654321, 0.17);
+            for raw in [Theme::paper(), Theme::kiln(), pinned] {
+                let args = raw.terminal_args(true);
+                for tint in [false, true] {
+                    let normal = raw.for_interface(tint, dark);
+                    let high = raw.for_interface_with_contrast(tint, dark, true);
+                    assert!(high.high_contrast && high.untinted);
+                    assert_eq!(high.dark, dark);
+                    assert_eq!(
+                        [
+                            high.chrome,
+                            high.bg,
+                            high.raised,
+                            high.text,
+                            high.muted,
+                            high.faint,
+                            high.accent,
+                            high.danger,
+                            high.ok
+                        ],
+                        expected
+                    );
+                    assert_eq!(high.interface_edge(normal_edge), color(edge));
+                    assert_eq!(raw.for_interface_with_contrast(tint, dark, false), normal);
+                    assert_eq!(normal.interface_edge(normal_edge), normal_edge);
+                    assert_eq!(raw.terminal_args(true), args);
+                    assert_eq!(high.ansi, raw.ansi);
+                    assert_eq!(high.extended, raw.extended);
+                    assert_eq!(high.cursor, raw.cursor);
+                    assert_eq!(high.selection, raw.selection);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_tokens_are_legible_on_solid_grounds_and_control_fills() {
+        use crate::themes::mix;
+
+        for dark in [false, true] {
+            let high = Theme::for_appearance(!dark).for_interface_with_contrast(true, dark, true);
+            let edge = hex(high.interface_edge(alpha(high.faint, 0.1)));
+            for ground in [high.chrome, high.bg, high.raised] {
+                for ink in [high.text, high.muted, high.faint] {
+                    assert!(contrast_ratio(ink, ground) >= 7.0, "#{ink:06x} on #{ground:06x}");
+                }
+                for surface in [ground, mix(ground, high.text, 0.09), mix(ground, high.accent, 0.25)] {
+                    assert!(contrast_ratio(high.text, surface) >= 3.0);
+                }
+                for surface in [ground, mix(ground, high.text, 0.07)] {
+                    assert!(contrast_ratio(edge, surface) >= 3.0);
+                }
+            }
+            let ink = high.on_accent();
+            assert_eq!(ink.a, 1.0);
+            assert!(contrast_ratio(hex(ink), high.accent) >= 4.5);
         }
     }
 
