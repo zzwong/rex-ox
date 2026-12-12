@@ -11,62 +11,76 @@ pub(crate) enum WindowResize {
     Leading,
 }
 
-pub(super) struct WindowSample {
+#[derive(Clone, Copy, PartialEq)]
+struct WindowSample {
     fullscreen: bool,
     maximized: bool,
     viewport: Size<Pixels>,
-    last_viewport_change: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct WindowResizes {
+    layout: Option<WindowSample>,
+    last_change: Option<(Size<Pixels>, Instant)>,
+    leading: bool,
     suppress_leading: bool,
 }
 
-impl WindowSample {
-    fn replace(mut self, previous: &mut Option<Self>) -> WindowResize {
+impl WindowResizes {
+    fn observe(&mut self, viewport: Size<Pixels>, now: Instant) -> bool {
+        if let Some((previous, changed_at)) = self.last_change {
+            if previous == viewport {
+                return false;
+            }
+            // Several bounds changes can precede the first layout of a drag.
+            self.leading |= now.duration_since(changed_at) >= RESIZE_SETTLE;
+        }
+        self.last_change = Some((viewport, now));
+        true
+    }
+
+    fn sample(&mut self, current: WindowSample) -> WindowResize {
+        let previous = self.layout.replace(current);
+        let leading = self.leading && !self.suppress_leading;
+        // A reversal can leave nothing new to offer on this repaint.
+        self.leading = leading && previous == Some(current);
+        self.suppress_leading = false;
         // Some backends report mode and geometry separately. Don't carry a
         // mode change over to a later layout that might be an ordinary drag.
-        let resize = match previous.as_ref() {
-            Some(old) if old.viewport == self.viewport => {
-                self.last_viewport_change = old.last_viewport_change;
-                WindowResize::Debounced
+        match previous {
+            Some(old) if old.viewport == current.viewport => WindowResize::Debounced,
+            Some(old) if old.fullscreen != current.fullscreen || old.maximized != current.maximized => {
+                WindowResize::Discrete
             }
-            Some(old) if old.fullscreen != self.fullscreen || old.maximized != self.maximized => WindowResize::Discrete,
-            Some(old)
-                if !old.suppress_leading
-                    && self.last_viewport_change.duration_since(old.last_viewport_change) >= RESIZE_SETTLE =>
-            {
-                WindowResize::Leading
-            }
+            Some(_) if leading => WindowResize::Leading,
             _ => WindowResize::Debounced,
-        };
-        *previous = Some(self);
-        resize
+        }
     }
 }
 
 impl Workspace {
     pub(super) fn suppress_leading_window_resize(&mut self, window: &Window) {
         // A bounds observer can cancel the gesture before the stage sees the new viewport.
-        if let Some(sample) = &mut self.surface.window_resize_sample
-            && sample.viewport != window.viewport_size()
-        {
-            sample.suppress_leading = true;
+        let resizes = &mut self.surface.window_resizes;
+        if resizes.layout.is_some_and(|sample| sample.viewport != window.viewport_size()) {
+            resizes.suppress_leading = true;
+        }
+    }
+
+    pub(super) fn observe_window_viewport(&mut self, window: &Window, cx: &Context<Self>) {
+        // A drag can reverse between layouts or stay within a single grid cell.
+        if self.surface.window_resizes.observe(window.viewport_size(), cx.background_executor().now()) {
+            self.cancel_stage_sizes();
         }
     }
 
     pub(crate) fn sample_window_resize(&mut self, window: &Window, cx: &Context<Self>) -> WindowResize {
-        let viewport = window.viewport_size();
-        // A slow drag can stay within one cell for the whole settle interval.
-        // Require fresh offers even when the viewport crossed no grid boundary.
-        if self.surface.window_resize_sample.as_ref().is_some_and(|old| old.viewport != viewport) {
-            self.cancel_stage_sizes();
-        }
-        WindowSample {
+        self.observe_window_viewport(window, cx);
+        self.surface.window_resizes.sample(WindowSample {
             fullscreen: window.is_fullscreen(),
             maximized: window.is_maximized(),
-            viewport,
-            last_viewport_change: cx.background_executor().now(),
-            suppress_leading: false,
-        }
-        .replace(&mut self.surface.window_resize_sample)
+            viewport: window.viewport_size(),
+        })
     }
 
     /// Returns whether this pane should use confirmed geometry instead of the preview in this layout.
@@ -100,7 +114,7 @@ mod tests {
     use serde_json::{Value, json};
     use tokio_tungstenite::tungstenite::Message;
 
-    use super::{WindowResize, WindowSample, Workspace};
+    use super::{WindowResize, WindowResizes, WindowSample, Workspace};
     use crate::{
         drag_resize::{Geometry, Target},
         header,
@@ -117,14 +131,13 @@ mod tests {
         },
     };
 
-    fn sample(now: Instant, fullscreen: bool, maximized: bool, width: f32, height: f32) -> WindowSample {
-        WindowSample {
-            fullscreen,
-            maximized,
-            viewport: size(px(width), px(height)),
-            last_viewport_change: now,
-            suppress_leading: false,
-        }
+    fn sample(now: Instant, fullscreen: bool, maximized: bool, width: f32, height: f32) -> (Instant, WindowSample) {
+        (now, WindowSample { fullscreen, maximized, viewport: size(px(width), px(height)) })
+    }
+
+    fn layout(resizes: &mut WindowResizes, (now, current): (Instant, WindowSample)) -> WindowResize {
+        resizes.observe(current.viewport, now);
+        resizes.sample(current)
     }
 
     #[test]
@@ -132,7 +145,7 @@ mod tests {
         use WindowResize::{Debounced, Discrete};
 
         let now = Instant::now();
-        let mut previous = None;
+        let mut resizes = WindowResizes::default();
         for (case, current, expect) in [
             ("first layout", sample(now, false, false, 1000., 640.), Debounced),
             ("repeat", sample(now, false, false, 1000., 640.), Debounced),
@@ -145,7 +158,7 @@ mod tests {
             ("mode alone", sample(now + RESIZE_SETTLE, true, false, 1000., 660.), Debounced),
             ("later geometry", sample(now + RESIZE_SETTLE, true, false, 1280., 800.), Debounced),
         ] {
-            assert_eq!(current.replace(&mut previous), expect, "{case}");
+            assert_eq!(layout(&mut resizes, current), expect, "{case}");
         }
     }
 
@@ -155,8 +168,8 @@ mod tests {
 
         let start = Instant::now();
         let tick = Duration::from_millis(1);
-        let mut previous = None;
-        let mut resize = |width, elapsed| sample(start + elapsed, false, false, width, 640.).replace(&mut previous);
+        let mut resizes = WindowResizes::default();
+        let mut resize = |width, elapsed| layout(&mut resizes, sample(start + elapsed, false, false, width, 640.));
         assert_eq!(resize(960., Duration::ZERO), Debounced);
         assert_eq!(resize(970., tick), Debounced);
         assert_eq!(resize(970., RESIZE_SETTLE), Debounced, "a repaint does not restart the quiet interval");
@@ -164,6 +177,68 @@ mod tests {
         assert_eq!(resize(990., 2 * RESIZE_SETTLE), Debounced);
         assert_eq!(resize(1000., 2 * RESIZE_SETTLE + tick), Debounced, "trailing changes also reset the interval");
         assert_eq!(resize(1010., 3 * RESIZE_SETTLE + tick), Leading);
+    }
+
+    #[test]
+    fn coalesced_bounds_changes_preserve_one_leading_layout() {
+        let mut resizes = WindowResizes::default();
+        let start = Instant::now();
+        let tick = Duration::from_millis(1);
+        let at = |elapsed, width| sample(start + elapsed, false, false, width, 640.);
+        layout(&mut resizes, at(Duration::ZERO, 960.));
+        resizes.observe(size(px(1120.), px(640.)), start + RESIZE_SETTLE);
+        assert_eq!(layout(&mut resizes, at(RESIZE_SETTLE + tick, 1160.)), WindowResize::Leading);
+        assert_eq!(layout(&mut resizes, at(RESIZE_SETTLE + tick, 1160.)), WindowResize::Debounced);
+        resizes.observe(size(px(1120.), px(640.)), start + 2 * RESIZE_SETTLE);
+        assert_eq!(layout(&mut resizes, at(2 * RESIZE_SETTLE, 1160.)), WindowResize::Debounced);
+        assert_eq!(layout(&mut resizes, at(2 * RESIZE_SETTLE + tick, 1240.)), WindowResize::Debounced);
+
+        let quiet = 3 * RESIZE_SETTLE + tick;
+        resizes.observe(size(px(1120.), px(640.)), start + quiet);
+        assert_eq!(layout(&mut resizes, at(quiet, 1240.)), WindowResize::Debounced);
+        assert_eq!(layout(&mut resizes, at(quiet + tick, 1250.)), WindowResize::Leading);
+        assert_eq!(layout(&mut resizes, at(quiet + 2 * tick, 1260.)), WindowResize::Debounced);
+    }
+
+    #[test]
+    fn presenter_bounds_cancel_only_its_own_candidates() {
+        use crate::workspace::{SurfaceKey, tests::show_test_snapshot};
+
+        let name = "presenter_bounds_cancel_only_its_own_candidates";
+        with_test_clipboard_workspace(module_path!(), name, |main, app| {
+            app.update(|cx| {
+                let presenter = main
+                    .update(cx, |ws, _, cx| {
+                        crate::workspace::tests::bootstrap_test_display(ws, "fixture", 1);
+                        let view = json!({"session_id":"fixture", "revision":1, "active_window_id":"one",
+                            "windows":[{"window_id":"one", "layers":[]}, {"window_id":"two", "layers":[]}]});
+                        show_test_snapshot(ws, view);
+                        ws.open_test_presenter("two", cx)
+                    })
+                    .unwrap();
+                cx.update_window(presenter, |_, window, cx| window.bounds_changed(cx)).unwrap();
+                main.update(cx, |ws, _, cx| {
+                    let key = SurfaceKey::Presenter(ws.presented_tab("two").unwrap());
+                    let panes = [("main", SurfaceKey::Main), ("presenter", key)];
+                    ws.terminals.set_size_presenters(panes.map(|(block, key)| (block, (key, None))).into());
+                    for (block, key) in panes {
+                        install_sized_mirror(ws, block, (22, 10), true);
+                        ws.with_surface(key, |ws| ws.want_size(block, 40, 20, (8, 20), false, cx)).unwrap();
+                    }
+                })
+                .unwrap();
+                cx.update_window(presenter, |_, window, cx| window.bounds_changed(cx)).unwrap();
+                assert_eq!(main.read(cx).unwrap().terminals.pending_grid("presenter"), Some((40, 20)));
+                cx.update_window(presenter, |_, window, cx| {
+                    window.resize(window.viewport_size() + size(px(1.), px(0.)));
+                    window.bounds_changed(cx);
+                })
+                .unwrap();
+                let ws = main.read(cx).unwrap();
+                assert_eq!(ws.terminals.pending_grid("presenter"), None);
+                assert_eq!(ws.terminals.pending_grid("main"), Some((40, 20)));
+            });
+        });
     }
 
     #[test]
@@ -669,6 +744,93 @@ mod tests {
     }
 
     #[test]
+    fn viewport_reversals_between_layouts_restart_peer_sizing() {
+        let name = "viewport_reversals_between_layouts_restart_peer_sizing";
+        with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
+            let manual = app.to_async();
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
+            let view = json!({"session_id":"fixture", "revision":1, "active_window_id":"w", "windows":[{
+                "window_id":"w", "focused_block_id":"pane", "layers":[{
+                    "layer_id":"base", "kind":"tiled", "layout":{"block_id":"pane"},
+                    "blocks":[{"block_id":"pane", "flavor":"com.superlogical.terminal.shell", "owner":"peer"}],
+                }],
+            }]});
+            let resize = |cx: &mut App, width| {
+                cx.update_window(workspace.into(), |_, window, cx| {
+                    window.resize(size(px(width), px(600.)));
+                    window.bounds_changed(cx);
+                })
+                .unwrap();
+            };
+            let draw = |cx: &mut App| {
+                cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            };
+            manual.update(|cx| {
+                resize(cx, 960.);
+                workspace
+                    .update(cx, |ws, _, _| {
+                        ws.settings.toolbar_layout = ToolbarLayout::Above;
+                        ws.settings.smooth_terminal_resizing = false;
+                        ws.motion = Style::Off;
+                        ResizeFixture::ShownLayout(view).install(ws, &ctl);
+                        ws.terminals.install_test_follower("pane");
+                        ws.pane_sizing.keep_peer_on_first_size("pane");
+                    })
+                    .unwrap();
+                draw(cx);
+                workspace
+                    .update(cx, |ws, _, _| {
+                        // Keep the fixture grids independent of installed fonts.
+                        let metrics = ws.surface.metrics.as_mut().unwrap();
+                        metrics.cell_w = px(8.);
+                        metrics.line_h = px(21.);
+                        install_sized_mirror(ws, "pane", (115, 24), true);
+                    })
+                    .unwrap();
+            });
+            app.advance_clock(RESIZE_SETTLE);
+            manual.update(|cx| {
+                resize(cx, 1120.);
+                draw(cx);
+                assert_eq!(workspace.read(cx).unwrap().terminals.pending_grid("pane"), Some((135, 24)));
+            });
+            // Each draw at 30, 60 and 89 ms sees the same viewport as the previous draw.
+            for delta in [30, 30, 29] {
+                app.advance_clock(Duration::from_millis(delta));
+                manual.update(|cx| {
+                    resize(cx, 1160.);
+                    resize(cx, 1120.);
+                    draw(cx);
+                });
+            }
+            app.advance_clock(Duration::from_millis(1));
+            manual.update(|cx| {
+                draw(cx);
+                resize(cx, 1240.);
+                draw(cx);
+                assert_eq!(workspace.read(cx).unwrap().terminals.pending_grid("pane"), Some((150, 24)));
+            });
+            app.advance_clock(RESIZE_SETTLE);
+            let (cell_w, cell_h) = manual.update(|cx| {
+                draw(cx);
+                workspace
+                    .update(cx, |ws, window, _| ws.surface.metrics.as_ref().unwrap().device_cell(window.scale_factor()))
+                    .unwrap()
+            });
+            rt.block_on(request(
+                &mut peer,
+                "block.method",
+                json!({"session_id": "fixture", "block_id": "pane", "method": "resize", "args": {
+                    "columns": 150, "rows": 24, "cell_width_px": cell_w, "cell_height_px": cell_h,
+                }}),
+            ));
+            ctl.close();
+            rt.block_on(expect_control_closed(&mut peer));
+        });
+    }
+
+    #[test]
     fn changed_grid_restarts_debounce_and_only_a_layout_sends() {
         let name = "changed_grid_restarts_debounce_and_only_a_layout_sends";
         with_test_clipboard_workspace(module_path!(), name, |workspace, app| {
@@ -996,8 +1158,8 @@ mod tests {
                     }
                     install_test_mirror(ws, "unrequested", ready_pane((42, 18)));
                     let now = cx.background_executor().now();
-                    ws.surface.window_resize_sample = Some(sample(now, true, false, 1280., 800.));
-                    let resize = sample(now, false, false, 1000., 640.).replace(&mut ws.surface.window_resize_sample);
+                    layout(&mut ws.surface.window_resizes, sample(now, true, false, 1280., 800.));
+                    let resize = layout(&mut ws.surface.window_resizes, sample(now, false, false, 1000., 640.));
                     assert_eq!(resize, WindowResize::Discrete);
                     for (block, _, grid) in changed {
                         assert!(ws.want_confirmed_stage_size(block, grid, cell, cx));
@@ -1031,7 +1193,7 @@ mod tests {
                 .update(cx, |ws, _, cx| {
                     // A pending debounce timer only causes another layout.
                     let now = cx.background_executor().now();
-                    let resize = sample(now, false, false, 1000., 640.).replace(&mut ws.surface.window_resize_sample);
+                    let resize = layout(&mut ws.surface.window_resizes, sample(now, false, false, 1000., 640.));
                     assert_eq!(resize, WindowResize::Debounced);
                     for (block, _, (cols, rows)) in changed {
                         ws.want_size(block, cols, rows, cell, false, cx);
@@ -1050,7 +1212,7 @@ mod tests {
             workspace
                 .update(cx, |ws, _, cx| {
                     let now = cx.background_executor().now();
-                    let resize = sample(now, true, false, 1280., 800.).replace(&mut ws.surface.window_resize_sample);
+                    let resize = layout(&mut ws.surface.window_resizes, sample(now, true, false, 1280., 800.));
                     assert_eq!(resize, WindowResize::Discrete);
                     for (block, grid, last) in changed {
                         assert!(ws.want_confirmed_stage_size(block, grid, cell, cx));

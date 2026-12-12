@@ -1708,6 +1708,12 @@ impl PresenterWindow {
                 .detach();
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
+                cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
+                    if let Some(key) = this.stage {
+                        key.update(&this.owner, cx, |ws, cx| ws.observe_window_viewport(window, cx));
+                    }
+                })
+                .detach();
                 cx.observe_window_activation(window, move |this: &mut Self, window, cx| {
                     crate::activation::focus_changed(window, cx);
                     let active = window.is_window_active();

@@ -1133,6 +1133,7 @@ impl Workspace {
         // A platform resize can be followed by mouse-up before another layout.
         cx.observe_window_bounds(window, |ws, window, cx| {
             window_state::observe(window, cx, false);
+            ws.observe_window_viewport(window, cx);
             if ws.geometry_bounds_changed(window) {
                 cx.notify();
             }
