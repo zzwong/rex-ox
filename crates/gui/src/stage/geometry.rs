@@ -863,6 +863,14 @@ impl Workspace {
                     block,
                     format_args!("{cols}x{rows} {}x{} {inset}", rect.size.width.as_f32(), rect.size.height.as_f32()),
                 );
+                if resize == WindowResize::Leading {
+                    crate::terminal_bench::presenter_size_event(
+                        "leading",
+                        window.window_handle().window_id(),
+                        block,
+                        format_args!("{cols}x{rows}"),
+                    );
+                }
             }
             if offers_size {
                 let immediate =
