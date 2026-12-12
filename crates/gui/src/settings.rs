@@ -1525,7 +1525,7 @@ pub const STATE_FIELDS: &[&str] = &["onboarded", "sidebar_width"];
 pub enum QuickTerminalHost {
     Local,
     Remote { id: String, origin: Option<String> },
-    // A malformed explicit choice must not turn into a local connection.
+    // Keep a malformed choice distinct from an intentional local selection.
     Invalid,
 }
 

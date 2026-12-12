@@ -22,6 +22,13 @@ use crate::{
     workspace::Workspace,
 };
 
+const NONINTERACTIVE: &str = "noninteractive";
+
+/// A reachability check must not open a password dialog in another window.
+pub(crate) async fn without_prompt<T>(work: impl Future<Output = T>) -> T {
+    rex_core::ssh::with_askpass_context(NONINTERACTIVE.into(), work).await
+}
+
 /// A question from ssh and where its answer goes.
 pub struct AskRequest {
     prompt: String,
@@ -90,6 +97,7 @@ pub fn listen(rt: &tokio::runtime::Handle) -> Option<mpsc::UnboundedReceiver<Ask
                 let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else { return };
                 let Some(prompt) = request["prompt"].as_str().map(tidy) else { return };
                 let probe = match request["context"].as_str() {
+                    Some(NONINTERACTIVE) => return,
                     Some(context) => {
                         let Some(probe) = ProbeAsk::parse(context) else { return };
                         Some(probe)

@@ -130,15 +130,7 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
             return;
         }
         let Some(handle) = controller.handle() else {
-            if let Err(message) = show(&trigger, cx) {
-                cx.global_mut::<Controller>().phase = Phase::Hidden;
-                if let Some(source) = trigger.source {
-                    let _ = source.update(cx, |ws, _, cx| {
-                        ws.toast(message, true);
-                        cx.notify();
-                    });
-                }
-            }
+            show(trigger, cx);
             return;
         };
         let _ = handle.update(cx, |ws, window, cx| {
@@ -152,36 +144,124 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
     true
 }
 
-fn show(trigger: &Trigger, cx: &mut App) -> Result<(), String> {
-    let settings =
-        Settings::read_committed().map_err(|_| "Cannot read Quick Terminal settings. Check settings.json.")?;
-    let endpoint = match &settings.quick_terminal_host {
-        QuickTerminalHost::Local => cx.global::<Controller>().local.clone(),
-        choice => choice
-            .remote(&settings)
-            .ok_or("Choose a Quick Terminal host in Settings > Interface > Quick Terminal > Host.")?
-            .address
-            .clone(),
-    };
-    if rex_core::server::permission_endpoint(&endpoint).is_none() {
-        return Err(
-            "Choose a valid host in Settings > Interface > Quick Terminal > Host. Server sockets need absolute paths."
-                .into(),
-        );
-    }
-    open_workspace(trigger, endpoint, cx).map_err(|error| {
-        if matches!(error.downcast_ref::<std::fs::TryLockError>(), Some(std::fs::TryLockError::WouldBlock)) {
-            "Quick Terminal is open in another Rex Ox process.".to_owned()
-        } else if error.is::<crate::activation::Unpublished>() {
-            eprintln!("rex-gui: {error:#}");
-            "Could not open Quick Terminal. Desktop activation is unavailable.".to_owned()
-        } else {
-            crate::window_open::report_failure("Quick Terminal", &error)
-        }
-    })
+#[derive(PartialEq)]
+enum Destination {
+    Local,
+    Invalid,
+    Remote(String),
 }
 
-fn open_workspace(trigger: &Trigger, endpoint: String, cx: &mut App) -> Result<()> {
+fn destination(settings: &Settings) -> Destination {
+    let choice = &settings.quick_terminal_host;
+    if *choice == QuickTerminalHost::Local {
+        return Destination::Local;
+    }
+    let Some(host) =
+        choice.remote(settings).filter(|host| rex_core::server::permission_endpoint(&host.address).is_some())
+    else {
+        return Destination::Invalid;
+    };
+    if settings.is_host_paused(&host.address) || crate::host_link::is_disconnected(&host.address) {
+        return Destination::Local;
+    }
+    Destination::Remote(host.address.clone())
+}
+
+fn connected(endpoint: &str, cx: &App) -> bool {
+    // Sidebar snapshots can outlive the observer socket. Only a live workspace
+    // on this exact address can vouch for it without a new discovery attempt.
+    if !endpoint.contains("://") && !endpoint.starts_with('/') {
+        return false;
+    }
+    workspace::workspace_windows(cx)
+        .iter()
+        .filter_map(|handle| handle.read(cx).ok())
+        .any(|ws| ws.endpoint() == endpoint && ws.is_connected())
+}
+
+async fn reachable(endpoint: &str, label: &str) -> bool {
+    const BUDGET: Duration = Duration::from_millis(300);
+    // Bare-host discovery can extend a session probe's own deadline.
+    let probe = rex_core::session::probe_sessions(endpoint, "rex-gui", Some(label), BUDGET);
+    matches!(tokio::time::timeout(BUDGET, crate::askpass::without_prompt(probe)).await, Ok(Ok(_)))
+}
+
+fn show(trigger: Trigger, cx: &mut App) {
+    let Ok(settings) = Settings::read_committed() else {
+        return show_failed(&trigger, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
+    };
+    let target = destination(&settings);
+    let Destination::Remote(ref endpoint) = target else { return finish_show(trigger, target, cx) };
+    if connected(endpoint, cx) {
+        return finish_show(trigger, target, cx);
+    }
+
+    // Check before opening a workspace, never after it could have queued input
+    // or submitted a session create.
+    let ssh = endpoint.trim().starts_with("ssh://");
+    let address = endpoint.clone();
+    let label = settings.client_label.clone();
+    let rt = cx.global::<Controller>().rt.clone();
+    let probe = rt.spawn(async move { reachable(&address, &label).await });
+    cx.spawn(async move |cx| {
+        let online = probe.await.unwrap_or(false);
+        cx.update(|cx| {
+            let current = Settings::read_committed();
+            if let Ok(current) = &current {
+                // An edit or disconnect during the probe can revoke this destination.
+                let mut chosen = destination(current);
+                if matches!(chosen, Destination::Remote(_))
+                    && (!online || chosen != target || current.quick_terminal_host != settings.quick_terminal_host)
+                {
+                    chosen = Destination::Local;
+                }
+                finish_show(trigger, chosen, cx);
+            } else {
+                show_failed(&trigger, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
+            }
+            let controller = cx.global::<Controller>();
+            if ssh && controller.owner.as_ref().is_none_or(|owner| owner.endpoint == controller.local) {
+                workspace::prune_all_ssh_tunnels(&rt, current.as_ref().unwrap_or(&settings), cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn show_failed(trigger: &Trigger, message: String, cx: &mut App) {
+    cx.global_mut::<Controller>().phase = Phase::Hidden;
+    if let Some(source) = trigger.source {
+        let _ = source.update(cx, |ws, _, cx| {
+            ws.toast(message, true);
+            cx.notify();
+        });
+    }
+}
+
+fn finish_show(trigger: Trigger, target: Destination, cx: &mut App) {
+    let invalid = matches!(target, Destination::Invalid);
+    let endpoint = match target {
+        Destination::Remote(address) => address,
+        Destination::Local | Destination::Invalid => cx.global::<Controller>().local.clone(),
+    };
+    if rex_core::server::permission_endpoint(&endpoint).is_none() {
+        return show_failed(&trigger, "Quick Terminal needs an absolute server socket path.".into(), cx);
+    }
+    if let Err(error) = open_workspace(&trigger, endpoint, invalid, cx) {
+        let message =
+            if matches!(error.downcast_ref::<std::fs::TryLockError>(), Some(std::fs::TryLockError::WouldBlock)) {
+                "Quick Terminal is open in another Rex Ox process.".to_owned()
+            } else if error.is::<crate::activation::Unpublished>() {
+                eprintln!("rex-gui: {error:#}");
+                "Could not open Quick Terminal. Desktop activation is unavailable.".to_owned()
+            } else {
+                crate::window_open::report_failure("Quick Terminal", &error)
+            };
+        show_failed(&trigger, message, cx);
+    }
+}
+
+fn open_workspace(trigger: &Trigger, endpoint: String, invalid: bool, cx: &mut App) -> Result<()> {
     let lock = lock_profile(&crate::last_session::state_dir().context("missing state directory")?)?;
     let display = trigger.source.and_then(|source| {
         source
@@ -199,7 +279,11 @@ fn open_workspace(trigger: &Trigger, endpoint: String, cx: &mut App) -> Result<(
     let controller = cx.global_mut::<Controller>();
     controller.owner = Some(Owner { handle, endpoint, _lock: lock });
     controller.phase = Phase::Shown { active: false };
-    handle.update(cx, |_, window, cx| {
+    handle.update(cx, |ws, window, cx| {
+        if invalid {
+            ws.toast_wrapped("Choose a host in Settings > Interface > Quick Terminal > Host.", true);
+            cx.notify();
+        }
         activation_changed(window, cx);
         if cx.compositor_name() == "Wayland" {
             workspace::raise_window(window, trigger.wayland_token.as_deref(), cx);
@@ -303,7 +387,10 @@ mod tests;
 #[cfg(test)]
 mod preference_tests {
     use super::*;
-    use crate::workspace::{Link, tests::with_test_clipboard_workspace};
+    use crate::workspace::{
+        Link,
+        tests::{hold_test_root, install_test_terminal_peer, with_test_clipboard_workspace_at},
+    };
     use gpui_kit::TestApp;
     use serde_json::json;
 
@@ -312,7 +399,7 @@ mod preference_tests {
     const REMOTE: &str = "unix:///fixture/remote.sock";
 
     fn fixture(name: &str, test: impl FnOnce(View, &mut TestApp)) {
-        with_test_clipboard_workspace(module_path!(), name, |main, app| {
+        with_test_clipboard_workspace_at(module_path!(), name, REMOTE, |main, app| {
             let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
             app.update(|cx| install(rt.handle(), LOCAL.into(), cx));
             test(main, app);
@@ -330,12 +417,97 @@ mod preference_tests {
         app.run_until_parked();
     }
 
+    fn select_remote() {
+        let hosts = Settings::parse_json(&json!({"remote_hosts": [
+            {"id":"b", "name":"Lab Beta", "address":REMOTE}
+        ]}));
+        Settings::update_committed(|s| {
+            s.remote_hosts = hosts.remote_hosts;
+            s.quick_terminal_host = QuickTerminalHost::configured(&s.remote_hosts[0]);
+        })
+        .unwrap();
+    }
+
+    fn assert_fallback(main: View, quick: View, invalid: bool, app: &mut TestApp) {
+        app.update(|cx| {
+            let ws = quick.read(cx).unwrap();
+            assert!(ws.is_quick_terminal());
+            assert_eq!(ws.endpoint(), LOCAL);
+            assert!(main.read(cx).unwrap().toast.is_none());
+            assert_eq!(
+                ws.toast.as_ref().map(|toast| toast.text.as_ref()),
+                invalid.then_some("Choose a host in Settings > Interface > Quick Terminal > Host.")
+            );
+        });
+        focus(quick, app);
+        assert!(press(quick, app).is_none());
+    }
+
+    #[test]
+    fn unreachable_remote_opens_locally_without_a_notice() {
+        fixture("unreachable_remote_opens_locally_without_a_notice", |main, app| {
+            select_remote();
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            app.update(|cx| install(rt.handle(), LOCAL.into(), cx));
+            // A missing socket fails immediately. A listener that never responds
+            // must not hold the window until the ordinary connection timeout.
+            let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            for endpoint in [REMOTE.into(), format!("http://{}", stalled.local_addr().unwrap())] {
+                Settings::update_committed(|s| s.remote_hosts[0].address = endpoint).unwrap();
+                press(main, app);
+                rt.block_on(async { tokio::time::sleep(Duration::from_millis(350)).await });
+                app.run_until_parked();
+                let quick = app.update(|cx| cx.global::<Controller>().handle().unwrap());
+                assert_fallback(main, quick, false, app);
+            }
+        });
+    }
+
+    #[test]
+    fn paused_host_opens_locally_without_waiting_for_a_probe() {
+        fixture("paused_host_opens_locally_without_waiting_for_a_probe", |main, app| {
+            select_remote();
+            Settings::update_committed(|s| s.remote_hosts[0].paused = true).unwrap();
+            assert_fallback(main, press(main, app).unwrap(), false, app);
+        });
+    }
+
+    #[test]
+    fn a_drop_keeps_the_shown_host_but_a_fresh_open_checks_again() {
+        fixture("a_drop_keeps_the_shown_host_but_a_fresh_open_checks_again", |main, app| {
+            select_remote();
+            let _peer = app.update(|cx| main.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap());
+            let quick = press(main, app).unwrap();
+            focus(quick, app);
+            let _quick_peer = app.update(|cx| {
+                quick
+                    .update(cx, |ws, window, cx| {
+                        let peer = install_test_terminal_peer(ws);
+                        ws.observe_test_host_lost(window, cx);
+                        assert!(matches!(ws.status(), Link::Lost(_)));
+                        peer
+                    })
+                    .unwrap()
+            });
+            crate::host_link::disconnect(REMOTE);
+            focus(main, app);
+            assert_eq!(press(main, app), Some(quick));
+            app.update(|cx| assert_eq!(quick.read(cx).unwrap().endpoint(), REMOTE));
+            assert!(press(quick, app).is_none());
+            let local = press(main, app).unwrap();
+            assert_fallback(main, local, false, app);
+            crate::host_link::reconnect(REMOTE);
+            let recovered = press(main, app).unwrap();
+            app.update(|cx| assert_eq!(recovered.read(cx).unwrap().endpoint(), REMOTE));
+        });
+    }
+
     #[test]
     fn committed_host_follows_id_across_rename_and_reorder_only_on_show() {
         fixture("committed_host_follows_id_across_rename_and_reorder_only_on_show", |main, app| {
             let hosts = Settings::parse_json(&json!({"remote_hosts": [
                 {"id":"a", "name":"Lab Alpha", "address":"unix:///fixture/a.sock"},
-                {"id":"b", "name":"Lab Beta", "address": REMOTE, "paused": true}
+                {"id":"b", "name":"Lab Beta", "address": REMOTE}
             ]}));
             Settings::update_committed(|s| {
                 s.remote_hosts = hosts.remote_hosts;
@@ -347,13 +519,13 @@ mod preference_tests {
                 s.remote_hosts[0].name = "Lab Gamma".into();
             })
             .unwrap();
+            let _peer = app.update(|cx| main.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap());
             let quick = press(main, app).unwrap();
             focus(quick, app);
             Settings::update_committed(|s| s.quick_terminal_host = QuickTerminalHost::Local).unwrap();
             app.update(|cx| {
                 let ws = quick.read(cx).unwrap();
                 assert_eq!(ws.endpoint(), REMOTE);
-                assert!(matches!(ws.status(), Link::Paused { .. }));
                 assert!(active_on(REMOTE, cx));
                 assert!(!active_on(LOCAL, cx));
             });
@@ -370,24 +542,25 @@ mod preference_tests {
             module_path!(),
             "quick_banner_offers_resume_but_never_a_local_switch",
             |_, cx| {
-                let hosts = Settings::parse_json(&json!({"remote_hosts": [
-                    {"id":"b", "name":"Lab Beta", "address":REMOTE, "paused":true}
-                ]}));
-                Settings::update_committed(|s| {
-                    s.remote_hosts = hosts.remote_hosts;
-                    s.quick_terminal_host = QuickTerminalHost::configured(&s.remote_hosts[0]);
-                })
-                .unwrap();
+                select_remote();
                 let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
                 let handle = cx.update(|_, cx| {
-                    install(rt.handle(), LOCAL.into(), cx);
-                    show(&Trigger { source: None, wayland_token: None, x11_time: None }, cx).unwrap();
-                    cx.global::<Controller>().handle().unwrap()
+                    workspace::open_quick_workspace(rt.handle().clone(), LOCAL.into(), REMOTE.into(), None, cx).unwrap()
                 });
                 let mut quick = VisualTestContext::from_window(handle.into(), cx);
-                quick.update(|w, cx| w.draw(cx).clear(cx));
-                assert!(quick.debug_bounds("paused-resume-btn").is_some());
-                assert!(quick.debug_bounds("paused-local-btn").is_none());
+                for paused in [true, false] {
+                    cx.update(|_, cx| {
+                        handle
+                            .update(cx, |ws, _, cx| {
+                                hold_test_root(ws, paused, "Lab Beta");
+                                cx.notify();
+                            })
+                            .unwrap()
+                    });
+                    quick.update(|w, cx| w.draw(cx).clear(cx));
+                    assert!(quick.debug_bounds("paused-resume-btn").is_some());
+                    assert!(quick.debug_bounds("paused-local-btn").is_none());
+                }
                 cx.update(|_, cx| {
                     handle
                         .update(cx, |ws, _, cx| {
@@ -422,48 +595,47 @@ mod preference_tests {
                     s.remote_hosts[0].address = "unix:///fixture/replacement.sock".into();
                 })
                 .unwrap();
-                assert!(press(main, app).is_none(), "{old:?} -> {new:?}");
+                assert_fallback(main, press(main, app).unwrap(), true, app);
             }
         });
     }
 
     #[test]
-    fn relative_socket_is_rejected_before_opening_a_workspace() {
-        fixture("relative_socket_is_rejected_before_opening_a_workspace", |main, app| {
-            let hosts = Settings::parse_json(&json!({"remote_hosts": [
-                {"id":"b", "name":"Lab Beta", "address":"./rex.sock"}
-            ]}));
+    fn relative_socket_opens_locally_with_a_host_notice() {
+        fixture("relative_socket_opens_locally_with_a_host_notice", |main, app| {
+            select_remote();
+            Settings::update_committed(|s| s.remote_hosts[0].address = "./rex.sock".into()).unwrap();
+            assert_fallback(main, press(main, app).unwrap(), true, app);
+        });
+    }
+
+    #[test]
+    fn ambiguous_host_opens_locally_with_a_host_notice() {
+        fixture("ambiguous_host_opens_locally_with_a_host_notice", |main, app| {
+            select_remote();
             Settings::update_committed(|s| {
-                s.remote_hosts = hosts.remote_hosts;
-                s.quick_terminal_host = QuickTerminalHost::configured(&s.remote_hosts[0]);
+                let mut other = s.remote_hosts[0].clone();
+                other.home_key = Some("home-b".into());
+                other.address = "unix:///fixture/b.sock".into();
+                s.remote_hosts.push(other);
             })
             .unwrap();
-            let trigger = Trigger { source: Some(main), wayland_token: None, x11_time: None };
-            app.update(|cx| {
-                let error = show(&trigger, cx).unwrap_err();
-                assert!(error.contains("absolute paths"));
-                assert_eq!(workspace::workspace_windows(cx).len(), 1);
-                assert!(cx.global::<Controller>().handle().is_none());
-            });
+            assert_eq!(Settings::read_committed().unwrap().remote_hosts.len(), 2);
+            assert_fallback(main, press(main, app).unwrap(), true, app);
         });
     }
 
     #[test]
-    fn missing_or_invalid_host_never_opens_a_local_workspace() {
-        fixture("missing_or_invalid_host_never_opens_a_local_workspace", |main, app| {
+    fn removed_or_malformed_choice_opens_locally_but_unreadable_settings_do_not() {
+        fixture("removed_or_malformed_choice_opens_locally_but_unreadable_settings_do_not", |main, app| {
+            select_remote();
+            Settings::update_committed(|s| s.remote_hosts.clear()).unwrap();
+            assert_fallback(main, press(main, app).unwrap(), true, app);
             let path = Settings::settings_path().unwrap();
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            for raw in [
-                r#"{"quick_terminal_host":{"remote":{"id":"gone","origin":null}}}"#,
-                r#"{"quick_terminal_host":null}"#,
-                r#"{"quick_terminal_host":{"remote":{"id":"b","origin":null}},"remote_hosts":[
-                    {"id":"b","name":"Lab Beta","address":"unix:///fixture/b.sock"},
-                    {"id":"b","name":"Lab Gamma","address":"unix:///fixture/c.sock"}]}"#,
-                "{",
-            ] {
-                std::fs::write(&path, raw).unwrap();
-                assert!(press(main, app).is_none(), "{raw}");
-            }
+            std::fs::write(&path, r#"{"quick_terminal_host":null}"#).unwrap();
+            assert_fallback(main, press(main, app).unwrap(), true, app);
+            std::fs::write(&path, "{").unwrap();
+            assert!(press(main, app).is_none());
         });
     }
 
