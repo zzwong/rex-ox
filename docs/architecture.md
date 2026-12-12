@@ -106,11 +106,14 @@ native window is closing. The window owns the image atlas and
 [releases textures during painting](../crates/gui/src/stage/paint.rs) as
 mirrors stop being drawn.
 
-`TerminalStreams` also owns the size candidates waiting to settle. A
-candidate is neither a request nor the PTY's actual size. `Term` remembers
-the last requested grid and cell size across a new `Open` of the same block;
-accepting a new control handshake clears that history even if the mirror
-stays. Only the window that presents a pane offers its size.
+On the first window resize after a pause, the presenter can send a changed
+grid immediately for a ready pane it already sized and owns. Further changes
+wait for both the viewport and the grid to settle. `TerminalStreams` owns
+the waiting candidates. A candidate is neither a request nor the PTY's
+actual size. `Term` remembers the last requested grid and cell size across
+a new `Open` of the same block. Accepting a new control handshake clears
+that history even if the mirror stays. Only the window that presents a
+pane offers its size.
 [The workspace size path](../crates/gui/src/workspace/terminal_streams.rs)
 schedules a redraw when that window's candidate changes. A handoff cancels
 the old candidate without resetting ownership history. The timer only asks
