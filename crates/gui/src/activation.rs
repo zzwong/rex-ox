@@ -39,17 +39,37 @@ use crate::workspace::Workspace;
 
 mod display_focus;
 mod focus_rank;
+mod quick;
 use display_focus::{DisplayFocus, WindowKey};
+pub(crate) use quick::publish_quick;
 
 const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW);
 const GATE_WAIT: Duration = Duration::from_secs(10);
 const EXCHANGE: Duration = Duration::from_secs(2);
 const VERSION: u8 = 1;
+const QUICK_VERSION: u8 = 2;
+const TOGGLE: u8 = 1;
 const HANDLED: u8 = 0x11;
 const GONE: u8 = 0x12;
+const REJECTED: u8 = 0x13;
 const TOKEN_LIMIT: usize = 4096;
 const STAGING: &str = ".pending-";
 const NONCE: usize = 24;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Endpoint {
+    Workspace,
+    Quick,
+}
+
+impl Endpoint {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Workspace => "w-",
+            Self::Quick => "q-",
+        }
+    }
+}
 
 pub struct Scope(File);
 
@@ -157,11 +177,18 @@ impl Scope {
     }
 
     fn candidates(&self) -> Result<Vec<PathBuf>> {
+        self.ranked(Endpoint::Workspace)
+    }
+
+    fn ranked(&self, endpoint: Endpoint) -> Result<Vec<PathBuf>> {
         let mut ranked = Vec::new();
         for entry in fs::read_dir(self.path())? {
             let path = entry?.path();
             let leaf = path.file_name().unwrap().as_bytes();
-            if leaf.len() != NONCE + 2 || !leaf.starts_with(b"w-") || !leaf[2..].iter().all(u8::is_ascii_alphanumeric) {
+            if leaf.len() != NONCE + 2
+                || !leaf.starts_with(endpoint.prefix().as_bytes())
+                || !leaf[2..].iter().all(u8::is_ascii_alphanumeric)
+            {
                 continue;
             }
             match fs::symlink_metadata(&path) {
@@ -179,26 +206,8 @@ impl Scope {
     fn handoff(&self, token: Option<&str>, deadline: Instant) -> Result<bool> {
         for path in self.candidates().context("could not inspect desktop activation windows")? {
             remaining(deadline).context("desktop activation is busy")?;
-            let fd = net::socket_with(
-                net::AddressFamily::UNIX,
-                net::SocketType::STREAM,
-                net::SocketFlags::CLOEXEC | net::SocketFlags::NONBLOCK,
-                None,
-            )?;
-            match net::connect(&fd, &net::SocketAddrUnix::new(&path)?) {
-                Ok(()) => {}
-                Err(Errno::NOENT | Errno::CONNREFUSED) => {
-                    // Names are single-use, and a staged socket is listening before it becomes visible.
-                    unlink(&path)?;
-                    continue;
-                }
-                Err(e) => return Err(e).context("could not connect to the desktop activation window"),
-            }
-            ensure!(
-                same_user(net::sockopt::socket_peercred(&fd)?.uid.as_raw()),
-                "desktop activation peer is not this user"
-            );
-            match exchange(UnixStream::from(fd), token, deadline)
+            let Some(stream) = connect(&path)? else { continue };
+            match exchange(stream, token, deadline)
                 .context("desktop activation may have been delivered; not opening another window")?
             {
                 HANDLED => return Ok(true),
@@ -222,11 +231,12 @@ impl Scope {
     fn advertise(
         self: &Arc<Self>,
         staging: tempfile::TempPath,
+        endpoint: Endpoint,
         active: bool,
     ) -> Result<(Advertisement, oneshot::Receiver<()>)> {
         stamp(&staging, active)?;
         let nonce = staging.file_name().unwrap().to_str().unwrap().strip_prefix(STAGING).unwrap();
-        let path = self.path().join(format!("w-{nonce}"));
+        let path = self.path().join(format!("{}{nonce}", endpoint.prefix()));
         at::renameat_with(at::CWD, &*staging, at::CWD, &path, at::RenameFlags::NOREPLACE)?;
         let (stop, stopped) = oneshot::channel();
         Ok((Advertisement { path, _scope: self.clone(), _stop: stop, pending_focus: None, key: None }, stopped))
@@ -301,14 +311,38 @@ fn remaining(deadline: Instant) -> Result<Duration> {
     Ok(left)
 }
 
-fn exchange(mut stream: UnixStream, token: Option<&str>, deadline: Instant) -> Result<u8> {
+fn connect(path: &Path) -> Result<Option<UnixStream>> {
+    let fd = net::socket_with(
+        net::AddressFamily::UNIX,
+        net::SocketType::STREAM,
+        net::SocketFlags::CLOEXEC | net::SocketFlags::NONBLOCK,
+        None,
+    )?;
+    match net::connect(&fd, &net::SocketAddrUnix::new(path)?) {
+        Ok(()) => {}
+        Err(Errno::NOENT | Errno::CONNREFUSED) => {
+            // Names are single-use, and a staged socket is listening before it becomes visible.
+            unlink(path)?;
+            return Ok(None);
+        }
+        Err(e) => return Err(e).context("could not connect to the desktop activation window"),
+    }
+    ensure!(same_user(net::sockopt::socket_peercred(&fd)?.uid.as_raw()), "desktop activation peer is not this user");
+    Ok(Some(UnixStream::from(fd)))
+}
+
+fn exchange(stream: UnixStream, token: Option<&str>, deadline: Instant) -> Result<u8> {
     let token = token.unwrap_or_default().as_bytes();
     ensure!(token.len() <= TOKEN_LIMIT, "desktop activation token exceeds size limit");
     let mut frame = vec![VERSION];
     frame.extend((token.len() as u16).to_be_bytes());
     frame.extend(token);
+    exchange_frame(stream, &frame, deadline)
+}
+
+fn exchange_frame(mut stream: UnixStream, frame: &[u8], deadline: Instant) -> Result<u8> {
     stream.set_nonblocking(false)?;
-    let mut rest = frame.as_slice();
+    let mut rest = frame;
     while !rest.is_empty() {
         stream.set_write_timeout(Some(remaining(deadline)?))?;
         let n = stream.write(rest)?;
@@ -321,21 +355,47 @@ fn exchange(mut stream: UnixStream, token: Option<&str>, deadline: Instant) -> R
     Ok(reply[0])
 }
 
-struct Request(Option<String>, oneshot::Sender<u8>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestKind {
+    Raise,
+    ToggleQuick,
+}
+
+struct Request(RequestKind, Option<String>, oneshot::Sender<u8>);
 
 async fn receive(mut stream: tokio::net::UnixStream, requests: &mpsc::Sender<Request>) -> Result<()> {
-    ensure!(same_user(stream.peer_cred()?.uid()), "foreign activation peer");
-    let mut header = [0; 3];
-    stream.read_exact(&mut header).await?;
-    let len = usize::from(u16::from_be_bytes([header[1], header[2]]));
-    ensure!(header[0] == VERSION && len <= TOKEN_LIMIT, "invalid activation frame");
+    let uid = stream.peer_cred()?.uid();
+    let (kind, token) = read_request(&mut stream, uid).await?;
+    let (reply, result) = oneshot::channel();
+    if let Err(error) = requests.try_send(Request(kind, token, reply)) {
+        if kind == RequestKind::Raise {
+            return Err(error.into());
+        }
+        stream.write_u8(REJECTED).await?;
+    } else {
+        stream.write_u8(result.await?).await?;
+    }
+    Ok(())
+}
+
+async fn read_request(stream: &mut tokio::net::UnixStream, uid: u32) -> Result<(RequestKind, Option<String>)> {
+    ensure!(same_user(uid), "foreign activation peer");
+    let (kind, len) = match stream.read_u8().await? {
+        VERSION => (RequestKind::Raise, stream.read_u16().await?),
+        QUICK_VERSION => {
+            let verb = stream.read_u8().await?;
+            let len = stream.read_u16().await?;
+            ensure!(verb == TOGGLE, "invalid activation verb");
+            (RequestKind::ToggleQuick, len)
+        }
+        _ => bail!("invalid activation version"),
+    };
+    let len = usize::from(len);
+    ensure!(len <= TOKEN_LIMIT, "invalid activation frame");
     let mut token = vec![0; len];
     stream.read_exact(&mut token).await?;
     let token = (len != 0).then(|| String::from_utf8(token)).transpose()?;
-    let (reply, result) = oneshot::channel();
-    requests.try_send(Request(token, reply))?;
-    stream.write_u8(result.await?).await?;
-    Ok(())
+    Ok((kind, token))
 }
 
 async fn serve<F>(mut accept: impl FnMut() -> F, mut stop: oneshot::Receiver<()>, tx: mpsc::Sender<Request>)
@@ -383,6 +443,7 @@ impl Drop for Advertisement {
 struct Windows {
     scope: Arc<Scope>,
     entries: HashMap<WindowId, Advertisement>,
+    quick: Option<(WindowId, Advertisement)>,
     sources: HashMap<WindowId, FocusSource>,
     platform: Option<Rc<dyn Platform>>,
     reader: Option<DisplayFocus>,
@@ -391,6 +452,10 @@ struct Windows {
 impl Global for Windows {}
 
 impl Windows {
+    fn owns_quick(&self, id: WindowId) -> bool {
+        self.quick.as_ref().is_some_and(|(owner, _)| *owner == id)
+    }
+
     fn watch(&mut self, window: &Window) -> Result<Option<WindowKey>> {
         if let Some(platform) = self.platform.take() {
             match DisplayFocus::new(window, platform) {
@@ -423,6 +488,7 @@ pub fn install(scope: Option<Arc<Scope>>, platform: Option<Rc<dyn Platform>>, cx
         cx.set_global(Windows {
             scope,
             entries: HashMap::new(),
+            quick: None,
             sources: HashMap::new(),
             platform,
             reader: None,
@@ -430,8 +496,16 @@ pub fn install(scope: Option<Arc<Scope>>, platform: Option<Rc<dyn Platform>>, cx
         });
         cx.on_window_closed(|cx, id| {
             let windows = cx.global_mut::<Windows>();
+            if windows.owns_quick(id) {
+                windows.quick = None;
+            }
             windows.entries.remove(&id);
             windows.sources.retain(|source, watch| *source != id && watch.workspace != id);
+        })
+        .detach();
+        cx.on_app_quit(|cx| {
+            cx.global_mut::<Windows>().quick = None;
+            async {}
         })
         .detach();
     }
@@ -439,13 +513,8 @@ pub fn install(scope: Option<Arc<Scope>>, platform: Option<Rc<dyn Platform>>, cx
 
 pub fn publish(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx: &mut App) -> Result<()> {
     let Some(scope) = cx.try_global::<Windows>().map(|w| w.scope.clone()) else { return Ok(()) };
-    let (listener, staging) = scope.stage()?;
-    let listener = {
-        let _rt = rt.enter();
-        tokio::net::UnixListener::from_std(listener)?
-    };
     let key = handle.update(cx, |_, window, cx| cx.global_mut::<Windows>().watch(window).ok().flatten())?;
-    let (mut entry, stop) = scope.advertise(staging, handle.is_active(cx).unwrap_or(false))?;
+    let mut entry = listen(&scope, Endpoint::Workspace, handle, rt, cx)?;
     entry.key = key;
     let windows = cx.global::<Windows>();
     if windows.wayland_drain.is_none()
@@ -466,30 +535,59 @@ pub fn publish(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx:
         });
         cx.global_mut::<Windows>().wayland_drain = Some(drain);
     }
+    cx.global_mut::<Windows>().entries.insert(handle.window_id(), entry);
+    Ok(())
+}
+
+fn listen(
+    scope: &Arc<Scope>,
+    endpoint: Endpoint,
+    handle: WindowHandle<Workspace>,
+    rt: &tokio::runtime::Handle,
+    cx: &mut App,
+) -> Result<Advertisement> {
+    let (listener, staging) = scope.stage()?;
+    let listener = {
+        let _rt = rt.enter();
+        tokio::net::UnixListener::from_std(listener)?
+    };
+    let active = endpoint == Endpoint::Workspace && handle.is_active(cx).unwrap_or(false);
+    let (entry, stop) = scope.advertise(staging, endpoint, active)?;
     let (tx, mut rx) = mpsc::channel(1);
     rt.spawn(async move { serve(|| async { listener.accept().await.map(|(stream, _)| stream) }, stop, tx).await });
     cx.spawn(async move |cx| {
-        while let Some(Request(token, reply)) = rx.recv().await {
-            if !reply.is_closed() {
-                let mut submitted = false;
-                let result = cx.update(|cx| {
-                    handle.update(cx, |ws, window, cx| {
-                        raise_workspace(ws, window, token.as_deref(), cx);
-                        submitted = true;
-                    })
-                });
-                if result.is_ok() {
-                    let _ = reply.send(HANDLED);
-                } else if !submitted {
-                    // Only a lookup failure lets the launcher reuse the token.
-                    let _ = reply.send(GONE);
+        while let Some(Request(kind, token, reply)) = rx.recv().await {
+            if reply.is_closed() {
+                continue;
+            }
+            match kind {
+                RequestKind::ToggleQuick => {
+                    let status = cx.update(|cx| quick::submit(handle, token, cx));
+                    let _ = reply.send(status);
+                }
+                RequestKind::Raise if endpoint == Endpoint::Quick => {
+                    let _ = reply.send(REJECTED);
+                }
+                RequestKind::Raise => {
+                    let mut submitted = false;
+                    let result = cx.update(|cx| {
+                        handle.update(cx, |ws, window, cx| {
+                            raise_workspace(ws, window, token.as_deref(), cx);
+                            submitted = true;
+                        })
+                    });
+                    if result.is_ok() {
+                        let _ = reply.send(HANDLED);
+                    } else if !submitted {
+                        // Only a lookup failure lets the launcher reuse the token.
+                        let _ = reply.send(GONE);
+                    }
                 }
             }
         }
     })
     .detach();
-    cx.global_mut::<Windows>().entries.insert(handle.window_id(), entry);
-    Ok(())
+    Ok(entry)
 }
 
 fn raise_workspace(ws: &Workspace, window: &mut Window, token: Option<&str>, cx: &mut App) {

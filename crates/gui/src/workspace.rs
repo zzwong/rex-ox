@@ -1007,14 +1007,18 @@ fn open_window(
             )
         })
     })?;
-    // A bare starter must publish before it can attach or create a session.
-    let warning = match publication.map(|p| (p, crate::activation::publish(handle, &activation_runtime, cx))) {
-        None | Some((_, Ok(()))) => false,
-        Some((crate::activation::Publication::Required, Err(error))) => {
+    // A starter must publish before it can attach or create a session.
+    let advertised = match publication {
+        Some(_) => crate::activation::publish(handle, &activation_runtime, cx),
+        None => crate::activation::publish_quick(handle, &activation_runtime, cx),
+    };
+    let warning = match (publication, advertised) {
+        (_, Ok(())) => false,
+        (None | Some(crate::activation::Publication::Required), Err(error)) => {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             return Err(error.context(crate::activation::Unpublished));
         }
-        Some((_, Err(error))) => {
+        (_, Err(error)) => {
             eprintln!("rex-gui: {}: {error:#}", crate::activation::Unpublished);
             true
         }

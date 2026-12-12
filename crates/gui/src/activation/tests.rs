@@ -73,10 +73,18 @@ fn unsafe_directories_are_not_used_but_long_private_paths_work() {
 }
 
 fn provider(dir: &Path, active: bool) -> (Arc<Scope>, tokio::runtime::Runtime, Advertisement, mpsc::Receiver<Request>) {
+    endpoint_provider(dir, Endpoint::Workspace, active)
+}
+
+fn endpoint_provider(
+    dir: &Path,
+    endpoint: Endpoint,
+    active: bool,
+) -> (Arc<Scope>, tokio::runtime::Runtime, Advertisement, mpsc::Receiver<Request>) {
     let scope = scope(dir);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let (listener, staging) = scope.stage().unwrap();
-    let (ad, stop) = scope.advertise(staging, active).unwrap();
+    let (ad, stop) = scope.advertise(staging, endpoint, active).unwrap();
     let (tx, rx) = mpsc::channel(1);
     rt.spawn(async move {
         let listener = tokio::net::UnixListener::from_std(listener).unwrap();
@@ -90,7 +98,7 @@ fn accept_recovers_from_descriptor_exhaustion_with_the_same_advertisement() {
     let dir = private_runtime();
     let scope = scope(dir.path());
     let (listener, staging) = scope.stage().unwrap();
-    let (ad, stop) = scope.advertise(staging, true).unwrap();
+    let (ad, stop) = scope.advertise(staging, Endpoint::Workspace, true).unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let (tx, rx) = mpsc::channel(1);
     let (failed, seen) = blocking::channel();
@@ -130,7 +138,8 @@ fn accept_recovers_from_descriptor_exhaustion_with_the_same_advertisement() {
 }
 
 fn reply(mut rx: mpsc::Receiver<Request>, token: Option<&str>, result: u8) {
-    let Request(actual, ack) = rx.blocking_recv().unwrap();
+    let Request(kind, actual, ack) = rx.blocking_recv().unwrap();
+    assert_eq!(kind, RequestKind::Raise);
     assert_eq!(actual.as_deref(), token);
     ack.send(result).unwrap();
 }
@@ -151,7 +160,8 @@ fn election_waits_through_publication_and_for_ui_ack() {
     assert!(finished.try_recv().is_err());
     let (_, _rt, _entry, mut incoming) = provider(dir.path(), true);
     drop(gate);
-    let Request(token, ack) = incoming.blocking_recv().unwrap();
+    let Request(kind, token, ack) = incoming.blocking_recv().unwrap();
+    assert_eq!(kind, RequestKind::Raise);
     assert_eq!(token.as_deref(), Some("gesture"));
     assert!(finished.try_recv().is_err());
     ack.send(HANDLED).unwrap();
@@ -177,7 +187,7 @@ fn focus_order_survives_minimize_and_close_and_gone_does_not_consume_token() {
     stamp(&a.path, true).unwrap();
     assert_eq!(names(&s), [a_name, b_name]); // No focus-out stamp.
     let caller = thread::spawn(move || s.elect(Some("gesture")).unwrap().is_none());
-    let Request(_, gone) = arx.blocking_recv().unwrap();
+    let Request(_, _, gone) = arx.blocking_recv().unwrap();
     drop(a);
     gone.send(GONE).unwrap();
     reply(brx, Some("gesture"), HANDLED);
@@ -212,7 +222,8 @@ fn lost_and_stalled_replies_do_not_select_a_second_window() {
         let (_, _fallback, _b, mut fallback) = provider(dir.path(), false);
         let (s, _rt, _entry, mut incoming) = provider(dir.path(), true);
         let caller = thread::spawn(move || s.elect(Some("once")));
-        let Request(token, ack) = incoming.blocking_recv().unwrap();
+        let Request(kind, token, ack) = incoming.blocking_recv().unwrap();
+        assert_eq!(kind, RequestKind::Raise);
         assert_eq!(token.as_deref(), Some("once"));
         let held = match outcome {
             Some(HANDLED) => Some(ack), // Hold it past the deadline.
@@ -361,6 +372,314 @@ fn rejects_malformed_frames_before_dispatch() {
     }
 }
 
+fn drive_peer<T: Send + 'static>(app: &gpui_kit::TestApp, peer: impl FnOnce() -> T + Send + 'static) -> T {
+    let caller = thread::spawn(peer);
+    let deadline = Instant::now() + GATE_WAIT;
+    while !caller.is_finished() {
+        assert!(Instant::now() < deadline);
+        app.run_until_parked();
+        thread::sleep(Duration::from_millis(2));
+    }
+    caller.join().unwrap()
+}
+
+#[test]
+fn a_workspace_accepts_a_toggle_without_raising_and_quick_stays_reachable_alone() {
+    use crate::workspace::tests::{test_workspace_root_at, with_test_clipboard_workspace};
+    use gpui_kit::AppContext as _;
+
+    with_test_clipboard_workspace(
+        module_path!(),
+        "a_workspace_accepts_a_toggle_without_raising_and_quick_stays_reachable_alone",
+        |main, app| {
+            let dir = private_runtime();
+            let s = scope(dir.path());
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+            let other = app.update(|cx| {
+                cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+                crate::quick_terminal::install(rt.handle(), format!("unix://{}/absent.sock", dir.path().display()), cx);
+                install(Some(s.clone()), None, cx);
+                publish(main, rt.handle(), cx).unwrap();
+                let other = cx.open_window_sync(Default::default(), |_, cx| cx.new(|_| gpui_kit::EmptyView)).unwrap();
+                other.update(cx, |_, window, _| window.activate_window()).unwrap();
+                other
+            });
+            assert_eq!(app.update(|cx| main.is_active(cx)), Some(false));
+            let peer = s.clone();
+            assert!(drive_peer(app, move || elect_toggle(&peer, "gesture")).unwrap().is_none());
+            let quick = app.update(|cx| {
+                assert_eq!(main.is_active(cx), Some(false));
+                let quick = crate::workspace::workspace_windows(cx)
+                    .into_iter()
+                    .find(|w| w.read(cx).unwrap().is_quick_terminal())
+                    .unwrap();
+                let original = quick.entity(cx).unwrap();
+                quick
+                    .update(cx, |_, window, cx| {
+                        window.replace_root(cx, |window, cx| {
+                            test_workspace_root_at(rt.handle(), "replacement-host", window, cx)
+                        });
+                    })
+                    .unwrap();
+                assert_ne!(original, quick.entity(cx).unwrap());
+                quick
+            });
+            let [path]: [PathBuf; 1] = s.ranked(Endpoint::Quick).unwrap().try_into().unwrap();
+            stamp(&path, true).unwrap();
+            let [ordinary]: [PathBuf; 1] = s.candidates().unwrap().try_into().unwrap();
+            assert!(ordinary.file_name().unwrap().as_bytes().starts_with(b"w-"));
+            let peer = s.clone();
+            assert!(drive_peer(app, move || peer.elect(None)).unwrap().is_none());
+            assert_eq!(app.update(|cx| main.is_active(cx)), Some(true));
+            app.update(|cx| {
+                other.update(cx, |_, window, _| window.remove_window()).unwrap();
+                main.update(cx, |_, window, _| window.remove_window()).unwrap();
+                assert_eq!(cx.windows().len(), 1);
+            });
+            assert!(s.candidates().unwrap().is_empty());
+            assert!(s.elect(None).unwrap().is_some());
+            assert!(path.exists());
+            let stream = UnixStream::connect(&path).unwrap();
+            assert_eq!(drive_peer(app, move || exchange(stream, None, Instant::now() + EXCHANGE)).unwrap(), REJECTED);
+            app.update(|cx| quick.update(cx, |_, window, _| window.activate_window()).unwrap());
+            let peer = s.clone();
+            assert!(drive_peer(app, move || elect_toggle(&peer, "")).unwrap().is_none());
+            assert!(app.read(|cx| quick.entity(cx).is_err()));
+            assert!(!path.exists());
+            app.update(|cx| assert_eq!(quick::submit(quick, None, cx), GONE));
+        },
+    );
+}
+
+#[test]
+fn failed_quick_publication_closes_before_attach_but_excluded_processes_can_open() {
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "failed_quick_publication_closes_before_attach_but_excluded_processes_can_open",
+        |_, app| {
+            let dir = private_runtime();
+            let s = scope(dir.path());
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            app.update(|cx| {
+                let open = |cx: &mut App| {
+                    crate::workspace::open_quick_workspace(
+                        rt.handle().clone(),
+                        "unix:///fixture/absent.sock".into(),
+                        None,
+                        cx,
+                    )
+                };
+                install(None, None, cx);
+                let excluded = open(cx).unwrap();
+                assert!(cx.try_global::<Windows>().is_none());
+                excluded.update(cx, |_, window, _| window.remove_window()).unwrap();
+                install(Some(s.clone()), None, cx);
+                fs::remove_dir(dir.path().join("test-scope")).unwrap();
+                assert!(open(cx).unwrap_err().is::<Unpublished>());
+                assert!(cx.global::<Windows>().quick.is_none());
+                assert_eq!(crate::workspace::workspace_windows(cx).len(), 1);
+            });
+        },
+    );
+}
+
+fn next_request(rt: &tokio::runtime::Runtime, rx: &mut mpsc::Receiver<Request>) -> Request {
+    rt.block_on(async { tokio::time::timeout(EXCHANGE, rx.recv()).await }).unwrap().unwrap()
+}
+
+#[test]
+fn toggle_frames_accept_split_headers_and_utf8_with_or_without_a_token() {
+    let dir = private_runtime();
+    let (_, rt, entry, mut rx) = provider(dir.path(), true);
+    for token in [None, Some("λ".repeat(TOKEN_LIMIT / 2))] {
+        let mut stream = UnixStream::connect(&entry.path).unwrap();
+        stream.set_read_timeout(Some(EXCHANGE)).unwrap();
+        let bytes = token.as_deref().unwrap_or_default().as_bytes();
+        stream.write_all(&[2]).unwrap();
+        stream.write_all(&[1, (bytes.len() >> 8) as u8]).unwrap();
+        stream.write_all(&[bytes.len() as u8]).unwrap();
+        for chunk in bytes.chunks(17) {
+            stream.write_all(chunk).unwrap();
+        }
+        let Request(kind, actual, ack) = next_request(&rt, &mut rx);
+        assert_eq!((kind, actual), (RequestKind::ToggleQuick, token));
+        ack.send(HANDLED).unwrap();
+        let mut reply = [0];
+        stream.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [HANDLED]);
+    }
+}
+
+#[test]
+fn malformed_toggles_and_foreign_peers_never_reach_dispatch() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let uid = geteuid().as_raw();
+        for (peer, frame) in [
+            (uid ^ 1, &[2, 1, 0, 0][..]),
+            (uid, &[3, 1, 0, 0]),
+            (uid, &[2, 0, 0, 0]),
+            (uid, &[2, 2, 0, 0]),
+            (uid, &[2, 1, 0]),
+            (uid, &[2, 1, 0, 2, b'a']),
+            (uid, &[2, 1, 0, 1, 0xff]),
+        ] {
+            let (mut sender, mut stream) = tokio::net::UnixStream::pair().unwrap();
+            sender.write_all(frame).await.unwrap();
+            sender.shutdown().await.unwrap();
+            assert!(read_request(&mut stream, peer).await.is_err(), "{frame:?}");
+        }
+        let (mut sender, mut stream) = tokio::net::UnixStream::pair().unwrap();
+        sender.write_all(&[2, 1, 0x10, 1]).await.unwrap();
+        // Reject an oversized declaration without waiting for the payload.
+        assert!(tokio::time::timeout(EXCHANGE, read_request(&mut stream, uid)).await.unwrap().is_err());
+    });
+}
+
+#[test]
+fn a_full_queue_rejects_a_toggle_before_acceptance() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(Request(RequestKind::Raise, None, oneshot::channel().0)).unwrap();
+        let (mut sender, stream) = tokio::net::UnixStream::pair().unwrap();
+        sender.write_all(&[2, 1, 0, 0]).await.unwrap();
+        receive(stream, &tx).await.unwrap();
+        assert_eq!(sender.read_u8().await.unwrap(), REJECTED);
+        assert_eq!(rx.try_recv().unwrap().0, RequestKind::Raise);
+        assert!(rx.try_recv().is_err());
+    });
+}
+
+// Test peer for the desktop command. A close cannot distinguish a version 1
+// reader from a new reader that lost the acknowledgement after submission.
+fn elect_toggle(scope: &Scope, token: &str) -> Result<Option<OwnedFd>> {
+    let gate = scope.lock(Instant::now() + GATE_WAIT)?;
+    let deadline = Instant::now() + EXCHANGE;
+    ensure!(token.len() <= TOKEN_LIMIT, "oversized token");
+    let mut frame = vec![2, 1];
+    frame.extend((token.len() as u16).to_be_bytes());
+    frame.extend(token.as_bytes());
+    for endpoint in [Endpoint::Quick, Endpoint::Workspace] {
+        for path in scope.ranked(endpoint)? {
+            remaining(deadline)?;
+            let Some(stream) = connect(&path)? else { continue };
+            match exchange_frame(stream, &frame, deadline) {
+                Ok(HANDLED) => return Ok(None),
+                Ok(GONE) => continue,
+                Ok(REJECTED) => bail!("toggle rejected"),
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                        matches!(
+                            e.kind(),
+                            std::io::ErrorKind::UnexpectedEof
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::BrokenPipe
+                        )
+                    }) =>
+                {
+                    bail!("Restart Rex Ox to use the Quick Terminal; delivery uncertain")
+                }
+                _ => bail!("delivery uncertain"),
+            }
+        }
+    }
+    Ok(Some(gate))
+}
+
+#[test]
+fn toggle_prunes_stale_owner_and_only_gone_allows_the_next_workspace() {
+    let dir = private_runtime();
+    let (s, a, _older, mut older) = provider(dir.path(), false);
+    let (_, b, _newer, mut newer) = provider(dir.path(), true);
+    let (listener, staging) = s.stage().unwrap();
+    let (dead, _stop) = s.advertise(staging, Endpoint::Quick, true).unwrap();
+    drop(listener);
+    let caller = thread::spawn(move || elect_toggle(&s, "once"));
+    let Request(kind, _, gone) = next_request(&b, &mut newer);
+    assert_eq!(kind, RequestKind::ToggleQuick);
+    assert!(!dead.path.exists());
+    gone.send(GONE).unwrap();
+    let Request(kind, token, ack) = next_request(&a, &mut older);
+    assert_eq!((kind, token.as_deref()), (RequestKind::ToggleQuick, Some("once")));
+    ack.send(HANDLED).unwrap();
+    assert!(caller.join().unwrap().unwrap().is_none());
+}
+
+#[test]
+fn two_toggle_elections_share_one_cold_start_and_prefer_the_owner() {
+    let dir = private_runtime();
+    let s = scope(dir.path());
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let (tx, results) = blocking::channel();
+    let callers = ["first", "second"].map(|token| {
+        let (s, start, tx) = (s.clone(), start.clone(), tx.clone());
+        thread::spawn(move || {
+            start.wait();
+            tx.send((token, elect_toggle(&s, token).unwrap())).unwrap();
+        })
+    });
+    let (winner, gate) = results.recv_timeout(EXCHANGE).unwrap();
+    let gate = gate.expect("one caller goes cold");
+    let (_, rt, _owner, mut quick) = endpoint_provider(dir.path(), Endpoint::Quick, false);
+    let (_, _w, _newer, mut ordinary) = provider(dir.path(), true);
+    assert!(scope_for_probe(dir.path()).is_err());
+    drop(gate);
+    let Request(kind, token, ack) = next_request(&rt, &mut quick);
+    assert_eq!(kind, RequestKind::ToggleQuick);
+    assert!(scope_for_probe(dir.path()).is_err());
+    ack.send(HANDLED).unwrap();
+    let (other, result) = results.recv_timeout(EXCHANGE).unwrap();
+    assert!(result.is_none());
+    assert_ne!(winner, other);
+    assert_eq!(token.as_deref(), Some(other));
+    for caller in callers {
+        caller.join().unwrap();
+    }
+    assert!(ordinary.try_recv().is_err());
+}
+
+#[test]
+fn incompatible_close_never_launches_raises_or_retries() {
+    let dir = private_runtime();
+    let (s, rt, _fallback, mut fallback) = provider(dir.path(), false);
+    let (old, staging) = s.stage().unwrap();
+    let (_ad, _stop) = s.advertise(staging, Endpoint::Workspace, true).unwrap();
+    let caller = thread::spawn(move || elect_toggle(&s, "gesture"));
+    rt.block_on(async {
+        let listener = tokio::net::UnixListener::from_std(old.try_clone().unwrap()).unwrap();
+        let (mut stream, _) = tokio::time::timeout(EXCHANGE, listener.accept()).await.unwrap().unwrap();
+        let mut header = [0; 3];
+        stream.read_exact(&mut header).await.unwrap();
+        assert_eq!(header, [2, 1, 0]);
+    });
+    let error = caller.join().unwrap().unwrap_err().to_string();
+    assert!(error.contains("Restart Rex Ox to use the Quick Terminal"));
+    assert_eq!(old.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert!(fallback.try_recv().is_err());
+}
+
+#[test]
+fn rejected_lost_invalid_and_stalled_toggle_replies_stop_election() {
+    for outcome in [Some(REJECTED), None, Some(0xff), Some(HANDLED)] {
+        let dir = private_runtime();
+        let (s, rt, _owner, mut incoming) = endpoint_provider(dir.path(), Endpoint::Quick, false);
+        let (_, _w, _workspace, mut fallback) = provider(dir.path(), true);
+        let caller = thread::spawn(move || elect_toggle(&s, "once"));
+        let Request(kind, token, ack) = next_request(&rt, &mut incoming);
+        assert_eq!((kind, token.as_deref()), (RequestKind::ToggleQuick, Some("once")));
+        match outcome {
+            Some(HANDLED) => {} // Hold past the deadline.
+            Some(byte) => ack.send(byte).unwrap(),
+            None => drop(ack),
+        }
+        let error = caller.join().unwrap().unwrap_err().to_string();
+        assert!(error.contains(if outcome == Some(REJECTED) { "rejected" } else { "delivery uncertain" }));
+        assert!(incoming.try_recv().is_err());
+        assert!(fallback.try_recv().is_err());
+    }
+}
+
 #[test]
 fn dead_starter_releases_gate_and_dead_published_candidate_is_pruned() {
     const CHILD: &str = "REX_ACTIVATION_TEST_CHILD";
@@ -370,7 +689,7 @@ fn dead_starter_releases_gate_and_dead_published_candidate_is_pruned() {
         let _gate = scope.lock(Instant::now() + EXCHANGE).unwrap();
         let _published = runtime.join("publish").exists().then(|| {
             let (listener, staging) = scope.stage().unwrap();
-            (listener, scope.advertise(staging, true).unwrap())
+            (listener, scope.advertise(staging, Endpoint::Workspace, true).unwrap())
         });
         fs::write(runtime.join("ready"), []).unwrap();
         loop {
