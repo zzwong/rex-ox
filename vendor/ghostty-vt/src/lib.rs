@@ -1,3 +1,4 @@
+// Modified by the rex-ox project; see patches/README.md.
 //! Safe Rust API for `libghostty-vt`, the terminal emulation library
 //! extracted from the [Ghostty](https://ghostty.org) terminal emulator.
 //!
@@ -30,9 +31,8 @@
 //!
 //! # Resources
 //!
-//! [`terminfo::dir`] and [`shell_integration::resources_dir`] write Ghostty's
-//! `xterm-ghostty` terminfo database and shell integration scripts to a cache
-//! directory once, for the process that spawns the shell.
+//! [`terminfo::dir`] writes the `xterm-ghostty` terminfo database to a cache
+//! directory once and returns the path for `TERMINFO`.
 //!
 //! Adapted from libghostty-vt 0.2.2 (MIT OR Apache-2.0).
 #![warn(missing_docs)]
@@ -70,7 +70,6 @@ pub mod screen;
 pub mod search;
 pub mod selection;
 pub mod sgr;
-pub mod shell_integration;
 pub mod snapshot;
 pub mod style;
 pub mod terminfo;

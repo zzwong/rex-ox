@@ -16,8 +16,9 @@ job runs that command on every push and for pull requests that change
 `vendor/`, `patches/`, the replay scripts or the CI workflow. The verifier
 checks each archive's SHA-256 sum against the value in the script before
 unpacking it. It omits selected example files, the borrowed text-wrapping
-sample and the old sRGB implementation, and applies
-[`series`](series) in order with `patch -p3 --fuzz=0`.
+sample, the old sRGB implementation and Ghostty's shell integration scripts
+and module. It then applies [`series`](series) in order with
+`patch -p3 --fuzz=0`.
 It works in a temporary directory. If the text-wrapping example does not
 match, the verifier stops with one line and prints no file contents. Check
 the example and its patch, then rerun the verifier to see any other drift.
@@ -282,8 +283,15 @@ for `ghostty-vt-sys` and
 2. `ghostty-vt-0.9.0-libghostty-vt-1.1.0.patch` sets the safe crate's
    version to `0.9.0+ghostty-vt.1.1.0`. Its build script requires the same
    build metadata as `ghostty-vt-sys`.
+3. `ghostty-vt-0.9.0-omit-shell-integration.patch` removes the module export
+   and updates the crate docs and licence summary. Replay omits
+   `resources/shell-integration/` and `src/shell_integration.rs` before
+   patching so the patch does not copy the scripts. Neither client uses
+   them. The Kitty-derived bash and zsh scripts use GPL-3.0-or-later, and
+   `bash-preexec.sh` has separate terms. Keep Ghostty's MIT-licensed
+   terminfo source and compiled entries.
 
-`src/bindings.rs` and the safe API are unchanged from the 1.0.1 crates.
+`src/bindings.rs` and the rest of the safe API match the 1.0.1 crates.
 libghostty-vt 1.1.0 is ABI compatible with 1.0, so the existing bindings
 link against it. They do not declare the functions and data keys that 1.1.0
 adds. Both clients' tests run against the 1.1.0 library:

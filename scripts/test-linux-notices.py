@@ -79,6 +79,13 @@ class NoticeTests(unittest.TestCase):
                 self.assertFalse(bool(result.stderr), "comparison wrote stderr")
                 self.assertEqual(result.returncode, expected)
 
+    def test_ghostty_omits_shell_integration(self):
+        crate = HERE.parent / "vendor/ghostty-vt"
+        for path in ("resources/shell-integration", "src/shell_integration.rs"):
+            with self.subTest(path=path):
+                self.assertFalse((crate / path).exists())
+        self.assertNotIn("shell_integration", (crate / "src/lib.rs").read_text())
+
     def test_text_wrapper_uses_original_sample(self):
         source_bytes = (HERE.parent / "vendor/gpui-pre/examples/text_wrapper.rs").read_bytes()
         self.assertEqual(

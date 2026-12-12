@@ -81,6 +81,11 @@ unpack_crate "$4" "$core-$core_version" "$core_sha256" "$core"
 unpack_crate "$5" "$vtsys-$vtsys_version" "$vtsys_sha256" "$vtsys"
 unpack_crate "$6" "$vt-$vt_version" "$vt_sha256" "$vt"
 
+# Keep shell integration out of the vendored crate without carrying its
+# upstream files as deletions in a patch.
+rm -rf "$scratch/$vt/resources/shell-integration"
+rm "$scratch/$vt/src/shell_integration.rs"
+
 # Omit source-only media without a retained grant and the demos that need it.
 # Do not embed the omitted files as deleted lines or binary blobs in a patch.
 (
