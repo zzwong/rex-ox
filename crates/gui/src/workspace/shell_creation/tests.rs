@@ -87,6 +87,28 @@ fn startup_command_is_selected_by_destination_not_socket_transport() {
     assert_eq!(startup_argv_for(local, local, "'"), None);
 }
 
+#[tokio::test]
+async fn default_folder_without_search_permission_falls_back_with_a_notice() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let folder = path.to_str().unwrap();
+    let original = path.metadata().unwrap().permissions();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let (cwd, notice) = super::resolve_new_session_folder(Some(folder)).await;
+    std::fs::set_permissions(path, original).unwrap();
+
+    assert_eq!(cwd, None);
+    assert_eq!(
+        notice,
+        Some(format!("Default folder “{folder}” isn’t available. The session starts in the server's default folder."))
+    );
+}
+
 #[::core::prelude::v1::test]
 fn windows_replacing_the_last_session_all_keep_the_oldest() {
     let a = "session:01a20ae1-6c2c-75c1-b212-385653cc1814".to_owned();
