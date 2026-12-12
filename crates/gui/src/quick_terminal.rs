@@ -7,11 +7,12 @@ use gpui_kit::{App, Global, Window, WindowHandle, WindowId};
 use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
 use tokio::runtime::Handle;
 
-use crate::workspace::{self, Command, Workspace};
+use crate::{
+    settings::{QuickTerminalHost, Settings},
+    workspace::{self, Command, Workspace},
+};
 
 pub(crate) mod placement;
-#[cfg(test)]
-mod tests;
 
 const BLUR: Duration = Duration::from_millis(100);
 
@@ -41,6 +42,7 @@ enum Phase {
 
 struct Owner {
     handle: WindowHandle<Workspace>,
+    endpoint: String,
     _lock: File,
 }
 
@@ -127,15 +129,8 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) {
             return;
         }
         let Some(handle) = controller.handle() else {
-            if let Err(error) = show(&trigger, cx) {
+            if let Err(message) = show(&trigger, cx) {
                 cx.global_mut::<Controller>().phase = Phase::Hidden;
-                let message =
-                    if matches!(error.downcast_ref::<std::fs::TryLockError>(), Some(std::fs::TryLockError::WouldBlock))
-                    {
-                        "Quick Terminal is open in another Rex Ox process.".to_owned()
-                    } else {
-                        crate::window_open::report_failure("Quick Terminal", &error)
-                    };
                 if let Some(source) = trigger.source {
                     let _ = source.update(cx, |ws, _, cx| {
                         ws.toast(message, true);
@@ -155,7 +150,27 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) {
     });
 }
 
-fn show(trigger: &Trigger, cx: &mut App) -> Result<()> {
+fn show(trigger: &Trigger, cx: &mut App) -> Result<(), String> {
+    let settings =
+        Settings::read_committed().map_err(|_| "Cannot read Quick Terminal settings. Check settings.json.")?;
+    let endpoint = match &settings.quick_terminal_host {
+        QuickTerminalHost::Local => cx.global::<Controller>().local.clone(),
+        choice => choice
+            .remote(&settings)
+            .ok_or("Choose a Quick Terminal host in Settings > Interface > Quick Terminal > Host.")?
+            .address
+            .clone(),
+    };
+    open_workspace(trigger, endpoint, cx).map_err(|error| {
+        if matches!(error.downcast_ref::<std::fs::TryLockError>(), Some(std::fs::TryLockError::WouldBlock)) {
+            "Quick Terminal is open in another Rex Ox process.".to_owned()
+        } else {
+            crate::window_open::report_failure("Quick Terminal", &error)
+        }
+    })
+}
+
+fn open_workspace(trigger: &Trigger, endpoint: String, cx: &mut App) -> Result<()> {
     let lock = lock_profile(&crate::last_session::state_dir().context("missing state directory")?)?;
     let display = trigger.source.and_then(|source| {
         source
@@ -168,10 +183,10 @@ fn show(trigger: &Trigger, cx: &mut App) -> Result<()> {
     let controller = cx.global::<Controller>();
     let (rt, local) = (controller.rt.clone(), controller.local.clone());
     let handle = gpui_linux::with_x11_window_activation(trigger.x11_time, || {
-        workspace::open_quick_workspace(rt, local, display, cx)
+        workspace::open_quick_workspace(rt, local, endpoint.clone(), display, cx)
     })?;
     let controller = cx.global_mut::<Controller>();
-    controller.owner = Some(Owner { handle, _lock: lock });
+    controller.owner = Some(Owner { handle, endpoint, _lock: lock });
     controller.phase = Phase::Shown { active: false };
     handle.update(cx, |_, window, cx| {
         activation_changed(window, cx);
@@ -204,8 +219,22 @@ fn request_hide(ws: &mut Workspace, window: &mut Window, cx: &mut gpui_kit::Cont
 pub(crate) fn active_on(endpoint: &str, cx: &App) -> bool {
     cx.try_global::<Controller>().is_some_and(|controller| {
         matches!(controller.phase, Phase::Shown { active: true })
-            && crate::settings::same_question_address(&controller.local, endpoint)
+            && controller
+                .owner
+                .as_ref()
+                .is_some_and(|owner| crate::settings::same_question_address(&owner.endpoint, endpoint))
     })
+}
+
+pub(crate) fn cancel_pending_blur(cx: &mut App) {
+    // Turning the setting back on should only affect the next focus loss.
+    if cx.try_global::<Controller>().is_some_and(|c| matches!(c.phase, Phase::Shown { active: false })) {
+        cx.global_mut::<Controller>().generation += 1;
+    }
+}
+
+fn close_on_blur() -> bool {
+    Settings::read_committed().is_ok_and(|settings| settings.quick_terminal_close_on_blur)
 }
 
 pub(crate) fn activation_changed(window: &Window, cx: &mut App) {
@@ -213,7 +242,7 @@ pub(crate) fn activation_changed(window: &Window, cx: &mut App) {
     let Some(controller) = cx.try_global::<Controller>().filter(|c| c.matches(id)) else { return };
     let Some(handle) = controller.handle() else { return };
     let controller = cx.global_mut::<Controller>();
-    if !controller.focus(window.is_window_active()) {
+    if !controller.focus(window.is_window_active()) || !close_on_blur() {
         return;
     }
     let generation = controller.generation;
@@ -222,7 +251,7 @@ pub(crate) fn activation_changed(window: &Window, cx: &mut App) {
             cx.background_executor().timer(BLUR).await;
             let waiting = cx.update(|cx| {
                 let controller = cx.global::<Controller>();
-                if controller.generation != generation || !controller.matches(id) {
+                if controller.generation != generation || !controller.matches(id) || !close_on_blur() {
                     return false;
                 }
                 handle
@@ -254,5 +283,113 @@ pub(crate) fn closed(id: WindowId, cx: &mut App) {
         controller.generation += 1;
         controller.owner = None;
         controller.phase = Phase::Hidden;
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod preference_tests {
+    use super::*;
+    use crate::workspace::{Link, tests::with_test_clipboard_workspace};
+    use gpui_kit::TestApp;
+    use serde_json::json;
+
+    type View = WindowHandle<Workspace>;
+    const LOCAL: &str = "unix:///fixture/local.sock";
+    const REMOTE: &str = "unix:///fixture/remote.sock";
+
+    fn fixture(name: &str, test: impl FnOnce(View, &mut TestApp)) {
+        with_test_clipboard_workspace(module_path!(), name, |main, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            app.update(|cx| install(rt.handle(), LOCAL.into(), cx));
+            test(main, app);
+        });
+    }
+
+    fn press(source: View, app: &mut TestApp) -> Option<View> {
+        app.update(|cx| toggle(Trigger { source: Some(source), wayland_token: None, x11_time: None }, cx));
+        app.run_until_parked();
+        app.update(|cx| cx.global::<Controller>().handle())
+    }
+
+    fn focus(view: View, app: &mut TestApp) {
+        app.update(|cx| view.update(cx, |_, window, _| window.activate_window()).unwrap());
+        app.run_until_parked();
+    }
+
+    #[test]
+    fn committed_host_follows_id_across_rename_and_reorder_only_on_show() {
+        fixture("committed_host_follows_id_across_rename_and_reorder_only_on_show", |main, app| {
+            let hosts = Settings::parse_json(&json!({"remote_hosts": [
+                {"id":"a", "name":"Lab Alpha", "address":"unix:///fixture/a.sock"},
+                {"id":"b", "name":"Lab Beta", "address": REMOTE, "paused": true}
+            ]}));
+            Settings::update_committed(|s| {
+                s.remote_hosts = hosts.remote_hosts;
+                s.quick_terminal_host = QuickTerminalHost::Remote("b".into());
+            })
+            .unwrap();
+            Settings::update_committed(|s| {
+                s.move_remote_host(1, -1);
+                s.remote_hosts[0].name = "Lab Gamma".into();
+            })
+            .unwrap();
+            let quick = press(main, app).unwrap();
+            focus(quick, app);
+            Settings::update_committed(|s| s.quick_terminal_host = QuickTerminalHost::Local).unwrap();
+            app.update(|cx| {
+                let ws = quick.read(cx).unwrap();
+                assert_eq!(ws.endpoint(), REMOTE);
+                assert!(matches!(ws.status(), Link::Paused { .. }));
+                assert!(active_on(REMOTE, cx));
+                assert!(!active_on(LOCAL, cx));
+            });
+            assert!(press(quick, app).is_none());
+            let next = press(main, app).unwrap();
+            app.update(|cx| assert_eq!(next.read(cx).unwrap().endpoint(), LOCAL));
+        });
+    }
+
+    #[test]
+    fn missing_or_invalid_host_never_opens_a_local_workspace() {
+        fixture("missing_or_invalid_host_never_opens_a_local_workspace", |main, app| {
+            let path = Settings::settings_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            for raw in [
+                r#"{"quick_terminal_host":{"remote":"gone"}}"#,
+                r#"{"quick_terminal_host":null}"#,
+                r#"{"quick_terminal_host":{"remote":"b"},"remote_hosts":[
+                    {"id":"b","name":"Lab Beta","address":"unix:///fixture/b.sock"},
+                    {"id":"b","name":"Lab Gamma","address":"unix:///fixture/c.sock"}]}"#,
+                "{",
+            ] {
+                std::fs::write(&path, raw).unwrap();
+                assert!(press(main, app).is_none(), "{raw}");
+            }
+        });
+    }
+
+    #[test]
+    fn blur_requires_the_preference_at_focus_loss_and_at_expiry() {
+        fixture("blur_requires_the_preference_at_focus_loss_and_at_expiry", |main, app| {
+            let quick = press(main, app).unwrap();
+            for enabled in [false, true] {
+                focus(quick, app);
+                Settings::update_committed(|s| s.quick_terminal_close_on_blur = enabled).unwrap();
+                focus(main, app);
+                Settings::update_committed(|s| s.quick_terminal_close_on_blur = !enabled).unwrap();
+                app.advance_clock(BLUR * 2);
+                assert_eq!(press(main, app), Some(quick));
+                assert_eq!(app.update(|cx| quick.is_active(cx)), Some(true));
+            }
+            Settings::update_committed(|s| s.quick_terminal_close_on_blur = true).unwrap();
+            focus(main, app);
+            app.update(cancel_pending_blur);
+            app.advance_clock(BLUR * 2);
+            assert_eq!(press(main, app), Some(quick));
+            assert!(press(quick, app).is_none());
+        });
     }
 }

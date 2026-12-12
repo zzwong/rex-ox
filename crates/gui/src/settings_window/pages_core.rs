@@ -28,7 +28,10 @@ use crate::icons::{IconName, compact};
 use crate::{
     a11y::Control,
     activity::TabMark,
-    settings::{BoldBright, MinimizedFloatCorner, RenderBoldItalic, Settings, SidebarSwipeMode, TerminalFontWeight},
+    settings::{
+        BoldBright, MinimizedFloatCorner, QuickTerminalHost, RenderBoldItalic, Settings, SidebarSwipeMode,
+        TerminalFontWeight,
+    },
     settings::{
         CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, FONT_SIZE_STEP, FONT_SIZES, FontFace,
         FontStyle, HIGHLIGHT_OPACITY, HIGHLIGHT_OPACITY_STEP, HighlightAnimation, HighlightColor, INACTIVE_OPACITY_MAX,
@@ -474,7 +477,8 @@ impl SettingsWindow {
             })
         });
         let mut pane_rows = vec![
-            self.row(
+            self.row_with_search_mark(
+                "Panes: Pane style",
                 "Pane style",
                 None,
                 kit::segmented(
@@ -482,7 +486,7 @@ impl SettingsWindow {
                     "Pane style",
                     &pane_opts,
                     theme,
-                    Some(&self.primary_focus("Pane style", "if-pane-style", cx)),
+                    Some(&self.primary_focus("Panes: Pane style", "if-pane-style", cx)),
                     cx.listener(|sw, &idx, _, cx| {
                         sw.data.pane_style = if idx == 0 { PaneStyle::Comfortable } else { PaneStyle::Compact };
                         sw.save_and_notify(cx);
@@ -669,7 +673,119 @@ impl SettingsWindow {
             ],
         ));
 
-        col.into_any_element()
+        col.child(self.quick_terminal_sections(theme, cx)).into_any_element()
+    }
+
+    fn quick_terminal_sections(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        const LOCAL: &str = "This Computer";
+        let choice = &self.data.quick_terminal_host;
+        let selected = match choice {
+            QuickTerminalHost::Local => LOCAL,
+            _ => choice.remote(&self.data).map_or("Choose a host…", |host| host.name.as_str()),
+        };
+        let menu = self.menu_is_open("if-quick-host").then(|| {
+            let mut items = vec![(LOCAL, *choice == QuickTerminalHost::Local)];
+            let mut choices = vec![QuickTerminalHost::Local];
+            for host in &self.data.remote_hosts {
+                let value = QuickTerminalHost::Remote(host.id.clone());
+                items.push((host.name.as_str(), value == *choice));
+                choices.push(value);
+            }
+            self.render_option_menu("if-quick-host-menu", &items, theme, cx, move |sw, index, _, cx| {
+                if let Some(value) = choices.get(index) {
+                    sw.data.quick_terminal_host = value.clone();
+                    sw.save_and_notify(cx);
+                }
+            })
+        });
+        let rows = vec![
+            self.disabled_row(
+                "Shortcut",
+                Some("Set the in-app shortcut in Shortcuts."),
+                kit::disabled_button("if-quick-shortcut", "Record Shortcut", theme),
+                theme,
+            )
+            .into_any_element(),
+            self.row(
+                "Host",
+                Some("Applies the next time you open Quick Terminal."),
+                kit::dropdown(
+                    self.popup_trigger("if-quick-host-btn", "Host", selected, "if-quick-host", theme, cx),
+                    menu,
+                ),
+                theme,
+            )
+            .into_any_element(),
+            self.row(
+                "Close when focus is lost",
+                Some("Hide the window without closing the session."),
+                self.toggle_switch(
+                    "if-quick-close",
+                    "Close when focus is lost",
+                    self.data.quick_terminal_close_on_blur,
+                    theme,
+                    cx,
+                    cx.listener(|sw, _, _, cx| {
+                        sw.data.quick_terminal_close_on_blur = !sw.data.quick_terminal_close_on_blur;
+                        if sw.save_and_notify(cx) && !sw.data.quick_terminal_close_on_blur {
+                            crate::quick_terminal::cancel_pending_blur(cx);
+                        }
+                    }),
+                ),
+                theme,
+            )
+            .into_any_element(),
+        ];
+        let opacity = format!("{:.0}% opacity", self.data.opacity * 100.0);
+        let window_rows = vec![
+            self.disabled_row(
+                "Open on",
+                Some("Wayland chooses the display."),
+                kit::disabled_popup("if-quick-display", "Open on", "Display containing mouse", theme),
+                theme,
+            )
+            .into_any_element(),
+            self.disabled_row(
+                "Toolbar",
+                Some("Pane controls follow Pane header behavior."),
+                kit::disabled_popup("if-quick-toolbar", "Toolbar", "Always show", theme),
+                theme,
+            )
+            .into_any_element(),
+            self.disabled_row("Pin to", None, kit::disabled_popup("if-quick-pin", "Pin to", "Off", theme), theme)
+                .into_any_element(),
+            self.disabled_row(
+                "Hide during screen sharing",
+                Some("Screen sharing can capture this window."),
+                kit::disabled_switch("if-quick-sharing", "Hide during screen sharing", false, theme),
+                theme,
+            )
+            .into_any_element(),
+            self.disabled_row("Style", None, kit::disabled_popup("if-quick-style", "Style", "Inherit", theme), theme)
+                .into_any_element(),
+            self.disabled_row(
+                "Pane style",
+                None,
+                kit::disabled_popup("if-quick-pane", "Pane style", self.data.pane_style.label(), theme),
+                theme,
+            )
+            .into_any_element(),
+            self.disabled_row(
+                "Transparency",
+                None,
+                kit::disabled_popup("if-quick-opacity", "Transparency", &opacity, theme),
+                theme,
+            )
+            .into_any_element(),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .child(kit::section_heading("Quick Terminal", true, theme))
+            .child(kit::card(theme, rows))
+            .child(kit::section_heading("Quick Terminal Window", true, theme))
+            .child(kit::card(theme, window_rows))
+            .into_any_element()
     }
 
     pub fn render_tabs_subpage(&self, theme: &Theme, step: Pixels, cx: &mut Context<Self>) -> AnyElement {

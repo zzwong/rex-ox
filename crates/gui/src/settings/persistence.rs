@@ -461,6 +461,13 @@ impl Settings {
         set_or_remove(map, "pane_style", self.pane_style != def.pane_style, json!(self.pane_style.key()));
         set_or_remove(
             map,
+            "quick_terminal_host",
+            self.quick_terminal_host != def.quick_terminal_host,
+            json!(self.quick_terminal_host),
+        );
+        set_or_remove(map, "quick_terminal_close_on_blur", !self.quick_terminal_close_on_blur, json!(false));
+        set_or_remove(
+            map,
             "animation_style",
             self.animation_style != def.animation_style,
             json!(self.animation_style.key()),
@@ -994,3 +1001,30 @@ impl Settings {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn quick_terminal_preferences_default_to_local_and_round_trip_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let base = Settings::load_from_path_checked(&path).unwrap();
+    assert_eq!(base.quick_terminal_host, QuickTerminalHost::Local);
+    assert!(base.quick_terminal_close_on_blur);
+    let host = QuickTerminalHost::Remote("lab-b".into());
+    let remote = Settings { quick_terminal_host: host.clone(), ..base.clone() };
+    let stay = Settings { quick_terminal_close_on_blur: false, ..base.clone() };
+    remote.save_changes_to_path(&base, &path).unwrap();
+    let merged = stay.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(merged.quick_terminal_host, host);
+    assert!(!merged.quick_terminal_close_on_blur);
+    let json = merged.to_json();
+    assert_eq!(json["quick_terminal_host"], json!({"remote": "lab-b"}));
+    assert_eq!(json["quick_terminal_close_on_blur"], false);
+    assert_eq!(Settings::parse_json(&json), merged);
+    let other = Settings { quick_terminal_host: QuickTerminalHost::Remote("lab-c".into()), ..base.clone() };
+    let changed = other.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(changed.quick_terminal_host, other.quick_terminal_host);
+    assert!(!changed.quick_terminal_close_on_blur);
+    assert_eq!(base.save_changes_to_path(&remote, &path).unwrap(), stay);
+    assert!(!read_root_checked(&path).unwrap().contains_key("quick_terminal_host"));
+    assert_eq!(base.save_changes_to_path(&stay, &path).unwrap(), base);
+}

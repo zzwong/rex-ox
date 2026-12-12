@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- Choose the Quick Terminal's **Host** and whether it hides when it loses focus in **Settings > Interface**.
 - **Toggle Quick Terminal** opens a floating window on the listed `quick-terminal` session. Its programs and split panes survive closing the window.
 
 ## [1.4.0] - 2026-12-12

@@ -120,7 +120,7 @@ pub const ROWS: &[Row] = &[
         .with_keywords(&["closing tabs"]),
     row(INTERFACE, Some("Closing tabs"), "Closing last tab", LAST_TAB_CLOSING_HELP)
         .with_keywords(&[LastTabClosing::CloseSession.label(), LastTabClosing::KeepSession.label()]),
-    row(INTERFACE, Some("Panes"), "Pane style", "Comfortable or compact spacing"),
+    titled(INTERFACE, Some("Panes"), "Pane style", "Panes: Pane style", "Comfortable or compact spacing"),
     row(INTERFACE, Some("Panes"), "Pane header behavior", "Always show, show on hover or hidden"),
     row(
         INTERFACE,
@@ -160,6 +160,16 @@ pub const ROWS: &[Row] = &[
         "Swipe to toggle the sidebar, spread two fingers to zoom a pane, and pinch to restore it",
     ),
     row(INTERFACE, Some("Animation"), "Animation style", "Snappy, natural or no chrome motion"),
+    row(INTERFACE, Some("Quick Terminal"), "Shortcut", "Record Shortcut · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal"), "Host", "This Computer or a remote host on the next open"),
+    row(INTERFACE, Some("Quick Terminal"), "Close when focus is lost", "Hide the window without closing the session"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Open on", "Display containing mouse · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Toolbar", "Always show · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Pin to", "Off · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Hide during screen sharing", "Off · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Style", "Inherit · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Pane style", "Inherit pane spacing · Not on Linux yet"),
+    row(INTERFACE, Some("Quick Terminal Window"), "Transparency", "Inherit window opacity · Not on Linux yet"),
     row(
         Page::Tabs,
         Some("Tab behavior"),
@@ -1118,6 +1128,7 @@ mod tests {
         ];
         vec![
             ("pages_core.rs", "render_interface_page", &[INTERFACE]),
+            ("pages_core.rs", "quick_terminal_sections", &[INTERFACE]),
             ("pages_core.rs", "render_tabs_subpage", &[Page::Tabs]),
             ("pages_core.rs", "render_panes_subpage", &[Page::Panes]),
             ("pages_core.rs", "render_themes_page", &[THEMES]),
@@ -1143,6 +1154,37 @@ mod tests {
             ("server_page.rs", "render_server_page", &[SERVER]),
             ("general_page.rs", "render_general_page", &[GENERAL]),
         ]
+    }
+
+    #[test]
+    fn quick_terminal_search_marks_only_visible_rows_and_identifies_disabled_controls() {
+        let hits = results("Quick Terminal", &default_shortcuts(), Some(Section::Interface));
+        let rows: Vec<_> = hits.iter().map(|hit| hit.title.as_str()).collect();
+        assert_eq!(
+            rows,
+            [
+                "Shortcut",
+                "Host",
+                "Close when focus is lost",
+                "Open on",
+                "Toolbar",
+                "Pin to",
+                "Hide during screen sharing",
+                "Style",
+                "Pane style",
+                "Transparency"
+            ]
+        );
+        assert_eq!(super::super::kit::disabled_subtitle(None), "Not on Linux yet");
+        let body = function_body("pages_core.rs", "quick_terminal_sections");
+        let disabled: Vec<_> = body.split(".disabled_row(").skip(1).filter_map(first_literal).collect();
+        for hit in &hits {
+            let unavailable = !matches!(hit.title.as_str(), "Host" | "Close when focus is lost");
+            assert_eq!(disabled.contains(&hit.mark), unavailable, "{}", hit.title);
+            assert_eq!(hit.detail.contains("Not on Linux yet"), unavailable, "{}", hit.title);
+            assert_eq!(labels_on(INTERFACE).iter().filter(|label| **label == hit.mark).count(), 1);
+        }
+        assert!(!body.contains("\"Width\"") && !body.contains("\"Height\""));
     }
 
     #[test]
