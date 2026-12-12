@@ -2159,7 +2159,7 @@ The restriction is recorded; this inclusion does not imply authorization or endo
 Meta / Buck2 project, official Buck2 docs mark.
 
 Mask adapted from the [pinned source](https://buck2.build/img/logo.svg). No separate artwork licence verified.
-Colour SVG unchanged: [pinned source](https://buck2.build/img/logo.svg).
+Colour SVG from the [pinned source](https://buck2.build/img/logo.svg), with the editor’s export paths and DPI settings removed. The drawing is unchanged.
 
 ### Kiro CLI (`kiro.svg`, `colour/kiro.svg`)
 
@@ -2477,10 +2477,10 @@ applicable component.
 ## Official colour SVGs
 
 These SVGs ship unmodified alongside the masks, except where a row records
-a `viewBox` change. A policy quote may describe terms for the project rather
-than the artwork. “No artwork licence recorded” means no artwork licence was
-established. The marks identify the running programs and imply no
-endorsement.
+a `viewBox` change or the removal of export metadata. A policy quote may
+describe terms for the project rather than the artwork. “No artwork licence
+recorded” means no artwork licence was established. The marks identify the
+running programs and imply no endorsement.
 
 | File | Program | Pinned source | SHA-256 | Policy | Policy quote or artwork licence | Attribution |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -2552,7 +2552,7 @@ endorsement.
 | `colour/pdm.svg` | PDM | [Pinned original SVG](https://raw.githubusercontent.com/pdm-project/pdm/68abaae63e8d8fc8eb0c101285fd7dcb5cd9798a/docs/docs/assets/logo.svg); retrieved 2026-12-08; SHA-256 `4763573d59d408f33dcc73326775c40c53ca458d0e47d99ada1ad1fb397d5f2d` | Policy `silent`: no separate policy found | Copyright (c) 2019-present Frost Ming, from repository MIT licence. |
 | `colour/pixi.svg` | Pixi | [Pinned original SVG](https://raw.githubusercontent.com/prefix-dev/pixi/e6f3246d15640a9c2526e05be2d5792ad2473011/docs/assets/pixi-logo.svg); retrieved 2026-12-08; SHA-256 `df29faeed127a19abacb68fdb8b89d4e0d133d7b7ed945afb1a6cf05c4966aa0` | Policy `silent`: no separate policy found | Prefix.dev / Pixi. The original puzzle-and-wand SVG is unchanged. The mask uses the clipped puzzle outline, without interior decoration. |
 | `colour/azure.svg` | Azure CLI | [Pinned original SVG](https://raw.githubusercontent.com/MicrosoftDocs/azure-docs/9c699e39ec2a57112d22fbfac8aa6b2ac46b9fb2/articles/media/index/azure.svg); retrieved 2026-12-08; SHA-256 `56c8e1d2e51b07a8e7b15b173dee7f98ebe21f0dd8fd92d659d36ca9b635a8a1` | Policy `restricted`: [upstream record](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) — “Don’t use Microsoft’s Brand Assets in the name of your business, product, service, app, domain name, social media account, other offering, or business indicator.” | Microsoft Azure. The Azure docs mark identifies its first-party az CLI; it is not the Azure Cloud Shell icon. |
-| `colour/buck2.svg` | Buck2 | [Pinned original SVG](https://buck2.build/img/logo.svg); retrieved 2026-12-08; SHA-256 `00c19095a4485d831cf90834ee4b521627b271617428f33cbb383168131e547d` | Policy `silent`: no separate policy found | Meta / Buck2 project, official Buck2 docs mark. |
+| `colour/buck2.svg` | Buck2 | [Pinned original SVG](https://buck2.build/img/logo.svg); retrieved 2026-12-08; source SHA-256 `00c19095a4485d831cf90834ee4b521627b271617428f33cbb383168131e547d`; editor export paths and DPI settings removed; file SHA-256 `9af536bf6bf689c4246d47fd0491ff9cbb9036241fda7c8c5ca49499a7ab9cc0` | Policy `silent`: no separate policy found | Meta / Buck2 project, official Buck2 docs mark. |
 | `colour/kiro.svg` | Kiro CLI | [Pinned original SVG](https://kiro.dev/icon.svg?fe599162bb293ea0); retrieved 2026-12-08; SHA-256 `774cbc1c7ecec8c935a6091595583d7a92fc8289d6f1db3f071c0f50c61c369f` | Policy `silent`: no separate policy found | AWS Kiro. The website’s original purple/white SVG is unmodified. The mask keeps the ghost and the two eye cutouts. |
 | `colour/boundary.svg` | Boundary | [Pinned original SVG](https://raw.githubusercontent.com/hashicorp/boundary-ui/25d78b2fc52929fae7dcdc08def5752781fc42ef/addons/core/public/logo-app.svg); retrieved 2026-12-08; source SHA-256 `8dd5843d98b9096130d1483f3da70758d10a5fe91bcd9609a9d3f60e41c8ffb2`; `viewBox` moved 6.18 units left to centre the symbol; file SHA-256 `d364b698bf70be7f894874cd725b3e3c00e8a4122c9748bc7b66f5ba2dc1f590` | Policy `silent`: [upstream record](https://www.hashicorp.com/brand) | HashiCorp Boundary. The logo contains a product symbol and white label; the fitted mask uses only the red symbol. |
 | `colour/ember.svg` | Ember CLI | [Pinned original SVG](https://raw.githubusercontent.com/ember-learn/ember-website/59e6c2baa4323659d65d9e635e2c505af9d41ec8/public/images/brand/ember-e-circle-icon-4c.svg); retrieved 2026-12-08; SHA-256 `1a88cd1d7497667f768d2dee3280a514c7a3ca4f791082d44513ba5e7ca349dc` | Policy `restricted`: [upstream record](https://emberjs.com/logos/) — “They may not be manipulated in any way, and may never be incorporated into other logos.” | Ember is a trademark of Tilde Inc. |

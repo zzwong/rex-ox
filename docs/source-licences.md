@@ -104,7 +104,7 @@ uses CC0-1.0, separately from the program's licence.
 ## Program artwork
 
 A checkout or Git source archive includes the 209 monochrome masks in
-`crates/gui/assets/marks/` and the 90 unmodified official colour SVGs in
+`crates/gui/assets/marks/` and the 90 official colour SVGs in
 `crates/gui/assets/marks/colour/`, alongside the Lua logo carrier. The
 [program mark credits](../crates/gui/assets/marks/SOURCES.md) record each
 pinned source, retrieval date, SHA-256, policy label and the stated
