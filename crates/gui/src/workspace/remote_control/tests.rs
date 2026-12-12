@@ -677,7 +677,7 @@ fn queued_requests_are_refused_on_the_original_socket_after_focus_revocation_or_
                                 LOCAL.into(),
                                 LOCAL.into(),
                                 Default::default(),
-                                false,
+                                None,
                                 false,
                                 window,
                                 cx,

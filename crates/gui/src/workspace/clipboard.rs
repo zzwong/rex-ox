@@ -882,7 +882,7 @@ pub(super) mod tests {
                                             server.clone(),
                                             server,
                                             Default::default(),
-                                            false,
+                                            None,
                                             false,
                                             window,
                                             cx,

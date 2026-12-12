@@ -106,6 +106,7 @@ fn test_attachment(id: u64, ctl: Control, events: mpsc::UnboundedReceiver<contro
     Msg::Attached {
         id,
         attachment: Attachment {
+            quick: None,
             connection: ctl.connection(),
             ctl,
             events,
@@ -330,6 +331,117 @@ enum Hold {
     PausedLive,
     /// Disconnected from a live connection by Settings.
     DisconnectedLive,
+}
+
+#[::core::prelude::v1::test]
+fn quick_late_or_wrong_host_attachment_cannot_commit_identity() {
+    with_test_workspace(
+        module_path!(),
+        "quick_late_or_wrong_host_attachment_cannot_commit_identity",
+        |workspace, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            workspace
+                .update(app, |ws, _, cx| {
+                    ws.start_opening(Opening::QuickTerminal);
+                    let id = ws.pending_attach.as_ref().and_then(PendingAttach::active_id).unwrap();
+                    ws.rt = rt.handle().clone();
+                    for (attempt, host) in [(id + 1, ws.endpoint().to_owned()), (id, "other.invalid".to_owned())] {
+                        let (ctl, events, _peer) = rt.block_on(test_control_peer());
+                        let mut msg = test_attachment(attempt, ctl, events, false);
+                        let Msg::Attached { attachment, .. } = &mut msg else { unreachable!() };
+                        attachment.quick = Some(quick_session::load_target(&host).unwrap());
+                        ws.on_msg(msg, cx);
+                        assert!(ws.installed_control().is_none());
+                        assert!(!crate::last_session::state_dir().unwrap().join("quick-terminal.json").exists());
+                    }
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn quick_live_pause_disconnect_and_removal_never_preflight_this_computer() {
+    use crate::settings::Settings;
+    use tokio::net::TcpListener;
+
+    with_test_workspace(
+        module_path!(),
+        "quick_live_pause_disconnect_and_removal_never_preflight_this_computer",
+        |_, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let local = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+            let path = Settings::settings_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            for action in ["pause", "disconnect", "remove"] {
+                let remote = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+                let endpoint = format!("http://{}", remote.local_addr().unwrap());
+                let (ctl, _, _peer) = rt.block_on(connect_test_peer(&remote));
+                std::fs::write(
+                    &path,
+                    json!({"remote_hosts":[{"id":"lab", "name":"Lab", "address":endpoint}]}).to_string(),
+                )
+                .unwrap();
+                let workspace = open_test_workspace_at(rt.handle(), &endpoint, app);
+                workspace
+                    .update(app, |ws, window, cx| {
+                        ws.role = WorkspaceRole::Quick;
+                        ws.local_server = format!("http://{}", local.local_addr().unwrap());
+                        ws.settings = Settings::load();
+                        ws.settings_base = ws.settings.clone();
+                        install_test_terminal_control(ws, ctl, rt.handle().clone(), |_| {});
+                        let last = crate::last_session::path().unwrap();
+                        std::fs::create_dir_all(last.parent().unwrap()).unwrap();
+                        let bytes = br#"{"server":"/lab/main.sock","session_id":"ordinary"}"#;
+                        std::fs::write(&last, bytes).unwrap();
+                        ws.remember_shown();
+                        assert_eq!(std::fs::read(last).unwrap(), bytes);
+                        let mut settings = ws.settings.clone();
+                        match action {
+                            "disconnect" => {
+                                assert!(crate::host_link::disconnect(&endpoint));
+                                ws.host_links_changed(cx);
+                                return;
+                            }
+                            "pause" => assert!(settings.set_host_paused(&endpoint, true)),
+                            _ => settings.remote_hosts.clear(),
+                        }
+                        ws.apply_settings_from_window(settings, window, cx);
+                        assert!(matches!(ws.status(), Link::Paused { .. }));
+                        assert!(ws.switches.host.is_none() && ws.switches.pause_fallback.is_none());
+                    })
+                    .unwrap();
+                assert!(
+                    rt.block_on(async { tokio::time::timeout(Duration::from_millis(100), local.accept()).await })
+                        .is_err()
+                );
+                workspace
+                    .update(app, |ws, window, cx| {
+                        if action == "disconnect" {
+                            ws.reconnect_host(window, cx);
+                        } else {
+                            ws.resume_paused_host(window, cx);
+                        }
+                    })
+                    .unwrap();
+                workspace
+                    .update(app, |ws, window, _| {
+                        assert_eq!(ws.role, WorkspaceRole::Quick);
+                        assert_eq!(ws.endpoint(), endpoint);
+                        if action == "remove" {
+                            assert!(matches!(ws.status(), Link::Paused { .. }));
+                        } else {
+                            assert_eq!(
+                                ws.pending_attach.as_ref().unwrap().target(),
+                                Some(RetryTarget::Original(Opening::QuickTerminal))
+                            );
+                        }
+                        window.remove_window();
+                    })
+                    .unwrap();
+            }
+        },
+    );
 }
 
 #[::core::prelude::v1::test]

@@ -455,6 +455,112 @@ fn assert_command_exit_cleanup(name: &str, cached_other: bool, fresh: Fresh) {
 }
 
 #[::core::prelude::v1::test]
+fn quick_split_exit_does_not_close_the_window() {
+    quick_attachment_view("quick_split_exit_does_not_close_the_window", "shown");
+}
+
+#[::core::prelude::v1::test]
+fn quick_refused_view_does_not_supply_the_original_tab() {
+    quick_attachment_view("quick_refused_view_does_not_supply_the_original_tab", "different");
+}
+
+fn quick_attachment_view(name: &str, view_session: &'static str) {
+    with_test_workspace(module_path!(), name, move |workspace, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, events, _peer) = rt.block_on(test_control_peer());
+        workspace
+            .update(app, |ws, window, cx| {
+                ws.start_opening(Opening::QuickTerminal);
+                let id = ws.pending_attach.as_ref().unwrap().active_id().unwrap();
+                ws.rt = rt.handle().clone();
+                let view = json!({"session_id":view_session,"revision":2,"active_window_id":"tab",
+                "windows":[{"window_id":"tab","layers":[{"blocks":[{"block_id":"left"},{"block_id":"right"}]}]}]});
+                let attachment = Attachment {
+                    quick: Some(quick_session::load_target(ws.endpoint()).unwrap()),
+                    connection: ctl.connection(),
+                    ctl,
+                    events,
+                    session_id: "shown".into(),
+                    view,
+                    sessions: vec![],
+                    seq: 0,
+                    list_at: Instant::now(),
+                    instance_id: None,
+                };
+                ws.on_msg(Msg::Attached { id, attachment, notice: None, attach_outcome: None }, cx);
+                if view_session == "shown" {
+                    ws.on_shown_session_event(
+                        1,
+                        &json!({"type":"block_closed","payload":{"block_id":"left"}}),
+                        (ws.accepted_epoch(), Instant::now(), window),
+                        cx,
+                    );
+                }
+            })
+            .unwrap();
+        let ws = workspace.read(app).unwrap();
+        assert_eq!(ws.shown_id(), "shown");
+        assert!(!ws.was_destroyed());
+        let tab = (view_session == "shown").then_some("tab");
+        assert_eq!(quick_session::load_target(ws.endpoint()).unwrap().attached(), Some(("shown", tab)));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_destroy_event_closes_without_a_successor() {
+    quick_loss("quick_destroy_event_closes_without_a_successor", true);
+}
+
+#[::core::prelude::v1::test]
+fn quick_current_missing_probe_closes_without_a_successor() {
+    quick_loss("quick_current_missing_probe_closes_without_a_successor", false);
+}
+
+fn quick_loss(name: &str, event: bool) {
+    workspace_case_then(
+        name,
+        None,
+        |ctl| ctl,
+        move |ws, window, cx, rt, _, mut peer, _, mut rx| {
+            ws.role = WorkspaceRole::Quick;
+            let session = ws.shown_id().to_owned();
+            quick_session::load_target(ws.endpoint()).unwrap().remember_attached(&session, None).unwrap();
+            let other = SessionEntry { id: "other".into(), label: "main".into() };
+            assert!(ws.sessions.load(vec![other], 1, ws.sessions.epoch()));
+            if event {
+                ws.on_server_event(
+                    1,
+                    &json!({"type":"session_destroyed", "payload":{"session_id":session}}),
+                    (ws.accepted_epoch() + 1, Instant::now(), window),
+                    cx,
+                );
+                assert!(!ws.was_destroyed());
+                destroy_test_shown(ws, window, cx);
+            } else {
+                ws.check_shown();
+                let probe = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+                assert_eq!(probe["method"], "session.view");
+                ws.on_msg(
+                    Msg::Probed { connection: ws.accepted_epoch() + 1, session: session.clone(), gone: true },
+                    cx,
+                );
+                assert!(!ws.was_destroyed());
+                rt.block_on(gone(&mut peer, &probe));
+                ws.on_msg(rt.block_on(message(&mut rx)), cx);
+            }
+            assert!(ws.was_destroyed());
+            let rows = [SessionEntry { id: session, label: "renamed".into() }];
+            assert_eq!(
+                quick_session::load_target(ws.endpoint()).unwrap().choose_target(&rows).unwrap(),
+                InitialSession::Create(Some("quick-terminal"))
+            );
+            assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+        },
+        |(), window, app| assert!(window.read(app).is_err()),
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_window_opened_for_a_command_closes_with_its_session() {
     assert_closed_session_successor("a_window_opened_for_a_command_closes_with_its_session", true);
 }
