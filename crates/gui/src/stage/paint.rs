@@ -522,7 +522,7 @@ impl Workspace {
         let Some(m) = self.surface.metrics.clone() else { return };
         let glyph_tiles = gpui_linux::glyph_atlas_paint_scope();
         let theme = self.theme.clone();
-        let interface = self.interface_theme();
+        let interface = self.base_interface_theme();
         let opacity = self.settings.opacity;
         let window_dim = sample_window_fade(
             &mut self.surface.window_fade,
@@ -895,7 +895,7 @@ impl Workspace {
         let block = |id| float_shelf::layers(w).find(|l| l.id == id).map(|l| shelf.representative(tab, &l));
         let hovered = self.palette.is_none() && self.surface.menu.is_none();
         let mouse = window.mouse_position();
-        let theme = &self.interface_theme();
+        let theme = &self.base_interface_theme();
         window.with_content_mask(Some(ContentMask { bounds: self.surface.stage_area }), |window| {
             let paint = |r, radius, title, opacity, show_artwork, hot, window: &mut Window, cx: &mut App| {
                 if opacity <= 0.0 {

@@ -248,15 +248,15 @@ impl StripColors {
             Self {
                 track,
                 front: if theme.untinted { theme.raised } else { mix(track, theme.text, 0.08) },
-                front_edge: alpha(theme.text, 0.12),
-                divider: alpha(theme.text, 0.20),
+                front_edge: theme.interface_edge(alpha(theme.text, 0.12)),
+                divider: theme.interface_edge(alpha(theme.text, 0.20)),
             }
         } else {
             Self {
                 track: mix(theme.chrome, theme.text, 0.07),
                 front: theme.raised,
-                front_edge: alpha(theme.text, 0.10),
-                divider: alpha(theme.text, 0.18),
+                front_edge: theme.interface_edge(alpha(theme.text, 0.10)),
+                divider: theme.interface_edge(alpha(theme.text, 0.18)),
             }
         }
     }
@@ -1931,15 +1931,17 @@ impl Workspace {
 }
 
 fn toolbar_focus_style(button: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
-    button.focus(|s| {
-        s.shadow(vec![BoxShadow {
-            color: color(theme.accent),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-            inset: true,
-        }])
-    })
+    button.focus(|s| s.shadow(vec![focus_inset(theme)]))
+}
+
+pub(crate) fn focus_inset(theme: &Theme) -> BoxShadow {
+    BoxShadow {
+        color: color(if theme.high_contrast { theme.text } else { theme.accent }),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(if theme.high_contrast { 2.0 } else { 1.0 }),
+        inset: true,
+    }
 }
 
 /// The word a pill shows beside its badge: what a waiting program waits

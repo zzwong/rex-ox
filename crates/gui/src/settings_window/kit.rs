@@ -108,7 +108,7 @@ pub(super) fn text_field_box(
 pub const NOT_ON_LINUX: &str = "Not on Linux yet";
 
 pub fn hairline(theme: &Theme) -> Hsla {
-    if theme.dark { alpha(0xffffff, 0.09) } else { alpha(0x000000, 0.09) }
+    theme.interface_edge(if theme.dark { alpha(0xffffff, 0.09) } else { alpha(0x000000, 0.09) })
 }
 
 pub fn control_bg(theme: &Theme) -> Hsla {

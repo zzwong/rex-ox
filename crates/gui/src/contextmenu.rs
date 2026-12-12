@@ -562,7 +562,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .px(px(INSET + TEXT_X - 2.0))
-                    .child(div().h(px(1.0)).w_full().bg(alpha(theme.faint, 0.40)))
+                    .child(div().h(px(1.0)).w_full().bg(theme.interface_edge(alpha(theme.faint, 0.40))))
                     .into_any_element(),
                 Entry::Item(item) => {
                     let hot = selected == Some(i);
@@ -574,7 +574,11 @@ impl Workspace {
                     };
                     let muted = alpha(theme.muted, if item.enabled { 0.9 } else { 0.4 });
                     let trailing = if item.checkbox {
-                        let box_color = if item.checked { color(theme.accent) } else { alpha(theme.faint, 0.65) };
+                        let box_color = if item.checked {
+                            color(theme.accent)
+                        } else {
+                            theme.interface_edge(alpha(theme.faint, 0.65))
+                        };
                         Some(
                             div()
                                 .size(px(14.0))
@@ -706,7 +710,7 @@ impl Workspace {
             .rounded(px(10.0))
             .bg(color(theme.raised))
             .border_1()
-            .border_color(alpha(theme.faint, 0.55))
+            .border_color(theme.interface_edge(alpha(theme.faint, 0.55)))
             .shadow(vec![BoxShadow {
                 color: alpha(0x000000, 0.40),
                 offset: point(px(0.0), px(10.0)),
@@ -730,7 +734,8 @@ impl Workspace {
                                     .right(px(INSET - 1.0))
                                     .h(px(ITEM_H))
                                     .rounded(px(6.0))
-                                    .bg(wash),
+                                    .bg(wash)
+                                    .when(theme.high_contrast, |d| d.shadow(vec![crate::toolbar::focus_inset(theme)])),
                             )
                         })
                         .children(rows),

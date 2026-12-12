@@ -1871,11 +1871,20 @@ Also turn off **Play animation on copy**. Find it under
 **Settings > Terminal > Selection**. This stops the sweep. After an
 explicit copy, the confirmation still rises and fades.
 
-**Known limits:** Rex Ox does not follow the desktop's **High Contrast**
-preference yet. For higher contrast, select a high-contrast theme with
-**Change Theme** in the palette or under **Settings > Themes**. If you don't
-have one, [import one](#import-and-migration). Outside GNOME, Rex Ox needs
-the desktop portal to report **Reduced Motion**.
+**Known limit:** Outside GNOME, Rex Ox needs the desktop portal to report
+**Reduced Motion**.
+
+Turn on **High Contrast** in your desktop’s accessibility settings. When
+your desktop reports the setting through the Settings portal, Rex Ox
+makes toolbar, sidebar, **Settings**, **Command Palette**, and menu
+text, borders, and focus outlines easier to see without restarting.
+This also works with a fixed theme. The interface temporarily uses
+high-contrast colors instead of **Tint with theme**. Your terminal theme
+and program colors do not change.
+
+To change terminal colors, choose **GitHub Light High Contrast** or
+**GitHub Dark High Contrast** with **Change Theme** or in **Settings >
+Themes**. Terminal programs can still set their own colors.
 
 ## Settings from the palette and keys
 

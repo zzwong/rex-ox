@@ -60,6 +60,7 @@ use self::page_list::PageList;
 use self::search_marks::{ScrollId, SearchLanding};
 use self::ssh_agent::SshAgentCheck;
 use crate::{
+    desktop_a11y::SystemContrast,
     keybind::Keymap,
     settings::Settings,
     stage::{FONT_FAMILY, Metrics},
@@ -94,6 +95,7 @@ pub struct SettingsWindow {
     pub report: crate::diagnostics::Report,
     pub theme: Theme,
     pub system_dark: bool,
+    high_contrast: bool,
     pub nav: NavHistory,
     page_list: PageList,
     back_focus: FocusHandle,
@@ -400,6 +402,10 @@ impl SettingsWindow {
                 sw.system_motion = crate::motion::Style::system(cx);
                 cx.notify();
             }),
+            cx.observe_global::<SystemContrast>(|sw, cx| {
+                sw.high_contrast = SystemContrast::enabled(cx);
+                cx.notify();
+            }),
             cx.observe_global::<crate::desktop_theme::DesktopTheme>(move |sw, cx| {
                 let next = crate::desktop_theme::snapshot();
                 sw.desktop_theme_changed(&previous, &next, cx);
@@ -555,6 +561,7 @@ impl SettingsWindow {
             report,
             theme,
             system_dark,
+            high_contrast: SystemContrast::enabled(cx),
             nav: NavHistory::new(initial),
             page_list: PageList::new(cx),
             back_focus: cx.focus_handle().tab_stop(true),
@@ -1244,7 +1251,11 @@ impl SettingsWindow {
     }
 
     fn project_interface_theme(&self, theme: &Theme) -> Theme {
-        theme.for_interface(self.data.tint_with_theme, self.data.effective_dark(self.system_dark))
+        theme.for_interface_with_contrast(
+            self.data.tint_with_theme,
+            self.data.effective_dark(self.system_dark),
+            self.high_contrast,
+        )
     }
 
     fn sync_component_theme(&self, cx: &mut App) {

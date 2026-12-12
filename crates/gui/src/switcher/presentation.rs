@@ -392,6 +392,7 @@ impl PickerRow<'_> {
     pub(crate) fn render(self, entry: &Entry, label: Option<&str>, cx: &mut Context<Workspace>) -> AnyElement {
         let Self { theme, lit, surface, number_hint, new_keys, mark } = self;
         let on_accent = theme.on_accent();
+        let hint_on_accent = |opacity| if theme.high_contrast { on_accent } else { on_accent.opacity(opacity) };
         let accent_c = color(theme.accent);
         match entry {
             Entry::Separator => popover::separator(theme).into_any_element(),
@@ -481,7 +482,7 @@ impl PickerRow<'_> {
             Entry::Session { offline, label: name, current, label_matches, is_current_host, id, .. } => {
                 let ink = if lit { on_accent } else { color(theme.text) };
                 let hit = if lit { on_accent } else { accent_c };
-                let hint_ink = if lit { on_accent.opacity(0.8) } else { color(theme.muted) };
+                let hint_ink = if lit { hint_on_accent(0.8) } else { color(theme.muted) };
                 // The session menu acts through this window's connection,
                 // so only this host's live sessions offer it.
                 let menu = (*is_current_host && !*offline && surface == Some(PickerSurface::Popover)).then(|| {
@@ -518,7 +519,7 @@ impl PickerRow<'_> {
             }
             Entry::RetryHost { host_name, reason, show_host, .. } => {
                 let ink = if lit { on_accent } else { color(theme.muted) };
-                let hint = if lit { on_accent.opacity(0.9) } else { color(theme.accent) };
+                let hint = if lit { hint_on_accent(0.9) } else { color(theme.accent) };
                 let text = if *show_host { format!("{host_name}: {reason}") } else { (*reason).to_owned() };
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::CircleAlert).text_color(if lit {
@@ -539,7 +540,7 @@ impl PickerRow<'_> {
             }
             Entry::ResumeHost { .. } => {
                 let ink = if lit { on_accent } else { color(theme.muted) };
-                let hint = if lit { on_accent.opacity(0.9) } else { color(theme.accent) };
+                let hint = if lit { hint_on_accent(0.9) } else { color(theme.accent) };
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Play).text_color(if lit { on_accent } else { color(theme.muted) }))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).child("Paused"))
@@ -567,7 +568,7 @@ impl PickerRow<'_> {
             }
             Entry::NewSession { host_name, is_current_host, query, .. } => {
                 let ink = if lit { on_accent } else { color(theme.text) };
-                let hint = if lit { on_accent.opacity(0.75) } else { color(theme.faint) };
+                let hint = if lit { hint_on_accent(0.75) } else { color(theme.faint) };
                 let text = match (is_current_host, query.as_deref()) {
                     (true, Some(name)) => format!("New Session “{name}”"),
                     (true, None) => "New Session".into(),

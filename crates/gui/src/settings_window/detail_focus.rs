@@ -224,7 +224,9 @@ impl SettingsWindow {
 
     fn control_detail_focus(&self, handle: FocusHandle, pending: Option<&Rc<TabReveal>>) -> DetailFocus {
         let reveal = pending.filter(|reveal| reveal.target == handle).cloned();
-        let colors = if self.data.tint_with_theme {
+        let colors = if self.high_contrast {
+            FocusColors::new(&self.interface_theme())
+        } else if self.data.tint_with_theme {
             FocusColors::new(self.displayed_theme())
         } else {
             NEUTRAL_FOCUS[usize::from(self.data.effective_dark(self.system_dark))]

@@ -70,17 +70,17 @@ fn interface_policy_changes_under_a_raw_preview_and_with_equal_saved_slots() {
             effective_dark,
         };
         assert_eq!(base.theme, saved);
-        assert_eq!(base.interface(None).dark, dark);
-        assert_eq!(base.interface(Some(&draft)).bg, base.interface(None).bg);
-        assert_eq!(base.interface(Some(&draft)).dark, dark);
+        assert_eq!(base.interface(None, false).dark, dark);
+        assert_eq!(base.interface(Some(&draft), false).bg, base.interface(None, false).bg);
+        assert_eq!(base.interface(Some(&draft), false).dark, dark);
         for (picker, editor, expected) in
             [(Some(&picker), Some(&draft), &draft), (Some(&picker), None, &picker), (None, None, &saved)]
         {
             assert_eq!(display_theme(&base.theme, picker, editor).terminal_args(true), expected.terminal_args(true));
         }
         let tinted = ComponentThemeBase { tint: true, ..base };
-        assert_eq!(tinted.interface(Some(&draft)), draft);
-        assert_eq!(tinted.interface(None), saved);
+        assert_eq!(tinted.interface(Some(&draft), false), draft);
+        assert_eq!(tinted.interface(None, false), saved);
     }
 }
 
@@ -307,6 +307,110 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
             })
             .unwrap();
     });
+}
+
+#[::core::prelude::v1::test]
+fn contrast_repaints_an_open_palette_without_changing_terminal_defaults() {
+    use gpui_kit::component::Theme as ComponentTheme;
+
+    use crate::{palette::Mode, settings::ColorScheme, workspace::tests};
+
+    tests::with_test_clipboard_workspace(
+        module_path!(),
+        "contrast_repaints_an_open_palette_without_changing_terminal_defaults",
+        |handle, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let (ctl, _events, _peer) = rt.block_on(tests::test_control_peer());
+            let connection = ctl.connection();
+            let (tx, mut rx) = ordered_queue::channel();
+            let (saved, display_args, saved_args) = app.update(|cx| {
+            SystemContrast::publish(false, cx);
+            handle.update(cx, |ws, window, cx| {
+                ws.motion = crate::motion::Style::Off;
+                ws.settings.color_scheme = ColorScheme::Auto;
+                ws.settings.theme_light = Some("Kiln".into());
+                ws.settings.theme_dark = Some("Paper".into());
+                ws.settings.tint_with_theme = true;
+                ws.system_appearance_changed(false, cx);
+                ws.open_palette(Mode::Commands, window, cx);
+                ws.palette.as_ref().unwrap().input.clone().update(cx, |input, cx| input.replace("tab", window, cx));
+                ws.ordered_tx = Some(tx);
+                tests::bootstrap_test_control(ws, ctl, connection);
+                tests::show_test_session(ws, "shown");
+                tests::show_test_snapshot(ws, json!({"session_id":"shown", "revision":ws.view_floor(), "windows":[{"window_id":"tab", "layers":[{"blocks":[{"block_id":"pane", "flavor":"com.superlogical.terminal.shell"}]}]}]}));
+                ws.theme_delivery.attached();
+                (ws.saved_theme.clone(), ws.display_defaults.args.clone(), ws.saved_defaults.args.clone())
+            }).unwrap()
+        });
+            assert_eq!(saved, Theme::kiln());
+            let mut baseline: Option<(crate::palette::Action, Hsla)> = None;
+            for high in [false, true, false] {
+                app.update(|cx| SystemContrast::publish(high, cx));
+                app.update(|cx| {
+                    cx.update_window(handle.into(), |root, window, cx| {
+                        window.draw(cx).clear(cx);
+                        let ws = root.downcast::<Workspace>().unwrap();
+                        let ws = ws.read(cx);
+                        let palette = ws.palette.as_ref().expect("palette stays open");
+                        assert!(palette.input.read(cx).focus_handle(cx).is_focused(window));
+                        assert_eq!(palette.query(cx), "tab");
+                        let chosen = palette.chosen().expect("the query has a highlighted result");
+                        let quads = window.painted_quads();
+                        let (ground, edge) =
+                            if high { (0xffffff, color(0x727272)) } else { (saved.raised, alpha(saved.text, 0.12)) };
+                        assert!(
+                            quads.iter().any(|fill| {
+                                fill.background.as_solid() == Some(color(ground))
+                                    && quads
+                                        .iter()
+                                        .any(|stroke| stroke.bounds == fill.bounds && stroke.border_color == edge)
+                            }),
+                            "palette card edge, contrast={high}"
+                        );
+                        let width = crate::text_field_chrome::RING_WIDTH.scale(window.scale_factor());
+                        let ring = quads
+                            .iter()
+                            .find(|q| {
+                                q.border_widths.top == width
+                                    && q.border_widths.bottom == width
+                                    && q.border_widths.left == width
+                                    && q.border_widths.right == width
+                            })
+                            .expect("palette input outline");
+                        if high {
+                            assert_eq!(ring.border_color, color(0));
+                            assert_eq!(ComponentTheme::global(cx).colors.selection, alpha(0x00469b, 0.25));
+                            assert_eq!(&baseline.as_ref().unwrap().0, &chosen);
+                        } else {
+                            assert_eq!(ComponentTheme::global(cx).colors.selection, alpha(saved.accent, 0.35));
+                            assert_eq!(
+                                *baseline.get_or_insert_with(|| (chosen.clone(), ring.border_color)),
+                                (chosen, ring.border_color)
+                            );
+                            assert_ne!(ring.border_color, color(0));
+                        }
+                        assert_eq!(ws.saved_theme, saved);
+                        assert_eq!(ws.display_defaults.args, display_args);
+                        assert_eq!(ws.saved_defaults.args, saved_args);
+                        assert!(rx.try_recv().is_err(), "contrast must not enqueue terminal work");
+                    })
+                    .unwrap();
+                });
+            }
+            app.update(|cx| SystemContrast::publish(true, cx));
+            app.update(|cx| {
+                handle
+                    .update(cx, |ws, _, cx| {
+                        ws.system_appearance_changed(true, cx);
+                        assert_eq!(ws.saved_theme, Theme::paper());
+                        assert_eq!(ws.interface_theme().chrome, 0x101010);
+                        assert_ne!(ws.saved_defaults.args, saved_args);
+                        assert!(matches!(rx.try_recv(), Ok(Ordered::SetTheme { .. })));
+                    })
+                    .unwrap();
+            });
+        },
+    );
 }
 
 #[::core::prelude::v1::test]

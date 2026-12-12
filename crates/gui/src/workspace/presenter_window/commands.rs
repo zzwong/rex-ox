@@ -502,7 +502,9 @@ impl Workspace {
                 .into_any_element()
         });
         let now = std::time::Instant::now();
-        let menu = self.context_menu_overlay(&theme, origin, viewport, now, &mut animating, cx);
+        let menu_theme = self.high_contrast.then(|| self.interface_theme());
+        let menu =
+            self.context_menu_overlay(menu_theme.as_ref().unwrap_or(&theme), origin, viewport, now, &mut animating, cx);
         let notice = self.pane_window_notice_overlay(cx);
         let overlays = self
             .pane_rename_overlay(&theme, origin, viewport, cx)

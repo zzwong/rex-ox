@@ -107,6 +107,8 @@ impl Render for Workspace {
         }
         let mut animating = false;
         let interface = self.interface_theme();
+        let base = interface.high_contrast.then(|| self.base_interface_theme());
+        let normal = base.as_ref().unwrap_or(&interface);
         let decorations = window.window_decorations();
         let insets = client_frame_insets(decorations);
         let radii = frame_corner_radii(decorations);
@@ -231,10 +233,11 @@ impl Render for Workspace {
         let edges = frame::stage_edges(self.settings.pane_style);
         let content = frame::content_frame(window);
         let mut overlays = Vec::new();
+        let controls = if transient_buttons { &interface } else { normal };
         for (side, group) in overlay_groups.into_iter().enumerate().filter(|_| shown > 0.001) {
             let toggle = (title_strip && !sidebar_shown && side == usize::from(layout.is_right()))
-                .then(|| self.sidebar_control(crate::toolbar::SidebarControl::Toggle, false, &interface, window, cx));
-            let buttons = group.render(side == 0, &interface, window);
+                .then(|| self.sidebar_control(crate::toolbar::SidebarControl::Toggle, false, controls, window, cx));
+            let buttons = group.render(side == 0, controls, window);
             if buttons.is_none() && toggle.is_none() {
                 continue;
             }
@@ -250,29 +253,27 @@ impl Render for Workspace {
                 });
             }
             let clip = div().absolute().top(px(top)).h(px(height * shown)).overflow_hidden();
-            let row = div()
-                .h(px(height))
-                .mt(px(-height * (1.0 - shown)))
-                .flex()
-                .items_center()
-                .when(transient_buttons, |row| row.bg(alpha(interface.chrome, self.settings.opacity)));
+            let row = div().h(px(height)).mt(px(-height * (1.0 - shown))).flex().items_center().when(
+                transient_buttons,
+                |row| {
+                    row.bg(alpha(interface.chrome, if interface.high_contrast { 1.0 } else { self.settings.opacity }))
+                },
+            );
             let row =
                 if side == 0 { row.children(buttons).children(toggle) } else { row.children(toggle).children(buttons) };
             overlays.push(if side == 0 { clip.left(pad) } else { clip.right(pad) }.child(row));
         }
         let stage = match self.status() {
-            Link::Paused { host_name, .. } => self.paused_stage(host_name, HostAway::Paused, &interface, cx),
-            Link::Disconnected { host_name, .. } => {
-                self.paused_stage(host_name, HostAway::Disconnected, &interface, cx)
-            }
-            Link::StartupFailed(_) => self.startup_failure_stage(&interface, cx),
-            _ if self.shows_empty_session() => self.empty_stage(&interface, cx),
+            Link::Paused { host_name, .. } => self.paused_stage(host_name, HostAway::Paused, normal, cx),
+            Link::Disconnected { host_name, .. } => self.paused_stage(host_name, HostAway::Disconnected, normal, cx),
+            Link::StartupFailed(_) => self.startup_failure_stage(normal, cx),
+            _ if self.shows_empty_session() => self.empty_stage(normal, cx),
             _ => match &presented {
                 Some((tab, token)) => {
                     self.surface.painted.clear();
                     self.surface.painted_grids.clear();
                     crate::images::release_window_textures(std::mem::take(&mut self.surface.images), window);
-                    self.presented_stage(tab, *token, &interface, cx)
+                    self.presented_stage(tab, *token, normal, cx)
                 }
                 None => stage::stage(cx.entity(), stage_bounds_moving).into_any_element(),
             },
@@ -386,8 +387,8 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(alpha(interface.chrome, opacity))
-            .text_color(color(interface.text))
+            .bg(alpha(normal.chrome, opacity))
+            .text_color(color(normal.text))
             .font_family(".SystemUIFont")
             .text_size(px(13.0));
         #[cfg(feature = "terminal-bench")]
@@ -396,7 +397,7 @@ impl Render for Workspace {
         let root = root.map(|d| {
             let (above, below) = if below { (None, Some(bar)) } else { (Some(bar), None) };
             let d = d.children(above);
-            let d = d.children(self.post_restore_notice(&interface, cx));
+            let d = d.children(self.post_restore_notice(normal, cx));
             d.child(body).children(below)
         });
 
@@ -513,7 +514,7 @@ impl Render for Workspace {
         crate::terminal_bench::finish_ui();
         frame::window_frame_with_top_resize(
             crate::bounds::frames(root),
-            &interface,
+            normal,
             decorations,
             insets,
             top_resize,

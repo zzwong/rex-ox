@@ -687,7 +687,7 @@ fn card(theme: &Theme, width: f32) -> Div {
         .rounded(px(12.0))
         .bg(color(theme.raised))
         .border_1()
-        .border_color(alpha(theme.text, if theme.dark { 0.12 } else { 0.16 }))
+        .border_color(theme.interface_edge(alpha(theme.text, if theme.dark { 0.12 } else { 0.16 })))
         .shadow(vec![BoxShadow {
             color: alpha(0x000000, 0.22),
             offset: point(px(0.0), px(4.0)),
@@ -719,7 +719,7 @@ fn footer(hints: &[(SharedString, &'static str)], dimmed: bool, theme: &Theme) -
         .h(px(FOOTER_H))
         .px(px(12.0))
         .border_t_1()
-        .border_color(alpha(theme.text, if theme.dark { 0.08 } else { 0.1 }))
+        .border_color(theme.interface_edge(alpha(theme.text, if theme.dark { 0.08 } else { 0.1 })))
         .flex()
         .items_center()
         .justify_end()
@@ -734,7 +734,7 @@ fn footer(hints: &[(SharedString, &'static str)], dimmed: bool, theme: &Theme) -
                     .items_center()
                     .rounded(px(4.0))
                     .border_1()
-                    .border_color(alpha(theme.faint, 0.9))
+                    .border_color(theme.interface_edge(alpha(theme.faint, 0.9)))
                     .text_size(px(10.0))
                     .text_color(color(theme.muted))
                     .child(*key),
@@ -819,7 +819,13 @@ fn row(
     let ink = theme.on_accent();
     let reason_line = reason_line(item, unavailable);
     let accented = lit && reason_line.is_none();
-    let soft = |c: u32, a: f32| if accented { Hsla { a, ..ink } } else { color(c) };
+    let soft = |c: u32, a: f32| {
+        if accented {
+            Hsla { a: if theme.high_contrast && unavailable.is_none() { 1.0 } else { a }, ..ink }
+        } else {
+            color(c)
+        }
+    };
     let title = highlighted(&item.title, m, theme, accented);
     let title: AnyElement = match reason_line.or(item.sub.as_deref()) {
         None => title.into_any_element(),

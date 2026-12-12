@@ -326,7 +326,7 @@ impl SettingsWindow {
         let tint = self
             .row(
                 "Tint with theme",
-                Some("Apply the selected theme’s colors to interface surfaces."),
+                Some("Apply the selected theme’s colors to interface surfaces when desktop High Contrast is off."),
                 self.toggle_switch(
                     "if-tint-with-theme",
                     "Tint with theme",

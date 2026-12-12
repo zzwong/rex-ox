@@ -29,13 +29,14 @@ use crate::{
     activity::StatusSample,
     attachments::{Attachments, ShownCheck, ShownLease},
     commands::Fold,
+    desktop_a11y::SystemContrast,
     drag_resize::DragUpdate,
     motion::{self, Feel, Spring, Style, SystemMotion},
     theme::{Theme, alpha, color},
 };
 
 mod appearance;
-pub(crate) use appearance::{EditorThemePreview, set_editor_theme_preview};
+pub(crate) use appearance::{EditorThemePreview, refresh_component_theme, set_editor_theme_preview};
 use appearance::{TerminalDefaults, ThemeDelivery};
 pub use appearance::{is_dark, sync_component_theme};
 pub(crate) mod attach_failure;
@@ -625,6 +626,7 @@ pub struct Workspace {
     navigation: u64,
     /// The desktop's appearance, which the app follows unless told otherwise.
     pub system_dark: bool,
+    high_contrast: bool,
     pub toolbar: crate::toolbar::Toolbar,
     pub(crate) tab_reorder: crate::chrome::tab_drag::TabReorder,
     pub switcher: Option<crate::switcher::Switcher>,
@@ -1244,6 +1246,11 @@ impl Workspace {
             None => window.set_window_title(crate::DESKTOP_APP_NAME),
             Some(name) => window.set_window_title(&format!("{} — {name}", crate::DESKTOP_APP_NAME)),
         }
+        cx.observe_global::<SystemContrast>(|ws, cx| {
+            ws.high_contrast = SystemContrast::enabled(cx);
+            cx.notify();
+        })
+        .detach();
         let appearance = settings.color_scheme.as_appearance();
         let dark = settings.effective_dark(is_dark(window.appearance()));
         let slot = settings.extended_palette_enabled(dark);
@@ -1402,6 +1409,7 @@ impl Workspace {
             armed_close: None,
             navigation: 0,
             system_dark: is_dark(window.appearance()),
+            high_contrast: SystemContrast::enabled(cx),
             toolbar: crate::toolbar::Toolbar::new(above, toolbar_focus),
             tab_reorder: Default::default(),
             switcher: None,
