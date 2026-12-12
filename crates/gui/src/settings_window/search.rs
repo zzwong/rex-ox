@@ -1188,6 +1188,17 @@ mod tests {
     }
 
     #[test]
+    fn quick_terminal_host_caption_explains_offline_fallback() {
+        let body = function_body("pages_core.rs", "quick_terminal_sections");
+        let host = body
+            .split(".row(")
+            .skip(1)
+            .find(|row| first_literal(row).as_deref() == Some("Host"))
+            .expect("the Quick Terminal Host row");
+        assert_eq!(host.split(',').nth(1).map(str::trim), Some(r#"Some("Falls back to This Computer when offline.")"#));
+    }
+
+    #[test]
     fn every_rendered_row_is_indexed() {
         let entries = default_shortcuts();
         let hits = all_hits(&entries);

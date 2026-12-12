@@ -739,7 +739,7 @@ impl SettingsWindow {
             .into_any_element(),
             self.row(
                 "Host",
-                Some("Applies the next time you open Quick Terminal."),
+                Some("Falls back to This Computer when offline."),
                 kit::dropdown(
                     self.popup_trigger("if-quick-host-btn", "Host", selected, "if-quick-host", theme, cx),
                     menu,

@@ -392,10 +392,18 @@ on one tab. **New Tab** and **Change Session…** are unavailable.
 
 In **Settings > Interface > Quick Terminal**, choose **Host** to use a
 configured remote host. Each host has its own session. Changing **Host**
-applies the next time you open the window. If you remove the host or
-replace it with one from another home server, choose **Host** again.
-Use an absolute path for a Unix socket. If the host is paused or
-disconnected, you can resume or reconnect from Quick Terminal.
+applies the next time you open the window. If the selected host is offline,
+paused, or disconnected when you open Quick Terminal, the window opens on
+**This Computer** without a notice.
+
+If the saved host was removed, matches more than one entry, now belongs to
+a different home server, or uses a relative Unix socket path, Quick Terminal
+opens on **This Computer** and shows one toast asking you to choose **Host**
+again. Neither fallback changes your saved choice.
+
+Quick Terminal stays on the same host while the window is open. If that
+host is paused or disconnected while you're using it, you can resume or
+reconnect from the banner.
 
 Choose **Toggle Quick Terminal** again or focus another window to hide it.
 An open dialog delays hiding on focus loss. A running file transfer may
