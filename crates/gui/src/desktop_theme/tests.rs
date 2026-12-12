@@ -7,6 +7,25 @@ use std::{
 use super::*;
 
 #[test]
+fn install_seeds_both_slots_before_the_first_window() {
+    let name = "install_seeds_both_slots_before_the_first_window";
+    if !crate::workspace::tests::test_workspace_child(module_path!(), name, |_, home| {
+        let dir = home.join("config/ghostty");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.ghostty"), "background = #123456").unwrap();
+    }) {
+        return;
+    }
+    let app = gpui_kit::TestAppContext::single();
+    let (_reader, updates) = start();
+    app.update(|cx| {
+        updates.install(cx);
+        let pair = snapshot();
+        assert_eq!((pair.light.theme.bg, pair.dark.theme.bg), (0x123456, 0x123456));
+    });
+}
+
+#[test]
 fn burst_deadline_and_in_flight_invalidation() {
     let start = Instant::now();
     let mut pending = Pending::default();
