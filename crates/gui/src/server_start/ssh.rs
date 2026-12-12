@@ -34,7 +34,8 @@ pub(super) const CHECK: &str = concat!(
     "echo rex-start-check; e os $(uname -s); u=$(id -u); e uid $u; e now $(date +%s); ",
     "d=${XDG_RUNTIME_DIR:-/run/user/$u}; e runtime $d; printf runtime_dir=; m $d; ",
     "printf folder=; m $d/rex; s=$d/rex/server.sock; printf socket=; m $s; ",
-    "if grep -q -F -- $s /proc/net/unix 2>/dev/null; then e listener yes; else e listener no; fi; ",
+    "rc=0; grep -q -F -- $s /proc/net/unix 2>/dev/null || rc=$?; ",
+    "case $rc in 0) e listener yes ;; 1) e listener no ;; *) e listener unknown ;; esac; ",
     "l=$(command -v rex) || l=; case $l in /*) ;; *) l=$HOME/.local/bin/rex ;; esac; ",
     "r=$(readlink -f -- $l 2>/dev/null) || r=$l; e launcher $r; printf launcher_file=; m $r; ",
     "k=$(loginctl show-session -p KillUserProcesses --value 2>/dev/null) || k=; ",
@@ -53,7 +54,8 @@ pub(super) const CHECK: &str = concat!(
 /// missing (as the launcher would), then holds a lock on it until the
 /// launcher exits, so a second Start Server on the host, from any app, finds
 /// it busy even after this ssh has gone. Prints `busy`, `folder`,
-/// `occupied`, `unlinked` or `changed` and runs nothing if a check fails.
+/// `occupied`, `unlinked`, `listener-unknown` or `changed` and runs nothing
+/// if a check fails.
 /// Otherwise prints `launched=` with the host's clock, runs
 /// `rex -S unix://PATH --autostart=false server start` once from the login
 /// directory, without the lock or the activation and readiness variables,
@@ -66,7 +68,8 @@ pub(super) const START: &str = concat!(
     "exec 9<$d || { echo folder; exit 0; }; ",
     "if command -v flock >/dev/null; then flock -n 9 || { echo busy; exit 0; }; fi; ",
     "if [ -e $s ] || [ -L $s ]; then echo occupied; exit 0; fi; ",
-    "if grep -q -F -- $s /proc/net/unix 2>/dev/null; then echo unlinked; exit 0; fi; ",
+    "rc=0; grep -q -F -- $s /proc/net/unix 2>/dev/null || rc=$?; ",
+    "case $rc in 0) echo unlinked; exit 0 ;; 1) ;; *) echo listener-unknown; exit 0 ;; esac; ",
     "f=$(LC_ALL=C stat -c %F/%u/%a/%d/%i/%Y -- $l 2>/dev/null) || f=; ",
     "[ x$f = x$i ] || { echo changed; exit 0; }; ",
     "unset LISTEN_FDS LISTEN_PID LISTEN_FDNAMES NOTIFY_SOCKET; cd || cd /; ",
@@ -214,8 +217,10 @@ fn decide(target: &SshTarget, out: &[u8]) -> Result<Checked, Unavailable> {
     if socket != "absent" {
         return Err(Unavailable::Occupied);
     }
-    if listener != "no" {
-        return Err(Unavailable::UnlinkedListener);
+    match listener {
+        "no" => {}
+        "yes" => return Err(Unavailable::UnlinkedListener),
+        _ => return Err(Unavailable::ListenerUnknown),
     }
     // logind ends a login's processes when it closes, so a server this SSH
     // login started would stop at once. Lingering doesn't change that.
@@ -314,6 +319,7 @@ fn outcome(stdout: &[u8], timed_out: bool, ssh_failure: Option<String>) -> Resul
         match line {
             "occupied" => return Err(Failure::Occupied),
             "unlinked" => return Err(Failure::UnlinkedListener),
+            "listener-unknown" => return Err(Failure::ListenerUnknown),
             "changed" => return Err(Failure::Changed),
             "busy" => return Err(Failure::Busy),
             "folder" => return Err(Failure::Folder),

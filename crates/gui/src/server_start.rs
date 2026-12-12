@@ -134,6 +134,7 @@ pub(crate) enum Unavailable {
     RuntimeDirectory,
     /// A process still listens on the socket path after its file was deleted.
     UnlinkedListener,
+    ListenerUnknown,
     /// The host's logind ends a login's processes when the login closes.
     KillsLoginProcesses,
     /// ssh couldn't run the check; the message is ssh's.
@@ -182,6 +183,7 @@ impl Unavailable {
                 "The login user's runtime folder on the host is missing, or others can write to it.".into()
             }
             Self::UnlinkedListener => UNLINKED_LISTENER.into(),
+            Self::ListenerUnknown => LISTENER_UNKNOWN.into(),
             Self::KillsLoginProcesses => "The host stops a login's processes when the login ends \
                                           (KillUserProcesses=yes), so a server started over SSH would stop at once."
                 .into(),
@@ -196,12 +198,14 @@ impl Unavailable {
 const OCCUPIED: &str = "Something already owns the server socket. Start Server won't replace it.";
 const UNLINKED_LISTENER: &str =
     "A Rex server is still running without its socket. Start Server won't start a second one.";
+const LISTENER_UNKNOWN: &str = "Could not confirm whether a server is listening at the socket.";
 
 /// Why a confirmed start did not end with the started server answering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     Occupied,
     UnlinkedListener,
+    ListenerUnknown,
     Guard,
     Changed,
     Spawn,
@@ -246,6 +250,7 @@ impl Failure {
         match self {
             Self::Occupied => OCCUPIED.into(),
             Self::UnlinkedListener => UNLINKED_LISTENER.into(),
+            Self::ListenerUnknown => format!("{LISTENER_UNKNOWN} Nothing was started."),
             Self::Guard => "Could not claim the server socket. Nothing was started.".into(),
             Self::Changed => "The rex executable changed after it was checked. Nothing was started.".into(),
             Self::Spawn => "Could not run rex server start.".into(),
