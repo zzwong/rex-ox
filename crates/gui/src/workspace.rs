@@ -680,8 +680,8 @@ pub struct Workspace {
     falls_back: bool,
     /// A window opened to run one command ends with that command's session.
     closes_with_session: ClosesWith,
-    /// A launch window leaves the session to reopen to the user's other
-    /// windows, even after switching hosts. Only the close rule is session-specific.
+    /// A launch window never saves the session to reopen. Unlike the close
+    /// rule, this policy survives host switches and reconnects.
     launch_window: bool,
     /// A pause before the first attachment must not turn a move into a best-effort restore.
     pending_attach: Option<attach_failure::PendingAttach>,
@@ -1014,7 +1014,7 @@ impl Workspace {
     fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
         self.closes_with_session = ClosesWith::for_opening(&opening);
-        self.launch_window = self.closes_with_session == ClosesWith::Created;
+        self.launch_window |= self.closes_with_session == ClosesWith::Created;
         if self.settings.is_host_paused(self.endpoint()) {
             let host_name = self.settings.host_name(self.endpoint()).unwrap_or_else(|| "Remote Host".to_owned());
             let resume_session = match &opening {
@@ -2997,6 +2997,7 @@ impl Workspace {
             (self.rt.clone(), self.local_server.clone(), self.endpoint().to_owned(), self.started_via_cli_server);
         let reopen = self.navigation;
         self.switches.deferred_reopen = Some(reopen);
+        let launch_window = self.launch_window;
         let diagnostics_destination_epoch = self.diagnostics_destination_epoch;
         let image_paste = self.image_paste.clone();
         window.defer(cx, move |window, cx| {
@@ -3024,6 +3025,7 @@ impl Workspace {
             window.replace_root(cx, move |window, cx| {
                 let first_run = Self::walkthrough_on_open(&opening);
                 let mut ws = Self::build_base(rt, local_server, server, Default::default(), first_run, cli, window, cx);
+                ws.launch_window = launch_window;
                 ws.start_opening(opening);
                 if let Some(choice) = choice
                     && let Some(id) = ws.pending_attach.as_ref().and_then(PendingAttach::active_id)

@@ -1,7 +1,7 @@
 use super::*;
 use crate::workspace::{
-    ClosesWith, NotificationRaise,
-    tests::{bootstrap_test_display, test_control_peer, with_test_workspace, with_test_workspace_then},
+    Attachment, ClosesWith, NotificationRaise,
+    tests::{bootstrap_test_display, connect_test_peer, with_test_workspace},
 };
 
 fn pending_switch(
@@ -178,25 +178,42 @@ fn repeat_click_does_not_restore_progress_during_transfer_exit_or_pause() {
 
 #[::core::prelude::v1::test]
 fn launch_window_host_switch_leaves_last_session_unchanged() {
-    assert_host_switch_last_session("launch_window_host_switch_leaves_last_session_unchanged", true);
+    assert_host_switch_last_session("launch_window_host_switch_leaves_last_session_unchanged", SwitchCase::Launch);
 }
 
 #[::core::prelude::v1::test]
 fn ordinary_window_host_switch_saves_the_new_host_and_session() {
-    assert_host_switch_last_session("ordinary_window_host_switch_saves_the_new_host_and_session", false);
+    assert_host_switch_last_session("ordinary_window_host_switch_saves_the_new_host_and_session", SwitchCase::Ordinary);
 }
 
-fn assert_host_switch_last_session(name: &str, launch_window: bool) {
+#[::core::prelude::v1::test]
+fn launch_window_host_switch_then_reconnect_leaves_last_session_unchanged() {
+    assert_host_switch_last_session(
+        "launch_window_host_switch_then_reconnect_leaves_last_session_unchanged",
+        SwitchCase::LaunchReconnect,
+    );
+}
+
+#[derive(PartialEq)]
+enum SwitchCase {
+    Ordinary,
+    Launch,
+    LaunchReconnect,
+}
+
+fn assert_host_switch_last_session(name: &str, case: SwitchCase) {
     use crate::{
         last_session::{self, LastSession},
         settings::Settings,
     };
     use serde_json::json;
 
-    with_test_workspace_then(module_path!(), name, true, move |handle, cx| {
+    with_test_workspace(module_path!(), name, move |handle, cx| {
+        let launch_window = case != SwitchCase::Ordinary;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, events, peer) = rt.block_on(test_control_peer());
-        let endpoint = format!("http://{}", peer.get_ref().local_addr().unwrap());
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (ctl, events, _peer) = rt.block_on(connect_test_peer(&listener));
         let path = Settings::settings_path().unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -253,17 +270,56 @@ fn assert_host_switch_last_session(name: &str, launch_window: bool) {
                 );
             })
             .unwrap();
-        move |cx| {
-            let _fixture = (rt, peer);
-            let new = handle.entity(cx).unwrap();
-            assert_ne!(new.entity_id(), old);
-            let ws = new.read(cx);
-            assert_eq!(ws.endpoint(), endpoint);
-            assert_eq!(ws.shown_id(), session_id);
-            assert_eq!(ws.closes_with_session, ClosesWith::Never);
-            let next = LastSession { server: endpoint, session_id: session_id.into() };
-            assert_eq!(last_session::load(), Some(if launch_window { previous } else { next }));
+        let switched = handle.entity(cx).unwrap().entity_id();
+        assert_ne!(switched, old);
+        let ws = handle.read(cx).unwrap();
+        assert_eq!(ws.endpoint(), endpoint);
+        assert_eq!(ws.shown_id(), session_id);
+        assert_eq!(ws.closes_with_session, ClosesWith::Never);
+        let next = LastSession { server: endpoint.clone(), session_id: session_id.into() };
+        assert_eq!(last_session::load().as_ref(), Some(if launch_window { &previous } else { &next }));
+        if case != SwitchCase::LaunchReconnect {
+            return;
         }
+
+        assert!(crate::host_link::disconnect(&endpoint));
+        handle.update(cx, |ws, _, cx| ws.host_links_changed(cx)).unwrap();
+        assert!(matches!(handle.read(cx).unwrap().status(), Link::Disconnected { .. }));
+        let (ctl, events, _reconnected_peer) = rt.block_on(connect_test_peer(&listener));
+        handle.update(cx, |ws, window, cx| ws.reconnect_host(window, cx)).unwrap();
+        assert_ne!(handle.entity(cx).unwrap().entity_id(), switched);
+        handle
+            .update(cx, |ws, _, cx| {
+                let pending = ws.pending_attach.as_ref().unwrap();
+                assert_eq!(
+                    pending.target(),
+                    Some(attach_failure::RetryTarget::Original(Opening::Restore(session_id.into())))
+                );
+                ws.on_msg(
+                    Msg::Attached {
+                        id: pending.active_id().unwrap(),
+                        attachment: Attachment {
+                            connection: ctl.connection(),
+                            ctl,
+                            events,
+                            session_id: session_id.into(),
+                            view: json!({"session_id": session_id, "revision": 1, "windows": []}),
+                            sessions: vec![session::SessionEntry { id: session_id.into(), label: "Lab".into() }],
+                            seq: 0,
+                            list_at: Instant::now(),
+                            instance_id: None,
+                        },
+                        notice: None,
+                        attach_outcome: None,
+                    },
+                    cx,
+                );
+                assert_eq!(ws.endpoint(), endpoint);
+                assert_eq!(ws.shown_id(), session_id);
+                assert_eq!(ws.closes_with_session, ClosesWith::Never);
+                assert_eq!(last_session::load(), Some(previous));
+            })
+            .unwrap();
     });
 }
 
