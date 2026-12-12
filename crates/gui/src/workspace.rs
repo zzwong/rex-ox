@@ -1008,14 +1008,18 @@ fn open_window(
             )
         })
     })?;
-    // A bare starter must publish before it can attach or create a session.
-    let warning = match publication.map(|p| (p, crate::activation::publish(handle, &activation_runtime, cx))) {
-        None | Some((_, Ok(()))) => false,
-        Some((crate::activation::Publication::Required, Err(error))) => {
+    // A starter must publish before it can attach or create a session.
+    let advertised = match publication {
+        Some(_) => crate::activation::publish(handle, &activation_runtime, cx),
+        None => crate::activation::publish_quick(handle, &activation_runtime, cx),
+    };
+    let warning = match (publication, advertised) {
+        (_, Ok(())) => false,
+        (None | Some(crate::activation::Publication::Required), Err(error)) => {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             return Err(error.context(crate::activation::Unpublished));
         }
-        Some((_, Err(error))) => {
+        (_, Err(error)) => {
             eprintln!("rex-gui: {}: {error:#}", crate::activation::Unpublished);
             true
         }
@@ -1038,7 +1042,17 @@ pub fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
     cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static QUICK_ATTACH_SUBMISSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Workspace {
+    #[cfg(test)]
+    pub(crate) fn test_hold_transfer_close(&self, cx: &mut App) {
+        self.mark_test_transfer_exit(cx);
+    }
+
     pub(crate) fn quick_dialog_open(&self, window: &Window) -> bool {
         window.has_active_prompt()
             || self.ssh_ask.is_some()
@@ -1098,6 +1112,10 @@ impl Workspace {
             return;
         }
         self.start_attach(RetryTarget::Original(opening));
+        #[cfg(test)]
+        if self.is_quick_terminal() && self.pending_attach.as_ref().and_then(PendingAttach::active_id).is_some() {
+            QUICK_ATTACH_SUBMISSIONS.set(QUICK_ATTACH_SUBMISSIONS.get() + 1);
+        }
     }
 
     /// A window on a host already attached to. `fallback` is the toast of a
