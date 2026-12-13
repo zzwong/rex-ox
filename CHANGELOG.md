@@ -11,7 +11,7 @@ development before that launch.
 - A **Settings** button with a gear icon, at the end of the toolbar or of the sidebar's bottom row, opens **Settings**.
 - Choose the Quick Terminal's **Host** and whether it hides when it loses focus in **Settings > Interface**. If that host is offline, paused, disconnected, or doesn't answer a short check, Quick Terminal opens on **This Computer**. If the saved choice is no longer valid, it opens there and asks you to choose **Host** again.
 - **Toggle Quick Terminal** opens a floating window on the listed `quick-terminal` session. Its programs and split panes survive closing the window.
-- **Settings > Remote Hosts** marks a host at a plain `http://` or `ws://` address on another machine as **Not encrypted**, including hosts synced from a home server. The first time you connect to such a host, `rex-gui` shows a notice and connects. That notice, and the one for a bare host's plain HTTP fallback, now show once per host across launches.
+- **Settings > Remote Hosts** marks saved and synced `http://` and `ws://` addresses as **Not encrypted**, except loopback, `localhost`, `*.localhost`, `*.ts.net` and Tailscale ranges (excluding 4via6). On the first workspace attachment to a marked address or a bare host's plain HTTP fallback, `rex-gui` shows a notice. If the settings save succeeds, it remembers the notice across launches by canonical address.
 
 ### Changed
 
