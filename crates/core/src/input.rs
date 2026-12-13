@@ -2800,7 +2800,9 @@ mod tests {
     }
 
     async fn input_past_bound(observed: bool) {
-        let big = vec![b'x'; 10 << 20];
+        // The queue counts bytes. Four-byte characters keep the same pressure
+        // on the lane with fewer iterations through the text splitter.
+        let big = "🦀".repeat((10 << 20) / "🦀".len()).into_bytes();
         let want = 1 + big.len() + 1;
         let (endpoint, peer) = serve_one(move |mut ws| async move {
             let mut got = 0;
