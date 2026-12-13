@@ -1,11 +1,8 @@
 //! Window-side delivery, activation and toast presentation.
 
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Context, Global, SharedString, Window};
+use gpui_kit::{App, Context, SharedString, Window};
 use rex_core::{
     server::{self, BareHostFallback},
     session,
@@ -32,26 +29,8 @@ pub struct Toast {
     pub session: Option<String>,
 }
 
-#[derive(Default)]
-struct PlainHttpNotices(HashSet<String>);
-
-impl Global for PlainHttpNotices {}
-
-fn record_plain_http_notice(key: String) -> bool {
-    let mut inserted = false;
-    let result = crate::settings::Settings::update_committed(|settings| {
-        // Another process may have recorded the address since this window opened.
-        if !settings.plain_http_notices.contains(&key) {
-            settings.plain_http_notices.push(key);
-            inserted = true;
-        }
-    });
-    if let Err(err) = result {
-        eprintln!("rex-gui: could not record a plain HTTP notice: {err}");
-        return true;
-    }
-    inserted
-}
+mod plain_http;
+use plain_http::PlainHttpNotices;
 
 impl Toast {
     pub(super) fn message(text: impl Into<SharedString>, danger: bool) -> Self {
@@ -353,28 +332,11 @@ impl Workspace {
             }
         };
         let key = server::canonical_address(address);
-        if self.settings.plain_http_notices.contains(&key) {
-            return;
-        }
-        // Reserve the address across windows while the write is pending and
-        // keep it reserved for this launch even if the profile isn't writable.
-        if !cx.default_global::<PlainHttpNotices>().0.insert(key.clone()) {
-            return;
-        }
         let name = self.startup_host_name();
         let protocol = if address.trim().starts_with("ws://") { "WebSocket" } else { "HTTP" };
         let message =
             format!("Connected to {name} over plain {protocol} on port {port}. Rex does not encrypt this connection.");
-        cx.spawn(async move |this, cx| {
-            if !cx.background_executor().spawn(async move { record_plain_http_notice(key) }).await {
-                return;
-            }
-            let _ = this.update(cx, |ws, cx| {
-                ws.present_plain_http_notice(message);
-                cx.notify();
-            });
-        })
-        .detach();
+        PlainHttpNotices::request(self, key, message, cx);
     }
 
     fn present_plain_http_notice(&mut self, message: String) {
@@ -383,9 +345,14 @@ impl Workspace {
         if let Some(toast) = self.toast.as_mut().filter(|toast| {
             toast.detail.is_none() && toast.host_switch_seq.map_or(toast.danger, |seq| Some(seq) == current)
         }) {
-            toast.detail = Some(message.into());
+            let warning = Toast { wrap: true, ..Toast::message(message, false) };
+            toast.detail = Some(warning.text.clone());
             toast.wrap = true;
-            toast.start = Instant::now();
+            toast.start = warning.start;
+            if toast.host_switch_seq.is_some() {
+                // Progress can be replaced by a switch failure before the next draw.
+                self.switch_warning = Some(warning);
+            }
         } else {
             self.toast_wrapped(message, false);
         }
@@ -403,26 +370,31 @@ impl Workspace {
 
     pub(crate) fn prune_toast(&mut self, now: Instant, lifetime: Duration) {
         self.question_notices.toast.take_if(|toast| now.duration_since(toast.start) > lifetime);
-        let Some(toast) = self.toast.as_mut() else { return };
-        let expired = now.duration_since(toast.start) > lifetime;
-        if let Some(seq) = toast.host_switch_seq {
-            // Progress belongs to the switch. Its detail is a timed warning that
-            // can outlive the switch, or expire while the switch is still live.
-            if expired {
+        self.toast.take_if(|toast| match toast.host_switch_seq {
+            Some(seq) => self.switches.host.as_ref().is_none_or(|switch| switch.seq != seq),
+            None => now.duration_since(toast.start) > lifetime,
+        });
+        let Some(warning) = &self.switch_warning else { return };
+        if now.duration_since(warning.start) > lifetime {
+            if let Some(toast) = self.toast.as_mut().filter(|t| t.detail.as_ref() == Some(&warning.text)) {
                 toast.detail = None;
             }
-            if self.switches.host.as_ref().is_some_and(|switch| switch.seq == seq) {
-                return;
+            self.switch_warning = None;
+        } else if let Some(toast) = self.toast.as_mut() {
+            if toast.detail.is_none() {
+                toast.detail = Some(warning.text.clone());
+                toast.wrap = true;
             }
-            self.toast =
-                toast.detail.take().map(|text| Toast { start: toast.start, wrap: true, ..Toast::message(text, false) });
-        } else if expired {
-            self.toast = None;
+        } else {
+            self.toast = self.switch_warning.take();
         }
     }
 
     pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
-        if self.question_notices.toast.take().or_else(|| self.toast.take()).is_some() {
+        if self.question_notices.toast.take().is_some() {
+            cx.notify();
+        } else if self.toast.take().is_some() {
+            self.switch_warning = None;
             cx.notify();
         }
     }
@@ -494,7 +466,7 @@ mod tests {
                             "Connected to Lab Alpha over plain HTTP on port 7297. Rex does not encrypt this connection."
                         );
                     }
-                    assert_eq!(cx.global::<PlainHttpNotices>().0.len(), 2);
+                    assert_eq!(cx.global::<PlainHttpNotices>().len(), 2);
                 });
             },
         );
@@ -562,16 +534,11 @@ mod tests {
                         })
                         .unwrap();
                     // A later launch starts with an empty global and the saved list.
-                    cx.global_mut::<PlainHttpNotices>().0.clear();
-                    open_test_workspace_at(&rt, HOST, cx)
-                        .update(cx, |ws, _, cx| {
-                            assert!(ws.settings.plain_http_notices.contains(&key));
-                            ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
-                            assert!(ws.toast.is_none());
-                        })
-                        .unwrap();
-                    assert!(cx.global::<PlainHttpNotices>().0.is_empty());
+                    cx.set_global(PlainHttpNotices::default());
                 });
+                let next = other_window(window, HOST, app);
+                app.update(|cx| request(next, cx));
+                app.update(|cx| assert!(next.read(cx).unwrap().toast.is_none()));
             },
         );
     }
@@ -651,7 +618,7 @@ mod tests {
                             assert!(ws.toast.is_none());
 
                             start_switch(ws);
-                            ws.toast.as_mut().unwrap().detail = Some(warning);
+                            ws.present_plain_http_notice(warning.to_string());
                             ws.prune_toast(Instant::now() + lifetime * 2, lifetime);
                             let progress = ws.toast.as_ref().unwrap();
                             assert_eq!(progress.host_switch_seq, Some(7));
@@ -659,6 +626,148 @@ mod tests {
                         })
                         .unwrap()
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_switch_failure_before_draw_keeps_the_warning() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_switch_failure_before_draw_keeps_the_warning",
+            HOST,
+            |window, app| {
+                app.update(|cx| {
+                    request(window, cx);
+                    window.update(cx, |ws, _, _| start_switch(ws)).unwrap();
+                });
+                app.update(|cx| {
+                    window
+                        .update(cx, |ws, _, _| {
+                            ws.choose_switch_target();
+                            ws.toast("Could not connect to Lab Beta.", true);
+                            ws.prune_toast(Instant::now(), Duration::from_secs(5));
+                            let toast = ws.toast.as_ref().unwrap();
+                            assert_eq!(toast.text.as_ref(), "Could not connect to Lab Beta.");
+                            assert!(toast.detail.as_ref().unwrap().contains("plain HTTP"));
+                        })
+                        .unwrap()
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_hands_off_to_a_waiter_after_the_first_window_closes() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_hands_off_to_a_waiter_after_the_first_window_closes",
+            HOST,
+            |first, app| {
+                let second = other_window(first, "ws://lab-alpha.example.invalid:7297", app);
+                app.update(|cx| {
+                    request(first, cx);
+                    first.update(cx, |_, window, _| window.remove_window()).unwrap();
+                    request(second, cx);
+                });
+                app.update(|cx| {
+                    let toast = second.read(cx).unwrap().toast.as_ref().unwrap();
+                    assert!(toast.text.contains("plain WebSocket"));
+                });
+                assert_eq!(Settings::load().plain_http_notices, [server::canonical_address(HOST)]);
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_hands_off_after_root_replacement_even_if_the_old_entity_lives() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_hands_off_after_root_replacement_even_if_the_old_entity_lives",
+            HOST,
+            |first, app| {
+                let second = other_window(first, HOST, app);
+                let old = app.update(|cx| {
+                    let old = first.root(cx).unwrap();
+                    request(first, cx);
+                    request(second, cx);
+                    first
+                        .update(cx, |ws, window, cx| {
+                            window.replace_root(cx, |window, cx| {
+                                crate::workspace::tests::test_workspace_root_at(
+                                    &ws.rt,
+                                    "https://lab-beta.example.invalid",
+                                    window,
+                                    cx,
+                                )
+                            });
+                        })
+                        .unwrap();
+                    old
+                });
+                app.update(|cx| {
+                    assert!(old.read(cx).toast.is_none());
+                    assert!(first.read(cx).unwrap().toast.is_none());
+                    assert!(second.read(cx).unwrap().toast.is_some());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_retries_when_no_waiter_survives() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_retries_when_no_waiter_survives",
+            HOST,
+            |first, app| {
+                let other = other_window(first, "https://lab-beta.example.invalid", app);
+                app.update(|cx| {
+                    request(first, cx);
+                    first.update(cx, |_, window, _| window.remove_window()).unwrap();
+                });
+                assert!(Settings::load().plain_http_notices.is_empty());
+                let next = other_window(other, HOST, app);
+                app.update(|cx| request(next, cx));
+                app.update(|cx| assert!(next.read(cx).unwrap().toast.is_some()));
+                assert_eq!(Settings::load().plain_http_notices, [server::canonical_address(HOST)]);
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_never_releases_a_peer_record_when_the_window_closes() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_never_releases_a_peer_record_when_the_window_closes",
+            HOST,
+            |first, app| {
+                let key = server::canonical_address(HOST);
+                Settings::update_committed(|s| s.plain_http_notices.push(key.clone())).unwrap();
+                app.update(|cx| {
+                    request(first, cx);
+                    first.update(cx, |_, window, _| window.remove_window()).unwrap();
+                });
+                assert_eq!(Settings::load().plain_http_notices, [key]);
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_rechecks_a_peer_record_after_the_peer_releases_it() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_rechecks_a_peer_record_after_the_peer_releases_it",
+            HOST,
+            |window, app| {
+                let key = server::canonical_address(HOST);
+                Settings::update_committed(|s| s.plain_http_notices.push(key.clone())).unwrap();
+                app.update(|cx| request(window, cx));
+                app.update(|cx| assert!(window.read(cx).unwrap().toast.is_none()));
+                Settings::update_committed(|s| s.plain_http_notices.clear()).unwrap();
+                app.update(|cx| request(window, cx));
+                app.update(|cx| assert!(window.read(cx).unwrap().toast.is_some()));
+                assert_eq!(Settings::load().plain_http_notices, [key]);
             },
         );
     }
@@ -822,7 +931,7 @@ mod tests {
                         })
                         .unwrap();
                 }
-                assert!(cx.default_global::<PlainHttpNotices>().0.is_empty());
+                assert_eq!(cx.default_global::<PlainHttpNotices>().len(), 0);
             },
         );
     }
@@ -840,7 +949,7 @@ mod tests {
                 assert_eq!(Settings::load().plain_http_notices, [server::canonical_address(HOST)]);
                 app.update(|cx| {
                     assert!(window.read(cx).unwrap().toast.is_some());
-                    cx.global_mut::<PlainHttpNotices>().0.clear();
+                    cx.set_global(PlainHttpNotices::default());
                 });
                 let next = other_window(window, HOST, app);
                 app.update(|cx| request(next, cx));
