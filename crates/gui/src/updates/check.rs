@@ -174,11 +174,9 @@ async fn manual_with_clock(
     }
     let reply = request.await;
     let state = state.record(&reply, now(), latest::jitter());
+    let result = outcome(running, reply, OFFER_LIFETIME);
     let _ = latest::save(&dir, &state);
-    match (&reply, state.retry(now())) {
-        (Err(listing::Error::Limited(_)), Some(wait)) => Outcome::Limited { until: Instant::now() + wait },
-        _ => outcome(running, reply, OFFER_LIFETIME),
-    }
+    result
 }
 
 async fn shared(lock: impl Fn() -> io::Result<File>) -> Option<File> {
@@ -200,6 +198,9 @@ fn outcome(running: &str, reply: listing::Reply, lifetime: Duration) -> Outcome 
             Outcome::Available { version: release.version, expires: Instant::now() + lifetime }
         }
         Ok(_) => Outcome::Current,
+        Err(listing::Error::Limited(Some(wait))) if !wait.is_zero() => {
+            Outcome::Limited { until: Instant::now() + wait.min(latest::MAX_RETRY) }
+        }
         Err(_) => Outcome::Unavailable,
     }
 }

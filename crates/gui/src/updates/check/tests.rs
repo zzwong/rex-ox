@@ -126,6 +126,26 @@ fn concurrent_manual_checks_in_one_process_make_one_request() {
 }
 
 #[test]
+fn an_independent_check_reports_a_capped_retry_time() {
+    if !private_profile("an_independent_check_reports_a_capped_retry_time") {
+        return;
+    }
+    let denied = || Err(io::ErrorKind::PermissionDenied.into());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let check = |wait| {
+        let refused = async { Err(listing::Error::Limited(wait)) };
+        rt.block_on(manual_with_clock(RUNNING, denied, refused, || NOW))
+    };
+    for (wait, expected) in [(Duration::from_secs(3600), "60 minutes"), (Duration::MAX, "168 hours")] {
+        let result = check(Some(wait));
+        assert!(matches!(result, Outcome::Limited { .. }), "{}", result.message());
+        assert!(result.message().ends_with(&format!("Try again in {expected}.")));
+    }
+    assert!(matches!(check(None), Outcome::Unavailable));
+    assert!(matches!(check(Some(Duration::ZERO)), Outcome::Unavailable));
+}
+
+#[test]
 fn a_readable_deadline_survives_a_failed_repair_write() {
     use std::os::unix::fs::PermissionsExt;
 
