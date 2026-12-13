@@ -30,6 +30,9 @@ const MAX_FILE: u64 = 4096;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct State {
+    /// Only a completed request advances this counter, never a clock repair.
+    #[serde(default)]
+    completion: u64,
     /// When the last request finished, in milliseconds since the epoch.
     checked: u64,
     /// The earliest time for the next automatic request.
@@ -126,17 +129,18 @@ impl State {
         self.retry.filter(|retry| *retry > now).map(|retry| until(now, retry))
     }
 
-    /// Whether a failed request finished at or after `since`.
-    pub(super) fn failed_since(&self, since: u64) -> bool {
-        self.failed && self.checked >= since
+    pub(super) fn failed_since(&self, completion: u64) -> bool {
+        self.failed && self.completion != completion
     }
 
     /// The state after a request finished at `now` with `reply`. Any finished
     /// request consumes the interval, even an offline one. A rate limit waits
     /// at least the interval, longer if the service asks, plus `jitter`.
     pub(super) fn record(&self, reply: &listing::Reply, now: u64, jitter: Duration) -> Self {
+        let completion = self.completion.wrapping_add(1);
         match reply {
             Ok(release) => Self {
+                completion,
                 checked: now,
                 next: after(now, INTERVAL),
                 retry: None,
@@ -146,6 +150,7 @@ impl State {
             Err(listing::Error::Limited(asked)) => {
                 let asked = asked.map(|wait| wait.min(MAX_RETRY));
                 Self {
+                    completion,
                     checked: now,
                     next: after(now, asked.unwrap_or_default().max(INTERVAL) + jitter),
                     retry: asked.map(|wait| after(now, wait)).filter(|retry| *retry > now),
@@ -154,6 +159,7 @@ impl State {
                 }
             }
             Err(_) => Self {
+                completion,
                 checked: now,
                 next: after(now, INTERVAL),
                 retry: self.retry.filter(|retry| *retry > now),
@@ -170,6 +176,14 @@ impl State {
         let age = until(latest.observed, now);
         (age < within).then(|| (Release { version: latest.version.clone(), url: latest.url.clone() }, age))
     }
+}
+
+/// Atomic replacement lets a waiter take a baseline before trying the lock.
+/// Only the locked read may authorize a request or repair the record.
+pub(super) fn completion(dir: &Path) -> io::Result<u64> {
+    Ok(read(&dir.join(FILE))?
+        .and_then(|text| serde_json::from_str::<State>(&text).ok())
+        .map_or(0, |state| state.completion))
 }
 
 /// Reads the profile's state under the release-listing lock, importing an

@@ -9,7 +9,6 @@ use std::{
     fs::File,
     future::Future,
     io,
-    path::PathBuf,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -140,8 +139,20 @@ pub(super) async fn manual(
     lock: impl Fn() -> io::Result<File>,
     request: impl Future<Output = listing::Reply>,
 ) -> Outcome {
-    let started = now();
-    let Some((_lock, dir)) = shared(lock).await else {
+    manual_with_clock(running, lock, request, now).await
+}
+
+async fn manual_with_clock(
+    running: &str,
+    lock: impl Fn() -> io::Result<File>,
+    request: impl Future<Output = listing::Reply>,
+    now: impl Fn() -> u64,
+) -> Outcome {
+    let Some(dir) = crate::last_session::state_dir() else {
+        return outcome(running, request.await, OFFER_LIFETIME);
+    };
+    let baseline = latest::completion(&dir).ok();
+    let Some(_lock) = shared(lock).await else {
         return outcome(running, request.await, OFFER_LIFETIME);
     };
     let Ok(state) = latest::load(&dir, now()) else {
@@ -150,7 +161,7 @@ pub(super) async fn manual(
     if let Some(wait) = state.retry(now()) {
         return Outcome::Limited { until: Instant::now() + wait };
     }
-    if state.failed_since(started) {
+    if baseline.is_some_and(|completion| state.failed_since(completion)) {
         // A check that finished while this one waited answers it too, even a failure.
         return Outcome::Unavailable;
     }
@@ -167,12 +178,11 @@ pub(super) async fn manual(
     }
 }
 
-async fn shared(lock: impl Fn() -> io::Result<File>) -> Option<(File, PathBuf)> {
-    let dir = crate::last_session::state_dir()?;
+async fn shared(lock: impl Fn() -> io::Result<File>) -> Option<File> {
     let deadline = Instant::now() + LOCK_WAIT;
     loop {
         match lock() {
-            Ok(lock) => return Some((lock, dir)),
+            Ok(lock) => return Some(lock),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
