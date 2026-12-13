@@ -56,6 +56,12 @@ pub(super) struct Latest {
     observed: u64,
 }
 
+impl Latest {
+    fn release(&self) -> Release {
+        Release { version: self.version.clone(), url: self.url.clone() }
+    }
+}
+
 pub(super) fn millis(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
@@ -112,10 +118,9 @@ impl State {
         if let Some(retry) = self.retry {
             self.next = self.next.max(retry);
         }
-        self.latest = self
-            .latest
-            .take()
-            .filter(|latest| listing::valid(&latest.version, &latest.url) && latest.observed <= self.checked.max(now));
+        // Keep the original observation for other waiters. Only a waiter that
+        // saw the counter advance can use an observation ahead of the repair.
+        self.latest = self.latest.take().filter(|latest| listing::valid(&latest.version, &latest.url));
         *self != before
     }
 
@@ -129,8 +134,16 @@ impl State {
         self.retry.filter(|retry| *retry > now).map(|retry| until(now, retry))
     }
 
-    pub(super) fn failed_since(&self, completion: u64) -> bool {
-        self.failed && self.completion != completion
+    /// A changed counter proves the reply arrived after the baseline. The
+    /// monotonic wait bounds its age even if the wall clock moved backwards.
+    pub(super) fn completed_since(&self, completion: u64, elapsed: Duration) -> Option<listing::Reply> {
+        if self.completion == completion || elapsed >= REUSE {
+            return None;
+        }
+        if self.failed {
+            return Some(Err(listing::Error::Unavailable));
+        }
+        self.latest.as_ref().map(|latest| Ok(latest.release()))
     }
 
     /// The state after a request finished at `now` with `reply`. Any finished
@@ -172,9 +185,9 @@ impl State {
     /// The latest release if a successful request found it within `within`
     /// and no request failed since. Nothing older may stand in for a check.
     pub(super) fn fresh(&self, now: u64, within: Duration) -> Option<(Release, Duration)> {
-        let latest = self.latest.as_ref().filter(|_| !self.failed)?;
+        let latest = self.latest.as_ref().filter(|latest| !self.failed && latest.observed <= self.checked.min(now))?;
         let age = until(latest.observed, now);
-        (age < within).then(|| (Release { version: latest.version.clone(), url: latest.url.clone() }, age))
+        (age < within).then(|| (latest.release(), age))
     }
 }
 

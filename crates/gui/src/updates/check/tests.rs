@@ -171,6 +171,49 @@ fn a_readable_deadline_survives_a_failed_repair_write() {
 }
 
 #[test]
+fn a_waiter_shares_a_success_when_the_clock_steps_back_after_save() {
+    if !private_profile("a_waiter_shares_a_success_when_the_clock_steps_back_after_save") {
+        return;
+    }
+    let dir = last_session::state_dir().unwrap();
+    let asked = AtomicUsize::new(0);
+    let clock = std::cell::Cell::new(NOW);
+    let waiting = tokio::sync::Notify::new();
+    let waiter_lock = || {
+        if !dir.join(latest::FILE).exists() {
+            let busy = lock().unwrap_err();
+            assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+            waiting.notify_one();
+            return Err(busy);
+        }
+        clock.set(NOW - 60_000);
+        lock()
+    };
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let owner = async {
+            waiting.notified().await;
+            ask(&asked, Ok(release("1.4.1"))).await
+        };
+        let fallback = ask(&asked, Err(listing::Error::Unavailable));
+        let (first, second) = tokio::join!(
+            biased;
+            manual_with_clock("1.5.0", lock, owner, || NOW),
+            manual_with_clock(RUNNING, waiter_lock, fallback, || clock.get()),
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(first.current());
+        assert_eq!(second.offered(Instant::now()), Some("1.4.1"));
+        assert!(left(&second) <= OFFER_LIFETIME - Duration::from_millis(200));
+
+        // A later caller with the same baseline cannot prove the observation's age.
+        let later = manual_with_clock(RUNNING, lock, ask(&asked, Ok(release(RUNNING))), || clock.get()).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert!(later.current());
+    });
+}
+
+#[test]
 fn a_waiter_shares_a_new_failure_across_a_clock_correction() {
     if !private_profile("a_waiter_shares_a_new_failure_across_a_clock_correction") {
         return;

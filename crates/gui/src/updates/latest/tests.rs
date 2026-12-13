@@ -138,8 +138,12 @@ fn a_backward_clock_change_keeps_one_interval_from_now() {
     let state = load(dir.path(), NOW).unwrap();
     assert_eq!(state.wait(NOW), INTERVAL);
     assert_eq!(saved(dir.path()), state);
-    // A release seen at a time that hasn't come yet can't vouch for anything.
-    assert!(state.latest.is_none());
+    // Even when the clock catches up, the repaired record cannot prove freshness.
+    assert!(state.fresh(NOW, INTERVAL).is_none());
+    assert!(state.fresh(ahead, INTERVAL).is_none());
+    assert_eq!(state.completed_since(0, REUSE - MINUTE), Some(found("1.4.1")));
+    assert!(state.completed_since(0, REUSE).is_none());
+    assert!(state.completed_since(state.completion, MINUTE).is_none());
 
     // A forward correction makes the check due once, not once per missed day.
     let jumped = NOW + ms(INTERVAL * 30);

@@ -151,6 +151,7 @@ async fn manual_with_clock(
     let Some(dir) = crate::last_session::state_dir() else {
         return outcome(running, request.await, OFFER_LIFETIME);
     };
+    let started = Instant::now();
     let baseline = latest::completion(&dir).ok();
     let Some(_lock) = shared(lock).await else {
         return outcome(running, request.await, OFFER_LIFETIME);
@@ -164,9 +165,9 @@ async fn manual_with_clock(
     if let Some(wait) = state.retry(now()) {
         return Outcome::Limited { until: Instant::now() + wait };
     }
-    if baseline.is_some_and(|completion| state.failed_since(completion)) {
-        // A check that finished while this one waited answers it too, even a failure.
-        return Outcome::Unavailable;
+    let elapsed = started.elapsed();
+    if let Some(reply) = baseline.and_then(|completion| state.completed_since(completion, elapsed)) {
+        return outcome(running, reply, OFFER_LIFETIME.saturating_sub(elapsed));
     }
     if let Some((release, age)) = state.fresh(now(), REUSE) {
         // A reused answer expires when it would have if this check had asked.
