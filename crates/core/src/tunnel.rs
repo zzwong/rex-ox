@@ -952,8 +952,25 @@ mod tests {
         (ctl, peer)
     }
 
+    const BASE: u32 = 10_000;
+
+    /// The forward under test binds the port itself, so the fixture can't hold it
+    /// open. A port from `bind(0)` can be handed straight to a parallel test before
+    /// the forward binds it; ports below the kernel's ephemeral range never are.
+    /// The port must also be free on `::1`, which sign-in forwards can claim too.
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        const SPAN: u32 = 10_000;
+        let start = std::process::id().wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed) * 97);
+        (0..SPAN)
+            .map(|i| (BASE + start.wrapping_add(i) % SPAN) as u16)
+            .find(|&port| {
+                std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+                    && std::net::TcpListener::bind(("::1", port))
+                        .map_or_else(|e| e.kind() != std::io::ErrorKind::AddrInUse, |_| true)
+            })
+            .expect("a free loopback port below the ephemeral range")
     }
 
     #[tokio::test]
@@ -1001,12 +1018,12 @@ mod tests {
     async fn a_port_taken_in_the_other_loopback_family_refuses_a_sign_in_forward() {
         timeout(TEST_LIMIT, async {
             let (ctl, peer) = discovery_only(1).await;
-            let Ok(busy) = TcpListener::bind("[::1]:0").await else {
+            let port = free_port();
+            let Ok(_busy) = TcpListener::bind(("::1", port)).await else {
                 eprintln!("skipped: this machine has no IPv6 loopback");
                 ctl.close();
                 return;
             };
-            let port = busy.local_addr().unwrap().port();
             let also = Some(IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1]));
             let Err(error) = prepare_sign_in(&ctl, ctl.connection(), [127, 0, 0, 1].into(), port, also).await else {
                 panic!("a port taken on ::1 was used on 127.0.0.1")
