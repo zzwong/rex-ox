@@ -224,8 +224,11 @@ async fn withheld_create_reply(command: char, method: &str, status: &str) {
     press(&mut app, command);
     shell_cwd(&mut peer, "a", "/lab/project").await;
     expect_create(&mut peer, method, Some("/lab/project")).await;
-    // Keep the socket open so a sent create reaches its reply deadline.
+    // Advance only the reply deadline. Socket reads and the no-retry check
+    // need real time, and each case needs its own runtime clock.
+    tokio::time::pause();
     let notice = tokio::time::timeout(Duration::from_secs(20), msgs.recv()).await.unwrap().unwrap();
+    tokio::time::resume();
     app.on_msg(notice);
     assert_eq!(app.status.as_deref(), Some(status));
     let read = request(&mut peer, "session.view").await;
@@ -236,10 +239,16 @@ async fn withheld_create_reply(command: char, method: &str, status: &str) {
 }
 
 #[tokio::test]
-async fn unanswered_create_reads_the_view_once_and_never_retries() {
-    tokio::join!(
-        withheld_create_reply('c', "session.new_window", "Window not confirmed. Check the window list."),
-        withheld_create_reply('|', "session.new_split", "Rex did not confirm the new pane. Check the tab."),
-        withheld_create_reply('F', "session.new_layer", "Rex did not confirm the new float. Check the tab."),
-    );
+async fn unanswered_window_create_reads_the_view_once_and_never_retries() {
+    withheld_create_reply('c', "session.new_window", "Window not confirmed. Check the window list.").await;
+}
+
+#[tokio::test]
+async fn unanswered_split_create_reads_the_view_once_and_never_retries() {
+    withheld_create_reply('|', "session.new_split", "Rex did not confirm the new pane. Check the tab.").await;
+}
+
+#[tokio::test]
+async fn unanswered_float_create_reads_the_view_once_and_never_retries() {
+    withheld_create_reply('F', "session.new_layer", "Rex did not confirm the new float. Check the tab.").await;
 }
