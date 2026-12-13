@@ -599,9 +599,9 @@ fn escape_markup_text(text: &str) -> Cow<'_, str> {
 /// images. The notification spec defines markup for the body alone, so a
 /// daemon that advertises `body-markup` may still show the summary literally;
 /// escaping both fields keeps tags out of either one, and a summary shows its
-/// entities on a daemon that renders it as text. Absence of `body-markup` is
-/// no statement about the summary either, but that daemon reads neither field
-/// as markup, so it gets raw text.
+/// entities on a daemon that renders it as text. The capability says nothing
+/// about summary rendering. When a known capability list omits `body-markup`,
+/// both fields go out raw.
 fn plain_text<'a>(capabilities: Option<&[String]>, text: &'a str) -> Cow<'a, str> {
     match capabilities {
         Some(caps) if !caps.iter().any(|c| c == "body-markup") => Cow::Borrowed(text),
