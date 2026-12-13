@@ -14,6 +14,7 @@ NAME picks a lab, and several can run side by side.
 | `input`, `shot`, `record` | keys, pointer moves and buttons; screenshots and X11 recordings |
 | `tui` | `rex-tui` under a pseudo-terminal, with a transcript |
 | `smoke` | a click-through of `rex-gui`, one PASS or FAIL per step |
+| `desktop_updates.py` | update both tarball clients from a local feed, interrupt a download and roll back offline |
 | `gui_transfer.py` | file transfer limits, a lost upload receipt, and a restart during extraction in `rex-gui` |
 | `file_drop.py` | native file drops into an unfocused pane, on This Computer and a second lab server |
 | `relay`, `lost-reply` | transport faults and a check for recovery after a lost create reply |
@@ -238,6 +239,66 @@ if lab down && lab check; then
     unset TMPDIR
 fi
 ```
+
+## Test a desktop update offline
+
+`tools/lab/desktop_updates.py` installs two local client builds in a private
+profile. It clicks **Install update…** in the notice and chooses
+**Install update** in **About Rex Ox**. It pauses the archive transfer to
+check that both clients still report the original version. After the switch
+it opens the new workspace, interrupts the next installer download and
+restores the original release without the feed or `curl`.
+
+Use x86-64 Linux with Bubblewrap, unprivileged user and network namespaces,
+the X11 lab requirements, a dedicated stable 1.0.1 server fixture and the
+[build prerequisites](building.md#building). The installer needs GNU
+utilities, `flock`, `findmnt` and `jq` in `/usr/bin`. Use a short private
+scratch path on an executable filesystem. Build **only in a disposable
+source export**. The versions below are synthetic. Strip debug symbols to
+stay within the installer's expanded payload limit.
+
+```sh
+scratch=$(mktemp -d /var/tmp/update.XXXXXXXX)
+export TMPDIR="$scratch"
+mkdir "$scratch/src"
+git archive HEAD | tar -x -C "$scratch/src"
+(
+    set -eu
+    cd "$scratch/src"
+    unset CARGO_TARGET_DIR CARGO_BUILD_TARGET
+    export REX_OX_TEST_RELEASE_URL=http://127.0.0.1:18237/releases/latest
+    for version in 9.0.1 9.0.2; do
+        sed -i "/^\\[workspace.package\\]$/,+1s/^version = .*/version = \"$version\"/" Cargo.toml
+        sed -i "/^name = \"rex-.*\"$/,+1s/^version = .*/version = \"$version\"/" Cargo.lock
+        cargo build --locked -p rex-gui -p rex-tui --features rex-gui/terminal-bench
+        mkdir "$scratch/$version"
+        for client in rex-gui rex-tui; do
+            strip -o "$scratch/$version/$client" "target/debug/$client"
+        done
+    done
+)
+python3 -I -B tools/lab/desktop_updates.py --builds "$scratch" --rex "$REX_FIXTURE"
+```
+
+Only a debug build with `terminal-bench` reads that URL at compile time.
+The driver starts the feed and all lab processes in a fresh network
+namespace with only loopback. A private `PATH` contains a `curl` fixture
+instead of a network client. It accepts only the installer's request form.
+The feed checks the caller, exact path and order against `Feed.expect()`.
+An extra request fails the run even during an expected interruption.
+
+The driver prints both version lines, `current` and `.previous`, the launch
+result and the request log. It checks teardown and removes its install and
+profile. Remove the source export and builds with `rm -rf -- "$scratch"`
+and `unset TMPDIR` when done.
+
+For archive selection tests, call `publish()` without a binary directory.
+The stand-ins report the requested version for `--version` and exit 42 on
+launch. This lets a test simulate launch failure or check the x86-64 and
+AArch64 archive names without running foreign binaries.
+
+This checks SHA-256 integrity, not signatures. The X11 run checks a fresh
+launch, not desktop restart handoff.
 
 ## Check the installed clients
 
