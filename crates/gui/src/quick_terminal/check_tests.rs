@@ -22,8 +22,9 @@ const LOCAL: &str = "unix:///fixture/local.sock";
 const MAIN: &str = "unix:///fixture/main.sock";
 
 /// Stands in for ssh's forward. Files in its folder choose what it does:
-/// `ask asks a question and waits, `untrusted` fails on an unknown host key,
-/// and otherwise the forward comes up once `open` exists.
+/// `ask` asks a question and waits, `untrusted` fails on an unknown host key,
+/// `changed` on a changed one, `denied` refuses the login, and otherwise the
+/// forward comes up once `open` exists.
 const FAKE_SSH: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 printf '%s\n' "$$" >> "$dir/calls"
@@ -42,6 +43,14 @@ fi
 if [ -e "$dir/untrusted" ]; then
   printf '%s\n' 'No ED25519 host key is known for fixture.invalid and you have requested strict checking.' \
     'Host key verification failed.' >&2
+  exit 255
+fi
+if [ -e "$dir/changed" ]; then
+  printf '%s\n' '@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@' 'Host key verification failed.' >&2
+  exit 255
+fi
+if [ -e "$dir/denied" ]; then
+  printf '%s\n' 'fixture@fixture.invalid: Permission denied (publickey).' >&2
   exit 255
 fi
 while [ ! -e "$dir/open" ]; do sleep 0.05; done
@@ -316,4 +325,25 @@ fn an_untrusted_ssh_host_key_opens_the_host_to_review_it_there() {
         settle(rt, app, "Quick Terminal opens on the host", |app| quick(app).is_some());
         assert_eq!(opened_on(app), address);
     });
+}
+
+fn opens_the_host_to_show(name: &str, marker: &'static str) {
+    fixture(name, |main, app, rt, home| {
+        std::fs::write(home.join("bin").join(marker), "").unwrap();
+        let address = ssh_address(home);
+        select_hosts(&[&address]);
+        assert!(press(main, app));
+        settle(rt, app, "Quick Terminal opens on the host", |app| quick(app).is_some());
+        assert_eq!(opened_on(app), address);
+    });
+}
+
+#[test]
+fn a_changed_ssh_host_key_opens_the_host_to_show_it_there() {
+    opens_the_host_to_show("a_changed_ssh_host_key_opens_the_host_to_show_it_there", "changed");
+}
+
+#[test]
+fn a_refused_ssh_login_opens_the_host_to_show_it_there() {
+    opens_the_host_to_show("a_refused_ssh_login_opens_the_host_to_show_it_there", "denied");
 }

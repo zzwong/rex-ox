@@ -400,9 +400,11 @@ Before the window opens, Quick Terminal checks that the host answers. The
 check waits up to 300 ms, or up to 2 seconds for an `ssh://` host. A host
 that doesn't answer in that time also opens on **This Computer**. An SSH
 connection that is still being set up keeps going after the check, so the
-next open can use it. If SSH needs a password or passphrase, the window
-opens on that host and asks for it there. If the host key isn't trusted
-yet, the window opens on that host and offers **Review Host Key**.
+next open can use it. If SSH asks for a password or passphrase during the
+check, the window opens on that host and asks for it there. If the host key
+isn't trusted yet, the window opens on that host and offers **Review Host
+Key**. If the host key changed or the host refuses the login, the window
+also opens on that host and shows the problem.
 
 Choose **Toggle Quick Terminal** again during the check to cancel it. Wait
 for the window to appear before typing. The terminal you opened it from

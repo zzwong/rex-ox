@@ -212,7 +212,9 @@ const SSH_CHECK: Duration = Duration::from_secs(2);
 
 /// Whether to open on `endpoint`. A host that wants a password, a passphrase
 /// or a host key review counts as reachable: the window asks, and a check
-/// that cannot ask would otherwise fall back on every open.
+/// that cannot ask would otherwise fall back on every open. A changed or
+/// revoked host key and a refused login count too, so the window's banner
+/// shows the problem instead of every open silently landing locally.
 async fn reachable(rt: &Handle, endpoint: String, label: String) -> bool {
     use rex_core::control::ProbeError;
 
@@ -233,7 +235,10 @@ async fn reachable(rt: &Handle, endpoint: String, label: String) -> bool {
                 probe.abort();
                 true
             }
-            outcome = &mut probe => matches!(outcome, Ok(Ok(_) | Err(ProbeError::UntrustedHostKey))),
+            outcome = &mut probe => matches!(
+                outcome,
+                Ok(Ok(_) | Err(ProbeError::UntrustedHostKey | ProbeError::AuthRequired))
+            ),
         }
     })
     .await;
