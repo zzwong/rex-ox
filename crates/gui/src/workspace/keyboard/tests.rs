@@ -495,3 +495,46 @@ fn a_click_or_a_mode_change_closes_the_card() {
         },
     );
 }
+
+/// A shortcut the user set in Settings > Shortcuts still chooses the SSH
+/// agent after the server's keymap arrives, because that keymap only echoes
+/// the settings layer the client handed it. A binding only the server names
+/// is refused.
+#[::core::prelude::v1::test]
+fn the_users_own_shortcut_still_chooses_the_ssh_agent() {
+    use crate::setting_actions::SSH_AGENT;
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "the_users_own_shortcut_still_chooses_the_ssh_agent",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let id = format!("{SSH_AGENT}=system");
+                    let entry = ws.settings.shortcuts.iter_mut().find(|e| e.id == id).expect("the value row");
+                    entry.custom_keys = Some(vec!["Ctrl+Alt+J".to_owned()]);
+                    ws.settings.ssh_agent_socket = "/var/tmp/example.sock".to_owned();
+                    ws.take_keymap(&json!({"bindings": [
+                        {"keys": ["ctrl+alt+j"], "action": SSH_AGENT, "args": {"value": "system"}, "source": "settings"},
+                        {"keys": ["ctrl+alt+k"], "action": SSH_AGENT, "args": {"value": "system"}},
+                    ]}));
+                    let mut press = |ws: &mut Workspace, text: &'static str| {
+                        let ev = KeyDownEvent {
+                            keystroke: Keystroke::parse(text).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        ws.handle_shortcut_ordinary(&ev, None, false, window, cx);
+                    };
+                    press(ws, "ctrl-alt-k");
+                    assert_eq!(
+                        ws.settings.ssh_agent_socket, "/var/tmp/example.sock",
+                        "a binding only the server names does not clear the socket"
+                    );
+                    press(ws, "ctrl-alt-j");
+                    assert_eq!(ws.settings.ssh_agent_socket, "", "the user's own shortcut clears the socket");
+                })
+                .unwrap();
+        },
+    );
+}

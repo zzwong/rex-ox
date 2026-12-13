@@ -926,8 +926,9 @@ fn registry() -> Vec<Entry> {
         set(App, "client.setting.notifications.activity.status_error"),
         set(App, "client.setting.notifications.activity.status_done"),
         set(App, "client.setting.notifications.macos.terminal_notifications"),
-        set(App, "client.setting.remote_hosts.ssh.agent"),
-        set(App, "client.setting.remote_hosts.ssh.custom_path"),
+        // The agent socket signs every SSH connection this client makes.
+        set(Scope::LocalOnly, crate::setting_actions::SSH_AGENT),
+        set(Scope::LocalOnly, crate::setting_actions::SSH_AGENT_SOCKET),
         set(App, "client.setting.developer.experimental.terminal_anchor"),
         set(App, "client.setting.developer.experimental.new_quick_switcher"),
         set(App, "client.setting.developer.mode.enabled"),

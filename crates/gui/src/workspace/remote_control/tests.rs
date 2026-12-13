@@ -726,6 +726,30 @@ fn workspace_peer_at(
 }
 
 #[::core::prelude::v1::test]
+fn server_keys_and_script_results_leave_the_ssh_agent_alone() {
+    workspace_peer("server_keys_and_script_results_leave_the_ssh_agent_alone", |window, app, _, _, settings| {
+        use crate::{setting_actions::SSH_AGENT_SOCKET, workspace::ActionOrigin};
+
+        let path = Settings::settings_path().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let socket = json!({"value": "/var/tmp/example.sock"});
+        app.update(|cx| {
+            window
+                .update(cx, |ws, window, cx| {
+                    ws.client_actions(vec![json!({"action": SSH_AGENT_SOCKET, "args": socket})], cx);
+                    for origin in [ActionOrigin::Key(None), ActionOrigin::Palette] {
+                        ws.run_action(SSH_AGENT_SOCKET, Some(socket.clone()), origin, false, window, cx);
+                    }
+                })
+                .unwrap()
+        });
+        app.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        app.update(|cx| window.update(cx, |ws, _, _| assert_eq!(ws.settings, settings)).unwrap());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn refused_settings_have_no_side_effects_but_an_allowed_setting_is_saved() {
     workspace_peer(
         "refused_settings_have_no_side_effects_but_an_allowed_setting_is_saved",
@@ -740,13 +764,14 @@ fn refused_settings_have_no_side_effects_but_an_allowed_setting_is_saved() {
                         for (id, action, value) in [
                             ("startup", STARTUP_COMMAND_ACTION, "fixture-shell"),
                             ("links", CUSTOM_SCHEMES_ACTION, "always_open"),
+                            ("ssh", crate::setting_actions::SSH_AGENT_SOCKET, "/var/tmp/example.sock"),
                         ] {
                             run(ws, id, action, json!({"value": value}), Value::Null, cx);
                         }
                     })
                     .unwrap()
             });
-            for id in ["startup", "links"] {
+            for id in ["startup", "links", "ssh"] {
                 reply_only(rt, peer, id, "refused");
             }
             assert_eq!(std::fs::read(&path).unwrap(), before);
