@@ -469,12 +469,20 @@ pub fn build_put_payload(
     let primary = primary_endpoint.trim();
     if let Some((_, shown)) = existing {
         if primary != shown
-            && let Some(slot) = obj
-                .get_mut("endpoints")
-                .and_then(Value::as_array_mut)
-                .and_then(|entries| entries.iter_mut().find(|ep| ep.as_str().map(str::trim) == Some(shown)))
+            && let Some(entries) = obj.get_mut("endpoints").and_then(Value::as_array_mut)
         {
-            *slot = Value::String(primary.to_owned());
+            // A promoted backup can precede the displayed slot. Only the
+            // replacement at that slot should survive under the new address.
+            let mut replaced = false;
+            entries.retain_mut(|entry| {
+                let Some(address) = entry.as_str() else { return true };
+                if !replaced && address.trim() == shown {
+                    *entry = Value::String(primary.to_owned());
+                    replaced = true;
+                    return true;
+                }
+                !server::same_server(address, primary)
+            });
         }
     } else {
         obj.insert("endpoints".to_owned(), json!([primary]));
@@ -1187,6 +1195,20 @@ mod tests {
         let ids: Vec<&str> = merged.iter().map(|r| r.host.id.as_str()).collect();
         assert_eq!(ids, vec!["lab", "same-id"]);
         assert!(merged[1].is_local_server);
+    }
+
+    #[test]
+    fn promoting_a_backup_removes_only_other_copies_of_the_new_address() {
+        let shown = "ssh://alpha.example.invalid";
+        let new = "https://beta.example.invalid";
+        let alias = "wss://BETA.example.invalid:443/";
+        let socket = "/var/tmp/lab.sock";
+        let other = "ssh://gamma.example.invalid";
+        let endpoints = json!([socket, alias, other, shown, new, "  ssh://delta.example.invalid  "]);
+        let raw = json!({"endpoints": endpoints});
+        let edit = |address| build_put_payload(Some((&raw, shown)), Some("alpha"), "Lab Beta", address, None, None);
+        assert_eq!(edit(shown)["endpoints"], endpoints);
+        assert_eq!(edit(new)["endpoints"], json!([socket, other, new, "  ssh://delta.example.invalid  "]));
     }
 
     #[test]
