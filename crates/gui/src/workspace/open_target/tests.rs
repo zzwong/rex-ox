@@ -762,8 +762,25 @@ const SIGN_IN: &str = "https://example.invalid/authorize?redirect_uri=http%3A%2F
 const SIGN_IN_LINES: usize = 3;
 const DIAL_2: &str = "block:fixture-dial-2";
 
+const BASE: u32 = 20_000;
+
+/// The forward under test binds the port itself, so the fixture can't hold it
+/// open. A port from `bind(0)` can be handed straight to a parallel test before
+/// the forward binds it; ports below the kernel's ephemeral range never are.
+/// The port must also be free on `::1`, which sign-in forwards can claim too.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    const SPAN: u32 = 10_000;
+    let start = std::process::id().wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed) * 97);
+    (0..SPAN)
+        .map(|i| (BASE + start.wrapping_add(i) % SPAN) as u16)
+        .find(|&port| {
+            std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+                && std::net::TcpListener::bind(("::1", port))
+                    .map_or_else(|e| e.kind() != std::io::ErrorKind::AddrInUse, |_| true)
+        })
+        .expect("a free loopback port below the ephemeral range")
 }
 
 impl Fixture<'_> {
