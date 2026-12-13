@@ -1723,6 +1723,20 @@ class InstallTests(unittest.TestCase):
                 file.unlink()
                 self.bin.rmdir()
 
+    def test_new_link_directory_rejects_other_writers_even_with_the_sticky_bit(self):
+        self.publish()
+        mkdir = self.tools / "mkdir"
+        mkdir.rename(self.tools / "mkdir.real")
+        mkdir.write_text("""#!/bin/sh
+mkdir.real "$@" || exit 1
+if [ "$2" = "$XDG_DATA_HOME/applications" ]; then chmod 1777 -- "$2"; fi
+""")
+        mkdir.chmod(0o755)
+        apps = self.data / "applications"
+        self.run_installer("--tarball", error=f"Choose a user-owned directory that other users cannot write: {apps}")
+        self.assertFalse(os.path.lexists(apps / Path(DESKTOP).name))
+        self.assertFalse(os.path.lexists(self.current))
+
     def test_umask_cannot_make_created_roots_group_writable(self):
         self.publish()
         self.assert_selected(self.run_installer(umask=0o002), TAG)
