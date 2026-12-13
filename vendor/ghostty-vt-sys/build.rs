@@ -145,12 +145,14 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.join("..").join("..");
     let submodule = repo_root.join("third_party").join("ghostty");
-    // The gitlink file changes when the submodule moves to another commit.
+    // Modified by the rex-ox project. Cargo treats missing inputs as changed on every build.
     // Never watch the source files themselves: a checkout touches mtimes.
     let gitlink = submodule.join(".git");
-    println!("cargo:rerun-if-changed={}", gitlink.display());
-    if let Some(head) = submodule_head(&gitlink) {
-        println!("cargo:rerun-if-changed={}", head.display());
+    if gitlink.exists() {
+        println!("cargo:rerun-if-changed={}", gitlink.display());
+        if let Some(head) = submodule_head(&gitlink) {
+            println!("cargo:rerun-if-changed={}", head.display());
+        }
     }
 
     let lock = Lock::read(&manifest_dir.join("GHOSTTY.lock"));
