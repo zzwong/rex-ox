@@ -469,6 +469,14 @@ stop. Both skip closed destinations. Choosing a pane, tab or session
 yourself, or reconnecting, starts a new walk. **Go to Anything…** ranks
 recent places separately.
 
+The **Settings** button, a gear, opens **Settings**, or focuses it if it is
+already open. It ends the toolbar's buttons after **New Tab**, and hides and
+reveals with the toolbar. With **Toolbar layout** set to **Left** or
+**Right** and the sidebar shown, it ends the sidebar's bottom row instead,
+after **New Session** and **Add Remote Host**. With the sidebar hidden in
+those layouts, open **Settings** with Ctrl+Shift+, or from the **Command
+Palette**. The Quick Terminal has no **Settings** button.
+
 Click a session label to collapse or expand its tabs. Click a tab to show it
 in this window, or use the + on a hovered label to open a new tab in that
 session. The bottom-left filter button and **Focus Tab Filter** open the tab

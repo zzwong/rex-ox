@@ -1,6 +1,6 @@
 //! The toolbar of the Above and Below layouts, as the Rex app has it: the
-//! session chip, a pill for each tab, and the Activity, Commands and New Tab
-//! buttons, in the one row over or under the panes.
+//! session chip, a pill for each tab, and the Activity, Commands, New Tab and
+//! Settings buttons, in the one row over or under the panes.
 
 use std::{
     collections::HashMap,
@@ -35,6 +35,7 @@ use crate::{
 };
 
 const SHOW_ACTIVITY: &str = "Show Activity";
+pub(crate) const SETTINGS: &str = "Settings";
 const COMMAND_PALETTE: &str = "Command Palette";
 pub(crate) const NEW_TAB: &str = "New Tab";
 pub(crate) const CHANGE_SESSION: &str = "Change Session";
@@ -107,7 +108,7 @@ fn visible_icon_count(width: f32, armed: bool, available: usize) -> usize {
 }
 const BUTTON_W: f32 = 32.0;
 const BUTTON_GAP: f32 = 2.0;
-const ACTIONS_W: f32 = 3.0 * BUTTON_W + 2.0 * BUTTON_GAP;
+const ACTIONS_W: f32 = 4.0 * BUTTON_W + 3.0 * BUTTON_GAP;
 /// Back and Forward, and the space between them and the session chip.
 const NAV_W: f32 = 2.0 * BUTTON_W + BUTTON_GAP;
 const NAV_GAP: f32 = 4.0;
@@ -450,7 +451,7 @@ pub fn text_width(window: &mut Window, text: &str, size: f32, weight: FontWeight
 /// over the sidebar.
 pub fn eye_right_inset(end: f32, layout: ToolbarLayout) -> f32 {
     let toggle = if layout.is_right() { TOGGLE_W + TOGGLE_GAP } else { 0.0 };
-    end + toggle + 2.0 * (BUTTON_W + BUTTON_GAP)
+    end + toggle + 3.0 * (BUTTON_W + BUTTON_GAP)
 }
 
 /// Where the session chip starts, from the left edge, which is where the
@@ -1333,6 +1334,26 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// Linux desktops have no app menu, so this is the window's visible way
+    /// into Settings besides its shortcut and the palette.
+    pub(crate) fn settings_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let settings = self
+            .focusable_toolbar_button(tool_button("toolbar-settings", SETTINGS, theme, false), theme)
+            .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, _| ws.toolbar.claim = Some(Claim::Other)))
+            .on_click(cx.listener(|ws, _, window, cx| ws.command_in(Command::OpenSettings, window, cx)))
+            .child(icon(IconName::Settings));
+        chrome::command_tip(
+            settings,
+            "toolbar-settings",
+            SETTINGS,
+            &Command::OpenSettings,
+            &self.keys,
+            self.settings.toolbar_layout.is_below(),
+            theme,
+        )
+        .into_any_element()
+    }
+
     /// The toolbar row's padding at each end. Window controls at an end keep
     /// their outer button on the column of the outer pane header buttons.
     pub(crate) fn bar_pads(&self) -> [f32; 2] {
@@ -1405,6 +1426,7 @@ impl Workspace {
         items.push(self.activity_button(theme, cx));
         items.push(self.commands_button(theme, cx));
         items.push(self.new_tab_action_button(theme, cx));
+        items.push(self.settings_button(theme, cx));
         if reverse {
             items.reverse();
         }
@@ -2247,6 +2269,7 @@ mod tests {
             ("toolbar-activity", SHOW_ACTIVITY),
             ("toolbar-commands", COMMAND_PALETTE),
             ("toolbar-new-tab", NEW_TAB),
+            ("toolbar-settings", SETTINGS),
             ("toolbar-back", NAVIGATE_BACK),
             ("toolbar-forward", NAVIGATE_FORWARD),
         ] {
@@ -3057,7 +3080,7 @@ mod tests {
         // The Activity button keeps its place except in the Right layout's
         // title row, where the sidebar toggle comes after it.
         for layout in [Above, Below, Left] {
-            assert_eq!(eye_right_inset(PAD_X + CONTROLS_W, layout), PAD_X + CONTROLS_W + 2.0 * (BUTTON_W + BUTTON_GAP));
+            assert_eq!(eye_right_inset(PAD_X + CONTROLS_W, layout), PAD_X + CONTROLS_W + 3.0 * (BUTTON_W + BUTTON_GAP));
         }
         assert_eq!(eye_right_inset(0.0, Right), eye_right_inset(0.0, Left) + TOGGLE_W + TOGGLE_GAP);
         // The session list starts at the chip: after the Left layout's toggle,
@@ -3097,9 +3120,9 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn tabs_that_dont_fit_all_shrink_alike_before_the_strip_scrolls() {
-        // Twelve tabs in a 1292 px window with three window buttons, beside
+        // Twelve tabs in a 1326 px window with three window buttons, beside
         // a chip for a short session on This Computer.
-        let (_, avail) = toolbar_widths(1292.0, fixed_with_controls(), chip_natural_width(20.0, 72.0));
+        let (_, avail) = toolbar_widths(1326.0, fixed_with_controls(), chip_natural_width(20.0, 72.0));
         let room = avail - 2.0 * TRACK_INSET;
         let (w, overflow) = fit_pills(&[PILL_IDEAL; 12], &[PILL_MIN; 12], room, PILL_GAP);
         assert!(!overflow, "{room}");
@@ -3118,7 +3141,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn arming_a_tab_at_the_floor_borrows_room_instead_of_scrolling() {
-        let (_, avail) = toolbar_widths(1292.0, fixed_with_controls(), chip_natural_width(20.0, 72.0));
+        let (_, avail) = toolbar_widths(1326.0, fixed_with_controls(), chip_natural_width(20.0, 72.0));
         let room = avail - 2.0 * TRACK_INSET;
         let natural = [PILL_IDEAL; 12];
         let (rest, overflow) = fit_pills(&natural, &[PILL_MIN; 12], room, PILL_GAP);

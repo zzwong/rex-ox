@@ -930,6 +930,7 @@ pub(crate) fn icon_button(id: &'static str, theme: &Theme) -> Stateful<Div> {
     crate::bounds::watching(
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .size(px(24.0))
             .flex()
             .items_center()
