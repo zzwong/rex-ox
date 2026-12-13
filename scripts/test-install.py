@@ -33,9 +33,10 @@ from pathlib import Path
 import sys
 
 import signal
-import subprocess
 
 name = Path(sys.argv[0]).name
+if name in ("mv", "find", "tar", "rm"):
+    import subprocess
 args = sys.argv[1:]
 
 def log(*fields):
@@ -50,10 +51,6 @@ elif name == "getconf":
 elif name == "id":
     assert args == ["-u"]
     print(os.getuid() or (1000 if os.environ["FORCE_SUDO"] else 0))
-elif name == "awk":
-    if args[-1:] == ["/etc/os-release"]:
-        args[-1] = os.environ["OS_RELEASE"]
-    os.execv(os.environ["AWK"], [name, *args])
 elif name == "curl":
     url = args[-1]
     log(url)
@@ -191,18 +188,21 @@ class InstallTests(unittest.TestCase):
         self.native_bin.mkdir()
         self.routes = {f"{REPO}/releases/latest": (302, f"{REPO}/releases/tag/{TAG}")}
         self.mock = self.work / "command"
-        self.mock.write_text(f"#!{sys.executable}\n" + MOCK)
+        # Each intercepted command starts Python. The mocks only use the standard library.
+        self.mock.write_text(f"#!{sys.executable} -IS\n" + MOCK)
         self.mock.chmod(0o755)
-        for name in "curl uname getconf id awk ln mv rm tar apt dnf dpkg-query rpm sudo rex-server".split():
+        for name in "curl uname getconf id mv apt dnf dpkg-query rpm sudo rex-server".split():
             (self.tools / name).symlink_to(self.mock)
         # Only approved utilities are reachable on PATH, not a real cosign or client.
-        utilities = ("cat chmod cmp find findmnt flock grep gzip head install jq mkdir mktemp "
-                     "readlink realpath rmdir sha256sum sort stat tail")
+        utilities = ("awk cat chmod cmp find findmnt flock grep gzip head install jq ln mkdir mktemp "
+                     "readlink realpath rm rmdir sha256sum sort stat tail tar")
         for name in utilities.split():
             (self.tools / name).symlink_to(self.tool(name))
         (self.tools / "python3").symlink_to(sys.executable)
         self.installer = (SCRIPTS / "install.sh").read_bytes()
         # Keep absolute production paths out of the fixture without exposing a runtime override.
+        self.assertEqual(self.installer.count(b"/etc/os-release"), 1)
+        self.installer = self.installer.replace(b"/etc/os-release", b'"$OS_RELEASE"')
         for line, path in ((b"native_bin=/usr/bin", self.native_bin),
                            (b"ostree_marker=/run/ostree-booted", self.ostree)):
             self.assertEqual(self.installer.count(line + b"\n"), 1)
@@ -295,7 +295,7 @@ class InstallTests(unittest.TestCase):
                    HOME=str(self.home), TMPDIR=str(self.work),
                    REX_OX_BIN=str(self.bin), XDG_DATA_HOME=str(self.data), CURRENT=str(self.current),
                    ROUTES=str(routes), EVENTS=str(events), OS_RELEASE=str(os_release),
-                   ARCH=arch, LIBC=libc, AWK=self.tool("awk"), LN=self.tool("ln"), MV=self.tool("mv"),
+                   ARCH=arch, LIBC=libc, LN=self.tool("ln"), MV=self.tool("mv"),
                    COSIGN_STATUS=str(cosign_status), COSIGN_VERSION=cosign_version, LATE_COLLISION=late_collision,
                    RM=self.tool("rm"), TAR=self.tool("tar"), REFUSE_REMOVE=str(refuse_remove),
                    FIND=self.tool("find"), STAT=self.tool("stat"), DEVICE=device, FIND_DEVICE=find_device,
@@ -336,6 +336,7 @@ class InstallTests(unittest.TestCase):
 
     def interrupt_install(self, *, state_home=None):
         before = set(self.data.glob(".rex-ox-stage.*"))
+        self.mock_tools("tar")
         self.run_installer(late_collision="after-extract", error="", keep_stages=True, state_home=state_home)
         [stage] = set(self.data.glob(".rex-ox-stage.*")) - before
         self.assertTrue((stage / ".transaction").is_file())
@@ -343,6 +344,7 @@ class InstallTests(unittest.TestCase):
 
     def interrupt_removal(self, *, device=""):
         before = set(self.data.glob(".rex-ox-stage.*"))
+        self.mock_tools("rm")
         failed = self.run_installer("--uninstall", tag=None, late_collision="during-store-remove",
                                     error="Could not remove the tarball store", device=device)
         self.assertIn(b"Synthetic partial store removal", failed.stderr)
@@ -1017,6 +1019,7 @@ class InstallTests(unittest.TestCase):
     def test_uninstall_reports_partial_progress_when_the_moved_store_has_new_entries(self):
         self.publish()
         self.run_installer()
+        self.mock_tools("rm")
         result = self.run_installer("--uninstall", tag=None, late_collision="new-file-during-link-removal",
                                     error="has unrecognized entries")
         [trash] = self.data.glob(".rex-ox-stage.uninstall.*")
@@ -1128,6 +1131,7 @@ class InstallTests(unittest.TestCase):
         self.publish()
         self.run_installer()
         before = self.root_snapshot()
+        self.mock_tools("rm")
         result = self.run_installer("--uninstall", tag=None, late_collision="store-rename",
                                     error="Could not move the tarball store")
         self.assertIn(b"Synthetic store rename refusal", result.stderr)
@@ -1455,6 +1459,7 @@ class InstallTests(unittest.TestCase):
                     self.assertEqual(self.assert_selected(result, newer, previous=second), third)
                     self.assertEqual(self.assert_selected(self.run_installer("--rollback", tag=None), NEW_TAG), second)
                 else:
+                    self.mock_tools("rm")
                     result = self.run_installer("--rollback", tag=None, refuse_remove=self.store / first)
                     self.assertIn(b"Could not remove the unused tarball", result.stderr)
                     self.assertTrue((self.store / first).is_dir())
@@ -1667,6 +1672,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.root_snapshot(), before)
         binding.touch(mode=0o600)
 
+        self.mock_tools("rm")
         self.run_installer("--update", os_id="fedora", late_collision="after-first-marker", error="")
         self.assertEqual(self.requests, [])
         self.assert_public(TAG)
@@ -1701,6 +1707,7 @@ class InstallTests(unittest.TestCase):
 
     def test_late_collision_is_not_replaced(self):
         self.publish()
+        self.mock_tools("ln")
         for step, error in (("download", "Rex Ox files already exist"),
                             ("link", "Could not install the link")):
             with self.subTest(step=step):
