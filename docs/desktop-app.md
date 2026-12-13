@@ -186,11 +186,15 @@ you. Rex Ox reads the install's bin and data directories from the
 installer's records, not from its own environment.
 
 1. Choose **Check for updates**. If a newer release is out, About shows the
-   running and offered versions and **Install update**. A successful answer
-   less than five minutes old is reused unless a later request failed. The
-   offer expires five minutes after the original request. If GitHub gives
-   a retry time, About says when to check again. If Rex Ox cannot save the
-   deadline, other copies and later launches cannot rely on it.
+   running and offered versions and **Install update**. When Rex Ox can
+   lock and read the profile, About honors saved retry deadlines and can
+   reuse a valid successful answer less than five minutes old unless a
+   later saved request failed. About subtracts the answer's recorded age
+   from the five-minute offer lifetime. If another copy saved the answer
+   while About waited, it subtracts the time spent waiting instead.
+   If GitHub gives a retry time, About says when to check again. If Rex Ox
+   cannot save the deadline, other copies and later launches cannot rely
+   on it.
 2. Choose **Install update**. Rex Ox runs the copy of `install.sh` built
    into it with `--update` for this install. About shows "Downloading
    version", then "Installing version". The installer checks the release
