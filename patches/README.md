@@ -307,6 +307,9 @@ for `ghostty-vt-sys` and
    archive. Neither client uses them. The Kitty-derived bash and zsh
    scripts use GPL-3.0-or-later, and `bash-preexec.sh` has separate terms.
    Keep Ghostty's MIT-licensed terminfo source and compiled entries.
+4. `ghostty-vt-sys-0.9.0-submodule-watch.patch` watches the Git metadata
+   only when the submodule exists. Cargo treats a missing input as changed
+   on every build. The lock file and the linked archive remain inputs.
 
 `src/bindings.rs` and the rest of the safe API match the 1.0.1 crates.
 libghostty-vt 1.1.0 is ABI compatible with 1.0, so the existing bindings
