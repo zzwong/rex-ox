@@ -17,6 +17,7 @@ development before that launch.
 - The **Command Palette** shows command icons and shortcut labels in a wider card. The palette, session switcher, tab menu and activity panel open and close sooner and follow your animation preference.
 - Both clients split large pastes into server requests faster.
 - The tarball installer starts fewer shell processes when it checks directory permissions.
+- Rex Ox copies using the same profile can share update checks. A saved request postpones the next automatic check by at least a day. A GitHub rate limit can extend that wait. **Check for updates** in **About Rex Ox** honors saved retry deadlines when Rex Ox can lock and read the profile. In that case, it can also reuse a successful answer less than five minutes old unless a later saved request failed. Reusing an answer does not restart the five-minute offer.
 - Terminal programs redraw sooner after you resize a window in Rex Ox. During a drag, Rex Ox groups further size changes until you pause.
 - `rex-gui` opens the first window faster on Linux by looking for Vulkan adapters while it loads fonts. On X11, it also skips building graphics pipelines for an unused opaque background.
 - `rex-gui` wakes less often while a terminal is idle. It watches the attention state file instead of checking it every second, and it stops cursor-blink timers while you type, while the cursor is hidden and while the window is in the background.

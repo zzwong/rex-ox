@@ -159,7 +159,12 @@ next to it.
 
 Rex Ox checks about 30 seconds after you open it if no check completed in
 the past day. It then checks once a day while it runs and remembers the last
-check across restarts. Each check makes one HTTPS request to
+check across restarts. Rex Ox processes that use the same profile share one
+check and its result. Each compares the release it found with its own
+version. A check that fails, for example while you're offline, still waits
+a day before the next one. If GitHub refuses a check under its rate limit,
+Rex Ox waits at least a day, or longer if GitHub asks. Each check makes one
+HTTPS request to
 `api.github.com` for public release metadata. The request sends no user,
 account, or machine data beyond what a normal HTTPS request exposes. The
 check does not download or install updates.
@@ -182,7 +187,10 @@ you. Rex Ox reads the install's bin and data directories from the
 installer's records, not from its own environment.
 
 1. Choose **Check for updates**. If a newer release is out, About shows the
-   running and offered versions and **Install update**.
+   running and offered versions and **Install update**. A check that
+   finished in the last five minutes is reused instead of asking again, and
+   its offer still expires five minutes after that check. If GitHub asked
+   Rex Ox to wait, About says when to check again.
 2. Choose **Install update**. Rex Ox runs the copy of `install.sh` built
    into it with `--update` for this install. About shows "Downloading
    version", then "Installing version". The installer checks the release
