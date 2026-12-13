@@ -377,6 +377,18 @@ pub enum Launch<'a> {
     Create(&'a str),
 }
 
+/// The pane that sent a `desktop_notification` block event, and the text to
+/// show. The pane keys the notification limit, and an event without one
+/// shares the empty key's limit.
+fn desktop_notification(ev: &Value) -> (&str, &str, &str) {
+    let fields = &ev["payload"];
+    (
+        ev["block_id"].as_str().unwrap_or_default(),
+        fields["title"].as_str().unwrap_or_default(),
+        fields["body"].as_str().unwrap_or_default(),
+    )
+}
+
 async fn launch_session(ctl: &Control, connection: u64, launch: Launch<'_>) -> Result<(String, &'static str)> {
     match launch {
         Launch::Default(target) => Ok((pick_session_on_connection(ctl, connection, target).await?, SESSION_NOT_OPENED)),
@@ -2576,10 +2588,11 @@ impl App {
                     self.dirty = true;
                 }
             }
-            Some("desktop_notification")
-                if self.notify_throttle.admit(ev["block_id"].as_str().unwrap_or_default(), Instant::now()) =>
-            {
-                host::notify(fields["title"].as_str().unwrap_or_default(), fields["body"].as_str().unwrap_or_default());
+            Some("desktop_notification") => {
+                let (pane, title, body) = desktop_notification(ev);
+                if self.notify_throttle.admit(pane, Instant::now()) {
+                    host::notify(title, body);
+                }
             }
             _ => {}
         }
@@ -3601,6 +3614,25 @@ mod tests {
     use std::io;
 
     use super::{test_peer::Peer, *};
+
+    /// The limit is per pane, so each pane's event must key it by its own
+    /// block ID and by nothing in the event's payload.
+    #[test]
+    fn each_pane_keys_the_notification_limit_by_its_own_block() {
+        let event = |block: Option<&str>| {
+            let mut ev = json!({
+                "name": "desktop_notification",
+                "payload": {"title": "Build", "body": "done"},
+            });
+            if let Some(block) = block {
+                ev["block_id"] = json!(block);
+            }
+            ev
+        };
+        assert_eq!(desktop_notification(&event(Some("b1"))), ("b1", "Build", "done"));
+        assert_eq!(desktop_notification(&event(Some("b2"))).0, "b2");
+        assert_eq!(desktop_notification(&event(None)).0, "");
+    }
 
     #[tokio::test]
     async fn render_follows_only_terminals_once_even_after_stream_end() {
