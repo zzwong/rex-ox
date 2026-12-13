@@ -33,10 +33,14 @@ const MAX_SNAPSHOT: usize = 256 << 20;
 /// of gigabytes, so one bad resize or snapshot could exhaust memory. An 8K
 /// display (7680 by 4320 pixels) in 6 by 12 pixel cells is 1280 by 360
 /// cells, so 4096 leaves room for windows across several displays, smaller
-/// fonts and portrait screens. Both screens of a 4096 by 4096 mirror filled
-/// with styled text take about 260 MiB.
+/// fonts and portrait screens.
 const MAX_SIDE: u16 = 4096;
-const SIZE_OUT_OF_RANGE: &str = "terminal has 0 or more than 4096 columns or rows";
+/// The most cells the mirror takes. Drawing builds render state for every
+/// cell, so a full 4096 by 4096 pane costs about 1.5 GB once drawn, and a
+/// server could size several split panes that way. 2^21 cells is over four
+/// 8K displays of 6 by 12 pixel cells and costs about 200 MB drawn.
+const MAX_CELLS: u32 = 1 << 21;
+const SIZE_OUT_OF_RANGE: &str = "terminal is empty, has more than 4096 columns or rows, or has more than 2097152 cells";
 
 pub struct Pane {
     scanner: Scanner,
@@ -945,10 +949,12 @@ fn apply_rex(term: &mut Terminal, m: &Value, exit_code: &mut Option<i64>) -> boo
     false
 }
 
-/// `cols` by `rows` as the mirror's size, if neither is 0 or past `MAX_SIDE`.
+/// `cols` by `rows` as the mirror's size, if neither is 0 or past `MAX_SIDE`
+/// and the area is within `MAX_CELLS`.
 fn mirror_size(cols: u64, rows: u64) -> Option<(u16, u16)> {
     let side = |n: u64| u16::try_from(n).ok().filter(|n| (1..=MAX_SIDE).contains(n));
-    Some((side(cols)?, side(rows)?))
+    let (cols, rows) = (side(cols)?, side(rows)?);
+    (u32::from(cols) * u32::from(rows) <= MAX_CELLS).then_some((cols, rows))
 }
 
 /// Gives the mirror the server's default colors. Each theme replaces the one
@@ -1424,6 +1430,8 @@ mod tests {
         for (cols, rows, cell_w, cell_h) in [
             (max + 1, 2, 8, 16),
             (2, max + 1, 8, 16),
+            (2048, 1025, 8, 16),
+            (max, max, 8, 16),
             (65_535, 1, 8, 16),
             (65_537, 2, 8, 16),
             (2, 65_537, 8, 16),
@@ -1451,7 +1459,8 @@ mod tests {
             ghostty_vt::snapshot::encode(&t).unwrap().to_vec()
         };
         assert!(SIZE_OUT_OF_RANGE.contains(&MAX_SIDE.to_string()));
-        for (cols, rows) in [(MAX_SIDE + 1, 1), (1, MAX_SIDE + 1)] {
+        assert!(SIZE_OUT_OF_RANGE.contains(&MAX_CELLS.to_string()));
+        for (cols, rows) in [(MAX_SIDE + 1, 1), (1, MAX_SIDE + 1), (2048, 1025)] {
             let oversized = snapshot(cols, rows);
             for chunk_size in [1, 7, oversized.len()] {
                 let mut p = Pane::new(1).unwrap();
@@ -1465,7 +1474,7 @@ mod tests {
             }
         }
 
-        for (cols, rows) in [(MAX_SIDE, 1), (1, MAX_SIDE)] {
+        for (cols, rows) in [(MAX_SIDE, 1), (1, MAX_SIDE), (2048, 1024)] {
             let mut p = Pane::new(1).unwrap();
             for chunk in snapshot(cols, rows).chunks(7) {
                 p.feed(chunk);
