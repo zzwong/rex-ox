@@ -21,6 +21,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.actions.command(action, args.as_ref()).is_some_and(|cmd| chooses_ssh_agent(&cmd)) {
+            self.toast("Change SSH Agent from the palette or Settings.", true);
+            cx.notify();
+            return;
+        }
         let held_address = action == "pane.send_key" && is_held && self.addressed_key_held();
         if !self.main_stage_requires_address() && !held_address {
             return self.run_action_ordinary(action, args, origin, is_held, window, cx);
@@ -206,6 +211,14 @@ impl Workspace {
             self.command_in_with_intent(cmd, intent, window, cx);
         }
     }
+}
+
+/// Whether a command picks the agent socket that signs every SSH connection
+/// this client makes. A server's key binding or palette entry may open the
+/// picker, but only the user at the window chooses a value.
+fn chooses_ssh_agent(cmd: &Command) -> bool {
+    use crate::setting_actions::{SSH_AGENT, SSH_AGENT_SOCKET};
+    matches!(cmd, Command::Setting(SSH_AGENT | SSH_AGENT_SOCKET, Some(_)))
 }
 
 fn script_action<'a>(

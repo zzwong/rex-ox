@@ -1331,11 +1331,7 @@ mod tests {
     fn remote_settings_do_not_open_pickers_for_missing_arguments() {
         let scheme = "client.setting.interface.appearance.scheme";
         assert_eq!(shown_and_check(json!({"action": scheme})), run(Command::Setting(scheme, None), None));
-        for name in [
-            "client.setting.terminal.typography.font",
-            "client.setting.terminal.typography.size",
-            crate::setting_actions::SSH_AGENT,
-        ] {
+        for name in ["client.setting.terminal.typography.font", "client.setting.terminal.typography.size"] {
             for args in [Value::Null, json!({})] {
                 let Err(why) = shown_and_check(json!({"action": name, "args": args})) else {
                     panic!("{name} accepted omitted arguments");
@@ -1343,6 +1339,18 @@ mod tests {
                 assert_eq!(why.code, Code::Refused);
                 assert!(why.message.contains("“value”"), "{}", why.message);
             }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn remote_control_cannot_choose_the_ssh_agent() {
+        for (name, args) in [
+            (crate::setting_actions::SSH_AGENT_SOCKET, json!({"value": "/var/tmp/example.sock"})),
+            (crate::setting_actions::SSH_AGENT, json!({"value": "system"})),
+            (crate::setting_actions::SSH_AGENT, Value::Null),
+        ] {
+            let outcome = shown_and_check(json!({"action": name, "args": args}));
+            assert!(matches!(outcome, Err(Refusal { code: Code::Refused, .. })), "{name}: {outcome:?}");
         }
     }
 
