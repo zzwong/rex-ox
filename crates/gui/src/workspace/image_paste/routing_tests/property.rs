@@ -268,7 +268,18 @@ fn failed_paste_trace(app: &mut TestApp, seed: u64, hold_reply: bool, rng: &mut 
         peer.reply(&second, json!({"error": {"code": "fixture_refusal", "message": "fixture"}}));
     }
     let wait = if hold_reply { Duration::from_secs(17) } else { WAIT };
-    let report = peer.rt.block_on(async { tokio::time::timeout(wait, reports.recv()).await }).ok().flatten();
+    let report = peer.rt.block_on(async {
+        // The peer has received the write. Advance only the withheld reply's
+        // deadline so the late reply and recovery still use real socket time.
+        if hold_reply {
+            tokio::time::pause();
+        }
+        let result = tokio::time::timeout(wait, reports.recv()).await;
+        if hold_reply {
+            tokio::time::resume();
+        }
+        result.ok().flatten()
+    });
     check(
         SUITE,
         seed,
