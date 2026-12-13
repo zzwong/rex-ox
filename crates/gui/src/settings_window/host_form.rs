@@ -86,7 +86,10 @@ fn publish_confirmed_edit(
 ) -> Result<(), String> {
     let path = Settings::settings_path()
         .ok_or_else(|| "The host was saved on the server. Could not find the settings file.".to_owned())?;
-    let address = rex_core::hosts::pick_primary_endpoint(&host.endpoints).unwrap_or(address);
+    let address = rex_core::hosts::synced_endpoint(&edit.origin_address, &host.endpoints).unwrap_or(address);
+    // A reply that names the row This Computer would add a second row that reads
+    // as the local server, so the name the row already has stays.
+    let name = rex_core::hosts::synced_name(&host.label, &edit.original.name);
     let icon = host.icon.as_deref().and_then(HostIcon::parse).unwrap_or(icon);
     // The reply confirms one row. Other rows and the list hash belong to the latest list read.
     let mut home = cx
@@ -112,13 +115,13 @@ fn publish_confirmed_edit(
         // A list read or another window can commit a later version while the reply is in flight.
         let fields = (&row.name, &row.address, row.icon);
         let original = &edit.original;
-        if fields != (&original.name, &original.address, original.icon) && fields != (&host.label, &address, icon) {
+        if fields != (&original.name, &original.address, original.icon) && fields != (&name, &address, icon) {
             refresh = true;
         }
         if refresh {
             return Ok(());
         }
-        row.name = host.label.clone();
+        row.name = name.clone();
         row.address = address.clone();
         row.icon = icon;
         Ok(())
@@ -635,8 +638,8 @@ impl SettingsWindow {
                 }
                 None => {}
             }
-            if name.chars().count() > 64 {
-                self.host_error = Some("Host names can be at most 64 characters.".to_owned());
+            if let Err(error) = host_add::validate_shared_name(&name) {
+                self.host_error = Some(error);
                 cx.notify();
                 return;
             }
@@ -695,6 +698,7 @@ impl SettingsWindow {
                 "rex-gui",
                 preflight_label.as_deref(),
                 &request.guard,
+                &request.original.address,
                 &name,
                 &preflight_address,
                 Some(icon.key()),
@@ -1030,6 +1034,39 @@ mod host_edit_tests {
         );
     }
 
+    #[test]
+    fn a_confirmed_edit_cannot_rename_a_row_to_the_local_servers_name() {
+        const ORIGIN: &str = "home.example.test";
+        const ADDRESS: &str = "remote.example.test";
+        with_saved_remote(
+            module_path!(),
+            "a_confirmed_edit_cannot_rename_a_row_to_the_local_servers_name",
+            |settings, cx| {
+                let original = Settings::update_remote_hosts(&Settings::settings_path().unwrap(), |rows| {
+                    rows[0].home_key = Some(ORIGIN.into());
+                    Ok(())
+                })
+                .unwrap();
+                let (edit, form) = settings
+                    .update(cx, |sw, window, cx| {
+                        sw.sync_from_workspace(original, window, cx);
+                        sw.open_host_modal(Some("remote".into()), window, cx);
+                        (sw.host_edit_guard.clone().unwrap(), sw.host_discovery.form)
+                    })
+                    .unwrap();
+                let reply = parse_host_put_response(&json!({
+                    "host": {"id": "remote", "label": "This Computer\u{200b}", "endpoints": [ADDRESS]},
+                    "hash": "spoofed",
+                }))
+                .unwrap();
+                finish_shared_edit(settings, form, &edit, ADDRESS.into(), HostIcon::default(), Ok(reply), cx);
+                let saved = Settings::load();
+                assert_eq!(saved.remote_hosts[0].name, "Remote");
+                assert_eq!(saved.remote_hosts[0].address, ADDRESS);
+            },
+        );
+    }
+
     #[::core::prelude::v1::test]
     fn local_edit_survives_a_locked_settings_file() {
         with_saved_remote(module_path!(), "local_edit_survives_a_locked_settings_file", |settings, cx| {
@@ -1087,6 +1124,34 @@ mod host_edit_tests {
                     .unwrap();
             },
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn host_edit_reserves_the_local_name_on_shared_lists() {
+        with_saved_remote(module_path!(), "host_edit_reserves_the_local_name_on_shared_lists", |settings, cx| {
+            settings
+                .update(cx, |sw, window, cx| {
+                    let origin = "https://home.example.invalid";
+                    let host = rex_core::hosts::parse_server_host(&json!({
+                        "id": "remote", "label": "Remote", "endpoints": ["remote.example.test"]
+                    }))
+                    .unwrap();
+                    sw.data.remote_hosts[0].home_key = Some(origin.into());
+                    sw.home_sync.home_canonical = Some(origin.into());
+                    sw.home_sync
+                        .meta
+                        .insert("remote".into(), SyncedHostMeta::from_server_host(origin, origin, false, &host));
+                    sw.open_host_modal(Some("remote".into()), window, cx);
+                    sw.host_name_input.update(cx, |input, cx| input.set_value("This  Compu\u{200d}ter", window, cx));
+                    sw.save_host(Some("remote".into()), window, cx);
+                    assert_eq!(
+                        sw.host_error.as_deref(),
+                        Some("The local server uses the name This Computer. Enter a different name.")
+                    );
+                    assert!(!sw.host_saving);
+                })
+                .unwrap();
+        });
     }
 
     #[::core::prelude::v1::test]

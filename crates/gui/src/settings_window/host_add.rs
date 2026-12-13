@@ -2,7 +2,7 @@ use std::{collections::HashMap, path::Path, time::SystemTime};
 
 use gpui_kit::{App, Context, EntityId, Global, Window, WindowHandle};
 use rex_core::{
-    hosts::{self, HomeEndpointIssue, HomeResolution, HostListResponse, HostPutResponse, HostsError},
+    hosts::{self, HomeEndpointIssue, HomeResolution, HostListResponse, HostPutResponse, HostsError, ServerHost},
     server,
 };
 
@@ -116,10 +116,18 @@ fn route(draft: &Draft, settings: &Settings, home: &HomeSyncState, local_server:
     if !is_local && settings.is_host_paused(&endpoint) {
         return Ok(Route::Local(SAVED));
     }
-    if draft.name.chars().count() > 64 {
+    validate_shared_name(&draft.name)?;
+    Ok(Route::Home(HomeTarget { canonical: server::canonical_address(&endpoint), endpoint }))
+}
+
+pub(super) fn validate_shared_name(name: &str) -> Result<(), String> {
+    if hosts::is_this_computer_label(name) {
+        return Err("The local server uses the name This Computer. Enter a different name.".to_owned());
+    }
+    if name.chars().count() > 64 {
         return Err("Host names can be at most 64 characters.".to_owned());
     }
-    Ok(Route::Home(HomeTarget { canonical: server::canonical_address(&endpoint), endpoint }))
+    Ok(())
 }
 
 enum HomeReply {
@@ -250,6 +258,21 @@ pub(crate) fn broadcast(settings: Settings, home: Option<HomeSyncState>, cx: &mu
     }
 }
 
+/// The row a confirmed home save writes. The reply decides the address and
+/// icon, but not a name that would read as this computer's own row.
+fn saved_home_row(draft: &Draft, endpoint: &str, canonical: &str, host: &ServerHost) -> RemoteHost {
+    RemoteHost {
+        id: host.id.clone(),
+        name: hosts::synced_name(&host.label, &draft.name),
+        address: hosts::synced_endpoint(endpoint, &host.endpoints).unwrap_or_else(|| draft.address.clone()),
+        icon: host.icon.as_deref().and_then(HostIcon::parse).unwrap_or(draft.icon),
+        paused: false,
+        home_key: Some(canonical.to_owned()),
+        allow_script_questions: false,
+        script_questions_identity: None,
+    }
+}
+
 fn finish_home(
     path: &Path,
     draft: Draft,
@@ -262,16 +285,7 @@ fn finish_home(
     match reply {
         HomeReply::Saved(response) => {
             let host = response.host;
-            let row = RemoteHost {
-                id: host.id.clone(),
-                name: host.label.clone(),
-                address: hosts::pick_primary_endpoint(&host.endpoints).unwrap_or(draft.address),
-                icon: host.icon.as_deref().and_then(HostIcon::parse).unwrap_or(draft.icon),
-                paused: false,
-                home_key: Some(canonical.clone()),
-                allow_script_questions: false,
-                script_questions_identity: None,
-            };
+            let row = saved_home_row(&draft, endpoint, canonical, &host);
             let snapshot = Settings::update_remote_hosts(path, |rows| {
                 merge_saved(rows, row);
                 Ok(())
@@ -629,6 +643,44 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "synced");
         assert!(rows[0].paused);
+    }
+
+    #[test]
+    fn host_add_reserves_the_local_name_only_for_shared_lists() {
+        let local = "/var/tmp/lab.sock";
+        let settings = Settings::default();
+        let home = HomeSyncState { home_endpoint: Some(local.into()), ..Default::default() };
+        let name = Some("THIS\u{a0} Compu\u{200b}ter");
+        let shared = draft(name, "ssh://alpha.example.invalid").unwrap();
+        assert_eq!(
+            route(&shared, &settings, &home, local).err().as_deref(),
+            Some("The local server uses the name This Computer. Enter a different name.")
+        );
+        let socket = draft(name, "/var/tmp/alpha.sock").unwrap();
+        assert!(matches!(route(&socket, &settings, &home, local), Ok(Route::Local(_))));
+    }
+
+    #[test]
+    fn a_saved_reply_cannot_rename_a_row_to_the_local_servers_name() {
+        let reply = |label: &str| {
+            hosts::parse_server_host(&json!({
+                "id": "studio",
+                "label": label,
+                "endpoints": ["https://studio.example.test"],
+            }))
+            .unwrap()
+        };
+        let draft = draft(Some("Studio"), "ssh://studio.example.test").unwrap();
+        let row = saved_home_row(&draft, "https://home.example.test", "https://home.example.test", &reply("Renamed"));
+        assert_eq!(row.name, "Renamed");
+        let spoofed = saved_home_row(
+            &draft,
+            "https://home.example.test",
+            "https://home.example.test",
+            &reply("This Computer\u{200b}"),
+        );
+        assert_eq!(spoofed.name, "Studio");
+        assert_eq!(spoofed.address, "https://studio.example.test");
     }
 
     #[test]

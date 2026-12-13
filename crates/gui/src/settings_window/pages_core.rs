@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use rex_core::program::Program;
+use rex_core::{hosts::THIS_COMPUTER, program::Program};
 
 use super::{
     SettingsWindow,
@@ -275,8 +275,6 @@ pub(crate) fn current_face(settings: &Settings, faces: &[FontFaceInfo]) -> Optio
     let (weight, italic) = crate::typeset::base(settings).drawn();
     faces.iter().min_by_key(|face| (face.italic != italic, face.weight.abs_diff(weight))).cloned()
 }
-
-const THIS_COMPUTER: &str = "This Computer";
 
 fn quick_host_options(settings: &Settings) -> Vec<(QuickTerminalHost, String)> {
     use crate::workspace::attach_failure::{endpoint_host_label, safe_host_name};

@@ -11,6 +11,10 @@ use std::{
     time::Duration,
 };
 
+use icu_properties::{
+    CodePointMapData, CodePointSetData,
+    props::{DefaultIgnorableCodePoint, GeneralCategory},
+};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -236,6 +240,40 @@ pub fn pick_primary_endpoint(endpoints: &[String]) -> Option<String> {
     })
 }
 
+/// The endpoint a row from `origin_address`'s host list uses. A socket path
+/// names a server on whichever computer reads it, so only a server this
+/// computer reaches through a socket may list one. A server elsewhere could
+/// otherwise point a row at any socket here, including one another local
+/// user serves.
+pub fn synced_endpoint(origin_address: &str, endpoints: &[String]) -> Option<String> {
+    if server::is_local(origin_address) {
+        return pick_primary_endpoint(endpoints);
+    }
+    let elsewhere: Vec<String> = endpoints.iter().filter(|ep| !server::is_local(ep)).cloned().collect();
+    pick_primary_endpoint(&elsewhere)
+}
+
+/// The name the clients give the local server's own row. A listed host
+/// with this label would pass for it.
+pub const THIS_COMPUTER: &str = "This Computer";
+
+/// Whether a label would pass for this computer's own row.
+pub fn is_this_computer_label(label: &str) -> bool {
+    // Default ignorables include unassigned code points outside the format category.
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let visible: String =
+        label.chars().filter(|&c| !ignorable.contains(c) && category.get(c) != GeneralCategory::Format).collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ").eq_ignore_ascii_case(THIS_COMPUTER)
+}
+
+/// The name a row takes from a server reply. A reply that would name the row
+/// This Computer keeps the name the row already has, so a server can't add a
+/// second row that reads as this computer.
+pub fn synced_name(label: &str, keep: &str) -> String {
+    if is_this_computer_label(label) { keep.to_owned() } else { label.to_owned() }
+}
+
 fn non_empty_str(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
@@ -345,10 +383,10 @@ pub fn visible_host_records<'a>(
         if h.id.trim().is_empty() || h.label.trim().is_empty() || seen_ids.contains(&h.id) {
             continue;
         }
-        if local_labels.contains(&h.label.trim().to_ascii_lowercase()) {
+        if local_labels.contains(&h.label.trim().to_ascii_lowercase()) || is_this_computer_label(&h.label) {
             continue;
         }
-        let Some(primary_endpoint) = pick_primary_endpoint(&h.endpoints) else {
+        let Some(primary_endpoint) = synced_endpoint(origin_address, &h.endpoints) else {
             continue;
         };
         if !seen_addresses.insert(server::canonical_address(&primary_endpoint)) {
@@ -409,14 +447,14 @@ pub fn check_home_endpoint(address: &str) -> std::result::Result<(), HomeEndpoin
 }
 
 pub fn build_put_payload(
-    existing_raw: Option<&Value>,
+    existing: Option<(&Value, &str)>,
     id: Option<&str>,
     label: &str,
     primary_endpoint: &str,
     icon: Option<&str>,
     added_from: Option<&str>,
 ) -> Value {
-    let mut obj: Map<String, Value> = existing_raw.and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut obj: Map<String, Value> = existing.and_then(|(raw, _)| raw.as_object()).cloned().unwrap_or_default();
     obj.remove("source");
     obj.remove("updated_at");
     // Never forward desktop consent, even if a server includes it as an unknown field.
@@ -426,30 +464,30 @@ pub fn build_put_payload(
     obj.remove("script_questions_endpoint");
     obj.remove("script_questions_version");
 
-    // The form edits the endpoint the row shows, which pick_primary_endpoint
-    // chose and need not be the first; the others keep their places.
-    let primary = primary_endpoint.trim().to_owned();
-    let existing: Vec<String> = existing_raw
-        .and_then(|v| v.get("endpoints"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
-        })
-        .unwrap_or_default();
-    let shown = pick_primary_endpoint(&existing).and_then(|p| existing.iter().position(|e| *e == p)).unwrap_or(0);
-    let mut endpoints: Vec<Value> = Vec::with_capacity(existing.len().max(1));
-    for (i, ep) in existing.iter().enumerate() {
-        if i == shown {
-            endpoints.push(Value::String(primary.clone()));
-        } else if !server::same_server(ep, &primary) {
-            endpoints.push(Value::String(ep.clone()));
+    // The form may hide a socket or show a different address than a fresh
+    // lookup would pick. Preserve the raw array on a name or icon change.
+    let primary = primary_endpoint.trim();
+    if let Some((_, shown)) = existing {
+        if primary != shown
+            && let Some(entries) = obj.get_mut("endpoints").and_then(Value::as_array_mut)
+        {
+            // A promoted backup can precede the displayed slot. Only the
+            // replacement at that slot should survive under the new address.
+            let mut replaced = false;
+            entries.retain_mut(|entry| {
+                let Some(address) = entry.as_str() else { return true };
+                if !replaced && address.trim() == shown {
+                    *entry = Value::String(primary.to_owned());
+                    replaced = true;
+                    return true;
+                }
+                !server::same_server(address, primary)
+            });
         }
-    }
-    if existing.is_empty() {
-        endpoints.push(Value::String(primary));
+    } else {
+        obj.insert("endpoints".to_owned(), json!([primary]));
     }
     obj.insert("label".to_owned(), Value::String(label.trim().to_owned()));
-    obj.insert("endpoints".to_owned(), Value::Array(endpoints));
 
     if let Some(ic) = icon.map(str::trim).filter(|s| !s.is_empty()) {
         obj.insert("icon".to_owned(), Value::String(ic.to_owned()));
@@ -457,7 +495,7 @@ pub fn build_put_payload(
     if let Some(explicit_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
         obj.insert("id".to_owned(), Value::String(explicit_id.to_owned()));
     }
-    if existing_raw.is_none()
+    if existing.is_none()
         && let Some(from) = added_from.map(str::trim).filter(|s| !s.is_empty())
     {
         obj.insert("added_from".to_owned(), Value::String(from.to_owned()));
@@ -700,6 +738,7 @@ pub async fn prepare_host_edit(
     name: &str,
     label: Option<&str>,
     guard: &EditGuard,
+    shown: &str,
     desired_label: &str,
     primary_endpoint: &str,
     icon: Option<&str>,
@@ -725,7 +764,11 @@ pub async fn prepare_host_edit(
         return Ok(HostEditPreflight::Conflict { list: confirmed, reason, stale: true });
     }
     let current = confirmed.hosts.iter().find(|h| h.id == guard.id).expect("guard checked the host ID");
-    let payload = build_put_payload(Some(&current.raw), Some(&guard.id), trimmed_label, primary_endpoint, icon, None);
+    if !current.endpoints.iter().any(|ep| ep.trim() == shown) {
+        return Ok(HostEditPreflight::Conflict { list: confirmed, reason: HOST_LIST_CHANGED, stale: true });
+    }
+    let payload =
+        build_put_payload(Some((&current.raw, shown)), Some(&guard.id), trimmed_label, primary_endpoint, icon, None);
     Ok(HostEditPreflight::Ready { payload })
 }
 
@@ -872,7 +915,7 @@ mod tests {
             "nested": {"flag": true}
         });
         let out = build_put_payload(
-            Some(&existing),
+            Some((&existing, "https://old.ts.net")),
             Some("host:studio"),
             "New Studio",
             "https://new.ts.net",
@@ -1036,6 +1079,90 @@ mod tests {
     }
 
     #[test]
+    fn only_a_server_on_this_computer_lists_socket_hosts() {
+        let tmp = TempDir::new("socket-origin");
+        let sock = tmp.sock();
+        let studio_sock = tmp.0.join("studio.sock").to_string_lossy().into_owned();
+        for path in [&sock, &studio_sock] {
+            std::fs::write(path, "").unwrap();
+        }
+        let local = "/var/tmp/local.sock";
+        let hosts = vec![
+            host("lab", "Lab", &[&sock]),
+            host("studio", "Studio", &[&format!("unix://{studio_sock}"), "ssh://studio.example.test"]),
+        ];
+        let endpoints = |records: Vec<SyncedHostRecord>| {
+            records.into_iter().map(|r| (r.host.id, r.primary_endpoint)).collect::<Vec<_>>()
+        };
+
+        let home = "https://home.example.test";
+        let from_home = merge_server_host_lists(home, home, &hosts, Some((local, local, &[])));
+        assert_eq!(endpoints(from_home), [("studio".to_owned(), "ssh://studio.example.test".to_owned())]);
+        let ssh_home = "ssh://home.example.test";
+        let from_ssh_home = visible_host_records(ssh_home, ssh_home, false, &hosts, []);
+        assert_eq!(endpoints(from_ssh_home), [("studio".to_owned(), "ssh://studio.example.test".to_owned())]);
+
+        // This computer's own server, as the home or beside another one.
+        let socket_rows = [("lab".to_owned(), sock.clone()), ("studio".to_owned(), format!("unix://{studio_sock}"))];
+        assert_eq!(endpoints(merge_server_host_lists(local, local, &hosts, None)), socket_rows);
+        assert_eq!(endpoints(merge_server_host_lists(home, home, &[], Some((local, local, &hosts)))), socket_rows);
+    }
+
+    #[test]
+    fn a_listed_host_cannot_take_the_local_servers_name() {
+        let hosts = vec![
+            host("fake", "This Computer", &["ssh://lab.example.test"]),
+            host("fake-lower", " this computer ", &["ssh://lab2.example.test"]),
+            // Characters with no visible width, and a doubled space, read as the
+            // same name on screen.
+            host("fake-zero-width", "This Computer\u{200b}", &["ssh://lab4.example.test"]),
+            host("fake-double-space", "This  Computer", &["ssh://lab5.example.test"]),
+            host("fake-nbsp", "This\u{a0}Computer", &["ssh://lab6.example.test"]),
+            host("real", "This Computer Lab", &["ssh://lab3.example.test"]),
+        ];
+        for origin in ["https://home.example.test", "/var/tmp/local.sock"] {
+            let records = merge_server_host_lists(origin, origin, &hosts, None);
+            let ids: Vec<&str> = records.iter().map(|r| r.host.id.as_str()).collect();
+            assert_eq!(ids, ["real"], "{origin}");
+        }
+    }
+
+    #[test]
+    fn default_ignorables_cannot_disguise_the_local_name_on_lists_or_replies() {
+        let origin = "https://home.example.invalid";
+        for suffix in ['\u{2065}', '\u{fff0}'] {
+            let label = format!("{THIS_COMPUTER}{suffix}");
+            let hosts = [host("alpha", &label, &["ssh://alpha.example.invalid"])];
+            let rows = visible_host_records(origin, origin, false, &hosts, []);
+            assert!(rows.is_empty(), "{suffix:?}");
+            assert_eq!(synced_name(&label, "Lab Alpha"), "Lab Alpha", "{suffix:?}");
+        }
+    }
+
+    #[test]
+    fn host_labels_keep_visible_distinctions() {
+        let local = "/var/tmp/local.sock";
+        let home = "https://home.example.invalid";
+        let here = [host("a", "LabA", &["ssh://a.example.invalid"])];
+        let there = [
+            host("b", "Lab-A", &["ssh://b.example.invalid"]),
+            host("c", "This Computer!", &["ssh://c.example.invalid"]),
+            host("d", "This Computer★", &["ssh://d.example.invalid"]),
+            host("e", " labA ", &["ssh://e.example.invalid"]),
+            host("f", "Th\u{200d}is\u{a0}  COMPU\u{2060}TER", &["ssh://f.example.invalid"]),
+        ];
+        let rows = merge_server_host_lists(home, home, &there, Some((local, local, &here)));
+        assert_eq!(rows.iter().map(|row| row.host.id.as_str()).collect::<Vec<_>>(), ["b", "c", "d", "a"]);
+    }
+
+    #[test]
+    fn a_reply_cannot_rename_a_row_to_the_local_servers_name() {
+        assert_eq!(synced_name("This Computer\u{200b}", "Lab Alpha"), "Lab Alpha");
+        assert_eq!(synced_name(" this  computer ", "Lab Alpha"), "Lab Alpha");
+        assert_eq!(synced_name("This Computer Lab", "Lab Alpha"), "This Computer Lab");
+    }
+
+    #[test]
     fn null_hosts_and_endpoints_read_as_empty() {
         let empty = parse_host_list_response(&json!({"hosts": null, "hash": "h0"})).unwrap();
         assert!(empty.hosts.is_empty());
@@ -1071,12 +1198,28 @@ mod tests {
     }
 
     #[test]
+    fn promoting_a_backup_removes_only_other_copies_of_the_new_address() {
+        let shown = "ssh://alpha.example.invalid";
+        let new = "https://beta.example.invalid";
+        let alias = "wss://BETA.example.invalid:443/";
+        let socket = "/var/tmp/lab.sock";
+        let other = "ssh://gamma.example.invalid";
+        let endpoints = json!([socket, alias, other, shown, new, "  ssh://delta.example.invalid  "]);
+        let raw = json!({"endpoints": endpoints});
+        let edit = |address| build_put_payload(Some((&raw, shown)), Some("alpha"), "Lab Beta", address, None, None);
+        assert_eq!(edit(shown)["endpoints"], endpoints);
+        assert_eq!(edit(new)["endpoints"], json!([socket, other, new, "  ssh://delta.example.invalid  "]));
+    }
+
+    #[test]
     fn build_put_payload_replaces_the_shown_endpoint_in_place() {
         // The first endpoint is one this client can't parse, so the row shows the second.
         let existing = json!({"id": "h", "label": "H", "endpoints": ["quic://h", "https://h.ts.net", "ssh://h"]});
-        let out = build_put_payload(Some(&existing), Some("h"), "H", "https://h.ts.net", None, None);
+        let out =
+            build_put_payload(Some((&existing, "https://h.ts.net")), Some("h"), "H", "https://h.ts.net", None, None);
         assert_eq!(out["endpoints"], json!(["quic://h", "https://h.ts.net", "ssh://h"]));
-        let moved = build_put_payload(Some(&existing), Some("h"), "H", "https://new.ts.net", None, None);
+        let moved =
+            build_put_payload(Some((&existing, "https://h.ts.net")), Some("h"), "H", "https://new.ts.net", None, None);
         assert_eq!(moved["endpoints"], json!(["quic://h", "https://new.ts.net", "ssh://h"]));
     }
 
@@ -1270,7 +1413,7 @@ mod tests {
         assert_eq!(listed.hosts[0].raw["custom"], "keep");
 
         let put_payload = build_put_payload(
-            Some(&listed.hosts[0].raw),
+            Some((&listed.hosts[0].raw, "https://studio.ts.net")),
             Some("host:1"),
             "Studio Renamed",
             "https://studio.ts.net",
@@ -1314,6 +1457,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn host_edit_preserves_endpoints_hidden_by_sync() {
+        let tmp = TempDir::new("edit-slot");
+        let sock = tmp.sock();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let ssh = "ssh://alpha.example.invalid";
+        let backup = "https://backup.example.invalid";
+        let endpoints = json!([sock, ssh, backup]);
+        let wire = json!({"hash": "one", "hosts": [{"id": "alpha", "label": "Lab Alpha", "endpoints": endpoints}]});
+        let list = parse_host_list_response(&wire).unwrap();
+        let guard = EditGuard::from_list("alpha", &list).unwrap();
+        // Only the mock RPC uses the listener. The form came from a network list.
+        let shown = synced_endpoint("https://home.example.invalid", &list.hosts[0].endpoints).unwrap();
+        assert_eq!(shown, ssh);
+        let srv = serve_hosts(listener, wire, Arc::default());
+        let new = "ssh://new.example.invalid";
+        for (address, expected) in [(ssh, endpoints), (new, json!([sock, new, backup]))] {
+            let result = prepare_host_edit(
+                &sock,
+                "rex-gui",
+                None,
+                &guard,
+                &shown,
+                "Lab Beta",
+                address,
+                None,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+            let HostEditPreflight::Ready { payload } = result else { panic!("expected a prepared edit") };
+            assert_eq!(payload["endpoints"], expected);
+        }
+        srv.abort();
+    }
+
+    #[tokio::test]
     async fn put_checked_refuses_concurrent_edit_without_sending_put() {
         let tmp = TempDir::new("concurrent");
         let sock = tmp.sock();
@@ -1338,6 +1517,7 @@ mod tests {
                     "rex-gui",
                     None,
                     &guard,
+                    "https://studio.ts.net",
                     "Studio Local Edit",
                     "https://studio.ts.net",
                     None,
