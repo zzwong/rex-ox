@@ -638,8 +638,8 @@ impl SettingsWindow {
                 }
                 None => {}
             }
-            if name.chars().count() > 64 {
-                self.host_error = Some("Host names can be at most 64 characters.".to_owned());
+            if let Err(error) = host_add::validate_shared_name(&name) {
+                self.host_error = Some(error);
                 cx.notify();
                 return;
             }
@@ -1124,6 +1124,34 @@ mod host_edit_tests {
                     .unwrap();
             },
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn host_edit_reserves_the_local_name_on_shared_lists() {
+        with_saved_remote(module_path!(), "host_edit_reserves_the_local_name_on_shared_lists", |settings, cx| {
+            settings
+                .update(cx, |sw, window, cx| {
+                    let origin = "https://home.example.invalid";
+                    let host = rex_core::hosts::parse_server_host(&json!({
+                        "id": "remote", "label": "Remote", "endpoints": ["remote.example.test"]
+                    }))
+                    .unwrap();
+                    sw.data.remote_hosts[0].home_key = Some(origin.into());
+                    sw.home_sync.home_canonical = Some(origin.into());
+                    sw.home_sync
+                        .meta
+                        .insert("remote".into(), SyncedHostMeta::from_server_host(origin, origin, false, &host));
+                    sw.open_host_modal(Some("remote".into()), window, cx);
+                    sw.host_name_input.update(cx, |input, cx| input.set_value("This  Compu\u{200d}ter", window, cx));
+                    sw.save_host(Some("remote".into()), window, cx);
+                    assert_eq!(
+                        sw.host_error.as_deref(),
+                        Some("This Computer is reserved for the local server. Enter a different name.")
+                    );
+                    assert!(!sw.host_saving);
+                })
+                .unwrap();
+        });
     }
 
     #[::core::prelude::v1::test]

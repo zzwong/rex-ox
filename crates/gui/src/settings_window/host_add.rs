@@ -116,10 +116,18 @@ fn route(draft: &Draft, settings: &Settings, home: &HomeSyncState, local_server:
     if !is_local && settings.is_host_paused(&endpoint) {
         return Ok(Route::Local(SAVED));
     }
-    if draft.name.chars().count() > 64 {
+    validate_shared_name(&draft.name)?;
+    Ok(Route::Home(HomeTarget { canonical: server::canonical_address(&endpoint), endpoint }))
+}
+
+pub(super) fn validate_shared_name(name: &str) -> Result<(), String> {
+    if hosts::is_this_computer_label(name) {
+        return Err("This Computer is reserved for the local server. Enter a different name.".to_owned());
+    }
+    if name.chars().count() > 64 {
         return Err("Host names can be at most 64 characters.".to_owned());
     }
-    Ok(Route::Home(HomeTarget { canonical: server::canonical_address(&endpoint), endpoint }))
+    Ok(())
 }
 
 enum HomeReply {
@@ -635,6 +643,21 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "synced");
         assert!(rows[0].paused);
+    }
+
+    #[test]
+    fn host_add_reserves_the_local_name_only_for_shared_lists() {
+        let local = "/var/tmp/lab.sock";
+        let settings = Settings::default();
+        let home = HomeSyncState { home_endpoint: Some(local.into()), ..Default::default() };
+        let name = Some("THIS\u{a0} Compu\u{200b}ter");
+        let shared = draft(name, "ssh://alpha.example.invalid").unwrap();
+        assert_eq!(
+            route(&shared, &settings, &home, local).err().as_deref(),
+            Some("This Computer is reserved for the local server. Enter a different name.")
+        );
+        let socket = draft(name, "/var/tmp/alpha.sock").unwrap();
+        assert!(matches!(route(&socket, &settings, &home, local), Ok(Route::Local(_))));
     }
 
     #[test]
