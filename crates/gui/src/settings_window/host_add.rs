@@ -265,7 +265,7 @@ fn finish_home(
             let row = RemoteHost {
                 id: host.id.clone(),
                 name: host.label.clone(),
-                address: hosts::pick_primary_endpoint(&host.endpoints).unwrap_or(draft.address),
+                address: hosts::synced_endpoint(endpoint, &host.endpoints).unwrap_or(draft.address),
                 icon: host.icon.as_deref().and_then(HostIcon::parse).unwrap_or(draft.icon),
                 paused: false,
                 home_key: Some(canonical.clone()),

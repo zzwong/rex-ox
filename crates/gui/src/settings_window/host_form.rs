@@ -86,7 +86,7 @@ fn publish_confirmed_edit(
 ) -> Result<(), String> {
     let path = Settings::settings_path()
         .ok_or_else(|| "The host was saved on the server. Could not find the settings file.".to_owned())?;
-    let address = rex_core::hosts::pick_primary_endpoint(&host.endpoints).unwrap_or(address);
+    let address = rex_core::hosts::synced_endpoint(&edit.origin_address, &host.endpoints).unwrap_or(address);
     let icon = host.icon.as_deref().and_then(HostIcon::parse).unwrap_or(icon);
     // The reply confirms one row. Other rows and the list hash belong to the latest list read.
     let mut home = cx

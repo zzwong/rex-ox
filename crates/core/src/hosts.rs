@@ -236,6 +236,23 @@ pub fn pick_primary_endpoint(endpoints: &[String]) -> Option<String> {
     })
 }
 
+/// The endpoint a row from `origin_address`'s host list uses. A socket path
+/// names a server on whichever computer reads it, so only a server this
+/// computer reaches through a socket may list one. A server elsewhere could
+/// otherwise point a row at any socket here, including one another local
+/// user serves.
+pub fn synced_endpoint(origin_address: &str, endpoints: &[String]) -> Option<String> {
+    if server::is_local(origin_address) {
+        return pick_primary_endpoint(endpoints);
+    }
+    let elsewhere: Vec<String> = endpoints.iter().filter(|ep| !server::is_local(ep)).cloned().collect();
+    pick_primary_endpoint(&elsewhere)
+}
+
+/// The name the clients give the local server's own row. A listed host
+/// with this label would pass for it.
+pub const THIS_COMPUTER: &str = "This Computer";
+
 fn non_empty_str(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
@@ -345,10 +362,11 @@ pub fn visible_host_records<'a>(
         if h.id.trim().is_empty() || h.label.trim().is_empty() || seen_ids.contains(&h.id) {
             continue;
         }
-        if local_labels.contains(&h.label.trim().to_ascii_lowercase()) {
+        let label = h.label.trim().to_ascii_lowercase();
+        if local_labels.contains(&label) || label == THIS_COMPUTER.to_ascii_lowercase() {
             continue;
         }
-        let Some(primary_endpoint) = pick_primary_endpoint(&h.endpoints) else {
+        let Some(primary_endpoint) = synced_endpoint(origin_address, &h.endpoints) else {
             continue;
         };
         if !seen_addresses.insert(server::canonical_address(&primary_endpoint)) {
@@ -1032,6 +1050,50 @@ mod tests {
             updated_at: None,
             source: None,
             raw: json!({"id": id}),
+        }
+    }
+
+    #[test]
+    fn only_a_server_on_this_computer_lists_socket_hosts() {
+        let tmp = TempDir::new("socket-origin");
+        let sock = tmp.sock();
+        let studio_sock = tmp.0.join("studio.sock").to_string_lossy().into_owned();
+        for path in [&sock, &studio_sock] {
+            std::fs::write(path, "").unwrap();
+        }
+        let local = "/var/tmp/local.sock";
+        let hosts = vec![
+            host("lab", "Lab", &[&sock]),
+            host("studio", "Studio", &[&format!("unix://{studio_sock}"), "ssh://studio.example.test"]),
+        ];
+        let endpoints = |records: Vec<SyncedHostRecord>| {
+            records.into_iter().map(|r| (r.host.id, r.primary_endpoint)).collect::<Vec<_>>()
+        };
+
+        let home = "https://home.example.test";
+        let from_home = merge_server_host_lists(home, home, &hosts, Some((local, local, &[])));
+        assert_eq!(endpoints(from_home), [("studio".to_owned(), "ssh://studio.example.test".to_owned())]);
+        let ssh_home = "ssh://home.example.test";
+        let from_ssh_home = visible_host_records(ssh_home, ssh_home, false, &hosts, []);
+        assert_eq!(endpoints(from_ssh_home).len(), 1);
+
+        // This computer's own server, as the home or beside another one.
+        let socket_rows = [("lab".to_owned(), sock.clone()), ("studio".to_owned(), format!("unix://{studio_sock}"))];
+        assert_eq!(endpoints(merge_server_host_lists(local, local, &hosts, None)), socket_rows);
+        assert_eq!(endpoints(merge_server_host_lists(home, home, &[], Some((local, local, &hosts)))), socket_rows);
+    }
+
+    #[test]
+    fn a_listed_host_cannot_take_the_local_servers_name() {
+        let hosts = vec![
+            host("fake", "This Computer", &["ssh://lab.example.test"]),
+            host("fake-lower", " this computer ", &["ssh://lab2.example.test"]),
+            host("real", "This Computer Lab", &["ssh://lab3.example.test"]),
+        ];
+        for origin in ["https://home.example.test", "/var/tmp/local.sock"] {
+            let records = merge_server_host_lists(origin, origin, &hosts, None);
+            let ids: Vec<&str> = records.iter().map(|r| r.host.id.as_str()).collect();
+            assert_eq!(ids, ["real"], "{origin}");
         }
     }
 
