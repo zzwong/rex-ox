@@ -189,7 +189,15 @@ pub(super) fn completion(dir: &Path) -> io::Result<u64> {
 /// Reads the profile's state under the release-listing lock, importing an
 /// older client's timestamp and saving any repair.
 pub(super) fn load(dir: &Path, now: u64) -> io::Result<State> {
-    // Save a repair or an import at once, so the next load keeps its deadline.
+    let (state, changed) = validated(dir, now)?;
+    if changed {
+        save(dir, &state)?;
+    }
+    Ok(state)
+}
+
+/// A manual check can still honor a deadline when it cannot persist a repair.
+pub(super) fn validated(dir: &Path, now: u64) -> io::Result<(State, bool)> {
     let (mut state, mut changed) = match read(&dir.join(FILE))? {
         Some(text) => {
             serde_json::from_str::<State>(&text).map_or_else(|_| (State::unreadable(now), true), |s| (s, false))
@@ -200,10 +208,7 @@ pub(super) fn load(dir: &Path, now: u64) -> io::Result<State> {
         },
     };
     changed |= state.sanitize(now);
-    if changed {
-        save(dir, &state)?;
-    }
-    Ok(state)
+    Ok((state, changed))
 }
 
 fn read(path: &Path) -> io::Result<Option<String>> {

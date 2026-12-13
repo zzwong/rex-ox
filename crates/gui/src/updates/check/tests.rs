@@ -126,6 +126,31 @@ fn concurrent_manual_checks_in_one_process_make_one_request() {
 }
 
 #[test]
+fn a_readable_deadline_survives_a_failed_repair_write() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !private_profile("a_readable_deadline_survives_a_failed_repair_write") {
+        return;
+    }
+    let dir = last_session::state_dir().unwrap();
+    drop(lock().unwrap());
+    let refusal = Err(listing::Error::Limited(Some(latest::INTERVAL * 2)));
+    let state = latest::State::default().record(&refusal, NOW + 60_000, Duration::ZERO);
+    latest::save(&dir, &state).unwrap();
+    let permissions = std::fs::metadata(&dir).unwrap().permissions();
+    let asked = AtomicUsize::new(0);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let automatic = latest::load(&dir, NOW);
+    let result = rt.block_on(manual_with_clock(RUNNING, lock, ask(&asked, Ok(release(RUNNING))), || NOW));
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    assert_eq!(automatic.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(matches!(result, Outcome::Limited { .. }));
+    assert!(result.message().ends_with("Try again in 48 hours."));
+}
+
+#[test]
 fn a_waiter_shares_a_new_failure_across_a_clock_correction() {
     if !private_profile("a_waiter_shares_a_new_failure_across_a_clock_correction") {
         return;

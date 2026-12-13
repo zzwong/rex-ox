@@ -155,9 +155,12 @@ async fn manual_with_clock(
     let Some(_lock) = shared(lock).await else {
         return outcome(running, request.await, OFFER_LIFETIME);
     };
-    let Ok(state) = latest::load(&dir, now()) else {
+    let Ok((state, changed)) = latest::validated(&dir, now()) else {
         return outcome(running, request.await, OFFER_LIFETIME);
     };
+    if changed {
+        let _ = latest::save(&dir, &state);
+    }
     if let Some(wait) = state.retry(now()) {
         return Outcome::Limited { until: Instant::now() + wait };
     }
