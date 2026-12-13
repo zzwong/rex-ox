@@ -253,29 +253,22 @@ pub fn synced_endpoint(origin_address: &str, endpoints: &[String]) -> Option<Str
 /// with this label would pass for it.
 pub const THIS_COMPUTER: &str = "This Computer";
 
-/// How labels are compared before a row is shown: case-folded, with runs of
-/// space collapsed and anything that is neither a letter, digit nor space
-/// dropped. A label that differs only in characters with no visible width, or
-/// in extra spaces, still reads as the name it copies.
-fn label_key(label: &str) -> String {
-    let mut key = String::with_capacity(label.len());
-    for c in label.trim().chars() {
-        if c.is_whitespace() {
-            if !key.is_empty() && !key.ends_with(' ') {
-                key.push(' ');
-            }
-        } else if c.is_alphanumeric() {
-            key.push(c.to_ascii_lowercase());
-        }
-    }
-    let end = key.trim_end().len();
-    key.truncate(end);
-    key
+// Unicode format controls (Cf), combining grapheme joiner and variation
+// selectors can leave the reserved name looking unchanged. Keep punctuation
+// and symbols, including those outside ASCII.
+fn label_control(c: char) -> bool {
+    matches!(c as u32,
+        0xad | 0x34f | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 |
+        0x180b..=0x180f | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f |
+        0xfe00..=0xfe0f | 0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f |
+        0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f | 0xe0100..=0xe01ef
+    )
 }
 
 /// Whether a label would pass for this computer's own row.
-fn is_this_computer_label(label: &str) -> bool {
-    label_key(label) == label_key(THIS_COMPUTER)
+pub fn is_this_computer_label(label: &str) -> bool {
+    let visible: String = label.chars().filter(|&c| !label_control(c)).collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ").eq_ignore_ascii_case(THIS_COMPUTER)
 }
 
 /// The name a row takes from a server reply. A reply that would name the row
@@ -385,18 +378,16 @@ pub fn visible_host_records<'a>(
     let mut local_labels = HashSet::new();
     let mut seen_ids = HashSet::new();
     let mut seen_addresses = HashSet::new();
-    let this_computer = label_key(THIS_COMPUTER);
     for (id, label, address) in local_rows {
         seen_ids.insert(id.to_owned());
-        local_labels.insert(label_key(label));
+        local_labels.insert(label.trim().to_ascii_lowercase());
         seen_addresses.insert(server::canonical_address(address));
     }
     for h in hosts {
         if h.id.trim().is_empty() || h.label.trim().is_empty() || seen_ids.contains(&h.id) {
             continue;
         }
-        let label = label_key(&h.label);
-        if local_labels.contains(&label) || label == this_computer {
+        if local_labels.contains(&h.label.trim().to_ascii_lowercase()) || is_this_computer_label(&h.label) {
             continue;
         }
         let Some(primary_endpoint) = synced_endpoint(origin_address, &h.endpoints) else {
@@ -1130,6 +1121,22 @@ mod tests {
             let ids: Vec<&str> = records.iter().map(|r| r.host.id.as_str()).collect();
             assert_eq!(ids, ["real"], "{origin}");
         }
+    }
+
+    #[test]
+    fn host_labels_keep_visible_distinctions() {
+        let local = "/var/tmp/local.sock";
+        let home = "https://home.example.invalid";
+        let here = [host("a", "LabA", &["ssh://a.example.invalid"])];
+        let there = [
+            host("b", "Lab-A", &["ssh://b.example.invalid"]),
+            host("c", "This Computer!", &["ssh://c.example.invalid"]),
+            host("d", "This Computer★", &["ssh://d.example.invalid"]),
+            host("e", " labA ", &["ssh://e.example.invalid"]),
+            host("f", "Th\u{200d}is\u{a0}  COMPU\u{2060}TER", &["ssh://f.example.invalid"]),
+        ];
+        let rows = merge_server_host_lists(home, home, &there, Some((local, local, &here)));
+        assert_eq!(rows.iter().map(|row| row.host.id.as_str()).collect::<Vec<_>>(), ["b", "c", "d", "a"]);
     }
 
     #[test]
