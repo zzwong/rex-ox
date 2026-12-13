@@ -1398,12 +1398,16 @@ that the route is encrypted. The check reads only the address. For example,
 it skips other networks that use `100.64.0.0/10` and marks short tailnet
 names such as `http://lab-alpha:7297`.
 
-The first time a workspace attaches to a marked address or uses a bare
-host's plain HTTP fallback, `rex-gui` shows a notice. You can keep working
-without dismissing it. The app remembers each canonical address across
-launches. For example, `ws://lab-alpha` and `http://lab-alpha:80` share a
-notice. If the app cannot save the address, the notice can appear again in
-another process or on the next launch.
+On first attachment to a marked address or a bare host’s plain HTTP
+fallback, `rex-gui` schedules a notice. You can keep working without
+confirming it. If you close the window or switch hosts before delivery,
+another attached window for that address can show the notice. If none
+remains, the app can try again on a later attachment.
+
+A successful settings save remembers the canonical address across launches.
+For example, `ws://lab-alpha` and `http://lab-alpha:80` share a notice. If
+the app cannot save the address, the notice can appear again in another
+process or on the next launch.
 
 An `ssh://` host needs no network listener for Rex: the system `ssh`
 forwards a private local socket to the server's socket on the host. It uses
