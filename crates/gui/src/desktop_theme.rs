@@ -12,7 +12,7 @@ use std::{
 
 use gpui_kit::{App, Global};
 use notify::{
-    Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher,
     event::{AccessKind, AccessMode},
 };
 use tokio::sync::watch;
@@ -260,19 +260,25 @@ impl WatchSet {
 
     fn install(&self, wake: Arc<Wake>) -> notify::Result<RecommendedWatcher> {
         let paths = self.paths.clone();
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| match event {
-            Ok(event) if event.need_rescan() => wake.event(true),
-            Ok(event) => {
-                let relevant = match event.kind {
-                    EventKind::Access(access) => access == AccessKind::Close(AccessMode::Write),
-                    _ => true,
-                };
-                if relevant && event.paths.iter().any(|p| paths.contains(p)) {
-                    wake.event(false);
+        // Parent watches can cover busy directories. Don't wake on opens
+        // when only writes and changes to the path can affect the palette.
+        let config = notify::Config::default().with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
+        let mut watcher = RecommendedWatcher::new(
+            move |event: notify::Result<Event>| match event {
+                Ok(event) if event.need_rescan() => wake.event(true),
+                Ok(event) => {
+                    let relevant = match event.kind {
+                        EventKind::Access(access) => access == AccessKind::Close(AccessMode::Write),
+                        _ => true,
+                    };
+                    if relevant && event.paths.iter().any(|p| paths.contains(p)) {
+                        wake.event(false);
+                    }
                 }
-            }
-            Err(_) => wake.event(true),
-        })?;
+                Err(_) => wake.event(true),
+            },
+            config,
+        )?;
         for dir in self.dirs.keys() {
             watcher.watch(dir, RecursiveMode::NonRecursive)?;
         }

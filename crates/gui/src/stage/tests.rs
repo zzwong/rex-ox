@@ -217,6 +217,72 @@ pub(super) fn test_metrics(cell_w: f32, line_h: f32) -> Metrics {
 }
 
 #[::core::prelude::v1::test]
+fn blink_deadlines_follow_the_painted_cursor() {
+    use crate::workspace::tests::{
+        feed_test_terminal, replace_test_terminal_stream, show_test_snapshot, test_terminal_snapshot,
+        with_test_clipboard_workspace,
+    };
+    use gpui_kit::AppContext;
+
+    with_test_clipboard_workspace(module_path!(), "blink_deadlines_follow_the_painted_cursor", |workspace, app| {
+        app.run_until_parked();
+        app.update(|cx| {
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.resize(size(px(960.), px(600.)));
+                window.bounds_changed(cx);
+                assert!(window.is_window_active() && window.is_visible());
+            })
+            .unwrap();
+            let draw = |cx: &mut gpui_kit::App| {
+                cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                workspace.read(cx).unwrap().surface.cursor_blink_timer.is_some()
+            };
+            workspace
+                .update(cx, |ws, _, _| {
+                    show_test_snapshot(
+                        ws,
+                        serde_json::json!({"active_window_id":"w", "windows":[{
+                            "window_id":"w", "focused_block_id":"b1", "layers":[{"layer_id":"base", "kind":"tiled",
+                                "layout":{"block_id":"b1", "flavor":"com.superlogical.terminal.shell"}}]
+                        }]}),
+                    );
+                    replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(20, 3, b"prompt"));
+                    ws.motion = crate::motion::Style::Snappy;
+                    ws.settings.cursor_trail = false;
+                })
+                .unwrap();
+            let armed = draw(cx);
+            let ws = workspace.read(cx).unwrap();
+            assert!(ws.surface.painted_grids.contains_key("b1"));
+            assert!(ws.terminals.get("b1").unwrap().frame.cursor.is_some());
+            assert!(armed, "visible cursor");
+            let old_generation = workspace.read(cx).unwrap().surface.cursor_blink_gen;
+            workspace
+                .update(cx, |ws, _, _| {
+                    feed_test_terminal(ws, "b1", b"next");
+                })
+                .unwrap();
+            assert!(draw(cx), "movement without a trail still arms the next flip");
+            workspace
+                .update(cx, |ws, _, _| {
+                    let at = ws.surface.cursor_blink_timer.as_ref().unwrap().0;
+                    assert_ne!(ws.surface.cursor_blink_gen, old_generation, "movement resets the phase");
+                    assert!(!ws.take_cursor_blink(old_generation, at), "a superseded wake cannot request a frame");
+                    ws.reset_cursor_blink_at(Instant::now());
+                    assert!(ws.surface.cursor_blink_timer.is_none());
+                    feed_test_terminal(ws, "b1", b"\x1b[?25l");
+                })
+                .unwrap();
+            assert!(!draw(cx));
+            workspace.update(cx, |ws, _, _| feed_test_terminal(ws, "b1", b"\x1b[?25h")).unwrap();
+            assert!(draw(cx));
+            workspace.update(cx, |ws, _, _| ws.motion = crate::motion::Style::Off).unwrap();
+            assert!(!draw(cx));
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn cursor_shape_and_blink_timing() {
     use std::time::Duration;
 

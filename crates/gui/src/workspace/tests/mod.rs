@@ -1633,7 +1633,7 @@ fn with_test_workspace_then_at<F: FnOnce(&mut App)>(
         });
     } else if test_workspace_child(module, name, |_, _| {}) {
         let endpoint = endpoint.to_owned();
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         Application::with_platform(gpui_linux::linux_platform(WindowingModes::HEADLESS))
             .with_assets(crate::icons::AppIcons)
             .with_windowing(WindowingRequest::Headless)
@@ -1682,7 +1682,7 @@ pub(crate) fn with_test_clipboard_workspace_configured_at(
     if !test_workspace_child(module, name, configure_child) {
         return;
     }
-    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     // The Linux headless backend has no clipboard.
     let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
     let mut app =
@@ -1700,7 +1700,7 @@ pub(crate) fn with_test_native_input_workspace(
     if !test_workspace_child(module, name, |_, _| {}) {
         return;
     }
-    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
     let app = gpui_kit::TestAppContext::build_with_text_system(
         gpui_kit::TestDispatcher::new(0),

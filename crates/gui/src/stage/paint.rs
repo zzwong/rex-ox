@@ -196,6 +196,7 @@ impl Workspace {
         now: Instant,
         moving: &mut bool,
         hint_pointer: Option<Point<Pixels>>,
+        blink_due: &mut Option<Instant>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -274,23 +275,6 @@ impl Workspace {
         } else {
             None
         };
-        let (cursor_visible, blink_delay) = match self.terminals.get(block) {
-            _ if preedit.is_some() => (false, None),
-            Some(t)
-                if t.pane.ready()
-                    && is_focus
-                    && window.is_window_active()
-                    && self.surface.copy.is_none()
-                    && shown_cursor.is_some() =>
-            {
-                cursor_blink_state(
-                    self.settings.blink_speed.half_period(self.settings.blink_interval_ms),
-                    now.saturating_duration_since(self.surface.cursor_blink_at),
-                    style,
-                )
-            }
-            _ => (true, None),
-        };
         match self
             .terminals
             .get(block)
@@ -347,6 +331,29 @@ impl Workspace {
                 let shifted = grid.filter(|grid| grid.fraction > 0.0);
                 let row_origin = shifted.map_or(origin, GridView::translated_origin);
                 window.with_content_mask(shifted.map(|grid| ContentMask { bounds: grid.clip }), |window| {
+                    let mut cursor_visible = preedit.is_none();
+                    if cursor_visible
+                        && is_focus
+                        && self.surface.copy.is_none()
+                        && window.is_window_active()
+                        && window.is_visible()
+                        && let Some(cursor) = shown_cursor
+                    {
+                        let cell = Bounds {
+                            origin: row_origin
+                                + point(m.cell_w * f32::from(cursor.col), m.line_h * f32::from(cursor.row)),
+                            size: size(m.cell_w * if cursor.wide { 2.0 } else { 1.0 }, m.line_h),
+                        };
+                        if window.content_mask().bounds.intersects(&cell) {
+                            let (visible, delay) = cursor_blink_state(
+                                self.settings.blink_speed.half_period(self.settings.blink_interval_ms),
+                                now.saturating_duration_since(self.surface.cursor_blink_at),
+                                style,
+                            );
+                            cursor_visible = visible;
+                            *blink_due = delay.map(|delay| now + delay);
+                        }
+                    }
                     paint_term(
                         preview.unwrap_or(t),
                         self.surface.images.get(block).filter(|_| preview.is_none()),
@@ -392,24 +399,6 @@ impl Workspace {
                 *moving |= interactive;
             }
         });
-        if let Some(delay) = blink_delay {
-            let blink_gen = self.surface.cursor_blink_gen;
-            if self.surface.cursor_blink_armed != Some(blink_gen) {
-                self.surface.cursor_blink_armed = Some(blink_gen);
-                let key = self.surface.key;
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(delay).await;
-                    let _ = key.update(&this, cx, |ws, cx| {
-                        if ws.surface.cursor_blink_gen == blink_gen && ws.surface.cursor_blink_armed == Some(blink_gen)
-                        {
-                            ws.surface.cursor_blink_armed = None;
-                            ws.redraw_entered_stage(cx);
-                        }
-                    });
-                })
-                .detach();
-            }
-        }
         *moving |= self.paint_progress(block, r, top_inset, origin.y, decor.progress, now, window);
         let header_veil = fade.header_veil();
         let artwork = if tiled {
@@ -519,7 +508,10 @@ impl Workspace {
     ) {
         let StageFrame { hits, now, mut moving, pointer, .. } = frame;
         let style = self.motion;
-        let Some(m) = self.surface.metrics.clone() else { return };
+        let Some(m) = self.surface.metrics.clone() else {
+            self.surface.cursor_blink_timer = None;
+            return;
+        };
         let glyph_tiles = gpui_linux::glyph_atlas_paint_scope();
         let theme = self.theme.clone();
         let interface = self.base_interface_theme();
@@ -646,6 +638,9 @@ impl Workspace {
             }
         }
 
+        // Movement resets the phase before we sample it, even without a trail animation.
+        self.update_trail(drawn, &m, focused.as_deref(), now);
+        let mut blink_due = None;
         let mut paint_tile = |ws: &mut Workspace, block: &str, r, window: &mut Window, cx: &mut Context<Self>| {
             ws.paint_pane(
                 block,
@@ -663,6 +658,7 @@ impl Workspace {
                 now,
                 &mut moving,
                 hint_pointer,
+                &mut blink_due,
                 window,
                 cx,
             );
@@ -757,6 +753,7 @@ impl Workspace {
                         now,
                         &mut moving,
                         hint_pointer,
+                        &mut blink_due,
                         window,
                         cx,
                     );
@@ -792,7 +789,8 @@ impl Workspace {
             }
         }
 
-        moving |= self.paint_trail(drawn, &m, now, window);
+        self.schedule_cursor_blink(blink_due, window, cx);
+        moving |= self.paint_trail(focused.as_deref(), now, window);
 
         if interactive && let Some(shine) = &self.shine {
             let t = now.duration_since(shine.start).as_secs_f32() / SHINE.as_secs_f32();
@@ -1039,37 +1037,21 @@ impl Workspace {
         }
     }
 
-    /// Starts a smear when the focused cursor moves, and draws it: a shape
-    /// tapering from a point where the cursor was to the full cell where it
-    /// is, fading as it shrinks into the cursor.
-    fn paint_trail(
-        &mut self,
-        drawn: &[(String, Bounds<Pixels>)],
-        m: &Metrics,
-        now: Instant,
-        window: &mut Window,
-    ) -> bool {
-        let focused = self
-            .stage_paint_focus(window)
-            .filter(|block| self.surface.placement.bounds_of(block).is_some())
-            .map(str::to_owned);
-        if focused
-            .as_ref()
-            .is_some_and(|b| self.surface.painted_grids.get(b).is_some_and(|g| g.fraction > 0.0 || g.projected))
-        {
+    fn update_trail(&mut self, drawn: &[(String, Bounds<Pixels>)], m: &Metrics, focused: Option<&str>, now: Instant) {
+        if focused.is_some_and(|b| self.surface.painted_grids.get(b).is_some_and(|g| g.fraction > 0.0 || g.projected)) {
             // Moving the view is not cursor motion, and neither is text
             // reflowing around it.
             self.surface.cursor_at = None;
             self.surface.trail = None;
-            return false;
+            return;
         }
-        let here = focused.as_ref().and_then(|b| {
+        let here = focused.and_then(|b| {
             let (_, r) = drawn.iter().find(|(d, _)| d == b)?;
             let c = self.terminals.get(b)?.frame.cursor?;
             let top_inset = self.pane_inset(b, *r);
             let o = text_origin(m, *r, top_inset, self.settings.terminal_anchoring);
             let at = o + point(m.cell_w * f32::from(c.col), m.line_h * f32::from(c.row));
-            Some((b.clone(), (c.col, c.row), Bounds { origin: at, size: size(m.cell_w, m.line_h) }))
+            Some((b.to_owned(), (c.col, c.row), Bounds { origin: at, size: size(m.cell_w, m.line_h) }))
         });
         let moved = matches!(
             (&here, &self.surface.cursor_at),
@@ -1089,6 +1071,10 @@ impl Workspace {
         if moved {
             self.reset_cursor_blink_at(now);
         }
+    }
+
+    /// The smear tapers from the old position to the full cell at the new one.
+    fn paint_trail(&mut self, focused: Option<&str>, now: Instant, window: &mut Window) -> bool {
         let Some(trail) = &self.surface.trail else { return false };
         let t = now.duration_since(trail.start).as_secs_f32() / TRAIL.as_secs_f32();
         if t >= 1.0 {
@@ -1115,7 +1101,7 @@ impl Workspace {
         path.line_to(head - point(px(nx * w), px(ny * w)));
         path.close();
         if let Ok(path) = path.build() {
-            let c = self.terminals.get(focused.as_deref().unwrap_or_default()).and_then(|t| t.frame.cursor?.color);
+            let c = focused.and_then(|b| self.terminals.get(b)?.frame.cursor?.color);
             window.paint_path(path, alpha(c.unwrap_or(self.theme.cursor), 0.45 * (1.0 - e)));
         }
         true

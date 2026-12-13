@@ -12,7 +12,7 @@ type Handle = WindowHandle<Workspace>;
 fn fixture(name: &str, test: impl FnOnce(Handle, &mut TestApp)) {
     with_test_clipboard_workspace(module_path!(), name, |main, app| {
         // The UI can map and close windows without polling the network runtime.
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         app.update(|cx| {
             install(rt.handle(), "unix:///fixture/no-server.sock".into(), cx);
             cx.set_quit_mode(gpui_kit::QuitMode::Explicit);

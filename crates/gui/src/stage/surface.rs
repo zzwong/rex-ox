@@ -78,7 +78,7 @@ pub struct Surface {
     pub trail: Option<crate::stage::Trail>,
     pub cursor_blink_at: Instant,
     pub cursor_blink_gen: u64,
-    pub cursor_blink_armed: Option<u64>,
+    pub cursor_blink_timer: Option<(Instant, gpui_kit::Task<()>)>,
     /// The textures of each drawn pane's kitty graphics images. They live in
     /// the window's atlas, so they are released through the window when a
     /// pane stops showing them.
@@ -225,7 +225,7 @@ impl Surface {
             trail: None,
             cursor_blink_at: Instant::now(),
             cursor_blink_gen: 0,
-            cursor_blink_armed: None,
+            cursor_blink_timer: None,
             stage_area: Bounds::default(),
             stage_frame: None,
             window_resizes: Default::default(),
