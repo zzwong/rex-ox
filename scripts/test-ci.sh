@@ -332,10 +332,11 @@ EOF
 reset_apt
 
 mkdir "$scratch/bin"
+export MISSING_PACKAGE=cmake
 export APT_LOG="$scratch/apt.log"
 cat >"$scratch/bin/dpkg-query" <<'EOF'
 #!/bin/sh
-case $* in *cmake) exit 1 ;; esac
+case $* in *"$MISSING_PACKAGE") exit 1 ;; esac
 printf 'install ok installed\n'
 EOF
 cat >"$scratch/bin/sudo" <<'EOF'
@@ -345,6 +346,11 @@ set -eu
 # An update fails the way APT::Update::Error-Mode=any does when one of the
 # files it reads names a host that does not answer.
 update_sources() {
+    for option in Acquire::Languages=none \
+        Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+        Acquire::IndexTargets::deb::CNF::DefaultEnabled=false; do
+        case " $* " in *" -o $option "*) ;; *) exit 2 ;; esac
+    done
     list= parts= error_mode=
     while [ $# -gt 0 ]; do
         case $1 in
@@ -412,7 +418,7 @@ case $1 in
             *) exit 2 ;;
         esac
         case " $* " in
-            *' --download-only cmake ')
+            *" --download-only $MISSING_PACKAGE ")
                 [ "$limit" = 8m ] || exit 2
                 echo download >>"$APT_LOG"
                 [ "${STALL:-}" != always ] || exit 124
@@ -425,7 +431,7 @@ case $1 in
         esac
         ;;
     apt-get)
-        [ "$*" = 'apt-get install -y --no-install-recommends --no-download cmake' ] || exit 2
+        [ "$*" = "apt-get install -y --no-install-recommends --no-download $MISSING_PACKAGE" ] || exit 2
         echo install >>"$APT_LOG"
         ;;
     *) exit 2 ;;
@@ -436,10 +442,10 @@ check_packages() {
     : >"$APT_LOG"
     reset_apt
     status=0
-    PATH="$scratch/bin:$PATH" APT_DIR=$apt STALL="$1" scripts/ci.sh packages >"$scratch/packages.log" 2>&1 || status=$?
+    PATH="$scratch/bin:$PATH" APT_DIR=$apt STALL="$1" scripts/ci.sh packages "${4:-}" >"$scratch/packages.log" 2>&1 || status=$?
     # The retry rewrites each source file in its own call.
     if [ "$status" -eq "$2" ] && [ "$(uniq "$APT_LOG" | paste -sd ' ')" = "$3" ]; then
-        echo "ok   hosted package setup: $1"
+        echo "ok   hosted package setup: $1 ($MISSING_PACKAGE)"
     else
         printf 'FAIL hosted package setup: %s (exit %s, calls: %s)\n' "$1" "$status" "$(uniq "$APT_LOG" | paste -sd ' ')"
         cat "$scratch/packages.log"
@@ -449,6 +455,7 @@ check_packages() {
 ubuntu_fetch='update:archive.ubuntu.com+azure.archive.ubuntu.com+security.ubuntu.com'
 retried_fetch='update:us.archive.ubuntu.com'
 check_packages never 0 "$ubuntu_fetch download install"
+MISSING_PACKAGE=bubblewrap check_packages never 0 "$ubuntu_fetch download install" scripts
 check_packages once 0 "$ubuntu_fetch download rewrite $retried_fetch download install"
 check_packages always 124 "$ubuntu_fetch download rewrite $retried_fetch download"
 

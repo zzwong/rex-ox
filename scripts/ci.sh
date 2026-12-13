@@ -212,7 +212,12 @@ fetch_packages() {
     if [ "$status" -ne 0 ]; then
         echo "ci.sh: no Ubuntu apt sources under $apt_dir" >&2
     else
+        # Package installation needs no translations, AppStream catalog or
+        # command-not-found index. Limit these options to this update.
         apt_fetch 2m -o APT::Update::Error-Mode=any \
+            -o Acquire::Languages=none \
+            -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+            -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false \
             -o Dir::Etc::sourcelist="$dir/sources.list" \
             -o Dir::Etc::sourceparts="$dir/parts" update || status=$?
     fi
@@ -224,7 +229,7 @@ fetch_packages() {
 }
 
 # Install the packaging tools without pulling in the GPUI libraries.
-script_packages="build-essential openssh-client"
+script_packages="build-essential openssh-client bubblewrap"
 
 cmd_packages() {
     case ${1:-} in
