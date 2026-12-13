@@ -595,6 +595,20 @@ fn escape_markup_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(escaped)
 }
 
+/// A daemon that reads markup would turn a program's tags into links and
+/// images. The notification spec defines markup for the body alone, so a
+/// daemon that advertises `body-markup` may still show the summary literally;
+/// escaping both fields keeps tags out of either one, and a summary shows its
+/// entities on a daemon that renders it as text. The capability says nothing
+/// about summary rendering. When a known capability list omits `body-markup`,
+/// both fields go out raw.
+fn plain_text<'a>(capabilities: Option<&[String]>, text: &'a str) -> Cow<'a, str> {
+    match capabilities {
+        Some(caps) if !caps.iter().any(|c| c == "body-markup") => Cow::Borrowed(text),
+        _ => escape_markup_text(text),
+    }
+}
+
 enum NotifyOutcome {
     Confirmed(Option<PendingKey>),
     NotDelivered,
@@ -687,21 +701,11 @@ async fn notify_once(session: &mut DbusSession, req: &NotificationRequest, fallb
     hints.insert("desktop-entry", Variant::from(crate::DESKTOP_APP_ID));
     hints.insert("urgency", Variant::from(req.urgency as u8));
     hints.insert("suppress-sound", Variant::from(true));
-    let body = if caps.iter().any(|c| c == "body-markup") {
-        escape_markup_text(&req.body)
-    } else {
-        Cow::Borrowed(req.body.as_str())
-    };
-    let payload = (
-        crate::DESKTOP_APP_NAME,
-        0u32,
-        "utilities-terminal",
-        req.summary.as_str(),
-        body.as_ref(),
-        actions,
-        hints,
-        -1i32,
-    );
+    let caps = session.capabilities.as_ref().map(|(_, caps)| caps.as_slice());
+    let summary = plain_text(caps, &req.summary);
+    let body = plain_text(caps, &req.body);
+    let payload =
+        (crate::DESKTOP_APP_NAME, 0u32, "utilities-terminal", summary.as_ref(), body.as_ref(), actions, hints, -1i32);
     let call = session.proxy.connection().call_method(Some(dest), DBUS_PATH, Some(DBUS_IFACE), "Notify", &payload);
     // Also bound a stuck write; cancelling during a write can leave a partial message on the socket.
     match tokio::time::timeout(DBUS_TIMEOUT * 2, call).await {
@@ -1122,7 +1126,7 @@ mod tests {
         markup: bool,
         fail_lookup: usize,
         lookups: AtomicUsize,
-        delivered: mpsc::UnboundedSender<(String, Vec<String>)>,
+        delivered: mpsc::UnboundedSender<(String, String, Vec<String>)>,
     }
 
     #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -1140,7 +1144,7 @@ mod tests {
             app_name: &str,
             _replaces_id: u32,
             _icon: &str,
-            _summary: &str,
+            summary: &str,
             body: String,
             actions: Vec<String>,
             hints: HashMap<&str, Variant<'_>>,
@@ -1148,7 +1152,7 @@ mod tests {
         ) -> u32 {
             assert_eq!(app_name, "Rex Ox");
             assert_eq!(hints["desktop-entry"].downcast_ref::<&str>().unwrap(), "io.github.zzwong.RexOx");
-            self.delivered.send((body, actions)).unwrap();
+            self.delivered.send((summary.to_owned(), body, actions)).unwrap();
             1
         }
     }
@@ -1169,6 +1173,7 @@ mod tests {
     }
 
     // Each delivery expects unknown capabilities (None) or known capabilities with or without markup.
+    // Unknown capabilities count as markup, so those bodies arrive escaped too.
     async fn check_desktop_bodies(services: &[(bool, usize, &[Option<bool>])]) {
         use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -1196,7 +1201,8 @@ mod tests {
                 setup_dbus(&client).await
             }));
             let (delivered, mut received) = mpsc::unbounded_channel();
-            let (summary, body) = format_notification("Build", "A <b>note</b> & B &lt;", "<i>main</i>").unwrap();
+            let (summary, body) =
+                format_notification("Build <b>now</b> & later", "A <b>note</b> & B &lt;", "<i>main</i>").unwrap();
             let literal = "A <b>note</b> & B &lt; · <i>main</i>";
             assert_eq!(body, literal);
             let target = NotificationTarget {
@@ -1224,15 +1230,20 @@ mod tests {
                     .unwrap();
                 for &expected_markup in expected {
                     deliver.send(request.clone()).unwrap();
-                    let (body, actions) = received.recv().await.unwrap();
-                    if expected_markup == Some(true) {
+                    let (summary, body, actions) = received.recv().await.unwrap();
+                    if expected_markup != Some(false) {
+                        assert_eq!(summary, "Build &lt;b&gt;now&lt;/b&gt; &amp; later");
                         assert_eq!(body, "A &lt;b&gt;note&lt;/b&gt; &amp; B &amp;lt; · &lt;i&gt;main&lt;/i&gt;");
-                        let markup = format!("<markup>{body}</markup>");
-                        let parsed = roxmltree::Document::parse(&markup).unwrap();
-                        let root = parsed.root_element();
-                        assert!(root.children().all(|child| child.is_text()));
-                        assert_eq!(root.text(), Some(literal));
+                        // Neither field carries markup: each parses as text only.
+                        for (text, expected) in [(&summary, "Build <b>now</b> & later"), (&body, literal)] {
+                            let markup = format!("<markup>{text}</markup>");
+                            let parsed = roxmltree::Document::parse(&markup).unwrap();
+                            let root = parsed.root_element();
+                            assert!(root.children().all(|child| child.is_text()));
+                            assert_eq!(root.text(), Some(expected));
+                        }
                     } else {
+                        assert_eq!(summary, "Build <b>now</b> & later");
                         assert_eq!(body, literal);
                     }
                     let expected_actions: &[&str] = if expected_markup.is_some() { &["default", "Focus"] } else { &[] };

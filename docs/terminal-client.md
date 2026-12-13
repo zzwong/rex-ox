@@ -553,6 +553,8 @@ mouse reporting, such as `less`, get the wheel as arrow keys.
 A window without a name of its own shows the title of the program in its
 focused pane. A `!` on a window tab means a program there rang the bell, and
 desktop notifications that programs send (OSC 9 and 777) go to `notify-send`.
+A pane shows at most one notification every 2 seconds. Later ones are
+dropped, not shown after the wait.
 
 Panes use the host terminal's colors. At startup the client asks the host
 terminal for its default colors and its 16 ANSI colors and gives them to each
