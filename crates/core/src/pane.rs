@@ -28,6 +28,16 @@ pub use mouse_mode::MouseMode;
 /// Give up on a snapshot that hasn't ended after this many bytes.
 const MAX_SNAPSHOT: usize = 256 << 20;
 
+/// The most columns or rows the mirror takes from the server. The server
+/// and libghostty-vt both accept up to 65535 on each side, which takes tens
+/// of gigabytes, so one bad resize or snapshot could exhaust memory. An 8K
+/// display (7680 by 4320 pixels) in 6 by 12 pixel cells is 1280 by 360
+/// cells, so 4096 leaves room for windows across several displays, smaller
+/// fonts and portrait screens. Both screens of a 4096 by 4096 mirror filled
+/// with styled text take about 260 MiB.
+const MAX_SIDE: u16 = 4096;
+const SIZE_OUT_OF_RANGE: &str = "terminal has 0 or more than 4096 columns or rows";
+
 pub struct Pane {
     scanner: Scanner,
     snapshot: Vec<u8>,
@@ -773,6 +783,7 @@ struct SnapshotRecords {
 
 impl SnapshotRecords {
     const ENVELOPE: &[u8] = b"GHOSTSNP\x01\x00";
+    const TERMINAL: u16 = 1;
     const READY: u16 = 5;
     const FINISH: u16 = 6;
 
@@ -796,6 +807,19 @@ impl SnapshotRecords {
             let payload_start = self.next_header + header.len();
             if tag == Self::FINISH {
                 return SnapshotFraming::Complete(payload_start);
+            }
+            // The terminal's size leads its record. Ghostty allocates the
+            // screen at that size before it reads further, so check it here.
+            if tag == Self::TERMINAL {
+                if len < 4 {
+                    return SnapshotFraming::Invalid("short TERMINAL record");
+                }
+                let Some(size) = bytes.get(payload_start..).and_then(|rest| rest.first_chunk::<4>()) else { break };
+                let cols = u16::from_le_bytes([size[0], size[1]]);
+                let rows = u16::from_le_bytes([size[2], size[3]]);
+                if mirror_size(cols.into(), rows.into()).is_none() {
+                    return SnapshotFraming::Invalid(SIZE_OUT_OF_RANGE);
+                }
             }
             // Unknown tags can carry optional records in this format version.
             let Some(next) = payload_start.checked_add(len as usize) else {
@@ -905,16 +929,26 @@ fn apply_rex(term: &mut Terminal, m: &Value, exit_code: &mut Option<i64>) -> boo
     match m["type"].as_str() {
         Some("resize") => {
             let n = |k: &str| m[k].as_u64().unwrap_or(0);
-            let (cols, rows) = (n("cols") as u16, n("rows") as u16);
-            return cols > 0
-                && rows > 0
-                && term.resize(cols, rows, n("cell_width_px") as u32, n("cell_height_px") as u32).is_ok();
+            let Some((cols, rows)) = mirror_size(n("cols"), n("rows")) else { return false };
+            // The server takes cell sizes up to 65535 pixels; 0 means it
+            // didn't say.
+            let (Ok(cell_w), Ok(cell_h)) = (u16::try_from(n("cell_width_px")), u16::try_from(n("cell_height_px")))
+            else {
+                return false;
+            };
+            return term.resize(cols, rows, cell_w.into(), cell_h.into()).is_ok();
         }
         Some("child_exited") => *exit_code = m["exit_code"].as_i64().or(Some(-1)),
         Some("theme") => apply_theme(term, m),
         _ => {}
     }
     false
+}
+
+/// `cols` by `rows` as the mirror's size, if neither is 0 or past `MAX_SIDE`.
+fn mirror_size(cols: u64, rows: u64) -> Option<(u16, u16)> {
+    let side = |n: u64| u16::try_from(n).ok().filter(|n| (1..=MAX_SIDE).contains(n));
+    Some((side(cols)?, side(rows)?))
 }
 
 /// Gives the mirror the server's default colors. Each theme replaces the one
@@ -1351,10 +1385,13 @@ mod tests {
     #[test]
     fn a_snapshot_past_the_cap_ends_the_stream() {
         let mut p = Pane::new(1).unwrap();
-        // A valid envelope followed by a record that runs past the cap.
+        // A valid envelope followed by a record that runs past the cap,
+        // for a terminal of 80 by 24.
         let mut start = SnapshotRecords::ENVELOPE.to_vec();
         start.extend_from_slice(b"\x01\x00");
         start.extend_from_slice(&(MAX_SNAPSHOT as u32).to_le_bytes());
+        start.extend_from_slice(&[0; 4]);
+        start.extend_from_slice(&[80, 0, 24, 0]);
         start.resize(MAX_SNAPSHOT, 0);
         DECODE_ATTEMPTS.set(0);
         p.feed(&start);
@@ -1372,6 +1409,70 @@ mod tests {
         assert!(!p.ready());
         assert_eq!(p.snapshot.capacity(), 0);
         assert_eq!(p.error, Some(error));
+    }
+
+    #[test]
+    fn a_resize_past_the_size_cap_leaves_the_mirror_as_it_was() {
+        let size = |p: &Pane| {
+            let t = p.terminal().unwrap();
+            (t.cols().unwrap(), t.rows().unwrap(), t.width_px().unwrap(), t.height_px().unwrap())
+        };
+        let mut p = pane();
+        let max = u64::from(MAX_SIDE);
+        // Each record is past the cap on one side only, so applying it by
+        // mistake stays cheap. 65537 is 1 once cut to 16 bits.
+        for (cols, rows, cell_w, cell_h) in [
+            (max + 1, 2, 8, 16),
+            (2, max + 1, 8, 16),
+            (65_535, 1, 8, 16),
+            (65_537, 2, 8, 16),
+            (2, 65_537, 8, 16),
+            (4, 2, 65_536 + 8, 16),
+            (4, 2, 8, (1_u64 << 32) + 16),
+        ] {
+            let m = serde_json::json!({"type": "resize", "cols": cols, "rows": rows, "cell_width_px": cell_w, "cell_height_px": cell_h});
+            p.feed_live(format!("\x1b_rex1;0;{m}\x1b\\").as_bytes());
+            assert_eq!(size(&p), (10, 3, 0, 0), "{m}");
+            assert_eq!(p.resize_serial(), 0, "{m}");
+        }
+
+        let m =
+            serde_json::json!({"type": "resize", "cols": max, "rows": 2, "cell_width_px": 65_535, "cell_height_px": 1});
+        p.feed_live(format!("\x1b_rex1;0;{m}\x1b\\").as_bytes());
+        assert_eq!(size(&p), (MAX_SIDE, 2, u32::from(MAX_SIDE) * 65_535, 2));
+        assert_eq!(p.resize_serial(), 1);
+    }
+
+    #[test]
+    fn a_snapshot_past_the_size_cap_is_refused_before_it_is_decoded() {
+        let snapshot = |cols: u16, rows: u16| {
+            let mut t = Terminal::new(Options { cols, rows, max_scrollback: 0 }).unwrap();
+            t.vt_write(b"hello");
+            ghostty_vt::snapshot::encode(&t).unwrap().to_vec()
+        };
+        assert!(SIZE_OUT_OF_RANGE.contains(&MAX_SIDE.to_string()));
+        for (cols, rows) in [(MAX_SIDE + 1, 1), (1, MAX_SIDE + 1)] {
+            let oversized = snapshot(cols, rows);
+            for chunk_size in [1, 7, oversized.len()] {
+                let mut p = Pane::new(1).unwrap();
+                DECODE_ATTEMPTS.set(0);
+                for chunk in oversized.chunks(chunk_size) {
+                    p.feed(chunk);
+                }
+                assert!(!p.ready(), "{cols}x{rows} in chunks of {chunk_size}");
+                assert_eq!(DECODE_ATTEMPTS.get(), 0);
+                assert_eq!(p.error.as_deref(), Some(&*format!("snapshot did not decode: {SIZE_OUT_OF_RANGE}")));
+            }
+        }
+
+        for (cols, rows) in [(MAX_SIDE, 1), (1, MAX_SIDE)] {
+            let mut p = Pane::new(1).unwrap();
+            for chunk in snapshot(cols, rows).chunks(7) {
+                p.feed(chunk);
+            }
+            assert!(p.ready(), "{:?}", p.error);
+            assert_eq!((p.terminal().unwrap().cols().unwrap(), p.terminal().unwrap().rows().unwrap()), (cols, rows));
+        }
     }
 
     /// Prints how long a snapshot takes to restore when it arrives in the

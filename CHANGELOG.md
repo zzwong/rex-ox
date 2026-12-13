@@ -21,6 +21,7 @@ development before that launch.
 ### Fixed
 
 - A bracketed paste can no longer end early. Pasted text that hid one end marker inside another could close the paste and run the rest as typed commands. The fix covers `rex-gui` and `rex-tui`.
+- A server can no longer exhaust memory in `rex-gui` or `rex-tui` by sizing one terminal to tens of thousands of columns or rows. Each pane's copy of a terminal now takes at most 4096 columns, 4096 rows and 2,097,152 cells. A larger resize from the server is ignored, and a snapshot of a larger terminal shows an error in its pane.
 
 ## [1.4.0] - 2026-12-12
 
