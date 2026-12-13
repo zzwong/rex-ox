@@ -146,6 +146,22 @@ fn an_independent_check_reports_a_capped_retry_time() {
 }
 
 #[test]
+fn a_failed_baseline_read_does_not_suppress_a_deliberate_retry() {
+    if !private_profile("a_failed_baseline_read_does_not_suppress_a_deliberate_retry") {
+        return;
+    }
+    let dir = last_session::state_dir().unwrap();
+    let offline = Err(listing::Error::Unavailable);
+    latest::save(&dir, &latest::State::default().record(&offline, NOW, Duration::ZERO)).unwrap();
+    let asked = AtomicUsize::new(0);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    latest::fail_next_read();
+    let result = rt.block_on(manual_with_clock(RUNNING, lock, ask(&asked, Ok(release(RUNNING))), || NOW));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(result.current());
+}
+
+#[test]
 fn a_readable_deadline_survives_a_failed_repair_write() {
     use std::os::unix::fs::PermissionsExt;
 

@@ -1,5 +1,23 @@
 use super::*;
 
+thread_local! {
+    static FAIL_NEXT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(in crate::updates) fn fail_next_read() {
+    FAIL_NEXT_READ.set(true);
+}
+
+pub(super) fn reader(file: File) -> Box<dyn Read> {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("injected state read failure"))
+        }
+    }
+    if FAIL_NEXT_READ.replace(false) { Box::new(Broken) } else { Box::new(file) }
+}
+
 const MINUTE: Duration = Duration::from_secs(60);
 const NOW: u64 = 1_800_000_000_000;
 const RUNNING: &str = "1.4.0";
@@ -110,6 +128,19 @@ fn an_older_clients_timestamp_is_imported() {
 }
 
 #[test]
+fn a_failed_locked_read_preserves_the_saved_refusal() {
+    let dir = profile();
+    let refusal = Err(listing::Error::Limited(Some(INTERVAL * 2)));
+    let state = State::default().record(&refusal, NOW, Duration::ZERO);
+    save(dir.path(), &state).unwrap();
+    fail_next_read();
+    let result = load(dir.path(), NOW);
+    assert_eq!(saved(dir.path()), state);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Other);
+    assert_eq!(load(dir.path(), NOW).unwrap().retry(NOW), Some(INTERVAL * 2));
+}
+
+#[test]
 fn damaged_state_waits_one_interval_instead_of_checking_at_once() {
     let dir = profile();
     for damaged in ["{", "", "null", r#"{"checked":"soon"}"#, "\u{0}\u{1}"] {
@@ -118,6 +149,9 @@ fn damaged_state_waits_one_interval_instead_of_checking_at_once() {
         assert_eq!(state.wait(NOW), INTERVAL, "{damaged:?}");
         assert_eq!(saved(dir.path()), state, "the repair is saved");
     }
+    std::fs::write(dir.path().join(FILE), [0xff, 0xfe]).unwrap();
+    assert_eq!(load(dir.path(), NOW).unwrap().wait(NOW), INTERVAL);
+    assert_eq!(saved(dir.path()).wait(NOW), INTERVAL);
     std::fs::remove_file(dir.path().join(FILE)).unwrap();
     std::fs::write(dir.path().join(LEGACY), "not a time").unwrap();
     assert_eq!(load(dir.path(), NOW).unwrap().wait(NOW), INTERVAL);

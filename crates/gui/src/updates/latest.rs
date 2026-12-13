@@ -194,9 +194,10 @@ impl State {
 /// Atomic replacement lets a waiter take a baseline before trying the lock.
 /// Only the locked read may authorize a request or repair the record.
 pub(super) fn completion(dir: &Path) -> io::Result<u64> {
-    Ok(read(&dir.join(FILE))?
-        .and_then(|text| serde_json::from_str::<State>(&text).ok())
-        .map_or(0, |state| state.completion))
+    match read(&dir.join(FILE))? {
+        Some(bytes) => Ok(serde_json::from_slice::<State>(&bytes)?.completion),
+        None => Ok(0),
+    }
 }
 
 /// Reads the profile's state under the release-listing lock, importing an
@@ -212,11 +213,14 @@ pub(super) fn load(dir: &Path, now: u64) -> io::Result<State> {
 /// A manual check can still honor a deadline when it cannot persist a repair.
 pub(super) fn validated(dir: &Path, now: u64) -> io::Result<(State, bool)> {
     let (mut state, mut changed) = match read(&dir.join(FILE))? {
-        Some(text) => {
-            serde_json::from_str::<State>(&text).map_or_else(|_| (State::unreadable(now), true), |s| (s, false))
+        Some(bytes) => {
+            serde_json::from_slice::<State>(&bytes).map_or_else(|_| (State::unreadable(now), true), |s| (s, false))
         }
         None => match read(&dir.join(LEGACY))? {
-            Some(text) => (text.trim().parse().map_or_else(|_| State::unreadable(now), State::imported), true),
+            Some(bytes) => {
+                let stamp = std::str::from_utf8(&bytes).ok().and_then(|text| text.trim().parse().ok());
+                (stamp.map_or_else(|| State::unreadable(now), State::imported), true)
+            }
             None => (State::default(), false),
         },
     };
@@ -224,7 +228,7 @@ pub(super) fn validated(dir: &Path, now: u64) -> io::Result<(State, bool)> {
     Ok((state, changed))
 }
 
-fn read(path: &Path) -> io::Result<Option<String>> {
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
         Err(rustix::io::Errno::NOENT) => return Ok(None),
@@ -234,12 +238,12 @@ fn read(path: &Path) -> io::Result<Option<String>> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid release check state"));
     }
-    let mut text = String::new();
-    // A damaged file is replaced, not trusted.
-    if file.take(MAX_FILE).read_to_string(&mut text).is_err() {
-        text.clear();
-    }
-    Ok(Some(text))
+    #[cfg(test)]
+    let file = tests::reader(file);
+    // Only malformed content warrants replacement. An I/O error may hide a live deadline.
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// Reserves a writable file in the state directory before a request starts.
@@ -276,5 +280,7 @@ pub(super) fn age(dir: &Path, by: Duration) {
     save(dir, &state).unwrap();
 }
 
+#[cfg(test)]
+pub(super) use tests::fail_next_read;
 #[cfg(test)]
 mod tests;
