@@ -1105,13 +1105,16 @@ mod tests {
     fn a_choice_marks_a_row_its_page_draws() {
         let entries = default_shortcuts();
         let mut missing = Vec::new();
-        for hit in all_hits(&entries) {
-            let labels = labels_on(hit.page);
-            if !labels.is_empty()
-                && !labels.iter().any(|label| label == &hit.mark)
-                && !LABELLED_AT_RENDER.contains(&(hit.page, hit.mark.as_str()))
-            {
-                missing.push(format!("{:?} offers {:?}, which its page doesn't draw", hit.page, hit.mark));
+        // Reading a page scans its source and, for Shortcuts, rebuilds the keymap.
+        for hits in all_hits(&entries).chunk_by(|a, b| a.page == b.page) {
+            let labels = labels_on(hits[0].page);
+            for hit in hits {
+                if !labels.is_empty()
+                    && !labels.contains(&hit.mark)
+                    && !LABELLED_AT_RENDER.contains(&(hit.page, hit.mark.as_str()))
+                {
+                    missing.push(format!("{:?} offers {:?}, which its page doesn't draw", hit.page, hit.mark));
+                }
             }
         }
         assert!(missing.is_empty(), "{}", missing.join("\n"));
@@ -1178,11 +1181,12 @@ mod tests {
         assert_eq!(super::super::kit::disabled_subtitle(None), "Not on Linux yet");
         let body = function_body("pages_core.rs", "quick_terminal_sections");
         let disabled: Vec<_> = body.split(".disabled_row(").skip(1).filter_map(first_literal).collect();
+        let labels = labels_on(INTERFACE);
         for hit in &hits {
             let unavailable = !matches!(hit.title.as_str(), "Host" | "Close when focus is lost");
             assert_eq!(disabled.contains(&hit.mark), unavailable, "{}", hit.title);
             assert_eq!(hit.detail.contains("Not on Linux yet"), unavailable, "{}", hit.title);
-            assert_eq!(labels_on(INTERFACE).iter().filter(|label| **label == hit.mark).count(), 1);
+            assert_eq!(labels.iter().filter(|label| **label == hit.mark).count(), 1);
         }
         assert!(!body.contains("\"Width\"") && !body.contains("\"Height\""));
     }
