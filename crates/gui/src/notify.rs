@@ -596,11 +596,12 @@ fn escape_markup_text(text: &str) -> Cow<'_, str> {
 }
 
 /// A daemon that reads markup would turn a program's tags into links and
-/// images. The notification spec defines markup for the body, but daemons
-/// that format notifications have also read it in the summary, so both go
-/// through here. On a daemon that reads none, escaped text shows its
-/// entities but stays readable, so raw text goes only to a daemon known to
-/// read no markup.
+/// images. The notification spec defines markup for the body alone, so a
+/// daemon that advertises `body-markup` may still show the summary literally;
+/// escaping both fields keeps tags out of either one, and a summary shows its
+/// entities on a daemon that renders it as text. Absence of `body-markup` is
+/// no statement about the summary either, but that daemon reads neither field
+/// as markup, so it gets raw text.
 fn plain_text<'a>(capabilities: Option<&[String]>, text: &'a str) -> Cow<'a, str> {
     match capabilities {
         Some(caps) if !caps.iter().any(|c| c == "body-markup") => Cow::Borrowed(text),
