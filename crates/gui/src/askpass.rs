@@ -22,11 +22,49 @@ use crate::{
     workspace::Workspace,
 };
 
-const NONINTERACTIVE: &str = "noninteractive";
+const CHECK_CONTEXT: &str = "check:";
 
-/// A reachability check must not open a password dialog in another window.
-pub(crate) async fn without_prompt<T>(work: impl Future<Output = T>) -> T {
-    rex_core::ssh::with_askpass_context(NONINTERACTIVE.into(), work).await
+type Checks = std::sync::Mutex<std::collections::HashMap<u64, oneshot::Sender<()>>>;
+
+fn checks() -> &'static Checks {
+    static CHECKS: std::sync::OnceLock<Checks> = std::sync::OnceLock::new();
+    CHECKS.get_or_init(Default::default)
+}
+
+/// Tags a check that must not open a dialog. ssh's question gets a cancel,
+/// and the check learns that the host wanted to ask.
+pub(crate) struct Unprompted {
+    id: u64,
+    asked: oneshot::Receiver<()>,
+}
+
+impl Unprompted {
+    /// The tracker and the context to run the check's ssh under.
+    pub(crate) fn new() -> (Self, String) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, asked) = oneshot::channel();
+        checks().lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        (Self { id, asked }, format!("{CHECK_CONTEXT}{id}"))
+    }
+
+    /// Resolves once ssh asks a question during the check.
+    pub(crate) async fn asked(&mut self) -> bool {
+        (&mut self.asked).await.is_ok()
+    }
+}
+
+impl Drop for Unprompted {
+    fn drop(&mut self) {
+        checks().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+    }
+}
+
+fn check_asked(context: &str) {
+    let Some(id) = context.strip_prefix(CHECK_CONTEXT).and_then(|id| id.parse::<u64>().ok()) else { return };
+    if let Some(tx) = checks().lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+        let _ = tx.send(());
+    }
 }
 
 /// A question from ssh and where its answer goes.
@@ -97,7 +135,7 @@ pub fn listen(rt: &tokio::runtime::Handle) -> Option<mpsc::UnboundedReceiver<Ask
                 let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else { return };
                 let Some(prompt) = request["prompt"].as_str().map(tidy) else { return };
                 let probe = match request["context"].as_str() {
-                    Some(NONINTERACTIVE) => return,
+                    Some(context) if context.starts_with(CHECK_CONTEXT) => return check_asked(context),
                     Some(context) => {
                         let Some(probe) = ProbeAsk::parse(context) else { return };
                         Some(probe)

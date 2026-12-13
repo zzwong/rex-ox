@@ -35,7 +35,7 @@ impl Trigger {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Hidden,
-    Opening { source: Option<WindowId> },
+    Opening { source: Option<WindowId>, checking: bool },
     Shown { active: bool },
     Closing,
 }
@@ -117,8 +117,17 @@ fn lock_profile(profile: &Path) -> Result<File> {
 pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
     let controller = cx.global_mut::<Controller>();
     match controller.phase {
-        Phase::Opening { .. } | Phase::Closing => return false,
-        Phase::Hidden => controller.phase = Phase::Opening { source: trigger.source.map(|handle| handle.window_id()) },
+        Phase::Opening { checking: false, .. } | Phase::Closing => return false,
+        // A second press during the host check cancels the open.
+        Phase::Opening { checking: true, .. } => {
+            controller.phase = Phase::Hidden;
+            controller.generation += 1;
+            return true;
+        }
+        Phase::Hidden => {
+            controller.phase =
+                Phase::Opening { source: trigger.source.map(|handle| handle.window_id()), checking: false }
+        }
         Phase::Shown { .. } => {}
     }
     controller.generation += 1;
@@ -148,7 +157,7 @@ pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
 /// Don't deliver early typing to that pane or replay it on an unconfirmed host.
 pub(crate) fn opening_from(window: &Window, cx: &App) -> bool {
     cx.try_global::<Controller>().is_some_and(|controller| {
-        matches!(controller.phase, Phase::Opening { source: Some(id) } if id == window.window_handle().window_id())
+        matches!(controller.phase, Phase::Opening { source: Some(id), .. } if id == window.window_handle().window_id())
     })
 }
 
@@ -175,6 +184,15 @@ fn destination(settings: &Settings) -> Destination {
     Destination::Remote(host.address.clone())
 }
 
+/// The Quick Terminal host's SSH forward outlives its windows, so that the
+/// next open finds it ready instead of starting over.
+pub(crate) fn kept_forward(settings: &Settings) -> Option<String> {
+    match destination(settings) {
+        Destination::Remote(address) if address.trim().starts_with("ssh://") => Some(address.trim().to_owned()),
+        _ => None,
+    }
+}
+
 fn connected(endpoint: &str, cx: &App) -> bool {
     // Sidebar snapshots can outlive the observer socket. Only a live workspace
     // on this exact address can vouch for it without a new discovery attempt.
@@ -187,11 +205,42 @@ fn connected(endpoint: &str, cx: &App) -> bool {
         .any(|ws| ws.endpoint() == endpoint && ws.is_connected())
 }
 
-async fn reachable(endpoint: &str, label: &str) -> bool {
-    const BUDGET: Duration = Duration::from_millis(300);
-    // Bare-host discovery can extend a session probe's own deadline.
-    let probe = rex_core::session::probe_sessions(endpoint, "rex-gui", Some(label), BUDGET);
-    matches!(tokio::time::timeout(BUDGET, crate::askpass::without_prompt(probe)).await, Ok(Ok(_)))
+const CHECK: Duration = Duration::from_millis(300);
+// An SSH login and its forward take several round trips before the server
+// can answer.
+const SSH_CHECK: Duration = Duration::from_secs(2);
+
+/// Whether to open on `endpoint`. A host that wants a password, a passphrase
+/// or a host key review counts as reachable: the window asks, and a check
+/// that cannot ask would otherwise fall back on every open.
+async fn reachable(rt: &Handle, endpoint: String, label: String) -> bool {
+    use rex_core::control::ProbeError;
+
+    let ssh = endpoint.trim().starts_with("ssh://");
+    let budget = if ssh { SSH_CHECK } else { CHECK };
+    let (mut prompt, context) = crate::askpass::Unprompted::new();
+    // A cold forward can outlast the check. Let it finish in its own task so
+    // that the next open finds it ready.
+    let setup = if ssh { rex_core::ssh::SETUP_TIMEOUT } else { budget };
+    let mut probe = rt.spawn(rex_core::ssh::with_askpass_context(context, async move {
+        // Bare-host discovery can extend a session probe's own deadline.
+        rex_core::session::probe_sessions(&endpoint, "rex-gui", Some(&label), setup).await
+    }));
+    let checked = tokio::time::timeout(budget, async {
+        tokio::select! {
+            biased;
+            true = prompt.asked() => {
+                probe.abort();
+                true
+            }
+            outcome = &mut probe => matches!(outcome, Ok(Ok(_) | Err(ProbeError::UntrustedHostKey))),
+        }
+    })
+    .await;
+    if checked.is_err() && !ssh {
+        probe.abort();
+    }
+    checked.unwrap_or(false)
 }
 
 fn show(trigger: Trigger, cx: &mut App) {
@@ -206,14 +255,20 @@ fn show(trigger: Trigger, cx: &mut App) {
 
     // Check before opening a workspace, never after it could have queued input
     // or submitted a session create.
-    let ssh = endpoint.trim().starts_with("ssh://");
-    let address = endpoint.clone();
-    let label = settings.client_label.clone();
-    let rt = cx.global::<Controller>().rt.clone();
-    let probe = rt.spawn(async move { reachable(&address, &label).await });
+    let (address, label) = (endpoint.clone(), settings.client_label.clone());
+    let controller = cx.global_mut::<Controller>();
+    if let Phase::Opening { checking, .. } = &mut controller.phase {
+        *checking = true;
+    }
+    let (rt, generation) = (controller.rt.clone(), controller.generation);
+    let check = rt.clone();
+    let probe = rt.spawn(async move { reachable(&check, address, label).await });
     cx.spawn(async move |cx| {
         let online = probe.await.unwrap_or(false);
         cx.update(|cx| {
+            if cx.global::<Controller>().generation != generation {
+                return;
+            }
             let current = Settings::read_committed();
             if let Ok(current) = &current {
                 // An edit or disconnect during the probe can revoke this destination.
@@ -227,14 +282,13 @@ fn show(trigger: Trigger, cx: &mut App) {
             } else {
                 show_failed(&trigger, "Cannot read Quick Terminal settings. Check settings.json.".into(), cx);
             }
-            let controller = cx.global::<Controller>();
-            if ssh && controller.owner.as_ref().is_none_or(|owner| owner.endpoint == controller.local) {
-                workspace::prune_all_ssh_tunnels(&rt, current.as_ref().unwrap_or(&settings), cx);
-            }
         });
     })
     .detach();
 }
+
+const INVALID_HOST: &str =
+    "Quick Terminal opened on This Computer. Choose a host in Settings > Interface > Quick Terminal > Host.";
 
 fn show_failed(trigger: &Trigger, message: String, cx: &mut App) {
     cx.global_mut::<Controller>().phase = Phase::Hidden;
@@ -289,7 +343,7 @@ fn open_workspace(trigger: &Trigger, endpoint: String, invalid: bool, cx: &mut A
     controller.phase = Phase::Shown { active: false };
     handle.update(cx, |ws, window, cx| {
         if invalid {
-            ws.toast_wrapped("Choose a host in Settings > Interface > Quick Terminal > Host.", true);
+            ws.toast_wrapped(INVALID_HOST, true);
             cx.notify();
         }
         activation_changed(window, cx);
@@ -390,6 +444,8 @@ pub(crate) fn closed(id: WindowId, cx: &mut App) {
 }
 
 #[cfg(test)]
+mod check_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -442,10 +498,7 @@ mod preference_tests {
             assert!(ws.is_quick_terminal());
             assert_eq!(ws.endpoint(), LOCAL);
             assert!(main.read(cx).unwrap().toast.is_none());
-            assert_eq!(
-                ws.toast.as_ref().map(|toast| toast.text.as_ref()),
-                invalid.then_some("Choose a host in Settings > Interface > Quick Terminal > Host.")
-            );
+            assert_eq!(ws.toast.as_ref().map(|toast| toast.text.as_ref()), invalid.then_some(INVALID_HOST));
         });
         focus(quick, app);
         assert!(press(quick, app).is_none());

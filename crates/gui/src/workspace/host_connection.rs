@@ -87,6 +87,7 @@ pub(super) fn prune_ssh_tunnels(
         }
     }
     keep.extend(crate::sidebar_ssh::keep_configured(&settings.remote_hosts, has_sidebar, &keep));
+    keep.extend(crate::quick_terminal::kept_forward(settings));
     rt.spawn(async move { rex_core::ssh::close_others(&keep).await });
 }
 
