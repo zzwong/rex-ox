@@ -38,9 +38,10 @@ impl Default for Outcome {
 }
 
 struct Ticket {
-    // Keep contention, the saved state and its update in the same critical section.
-    _lock: File,
+    // The save owns the lock and its reserved file, so cancellation cannot release them early.
+    lock: File,
     dir: PathBuf,
+    reservation: tempfile::NamedTempFile,
     state: State,
     method: NoticeMethod,
 }
@@ -86,6 +87,21 @@ async fn run(
     inspect: impl FnOnce() -> Option<NoticeMethod> + Send + 'static,
     request: impl Future<Output = listing::Reply>,
 ) -> Outcome {
+    run_with(running, lock, inspect, request, finish).await
+}
+
+fn finish(lock: File, dir: PathBuf, reservation: tempfile::NamedTempFile, state: State) -> io::Result<()> {
+    let _lock = lock;
+    latest::commit(&dir, reservation, &state)
+}
+
+async fn run_with(
+    running: &'static str,
+    lock: impl FnOnce() -> io::Result<File> + Send + 'static,
+    inspect: impl FnOnce() -> Option<NoticeMethod> + Send + 'static,
+    request: impl Future<Output = listing::Reply>,
+    save: impl FnOnce(File, PathBuf, tempfile::NamedTempFile, State) -> io::Result<()> + Send + 'static,
+) -> Outcome {
     let Ok(ticket) = tokio::task::spawn_blocking(move || prepare(running, lock, inspect)).await else {
         return Outcome::default();
     };
@@ -101,11 +117,15 @@ async fn run(
     if matches!(reply, Err(listing::Error::OptOut)) {
         return Outcome::default();
     }
-    let Ticket { _lock, dir, state, method } = ticket;
+    let Ticket { lock, dir, reservation, state, method } = ticket;
     // A completed check consumes its interval even for 403, 429 or an offline error.
     let state = state.record(&reply, now(), latest::jitter());
     let next = state.wait(now());
-    let _ = tokio::task::spawn_blocking(move || latest::save(&dir, &state)).await;
+    match tokio::task::spawn_blocking(move || save(lock, dir, reservation, state)).await {
+        Ok(Ok(())) => (),
+        Ok(Err(error)) => eprintln!("rex-gui: could not save the release check: {error}"),
+        Err(error) => eprintln!("rex-gui: the release check save did not finish: {error}"),
+    }
     match reply {
         Ok(release) => {
             let offer = listing::newer(&release, running).then_some(Available { release, method });
@@ -150,7 +170,9 @@ fn prepare(
     if !enabled_on_disk() {
         return Err(Skip::wait(INTERVAL));
     }
-    Ok(Ticket { _lock: lock, dir, state, method })
+    // Without a writable file there is nowhere to record this check, so it must not ask.
+    let reservation = latest::reserve(&dir).map_err(|_| Skip::wait(INTERVAL))?;
+    Ok(Ticket { lock, dir, reservation, state, method })
 }
 
 #[cfg(test)]

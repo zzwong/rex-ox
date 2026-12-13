@@ -272,3 +272,87 @@ fn two_processes_racing_for_a_due_check_make_one_request() {
     assert_eq!(requests.load(Ordering::SeqCst), 1, "both copies share one request");
     assert_eq!(offers, ["1.4.1", "none"], "each copy compares the answer with its own version");
 }
+
+#[test]
+fn an_unwritable_profile_reserves_state_before_asking() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !private_profile("an_unwritable_profile_reserves_state_before_asking") {
+        return;
+    }
+    let dir = last_session::state_dir().unwrap();
+    let _lock = lock().unwrap();
+    drop(_lock);
+    let original = std::fs::metadata(&dir).unwrap().permissions().mode();
+    struct Restore(std::path::PathBuf, u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+    let _restore = Restore(dir.clone(), original);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let asked = AtomicUsize::new(0);
+        let ask = || async {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Err(listing::Error::Limited(Some(INTERVAL * 2)))
+        };
+        let mut outcomes = Vec::new();
+        for _ in 0..2 {
+            outcomes.push(run(RUNNING, lock, || Some(NoticeMethod::OriginalMethod), ask()).await);
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "no request without a writable record");
+        for outcome in outcomes {
+            assert_eq!(outcome.next, INTERVAL, "the daily path waits without asking");
+        }
+    });
+}
+
+#[test]
+fn canceling_the_worker_keeps_the_lock_until_the_save_finishes() {
+    if !private_profile("canceling_the_worker_keeps_the_lock_until_the_save_finishes") {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    rt.block_on(async {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let save = move |lock: File, dir: std::path::PathBuf, reservation: tempfile::NamedTempFile, state: State| {
+            let _lock = lock;
+            started_tx.send(()).ok();
+            release_rx.recv().ok();
+            latest::commit(&dir, reservation, &state)
+        };
+        let worker = tokio::spawn(run_with(
+            RUNNING,
+            lock,
+            || Some(NoticeMethod::OriginalMethod),
+            async { Err(listing::Error::Unavailable) },
+            save,
+        ));
+        started_rx.await.unwrap();
+        worker.abort();
+        match worker.await {
+            Ok(_) => panic!("the worker should have been cancelled"),
+            Err(error) => assert!(error.is_cancelled()),
+        }
+        assert_eq!(lock().unwrap_err().kind(), io::ErrorKind::WouldBlock, "the blocking save still holds the lock");
+
+        release_tx.send(()).ok();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match lock() {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                result => {
+                    drop(result.unwrap());
+                    break;
+                }
+            }
+        }
+    });
+}

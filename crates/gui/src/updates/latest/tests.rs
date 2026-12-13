@@ -148,6 +148,40 @@ fn a_backward_clock_change_keeps_one_interval_from_now() {
 }
 
 #[test]
+fn a_backward_clock_change_keeps_a_live_retry_deadline() {
+    let dir = profile();
+    let ahead = NOW + ms(Duration::from_secs(1));
+    let jitter = 7 * MINUTE;
+    let state = State::default().record(&Err(listing::Error::Limited(Some(INTERVAL * 2))), ahead, jitter);
+    assert_eq!(state.retry(ahead), Some(INTERVAL * 2));
+    save(dir.path(), &state).unwrap();
+
+    let loaded = load(dir.path(), NOW).unwrap();
+    assert_eq!(loaded.retry(NOW), Some(INTERVAL * 2), "the service's deadline survives a backward clock change");
+    assert_eq!(loaded.wait(NOW), INTERVAL * 2 + jitter, "the automatic check keeps the same wait");
+    assert_eq!(saved(dir.path()), loaded);
+}
+
+#[test]
+fn an_inconsistent_next_cannot_run_before_a_valid_deadline() {
+    let dir = profile();
+
+    let mut completed = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);
+    completed.next = 0;
+    save(dir.path(), &completed).unwrap();
+    assert_eq!(load(dir.path(), NOW).unwrap().wait(NOW), INTERVAL, "the completed interval is a lower bound");
+
+    let mut limited = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);
+    limited.next = 0;
+    limited.failed = true;
+    limited.retry = Some(NOW + ms(INTERVAL * 2));
+    save(dir.path(), &limited).unwrap();
+    let loaded = load(dir.path(), NOW).unwrap();
+    assert_eq!(loaded.wait(NOW), INTERVAL * 2, "the service's deadline is a lower bound");
+    assert_eq!(loaded.retry(NOW), Some(INTERVAL * 2));
+}
+
+#[test]
 fn saved_deadlines_and_releases_are_checked_before_use() {
     let dir = profile();
     let mut state = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);

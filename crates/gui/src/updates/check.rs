@@ -140,6 +140,7 @@ pub(super) async fn manual(
     lock: impl Fn() -> io::Result<File>,
     request: impl Future<Output = listing::Reply>,
 ) -> Outcome {
+    let started = now();
     let Some((_lock, dir)) = shared(lock).await else {
         return outcome(running, request.await, OFFER_LIFETIME);
     };
@@ -148,6 +149,10 @@ pub(super) async fn manual(
     };
     if let Some(wait) = state.retry(now()) {
         return Outcome::Limited { until: Instant::now() + wait };
+    }
+    if state.failed_since(started) {
+        // A check that finished while this one waited answers it too, even a failure.
+        return Outcome::Unavailable;
     }
     if let Some((release, age)) = state.fresh(now(), REUSE) {
         // A reused answer expires when it would have if this check had asked.

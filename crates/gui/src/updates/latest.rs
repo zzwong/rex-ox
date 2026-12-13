@@ -91,12 +91,24 @@ impl State {
     fn sanitize(&mut self, now: u64) -> bool {
         let before = self.clone();
         if self.checked > now {
-            // Keep the backoff after a backward clock change without waiting for the old date.
-            *self = Self { latest: self.latest.take(), failed: self.failed, ..Self::unreadable(now) };
+            // A backward clock change moves the record back by the amount it was
+            // ahead, so a deadline keeps the wait it already recorded.
+            let back = self.checked - now;
+            self.checked = now;
+            self.next = self.next.saturating_sub(back);
+            self.retry = self.retry.map(|retry| retry.saturating_sub(back));
         }
         let limit = after(after(self.checked, MAX_RETRY), JITTER);
         self.next = self.next.min(limit);
         self.retry = self.retry.filter(|retry| *retry > now).map(|retry| retry.min(limit));
+        // An inconsistent record must not schedule before the interval it just
+        // completed or before the deadline the service asked for.
+        if self.checked > 0 {
+            self.next = self.next.max(after(self.checked, INTERVAL));
+        }
+        if let Some(retry) = self.retry {
+            self.next = self.next.max(retry);
+        }
         self.latest = self
             .latest
             .take()
@@ -112,6 +124,11 @@ impl State {
     /// How long the service asked every check to wait.
     pub(super) fn retry(&self, now: u64) -> Option<Duration> {
         self.retry.filter(|retry| *retry > now).map(|retry| until(now, retry))
+    }
+
+    /// Whether a failed request finished at or after `since`.
+    pub(super) fn failed_since(&self, since: u64) -> bool {
+        self.failed && self.checked >= since
     }
 
     /// The state after a request finished at `now` with `reply`. Any finished
@@ -193,14 +210,23 @@ fn read(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text))
 }
 
+/// Reserves a writable file in the state directory before a request starts.
+pub(super) fn reserve(dir: &Path) -> io::Result<tempfile::NamedTempFile> {
+    std::fs::create_dir_all(dir)?;
+    tempfile::NamedTempFile::new_in(dir)
+}
+
+/// Replaces the state in one step using a file reserved before the request.
+pub(super) fn commit(dir: &Path, mut reserved: tempfile::NamedTempFile, state: &State) -> io::Result<()> {
+    serde_json::to_writer(&mut reserved, state)?;
+    reserved.write_all(b"\n")?;
+    reserved.persist(dir.join(FILE))?;
+    Ok(())
+}
+
 /// Replaces the state in one step, still under the lock.
 pub(super) fn save(dir: &Path, state: &State) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut tmp, state)?;
-    tmp.write_all(b"\n")?;
-    tmp.persist(dir.join(FILE))?;
-    Ok(())
+    commit(dir, reserve(dir)?, state)
 }
 
 /// Makes the saved check look older by `by`, as if that much time had passed.

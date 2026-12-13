@@ -123,3 +123,28 @@ fn concurrent_manual_checks_in_one_process_make_one_request() {
         assert!(second.current(), "the second copy compares the answer with its own version");
     });
 }
+
+#[test]
+fn a_waiter_shares_a_failure_that_finished_while_it_waited() {
+    if !private_profile("a_waiter_shares_a_failure_that_finished_while_it_waited") {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let asked = AtomicUsize::new(0);
+        let slow_failure = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ask(&asked, Err(listing::Error::Unavailable)).await
+        };
+        let (first, second) =
+            tokio::join!(manual(RUNNING, lock, slow_failure), manual(RUNNING, lock, ask(&asked, Ok(release("1.4.1")))));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the waiter shares the failed request");
+        assert!(first.failed(), "the first check sees the failure");
+        assert!(second.failed(), "the waiter sees the same failure");
+
+        // A later explicit retry still asks.
+        let retry = manual(RUNNING, lock, ask(&asked, Ok(release("1.4.1")))).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert_eq!(retry.offered(Instant::now()), Some("1.4.1"));
+    });
+}
