@@ -26,8 +26,13 @@ pub fn budget(ctl: &Control, session_id: &str, block_id: &str) -> Option<usize> 
 /// last, so the program sees one paste however many pieces there are.
 pub fn pieces(text: &str, bracketed: bool, budget: usize) -> Vec<String> {
     let body = if bracketed {
-        // A paste must not be able to end the bracket early.
-        text.replace(END, "")
+        // A paste must not be able to end the bracket early. Removing one
+        // marker can join the text around it into another, so repeat.
+        let mut body = text.replace(END, "");
+        while body.contains(END) {
+            body = body.replace(END, "");
+        }
+        body
     } else {
         text.replace("\r\n", "\r").replace('\n', "\r")
     };
@@ -128,6 +133,15 @@ mod tests {
             let got = pieces(&mixed, false, budget);
             assert!(got.iter().all(|p| json_len(p) <= budget));
             assert_eq!(got.concat(), mixed);
+        }
+    }
+
+    #[test]
+    fn a_nested_end_marker_cannot_close_the_bracket_early() {
+        for text in ["\x1b[20\x1b[201~1~; id\n", "\x1b[2\x1b[20\x1b[201~1~1~; id\n", "\x1b[201\x1b[201~~x"] {
+            let got = pieces(text, true, 1000).concat();
+            let body = &got[START.len()..got.len() - END.len()];
+            assert!(!body.contains(END), "{text:?} -> {got:?}");
         }
     }
 
