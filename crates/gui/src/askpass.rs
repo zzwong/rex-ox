@@ -3,8 +3,6 @@
 //! copy relays the question over a private socket to this one, which shows
 //! it and sends the answer straight back. Answers are never kept or logged.
 
-use std::path::PathBuf;
-
 use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
@@ -109,11 +107,7 @@ fn tidy(prompt: &str) -> String {
 /// askpass and listens for the questions it relays. They arrive on the
 /// returned channel.
 pub fn listen(rt: &tokio::runtime::Handle) -> Option<mpsc::UnboundedReceiver<AskRequest>> {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
-    let dir = base.join("rex-gui-ssh");
-    std::fs::create_dir_all(&dir).ok()?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+    let dir = rex_core::ssh::socket_dir().ok()?;
     // The pid prefix lets a later run sweep it once this process is gone.
     let socket = dir.join(format!("{}-askpass.sock", std::process::id()));
     let _ = std::fs::remove_file(&socket);

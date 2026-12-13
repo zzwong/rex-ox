@@ -456,13 +456,80 @@ pub fn existing_local_socket(address: &str) -> Option<PathBuf> {
     .then(|| tunnel.local.clone())
 }
 
+/// The directory for this user's forward and askpass sockets, made if it
+/// doesn't exist, with stale sockets swept.
+///
+/// Another user who could change the directory could reach the sockets, or
+/// swap it for a link so the sweep deletes files elsewhere. So it is a real
+/// directory owned by this user with mode 0700, in a parent that only this
+/// user can write to. The runtime directory comes first. Without a usable
+/// one, the state directory takes its place: it is per user, unlike `/tmp`.
+pub fn socket_dir() -> Result<PathBuf> {
+    // SAFETY: geteuid has no preconditions and can't fail.
+    let uid = unsafe { libc::geteuid() };
+    let env = |key| std::env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    let mut refusals = Vec::new();
+    for (dir, make_parent) in socket_dirs(env("XDG_RUNTIME_DIR"), uid, env("XDG_STATE_HOME"), env("HOME")) {
+        match prepare_socket_dir(&dir, make_parent, uid) {
+            Ok(()) => return Ok(dir),
+            Err(e) => refusals.push(format!("{}: {e:#}", dir.display())),
+        }
+    }
+    bail!("couldn't find a private directory for SSH sockets ({})", refusals.join("; "))
+}
+
+/// Where the socket directory may go, in order of preference, and whether
+/// its parent may be created.
+fn socket_dirs(
+    runtime: Option<PathBuf>,
+    uid: u32,
+    state: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Vec<(PathBuf, bool)> {
+    let state = state.or_else(|| Some(home?.join(".local/state")));
+    let mut dirs: Vec<(PathBuf, bool)> = runtime.map(|dir| (dir.join("rex-gui-ssh"), false)).into_iter().collect();
+    let run_user = (PathBuf::from(format!("/run/user/{uid}/rex-gui-ssh")), false);
+    if !dirs.contains(&run_user) {
+        dirs.push(run_user);
+    }
+    dirs.extend(state.map(|dir| (dir.join("rex-ox/ssh"), true)));
+    dirs
+}
+
+/// `sockaddr_un` holds 108 bytes on Linux, including the closing NUL.
+const SOCKET_PATH_MAX: usize = 107;
+/// The longest name [`local_path`] gives a socket.
+const LONGEST_SOCKET_NAME: &str = "4294967295-ffffffffffffffff.sock";
+
+/// Makes `dir` if needed, checks that only `uid` can change it or what it
+/// holds, and sweeps it. Nothing here follows a link at `dir` or its parent.
+fn prepare_socket_dir(dir: &std::path::Path, make_parent: bool, uid: u32) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if dir.as_os_str().len() + 1 + LONGEST_SOCKET_NAME.len() > SOCKET_PATH_MAX {
+        bail!("the path is too long for a socket in it");
+    }
+    let parent = dir.parent().context("no parent directory")?;
+    if make_parent {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+    }
+    let meta = std::fs::symlink_metadata(parent)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+        bail!("{} is not a directory that only this user can change", parent.display());
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+        _ => {}
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
+        bail!("not a directory owned by this user with mode 0700");
+    }
+    sweep(dir);
+    Ok(())
+}
+
 fn local_path() -> Result<PathBuf> {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("rex-gui-ssh");
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    sweep(&dir);
+    let dir = socket_dir()?;
     // A replacement must not reuse a socket name while another task is
     // closing the old forward, or look identical to passive consumers.
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1332,6 +1399,108 @@ mod tests {
         assert!(
             err.to_string().starts_with("No Rex server answered at /var/tmp/lab.sock on build-01.example.invalid.")
         );
+    }
+
+    /// An empty directory for one test, in a parent only this user can write to.
+    fn socket_test_root(name: &str) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::env::temp_dir().join(format!("rex-core-socket-dir-{name}-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        root
+    }
+
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+    }
+
+    fn uid() -> u32 {
+        // SAFETY: geteuid has no preconditions and can't fail.
+        unsafe { libc::geteuid() }
+    }
+
+    #[test]
+    fn the_socket_directory_never_falls_back_to_a_shared_one() {
+        let home = Some(PathBuf::from("/home/lab-alpha"));
+        let run_user = (PathBuf::from("/run/user/1000/rex-gui-ssh"), false);
+        let state = (PathBuf::from("/home/lab-alpha/.local/state/rex-ox/ssh"), true);
+        assert_eq!(socket_dirs(None, 1000, None, home.clone()), [run_user.clone(), state.clone()]);
+        assert_eq!(socket_dirs(Some("/run/user/1000".into()), 1000, None, home.clone()), [run_user.clone(), state]);
+        assert_eq!(
+            socket_dirs(Some("/var/lab/run".into()), 1000, Some("/var/lab/state".into()), home),
+            [
+                (PathBuf::from("/var/lab/run/rex-gui-ssh"), false),
+                run_user.clone(),
+                (PathBuf::from("/var/lab/state/rex-ox/ssh"), true)
+            ]
+        );
+        assert_eq!(socket_dirs(None, 1000, None, None), [run_user]);
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_socket_directory_is_refused_and_its_target_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = socket_test_root("link");
+        let target = root.join("documents");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(target.join("2024-taxes.pdf"), b"synthetic").unwrap();
+        let dir = root.join("rex-gui-ssh");
+        std::os::unix::fs::symlink(&target, &dir).unwrap();
+
+        assert!(prepare_socket_dir(&dir, false, uid()).is_err());
+        assert_eq!(mode(&target), 0o755);
+        assert!(target.join("2024-taxes.pdf").exists());
+
+        // A link in place of the parent is refused the same way.
+        let linked_parent = root.join("state-link");
+        std::os::unix::fs::symlink(&target, &linked_parent).unwrap();
+        assert!(prepare_socket_dir(&linked_parent.join("ssh"), false, uid()).is_err());
+        assert!(!target.join("ssh").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_socket_directory_others_could_change_is_refused_and_left_as_it_was() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let root = socket_test_root("shared");
+        let open = root.join("open");
+        std::fs::DirBuilder::new().mode(0o755).create(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(prepare_socket_dir(&open, false, uid()).is_err());
+        assert_eq!(mode(&open), 0o755, "the directory was changed before it was checked");
+
+        let mine = root.join("mine");
+        assert!(prepare_socket_dir(&mine, false, uid()).is_ok());
+        assert!(prepare_socket_dir(&mine, false, uid() ^ 1).is_err(), "owned by someone else");
+
+        let shared = root.join("tmp");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(prepare_socket_dir(&shared.join("rex-gui-ssh"), false, uid()).is_err());
+        assert!(!shared.join("rex-gui-ssh").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_socket_directory_is_made_private_and_swept() {
+        let root = socket_test_root("made");
+        let dir = root.join("state/rex-ox/ssh");
+        prepare_socket_dir(&dir, true, uid()).unwrap();
+        assert_eq!((mode(&root.join("state/rex-ox")), mode(&dir)), (0o700, 0o700));
+
+        let stale = dir.join("4294967294-0000000000000001.sock");
+        let ours = dir.join(format!("{}-0000000000000001.sock", std::process::id()));
+        std::fs::write(&stale, b"").unwrap();
+        std::fs::write(&ours, b"").unwrap();
+        prepare_socket_dir(&dir, true, uid()).unwrap();
+        assert!(!stale.exists());
+        assert!(ours.exists());
+
+        let long = root.join("x".repeat(SOCKET_PATH_MAX - LONGEST_SOCKET_NAME.len() - root.as_os_str().len()));
+        assert!(prepare_socket_dir(&long, false, uid()).is_err(), "a socket name would not fit");
+        assert!(!long.exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]

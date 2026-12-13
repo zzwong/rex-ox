@@ -22,6 +22,7 @@ development before that launch.
 
 - A bracketed paste can no longer end early. Pasted text that hid one end marker inside another could close the paste and run the rest as typed commands. The fix covers `rex-gui` and `rex-tui`.
 - A server can no longer exhaust memory in `rex-gui` or `rex-tui` by sizing one terminal to tens of thousands of columns or rows. Each pane's copy of a terminal now takes at most 4096 columns, 4096 rows and 2,097,152 cells. Rex Ox ignores a larger resize from the server, and a snapshot of a larger terminal shows an error in its pane.
+- When `XDG_RUNTIME_DIR` is unset, `ssh://` hosts no longer keep their sockets in a folder under `/tmp` that another user on the computer could create first. Rex Ox uses `/run/user/UID` or `~/.local/state/rex-ox/ssh` instead, and it refuses a socket folder that is a link, belongs to another user or is open to other users. When `XDG_RUNTIME_DIR` is unset, `rex-gui` now also asks for SSH passwords and passphrases in the window.
 
 ## [1.4.0] - 2026-12-12
 
