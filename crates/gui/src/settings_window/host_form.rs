@@ -1146,7 +1146,7 @@ mod host_edit_tests {
                     sw.save_host(Some("remote".into()), window, cx);
                     assert_eq!(
                         sw.host_error.as_deref(),
-                        Some("This Computer is reserved for the local server. Enter a different name.")
+                        Some("The local server uses the name This Computer. Enter a different name.")
                     );
                     assert!(!sw.host_saving);
                 })

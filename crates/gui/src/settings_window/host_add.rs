@@ -122,7 +122,7 @@ fn route(draft: &Draft, settings: &Settings, home: &HomeSyncState, local_server:
 
 pub(super) fn validate_shared_name(name: &str) -> Result<(), String> {
     if hosts::is_this_computer_label(name) {
-        return Err("This Computer is reserved for the local server. Enter a different name.".to_owned());
+        return Err("The local server uses the name This Computer. Enter a different name.".to_owned());
     }
     if name.chars().count() > 64 {
         return Err("Host names can be at most 64 characters.".to_owned());
@@ -654,7 +654,7 @@ mod tests {
         let shared = draft(name, "ssh://alpha.example.invalid").unwrap();
         assert_eq!(
             route(&shared, &settings, &home, local).err().as_deref(),
-            Some("This Computer is reserved for the local server. Enter a different name.")
+            Some("The local server uses the name This Computer. Enter a different name.")
         );
         let socket = draft(name, "/var/tmp/alpha.sock").unwrap();
         assert!(matches!(route(&socket, &settings, &home, local), Ok(Route::Local(_))));
