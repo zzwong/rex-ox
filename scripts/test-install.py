@@ -35,23 +35,17 @@ import sys
 import signal
 
 name = Path(sys.argv[0]).name
-if name in ("mv", "find", "tar", "rm"):
-    import subprocess
 args = sys.argv[1:]
+
+def run_tool(*args):
+    import subprocess
+    subprocess.run(list(args), check=True)
 
 def log(*fields):
     with open(os.environ["EVENTS"], "a") as stream:
         print(json.dumps([name, *fields]), file=stream)
 
-if name == "uname":
-    print({"-s": "Linux", "-m": os.environ["ARCH"]}[args[0]])
-elif name == "getconf":
-    assert args == ["GNU_LIBC_VERSION"]
-    print(os.environ["LIBC"])
-elif name == "id":
-    assert args == ["-u"]
-    print(os.getuid() or (1000 if os.environ["FORCE_SUDO"] else 0))
-elif name == "curl":
+if name == "curl":
     url = args[-1]
     log(url)
     assert args[0] == "-q" and not {"-L", "--location", "--location-trusted"}.intersection(args)
@@ -92,7 +86,7 @@ elif name == "mv":
     interrupt = {"after-switch": str(current),
                  "after-retarget": str(Path(os.environ.get("REX_OX_BIN", "")) / "rex-gui")}
     if args[-1] == interrupt.get(os.environ["LATE_COLLISION"]):
-        subprocess.run([os.environ["MV"], *args], check=True)
+        run_tool(os.environ["MV"], *args)
         os.kill(os.getppid(), signal.SIGTERM)
         sys.exit(0)
     os.execv(os.environ["MV"], [name, *args])
@@ -110,13 +104,13 @@ elif name == "find":
                 sys.stdout.write("Synthetic partial record")
                 sys.exit("Synthetic stage record write failure")
             if os.environ["LATE_COLLISION"] == "new-file-after-stage-scan":
-                subprocess.run([os.environ["FIND"], *args], check=True)
+                run_tool(os.environ["FIND"], *args)
                 (Path(args[1]) / "late-notes.txt").write_text("Keep these notes.", encoding="utf-8")
                 sys.exit(0)
     os.execv(os.environ["FIND"], [name, *args])
 elif name == "tar":
     if os.environ["LATE_COLLISION"] == "after-extract" and args[0] == "-xzf":
-        subprocess.run([os.environ["TAR"], *args], check=True)
+        run_tool(os.environ["TAR"], *args)
         os.kill(os.getppid(), signal.SIGKILL)
         sys.exit(0)
     os.execv(os.environ["TAR"], [name, *args])
@@ -129,7 +123,7 @@ elif name == "rm":
         log(args)
         sys.exit("Synthetic refusal to start recursive deletion")
     if os.environ["LATE_COLLISION"] == "after-first-marker" and args[-2].endswith("/.rex-ox-install-v1.json"):
-        subprocess.run([os.environ["RM"], *args[:-1]], check=True)
+        run_tool(os.environ["RM"], *args[:-1])
         os.kill(os.getppid(), signal.SIGTERM)
         sys.exit(0)
     if os.environ["LATE_COLLISION"] == "during-store-remove" and "--one-file-system" in args:
@@ -188,10 +182,20 @@ class InstallTests(unittest.TestCase):
         self.native_bin.mkdir()
         self.routes = {f"{REPO}/releases/latest": (302, f"{REPO}/releases/tag/{TAG}")}
         self.mock = self.work / "command"
-        # Each intercepted command starts Python. The mocks only use the standard library.
+        # Skip site packages for the commands that need Python.
         self.mock.write_text(f"#!{sys.executable} -IS\n" + MOCK)
         self.mock.chmod(0o755)
-        for name in "curl uname getconf id mv apt dnf dpkg-query rpm sudo rex-server".split():
+        # These probes run on every install and need only shell builtins.
+        probes = {
+            "uname": 'case "$1" in -s) echo Linux ;; -m) echo "$ARCH" ;; *) exit 1 ;; esac',
+            "getconf": '[ "$#" = 1 ] && [ "$1" = GNU_LIBC_VERSION ] && echo "$LIBC"',
+            "id": '[ "$#" = 1 ] && [ "$1" = -u ] && echo "$TEST_UID"',
+        }
+        for name, body in probes.items():
+            path = self.tools / name
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+        for name in "curl mv apt dnf dpkg-query rpm sudo rex-server".split():
             (self.tools / name).symlink_to(self.mock)
         # Only approved utilities are reachable on PATH, not a real cosign or client.
         utilities = ("awk cat chmod cmp find findmnt flock grep gzip head install jq ln mkdir mktemp "
@@ -300,7 +304,7 @@ class InstallTests(unittest.TestCase):
                    RM=self.tool("rm"), TAR=self.tool("tar"), REFUSE_REMOVE=str(refuse_remove),
                    FIND=self.tool("find"), STAT=self.tool("stat"), DEVICE=device, FIND_DEVICE=find_device,
                    NATIVE_BIN=str(self.native_bin), VERSION=(tag or TAG)[1:], DEB_STATE=deb_state,
-                   FORCE_SUDO="1" if force_sudo else "")
+                   TEST_UID=str(os.getuid() or (1000 if force_sudo else 0)))
         if default_roots:
             del env["REX_OX_BIN"], env["XDG_DATA_HOME"]
         if data_override is not None:
