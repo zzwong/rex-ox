@@ -253,6 +253,38 @@ pub fn synced_endpoint(origin_address: &str, endpoints: &[String]) -> Option<Str
 /// with this label would pass for it.
 pub const THIS_COMPUTER: &str = "This Computer";
 
+/// How labels are compared before a row is shown: case-folded, with runs of
+/// space collapsed and anything that is neither a letter, digit nor space
+/// dropped. A label that differs only in characters with no visible width, or
+/// in extra spaces, still reads as the name it copies.
+fn label_key(label: &str) -> String {
+    let mut key = String::with_capacity(label.len());
+    for c in label.trim().chars() {
+        if c.is_whitespace() {
+            if !key.is_empty() && !key.ends_with(' ') {
+                key.push(' ');
+            }
+        } else if c.is_alphanumeric() {
+            key.push(c.to_ascii_lowercase());
+        }
+    }
+    let end = key.trim_end().len();
+    key.truncate(end);
+    key
+}
+
+/// Whether a label would pass for this computer's own row.
+fn is_this_computer_label(label: &str) -> bool {
+    label_key(label) == label_key(THIS_COMPUTER)
+}
+
+/// The name a row takes from a server reply. A reply that would name the row
+/// This Computer keeps the name the row already has, so a server can't add a
+/// second row that reads as this computer.
+pub fn synced_name(label: &str, keep: &str) -> String {
+    if is_this_computer_label(label) { keep.to_owned() } else { label.to_owned() }
+}
+
 fn non_empty_str(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
@@ -353,17 +385,18 @@ pub fn visible_host_records<'a>(
     let mut local_labels = HashSet::new();
     let mut seen_ids = HashSet::new();
     let mut seen_addresses = HashSet::new();
+    let this_computer = label_key(THIS_COMPUTER);
     for (id, label, address) in local_rows {
         seen_ids.insert(id.to_owned());
-        local_labels.insert(label.trim().to_ascii_lowercase());
+        local_labels.insert(label_key(label));
         seen_addresses.insert(server::canonical_address(address));
     }
     for h in hosts {
         if h.id.trim().is_empty() || h.label.trim().is_empty() || seen_ids.contains(&h.id) {
             continue;
         }
-        let label = h.label.trim().to_ascii_lowercase();
-        if local_labels.contains(&label) || label == THIS_COMPUTER.to_ascii_lowercase() {
+        let label = label_key(&h.label);
+        if local_labels.contains(&label) || label == this_computer {
             continue;
         }
         let Some(primary_endpoint) = synced_endpoint(origin_address, &h.endpoints) else {
@@ -1088,6 +1121,11 @@ mod tests {
         let hosts = vec![
             host("fake", "This Computer", &["ssh://lab.example.test"]),
             host("fake-lower", " this computer ", &["ssh://lab2.example.test"]),
+            // Characters with no visible width, and a doubled space, read as the
+            // same name on screen.
+            host("fake-zero-width", "This Computer\u{200b}", &["ssh://lab4.example.test"]),
+            host("fake-double-space", "This  Computer", &["ssh://lab5.example.test"]),
+            host("fake-nbsp", "This\u{a0}Computer", &["ssh://lab6.example.test"]),
             host("real", "This Computer Lab", &["ssh://lab3.example.test"]),
         ];
         for origin in ["https://home.example.test", "/var/tmp/local.sock"] {
@@ -1095,6 +1133,13 @@ mod tests {
             let ids: Vec<&str> = records.iter().map(|r| r.host.id.as_str()).collect();
             assert_eq!(ids, ["real"], "{origin}");
         }
+    }
+
+    #[test]
+    fn a_reply_cannot_rename_a_row_to_the_local_servers_name() {
+        assert_eq!(synced_name("This Computer\u{200b}", "Lab Alpha"), "Lab Alpha");
+        assert_eq!(synced_name(" this  computer ", "Lab Alpha"), "Lab Alpha");
+        assert_eq!(synced_name("This Computer Lab", "Lab Alpha"), "This Computer Lab");
     }
 
     #[test]

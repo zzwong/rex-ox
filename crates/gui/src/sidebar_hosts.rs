@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rex_core::{control::ProbeError, program_resume, server, session::SessionEntry};
+use rex_core::{control::ProbeError, hosts::THIS_COMPUTER, program_resume, server, session::SessionEntry};
 use tokio::{
     runtime::Handle,
     sync::{Notify, oneshot, watch},
@@ -52,7 +52,7 @@ pub(crate) fn hosts_in_settings_order<'a>(
                 .or_else(|| remote.and_then(|host| redacted_endpoint_label(&host.address)))
                 .unwrap_or_else(|| {
                     remote.map_or_else(
-                        || if is_local { "This Computer" } else { "Current Server" }.into(),
+                        || if is_local { THIS_COMPUTER } else { "Current Server" }.into(),
                         |host| host.name.clone(),
                     )
                 }),

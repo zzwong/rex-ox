@@ -10,7 +10,7 @@ use rex_core::{
     control::Control,
     hosts::{
         HomeResolution, HomeSource, HostDiagnostic, HostListResponse, HostsError, ServerHost, SyncedHostRecord,
-        list as rpc_list, list_endpoint, merge_server_host_lists, visible_host_records,
+        THIS_COMPUTER, list as rpc_list, list_endpoint, merge_server_host_lists, visible_host_records,
     },
     server,
 };
@@ -142,7 +142,7 @@ impl Default for HomeSyncState {
             resolution: None,
             home_endpoint: None,
             home_canonical: None,
-            home_label: "This Computer".to_owned(),
+            home_label: THIS_COMPUTER.to_owned(),
             home_hash: None,
             local_hash: None,
             last_synced: None,
@@ -292,11 +292,11 @@ pub fn sanitize_home_label(resolution: &HomeResolution, settings: &Settings, loc
         HomeResolution::Malformed { source, .. } => match source {
             HomeSource::Env => "REX_HOME".to_owned(),
             HomeSource::File(_) => "home.json".to_owned(),
-            HomeSource::Local => "This Computer".to_owned(),
+            HomeSource::Local => THIS_COMPUTER.to_owned(),
         },
         HomeResolution::Configured { source, endpoint, label, .. } => {
             if matches!(source, HomeSource::Local) || server::same_server(endpoint, local_server) {
-                return "This Computer".to_owned();
+                return THIS_COMPUTER.to_owned();
             }
             if let Some(lbl) = label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 return lbl.to_owned();
