@@ -179,9 +179,16 @@ fn a_daily_and_a_manual_check_in_one_process_make_one_request() {
         };
         let (daily, manual) =
             tokio::join!(run(RUNNING, lock, || Some(NoticeMethod::InApp), ask()), check::manual(RUNNING, lock, ask()));
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
-        assert_eq!(offered(&daily), Some("1.4.1"));
         assert_eq!(manual.offered(std::time::Instant::now()), Some("1.4.1"));
+        // Whichever took the lock asked. The daily check either asked or comes
+        // back shortly for the shared answer.
+        let daily = if daily.next == LOCK_RETRY {
+            run(RUNNING, lock, || Some(NoticeMethod::InApp), async { panic!("the answer is shared") }).await
+        } else {
+            daily
+        };
+        assert_eq!(offered(&daily), Some("1.4.1"));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     });
 }
 
