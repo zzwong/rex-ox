@@ -92,7 +92,9 @@ fn run(name: &'static str, layout: ToolbarLayout, scheme: ColorScheme) {
             .unwrap();
         let dark = workspace.read(cx).unwrap().interface_theme().dark;
         assert_eq!(dark, scheme == ColorScheme::Dark);
-        let strip = if layout.has_sidebar() { grid(0..260, 30..300, 3) } else { grid(0..1000, 0..60, 3) };
+        // Each probe draws two frames. A 9 px stride still crosses the 18 px
+        // sidebar button and the 20 px toolbar button away from their edges.
+        let strip = if layout.has_sidebar() { grid(0..260, 30..300, 9) } else { grid(0..1000, 0..60, 9) };
         let found = find_danger_wash(workspace, cx, strip);
         assert!(found.is_some(), "{name}: hovering a tab's close button paints the danger wash");
         let quiet = if layout.has_sidebar() { grid(400..900, 100..600, 40) } else { grid(0..1000, 300..600, 40) };
