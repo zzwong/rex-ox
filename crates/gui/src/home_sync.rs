@@ -681,7 +681,14 @@ mod tests {
             "script_questions_endpoint":"https://remote.example.test"});
         let put_payload = |settings: &Settings| {
             let row = &settings.remote_hosts[0];
-            rex_core::hosts::build_put_payload(Some(&wire), Some(&row.id), &row.name, &row.address, None, None)
+            rex_core::hosts::build_put_payload(
+                Some((&wire, &row.address)),
+                Some(&row.id),
+                &row.name,
+                &row.address,
+                None,
+                None,
+            )
         };
         let granted = Settings::set_script_questions(&path, Some(&first.remote_hosts[0]), true).unwrap();
         assert_eq!(put_payload(&first), put_payload(&granted));

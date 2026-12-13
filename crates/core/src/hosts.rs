@@ -460,14 +460,14 @@ pub fn check_home_endpoint(address: &str) -> std::result::Result<(), HomeEndpoin
 }
 
 pub fn build_put_payload(
-    existing_raw: Option<&Value>,
+    existing: Option<(&Value, &str)>,
     id: Option<&str>,
     label: &str,
     primary_endpoint: &str,
     icon: Option<&str>,
     added_from: Option<&str>,
 ) -> Value {
-    let mut obj: Map<String, Value> = existing_raw.and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut obj: Map<String, Value> = existing.and_then(|(raw, _)| raw.as_object()).cloned().unwrap_or_default();
     obj.remove("source");
     obj.remove("updated_at");
     // Never forward desktop consent, even if a server includes it as an unknown field.
@@ -477,30 +477,22 @@ pub fn build_put_payload(
     obj.remove("script_questions_endpoint");
     obj.remove("script_questions_version");
 
-    // The form edits the endpoint the row shows, which pick_primary_endpoint
-    // chose and need not be the first; the others keep their places.
-    let primary = primary_endpoint.trim().to_owned();
-    let existing: Vec<String> = existing_raw
-        .and_then(|v| v.get("endpoints"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
-        })
-        .unwrap_or_default();
-    let shown = pick_primary_endpoint(&existing).and_then(|p| existing.iter().position(|e| *e == p)).unwrap_or(0);
-    let mut endpoints: Vec<Value> = Vec::with_capacity(existing.len().max(1));
-    for (i, ep) in existing.iter().enumerate() {
-        if i == shown {
-            endpoints.push(Value::String(primary.clone()));
-        } else if !server::same_server(ep, &primary) {
-            endpoints.push(Value::String(ep.clone()));
+    // The form may hide a socket or show a different address than a fresh
+    // lookup would pick. Preserve the raw array on a name or icon change.
+    let primary = primary_endpoint.trim();
+    if let Some((_, shown)) = existing {
+        if primary != shown
+            && let Some(slot) = obj
+                .get_mut("endpoints")
+                .and_then(Value::as_array_mut)
+                .and_then(|entries| entries.iter_mut().find(|ep| ep.as_str().map(str::trim) == Some(shown)))
+        {
+            *slot = Value::String(primary.to_owned());
         }
-    }
-    if existing.is_empty() {
-        endpoints.push(Value::String(primary));
+    } else {
+        obj.insert("endpoints".to_owned(), json!([primary]));
     }
     obj.insert("label".to_owned(), Value::String(label.trim().to_owned()));
-    obj.insert("endpoints".to_owned(), Value::Array(endpoints));
 
     if let Some(ic) = icon.map(str::trim).filter(|s| !s.is_empty()) {
         obj.insert("icon".to_owned(), Value::String(ic.to_owned()));
@@ -508,7 +500,7 @@ pub fn build_put_payload(
     if let Some(explicit_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
         obj.insert("id".to_owned(), Value::String(explicit_id.to_owned()));
     }
-    if existing_raw.is_none()
+    if existing.is_none()
         && let Some(from) = added_from.map(str::trim).filter(|s| !s.is_empty())
     {
         obj.insert("added_from".to_owned(), Value::String(from.to_owned()));
@@ -751,6 +743,7 @@ pub async fn prepare_host_edit(
     name: &str,
     label: Option<&str>,
     guard: &EditGuard,
+    shown: &str,
     desired_label: &str,
     primary_endpoint: &str,
     icon: Option<&str>,
@@ -776,7 +769,11 @@ pub async fn prepare_host_edit(
         return Ok(HostEditPreflight::Conflict { list: confirmed, reason, stale: true });
     }
     let current = confirmed.hosts.iter().find(|h| h.id == guard.id).expect("guard checked the host ID");
-    let payload = build_put_payload(Some(&current.raw), Some(&guard.id), trimmed_label, primary_endpoint, icon, None);
+    if !current.endpoints.iter().any(|ep| ep.trim() == shown) {
+        return Ok(HostEditPreflight::Conflict { list: confirmed, reason: HOST_LIST_CHANGED, stale: true });
+    }
+    let payload =
+        build_put_payload(Some((&current.raw, shown)), Some(&guard.id), trimmed_label, primary_endpoint, icon, None);
     Ok(HostEditPreflight::Ready { payload })
 }
 
@@ -923,7 +920,7 @@ mod tests {
             "nested": {"flag": true}
         });
         let out = build_put_payload(
-            Some(&existing),
+            Some((&existing, "https://old.ts.net")),
             Some("host:studio"),
             "New Studio",
             "https://new.ts.net",
@@ -1108,7 +1105,7 @@ mod tests {
         assert_eq!(endpoints(from_home), [("studio".to_owned(), "ssh://studio.example.test".to_owned())]);
         let ssh_home = "ssh://home.example.test";
         let from_ssh_home = visible_host_records(ssh_home, ssh_home, false, &hosts, []);
-        assert_eq!(endpoints(from_ssh_home).len(), 1);
+        assert_eq!(endpoints(from_ssh_home), [("studio".to_owned(), "ssh://studio.example.test".to_owned())]);
 
         // This computer's own server, as the home or beside another one.
         let socket_rows = [("lab".to_owned(), sock.clone()), ("studio".to_owned(), format!("unix://{studio_sock}"))];
@@ -1181,9 +1178,11 @@ mod tests {
     fn build_put_payload_replaces_the_shown_endpoint_in_place() {
         // The first endpoint is one this client can't parse, so the row shows the second.
         let existing = json!({"id": "h", "label": "H", "endpoints": ["quic://h", "https://h.ts.net", "ssh://h"]});
-        let out = build_put_payload(Some(&existing), Some("h"), "H", "https://h.ts.net", None, None);
+        let out =
+            build_put_payload(Some((&existing, "https://h.ts.net")), Some("h"), "H", "https://h.ts.net", None, None);
         assert_eq!(out["endpoints"], json!(["quic://h", "https://h.ts.net", "ssh://h"]));
-        let moved = build_put_payload(Some(&existing), Some("h"), "H", "https://new.ts.net", None, None);
+        let moved =
+            build_put_payload(Some((&existing, "https://h.ts.net")), Some("h"), "H", "https://new.ts.net", None, None);
         assert_eq!(moved["endpoints"], json!(["quic://h", "https://new.ts.net", "ssh://h"]));
     }
 
@@ -1377,7 +1376,7 @@ mod tests {
         assert_eq!(listed.hosts[0].raw["custom"], "keep");
 
         let put_payload = build_put_payload(
-            Some(&listed.hosts[0].raw),
+            Some((&listed.hosts[0].raw, "https://studio.ts.net")),
             Some("host:1"),
             "Studio Renamed",
             "https://studio.ts.net",
@@ -1421,6 +1420,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn host_edit_preserves_endpoints_hidden_by_sync() {
+        let tmp = TempDir::new("edit-slot");
+        let sock = tmp.sock();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let ssh = "ssh://alpha.example.invalid";
+        let backup = "https://backup.example.invalid";
+        let endpoints = json!([sock, ssh, backup]);
+        let wire = json!({"hash": "one", "hosts": [{"id": "alpha", "label": "Lab Alpha", "endpoints": endpoints}]});
+        let list = parse_host_list_response(&wire).unwrap();
+        let guard = EditGuard::from_list("alpha", &list).unwrap();
+        // Only the mock RPC uses the listener. The form came from a network list.
+        let shown = synced_endpoint("https://home.example.invalid", &list.hosts[0].endpoints).unwrap();
+        assert_eq!(shown, ssh);
+        let srv = serve_hosts(listener, wire, Arc::default());
+        let new = "ssh://new.example.invalid";
+        for (address, expected) in [(ssh, endpoints), (new, json!([sock, new, backup]))] {
+            let result = prepare_host_edit(
+                &sock,
+                "rex-gui",
+                None,
+                &guard,
+                &shown,
+                "Lab Beta",
+                address,
+                None,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+            let HostEditPreflight::Ready { payload } = result else { panic!("expected a prepared edit") };
+            assert_eq!(payload["endpoints"], expected);
+        }
+        srv.abort();
+    }
+
+    #[tokio::test]
     async fn put_checked_refuses_concurrent_edit_without_sending_put() {
         let tmp = TempDir::new("concurrent");
         let sock = tmp.sock();
@@ -1445,6 +1480,7 @@ mod tests {
                     "rex-gui",
                     None,
                     &guard,
+                    "https://studio.ts.net",
                     "Studio Local Edit",
                     "https://studio.ts.net",
                     None,

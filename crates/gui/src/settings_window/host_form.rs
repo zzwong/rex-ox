@@ -698,6 +698,7 @@ impl SettingsWindow {
                 "rex-gui",
                 preflight_label.as_deref(),
                 &request.guard,
+                &request.original.address,
                 &name,
                 &preflight_address,
                 Some(icon.key()),
