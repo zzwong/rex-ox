@@ -52,11 +52,12 @@ fn a_restart_refuses_roots_that_no_longer_name_the_install() {
 
 #[::core::prelude::v1::test]
 fn a_child_must_send_readiness() {
+    // Replace the shell so killing the child also closes the inherited test pipes.
     for (script, expected) in [
-        ("printf 'rex-update-ui-ready-v1\\n'; sleep 1", "ready"),
-        ("printf 'something else\\n'; sleep 1", "failed"),
+        ("printf 'rex-update-ui-ready-v1\\n'; exec sleep 1", "ready"),
+        ("printf 'something else\\n'; exec sleep 1", "failed"),
         ("exit 19", "failed"),
-        ("sleep 1", "unconfirmed"),
+        ("exec sleep 1", "unconfirmed"),
     ] {
         let mut child = Command::new("/bin/sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
         let result = match await_ready(&mut child, Duration::from_millis(300)) {
