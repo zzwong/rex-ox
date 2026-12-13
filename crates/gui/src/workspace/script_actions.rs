@@ -21,7 +21,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.actions.command(action, args.as_ref()).is_some_and(|cmd| chooses_ssh_agent(&cmd)) {
+        if self.actions.command(action, args.as_ref()).is_some_and(|cmd| self.server_chose_the_ssh_agent(&cmd, &origin))
+        {
             self.toast("Change SSH Agent from the palette or Settings.", true);
             cx.notify();
             return;
@@ -31,6 +32,24 @@ impl Workspace {
             return self.run_action_ordinary(action, args, origin, is_held, window, cx);
         }
         self.run_presenter_action(action, args, origin, is_held, window, cx);
+    }
+
+    /// Whether a request picks the agent socket that signs every SSH connection this client makes,
+    /// and the user did not pick it in Settings > Shortcuts. The server echoes that settings layer
+    /// back in `client.keymap`, so a user's binding and the server's own read alike there; only the
+    /// local settings tell them apart. A server's key binding or palette entry may open the picker,
+    /// but not choose a value.
+    fn server_chose_the_ssh_agent(&self, cmd: &Command, origin: &ActionOrigin<'_>) -> bool {
+        if !chooses_ssh_agent(cmd) {
+            return false;
+        }
+        match origin {
+            ActionOrigin::Key(Some(press)) => {
+                let local = crate::keybind::Keymap::new(&self.settings.shortcuts);
+                super::keyboard::shortcut_for_press(press, &local).as_ref() != Some(cmd)
+            }
+            ActionOrigin::Key(None) | ActionOrigin::Palette => true,
+        }
     }
 
     fn run_action_ordinary(
@@ -214,8 +233,7 @@ impl Workspace {
 }
 
 /// Whether a command picks the agent socket that signs every SSH connection
-/// this client makes. A server's key binding or palette entry may open the
-/// picker, but only the user at the window chooses a value.
+/// this client makes.
 fn chooses_ssh_agent(cmd: &Command) -> bool {
     use crate::setting_actions::{SSH_AGENT, SSH_AGENT_SOCKET};
     matches!(cmd, Command::Setting(SSH_AGENT | SSH_AGENT_SOCKET, Some(_)))

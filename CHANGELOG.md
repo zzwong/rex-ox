@@ -20,7 +20,7 @@ development before that launch.
 
 ### Fixed
 
-- **Remote Control**, actions that a server's scripts return, and a server's key bindings and palette entries can no longer choose **SSH Agent** or **SSH Agent Socket**. The chosen socket signs every SSH connection `rex-gui` makes. Change it in **Settings > Remote Hosts** or the **Command Palette**.
+- **Remote Control**, actions that a server's scripts return, and a server's key bindings can no longer choose **SSH Agent** or **SSH Agent Socket**. The chosen socket signs every SSH connection `rex-gui` makes. Change it in **Settings > Remote Hosts**, the **Command Palette** or a key you bound in **Settings > Shortcuts**.
 - A bracketed paste can no longer end early. Pasted text that hid one end marker inside another could close the paste and run the rest as typed commands. The fix covers `rex-gui` and `rex-tui`.
 - A server can no longer exhaust memory in `rex-gui` or `rex-tui` by sizing one terminal to tens of thousands of columns or rows. Each pane's copy of a terminal now takes at most 4096 columns, 4096 rows and 2,097,152 cells. Rex Ox ignores a larger resize from the server, and a snapshot of a larger terminal shows an error in its pane.
 - When `XDG_RUNTIME_DIR` is unset, `ssh://` hosts no longer keep their sockets in a folder under `/tmp` that another user on the computer could create first. Rex Ox uses `/run/user/UID` or `~/.local/state/rex-ox/ssh` instead. It refuses a socket folder that is a link, belongs to another user or is open to other users. Without `XDG_RUNTIME_DIR`, `rex-gui` now also asks for SSH passwords and passphrases in the window.
