@@ -595,6 +595,17 @@ fn escape_markup_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(escaped)
 }
 
+/// A daemon that reads body markup would turn a program's tags into links
+/// and images. On a daemon that reads none, escaped text shows its entities
+/// but stays readable, so raw text goes only to a daemon known to read no
+/// markup.
+fn body_text<'a>(capabilities: Option<&[String]>, body: &'a str) -> Cow<'a, str> {
+    match capabilities {
+        Some(caps) if !caps.iter().any(|c| c == "body-markup") => Cow::Borrowed(body),
+        _ => escape_markup_text(body),
+    }
+}
+
 enum NotifyOutcome {
     Confirmed(Option<PendingKey>),
     NotDelivered,
@@ -687,11 +698,7 @@ async fn notify_once(session: &mut DbusSession, req: &NotificationRequest, fallb
     hints.insert("desktop-entry", Variant::from(crate::DESKTOP_APP_ID));
     hints.insert("urgency", Variant::from(req.urgency as u8));
     hints.insert("suppress-sound", Variant::from(true));
-    let body = if caps.iter().any(|c| c == "body-markup") {
-        escape_markup_text(&req.body)
-    } else {
-        Cow::Borrowed(req.body.as_str())
-    };
+    let body = body_text(session.capabilities.as_ref().map(|(_, caps)| caps.as_slice()), &req.body);
     let payload = (
         crate::DESKTOP_APP_NAME,
         0u32,
@@ -1169,6 +1176,7 @@ mod tests {
     }
 
     // Each delivery expects unknown capabilities (None) or known capabilities with or without markup.
+    // Unknown capabilities count as markup, so those bodies arrive escaped too.
     async fn check_desktop_bodies(services: &[(bool, usize, &[Option<bool>])]) {
         use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -1225,7 +1233,7 @@ mod tests {
                 for &expected_markup in expected {
                     deliver.send(request.clone()).unwrap();
                     let (body, actions) = received.recv().await.unwrap();
-                    if expected_markup == Some(true) {
+                    if expected_markup != Some(false) {
                         assert_eq!(body, "A &lt;b&gt;note&lt;/b&gt; &amp; B &amp;lt; · &lt;i&gt;main&lt;/i&gt;");
                         let markup = format!("<markup>{body}</markup>");
                         let parsed = roxmltree::Document::parse(&markup).unwrap();

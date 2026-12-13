@@ -1,9 +1,10 @@
 //! The terminal this client runs in, and the desktop around it.
 
 use std::{
+    collections::HashMap,
     io::{self, Write, stdout},
     process::{ExitStatus, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::Engine;
@@ -146,13 +147,58 @@ async fn copy_with_wl_copy(mut command: Command, text: &str, timeout: Duration) 
     }
 }
 
+/// How long a pane waits after one desktop notification before it can show
+/// another.
+const NOTIFY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Drops a pane's desktop notifications that follow its last one too closely.
+/// Each one spawns `notify-send`, and a program can print them in a loop.
+#[derive(Default)]
+pub struct NotifyThrottle {
+    shown: HashMap<String, Instant>,
+}
+
+impl NotifyThrottle {
+    /// Whether `pane` may show a notification at `now`, which then counts as its last.
+    pub fn admit(&mut self, pane: &str, now: Instant) -> bool {
+        self.shown.retain(|_, at| now.saturating_duration_since(*at) < NOTIFY_INTERVAL);
+        if self.shown.contains_key(pane) {
+            return false;
+        }
+        self.shown.insert(pane.to_owned(), now);
+        true
+    }
+}
+
 /// Shows a desktop notification when the client runs in a graphical session.
 pub fn notify(title: &str, body: &str) {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         return;
     }
+    let [title, body] = notify_text(title, body);
+    run_with_stdin("notify-send", &["--app-name=Rex", "--", &title, &body], String::new());
+}
+
+/// The summary and body for `notify-send`, which passes them to the daemon
+/// as they are. Many daemons read markup in both, and `notify-send` has no
+/// plain-text option, so a program's text could otherwise show links or
+/// images that look like they come from Rex.
+fn notify_text(title: &str, body: &str) -> [String; 2] {
     let title = if title.is_empty() { "Rex" } else { title };
-    run_with_stdin("notify-send", &["--app-name=Rex", "--", title, body], String::new());
+    [escape_markup(title), escape_markup(body)]
+}
+
+fn escape_markup(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 /// Runs a helper program off the main task and ignores how it fares.
@@ -220,6 +266,31 @@ mod tests {
         let pid: u32 = fs::read_to_string(pid_file).unwrap().trim().parse().unwrap();
         assert_eq!(status.signal(), Some(libc::SIGKILL));
         assert!(!Path::new(&format!("/proc/{pid}")).exists(), "wl-copy was not reaped");
+    }
+
+    #[test]
+    fn notification_text_shows_as_plain_text() {
+        let link = r#"<a href="https://example.invalid/login">Sign in</a> & <img src="x">"#;
+        let [title, body] = notify_text("<b>Build</b>", link);
+        assert_eq!(title, "&lt;b&gt;Build&lt;/b&gt;");
+        assert_eq!(
+            body,
+            r#"&lt;a href="https://example.invalid/login"&gt;Sign in&lt;/a&gt; &amp; &lt;img src="x"&gt;"#
+        );
+        assert_eq!(notify_text("", "done"), ["Rex".to_owned(), "done".to_owned()]);
+    }
+
+    #[test]
+    fn each_pane_waits_between_notifications() {
+        let mut throttle = NotifyThrottle::default();
+        let start = Instant::now();
+        assert!(throttle.admit("b1", start));
+        assert!(!throttle.admit("b1", start + Duration::from_millis(500)));
+        assert!(throttle.admit("b2", start + Duration::from_millis(500)));
+        assert!(!throttle.admit("b1", start + NOTIFY_INTERVAL - Duration::from_millis(1)));
+        assert!(throttle.admit("b1", start + NOTIFY_INTERVAL));
+        assert!(throttle.admit("b3", start + NOTIFY_INTERVAL * 2));
+        assert_eq!(throttle.shown.len(), 1, "panes that went quiet are forgotten");
     }
 
     #[test]

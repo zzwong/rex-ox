@@ -355,6 +355,7 @@ struct App {
     transfer: transfer::Transfer,
     /// Windows, other than the active one, where a program rang the bell.
     bells: HashSet<String>,
+    notify_throttle: host::NotifyThrottle,
     activity: Activity,
     host_key_events: bool,
     held_keys: HashMap<u32, KeyPress>,
@@ -850,6 +851,7 @@ impl App {
             clipboard: clipboard::Clipboard::default(),
             transfer: transfer::Transfer::default(),
             bells: HashSet::new(),
+            notify_throttle: host::NotifyThrottle::default(),
             activity: Activity::default(),
             host_key_events: false,
             held_keys: HashMap::new(),
@@ -2574,7 +2576,9 @@ impl App {
                     self.dirty = true;
                 }
             }
-            Some("desktop_notification") => {
+            Some("desktop_notification")
+                if self.notify_throttle.admit(ev["block_id"].as_str().unwrap_or_default(), Instant::now()) =>
+            {
                 host::notify(fields["title"].as_str().unwrap_or_default(), fields["body"].as_str().unwrap_or_default());
             }
             _ => {}
