@@ -179,13 +179,24 @@ pub fn notify(title: &str, body: &str) {
     run_with_stdin("notify-send", &["--app-name=Rex", "--", &title, &body], String::new());
 }
 
-/// The summary and body for `notify-send`, which passes them to the daemon
-/// as they are. Many daemons read markup in both, and `notify-send` has no
-/// plain-text option, so a program's text could otherwise show links or
-/// images that look like they come from Rex.
+/// The summary and body for `notify-send`. Many daemons read markup in both,
+/// and `notify-send` has no plain-text option, so a program's text could
+/// otherwise show links or images that look like they come from Rex.
 fn notify_text(title: &str, body: &str) -> [String; 2] {
     let title = if title.is_empty() { "Rex" } else { title };
-    [escape_markup(title), escape_markup(body)]
+    [escape_markup(title), escape_backslashes(&escape_markup(body))]
+}
+
+/// Doubles the body's backslashes because `notify-send` expands them before
+/// the daemon sees the text: every escaped character is decoded (`\n`, `\t`,
+/// octal, or any other, and a trailing backslash is dropped), so a program's
+/// literal `\n` would arrive as a line break. It forwards the summary as it
+/// is, and doubling there would show a second backslash.
+fn escape_backslashes(text: &str) -> String {
+    if !text.contains('\\') {
+        return text.to_owned();
+    }
+    text.replace('\\', r"\\")
 }
 
 fn escape_markup(text: &str) -> String {
@@ -278,6 +289,17 @@ mod tests {
             r#"&lt;a href="https://example.invalid/login"&gt;Sign in&lt;/a&gt; &amp; &lt;img src="x"&gt;"#
         );
         assert_eq!(notify_text("", "done"), ["Rex".to_owned(), "done".to_owned()]);
+    }
+
+    /// `notify-send` decodes the body's escapes and sends the summary unchanged,
+    /// so the daemon sees the program's text only when a body backslash arrives
+    /// doubled.
+    #[test]
+    fn notification_backslashes_reach_the_daemon_as_written() {
+        let [title, body] = notify_text("Build & test", r"A < B · C:\new");
+        assert_eq!(title, "Build &amp; test");
+        assert_eq!(body, r"A &lt; B · C:\\new");
+        assert_eq!(notify_text(r"C:\new", r"end\"), [r"C:\new".to_owned(), r"end\\".to_owned()]);
     }
 
     #[test]
