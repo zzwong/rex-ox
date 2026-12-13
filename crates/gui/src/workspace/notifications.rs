@@ -22,8 +22,7 @@ pub struct Toast {
     pub(super) activity_state: Option<crate::activity::State>,
     pub(crate) host_switch_seq: Option<u64>,
     pub(crate) question_grant: Option<script_questions::Grant>,
-    /// A second, quieter line under `text`: the versions a copy put on the
-    /// clipboard.
+    /// A second, quieter message under `text`.
     pub detail: Option<SharedString>,
     /// A success mark and a close button: the toast answers a copy.
     pub copied: bool,
@@ -37,6 +36,22 @@ pub struct Toast {
 struct PlainHttpNotices(HashSet<String>);
 
 impl Global for PlainHttpNotices {}
+
+fn record_plain_http_notice(key: String) -> bool {
+    let mut inserted = false;
+    let result = crate::settings::Settings::update_committed(|settings| {
+        // Another process may have recorded the address since this window opened.
+        if !settings.plain_http_notices.contains(&key) {
+            settings.plain_http_notices.push(key);
+            inserted = true;
+        }
+    });
+    if let Err(err) = result {
+        eprintln!("rex-gui: could not record a plain HTTP notice: {err}");
+        return true;
+    }
+    inserted
+}
 
 impl Toast {
     pub(super) fn message(text: impl Into<SharedString>, danger: bool) -> Self {
@@ -330,40 +345,45 @@ impl Workspace {
 
     pub(super) fn show_plain_http_notice(&mut self, fallback: Option<BareHostFallback>, cx: &mut Context<Self>) {
         let address = self.endpoint();
-        let name = self.startup_host_name();
-        let message = match fallback {
-            Some(BareHostFallback::Http { loopback: true }) => {
-                format!("Connected to {name} over plain HTTP on port 7297. Rex does not encrypt this connection.")
-            }
-            Some(BareHostFallback::Http { loopback: false }) => format!(
-                "Connected to {name} over plain HTTP on port 7297. Your tailnet encrypts this connection. Rex does not."
-            ),
+        let port = match fallback {
+            Some(BareHostFallback::Http { .. }) => 7297,
             _ => {
                 let Some(port) = server::unencrypted_remote_port(address) else { return };
-                format!("Connected to {name} over plain HTTP on port {port}. Rex does not encrypt this connection.")
+                port
             }
         };
         let key = server::canonical_address(address);
         if self.settings.plain_http_notices.contains(&key) {
             return;
         }
-        // The global covers windows in this process, whose settings snapshots
-        // may predate the write; the saved list covers the next launch.
+        // Reserve the address across windows while the write is pending and
+        // keep it reserved for this launch even if the profile isn't writable.
         if !cx.default_global::<PlainHttpNotices>().0.insert(key.clone()) {
             return;
         }
-        self.settings.plain_http_notices.push(key.clone());
-        self.settings_base.plain_http_notices.push(key.clone());
-        if let Err(err) = crate::settings::Settings::update_committed(|s| {
-            if !s.plain_http_notices.contains(&key) {
-                s.plain_http_notices.push(key);
+        let name = self.startup_host_name();
+        let protocol = if address.trim().starts_with("ws://") { "WebSocket" } else { "HTTP" };
+        let message =
+            format!("Connected to {name} over plain {protocol} on port {port}. Rex does not encrypt this connection.");
+        cx.spawn(async move |this, cx| {
+            if !cx.background_executor().spawn(async move { record_plain_http_notice(key) }).await {
+                return;
             }
-        }) {
-            // A profile that can't be written to shouldn't stop the connection,
-            // and the global still keeps this launch quiet.
-            eprintln!("rex-gui: could not record a plain HTTP notice: {err}");
-        }
-        self.toast = Some(Toast { wrap: true, ..Toast::message(message, false) });
+            let _ = this.update(cx, |ws, cx| {
+                // Keep a Quick Terminal save failure or a newer host switch visible.
+                if let Some(toast) =
+                    ws.toast.as_mut().filter(|t| (t.danger || t.host_switch_seq.is_some()) && t.detail.is_none())
+                {
+                    toast.detail = Some(message.into());
+                    toast.wrap = true;
+                    toast.start = Instant::now();
+                } else {
+                    ws.toast_wrapped(message, false);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn toast(&mut self, text: impl Into<SharedString>, danger: bool) {
@@ -403,12 +423,27 @@ mod routing_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::tests::{open_test_workspace_at, with_test_workspace_at};
-    use gpui_kit::AppContext as _;
+    use crate::settings::Settings;
+    use crate::workspace::tests::{open_test_workspace_at, with_test_clipboard_workspace_at, with_test_workspace_at};
+    use gpui_kit::{AppContext as _, TestApp, WindowHandle};
     use rex_core::server::{
         Transport,
         test_support::{bare_host_choice, bare_host_http_choice},
     };
+
+    fn request(window: WindowHandle<Workspace>, cx: &mut App) {
+        window
+            .update(cx, |ws, _, cx| {
+                ws.local_server = "lab-other.example.invalid".into();
+                ws.settings.remote_hosts = vec![saved_host(ws.endpoint(), "Lab Alpha")];
+                ws.show_plain_http_notice(server::resolved_fallback(ws.endpoint()), cx);
+            })
+            .unwrap();
+    }
+
+    fn other_window(window: WindowHandle<Workspace>, endpoint: &str, app: &mut TestApp) -> WindowHandle<Workspace> {
+        app.update(|cx| open_test_workspace_at(&window.read(cx).unwrap().rt.clone(), endpoint, cx))
+    }
 
     #[test]
     fn bare_http_toast_uses_the_saved_name_and_fires_once_per_host_across_windows() {
@@ -418,58 +453,32 @@ mod tests {
         let _first = bare_host_choice(FIRST, Transport::Http, 7297);
         let _second = bare_host_http_choice(SECOND, "100.64.0.1:7297".parse().unwrap());
         let _secure = bare_host_choice(HTTPS, Transport::Https, 7297);
-        with_test_workspace_at(
+        with_test_clipboard_workspace_at(
             module_path!(),
             "bare_http_toast_uses_the_saved_name_and_fires_once_per_host_across_windows",
             HTTPS,
-            |window, cx| {
-                let rt = window
-                    .update(cx, |ws, _, cx| {
-                        ws.show_plain_http_notice(server::resolved_fallback(HTTPS), cx);
-                        assert!(ws.toast.is_none());
-                        ws.rt.clone()
-                    })
-                    .unwrap();
-                open_test_workspace_at(&rt, FIRST, cx)
-                    .update(cx, |ws, _, cx| {
-                        ws.local_server = HTTPS.into();
-                        ws.settings.remote_hosts = vec![crate::settings::RemoteHost {
-                            id: "fixture".into(),
-                            name: "Fixture label".into(),
-                            address: FIRST.into(),
-                            icon: Default::default(),
-                            paused: false,
-                            home_key: None,
-                            allow_script_questions: false,
-                            script_questions_identity: None,
-                        }];
-                    ws.show_plain_http_notice(server::resolved_fallback(FIRST), cx);
-                    let toast = ws.toast.take().unwrap();
-                    assert!(toast.wrap);
-                    assert_eq!(
-                        toast.text.as_ref(),
-                        "Connected to Fixture label over plain HTTP on port 7297. Rex does not encrypt this connection."
-                    );
-                })
-                .unwrap();
-                open_test_workspace_at(&rt, "TOAST-FIRST.EXAMPLE.TEST/", cx)
-                    .update(cx, |ws, _, cx| {
-                        ws.local_server = HTTPS.into();
-                        ws.show_plain_http_notice(server::resolved_fallback(ws.endpoint()), cx);
-                        assert!(ws.toast.is_none());
-                    })
-                    .unwrap();
-                open_test_workspace_at(&rt, SECOND, cx)
-                    .update(cx, |ws, _, cx| {
-                        ws.local_server = HTTPS.into();
-                        ws.show_plain_http_notice(server::resolved_fallback(SECOND), cx);
-                        let name = ws.startup_host_name();
-                        assert_eq!(ws.toast.take().unwrap().text.as_ref(), format!(
-                            "Connected to {name} over plain HTTP on port 7297. Your tailnet encrypts this connection. Rex does not."
-                        ));
-                        assert_eq!(cx.default_global::<PlainHttpNotices>().0.len(), 2);
-                    })
-                    .unwrap();
+            |window, app| {
+                let first = other_window(window, FIRST, app);
+                let alias = other_window(window, "TOAST-FIRST.EXAMPLE.TEST/", app);
+                let second = other_window(window, SECOND, app);
+                app.update(|cx| {
+                    for handle in [window, first, alias, second] {
+                        request(handle, cx);
+                    }
+                });
+                app.update(|cx| {
+                    assert!(window.read(cx).unwrap().toast.is_none());
+                    assert!(alias.read(cx).unwrap().toast.is_none());
+                    for handle in [first, second] {
+                        let toast = handle.read(cx).unwrap().toast.as_ref().unwrap();
+                        assert!(toast.wrap);
+                        assert_eq!(
+                            toast.text.as_ref(),
+                            "Connected to Lab Alpha over plain HTTP on port 7297. Rex does not encrypt this connection."
+                        );
+                    }
+                    assert_eq!(cx.global::<PlainHttpNotices>().0.len(), 2);
+                });
             },
         );
     }
@@ -490,64 +499,190 @@ mod tests {
     #[test]
     fn plain_http_remote_toast_names_the_host_and_fires_once_across_launches() {
         const HOST: &str = "http://192.168.0.20:7297";
-        const OTHER: &str = "lab-other.example.invalid";
         const TEXT: &str = "Connected to Lab Alpha over plain HTTP on port 7297. Rex does not encrypt this connection.";
-        with_test_workspace_at(
+        with_test_clipboard_workspace_at(
             module_path!(),
             "plain_http_remote_toast_names_the_host_and_fires_once_across_launches",
             HOST,
-            |window, cx| {
-                let path = crate::settings::Settings::settings_path().unwrap();
-                let rt = window
-                    .update(cx, |ws, window, cx| {
-                        ws.local_server = OTHER.into();
-                        ws.settings.remote_hosts = vec![saved_host(HOST, "Lab Alpha")];
-                        ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
-                        let toast = ws.toast.as_ref().unwrap();
-                        assert!(toast.wrap);
-                        assert!(!toast.danger);
-                        assert!(toast.host_switch_seq.is_none());
-                        assert_eq!(toast.text.as_ref(), TEXT);
-                        // The notice takes no focus and waits on no host switch.
-                        assert!(ws.surface.focus.is_focused(window));
-                        ws.rt.clone()
+            |window, app| {
+                let path = Settings::settings_path().unwrap();
+                app.update(|cx| request(window, cx));
+                app.update(|cx| {
+                    let rt = window
+                        .update(cx, |ws, window, _| {
+                            let toast = ws.toast.as_ref().unwrap();
+                            assert!(toast.wrap);
+                            assert!(!toast.danger);
+                            assert!(toast.host_switch_seq.is_none());
+                            assert_eq!(toast.text.as_ref(), TEXT);
+                            // The notice takes no focus and waits on no host switch.
+                            assert!(ws.surface.focus.is_focused(window));
+                            ws.rt.clone()
+                        })
+                        .unwrap();
+                    // The window still draws and keeps its input focus.
+                    cx.update_window(*window, |_, window, cx| {
+                        let _ = window.draw(cx);
                     })
                     .unwrap();
-                // The window still draws and keeps its input focus.
-                cx.update_window(*window, |_, window, cx| {
-                    let _ = window.draw(cx);
-                })
-                .unwrap();
-                window
-                    .update(cx, |ws, window, _| {
-                        assert!(ws.toast.is_some());
-                        assert!(ws.surface.focus.is_focused(window));
-                        ws.prune_toast(Instant::now() + Duration::from_secs(60), Duration::from_secs(5));
-                        assert!(ws.toast.is_none());
-                    })
+                    window
+                        .update(cx, |ws, window, _| {
+                            assert!(ws.toast.is_some());
+                            assert!(ws.surface.focus.is_focused(window));
+                            ws.prune_toast(Instant::now() + Duration::from_secs(60), Duration::from_secs(5));
+                            assert!(ws.toast.is_none());
+                        })
+                        .unwrap();
+                    let key = server::canonical_address(HOST);
+                    let saved = crate::settings::Settings::load_from_path(&path);
+                    assert_eq!(saved.plain_http_notices, std::slice::from_ref(&key));
+                    // Another spelling of the same host draws on the same record.
+                    open_test_workspace_at(&rt, "http://192.168.0.20:7297/", cx)
+                        .update(cx, |ws, _, cx| {
+                            assert_eq!(server::canonical_address(ws.endpoint()), key);
+                            ws.show_plain_http_notice(server::resolved_fallback(ws.endpoint()), cx);
+                            assert!(ws.toast.is_none());
+                        })
+                        .unwrap();
+                    // A later launch starts with an empty global and the saved list.
+                    cx.global_mut::<PlainHttpNotices>().0.clear();
+                    open_test_workspace_at(&rt, HOST, cx)
+                        .update(cx, |ws, _, cx| {
+                            assert!(ws.settings.plain_http_notices.contains(&key));
+                            ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
+                            assert!(ws.toast.is_none());
+                        })
+                        .unwrap();
+                    assert!(cx.global::<PlainHttpNotices>().0.is_empty());
+                });
+            },
+        );
+    }
+
+    const HOST: &str = "http://lab-alpha.example.invalid:7297";
+
+    #[test]
+    fn plain_http_stale_window_defers_to_another_process_record() {
+        const TEST: &str = "plain_http_stale_window_defers_to_another_process_record";
+        const PEER: &str = "REX_TEST_NOTICE_PEER";
+        with_test_clipboard_workspace_at(module_path!(), TEST, HOST, |window, app| {
+            let peer = std::env::var_os(PEER).is_some();
+            if !peer {
+                // Reuse the isolated child's profile, but not its in-process guard.
+                // Both windows open before either process records the address.
+                let test = format!("{}::{TEST}", module_path!().split_once("::").unwrap().1);
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &test, "--nocapture"])
+                    .env(PEER, "1")
+                    .output()
                     .unwrap();
-                let key = server::canonical_address(HOST);
-                let saved = crate::settings::Settings::load_from_path(&path);
-                assert_eq!(saved.plain_http_notices, std::slice::from_ref(&key));
-                // Another spelling of the same host draws on the same record.
-                open_test_workspace_at(&rt, "http://192.168.0.20:7297/", cx)
-                    .update(cx, |ws, _, cx| {
-                        ws.local_server = OTHER.into();
-                        assert_eq!(server::canonical_address(ws.endpoint()), key);
-                        ws.show_plain_http_notice(server::resolved_fallback(ws.endpoint()), cx);
-                        assert!(ws.toast.is_none());
-                    })
-                    .unwrap();
-                // A later launch starts with an empty global and the saved list.
-                cx.global_mut::<PlainHttpNotices>().0.clear();
-                open_test_workspace_at(&rt, HOST, cx)
-                    .update(cx, |ws, _, cx| {
-                        ws.local_server = OTHER.into();
-                        assert!(ws.settings.plain_http_notices.contains(&key));
-                        ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
-                        assert!(ws.toast.is_none());
-                    })
-                    .unwrap();
+                assert!(
+                    output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "{output:?}"
+                );
+            }
+            app.update(|cx| {
+                assert!(window.read(cx).unwrap().settings.plain_http_notices.is_empty());
+                request(window, cx);
+            });
+            app.update(|cx| assert_eq!(window.read(cx).unwrap().toast.is_some(), peer));
+            assert_eq!(Settings::load().plain_http_notices, [server::canonical_address(HOST)]);
+        });
+    }
+
+    fn hold_settings_lock() -> std::fs::File {
+        let path = Settings::settings_path().unwrap().with_extension("lock");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lock = std::fs::File::options().create(true).truncate(false).write(true).open(path).unwrap();
+        lock.lock().unwrap();
+        lock
+    }
+
+    #[test]
+    fn plain_http_attachment_returns_before_the_settings_lock_is_available() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_attachment_returns_before_the_settings_lock_is_available",
+            HOST,
+            |window, app| {
+                app.update(|cx| {
+                    // The test dispatcher runs background work after this update returns.
+                    let _lock = hold_settings_lock();
+                    request(window, cx);
+                    assert!(window.read(cx).unwrap().toast.is_none());
+                });
+                assert_eq!(Settings::load().plain_http_notices, [server::canonical_address(HOST)]);
+                app.update(|cx| assert!(window.read(cx).unwrap().toast.is_some()));
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_failed_write_still_warns_once_across_windows() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_failed_write_still_warns_once_across_windows",
+            HOST,
+            |window, app| {
+                let other = other_window(window, HOST, app);
+                let lock = hold_settings_lock();
+                app.update(|cx| {
+                    request(window, cx);
+                    request(other, cx);
+                });
+                drop(lock);
+                app.update(|cx| request(other, cx));
+                app.update(|cx| {
+                    assert!(window.read(cx).unwrap().toast.is_some());
+                    assert!(other.read(cx).unwrap().toast.is_none());
+                });
+                assert!(Settings::load().plain_http_notices.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_preserves_quick_terminal_save_failure() {
+        const ERROR: &str = "Could not save the Quick Terminal session.";
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_preserves_quick_terminal_save_failure",
+            HOST,
+            |window, app| {
+                app.update(|cx| {
+                    window.update(cx, |ws, _, _| ws.toast(ERROR, true)).unwrap();
+                    request(window, cx);
+                });
+                app.update(|cx| {
+                    let toast = window.read(cx).unwrap().toast.as_ref().unwrap();
+                    assert_eq!(toast.text.as_ref(), ERROR);
+                    assert!(toast.danger && toast.wrap);
+                    assert_eq!(
+                        toast.detail.as_deref(),
+                        Some(
+                            "Connected to Lab Alpha over plain HTTP on port 7297. Rex does not encrypt this connection."
+                        )
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_notice_names_plain_websocket_for_ws_addresses() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_notice_names_plain_websocket_for_ws_addresses",
+            "ws://lab-alpha.example.invalid",
+            |window, app| {
+                app.update(|cx| request(window, cx));
+                app.update(|cx| {
+                    let toast = window.read(cx).unwrap().toast.as_ref().unwrap();
+                    assert_eq!(
+                        toast.text.as_ref(),
+                        "Connected to Lab Alpha over plain WebSocket on port 80. Rex does not encrypt this connection."
+                    );
+                });
             },
         );
     }
@@ -593,35 +728,21 @@ mod tests {
     #[test]
     fn bare_http_fallback_notice_is_remembered_across_launches() {
         const HOST: &str = "toast-remembered.example.test";
-        const OTHER: &str = "lab-other.example.invalid";
         let _choice = bare_host_choice(HOST, Transport::Http, 7297);
-        with_test_workspace_at(
+        with_test_clipboard_workspace_at(
             module_path!(),
             "bare_http_fallback_notice_is_remembered_across_launches",
             HOST,
-            |window, cx| {
-                let path = crate::settings::Settings::settings_path().unwrap();
-                let rt = window
-                    .update(cx, |ws, _, cx| {
-                        ws.local_server = OTHER.into();
-                        ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
-                        assert!(ws.toast.is_some());
-                        ws.rt.clone()
-                    })
-                    .unwrap();
-                let key = server::canonical_address(HOST);
-                assert_eq!(
-                    crate::settings::Settings::load_from_path(&path).plain_http_notices,
-                    std::slice::from_ref(&key)
-                );
-                cx.global_mut::<PlainHttpNotices>().0.clear();
-                open_test_workspace_at(&rt, HOST, cx)
-                    .update(cx, |ws, _, cx| {
-                        ws.local_server = OTHER.into();
-                        ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
-                        assert!(ws.toast.is_none());
-                    })
-                    .unwrap();
+            |window, app| {
+                app.update(|cx| request(window, cx));
+                assert_eq!(Settings::load().plain_http_notices, [server::canonical_address(HOST)]);
+                app.update(|cx| {
+                    assert!(window.read(cx).unwrap().toast.is_some());
+                    cx.global_mut::<PlainHttpNotices>().0.clear();
+                });
+                let next = other_window(window, HOST, app);
+                app.update(|cx| request(next, cx));
+                app.update(|cx| assert!(next.read(cx).unwrap().toast.is_none()));
             },
         );
     }

@@ -1733,8 +1733,7 @@ pub struct Settings {
     pub new_quick_switcher: bool,
     /// Whether the first-run walkthrough has been finished or skipped.
     pub onboarded: bool,
-    /// Canonical addresses that have shown a plain HTTP notice, so it is
-    /// shown once per host rather than once per launch.
+    /// Canonical endpoints recorded for plain HTTP and WebSocket notices.
     pub plain_http_notices: Vec<String>,
 }
 
