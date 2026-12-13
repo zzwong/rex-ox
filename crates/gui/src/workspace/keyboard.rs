@@ -485,6 +485,11 @@ impl Workspace {
     }
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::quick_terminal::opening_from(window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if !self.main_stage_requires_address() {
             return self.on_key_down_ordinary(ev, window, cx);
         }
@@ -885,10 +890,7 @@ impl Workspace {
         if ev.is_none() && self.key_hints.take().is_some() {
             cx.notify();
         }
-        if !self.stage_input_in(window)
-            || self.tab_menu_has_keys()
-            || (ev.is_some_and(|ev| ev.is_held) && window.default_prevented())
-        {
+        if !self.accepts_text_input(window, cx) || (ev.is_some_and(|ev| ev.is_held) && window.default_prevented()) {
             return;
         }
         if ev.is_none() && !self.overlay_action_takes_key("tab") {
@@ -994,8 +996,8 @@ impl Workspace {
 }
 
 impl EntityInputHandler for Workspace {
-    fn accepts_text_input(&self, window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.stage_input_in(window) && !self.tab_menu_has_keys()
+    fn accepts_text_input(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.stage_input_in(window) && !self.tab_menu_has_keys() && !crate::quick_terminal::opening_from(window, cx)
     }
 
     fn text_for_range(

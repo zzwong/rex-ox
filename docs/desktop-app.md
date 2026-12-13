@@ -392,10 +392,32 @@ on one tab. **New Tab** and **Change Session…** are unavailable.
 
 In **Settings > Interface > Quick Terminal**, choose **Host** to use a
 configured remote host. Each host has its own session. Changing **Host**
-applies the next time you open the window. If you remove the host or
-replace it with one from another home server, choose **Host** again.
-Use an absolute path for a Unix socket. If the host is paused or
-disconnected, you can resume or reconnect from Quick Terminal.
+applies the next time you open the window. If the selected host is offline,
+paused, or disconnected when you open Quick Terminal, the window opens on
+**This Computer** without a notice.
+
+Before the window opens, Quick Terminal checks that the host answers. The
+check waits up to 300 ms, or up to 2 seconds for an `ssh://` host. A host
+that doesn't answer in that time also opens on **This Computer**. An SSH
+connection that is still being set up keeps going after the check, so the
+next open can use it. If SSH asks for a password or passphrase during the
+check, the window opens on that host and asks for it there. If the host key
+isn't trusted yet, the window opens on that host and offers **Review Host
+Key**. If the host key changed or the host refuses the login, the window
+also opens on that host and shows the problem.
+
+Choose **Toggle Quick Terminal** again during the check to cancel it. Wait
+for the window to appear before typing. The terminal you opened it from
+ignores keys during the check.
+
+If the saved host was removed, matches more than one entry, now belongs to
+a different home server, or uses a relative Unix socket path, Quick Terminal
+opens on **This Computer** and shows one toast asking you to choose **Host**
+again. Neither fallback changes your saved choice.
+
+Quick Terminal stays on the same host while the window is open. If that
+host is paused or disconnected while you're using it, you can resume or
+reconnect from the banner.
 
 Choose **Toggle Quick Terminal** again or focus another window to hide it.
 An open dialog delays hiding on focus loss. A running file transfer may
