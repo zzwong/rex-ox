@@ -11,6 +11,10 @@ use std::{
     time::Duration,
 };
 
+use icu_properties::{
+    CodePointMapData, CodePointSetData,
+    props::{DefaultIgnorableCodePoint, GeneralCategory},
+};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -253,21 +257,13 @@ pub fn synced_endpoint(origin_address: &str, endpoints: &[String]) -> Option<Str
 /// with this label would pass for it.
 pub const THIS_COMPUTER: &str = "This Computer";
 
-// Unicode format controls (Cf), combining grapheme joiner and variation
-// selectors can leave the reserved name looking unchanged. Keep punctuation
-// and symbols, including those outside ASCII.
-fn label_control(c: char) -> bool {
-    matches!(c as u32,
-        0xad | 0x34f | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 |
-        0x180b..=0x180f | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f |
-        0xfe00..=0xfe0f | 0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f |
-        0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f | 0xe0100..=0xe01ef
-    )
-}
-
 /// Whether a label would pass for this computer's own row.
 pub fn is_this_computer_label(label: &str) -> bool {
-    let visible: String = label.chars().filter(|&c| !label_control(c)).collect();
+    // Default ignorables include unassigned code points outside the format category.
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let visible: String =
+        label.chars().filter(|&c| !ignorable.contains(c) && category.get(c) != GeneralCategory::Format).collect();
     visible.split_whitespace().collect::<Vec<_>>().join(" ").eq_ignore_ascii_case(THIS_COMPUTER)
 }
 
@@ -1120,6 +1116,18 @@ mod tests {
             let records = merge_server_host_lists(origin, origin, &hosts, None);
             let ids: Vec<&str> = records.iter().map(|r| r.host.id.as_str()).collect();
             assert_eq!(ids, ["real"], "{origin}");
+        }
+    }
+
+    #[test]
+    fn default_ignorables_cannot_disguise_the_local_name_on_lists_or_replies() {
+        let origin = "https://home.example.invalid";
+        for suffix in ['\u{2065}', '\u{fff0}'] {
+            let label = format!("{THIS_COMPUTER}{suffix}");
+            let hosts = [host("alpha", &label, &["ssh://alpha.example.invalid"])];
+            let rows = visible_host_records(origin, origin, false, &hosts, []);
+            assert!(rows.is_empty(), "{suffix:?}");
+            assert_eq!(synced_name(&label, "Lab Alpha"), "Lab Alpha", "{suffix:?}");
         }
     }
 

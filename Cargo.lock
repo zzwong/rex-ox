@@ -6306,6 +6306,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "ghostty-vt",
+ "icu_properties",
  "libc",
  "rustls",
  "serde_json",
