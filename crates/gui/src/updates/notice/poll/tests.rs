@@ -1,18 +1,37 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    io::{BufRead, BufReader, Write as _},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 use super::*;
+use crate::updates::{check, latest::FILE};
+
+const RUNNING: &str = "1.4.0";
 
 fn private_profile(name: &str) -> bool {
     crate::workspace::tests::test_workspace_child(module_path!(), name, |_, _| {})
 }
 
 fn lock() -> io::Result<File> {
-    let dir = last_session::state_dir().unwrap();
-    fs::create_dir_all(&dir)?;
-    guard::acquire_in(LOCK, &dir, rustix::process::getuid().as_raw())
+    fixture_lock()
+}
+
+fn release(version: &str) -> listing::Release {
+    listing::Release {
+        version: version.into(),
+        url: format!("https://github.com/zzwong/rex-ox/releases/tag/v{version}"),
+    }
+}
+
+fn saved() -> State {
+    latest::load(&last_session::state_dir().unwrap(), now()).unwrap()
+}
+
+fn offered(outcome: &Outcome) -> Option<&str> {
+    outcome.offer.as_ref().map(|offer| offer.release.version.as_str())
 }
 
 #[test]
@@ -22,23 +41,71 @@ fn only_one_check_can_hold_the_ticket_and_even_a_failure_consumes_the_interval()
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
-        let attempt = prepare(lock, || Some(NoticeMethod::OriginalMethod)).unwrap();
-        let blocked = run(lock, || panic!("a contender must not inspect"), async {
+        let attempt = prepare(RUNNING, lock, || Some(NoticeMethod::OriginalMethod)).ok().unwrap();
+        let blocked = run(RUNNING, lock, || panic!("a contender must not inspect"), async {
             panic!("a contender must not start a request");
         })
         .await;
         assert_eq!(blocked.next, LOCK_RETRY);
         drop(attempt);
-        let failed = run(lock, || Some(NoticeMethod::OriginalMethod), async { Err(listing::Error::Unavailable) }).await;
-        assert!(failed.offer.is_none());
-        let stamp = last_session::state_dir().unwrap().join(STAMP);
-        let delay = remaining(&stamp).unwrap();
+        let failed =
+            run(RUNNING, lock, || Some(NoticeMethod::OriginalMethod), async { Err(listing::Error::Unavailable) }).await;
+        assert!(failed.offer.is_none() && !failed.replace_offer);
+        let delay = saved().wait(now());
         assert!(delay > INTERVAL - Duration::from_secs(5) && delay <= INTERVAL);
-        let throttled = run(lock, || panic!("a recent check must not inspect"), async {
+        let throttled = run(RUNNING, lock, || panic!("a failed check has nothing to offer"), async {
             panic!("a recent check must not start a request");
         })
         .await;
         assert!(throttled.next > INTERVAL - Duration::from_secs(5) && throttled.next <= INTERVAL);
+        assert!(throttled.offer.is_none() && !throttled.replace_offer);
+    });
+}
+
+#[test]
+fn a_later_copy_offers_a_recent_answer_by_its_own_version_until_a_failure() {
+    if !private_profile("a_later_copy_offers_a_recent_answer_by_its_own_version_until_a_failure") {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let method = || Some(NoticeMethod::InstallerCommand);
+        let first = run(RUNNING, lock, method, async { Ok(release("1.4.1")) }).await;
+        assert_eq!(offered(&first), Some("1.4.1"));
+        let no_request = || async { panic!("a recent check must not start a request") };
+        let older = run("1.3.0", lock, method, no_request()).await;
+        assert_eq!((offered(&older), older.replace_offer), (Some("1.4.1"), true));
+        assert_eq!(older.offer.unwrap().method, NoticeMethod::InstallerCommand);
+        let newer = run("1.4.1", lock, || panic!("nothing to offer"), no_request()).await;
+        assert_eq!((offered(&newer), newer.replace_offer), (None, true), "a current copy retracts its notice");
+
+        latest::age(&last_session::state_dir().unwrap(), INTERVAL);
+        let failed = run(RUNNING, lock, method, async { Err(listing::Error::Unavailable) }).await;
+        assert!(failed.offer.is_none() && !failed.replace_offer);
+        let stale = run("1.3.0", lock, || panic!("a stale answer offers nothing"), no_request()).await;
+        assert!(stale.offer.is_none() && !stale.replace_offer, "a stale answer neither offers nor retracts");
+    });
+}
+
+#[test]
+fn a_rate_limit_postpones_the_next_check_beyond_the_interval() {
+    if !private_profile("a_rate_limit_postpones_the_next_check_beyond_the_interval") {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let method = || Some(NoticeMethod::OriginalMethod);
+        let asked = Some(INTERVAL * 2);
+        let limited = run(RUNNING, lock, method, async { Err(listing::Error::Limited(asked)) }).await;
+        assert!(limited.next > INTERVAL * 2 - Duration::from_secs(5));
+        assert!(limited.next <= INTERVAL * 2 + latest::JITTER);
+        // A restart one day later still waits.
+        latest::age(&last_session::state_dir().unwrap(), INTERVAL);
+        let restarted = run(RUNNING, lock, || panic!("no inspection"), async {
+            panic!("the service's deadline outlasts a restart")
+        })
+        .await;
+        assert!(restarted.next > INTERVAL - Duration::from_secs(5));
     });
 }
 
@@ -54,6 +121,7 @@ fn opt_out_before_prepare_skips_lock_and_request() {
     let lock_visited_in_prepare = Arc::clone(&lock_visited);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(run(
+        RUNNING,
         move || {
             lock_visited_in_prepare.store(true, Ordering::Relaxed);
             lock()
@@ -63,8 +131,7 @@ fn opt_out_before_prepare_skips_lock_and_request() {
     ));
 
     assert!(!lock_visited.load(Ordering::Relaxed), "a saved opt-out must skip the release check lock");
-    let stamp = last_session::state_dir().unwrap().join(STAMP);
-    assert!(!stamp.try_exists().unwrap());
+    assert!(!last_session::state_dir().unwrap().join(FILE).try_exists().unwrap());
 }
 
 #[test]
@@ -76,6 +143,7 @@ fn opt_out_during_inspection_prevents_the_request() {
     rt.block_on(async {
         assert!(enabled_on_disk());
         let result = run(
+            RUNNING,
             lock,
             || {
                 Settings::update_committed(|settings| settings.check_for_updates_automatically = false).unwrap();
@@ -87,24 +155,113 @@ fn opt_out_during_inspection_prevents_the_request() {
         )
         .await;
         assert!(result.offer.is_none());
-        let stamp = last_session::state_dir().unwrap().join(STAMP);
-        assert!(!stamp.exists());
+        let state = last_session::state_dir().unwrap().join(FILE);
+        assert!(!state.exists());
         Settings::update_committed(|settings| settings.check_for_updates_automatically = true).unwrap();
-        let skipped = run(lock, || Some(NoticeMethod::OriginalMethod), async { Err(listing::Error::OptOut) }).await;
-        assert!(!skipped.replace_offer && !stamp.exists(), "a late opt-out is not a completed check");
+        let skipped =
+            run(RUNNING, lock, || Some(NoticeMethod::OriginalMethod), async { Err(listing::Error::OptOut) }).await;
+        assert!(!skipped.replace_offer && !state.exists(), "a late opt-out is not a completed check");
     });
 }
 
 #[test]
-fn a_backward_clock_change_retains_one_interval_of_backoff() {
-    if !private_profile("a_backward_clock_change_retains_one_interval_of_backoff") {
+fn a_daily_and_a_manual_check_in_one_process_make_one_request() {
+    if !private_profile("a_daily_and_a_manual_check_in_one_process_make_one_request") {
         return;
     }
-    let _lock = lock().unwrap();
-    let stamp = last_session::state_dir().unwrap().join(STAMP);
-    let future = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + INTERVAL * 4;
-    fs::write(&stamp, future.as_millis().to_string()).unwrap();
-    assert_eq!(remaining(&stamp).unwrap(), INTERVAL);
-    let normalized = remaining(&stamp).unwrap();
-    assert!(normalized > INTERVAL - Duration::from_secs(5) && normalized <= INTERVAL);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let asked = AtomicUsize::new(0);
+        let ask = || async {
+            asked.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(release("1.4.1"))
+        };
+        let (daily, manual) =
+            tokio::join!(run(RUNNING, lock, || Some(NoticeMethod::InApp), ask()), check::manual(RUNNING, lock, ask()));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(offered(&daily), Some("1.4.1"));
+        assert_eq!(manual.offered(std::time::Instant::now()), Some("1.4.1"));
+    });
+}
+
+const RACE: &str = "updates::notice::poll::tests::two_processes_racing_for_a_due_check_make_one_request";
+const RACE_FEED: &str = "REX_TEST_RELEASE_RACE_FEED";
+const RACE_RUNNING: &str = "REX_TEST_RELEASE_RACE_RUNNING";
+
+/// Serves the listing slowly enough that both copies want it at once.
+fn race_feed() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    std::thread::spawn(move || {
+        for mut client in listener.incoming().flatten() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(client.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                line.clear();
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            let body = serde_json::json!({
+                "tag_name": "v1.4.1", "html_url": "https://github.com/zzwong/rex-ox/releases/tag/v1.4.1",
+                "draft": false, "prerelease": false,
+            })
+            .to_string();
+            let _ =
+                write!(client, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    (address, requests)
+}
+
+#[test]
+fn two_processes_racing_for_a_due_check_make_one_request() {
+    if let (Ok(feed), Ok(running)) = (std::env::var(RACE_FEED), std::env::var(RACE_RUNNING)) {
+        let running: &'static str = Box::leak(running.into_boxed_str());
+        let address = feed.parse().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let outcome = rt.block_on(async {
+            loop {
+                let request = listing::latest_at(running, address, enabled_on_disk);
+                let outcome = run(running, lock, || Some(NoticeMethod::InstallerCommand), request).await;
+                if outcome.next != LOCK_RETRY {
+                    break outcome;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        println!("OFFER={}", offered(&outcome).unwrap_or("none"));
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let (address, requests) = race_feed();
+    let children: Vec<_> = ["1.4.0", "1.5.0"]
+        .into_iter()
+        .map(|running| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", RACE, "--nocapture"])
+                .env(RACE_FEED, address.to_string())
+                .env(RACE_RUNNING, running)
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path().join("config"))
+                .env("XDG_STATE_HOME", home.path().join("state"))
+                .env("XDG_RUNTIME_DIR", home.path())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let offers: Vec<String> = children
+        .into_iter()
+        .map(|child| {
+            let output = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success(), "{stdout}");
+            stdout.lines().find_map(|line| line.strip_prefix("OFFER=")).unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "both copies share one request");
+    assert_eq!(offers, ["1.4.1", "none"], "each copy compares the answer with its own version");
 }

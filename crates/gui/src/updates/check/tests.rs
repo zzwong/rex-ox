@@ -1,0 +1,125 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+use crate::{
+    last_session,
+    settings::Settings,
+    updates::{guard, notice::LOCK},
+};
+
+const RUNNING: &str = "1.4.0";
+
+fn private_profile(name: &str) -> bool {
+    crate::workspace::tests::test_workspace_child(module_path!(), name, |_, _| {})
+}
+
+fn lock() -> io::Result<File> {
+    let dir = last_session::state_dir().unwrap();
+    std::fs::create_dir_all(&dir)?;
+    guard::acquire_in(LOCK, &dir, rustix::process::getuid().as_raw())
+}
+
+fn release(version: &str) -> listing::Release {
+    listing::Release {
+        version: version.into(),
+        url: format!("https://github.com/zzwong/rex-ox/releases/tag/v{version}"),
+    }
+}
+
+async fn ask(asked: &AtomicUsize, reply: listing::Reply) -> listing::Reply {
+    asked.fetch_add(1, Ordering::SeqCst);
+    reply
+}
+
+fn left(outcome: &Outcome) -> Duration {
+    outcome.expires_at().unwrap().saturating_duration_since(Instant::now())
+}
+
+#[test]
+fn a_listing_offers_a_newer_version_for_a_while() {
+    let offer = outcome(RUNNING, Ok(release("99.0.1")), OFFER_LIFETIME);
+    assert_eq!(offer.offered(Instant::now()), Some("99.0.1"));
+    assert_eq!(offer.message(), format!("You're running {RUNNING_VERSION}. Version 99.0.1 is available."));
+    assert_eq!(offer.offered(Instant::now() + OFFER_LIFETIME), None);
+    assert!(outcome(RUNNING, Ok(release(RUNNING)), OFFER_LIFETIME).current());
+    assert!(outcome(RUNNING, Ok(release("1.3.9")), OFFER_LIFETIME).current(), "an older release is not offered");
+    assert_eq!(outcome(RUNNING, Ok(release(RUNNING)), OFFER_LIFETIME).message(), "You have the current version.");
+    let failed = outcome(RUNNING, Err(listing::Error::Unavailable), OFFER_LIFETIME);
+    assert!(failed.failed());
+    assert_eq!(failed.message(), UNAVAILABLE);
+    let (title, detail) = offer.headline(Instant::now()).unwrap();
+    assert_eq!((title.as_str(), detail), ("Version 99.0.1 is available", format!("You're running {RUNNING_VERSION}.")));
+}
+
+#[test]
+fn a_retry_deadline_says_when_to_check_again() {
+    let line = |seconds| limited(Duration::from_secs(seconds));
+    let ask = "GitHub asked Rex Ox to wait before checking for updates again.";
+    assert_eq!(line(1), format!("{ask} Try again in 1 minute."));
+    assert_eq!(line(150), format!("{ask} Try again in 3 minutes."));
+    assert_eq!(line(3600), format!("{ask} Try again in 60 minutes."));
+    assert_eq!(line(5 * 3600), format!("{ask} Try again in 5 hours."));
+    let outcome = Outcome::Limited { until: Instant::now() + Duration::from_secs(150) };
+    assert!(outcome.failed() && outcome.offered(Instant::now()).is_none());
+}
+
+#[test]
+fn a_manual_check_reuses_a_recent_answer_and_honors_a_retry_deadline() {
+    if !private_profile("a_manual_check_reuses_a_recent_answer_and_honors_a_retry_deadline") {
+        return;
+    }
+    let dir = last_session::state_dir().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let asked = AtomicUsize::new(0);
+        let asks = || asked.load(Ordering::SeqCst);
+        let first = manual(RUNNING, lock, ask(&asked, Ok(release("1.4.1")))).await;
+        assert_eq!((first.offered(Instant::now()), asks()), (Some("1.4.1"), 1));
+
+        // Within five minutes the answer is reused, and its offer keeps the
+        // expiry it would have had.
+        latest::age(&dir, Duration::from_secs(4 * 60));
+        let again = manual(RUNNING, lock, ask(&asked, Err(listing::Error::Unavailable))).await;
+        assert_eq!((again.offered(Instant::now()), asks()), (Some("1.4.1"), 1));
+        assert!(left(&again) <= Duration::from_secs(60) && left(&again) > Duration::from_secs(50));
+        // Another copy compares the same answer with its own version.
+        let ahead = manual("1.5.0", lock, ask(&asked, Err(listing::Error::Unavailable))).await;
+        assert!(ahead.current() && asks() == 1);
+
+        latest::age(&dir, REUSE);
+        let hour = Duration::from_secs(3600);
+        let refused = manual(RUNNING, lock, ask(&asked, Err(listing::Error::Limited(Some(hour))))).await;
+        assert_eq!(asks(), 2);
+        assert!(matches!(refused, Outcome::Limited { .. }));
+        assert!(refused.message().ends_with("Try again in 60 minutes."), "{}", refused.message());
+
+        // Manual checks stay available with automatic checks off, but still
+        // wait for the service's deadline.
+        Settings::update_committed(|settings| settings.check_for_updates_automatically = false).unwrap();
+        let waiting = manual(RUNNING, lock, ask(&asked, Ok(release("1.4.1")))).await;
+        assert!(matches!(waiting, Outcome::Limited { .. }) && asks() == 2);
+        latest::age(&dir, hour);
+        let after = manual(RUNNING, lock, ask(&asked, Ok(release("1.4.1")))).await;
+        assert_eq!((after.offered(Instant::now()), asks()), (Some("1.4.1"), 3));
+    });
+}
+
+#[test]
+fn concurrent_manual_checks_in_one_process_make_one_request() {
+    if !private_profile("concurrent_manual_checks_in_one_process_make_one_request") {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let asked = AtomicUsize::new(0);
+        let slow = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ask(&asked, Ok(release("1.4.1"))).await
+        };
+        let (first, second) =
+            tokio::join!(manual(RUNNING, lock, slow), manual("1.4.1", lock, ask(&asked, Ok(release("1.4.1")))));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(first.offered(Instant::now()), Some("1.4.1"));
+        assert!(second.current(), "the second copy compares the answer with its own version");
+    });
+}

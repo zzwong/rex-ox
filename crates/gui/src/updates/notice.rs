@@ -17,6 +17,8 @@ use crate::{
 
 mod poll;
 
+pub(super) use poll::LOCK;
+
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 
 struct Controller(Entity<Notice>);

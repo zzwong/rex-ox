@@ -1,6 +1,11 @@
 //! Read the public release listing without requesting any update assets.
 
-use std::{future::Future, net::ToSocketAddrs, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    net::ToSocketAddrs,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::{Request, StatusCode, body::Bytes, client::conn::http1, header};
@@ -22,6 +27,7 @@ const RELEASE_PREFIX: &str = "https://github.com/zzwong/rex-ox/releases/";
 const DEADLINE: Duration = Duration::from_secs(10);
 const MAX_BODY: usize = 256 * 1024;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Release {
     pub(super) version: String,
     pub(super) url: String,
@@ -31,9 +37,12 @@ pub(super) struct Release {
 pub(super) enum Error {
     Unavailable,
     OptOut,
+    /// The service refused with 403 or 429, with the wait it asked for if it gave one.
+    Limited(Option<Duration>),
 }
 
-pub(super) type Reply = Result<Option<Release>, Error>;
+/// The latest stable release, whichever version it is.
+pub(super) type Reply = Result<Release, Error>;
 
 #[derive(Deserialize)]
 struct Listing {
@@ -43,15 +52,46 @@ struct Listing {
     prerelease: bool,
 }
 
-fn parse(body: &[u8], running: &Version) -> Reply {
+fn parse(body: &[u8]) -> Reply {
     let Listing { tag_name, html_url, draft, prerelease } =
         serde_json::from_slice(body).map_err(|_| Error::Unavailable)?;
     let tag = tag_name.strip_prefix('v').ok_or(Error::Unavailable)?;
-    let candidate = Version::parse(tag).map_err(|_| Error::Unavailable)?;
-    if draft || prerelease || !candidate.pre.is_empty() || !candidate.build.is_empty() || !valid_url(&html_url) {
+    if draft || prerelease || !valid(tag, &html_url) {
         return Err(Error::Unavailable);
     }
-    Ok(candidate.cmp_precedence(running).is_gt().then(|| Release { version: tag.to_owned(), url: html_url }))
+    Ok(Release { version: tag.to_owned(), url: html_url })
+}
+
+fn stable(version: &str) -> Option<Version> {
+    Version::parse(version).ok().filter(|version| version.pre.is_empty() && version.build.is_empty())
+}
+
+/// A stable release version with its canonical release page. Saved results
+/// pass this again before another process uses them.
+pub(super) fn valid(version: &str, url: &str) -> bool {
+    stable(version).is_some() && valid_url(url)
+}
+
+/// Whether `release` is a newer stable release than `running`.
+pub(super) fn newer(release: &Release, running: &str) -> bool {
+    match (stable(&release.version), Version::parse(running)) {
+        (Some(candidate), Ok(running)) => valid_url(&release.url) && candidate.cmp_precedence(&running).is_gt(),
+        _ => false,
+    }
+}
+
+/// The wait a 403 or 429 reply asks for: `Retry-After` in seconds, or the
+/// reset time of an exhausted rate limit, whichever is later. Malformed
+/// values are ignored.
+fn asked_wait(headers: &header::HeaderMap, now: SystemTime) -> Option<Duration> {
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    let retry = number("retry-after").map(Duration::from_secs);
+    let reset = (number("x-ratelimit-remaining") == Some(0))
+        .then(|| number("x-ratelimit-reset"))
+        .flatten()
+        .and_then(|reset| UNIX_EPOCH.checked_add(Duration::from_secs(reset)))
+        .and_then(|reset| reset.duration_since(now).ok());
+    retry.into_iter().chain(reset).max()
 }
 
 fn valid_url(value: &str) -> bool {
@@ -104,8 +144,8 @@ async fn loopback(addr: std::net::SocketAddr, path: &str, allowed: &impl Fn() ->
 
 async fn check(running: &str, body: impl Future<Output = Result<Bytes, Error>>, deadline: Duration) -> Reply {
     timeout(deadline, async {
-        let running = Version::parse(running).map_err(|_| Error::Unavailable)?;
-        parse(&body.await?, &running)
+        Version::parse(running).map_err(|_| Error::Unavailable)?;
+        parse(&body.await?)
     })
     .await
     .map_err(|_| Error::Unavailable)?
@@ -168,8 +208,12 @@ async fn request(
         // Settings may change in another process while the connection opens.
         require_enabled(allowed)?;
         let response = sender.send_request(request).await.map_err(|_| Error::Unavailable)?;
-        if response.status() != StatusCode::OK {
-            return Err(Error::Unavailable);
+        match response.status() {
+            StatusCode::OK => (),
+            StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
+                return Err(Error::Limited(asked_wait(response.headers(), SystemTime::now())));
+            }
+            _ => return Err(Error::Unavailable),
         }
         Ok(Limited::new(response.into_body(), MAX_BODY).collect().await.map_err(|_| Error::Unavailable)?.to_bytes())
     };
@@ -201,7 +245,7 @@ mod tests {
     }
 
     fn parse_listing(value: &serde_json::Value) -> Option<Release> {
-        parse(value.to_string().as_bytes(), &Version::parse(RUNNING).unwrap()).ok().flatten()
+        parse(value.to_string().as_bytes()).ok().filter(|release| newer(release, RUNNING))
     }
 
     #[test]
@@ -252,14 +296,13 @@ mod tests {
             value.as_object_mut().unwrap().remove(field);
             assert!(parse_listing(&value).is_none(), "accepted missing {field}");
         }
-        assert!(parse(b"{", &Version::new(1, 2, 9)).is_err());
+        assert!(parse(b"{").is_err());
     }
 
     #[test]
     fn running_build_metadata_does_not_change_semver_precedence() {
         let body = listing().to_string();
-        let available =
-            |running| parse(body.as_bytes(), &Version::parse(running).unwrap()).is_ok_and(|release| release.is_some());
+        let available = |running| parse(body.as_bytes()).is_ok_and(|release| newer(&release, running));
         assert!(available("1.2.10-rc.1"));
         assert!(!available("1.2.10+build.2"));
         assert!(!available("1.2.11-rc.1"));
@@ -342,7 +385,7 @@ mod tests {
     async fn sends_a_single_generic_get_and_reads_the_listing() {
         let (listener, addr) = listener().await;
         let serve = tokio::spawn(serve(listener, response("200 OK", "", &listing().to_string())));
-        let release = latest_at(RUNNING, addr, || true).await.unwrap().unwrap();
+        let release = latest_at(RUNNING, addr, || true).await.unwrap();
         assert_eq!(release.version, "1.2.10");
         assert_eq!(release.url, URL);
         let request = serve.await.unwrap();
@@ -362,23 +405,63 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_refusal_asks_for_the_later_of_retry_after_and_an_exhausted_limit_reset() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let wait = |pairs: &[(&'static str, &str)]| {
+            let mut headers = header::HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, value.parse().unwrap());
+            }
+            asked_wait(&headers, now)
+        };
+        let reset = |after: u64| (1_800_000_000 + after).to_string();
+        assert_eq!(wait(&[("retry-after", "120")]), Some(Duration::from_secs(120)));
+        assert_eq!(
+            wait(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", &reset(900))]),
+            Some(Duration::from_secs(900))
+        );
+        // The later deadline wins.
+        let both = [("retry-after", "60"), ("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", &reset(900))];
+        assert_eq!(wait(&both), Some(Duration::from_secs(900)));
+        let both = [("retry-after", "7200"), ("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", &reset(900))];
+        assert_eq!(wait(&both), Some(Duration::from_secs(7200)));
+        // A reset only counts once the limit is used up, and only in the future.
+        assert_eq!(wait(&[("x-ratelimit-remaining", "12"), ("x-ratelimit-reset", &reset(900))]), None);
+        assert_eq!(wait(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1700000000")]), None);
+        for malformed in ["-5", "soon", "Wed, 21 Oct 2015 07:28:00 GMT", "1e3", ""] {
+            assert_eq!(wait(&[("retry-after", malformed)]), None, "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn only_newer_stable_releases_with_canonical_pages_qualify() {
+        let release = |version: &str, url: &str| Release { version: version.into(), url: url.into() };
+        assert!(newer(&release("1.2.10", URL), RUNNING));
+        assert!(!newer(&release("1.2.9", URL), RUNNING));
+        assert!(!newer(&release("1.2.10-rc.1", URL), RUNNING));
+        assert!(!newer(&release("1.2.10", "https://example.invalid/releases/tag/v1.2.10"), RUNNING));
+        assert!(!newer(&release("1.2.10", URL), "not a version"));
+        // Each copy compares the same release with its own version.
+        assert!(newer(&release("1.2.10", URL), "1.2.8"));
+        assert!(!newer(&release("1.2.10", URL), "1.3.0"));
+    }
+
     #[tokio::test]
     async fn does_not_follow_redirects_or_accept_error_bodies() {
         let (target, target_addr) = listener().await;
-        for (status, headers) in [
-            ("302 Found", format!("Location: http://{target_addr}{API_PATH}\r\n")),
-            ("403 Forbidden", "Retry-After: 3600\r\n".to_owned()),
-            ("429 Too Many Requests", "Retry-After: 3600\r\n".to_owned()),
+        let hour = Some(Duration::from_secs(3600));
+        for (status, headers, error) in [
+            ("302 Found", format!("Location: http://{target_addr}{API_PATH}\r\n"), Error::Unavailable),
+            ("403 Forbidden", "Retry-After: 3600\r\n".to_owned(), Error::Limited(hour)),
+            ("429 Too Many Requests", "Retry-After: 3600\r\n".to_owned(), Error::Limited(hour)),
+            ("403 Forbidden", String::new(), Error::Limited(None)),
+            ("503 Service Unavailable", "Retry-After: 3600\r\n".to_owned(), Error::Unavailable),
         ] {
             let (listener, addr) = listener().await;
             let serve = tokio::spawn(serve(listener, response(status, &headers, &listing().to_string())));
-            assert!(
-                matches!(
-                    timeout(Duration::from_secs(2), latest_at(RUNNING, addr, || true)).await.unwrap(),
-                    Err(Error::Unavailable)
-                ),
-                "{status}"
-            );
+            let reply = timeout(Duration::from_secs(2), latest_at(RUNNING, addr, || true)).await.unwrap();
+            assert_eq!(reply.err(), Some(error), "{status} {headers:?}");
             serve.await.unwrap();
         }
         assert!(timeout(Duration::from_millis(50), target.accept()).await.is_err());

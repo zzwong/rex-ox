@@ -1,0 +1,222 @@
+//! The last release check for this profile, shared by every Rex Ox process
+//! that uses the profile: when the next automatic request may run, any wait
+//! the service asked for, and the latest stable release the last successful
+//! request found. Each process compares that release with its own version.
+
+use std::{
+    fs::File,
+    hash::BuildHasher,
+    io::{self, Read, Write},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use rustix::fs::{Mode, OFlags, open};
+use serde::{Deserialize, Serialize};
+
+use super::listing::{self, Release};
+
+pub(super) const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// A manual check this soon after a successful request reuses its answer.
+pub(super) const REUSE: Duration = Duration::from_secs(5 * 60);
+/// Spreads requests after a rate limit, so copies that hit it together don't
+/// return together.
+pub(super) const JITTER: Duration = Duration::from_secs(15 * 60);
+/// The longest wait a reply can impose. A longer one is treated as malformed.
+pub(super) const MAX_RETRY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(super) const FILE: &str = "release-check.json";
+const LEGACY: &str = "last-release-check";
+const MAX_FILE: u64 = 4096;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct State {
+    /// When the last request finished, in milliseconds since the epoch.
+    checked: u64,
+    /// The earliest time for the next automatic request.
+    next: u64,
+    /// The service asked every check, manual ones included, to wait until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry: Option<u64>,
+    /// The latest stable release the last successful request found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest: Option<Latest>,
+    /// The last request failed, so `latest` may be out of date.
+    #[serde(default)]
+    failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Latest {
+    version: String,
+    url: String,
+    /// When a request found it.
+    observed: u64,
+}
+
+pub(super) fn millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn after(now: u64, wait: Duration) -> u64 {
+    now.saturating_add(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn until(now: u64, deadline: u64) -> Duration {
+    Duration::from_millis(deadline.saturating_sub(now))
+}
+
+/// A random wait up to `JITTER`.
+pub(super) fn jitter() -> Duration {
+    let seed = std::collections::hash_map::RandomState::new().hash_one(SystemTime::now());
+    spread(seed)
+}
+
+fn spread(seed: u64) -> Duration {
+    Duration::from_millis(seed % (u64::try_from(JITTER.as_millis()).unwrap() + 1))
+}
+
+impl State {
+    /// After an older client's timestamp at `checked`.
+    fn imported(checked: u64) -> Self {
+        Self { checked, next: after(checked, INTERVAL), ..Self::default() }
+    }
+
+    /// Unreadable state waits one interval rather than risk a request on every start.
+    fn unreadable(now: u64) -> Self {
+        Self { checked: now, next: after(now, INTERVAL), ..Self::default() }
+    }
+
+    /// Repairs times a clock correction or a damaged file left behind.
+    /// Returns whether anything changed.
+    fn sanitize(&mut self, now: u64) -> bool {
+        let before = self.clone();
+        if self.checked > now {
+            // Keep the backoff after a backward clock change without waiting for the old date.
+            *self = Self { latest: self.latest.take(), failed: self.failed, ..Self::unreadable(now) };
+        }
+        let limit = after(after(self.checked, MAX_RETRY), JITTER);
+        self.next = self.next.min(limit);
+        self.retry = self.retry.filter(|retry| *retry > now).map(|retry| retry.min(limit));
+        self.latest = self
+            .latest
+            .take()
+            .filter(|latest| listing::valid(&latest.version, &latest.url) && latest.observed <= self.checked.max(now));
+        *self != before
+    }
+
+    /// How long until the next automatic request may run.
+    pub(super) fn wait(&self, now: u64) -> Duration {
+        until(now, self.next)
+    }
+
+    /// How long the service asked every check to wait.
+    pub(super) fn retry(&self, now: u64) -> Option<Duration> {
+        self.retry.filter(|retry| *retry > now).map(|retry| until(now, retry))
+    }
+
+    /// The state after a request finished at `now` with `reply`. Any finished
+    /// request consumes the interval, even an offline one. A rate limit waits
+    /// at least the interval, longer if the service asks, plus `jitter`.
+    pub(super) fn record(&self, reply: &listing::Reply, now: u64, jitter: Duration) -> Self {
+        match reply {
+            Ok(release) => Self {
+                checked: now,
+                next: after(now, INTERVAL),
+                retry: None,
+                latest: Some(Latest { version: release.version.clone(), url: release.url.clone(), observed: now }),
+                failed: false,
+            },
+            Err(listing::Error::Limited(asked)) => {
+                let asked = asked.map(|wait| wait.min(MAX_RETRY));
+                Self {
+                    checked: now,
+                    next: after(now, asked.unwrap_or_default().max(INTERVAL) + jitter),
+                    retry: asked.map(|wait| after(now, wait)).filter(|retry| *retry > now),
+                    latest: self.latest.clone(),
+                    failed: true,
+                }
+            }
+            Err(_) => Self {
+                checked: now,
+                next: after(now, INTERVAL),
+                retry: self.retry.filter(|retry| *retry > now),
+                latest: self.latest.clone(),
+                failed: true,
+            },
+        }
+    }
+
+    /// The latest release if a successful request found it within `within`
+    /// and no request failed since. Nothing older may stand in for a check.
+    pub(super) fn fresh(&self, now: u64, within: Duration) -> Option<(Release, Duration)> {
+        let latest = self.latest.as_ref().filter(|_| !self.failed)?;
+        let age = until(latest.observed, now);
+        (age < within).then(|| (Release { version: latest.version.clone(), url: latest.url.clone() }, age))
+    }
+}
+
+/// Reads the profile's state under the release-listing lock, importing an
+/// older client's timestamp and saving any repair.
+pub(super) fn load(dir: &Path, now: u64) -> io::Result<State> {
+    // Save a repair or an import at once, so the next load keeps its deadline.
+    let (mut state, mut changed) = match read(&dir.join(FILE))? {
+        Some(text) => {
+            serde_json::from_str::<State>(&text).map_or_else(|_| (State::unreadable(now), true), |s| (s, false))
+        }
+        None => match read(&dir.join(LEGACY))? {
+            Some(text) => (text.trim().parse().map_or_else(|_| State::unreadable(now), State::imported), true),
+            None => (State::default(), false),
+        },
+    };
+    changed |= state.sanitize(now);
+    if changed {
+        save(dir, &state)?;
+    }
+    Ok(state)
+}
+
+fn read(path: &Path) -> io::Result<Option<String>> {
+    let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid release check state"));
+    }
+    let mut text = String::new();
+    // A damaged file is replaced, not trusted.
+    if file.take(MAX_FILE).read_to_string(&mut text).is_err() {
+        text.clear();
+    }
+    Ok(Some(text))
+}
+
+/// Replaces the state in one step, still under the lock.
+pub(super) fn save(dir: &Path, state: &State) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, state)?;
+    tmp.write_all(b"\n")?;
+    tmp.persist(dir.join(FILE))?;
+    Ok(())
+}
+
+/// Makes the saved check look older by `by`, as if that much time had passed.
+#[cfg(test)]
+pub(super) fn age(dir: &Path, by: Duration) {
+    let path = dir.join(FILE);
+    let mut state: State = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let back = |time: u64| time.saturating_sub(u64::try_from(by.as_millis()).unwrap());
+    state.checked = back(state.checked);
+    state.next = back(state.next);
+    state.retry = state.retry.map(back);
+    if let Some(latest) = &mut state.latest {
+        latest.observed = back(latest.observed);
+    }
+    save(dir, &state).unwrap();
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,171 @@
+use super::*;
+
+const MINUTE: Duration = Duration::from_secs(60);
+const NOW: u64 = 1_800_000_000_000;
+const RUNNING: &str = "1.4.0";
+
+fn ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap()
+}
+
+fn release(version: &str) -> Release {
+    Release { version: version.into(), url: format!("https://github.com/zzwong/rex-ox/releases/tag/v{version}") }
+}
+
+fn found(version: &str) -> listing::Reply {
+    Ok(release(version))
+}
+
+#[test]
+fn every_finished_request_consumes_the_interval_even_offline() {
+    let start = State::default();
+    assert_eq!(start.wait(NOW), Duration::ZERO, "a profile that never checked is due");
+    for reply in [found("1.4.1"), Err(listing::Error::Unavailable)] {
+        let state = start.record(&reply, NOW, Duration::ZERO);
+        assert_eq!(state.wait(NOW), INTERVAL);
+        assert_eq!(state.wait(NOW + ms(INTERVAL) - 1), Duration::from_millis(1));
+        assert_eq!(state.wait(NOW + ms(INTERVAL)), Duration::ZERO);
+        assert_eq!(state.retry(NOW), None);
+    }
+}
+
+#[test]
+fn a_rate_limit_waits_for_the_later_of_the_interval_and_the_reply_plus_jitter() {
+    let jitter = 7 * MINUTE;
+    let limited = |asked| State::default().record(&Err(listing::Error::Limited(asked)), NOW, jitter);
+    let without = limited(None);
+    assert_eq!(without.wait(NOW), INTERVAL + jitter);
+    assert_eq!(without.retry(NOW), None, "a refusal without a deadline does not block manual checks");
+
+    let short = limited(Some(30 * MINUTE));
+    assert_eq!(short.wait(NOW), INTERVAL + jitter, "the interval wins over a shorter deadline");
+    assert_eq!(short.retry(NOW), Some(30 * MINUTE));
+
+    let long = limited(Some(INTERVAL * 2));
+    assert_eq!(long.wait(NOW), INTERVAL * 2 + jitter, "a longer deadline wins");
+    assert_eq!(long.retry(NOW), Some(INTERVAL * 2));
+
+    let absurd = limited(Some(INTERVAL * 365));
+    assert_eq!(absurd.wait(NOW), MAX_RETRY + jitter);
+    assert_eq!(absurd.retry(NOW), Some(MAX_RETRY));
+
+    // An offline failure afterwards keeps the service's deadline.
+    let later = NOW + ms(10 * MINUTE);
+    let offline = long.record(&Err(listing::Error::Unavailable), later, Duration::ZERO);
+    assert_eq!(offline.retry(later), Some(INTERVAL * 2 - 10 * MINUTE));
+    // A success clears it.
+    assert_eq!(offline.record(&found("1.4.1"), later, Duration::ZERO).retry(later), None);
+}
+
+#[test]
+fn jitter_stays_within_its_bounds() {
+    assert_eq!(spread(0), Duration::ZERO);
+    assert_eq!(spread(ms(JITTER)), JITTER);
+    assert_eq!(spread(ms(JITTER) + 1), Duration::ZERO);
+    assert!(spread(u64::MAX) <= JITTER);
+    let samples: Vec<_> = (0..64).map(|_| jitter()).collect();
+    assert!(samples.iter().all(|wait| *wait <= JITTER));
+    assert!(samples.iter().any(|wait| *wait != samples[0]), "jitter varies");
+}
+
+#[test]
+fn only_an_answer_no_failure_contradicts_stands_in_for_a_request() {
+    let state = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);
+    let (shared, age) = state.fresh(NOW + ms(MINUTE), REUSE).unwrap();
+    assert_eq!((shared, age), (release("1.4.1"), MINUTE));
+    assert!(state.fresh(NOW + ms(REUSE), REUSE).is_none(), "a manual check after five minutes asks again");
+    assert!(state.fresh(NOW + ms(INTERVAL), INTERVAL).is_none());
+    // A later failure makes the saved release stale for every use.
+    let failed = state.record(&Err(listing::Error::Unavailable), NOW + ms(MINUTE), Duration::ZERO);
+    assert!(failed.fresh(NOW + ms(MINUTE), INTERVAL).is_none());
+    assert_eq!(failed.latest, state.latest, "the release is kept for a later success to replace");
+}
+
+#[test]
+fn each_copy_compares_the_shared_release_with_its_own_version() {
+    let state = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);
+    let (shared, _) = state.fresh(NOW, INTERVAL).unwrap();
+    assert!(listing::newer(&shared, RUNNING));
+    assert!(!listing::newer(&shared, "1.4.1"));
+    assert!(!listing::newer(&shared, "1.5.0"));
+}
+
+fn profile() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+fn saved(dir: &Path) -> State {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap()
+}
+
+#[test]
+fn an_older_clients_timestamp_is_imported() {
+    let dir = profile();
+    assert_eq!(load(dir.path(), NOW).unwrap(), State::default());
+    std::fs::write(dir.path().join(LEGACY), format!("{}\n", NOW - ms(INTERVAL / 2))).unwrap();
+    assert_eq!(load(dir.path(), NOW).unwrap().wait(NOW), INTERVAL / 2);
+    // Once saved, the new state is what counts.
+    save(dir.path(), &State::default().record(&found("1.4.1"), NOW, Duration::ZERO)).unwrap();
+    assert_eq!(load(dir.path(), NOW).unwrap().wait(NOW), INTERVAL);
+}
+
+#[test]
+fn damaged_state_waits_one_interval_instead_of_checking_at_once() {
+    let dir = profile();
+    for damaged in ["{", "", "null", r#"{"checked":"soon"}"#, "\u{0}\u{1}"] {
+        std::fs::write(dir.path().join(FILE), damaged).unwrap();
+        let state = load(dir.path(), NOW).unwrap();
+        assert_eq!(state.wait(NOW), INTERVAL, "{damaged:?}");
+        assert_eq!(saved(dir.path()), state, "the repair is saved");
+    }
+    std::fs::remove_file(dir.path().join(FILE)).unwrap();
+    std::fs::write(dir.path().join(LEGACY), "not a time").unwrap();
+    assert_eq!(load(dir.path(), NOW).unwrap().wait(NOW), INTERVAL);
+
+    // Neither a link nor a directory is read as state.
+    let other = dir.path().join("elsewhere");
+    std::fs::write(&other, "{}").unwrap();
+    std::fs::remove_file(dir.path().join(FILE)).unwrap();
+    std::os::unix::fs::symlink(&other, dir.path().join(FILE)).unwrap();
+    assert!(load(dir.path(), NOW).is_err());
+}
+
+#[test]
+fn a_backward_clock_change_keeps_one_interval_from_now() {
+    let dir = profile();
+    let ahead = NOW + ms(INTERVAL * 4);
+    save(dir.path(), &State::default().record(&found("1.4.1"), ahead, Duration::ZERO)).unwrap();
+    let state = load(dir.path(), NOW).unwrap();
+    assert_eq!(state.wait(NOW), INTERVAL);
+    assert_eq!(saved(dir.path()), state);
+    // A release seen at a time that hasn't come yet can't vouch for anything.
+    assert!(state.latest.is_none());
+
+    // A forward correction makes the check due once, not once per missed day.
+    let jumped = NOW + ms(INTERVAL * 30);
+    assert_eq!(state.wait(jumped), Duration::ZERO);
+    assert_eq!(state.record(&found("1.4.1"), jumped, Duration::ZERO).wait(jumped), INTERVAL);
+}
+
+#[test]
+fn saved_deadlines_and_releases_are_checked_before_use() {
+    let dir = profile();
+    let mut state = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);
+    state.next = NOW + ms(INTERVAL * 365);
+    state.retry = Some(NOW + ms(INTERVAL * 365));
+    save(dir.path(), &state).unwrap();
+    let loaded = load(dir.path(), NOW).unwrap();
+    assert_eq!(loaded.wait(NOW), MAX_RETRY + JITTER);
+    assert_eq!(loaded.retry(NOW), Some(MAX_RETRY + JITTER));
+
+    for (version, url) in [
+        ("1.4.1-rc.1", "https://github.com/zzwong/rex-ox/releases/tag/v1.4.1-rc.1"),
+        ("1.4.1", "https://example.invalid/releases/tag/v1.4.1"),
+        ("v1.4.1", "https://github.com/zzwong/rex-ox/releases/tag/v1.4.1"),
+    ] {
+        let mut state = State::default().record(&found("1.4.1"), NOW, Duration::ZERO);
+        state.latest = Some(Latest { version: version.into(), url: url.into(), observed: NOW });
+        save(dir.path(), &state).unwrap();
+        assert!(load(dir.path(), NOW).unwrap().latest.is_none(), "kept {version} {url}");
+    }
+}

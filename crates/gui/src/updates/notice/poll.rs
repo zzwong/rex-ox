@@ -1,25 +1,27 @@
-//! Keep the last completed listing check separate from install state.
+//! The automatic daily check. It shares the profile's saved check with every
+//! other Rex Ox process and keeps it separate from install state.
 
 use std::{
-    fs::{self, File},
+    fs::File,
     future::Future,
-    io::{self, Read, Write},
-    path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    io,
+    path::PathBuf,
+    time::{Duration, SystemTime},
 };
-
-use rustix::fs::{Mode, OFlags, open};
 
 use super::{Available, NoticeMethod};
 use crate::{
     last_session,
     settings::Settings,
-    updates::{guard, install::RunningCopy, listing},
+    updates::{
+        guard,
+        install::RunningCopy,
+        latest::{self, INTERVAL, State},
+        listing,
+    },
 };
 
-const LOCK: &str = "release-listing";
-const STAMP: &str = "last-release-check";
-const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+pub(in crate::updates) const LOCK: &str = "release-listing";
 const LOCK_RETRY: Duration = Duration::from_secs(5);
 const RUNNING_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -36,15 +38,30 @@ impl Default for Outcome {
 }
 
 struct Ticket {
-    // Keep contention and the timestamp check in the same critical section.
+    // Keep contention, the saved state and its update in the same critical section.
     _lock: File,
-    tmp: tempfile::NamedTempFile,
-    stamp: PathBuf,
+    dir: PathBuf,
+    state: State,
     method: NoticeMethod,
 }
 
+/// Why no request runs now.
+struct Skip {
+    next: Duration,
+    /// A recent check's answer, which this copy compares with its own
+    /// version, and how this copy would offer a newer release.
+    shared: Option<(listing::Release, Option<NoticeMethod>)>,
+}
+
+impl Skip {
+    fn wait(next: Duration) -> Self {
+        Self { next, shared: None }
+    }
+}
+
 pub(super) async fn check() -> Outcome {
-    run(|| guard::acquire(LOCK), install_method, listing::latest(RUNNING_VERSION, enabled_on_disk)).await
+    run(RUNNING_VERSION, || guard::acquire(LOCK), install_method, listing::latest(RUNNING_VERSION, enabled_on_disk))
+        .await
 }
 
 fn install_method() -> Option<NoticeMethod> {
@@ -59,29 +76,42 @@ fn install_method() -> Option<NoticeMethod> {
     RunningCopy::detect().notice_method()
 }
 
+fn now() -> u64 {
+    latest::millis(SystemTime::now())
+}
+
 async fn run(
+    running: &'static str,
     lock: impl FnOnce() -> io::Result<File> + Send + 'static,
     inspect: impl FnOnce() -> Option<NoticeMethod> + Send + 'static,
     request: impl Future<Output = listing::Reply>,
 ) -> Outcome {
-    let Ok(ticket) = tokio::task::spawn_blocking(move || prepare(lock, inspect)).await else {
+    let Ok(ticket) = tokio::task::spawn_blocking(move || prepare(running, lock, inspect)).await else {
         return Outcome::default();
     };
     let ticket = match ticket {
         Ok(ticket) => ticket,
-        Err(next) => return Outcome { next, ..Outcome::default() },
+        Err(Skip { next, shared: None }) => return Outcome { next, ..Outcome::default() },
+        Err(Skip { next, shared: Some((release, method)) }) => {
+            let offer = method.map(|method| Available { release, method });
+            return Outcome { next, offer, replace_offer: true };
+        }
     };
     let reply = request.await;
     if matches!(reply, Err(listing::Error::OptOut)) {
         return Outcome::default();
     }
-    let method = ticket.method;
+    let Ticket { _lock, dir, state, method } = ticket;
     // A completed check consumes its interval even for 403, 429 or an offline error.
-    let _ = tokio::task::spawn_blocking(move || ticket.complete()).await;
-    Outcome {
-        next: INTERVAL,
-        replace_offer: reply.is_ok(),
-        offer: reply.ok().flatten().map(|release| Available { release, method }),
+    let state = state.record(&reply, now(), latest::jitter());
+    let next = state.wait(now());
+    let _ = tokio::task::spawn_blocking(move || latest::save(&dir, &state)).await;
+    match reply {
+        Ok(release) => {
+            let offer = listing::newer(&release, running).then_some(Available { release, method });
+            Outcome { next, offer, replace_offer: true }
+        }
+        Err(_) => Outcome { next, ..Outcome::default() },
     }
 }
 
@@ -90,69 +120,37 @@ fn enabled_on_disk() -> bool {
 }
 
 fn prepare(
+    running: &str,
     lock: impl FnOnce() -> io::Result<File>,
     inspect: impl FnOnce() -> Option<NoticeMethod>,
-) -> Result<Ticket, Duration> {
+) -> Result<Ticket, Skip> {
     if !enabled_on_disk() {
-        return Err(INTERVAL);
+        return Err(Skip::wait(INTERVAL));
     }
-    let dir = last_session::state_dir().ok_or(INTERVAL)?;
+    let dir = last_session::state_dir().ok_or(Skip::wait(INTERVAL))?;
     let lock = lock().map_err(|error| {
-        // The other copy may exit or be ineligible, so look for its timestamp again soon.
-        if error.kind() == io::ErrorKind::WouldBlock { LOCK_RETRY } else { INTERVAL }
+        // The other copy may exit or be ineligible, so look for its answer again soon.
+        Skip::wait(if error.kind() == io::ErrorKind::WouldBlock { LOCK_RETRY } else { INTERVAL })
     })?;
-    let stamp = dir.join(STAMP);
-    let delay = remaining(&stamp).map_err(|_| INTERVAL)?;
-    if !delay.is_zero() {
-        return Err(delay);
+    let now = now();
+    let state = latest::load(&dir, now).map_err(|_| Skip::wait(INTERVAL))?;
+    let wait = state.wait(now);
+    if !wait.is_zero() {
+        // Only an answer no later failure contradicts stands in for a request.
+        let shared = state.fresh(now, INTERVAL).and_then(|(release, _)| {
+            if !listing::newer(&release, running) {
+                return Some((release, None));
+            }
+            inspect().map(|method| (release, Some(method)))
+        });
+        return Err(Skip { next: wait, shared });
     }
-    let method = inspect().ok_or(INTERVAL)?;
-    fs::create_dir_all(&dir).map_err(|_| INTERVAL)?;
-    let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| INTERVAL)?;
+    let method = inspect().ok_or(Skip::wait(INTERVAL))?;
     // An independent Settings process can opt out while inspection runs.
     if !enabled_on_disk() {
-        return Err(INTERVAL);
+        return Err(Skip::wait(INTERVAL));
     }
-    Ok(Ticket { _lock: lock, tmp, stamp, method })
-}
-
-fn remaining(path: &Path) -> io::Result<Duration> {
-    let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Ok(Duration::ZERO),
-        Err(error) => return Err(error.into()),
-    };
-    let file = File::from(fd);
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid release check timestamp"));
-    }
-    let mut text = String::new();
-    file.take(32).read_to_string(&mut text)?;
-    let Some(last) = text.trim().parse().ok().and_then(|millis| UNIX_EPOCH.checked_add(Duration::from_millis(millis)))
-    else {
-        return Ok(Duration::ZERO);
-    };
-    match last.elapsed() {
-        Ok(age) => Ok(INTERVAL.saturating_sub(age)),
-        Err(_) => {
-            // Keep the backoff after a backward clock correction without waiting for the old date.
-            write_stamp(tempfile::NamedTempFile::new_in(path.parent().unwrap())?, path)?;
-            Ok(INTERVAL)
-        }
-    }
-}
-
-fn write_stamp(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
-    writeln!(tmp, "{}", now.as_millis())?;
-    tmp.persist(path)?;
-    Ok(())
-}
-
-impl Ticket {
-    fn complete(self) -> io::Result<()> {
-        write_stamp(self.tmp, &self.stamp)
-    }
+    Ok(Ticket { _lock: lock, dir, state, method })
 }
 
 #[cfg(test)]
@@ -163,13 +161,17 @@ pub(super) struct Fixture {
 }
 
 #[cfg(test)]
+fn fixture_lock() -> io::Result<File> {
+    let dir = last_session::state_dir().ok_or(io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(&dir)?;
+    guard::acquire_in(LOCK, &dir, rustix::process::getuid().as_raw())
+}
+
+#[cfg(test)]
 pub(super) async fn check_fixture(fixture: Fixture) -> Outcome {
     run(
-        || {
-            let dir = last_session::state_dir().ok_or(io::ErrorKind::NotFound)?;
-            fs::create_dir_all(&dir)?;
-            guard::acquire_in(LOCK, &dir, rustix::process::getuid().as_raw())
-        },
+        RUNNING_VERSION,
+        fixture_lock,
         move || Some(fixture.method),
         listing::latest_at(RUNNING_VERSION, fixture.address, enabled_on_disk),
     )
