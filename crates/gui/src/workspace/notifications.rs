@@ -370,20 +370,25 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |ws, cx| {
-                // Keep a Quick Terminal save failure or a newer host switch visible.
-                if let Some(toast) =
-                    ws.toast.as_mut().filter(|t| (t.danger || t.host_switch_seq.is_some()) && t.detail.is_none())
-                {
-                    toast.detail = Some(message.into());
-                    toast.wrap = true;
-                    toast.start = Instant::now();
-                } else {
-                    ws.toast_wrapped(message, false);
-                }
+                ws.present_plain_http_notice(message);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn present_plain_http_notice(&mut self, message: String) {
+        let current = self.switches.host.as_ref().map(|switch| switch.seq);
+        // A cancelled switch can still own the toast until the next draw.
+        if let Some(toast) = self.toast.as_mut().filter(|toast| {
+            toast.detail.is_none() && toast.host_switch_seq.map_or(toast.danger, |seq| Some(seq) == current)
+        }) {
+            toast.detail = Some(message.into());
+            toast.wrap = true;
+            toast.start = Instant::now();
+        } else {
+            self.toast_wrapped(message, false);
+        }
     }
 
     pub fn toast(&mut self, text: impl Into<SharedString>, danger: bool) {
@@ -398,10 +403,22 @@ impl Workspace {
 
     pub(crate) fn prune_toast(&mut self, now: Instant, lifetime: Duration) {
         self.question_notices.toast.take_if(|toast| now.duration_since(toast.start) > lifetime);
-        self.toast.take_if(|toast| match toast.host_switch_seq {
-            Some(seq) => self.switches.host.as_ref().is_none_or(|switch| switch.seq != seq),
-            None => now.duration_since(toast.start) > lifetime,
-        });
+        let Some(toast) = self.toast.as_mut() else { return };
+        let expired = now.duration_since(toast.start) > lifetime;
+        if let Some(seq) = toast.host_switch_seq {
+            // Progress belongs to the switch. Its detail is a timed warning that
+            // can outlive the switch, or expire while the switch is still live.
+            if expired {
+                toast.detail = None;
+            }
+            if self.switches.host.as_ref().is_some_and(|switch| switch.seq == seq) {
+                return;
+            }
+            self.toast =
+                toast.detail.take().map(|text| Toast { start: toast.start, wrap: true, ..Toast::message(text, false) });
+        } else if expired {
+            self.toast = None;
+        }
     }
 
     pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
@@ -560,6 +577,91 @@ mod tests {
     }
 
     const HOST: &str = "http://lab-alpha.example.invalid:7297";
+
+    fn start_switch(ws: &mut Workspace) {
+        ws.switches.host = Some(super::super::PendingHostSwitch {
+            seq: 7,
+            address: "https://lab-beta.example.invalid".into(),
+            remote_control_host: None,
+            target: session::HostTarget::Default,
+            intent: super::super::SwitchIntent::Chosen,
+            handle: ws.rt.spawn(std::future::pending::<()>()),
+            sidebar_close: None,
+            notification_raise: None,
+        });
+        ws.toast = Some(Toast { host_switch_seq: Some(7), ..Toast::message("Connecting to Lab Beta…", false) });
+    }
+
+    #[test]
+    fn plain_http_cancelled_switch_cannot_swallow_the_warning_before_draw() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_cancelled_switch_cannot_swallow_the_warning_before_draw",
+            HOST,
+            |window, app| {
+                app.update(|cx| {
+                    request(window, cx);
+                    window
+                        .update(cx, |ws, _, _| {
+                            start_switch(ws);
+                            ws.choose_switch_target();
+                        })
+                        .unwrap();
+                });
+                app.update(|cx| {
+                    cx.update_window(*window, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    let toast = window.read(cx).unwrap().toast.as_ref().unwrap();
+                    assert!(toast.host_switch_seq.is_none());
+                    assert!(toast.text.contains("plain HTTP"));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_live_switch_and_warning_expire_independently() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_live_switch_and_warning_expire_independently",
+            HOST,
+            |window, app| {
+                app.update(|cx| {
+                    request(window, cx);
+                    window.update(cx, |ws, _, _| start_switch(ws)).unwrap();
+                });
+                app.update(|cx| {
+                    window
+                        .update(cx, |ws, _, _| {
+                            let lifetime = Duration::from_secs(5);
+                            let progress = ws.toast.as_ref().unwrap();
+                            assert_eq!(progress.text.as_ref(), "Connecting to Lab Beta…");
+                            assert_eq!(progress.host_switch_seq, Some(7));
+                            let warning = progress.detail.clone().unwrap();
+                            assert!(warning.contains("plain HTTP"));
+                            let start = progress.start;
+                            ws.choose_switch_target();
+                            ws.prune_toast(start + lifetime / 2, lifetime);
+                            let toast = ws.toast.as_ref().unwrap();
+                            assert_eq!(toast.text, warning);
+                            assert!(toast.wrap && toast.host_switch_seq.is_none());
+                            ws.prune_toast(start + lifetime * 2, lifetime);
+                            assert!(ws.toast.is_none());
+
+                            start_switch(ws);
+                            ws.toast.as_mut().unwrap().detail = Some(warning);
+                            ws.prune_toast(Instant::now() + lifetime * 2, lifetime);
+                            let progress = ws.toast.as_ref().unwrap();
+                            assert_eq!(progress.host_switch_seq, Some(7));
+                            assert!(progress.detail.is_none());
+                        })
+                        .unwrap()
+                });
+            },
+        );
+    }
 
     #[test]
     fn plain_http_stale_window_defers_to_another_process_record() {
