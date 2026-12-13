@@ -1383,13 +1383,24 @@ not encrypt plain HTTP. Specify a scheme or port to skip the search.
 **Remote Hosts** keeps the address as saved and shows a caption if the
 remembered choice uses port 7297. The caption describes new connections,
 not an already open workspace. The first time a window connects to that
-host over the plain HTTP fallback, `rex-gui` shows a notice. **Save** or
-**Test** in the host form clears the remembered choice for new connections.
+host over the plain HTTP fallback, `rex-gui` shows a notice and remembers
+that host across launches. **Save** or **Test** in the host form clears the
+remembered choice for new connections.
 An open workspace keeps its scheme and port for reconnects and pane streams.
 For HTTPS, it looks up the name again; for plain HTTP, it keeps the original
-socket address. No choice is stored across launches.
+socket address. No scheme or port choice is stored across launches.
 A bare host and the same host entered as `http://HOST:7297` remain separate
 saved hosts.
+
+A host with an explicit plain `http://` or `ws://` address shows **Not
+encrypted** in **Settings > Remote Hosts**, including a host synced from a
+home server. Loopback addresses, `localhost` and `*.localhost` names,
+`*.ts.net` names and Tailscale address ranges are exempt, because that
+route is local or already encrypted. The first time `rex-gui` connects to
+such a host, it shows a notice and connects. It remembers that host across
+launches, as it does for the plain HTTP fallback. The check reads only the
+saved address, so a short tailnet name such as `http://lab-alpha:7297` is
+marked too.
 
 An `ssh://` host needs no network listener for Rex: the system `ssh`
 forwards a private local socket to the server's socket on the host. It uses

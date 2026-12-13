@@ -480,11 +480,14 @@ pub fn host_row_caption(address: &str) -> String {
 pub(super) const BARE_HOST_HELP: &str = "A name without a scheme or port is tried over HTTPS on port 443, then 7297. On a tailnet, plain HTTP on port 7297 is tried last.";
 
 pub(super) fn host_resolution_caption(address: &str) -> Option<&'static str> {
-    use rex_core::server::{BareHostFallback, resolved_fallback};
-    match resolved_fallback(address)? {
-        BareHostFallback::Https => Some("HTTPS, port 7297"),
-        BareHostFallback::Http { .. } => Some("HTTP, port 7297 · not encrypted by Rex"),
+    use rex_core::server::{BareHostFallback, resolved_fallback, unencrypted_remote_port};
+    if let Some(fallback) = resolved_fallback(address) {
+        return Some(match fallback {
+            BareHostFallback::Https => "HTTPS, port 7297",
+            BareHostFallback::Http { .. } => "HTTP, port 7297 · not encrypted by Rex",
+        });
     }
+    unencrypted_remote_port(address).map(|_| "Not encrypted")
 }
 
 /// What the host sheet says under its title, for the address typed so far.

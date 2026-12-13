@@ -11,7 +11,12 @@
 //! resolves the name again; plain HTTP keeps the original socket address.
 //! New connections reuse the remembered choice until it is forgotten.
 
-use std::{net::Ipv6Addr, os::fd::AsRawFd, path::PathBuf, time::Duration};
+use std::{
+    net::{IpAddr, Ipv6Addr},
+    os::fd::AsRawFd,
+    path::PathBuf,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::{
@@ -229,6 +234,38 @@ pub fn transport(address: &str) -> Option<Transport> {
         Target::Net { tls: false, .. } => Some(Transport::Http),
         Target::Ssh(_) => Some(Transport::Ssh),
     }
+}
+
+/// The port of a plain `http://` or `ws://` address on another machine.
+/// `None` for TLS, bare hosts, Unix sockets, SSH, loopback, `localhost`,
+/// and tailnet addresses, whose route Tailscale encrypts.
+pub fn unencrypted_remote_port(address: &str) -> Option<u16> {
+    let address = address.trim();
+    if address_refusal(address).is_some() {
+        return None;
+    }
+    // A bare host tries HTTPS first, so only an explicit scheme says the
+    // saved address is plain HTTP.
+    let plain = ["http://", "ws://"]
+        .iter()
+        .any(|scheme| address.get(..scheme.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme)));
+    if !plain {
+        return None;
+    }
+    let Target::Net { tls: false, host, port } = Target::parse(address).ok()? else { return None };
+    (!encrypted_route(&host)).then_some(port)
+}
+
+/// Whether the route to `host` is encrypted by something other than Rex: a
+/// loopback address, a Tailscale address, or a name only those reach.
+fn encrypted_route(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        let ip = ip.to_canonical();
+        return ip.is_loopback() || bare_host::is_tailscale(ip);
+    }
+    let name = host.to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost") || name.ends_with(".ts.net")
 }
 
 /// Where a bare host last completed a WebSocket upgrade in this process.
@@ -704,6 +741,43 @@ mod tests {
         }
         for bad in ["", "ftp://x", "https://a/b", "https://:443", "http://:80", "wss://[]:443"] {
             assert!(check_address(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn unencrypted_remote_port_names_only_plain_addresses_off_an_encrypted_route() {
+        for (address, port) in [
+            ("http://192.168.0.20:7297", 7297),
+            (" http://192.168.0.20:7297/ ", 7297),
+            ("ws://rex.example.com:8080", 8080),
+            ("http://rex.example.com:8080", 8080),
+            ("http://lab-alpha.example.invalid", 80),
+            // Just outside the Tailscale IPv4 range.
+            ("http://100.63.0.1", 80),
+        ] {
+            assert_eq!(unencrypted_remote_port(address), Some(port), "{address}");
+        }
+        for address in [
+            "https://rex.example.com:7297",
+            "wss://rex.example.com:7297",
+            "http://127.0.0.1:7297",
+            "http://[::1]:7297",
+            "http://localhost:7297",
+            "http://LOCALHOST.:7297",
+            "http://[::ffff:127.0.0.1]:7297",
+            "http://100.101.102.103:7297",
+            "http://[fd7a:115c:a1e0::1]:7297",
+            "http://studio.tail1234.ts.net:7297",
+            "http://STUDIO.Tail1234.TS.net.:7297",
+            "unix:///var/tmp/lab/rex.sock",
+            "/var/tmp/lab/rex.sock",
+            "ssh://lab-alpha.example.invalid",
+            "lab-alpha.example.invalid",
+            "lab-alpha.example.invalid:7297",
+            "http://SYNTHETIC_USER@rex.example.com:7297",
+            "",
+        ] {
+            assert_eq!(unencrypted_remote_port(address), None, "{address}");
         }
     }
 

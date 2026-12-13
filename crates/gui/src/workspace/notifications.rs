@@ -328,20 +328,41 @@ impl Workspace {
         });
     }
 
-    pub(super) fn show_bare_http_notice(&mut self, fallback: Option<BareHostFallback>, cx: &mut Context<Self>) {
+    pub(super) fn show_plain_http_notice(&mut self, fallback: Option<BareHostFallback>, cx: &mut Context<Self>) {
         let address = self.endpoint();
-        let Some(BareHostFallback::Http { loopback }) = fallback else { return };
-        if !cx.default_global::<PlainHttpNotices>().0.insert(server::canonical_address(address)) {
+        let name = self.startup_host_name();
+        let message = match fallback {
+            Some(BareHostFallback::Http { loopback: true }) => {
+                format!("Connected to {name} over plain HTTP on port 7297. Rex does not encrypt this connection.")
+            }
+            Some(BareHostFallback::Http { loopback: false }) => format!(
+                "Connected to {name} over plain HTTP on port 7297. Your tailnet encrypts this connection. Rex does not."
+            ),
+            _ => {
+                let Some(port) = server::unencrypted_remote_port(address) else { return };
+                format!("Connected to {name} over plain HTTP on port {port}. Rex does not encrypt this connection.")
+            }
+        };
+        let key = server::canonical_address(address);
+        if self.settings.plain_http_notices.contains(&key) {
             return;
         }
-        let name = self.startup_host_name();
-        let message = if loopback {
-            format!("Connected to {name} over plain HTTP on port 7297. Rex does not encrypt this connection.")
-        } else {
-            format!(
-                "Connected to {name} over plain HTTP on port 7297. Your tailnet encrypts this connection. Rex does not."
-            )
-        };
+        // The global covers windows in this process, whose settings snapshots
+        // may predate the write; the saved list covers the next launch.
+        if !cx.default_global::<PlainHttpNotices>().0.insert(key.clone()) {
+            return;
+        }
+        self.settings.plain_http_notices.push(key.clone());
+        self.settings_base.plain_http_notices.push(key.clone());
+        if let Err(err) = crate::settings::Settings::update_committed(|s| {
+            if !s.plain_http_notices.contains(&key) {
+                s.plain_http_notices.push(key);
+            }
+        }) {
+            // A profile that can't be written to shouldn't stop the connection,
+            // and the global still keeps this launch quiet.
+            eprintln!("rex-gui: could not record a plain HTTP notice: {err}");
+        }
         self.toast = Some(Toast { wrap: true, ..Toast::message(message, false) });
     }
 
@@ -383,6 +404,7 @@ mod routing_tests;
 mod tests {
     use super::*;
     use crate::workspace::tests::{open_test_workspace_at, with_test_workspace_at};
+    use gpui_kit::AppContext as _;
     use rex_core::server::{
         Transport,
         test_support::{bare_host_choice, bare_host_http_choice},
@@ -403,7 +425,7 @@ mod tests {
             |window, cx| {
                 let rt = window
                     .update(cx, |ws, _, cx| {
-                        ws.show_bare_http_notice(server::resolved_fallback(HTTPS), cx);
+                        ws.show_plain_http_notice(server::resolved_fallback(HTTPS), cx);
                         assert!(ws.toast.is_none());
                         ws.rt.clone()
                     })
@@ -421,7 +443,7 @@ mod tests {
                             allow_script_questions: false,
                             script_questions_identity: None,
                         }];
-                    ws.show_bare_http_notice(server::resolved_fallback(FIRST), cx);
+                    ws.show_plain_http_notice(server::resolved_fallback(FIRST), cx);
                     let toast = ws.toast.take().unwrap();
                     assert!(toast.wrap);
                     assert_eq!(
@@ -433,19 +455,171 @@ mod tests {
                 open_test_workspace_at(&rt, "TOAST-FIRST.EXAMPLE.TEST/", cx)
                     .update(cx, |ws, _, cx| {
                         ws.local_server = HTTPS.into();
-                        ws.show_bare_http_notice(server::resolved_fallback(ws.endpoint()), cx);
+                        ws.show_plain_http_notice(server::resolved_fallback(ws.endpoint()), cx);
                         assert!(ws.toast.is_none());
                     })
                     .unwrap();
                 open_test_workspace_at(&rt, SECOND, cx)
                     .update(cx, |ws, _, cx| {
                         ws.local_server = HTTPS.into();
-                        ws.show_bare_http_notice(server::resolved_fallback(SECOND), cx);
+                        ws.show_plain_http_notice(server::resolved_fallback(SECOND), cx);
                         let name = ws.startup_host_name();
                         assert_eq!(ws.toast.take().unwrap().text.as_ref(), format!(
                             "Connected to {name} over plain HTTP on port 7297. Your tailnet encrypts this connection. Rex does not."
                         ));
                         assert_eq!(cx.default_global::<PlainHttpNotices>().0.len(), 2);
+                    })
+                    .unwrap();
+            },
+        );
+    }
+
+    fn saved_host(address: &str, name: &str) -> crate::settings::RemoteHost {
+        crate::settings::RemoteHost {
+            id: "fixture".into(),
+            name: name.into(),
+            address: address.into(),
+            icon: Default::default(),
+            paused: false,
+            home_key: None,
+            allow_script_questions: false,
+            script_questions_identity: None,
+        }
+    }
+
+    #[test]
+    fn plain_http_remote_toast_names_the_host_and_fires_once_across_launches() {
+        const HOST: &str = "http://192.168.0.20:7297";
+        const OTHER: &str = "lab-other.example.invalid";
+        const TEXT: &str = "Connected to Lab Alpha over plain HTTP on port 7297. Rex does not encrypt this connection.";
+        with_test_workspace_at(
+            module_path!(),
+            "plain_http_remote_toast_names_the_host_and_fires_once_across_launches",
+            HOST,
+            |window, cx| {
+                let path = crate::settings::Settings::settings_path().unwrap();
+                let rt = window
+                    .update(cx, |ws, window, cx| {
+                        ws.local_server = OTHER.into();
+                        ws.settings.remote_hosts = vec![saved_host(HOST, "Lab Alpha")];
+                        ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
+                        let toast = ws.toast.as_ref().unwrap();
+                        assert!(toast.wrap);
+                        assert!(!toast.danger);
+                        assert!(toast.host_switch_seq.is_none());
+                        assert_eq!(toast.text.as_ref(), TEXT);
+                        // The notice takes no focus and waits on no host switch.
+                        assert!(ws.surface.focus.is_focused(window));
+                        ws.rt.clone()
+                    })
+                    .unwrap();
+                // The window still draws and keeps its input focus.
+                cx.update_window(*window, |_, window, cx| {
+                    let _ = window.draw(cx);
+                })
+                .unwrap();
+                window
+                    .update(cx, |ws, window, _| {
+                        assert!(ws.toast.is_some());
+                        assert!(ws.surface.focus.is_focused(window));
+                        ws.prune_toast(Instant::now() + Duration::from_secs(60), Duration::from_secs(5));
+                        assert!(ws.toast.is_none());
+                    })
+                    .unwrap();
+                let key = server::canonical_address(HOST);
+                let saved = crate::settings::Settings::load_from_path(&path);
+                assert_eq!(saved.plain_http_notices, std::slice::from_ref(&key));
+                // Another spelling of the same host draws on the same record.
+                open_test_workspace_at(&rt, "http://192.168.0.20:7297/", cx)
+                    .update(cx, |ws, _, cx| {
+                        ws.local_server = OTHER.into();
+                        assert_eq!(server::canonical_address(ws.endpoint()), key);
+                        ws.show_plain_http_notice(server::resolved_fallback(ws.endpoint()), cx);
+                        assert!(ws.toast.is_none());
+                    })
+                    .unwrap();
+                // A later launch starts with an empty global and the saved list.
+                cx.global_mut::<PlainHttpNotices>().0.clear();
+                open_test_workspace_at(&rt, HOST, cx)
+                    .update(cx, |ws, _, cx| {
+                        ws.local_server = OTHER.into();
+                        assert!(ws.settings.plain_http_notices.contains(&key));
+                        ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
+                        assert!(ws.toast.is_none());
+                    })
+                    .unwrap();
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_toast_skips_loopback_tailnet_and_secure_hosts() {
+        const OTHER: &str = "lab-other.example.invalid";
+        const ENDPOINTS: [&str; 5] = [
+            "http://127.0.0.1:7297",
+            "http://100.101.102.103:7297",
+            "http://lab-alpha.tail1234.ts.net:7297",
+            "https://rex.example.com:7297",
+            "lab-alpha.example.invalid",
+        ];
+        with_test_workspace_at(
+            module_path!(),
+            "plain_http_toast_skips_loopback_tailnet_and_secure_hosts",
+            ENDPOINTS[0],
+            |window, cx| {
+                let rt = window
+                    .update(cx, |ws, _, cx| {
+                        ws.local_server = OTHER.into();
+                        ws.show_plain_http_notice(server::resolved_fallback(ws.endpoint()), cx);
+                        assert!(ws.toast.is_none());
+                        ws.rt.clone()
+                    })
+                    .unwrap();
+                for endpoint in &ENDPOINTS[1..] {
+                    open_test_workspace_at(&rt, endpoint, cx)
+                        .update(cx, |ws, _, cx| {
+                            ws.local_server = OTHER.into();
+                            ws.show_plain_http_notice(server::resolved_fallback(endpoint), cx);
+                            assert!(ws.toast.is_none(), "{endpoint}");
+                            assert!(ws.settings.plain_http_notices.is_empty(), "{endpoint}");
+                        })
+                        .unwrap();
+                }
+                assert!(cx.default_global::<PlainHttpNotices>().0.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn bare_http_fallback_notice_is_remembered_across_launches() {
+        const HOST: &str = "toast-remembered.example.test";
+        const OTHER: &str = "lab-other.example.invalid";
+        let _choice = bare_host_choice(HOST, Transport::Http, 7297);
+        with_test_workspace_at(
+            module_path!(),
+            "bare_http_fallback_notice_is_remembered_across_launches",
+            HOST,
+            |window, cx| {
+                let path = crate::settings::Settings::settings_path().unwrap();
+                let rt = window
+                    .update(cx, |ws, _, cx| {
+                        ws.local_server = OTHER.into();
+                        ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
+                        assert!(ws.toast.is_some());
+                        ws.rt.clone()
+                    })
+                    .unwrap();
+                let key = server::canonical_address(HOST);
+                assert_eq!(
+                    crate::settings::Settings::load_from_path(&path).plain_http_notices,
+                    std::slice::from_ref(&key)
+                );
+                cx.global_mut::<PlainHttpNotices>().0.clear();
+                open_test_workspace_at(&rt, HOST, cx)
+                    .update(cx, |ws, _, cx| {
+                        ws.local_server = OTHER.into();
+                        ws.show_plain_http_notice(server::resolved_fallback(HOST), cx);
+                        assert!(ws.toast.is_none());
                     })
                     .unwrap();
             },

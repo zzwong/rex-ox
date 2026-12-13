@@ -1518,7 +1518,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
 /// control, such as whether the walkthrough has run. The app must read them;
 /// the Settings window never edits them.
 #[cfg(test)]
-pub const STATE_FIELDS: &[&str] = &["onboarded", "sidebar_width"];
+pub const STATE_FIELDS: &[&str] = &["onboarded", "plain_http_notices", "sidebar_width"];
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1733,6 +1733,9 @@ pub struct Settings {
     pub new_quick_switcher: bool,
     /// Whether the first-run walkthrough has been finished or skipped.
     pub onboarded: bool,
+    /// Canonical addresses that have shown a plain HTTP notice, so it is
+    /// shown once per host rather than once per launch.
+    pub plain_http_notices: Vec<String>,
 }
 
 impl Default for Settings {
@@ -1858,6 +1861,7 @@ impl Default for Settings {
             terminal_anchoring: TerminalAnchoring::default(),
             new_quick_switcher: false,
             onboarded: false,
+            plain_http_notices: Vec::new(),
         }
     }
 }
@@ -2082,6 +2086,7 @@ impl Settings {
         s.terminal_anchoring = v["terminal_anchoring"].as_str().and_then(TerminalAnchoring::parse).unwrap_or_default();
         s.new_quick_switcher = v["new_quick_switcher"].as_bool().unwrap_or(s.new_quick_switcher);
         s.onboarded = v["onboarded"].as_bool().unwrap_or(s.onboarded);
+        s.plain_http_notices = str_list("plain_http_notices");
         s
     }
 

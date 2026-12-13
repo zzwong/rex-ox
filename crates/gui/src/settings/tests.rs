@@ -1341,3 +1341,19 @@ fn extended_theme_palette_slots_follow_effective_appearance_independently() {
     assert_eq!(saved, s);
     assert_eq!(saved.theme_light, saved.theme_dark);
 }
+
+#[test]
+fn plain_http_notices_round_trip_and_are_written_only_when_seen() {
+    const HOST: &str = "http://192.168.0.20:7297";
+    assert!(Settings::default().to_json().get("plain_http_notices").is_none());
+    let seen = Settings { plain_http_notices: vec![HOST.into()], ..Settings::default() };
+    assert_eq!(seen.to_json()["plain_http_notices"], json!([HOST]));
+    assert_eq!(Settings::parse(&seen.to_json().to_string()), seen);
+    assert_eq!(
+        Settings::parse(r#"{"plain_http_notices":["http://lab-alpha.example.invalid:7297"]}"#).plain_http_notices,
+        ["http://lab-alpha.example.invalid:7297"]
+    );
+    // A file without the list, or with bad entries, records nothing.
+    assert!(Settings::parse(r#"{"plain_http_notices":["",""]}"#).plain_http_notices.is_empty());
+    assert!(Settings::parse("{}").plain_http_notices.is_empty());
+}

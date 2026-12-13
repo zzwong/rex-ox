@@ -1749,7 +1749,7 @@ impl Workspace {
         }
         let installed = self.apply_view(view);
         let fallback = self.installed_control().and_then(Control::resolved_fallback);
-        self.show_bare_http_notice(fallback, cx);
+        self.show_plain_http_notice(fallback, cx);
         if let Some(tab) = self.main_tab_id().filter(|tab| self.attention.tab(self.shown_id(), tab).unread) {
             let tab = tab.to_owned();
             self.unread_hold.hold(&tab);
