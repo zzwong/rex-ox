@@ -394,10 +394,19 @@ In **Settings > Interface > Quick Terminal**, choose **Host** to use a
 configured remote host. Each host has its own session. Changing **Host**
 applies the next time you open the window. If the selected host is offline,
 paused, or disconnected when you open Quick Terminal, the window opens on
-**This Computer** without a notice. A slow host can also fall back if it
-doesn't answer the connection check within 300 ms. Wait for the window to
-appear before typing. The terminal you opened it from ignores keys during
-the check.
+**This Computer** without a notice.
+
+Before the window opens, Quick Terminal checks that the host answers. The
+check waits up to 300 ms, or up to 2 seconds for an `ssh://` host. A host
+that doesn't answer in that time also opens on **This Computer**. An SSH
+connection that is still being set up keeps going after the check, so the
+next open can use it. If SSH needs a password or passphrase, the window
+opens on that host and asks for it there. If the host key isn't trusted
+yet, the window opens on that host and offers **Review Host Key**.
+
+Choose **Toggle Quick Terminal** again during the check to cancel it. Wait
+for the window to appear before typing. The terminal you opened it from
+ignores keys during the check.
 
 If the saved host was removed, matches more than one entry, now belongs to
 a different home server, or uses a relative Unix socket path, Quick Terminal
