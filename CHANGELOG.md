@@ -14,6 +14,7 @@ development before that launch.
 
 ### Changed
 
+- The tarball installer starts fewer shell processes when it checks directory permissions.
 - Terminal programs redraw sooner after you resize a window in Rex Ox. During a drag, Rex Ox groups further size changes until you pause.
 - `rex-gui` opens the first window faster on Linux by looking for Vulkan adapters while it loads fonts. On X11, it also skips building graphics pipelines for an unused opaque background.
 - `rex-gui` wakes less often while a terminal is idle. It watches the attention state file instead of checking it every second, and it stops cursor-blink timers while you type, while the cursor is hidden and while the window is in the background.

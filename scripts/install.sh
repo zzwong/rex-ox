@@ -272,18 +272,27 @@ release_path() (
 )
 
 safe_dir() (
-    [ "$1" != / ] || return 0
-    parent=${1%/*}
-    safe_dir "${parent:-/}"
-    exists "$1" || return 0
-    [ -d "$1" ] && [ ! -L "$1" ] || die "Expected a directory without symlinks at $1."
-    if [ "$mode" = uninstall ] && ! [ -x "$1" ]; then die "Cannot search the directory at $1."; fi
-    access=$(stat -c '%u %a' -- "$1") || die "Could not check directory permissions at $1."
-    owner=${access% *} permissions=0${access#* }
-    [ "$owner" = "$uid" ] || [ "$owner" = 0 ] || die "Directory belongs to another user: $1"
-    if [ "$((permissions & 022))" -ne 0 ] && [ "$((permissions & 01000))" -eq 0 ]; then
-        die "Directory is writable by other users: $1"
-    fi
+    case $1 in
+        /) return 0 ;;
+        /*) ;;
+        *) die "Expected an absolute directory path: $1" ;;
+    esac
+    # Build the path list before checking it from the root down. Recursing
+    # into a subshell for every component is expensive for deep icon paths.
+    while [ -n "${1%/*}" ]; do
+        set -- "${1%/*}" "$@"
+    done
+    for dir do
+        exists "$dir" || continue
+        [ -d "$dir" ] && [ ! -L "$dir" ] || die "Expected a directory without symlinks at $dir."
+        if [ "$mode" = uninstall ] && ! [ -x "$dir" ]; then die "Cannot search the directory at $dir."; fi
+        access=$(stat -c '%u %a' -- "$dir") || die "Could not check directory permissions at $dir."
+        owner=${access% *} permissions=0${access#* }
+        [ "$owner" = "$uid" ] || [ "$owner" = 0 ] || die "Directory belongs to another user: $dir"
+        if [ "$((permissions & 022))" -ne 0 ] && [ "$((permissions & 01000))" -eq 0 ]; then
+            die "Directory is writable by other users: $dir"
+        fi
+    done
 )
 
 user_dir() {
@@ -301,7 +310,9 @@ create_dir() (
         # Do not follow a directory or symlink a different user just created.
         (umask g-w,o-w; mkdir -- "$1") || die "Could not create install directory: $1"
     fi
-    safe_dir "$1"
+    # user_dir already checks the full path. Intermediate directories
+    # may be root-owned, so only apply the stricter rule to the destination.
+    if [ "${2:-}" = user ]; then user_dir "$1"; else safe_dir "$1"; fi
 )
 
 literal_link() {
@@ -327,8 +338,7 @@ check_link() {
 
 make_link() {
     dest_dir=${1%/*}
-    create_dir "$dest_dir"
-    user_dir "$dest_dir"
+    create_dir "$dest_dir" user
     target=$store/current/$2
     if [ -n "$legacy_version" ] && literal_link "$1" "$legacy/current/payload/$2"; then
         link_tmp=$(mktemp "$dest_dir/.rex-ox-link.XXXXXXXX")
@@ -355,8 +365,11 @@ lock_tarball_roots() {
                 die 'Choose per-user bin and data roots outside system directories.' ;;
         esac
         safe_dir "$root"
-        if [ "${1:-}" = create ]; then create_dir "$root"; fi
-        if exists "$root"; then user_dir "$root"; fi
+        if [ "${1:-}" = create ]; then
+            create_dir "$root" user
+        elif exists "$root"; then
+            user_dir "$root"
+        fi
     done
     # The exact-tag installer also locks these inodes across different HOME values.
     if [ -d "$bin" ] && [ -z "$bin_locked" ] && ! [ "$bin" -ef "$HOME" ]; then
