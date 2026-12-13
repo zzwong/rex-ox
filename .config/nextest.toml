@@ -1,4 +1,4 @@
-# Overlap the reply deadline and clipboard routing cases with the rest of the suite.
+# Overlap the clipboard routing case with the rest of the suite.
 [[profile.default.overrides]]
-filter = 'test(=app::shell_source_tests::unanswered_create_reads_the_view_once_and_never_retries) | test(=workspace::image_paste::routing_tests::property::property_workspace_paste_routing)'
+filter = 'test(=workspace::image_paste::routing_tests::property::property_workspace_paste_routing)'
 priority = 10
