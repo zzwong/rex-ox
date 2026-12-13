@@ -341,8 +341,8 @@ jobs:
           scripts/ci.sh start ci-script-test scripts/check.sh ci-script-test
           scripts/ci.sh start release-script-test scripts/check.sh release-script-test
 
-      # OpenSSH and a C toolchain, not the GPUI libraries. Installing in the
-      # background lets the suites that need neither start now.
+      # Install OpenSSH, a C toolchain and Bubblewrap while the offline
+      # suites run.
       - name: Start package setup
         if: steps.scope.outputs.scope == 'full'
         run: scripts/ci.sh start packages scripts/ci.sh packages scripts
@@ -387,10 +387,6 @@ jobs:
         run: |
           scratch=$(mktemp -d -- "$RUNNER_TEMP/release-proof.XXXXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
-          if ! command -v bwrap >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends bubblewrap
-          fi
           export PATH="$scratch:$PATH"
           uid=$(id -u)
           gid=$(id -g)
