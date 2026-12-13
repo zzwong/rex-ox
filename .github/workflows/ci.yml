@@ -339,7 +339,8 @@ jobs:
         run: |
           scripts/ci.sh start build-cache-test scripts/check.sh build-cache-test
           scripts/ci.sh start ci-script-test scripts/check.sh ci-script-test
-          scripts/ci.sh start release-script-test scripts/check.sh release-script-test
+          scripts/ci.sh start release-core scripts/check.sh release-script-test:core
+          scripts/ci.sh start release-install scripts/check.sh release-script-test:install
 
       # Install OpenSSH, a C toolchain and Bubblewrap while the offline
       # suites run.
@@ -458,7 +459,7 @@ jobs:
       - name: Release script tests
         if: ${{ !cancelled() && steps.scope.outputs.scope == 'full' }}
         timeout-minutes: 15
-        run: scripts/ci.sh wait release-script-test
+        run: scripts/ci.sh wait release-core release-install
 
       - name: Wait for release script tests
         if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}
