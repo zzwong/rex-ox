@@ -47,34 +47,28 @@ fn host_caption<T: ParentElement>(element: T, _idx: usize, _fallback: bool, text
     element.child(text)
 }
 
-/// A key as a key-cap: the shape the Mac page draws a recorded key in.
-fn key_chip(label: &str, theme: &Theme) -> Div {
-    div()
-        .h(px(20.0))
-        .px(px(6.0))
-        .rounded(px(5.0))
-        .bg(kit::control_bg(theme))
-        .border_1()
-        .border_color(kit::hairline(theme))
-        .flex()
-        .items_center()
-        .text_size(px(11.0))
-        .font_family(FONT_FAMILY)
-        .text_color(color(theme.text))
-        .child(label.to_owned())
+fn shortcut_heading(index: usize, chord: &Chord, theme: &Theme) -> Stateful<Div> {
+    let label = chord.to_string();
+    crate::keycaps::keycaps(&label, color(theme.muted))
+        .id(("shortcut-heading", index))
+        .role(accesskit::Role::Label)
+        .aria_value(label)
+        .mt(px(16.0))
+        .mb(px(6.0))
+        .ml(px(12.0))
 }
 
 /// The Mac app's words for an action a key can't be bound to on its own.
 const ARGUMENT_NOTE: &str = "Bindable only with arguments, from your configuration file";
 
-fn shortcut_note(button: &str, server_chord: Option<Option<&Chord>>) -> Option<String> {
+fn shortcut_note(button: &str, server_chord: Option<Option<&Chord>>) -> Option<(String, &'static str)> {
     match server_chord? {
         Some(key) if Chord::parse(button).as_ref() == Some(key) => None,
         Some(key) => {
             let label = if key.physical_key().is_some() { key.to_string() } else { key.hint() };
-            Some(format!("{label} runs this, from the server's keymap"))
+            Some((label, "runs this, from the server's keymap"))
         }
-        None if !button.is_empty() => Some(format!("{button} does not run this in the server's keymap")),
+        None if !button.is_empty() => Some((button.to_owned(), "does not run this in the server's keymap")),
         None => None,
     }
 }
@@ -277,6 +271,38 @@ fn render_agent_row(harness: &HarnessStatus, home: Option<&str>, theme: &Theme, 
         .into_any_element()
 }
 
+/// Let flex wrap the buttons first. A separator belongs to the gap between
+/// two bindings, not to either button or the trailing Add Key control.
+fn binding_separators(row: Div, count: usize, ink: Hsla) -> Div {
+    use std::{cell::Cell, rc::Rc};
+
+    let bindings = Rc::new(Cell::new(Vec::new()));
+    let measured = bindings.clone();
+    row.relative()
+        .on_children_prepainted(move |mut children, _, _| {
+            children.truncate(count);
+            measured.set(children);
+        })
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, cx| {
+                    let run = crate::header::ui_run("·", ink, FontWeight::NORMAL);
+                    let dot = window.text_system().shape_line("·".into(), px(13.0), &[run], None);
+                    for pair in bindings.take().windows(2) {
+                        let (a, b) = (pair[0], pair[1]);
+                        if a.top() == b.top() {
+                            let origin = point((a.right() + b.left() - dot.width) / 2.0, a.top());
+                            let _ = dot.paint(origin, a.size.height, TextAlign::Left, None, window, cx);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
 fn shortcut_record_id(id: &str) -> SharedString {
     SharedString::from(format!("sc-{id}"))
 }
@@ -360,8 +386,7 @@ impl SettingsWindow {
     pub fn render_shortcuts_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let query = self.shortcut_filter.trim().to_ascii_lowercase();
         let mut col = div().flex().flex_col().child(kit::footnote(
-            "Shortcuts you record here take priority over shortcuts in your configuration file. Search for a key, \
-             such as ctrl+k, to see what it runs in your workspace.",
+            "Shortcuts you record here take priority over shortcuts in your configuration file. Type Ctrl+K in the search field to see what it runs in your workspace.",
             theme,
         ));
 
@@ -380,8 +405,9 @@ impl SettingsWindow {
             }
         }
         let global = crate::global_shortcut::row(cx);
-        let mut matched_any =
-            "global toggle visibility".contains(&query) || global.detail.to_lowercase().contains(&query);
+        let mut matched_any = "global toggle visibility".contains(&query)
+            || global.detail.to_lowercase().contains(&query)
+            || global.shortcut.as_ref().is_some_and(|hint| hint.to_lowercase().contains(&query));
         if matched_any {
             let button = self.primary_button(
                 "Toggle Visibility",
@@ -396,7 +422,18 @@ impl SettingsWindow {
             // It works on Linux where the desktop supports it, so an
             // unsupported desktop gets a disabled button and its reason,
             // not the "Not on Linux yet" row.
-            let row = self.row("Toggle Visibility", Some(&global.detail), button, theme);
+            let right = div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .children(global.shortcut.map(|hint| {
+                    crate::keycaps::keycaps(&hint, color(theme.text))
+                        .id("global-keys")
+                        .role(accesskit::Role::Label)
+                        .aria_value(hint)
+                }))
+                .child(button);
+            let row = self.row("Toggle Visibility", Some(&global.detail), right, theme);
             col = col
                 .child(kit::section_heading("Global", true, theme))
                 .child(kit::card(theme, vec![row.into_any_element()]));
@@ -437,10 +474,13 @@ impl SettingsWindow {
                 .map(|row| {
                     let mark = super::search::copy_mode_mark(row.title, row.argument.as_deref());
                     self.search_summary(&mark, &row.keys.join(", "));
-                    let mut keys = div().flex().items_center().gap(px(4.0));
-                    for key in row.keys {
-                        keys = keys.child(key_chip(&key, theme));
-                    }
+                    let chords: Vec<_> = row.keys.iter().map(|key| crate::keycaps::spaced_chord(key)).collect();
+                    let labels: Vec<_> = chords.iter().map(String::as_str).collect();
+                    let keys = crate::keycaps::Hint::Alternatives(&labels)
+                        .draw(color(theme.text))
+                        .id("copy-keys")
+                        .role(accesskit::Role::Label)
+                        .aria_value(row.keys.join(", "));
                     self.row_with_search_mark(&mark, row.title, row.argument.as_deref(), keys, theme).into_any_element()
                 })
                 .collect();
@@ -485,11 +525,9 @@ impl SettingsWindow {
                 "Listed in priority order. Which shortcut runs depends on the key you press and your keyboard layout.",
                 theme,
             ));
-            for (other, winner) in result.alternatives {
+            for (index, (other, winner)) in result.alternatives.into_iter().enumerate() {
                 if let Some(row) = shortcut_lookup_summary(winner, theme) {
-                    col = col
-                        .child(kit::section_heading(&other.to_string(), true, theme))
-                        .child(kit::card(theme, vec![row]));
+                    col = col.child(shortcut_heading(index + 1, &other, theme)).child(kit::card(theme, vec![row]));
                 }
             }
         }
@@ -499,13 +537,16 @@ impl SettingsWindow {
         };
         let inactive = if matches!(result.winner, LookupWinner::Unbound) {
             let note = if competing {
-                format!("No shortcut is bound to {chord} exactly.")
+                "No shortcut matches these keys exactly."
             } else if resolved.is_some() {
-                format!("No workspace shortcut is bound to {chord}.")
+                "No workspace shortcut uses these keys."
             } else {
-                format!("No local shortcut is bound to {chord}.")
+                "No local shortcut uses these keys."
             };
-            col = col.child(kit::footnote(&note, theme));
+            if result.inactive.is_empty() {
+                col = col.child(shortcut_heading(0, chord, theme));
+            }
+            col = col.child(kit::footnote(note, theme));
             "Not active in this workspace"
         } else {
             if let LookupWinner::Editable(entry) = result.winner {
@@ -522,7 +563,7 @@ impl SettingsWindow {
         };
         rows.extend(result.inactive.into_iter().map(|entry| editable(entry, inactive, cx)));
         if !rows.is_empty() {
-            col = col.child(kit::section_heading(&chord.to_string(), true, theme)).child(kit::card(theme, rows));
+            col = col.child(shortcut_heading(0, chord, theme)).child(kit::card(theme, rows));
         }
         col
     }
@@ -597,15 +638,12 @@ impl SettingsWindow {
         }
         let mark = super::search::shortcut_mark(entry);
         let cmd = crate::keybind::command(&entry.id);
-        if lookup_note.is_none()
-            && let Some(cmd) = &cmd
-            && let Some(note) = shortcut_note(
+        let server_note = cmd.as_ref().filter(|_| lookup_note.is_none()).and_then(|cmd| {
+            shortcut_note(
                 entry.first_key().unwrap_or_default(),
                 self.effective_shortcuts.as_ref().map(|keys| keys.hint_chord(cmd)),
             )
-        {
-            notes.push(note);
-        }
+        });
 
         // An action that takes an argument binds nothing on its own: the Mac
         // shows a note in place of a key for it, or, where the values are
@@ -631,31 +669,51 @@ impl SettingsWindow {
         }
 
         let subtitle = (!notes.is_empty()).then(|| notes.join(" · "));
-        let mut right = div().flex().items_center().gap(px(4.0));
-        if entry.custom_keys.is_some() {
+        let reset = entry.custom_keys.as_ref().map(|_| {
             let id = entry.id.clone();
-            right = right.child(
-                self.secondary_button(
-                    SharedString::from(format!("sc-reset-{}", entry.id)),
-                    "Reset",
-                    ButtonStyle::Neutral,
-                    true,
-                    theme,
-                    cx,
-                    cx.listener(move |sw, _, window, cx| {
-                        if let Some(e) = sw.data.shortcuts.iter_mut().find(|e| e.id == id) {
-                            e.custom_keys = None;
-                        }
-                        sw.recording_shortcut = None;
-                        sw.save_and_notify(cx);
-                        sw.focus_after_shortcut_edit(&id, window, cx);
-                    }),
-                )
-                .description(entry.label().to_owned()),
-            );
-        }
-        right = right.child(self.shortcut_key_controls(entry, theme, cx));
-        self.row_with_search_mark(&mark, entry.label(), subtitle.as_deref(), right, theme).into_any_element()
+            self.secondary_button(
+                SharedString::from(format!("sc-reset-{}", entry.id)),
+                "Reset",
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx,
+                cx.listener(move |sw, _, window, cx| {
+                    if let Some(e) = sw.data.shortcuts.iter_mut().find(|e| e.id == id) {
+                        e.custom_keys = None;
+                    }
+                    sw.recording_shortcut = None;
+                    sw.save_and_notify(cx);
+                    sw.focus_after_shortcut_edit(&id, window, cx);
+                }),
+            )
+            .description(entry.label().to_owned())
+        });
+        let right = self.shortcut_key_controls(entry, reset, theme, cx);
+        let note = if let Some((hint, explanation)) = server_note {
+            let text = format!("{hint} {explanation}");
+            self.search_summary(&mark, &text);
+            Some(
+                div().flex().flex_col().gap(px(2.0)).children(subtitle).child(
+                    div()
+                        .id("server-binding")
+                        .role(accesskit::Role::Label)
+                        .aria_value(text)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(crate::keycaps::keycaps(&hint, color(theme.muted)))
+                        .child(explanation),
+                ),
+            )
+        } else {
+            subtitle.map(|text| {
+                self.search_summary(&mark, &text);
+                div().child(text)
+            })
+        };
+        self.marked(&mark, kit::shortcut_row(entry.label(), note, right, theme), theme).into_any_element()
     }
 
     /// A row naming one value of its action's argument, indented under it:
@@ -672,7 +730,7 @@ impl SettingsWindow {
         let argument = crate::commands::shortcut_argument(&entry.id).unwrap_or("value");
         let label =
             if filtered { format!("{} · {argument}: {value}", entry.label()) } else { format!("{argument}: {value}") };
-        let right = self.shortcut_key_controls(entry, theme, cx);
+        let right = self.shortcut_key_controls(entry, None, theme, cx);
         self.marked(
             &super::search::shortcut_mark(entry),
             div()
@@ -681,12 +739,13 @@ impl SettingsWindow {
                 .pr(px(14.0))
                 .py(px(6.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap_x(px(12.0))
+                .gap_y(px(4.0))
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
@@ -713,10 +772,18 @@ impl SettingsWindow {
     fn shortcut_key_controls(
         &self,
         entry: &crate::settings::ShortcutEntry,
+        reset: Option<crate::a11y::Control>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut right = div().flex().items_center().gap(px(4.0));
+        // Reset sits beside the whole group so every line starts at the same x.
+        let right = div()
+            .max_w_full()
+            .min_w_0()
+            .flex()
+            .items_start()
+            .gap(px(4.0))
+            .children(reset.map(|button| button.map_element(|d| d.flex_shrink_0())));
         let record_id = shortcut_record_id(&entry.id);
         let record_focus = self.primary_focus(&super::search::shortcut_mark(entry), record_id.clone(), cx);
         if self.recording_shortcut.as_deref() == Some(entry.id.as_str()) {
@@ -736,32 +803,37 @@ impl SettingsWindow {
         }
         // Duplicate spellings in saved settings do not share an element ID.
         let mut occurrences = HashMap::new();
-        for keys in entry.effective_keys() {
+        let chords = entry.effective_keys();
+        let mut bindings = div().min_w_0().flex().flex_wrap().items_center().gap(px(4.0));
+        for &keys in &chords {
             let ordinal = occurrences.entry(keys).and_modify(|n| *n += 1).or_insert(0);
             let id = entry.id.clone();
             let key = keys.to_owned();
             let label = crate::keybind::Chord::parse(keys).map_or_else(|| keys.to_owned(), |chord| chord.to_string());
-            right = right.child(
-                self.secondary_button(
-                    (SharedString::from(format!("sc-key-{}:{keys}", entry.id)), *ordinal),
-                    &label,
-                    ButtonStyle::Neutral,
-                    true,
-                    theme,
-                    cx,
-                    cx.listener(move |sw, _, window, cx| {
-                        crate::keybind::remove_key(&mut sw.data.shortcuts, &id, &key);
-                        sw.recording_shortcut = None;
-                        sw.save_and_notify(cx);
-                        sw.focus_after_shortcut_edit(&id, window, cx);
-                    }),
-                )
-                .map_element(|d| d.aria_label(format!("Remove {label}")))
-                .description(entry.label().to_owned()),
+            let hover = kit::control_hover(theme);
+            let remove = crate::keycaps::keycaps(&label, color(theme.text))
+                .id((SharedString::from(format!("sc-key-{}:{keys}", entry.id)), *ordinal))
+                .role(accesskit::Role::Button)
+                .aria_label(format!("Remove {label}"))
+                .h(px(26.0))
+                .items_center()
+                .px(px(4.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover))
+                .on_click(cx.listener(move |sw, _, window, cx| {
+                    crate::keybind::remove_key(&mut sw.data.shortcuts, &id, &key);
+                    sw.recording_shortcut = None;
+                    sw.save_and_notify(cx);
+                    sw.focus_after_shortcut_edit(&id, window, cx);
+                }));
+            bindings = bindings.child(
+                self.secondary_control(crate::a11y::Control::new(remove, true), cx)
+                    .description(entry.label().to_owned()),
             );
         }
         let id = entry.id.clone();
-        let label = if entry.effective_keys().is_empty() { "Record Shortcut" } else { "Add Key" };
+        let label = if chords.is_empty() { "Record Shortcut" } else { "Add Key" };
         let record = kit::button(
             record_id,
             label,
@@ -774,7 +846,11 @@ impl SettingsWindow {
             }),
         )
         .description(entry.label().to_owned());
-        right.child(record.map_element(|d| record_focus.track(d)))
+        bindings = bindings.child(record.map_element(|d| record_focus.track(d.flex_shrink_0())));
+        if chords.len() > 1 {
+            bindings = binding_separators(bindings.gap_x(px(12.0)), chords.len(), color(theme.muted));
+        }
+        right.child(bindings)
     }
 
     pub fn maybe_refresh_agent_status(&mut self, cx: &mut Context<Self>) {
@@ -2997,8 +3073,12 @@ mod host_caption_tests;
 
 #[cfg(test)]
 mod shortcut_note_tests {
-    use super::{Chord, shortcut_note};
+    use super::Chord;
     use crate::{actions::ClientActions, keybind::Keymap, server_keymap::ServerKeymap, workspace::Command};
+
+    fn shortcut_note(button: &str, server_chord: Option<Option<&Chord>>) -> Option<String> {
+        super::shortcut_note(button, server_chord).map(|(hint, note)| format!("{hint} {note}"))
+    }
 
     #[test]
     fn notes_only_explain_differences_from_the_server_keymap() {

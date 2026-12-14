@@ -232,7 +232,9 @@ impl<A: Clone> ContextMenu<A> {
             closing: false,
         }
     }
+}
 
+impl ContextMenu {
     /// The card's size, from its rows and an estimate of their text.
     pub fn size(&self) -> Size<Pixels> {
         let mut widest: f32 = 0.0;
@@ -240,7 +242,15 @@ impl<A: Clone> ContextMenu<A> {
             if let Entry::Item(i) = e {
                 let icon = if i.icon.is_some() { ICON + ICON_GAP } else { 0.0 };
                 let label = icon + i.label.chars().count() as f32 * LABEL_CHAR;
-                let hint = i.hint.as_deref().map_or(0.0, |h| HINT_GAP + h.chars().count() as f32 * HINT_CHAR);
+                let hint = i.hint.as_deref().map_or(0.0, |h| {
+                    let text = |label: &str| label.chars().count() as f32 * HINT_CHAR;
+                    HINT_GAP
+                        + if is_transfer(i.action.as_ref()) {
+                            text(h)
+                        } else {
+                            crate::keycaps::width(h, |key, _| text(key))
+                        }
+                });
                 let chevron = if i.chevron { HINT_GAP + ICON } else { 0.0 };
                 let check = if i.checkbox {
                     HINT_GAP + 14.0
@@ -287,7 +297,9 @@ impl<A: Clone> ContextMenu<A> {
         self.reveal_selected = false;
         self.scroll_view_height = Some(height);
     }
+}
 
+impl<A: Clone> ContextMenu<A> {
     /// Top of row `index` inside the card.
     fn y_of(&self, index: usize) -> f32 {
         PAD_Y + self.entries[..index].iter().map(Entry::height).sum::<f32>()
@@ -613,12 +625,15 @@ impl Workspace {
                         )
                     } else {
                         item.hint.as_deref().map(|h| {
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.5))
-                                .text_color(muted)
-                                .child(h.to_owned())
-                                .into_any_element()
+                            if is_transfer(item.action.as_ref()) {
+                                div().flex_shrink_0().text_size(px(11.5)).text_color(muted).child(h.to_owned())
+                            } else {
+                                crate::keycaps::keycaps(
+                                    h,
+                                    if hot || item.danger || theme.high_contrast { ink } else { muted },
+                                )
+                            }
+                            .into_any_element()
                         })
                     };
                     let height = if item.reason.is_some() { ITEM_H + 14.0 } else { ITEM_H };
@@ -629,6 +644,9 @@ impl Workspace {
                     };
                     div()
                         .id(("menu-row", i))
+                        .role(accesskit::Role::MenuItem)
+                        .aria_label(item.label.clone())
+                        .when_some(item.hint, |d, hint| d.aria_description(hint))
                         .h(px(height))
                         .mx(px(INSET))
                         .px(px(TEXT_X))
@@ -685,6 +703,7 @@ impl Workspace {
                         // A row with nothing at its right end leaves the hint
                         // gap out too, so its label has that room for itself.
                         .children(trailing)
+                        .map(|row| crate::a11y::Control::new(row, item.enabled))
                         .map(|row| match key {
                             Some(key) => crate::bounds::watching(row, key).into_any_element(),
                             None => row.into_any_element(),

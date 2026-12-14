@@ -13,6 +13,147 @@ use crate::{
     workspace::tests::test_workspace_child,
 };
 
+fn shortcut_frame(
+    name: &str,
+    width: f32,
+    setup: impl FnOnce(&mut SettingsWindow, &mut gpui_kit::Window, &mut gpui_kit::Context<SettingsWindow>),
+    check: impl FnOnce(&Theme, f32, &[Quad], &[serde_json::Value]),
+) {
+    if !test_workspace_child(module_path!(), name, |_, _| {}) {
+        return;
+    }
+    let platform = gpui_linux::linux_platform(gpui_kit::WindowingModes::HEADLESS);
+    let app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    let settings = app.update(|cx| {
+        gpui_kit::init(cx);
+        let endpoint = "fixture.invalid";
+        open_window(
+            Section::Shortcuts,
+            Settings::default(),
+            None,
+            endpoint.into(),
+            crate::diagnostics::local(endpoint, false, false),
+            cx,
+        )
+        .unwrap()
+    });
+    let mut view = gpui_kit::VisualTestContext::from_window(settings.into(), &app);
+    view.simulate_resize(gpui_kit::size(px(width), px(480.0)));
+    view.simulate_accessibility_activation();
+    view.run_until_parked();
+    let theme = settings
+        .update(&mut view, |sw, window, cx| {
+            setup(sw, window, cx);
+            cx.notify();
+            sw.interface_theme()
+        })
+        .unwrap();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(window.viewport_size().width, px(width));
+        let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let nodes: Vec<_> = tree["nodes"].as_object().unwrap().values().map(|node| node["aria"].clone()).collect();
+        check(&theme, window.scale_factor(), &window.painted_quads(), &nodes);
+    });
+}
+
+fn caps(quads: &[Quad], scale: f32, ink: Hsla) -> Vec<Bounds<ScaledPixels>> {
+    let mut bounds: Vec<_> = quads
+        .iter()
+        .filter(|q| {
+            q.bounds.size.height == px(crate::keycaps::HEIGHT).scale(scale) && q.border_color == ink.opacity(0.16)
+        })
+        .map(|q| q.bounds)
+        .collect();
+    // A rounded keycap can be painted under multiple masks.
+    bounds.sort_by(|a, b| a.left().0.total_cmp(&b.left().0));
+    bounds.dedup();
+    bounds
+}
+
+fn bind(sw: &mut SettingsWindow, id: &str, keys: &[&str]) {
+    let entry = sw.data.shortcuts.iter_mut().find(|e| e.id == id).unwrap();
+    entry.custom_keys = Some(keys.iter().map(|k| k.to_string()).collect());
+}
+
+#[test]
+fn search_alternatives_fit_one_detail_line_at_minimum_width() {
+    const KEYS: [&str; 4] = ["Ctrl+Alt+Shift+F10", "Ctrl+Alt+Shift+F11", "Ctrl+Alt+Shift+F12", "Ctrl+Alt+Shift+F9"];
+    shortcut_frame(
+        "search_alternatives_fit_one_detail_line_at_minimum_width",
+        680.0,
+        |sw, _, _| {
+            bind(sw, "tab.prev", &KEYS);
+            sw.search_query = "Show Previous Tab".into();
+        },
+        |theme, scale, quads, nodes| {
+            let result = nodes.iter().find(|node| node["label"] == "Show Previous Tab").unwrap();
+            assert!(result["description"].as_str().unwrap().ends_with(&KEYS.join(" or ")));
+            let row = quads
+                .iter()
+                .find(|q| {
+                    q.background.as_solid() == Some(kit::control_hover(theme))
+                        && q.bounds.size.width > px(300.).scale(scale)
+                })
+                .unwrap()
+                .bounds;
+            assert_eq!(row.size.height, px(73.).scale(scale));
+            let shown = caps(quads, scale, color(theme.muted));
+            assert!((4..16).contains(&shown.len()) && shown.len().is_multiple_of(4), "{shown:?}");
+            // Leave room for the plain-text count, gap, chevron and padding.
+            assert!(shown.iter().all(|b| b.right() <= row.right() - px(72.).scale(scale) && b.top() == shown[0].top()));
+        },
+    );
+}
+
+#[test]
+fn server_binding_stays_clear_of_reset_at_minimum_width() {
+    shortcut_frame(
+        "server_binding_stays_clear_of_reset_at_minimum_width",
+        680.0,
+        |sw, _, _| {
+            bind(sw, "tab.unread", &["Ctrl+Alt+Shift+Y"]);
+            sw.effective_shortcuts = Some(crate::keybind::Keymap::new(&sw.data.shortcuts));
+            bind(sw, "tab.unread", &["Ctrl+Alt+Shift+U", "Ctrl+Alt+Shift+Y"]);
+            sw.shortcut_filter = "Mark as Unread".into();
+        },
+        |theme, scale, quads, nodes| {
+            assert!(nodes.iter().any(|n| n["value"] == "Ctrl+Alt+Shift+Y runs this, from the server's keymap"));
+            assert!(nodes.iter().any(|n| n["label"] == "Reset"));
+            let note = caps(quads, scale, color(theme.muted));
+            let keys = caps(quads, scale, color(theme.text));
+            assert_eq!(note.len(), 4, "{keys:?} {note:?}");
+            assert_eq!(keys.len(), 8);
+            assert!(keys.iter().all(|key| key.bottom() < note[0].top()), "{keys:?} {note:?}");
+        },
+    );
+}
+
+#[test]
+fn recording_refusal_paints_caps_and_exports_the_sentence() {
+    shortcut_frame(
+        "recording_refusal_paints_caps_and_exports_the_sentence",
+        680.0,
+        |sw, window, cx| {
+            sw.shortcut_filter = "Mark as Unread".into();
+            sw.recording_shortcut = Some("tab.unread".into());
+            sw.on_capture_key_down(
+                &gpui_kit::KeyDownEvent {
+                    keystroke: gpui_kit::Keystroke::parse("ctrl-c").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                window,
+                cx,
+            );
+        },
+        |theme, scale, quads, nodes| {
+            assert!(nodes.iter().any(|n| n["value"] == "Ctrl+C is a terminal control key"));
+            assert_eq!(caps(quads, scale, color(theme.text)).len(), 2);
+        },
+    );
+}
+
 #[::core::prelude::v1::test]
 fn contrast_repaints_standalone_settings_and_its_open_theme_editor() {
     let name = "contrast_repaints_standalone_settings_and_its_open_theme_editor";

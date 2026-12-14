@@ -108,7 +108,7 @@ pub struct SettingsWindow {
     theme_confirmation_was_open: bool,
     open_menu: Option<option_menu::OpenMenu>,
     pub host_menu: Option<HostMenu>,
-    pub toast: Option<(SharedString, Instant)>,
+    pub toast: Option<(crate::keycaps::Message, Instant)>,
     pub focus: FocusHandle,
     pub title_press: bool,
 
@@ -769,7 +769,7 @@ impl SettingsWindow {
                     self.recording_shortcut = None;
                     self.save_and_notify(cx);
                 }
-                Err(reason) => self.toast(reason, cx),
+                Err(reason) => self.show_toast(crate::keycaps::Message::recording(&chord, reason), cx),
             }
             cx.stop_propagation();
             return;

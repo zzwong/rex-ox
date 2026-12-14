@@ -304,7 +304,7 @@ fn anchor_card(
 /// A tooltip's label and keys, shaped and ready to place.
 pub(crate) struct Card {
     label: ShapedLine,
-    hint: Option<ShapedLine>,
+    hint: Option<crate::keycaps::Keycaps>,
     pub size: Size<Pixels>,
 }
 
@@ -314,10 +314,7 @@ impl Card {
             let run = ui_run(label, alpha(theme.text, show), FontWeight::NORMAL);
             window.text_system().shape_line(label.into(), px(12.0), &[run], None)
         };
-        let hint_line = hint.map(|h| {
-            let run = ui_run(h, alpha(theme.muted, show), FontWeight::NORMAL);
-            window.text_system().shape_line(h.into(), px(11.0), &[run], None)
-        });
+        let hint_line = hint.map(|h| crate::keycaps::Keycaps::new(h, alpha(theme.muted, show), window));
         let gap = if hint_line.is_some() { 10.0 } else { 0.0 };
         let w = label_line.width.as_f32() + gap + hint_line.as_ref().map_or(0.0, |l| l.width.as_f32()) + 18.0;
         Self { label: label_line, hint: hint_line, size: size(px(w), px(HEIGHT)) }
@@ -354,9 +351,9 @@ impl Card {
         ));
         let _ =
             self.label.paint(point(b.origin.x + px(9.0), b.origin.y), px(HEIGHT), TextAlign::Left, None, window, cx);
-        if let Some(l) = &self.hint {
-            let at = point(b.right() - px(9.0) - l.width, b.origin.y);
-            let _ = l.paint(at, px(HEIGHT), TextAlign::Left, None, window, cx);
+        if let Some(keys) = &self.hint {
+            let at = point(b.right() - px(9.0) - keys.width, b.origin.y + px((HEIGHT - crate::keycaps::HEIGHT) / 2.0));
+            keys.paint(at, window, cx);
         }
     }
 }

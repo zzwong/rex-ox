@@ -28,6 +28,7 @@ development before that launch.
 - When all tabs and panes share one window, ordinary output in hidden tabs no longer redraws the selected tab. Terminal title changes still update the tab bar.
 - The sidebar spends less time preparing tab icons and status marks when several sessions are open.
 - The tab bar redraws faster in sessions with many tabs.
+- `rex-gui` shows shortcut keys in separate keycaps without plus signs between them. A wider gap separates steps in a sequence. Enter uses a return arrow.
 - The **Command Palette** shows command icons and shortcut labels in a wider card. The palette, session switcher, tab menu and activity panel open and close sooner and follow your animation preference.
 - Both clients split large pastes into server requests faster.
 - **Restart Rex Ox** tries to reopen each workspace on its original host and session when both versions support workspace restore, even with **Reopen the last session on launch** off.

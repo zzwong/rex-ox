@@ -254,15 +254,20 @@ fn text_tooltip(
     show: f32,
     theme: Theme,
 ) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |_, _, window, cx| {
-            let card = crate::tooltip::Card::new(&label, hint.as_deref(), show, &theme, window);
-            let placed = crate::tooltip::place(hover.bounds, card.size, stage, hover.side);
-            card.paint(placed, show, hover.colors.ground, hover.colors.edge, window, cx);
-        },
-    )
-    .into_any_element()
+    div()
+        .id("shortcut-tooltip")
+        .role(accesskit::Role::Tooltip)
+        .aria_label(label.clone())
+        .when_some(hint.clone(), |d, h| d.aria_description(h))
+        .child(canvas(
+            |_, _, _| (),
+            move |_, _, window, cx| {
+                let card = crate::tooltip::Card::new(&label, hint.as_deref(), show, &theme, window);
+                let placed = crate::tooltip::place(hover.bounds, card.size, stage, hover.side);
+                card.paint(placed, show, hover.colors.ground, hover.colors.edge, window, cx);
+            },
+        ))
+        .into_any_element()
 }
 
 fn sidebar_card_input(

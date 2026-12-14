@@ -48,6 +48,7 @@ mod icons;
 mod images;
 mod integrations;
 mod keybind;
+mod keycaps;
 mod keymap;
 mod keys;
 mod known_agents;

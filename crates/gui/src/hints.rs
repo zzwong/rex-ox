@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::{
     actions::{ClientActions, MODE_ENTER},
     commands::without_ellipsis,
+    keycaps::Hint,
     motion::{Style, ease_out_cubic},
     server_keymap::{Binding, KeyState, ServerKeymap},
     theme::{Theme, alpha, color},
@@ -56,25 +57,25 @@ fn binding_title(map: &ServerKeymap, binding: &Binding, actions: &ClientActions)
 }
 
 /// A shortcut: the keys that run it, and what it does.
-type Shortcut = (&'static str, &'static str);
+type Shortcut<'a> = (Hint<'a>, &'a str);
 
 /// What follows the leader, in the order the card shows it.
-pub const KEYS: &[Shortcut] = &[
-    ("t", "New tab"),
-    ("d", "Split right"),
-    ("e", "Split down"),
-    ("w", "Close pane"),
-    ("z", "Zoom"),
-    ("h j k l", "Focus"),
-    ("1–9", "Go to tab"),
-    ("n", "New session"),
-    ("s", "Sessions"),
-    ("o", "Go to anything"),
-    ("p", "Commands"),
-    ("r", "Rename tab"),
-    ("b", "Sidebar"),
-    ("f", "Float pane"),
-    ("[", "Copy mode"),
+const KEYS: &[Shortcut<'static>] = &[
+    (Hint::Chord("t"), "New tab"),
+    (Hint::Chord("d"), "Split right"),
+    (Hint::Chord("e"), "Split down"),
+    (Hint::Chord("w"), "Close pane"),
+    (Hint::Chord("z"), "Zoom"),
+    (Hint::Alternatives(&["h", "j", "k", "l"]), "Focus"),
+    (Hint::Range("1", "9"), "Go to tab"),
+    (Hint::Chord("n"), "New session"),
+    (Hint::Chord("s"), "Sessions"),
+    (Hint::Chord("o"), "Go to anything"),
+    (Hint::Chord("p"), "Commands"),
+    (Hint::Chord("r"), "Rename tab"),
+    (Hint::Chord("b"), "Sidebar"),
+    (Hint::Chord("f"), "Float pane"),
+    (Hint::Chord("["), "Copy mode"),
 ];
 
 /// The command a key after the leader picks. `None` for a key that picks
@@ -198,6 +199,9 @@ impl Workspace {
         };
         Some(
             div()
+                .id("pending-keys")
+                .role(accesskit::Role::Status)
+                .aria_label(text)
                 .absolute()
                 .left(px(14.0))
                 .bottom(px(14.0))
@@ -210,7 +214,13 @@ impl Workspace {
                 .text_color(theme.on_accent())
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(text)
+                .gap(px(5.0))
+                .children(mode.cloned())
+                .when(!keys.is_empty(), |d| {
+                    d.when(mode.is_some(), |d| d.child("·"))
+                        .child(Hint::Sequence(&keys).draw(theme.on_accent()))
+                        .child("…")
+                })
                 .into_any_element(),
         )
     }
@@ -241,19 +251,40 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let typed_any = self.key_hints.as_ref().is_some_and(|hints| !hints.typed.is_empty());
-        let (at, header, keys): (Instant, String, Vec<(SharedString, SharedString)>) =
+        let (at, header, keys): (Instant, AnyElement, Vec<Shortcut<'_>>) =
             if let Some(at) = self.leader.filter(|_| self.settings.show_key_hints) {
-                let keys = KEYS.iter().map(|&(key, what)| (key.into(), what.into())).collect();
-                (at, "THEN PRESS · ESC TO CANCEL".to_owned(), keys)
+                let header = div()
+                    .id("leader-instruction")
+                    .role(accesskit::Role::Label)
+                    .aria_value("THEN PRESS · Esc TO CANCEL")
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child("THEN PRESS ·")
+                    .child(crate::keycaps::keycaps("Esc", color(theme.muted)))
+                    .child("TO CANCEL");
+                (at, header.into_any_element(), KEYS.to_vec())
             } else {
                 let hints = self.key_hints.as_ref().filter(|_| self.palette.is_none())?;
                 let header = if hints.typed.is_empty() {
-                    "KEYS YOU CAN PRESS".to_owned()
+                    div().child("KEYS YOU CAN PRESS")
                 } else {
-                    format!("{} · THEN PRESS", hints.typed.join(" "))
+                    let typed = Hint::Sequence(&hints.typed);
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            typed
+                                .draw(color(theme.muted))
+                                .id("typed-keys")
+                                .role(accesskit::Role::Label)
+                                .aria_value(typed.label()),
+                        )
+                        .child("· THEN PRESS")
                 };
-                let keys = hints.keys.iter().map(|(key, what)| (key.clone().into(), what.clone().into())).collect();
-                (hints.at, header, keys)
+                let keys = hints.keys.iter().map(|(key, what)| (Hint::Chord(key), what.as_str())).collect();
+                (hints.at, header.into_any_element(), keys)
             };
         let since = now.duration_since(at).as_secs_f32();
         let off = self.motion == Style::Off;
@@ -280,22 +311,17 @@ impl Workspace {
                             .gap(px(8.0))
                             .opacity(t)
                             .mt(px(4.0 * (1.0 - t)))
+                            .id(("next-key", i))
+                            .role(accesskit::Role::Label)
+                            .aria_value(format!("{} {what}", key.label()))
+                            .child(key.draw(color(theme.accent)))
                             .child(
                                 div()
-                                    .min_w(px(22.0))
-                                    .px(px(6.0))
-                                    .h(px(20.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.0))
-                                    .bg(alpha(theme.accent, 0.16))
-                                    .text_color(color(theme.accent))
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(key.clone()),
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_color(color(theme.muted))
+                                    .child((*what).to_owned()),
                             )
-                            .child(div().min_w(px(0.0)).truncate().text_color(color(theme.muted)).child(what.clone()))
                             .into_any_element()
                     })
                     .collect();
@@ -348,7 +374,14 @@ impl Workspace {
                             spread_radius: px(0.0),
                             inset: false,
                         }])
-                        .child(div().mb(px(8.0)).text_size(px(11.0)).text_color(color(theme.faint)).child(header))
+                        .child(
+                            div()
+                                .h(px(HEADER_H - 6.0))
+                                .mb(px(6.0))
+                                .text_size(px(11.0))
+                                .text_color(color(theme.faint))
+                                .child(header),
+                        )
                         .child(body),
                 )
                 .into_any_element(),

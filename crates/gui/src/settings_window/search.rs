@@ -511,6 +511,8 @@ pub struct Hit {
     pub crumb: Option<&'static str>,
     pub title: String,
     pub detail: String,
+    /// Keep the boundaries between alternatives: copy mode also uses spaces within a chord.
+    pub bindings: Vec<String>,
     keywords: &'static [&'static str],
     /// The label of the row on `page` that choosing this result marks.
     pub mark: String,
@@ -536,6 +538,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
         crumb: r.crumb,
         title: r.title.to_owned(),
         detail: r.detail.to_owned(),
+        bindings: Vec::new(),
         keywords: r.keywords,
         mark: r.mark.to_owned(),
     }));
@@ -548,6 +551,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
             crumb: Some(kind.label()),
             title: format!("{} alerts", kind.label()),
             detail: format!("How a program that {} is shown, and what it plays", kind_description(kind)),
+            bindings: Vec::new(),
             keywords: &[],
             mark: "Enable status".to_owned(),
         });
@@ -558,6 +562,7 @@ pub fn all_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
                 crumb: None,
                 title: title.to_owned(),
                 detail: detail.to_owned(),
+                bindings: Vec::new(),
                 keywords: &[],
                 mark: title.to_owned(),
             });
@@ -582,18 +587,19 @@ fn shortcut_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
                 }
                 _ => entry.label().to_owned(),
             };
-            let keys = entry.effective_keys();
-            let detail = if keys.is_empty() {
+            let bindings: Vec<_> = entry
+                .effective_keys()
+                .into_iter()
+                .map(|k| crate::keybind::Chord::parse(k).map_or_else(|| k.to_owned(), |c| c.to_string()))
+                .collect();
+            let detail = if bindings.is_empty() {
                 if crate::commands::shortcut_argument(&entry.id).is_some() {
                     "Bound by an argument, from your configuration file".to_owned()
                 } else {
                     "No key recorded".to_owned()
                 }
             } else {
-                keys.iter()
-                    .map(|k| crate::keybind::Chord::parse(k).map_or_else(|| (*k).to_owned(), |c| c.to_string()))
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                bindings.join(" ")
             };
             Hit {
                 section: Section::Shortcuts,
@@ -601,6 +607,7 @@ fn shortcut_hits(entries: &[ShortcutEntry]) -> Vec<Hit> {
                 crumb: Some(entry.group),
                 title,
                 detail,
+                bindings,
                 keywords: &[],
                 mark: shortcut_mark(entry),
             }
@@ -626,6 +633,7 @@ fn copy_mode_hits() -> Vec<Hit> {
             crumb: Some("copy mode"),
             title: row.argument.clone().unwrap_or_else(|| row.title.to_owned()),
             detail: row.keys.join(" "),
+            bindings: row.keys.iter().map(|key| crate::keycaps::spaced_chord(key)).collect(),
             keywords: &[],
             mark: copy_mode_mark(row.title, row.argument.as_deref()),
         })
@@ -713,14 +721,21 @@ fn section_match(query: &str, crumb: Option<&'static str>) -> Option<Rank> {
 /// together.
 pub fn results(query: &str, entries: &[ShortcutEntry], filter: Option<Section>) -> Vec<Hit> {
     let mut ranked: Vec<(Rank, usize, Hit)> = Vec::new();
-    for (index, hit) in all_hits(entries).into_iter().enumerate() {
+    let chord = normalize(query).replace(' ', "+");
+    for (index, mut hit) in all_hits(entries).into_iter().enumerate() {
         if filter.is_some_and(|section| hit.section != section) {
             continue;
         }
         let rank = score(query, &hit.title, &hit.detail)
+            .or_else(|| hit.bindings.iter().filter_map(|key| score(query, "", key)).min())
             .or_else(|| hit.keywords.iter().filter_map(|label| score(query, "", label)).min())
             .or_else(|| section_match(query, hit.crumb));
         if let Some(rank) = rank {
+            // The preview may only fit the first few bindings. Promote an exact
+            // match in this result, keeping all other keys in their saved order.
+            if let Some(index) = hit.bindings.iter().position(|key| key.eq_ignore_ascii_case(&chord)) {
+                hit.bindings[..=index].rotate_right(1);
+            }
             ranked.push((rank, index, hit));
         }
     }
@@ -748,6 +763,26 @@ mod tests {
 
     fn titles(query: &str) -> Vec<String> {
         results(query, &default_shortcuts(), None).into_iter().map(|h| h.title).collect()
+    }
+
+    #[test]
+    fn exact_chord_leads_only_the_matching_preview() {
+        let mut entries = default_shortcuts();
+        let keys = ["Ctrl+Alt+Shift+F10", "Ctrl+Alt+Shift+F11", "Ctrl+Alt+Shift+F12", "Ctrl+Alt+Shift+F9"];
+        entries.iter_mut().find(|e| e.id == "tab.prev").unwrap().custom_keys = Some(keys.map(String::from).into());
+        let preview = |query| {
+            results(query, &entries, None).into_iter().find(|hit| hit.title == "Show Previous Tab").unwrap().bindings
+        };
+        assert_eq!(preview("ctrl+alt+shift+f9"), [keys[3], keys[0], keys[1], keys[2]]);
+        assert_eq!(preview("Ctrl+Alt+Shift+F1"), keys);
+        assert_eq!(preview("Show Previous Tab"), keys);
+    }
+
+    #[test]
+    fn copy_mode_search_accepts_chords_and_spaced_keys() {
+        for query in ["ctrl c", "ctrl+c"] {
+            assert!(titles(query).iter().any(|title| title == "Exit Copy Mode"), "{query}");
+        }
     }
 
     #[test]

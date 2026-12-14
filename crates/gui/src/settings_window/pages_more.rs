@@ -390,20 +390,10 @@ impl SettingsWindow {
                 crate::keybind::Chord::parse(keys).map(|chord| chord.hint()).unwrap_or_else(|| keys.to_owned())
             });
         let badge = insert_key.map(|key| {
-            div()
-                .h(px(20.0))
-                .px(px(6.0))
-                .rounded(px(5.0))
-                .bg(kit::control_bg(interface))
-                .border_1()
-                .border_color(kit::hairline(interface))
-                .flex()
-                .items_center()
-                .text_size(px(11.0))
-                .font_family(FONT_FAMILY)
-                .text_color(color(interface.text))
-                .child(key)
-                .into_any_element()
+            crate::keycaps::keycaps(&key, color(interface.text))
+                .id("insert-path-shortcut")
+                .role(accesskit::Role::Label)
+                .aria_value(key)
         });
         let paths = vec![self.switch_row(
             "Show recently used paths",

@@ -105,8 +105,12 @@ impl SettingsWindow {
     }
 
     pub fn toast(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.show_toast(crate::keycaps::Message::plain(msg.into()), cx);
+    }
+
+    pub(super) fn show_toast(&mut self, msg: crate::keycaps::Message, cx: &mut Context<Self>) {
         let now = Instant::now();
-        self.toast = Some((msg.into(), now));
+        self.toast = Some((msg, now));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOAST_TTL).await;
             let _ = this.update(cx, |sw, cx| {
@@ -689,12 +693,26 @@ impl SettingsWindow {
             let selected = idx == self.search_selected;
             let chosen = hit.clone();
             let breadcrumb = hit.breadcrumb();
+            let (description, detail) = if hit.bindings.is_empty() {
+                (
+                    breadcrumb.clone(),
+                    div()
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(color(theme.muted))
+                        .child(hit.detail)
+                        .into_any_element(),
+                )
+            } else {
+                let description = format!("{breadcrumb}. {}", hit.bindings.join(" or "));
+                (description, crate::keycaps::detail_line(hit.bindings, color(theme.muted)).into_any_element())
+            };
             rows.push(
                 div()
                     .id(SharedString::from(format!("settings-search-result-{idx}")))
                     .role(Role::ListBoxOption)
                     .aria_label(hit.title.clone())
-                    .aria_description(breadcrumb.clone())
+                    .aria_description(description)
                     .aria_selected(selected)
                     .px(px(12.0))
                     .py(px(8.0))
@@ -726,13 +744,7 @@ impl SettingsWindow {
                                     .text_color(color(theme.text))
                                     .child(hit.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(color(theme.muted))
-                                    .child(hit.detail.clone()),
-                            ),
+                            .child(detail),
                     )
                     .child(crate::icons::compact(IconName::ChevronRight).text_color(color(theme.muted)))
                     .into_any_element(),
@@ -771,7 +783,7 @@ impl SettingsWindow {
                             spread_radius: px(0.0),
                             inset: false,
                         }])
-                        .child(msg.clone()),
+                        .child(msg.clone().draw("shortcut-toast", color(theme.text))),
                 )
                 .into_any_element(),
         )

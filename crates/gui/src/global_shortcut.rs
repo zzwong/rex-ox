@@ -163,22 +163,31 @@ fn listening(cx: &App) -> bool {
 }
 
 pub struct Row {
+    pub shortcut: Option<String>,
     pub detail: String,
     pub button: &'static str,
     pub enabled: bool,
 }
 
 pub fn row(cx: &App) -> Row {
+    let mut shortcut = None;
     let (detail, button, enabled) = match cx.try_global::<DesktopShortcut>().map(|g| &g.status) {
         None => ("Open Settings from a workspace.".into(), "Unavailable", false),
         Some(Status::Unavailable(reason)) => (reason.clone(), "Unavailable", false),
         Some(Status::Off(detail)) => (detail.clone(), "Set Shortcut…", true),
         Some(Status::Waiting) => ("Waiting for the desktop…".into(), "Cancel", true),
         Some(Status::On(trigger)) => {
-            (format!("{}. Change the key in GNOME Settings.", shown_trigger(trigger)), "Turn Off", true)
+            let shown = shown_trigger(trigger);
+            let detail = if shown.contains([' ', '<', '>']) {
+                format!("{shown}. Change the key in GNOME Settings.")
+            } else {
+                shortcut = Some(shown);
+                "Change the key in GNOME Settings.".into()
+            };
+            (detail, "Turn Off", true)
         }
     };
-    Row { detail, button, enabled }
+    Row { shortcut, detail, button, enabled }
 }
 
 pub fn configure(_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App) {

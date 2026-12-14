@@ -105,7 +105,7 @@ fn highlighted_runs(text: &str, positions: &[usize], base: Hsla, hit_color: Hsla
 }
 
 fn shortcut_label(hint: String, ink: Hsla) -> Div {
-    div().flex_shrink_0().text_size(px(11.0)).text_color(ink).child(hint)
+    crate::keycaps::keycaps(&hint, ink)
 }
 
 #[cfg(test)]
@@ -497,7 +497,7 @@ impl PickerRow<'_> {
             Entry::Session { offline, label: name, current, label_matches, is_current_host, id, .. } => {
                 let ink = if lit { on_accent } else { color(theme.text) };
                 let hit = if lit { on_accent } else { accent_c };
-                let hint_ink = if lit { hint_on_accent(0.8) } else { color(theme.muted) };
+                let hint_ink = if lit || theme.high_contrast { ink } else { color(theme.muted) };
                 // The session menu acts through this window's connection,
                 // so only this host's live sessions offer it.
                 let menu = (*is_current_host && !*offline && surface == Some(PickerSurface::Popover)).then(|| {
@@ -537,6 +537,7 @@ impl PickerRow<'_> {
                                         .child(context.to_owned())
                                 })),
                         )
+                        .when_some(number_hint.as_ref(), |d, hint| d.aria_description(hint.clone()))
                         .children(number_hint.map(|hint| shortcut_label(hint, hint_ink)))
                 })
             }
@@ -591,7 +592,7 @@ impl PickerRow<'_> {
             }
             Entry::NewSession { host_name, is_current_host, query, .. } => {
                 let ink = if lit { on_accent } else { color(theme.text) };
-                let hint = if lit { hint_on_accent(0.75) } else { color(theme.faint) };
+                let hint = if lit || theme.high_contrast { ink } else { color(theme.faint) };
                 let text = match (is_current_host, query.as_deref()) {
                     (true, Some(name)) => format!("New Session “{name}”"),
                     (true, None) => "New Session".into(),
@@ -601,6 +602,7 @@ impl PickerRow<'_> {
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Plus))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(text))
+                        .when_some(keys, |d, k| d.aria_description(k.to_owned()))
                         .children(keys.map(|k| {
                             let label = shortcut_label(k.to_owned(), hint);
                             #[cfg(test)]
