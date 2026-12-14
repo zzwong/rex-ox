@@ -74,8 +74,9 @@ const SLIDE: f32 = 16.0;
 const ADD_HOST_PLACEHOLDER: &str = "ssh://me@host, https://host, /sock";
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum CloseConfirmation {
-    Scoped { scope: ShownCommandTarget, others: Option<(CloseOthers, Vec<String>)> },
+pub struct CloseConfirmation {
+    scope: ShownCommandTarget,
+    others: Option<(CloseOthers, Vec<String>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -657,7 +658,7 @@ impl Workspace {
         if *cmd == Command::CloseSession {
             let question =
                 crate::closing::close_question(&self.session_label(), self.session_tab_count(self.shown_id()))?;
-            return Some((question, Action::Confirmed(Box::new(CloseConfirmation::Scoped { scope, others: None }))));
+            return Some((question, Action::Confirmed(Box::new(CloseConfirmation { scope, others: None }))));
         }
         let tab = self.stage_tab()?;
         let pane = match cmd {
@@ -671,7 +672,7 @@ impl Workspace {
         let count = targets.len();
         let others = Some((keep, targets.into_iter().map(str::to_owned).collect()));
         let question = self.close_others_question(panes, count)?;
-        Some((question, Action::Confirmed(Box::new(CloseConfirmation::Scoped { scope, others }))))
+        Some((question, Action::Confirmed(Box::new(CloseConfirmation { scope, others }))))
     }
 
     fn close_others_question(&mut self, panes: bool, count: usize) -> Option<String> {
@@ -1510,7 +1511,7 @@ impl Workspace {
 
     /// Runs a command that closes shells, once the palette has asked.
     fn run_confirmed(&mut self, confirmation: CloseConfirmation) {
-        let CloseConfirmation::Scoped { scope, others } = confirmation;
+        let CloseConfirmation { scope, others } = confirmation;
         if !scope.is_current(self) {
             self.toast("The session or connection changed. Open the confirmation again.", false);
             return;

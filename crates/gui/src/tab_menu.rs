@@ -908,11 +908,24 @@ impl Workspace {
             can_restore: self.tab_window_to_restore(Some(id)).is_some(),
         };
         let mut rows = items(index, ids.len(), marked, into_current, unavailable.is_none(), float_reason.is_none());
+        let others = if m.confirming {
+            m.close_targets
+                .as_ref()
+                .map_or(0, |(_, targets)| targets.iter().filter(|id| ids.contains(&id.as_str())).count())
+        } else {
+            ids.len() - 1
+        };
+        if m.confirming
+            && others == 0
+            && let Some(Some((_, enabled))) = rows.iter_mut().find(|row| matches!(row, Some((Item::CloseOthers, _))))
+        {
+            *enabled = false;
+        }
         let before_float = rows.iter().position(|row| matches!(row, Some((Item::Float, _)))).unwrap();
         rows.splice(before_float..before_float, presentation.rows());
         Some(MenuRows {
             items: rows,
-            labels: Labels::Tab { other, others: ids.len() - 1, muted, unavailable, float_reason, presentation },
+            labels: Labels::Tab { other, others, muted, unavailable, float_reason, presentation },
         })
     }
 
@@ -960,7 +973,11 @@ impl Workspace {
         let m = self.tab_menu.as_mut()?;
         m.selected = m.selected.filter(|&item| enabled(&items, item));
         let confirmation = match labels {
-            Labels::Tab { float_reason, presentation, .. } => {
+            Labels::Tab { float_reason, presentation, others, .. } => {
+                if m.confirming && others == 0 {
+                    m.confirming = false;
+                    m.close_targets = None;
+                }
                 if m.float_reason != float_reason || m.presentation != presentation {
                     m.float_reason = float_reason;
                     m.presentation = presentation;
@@ -1393,6 +1410,17 @@ mod tests {
                 "windows": [{"window_id": "active"}, {"window_id": "inactive"}, {"window_id": "new"}]
             }));
             assert_eq!(ws.tab_menu.as_ref().unwrap().close_targets.as_ref().unwrap().1, ["active"]);
+            let rows = ws.tab_menu_rows().unwrap();
+            assert!(matches!(rows.labels, Labels::Tab { others: 1, .. }));
+            assert_eq!(tab_row(Place::Sidebar, Item::CloseOthers, false, true, 1).label, "Close 1 Other Tab?");
+            assert!(enabled(&rows.items, Item::CloseOthers));
+            ws.on_view(serde_json::json!({
+                "session_id": "session", "revision": 3, "active_window_id": "new",
+                "windows": [{"window_id": "inactive"}, {"window_id": "new"}]
+            }));
+            let rows = ws.tab_menu_rows().unwrap();
+            assert!(matches!(rows.labels, Labels::Tab { others: 0, .. }));
+            assert!(!enabled(&rows.items, Item::CloseOthers));
         });
     }
 
