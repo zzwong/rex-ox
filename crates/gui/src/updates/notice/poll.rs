@@ -16,7 +16,7 @@ use crate::{
     updates::{
         guard,
         install::RunningCopy,
-        latest::{self, INTERVAL, State},
+        latest::{self, Baseline, INTERVAL, State},
         listing,
     },
 };
@@ -47,16 +47,14 @@ struct Ticket {
 }
 
 /// Why no request runs now.
-struct Skip {
-    next: Duration,
-    /// A recent check's answer, which this copy compares with its own
-    /// version, and how this copy would offer a newer release.
-    shared: Option<(listing::Release, Option<NoticeMethod>)>,
+enum Skip {
+    Busy(Option<Baseline>),
+    Done(Outcome),
 }
 
 impl Skip {
     fn wait(next: Duration) -> Self {
-        Self { next, shared: None }
+        Self::Done(Outcome { next, ..Outcome::default() })
     }
 }
 
@@ -83,11 +81,11 @@ fn now() -> u64 {
 
 async fn run(
     running: &'static str,
-    lock: impl FnOnce() -> io::Result<File> + Send + 'static,
-    inspect: impl FnOnce() -> Option<NoticeMethod> + Send + 'static,
+    lock: impl Fn() -> io::Result<File> + Clone + Send + 'static,
+    inspect: impl FnOnce() -> Option<NoticeMethod> + Clone + Send + 'static,
     request: impl Future<Output = listing::Reply>,
 ) -> Outcome {
-    run_with(running, lock, inspect, request, finish).await
+    run_with(running, lock, inspect, request, finish, now).await
 }
 
 fn finish(lock: File, dir: PathBuf, reservation: tempfile::NamedTempFile, state: State) -> io::Result<()> {
@@ -97,20 +95,26 @@ fn finish(lock: File, dir: PathBuf, reservation: tempfile::NamedTempFile, state:
 
 async fn run_with(
     running: &'static str,
-    lock: impl FnOnce() -> io::Result<File> + Send + 'static,
-    inspect: impl FnOnce() -> Option<NoticeMethod> + Send + 'static,
+    lock: impl Fn() -> io::Result<File> + Clone + Send + 'static,
+    inspect: impl FnOnce() -> Option<NoticeMethod> + Clone + Send + 'static,
     request: impl Future<Output = listing::Reply>,
     save: impl FnOnce(File, PathBuf, tempfile::NamedTempFile, State) -> io::Result<()> + Send + 'static,
+    clock: fn() -> u64,
 ) -> Outcome {
-    let Ok(ticket) = tokio::task::spawn_blocking(move || prepare(running, lock, inspect)).await else {
-        return Outcome::default();
-    };
-    let ticket = match ticket {
-        Ok(ticket) => ticket,
-        Err(Skip { next, shared: None }) => return Outcome { next, ..Outcome::default() },
-        Err(Skip { next, shared: Some((release, method)) }) => {
-            let offer = method.map(|method| Available { release, method });
-            return Outcome { next, offer, replace_offer: true };
+    // Keep the same baseline across retries. A new one could already include
+    // the winner's answer, leaving no evidence it arrived during this check.
+    let mut baseline = None;
+    let ticket = loop {
+        let (lock, inspect) = (lock.clone(), inspect.clone());
+        let attempt = tokio::task::spawn_blocking(move || prepare(running, lock, inspect, baseline, clock));
+        match attempt.await {
+            Ok(Ok(ticket)) => break ticket,
+            Ok(Err(Skip::Busy(start))) => {
+                baseline = start;
+                tokio::time::sleep(LOCK_RETRY).await;
+            }
+            Ok(Err(Skip::Done(outcome))) => return outcome,
+            Err(_) => return Outcome::default(),
         }
     };
     let reply = request.await;
@@ -119,8 +123,8 @@ async fn run_with(
     }
     let Ticket { lock, dir, reservation, state, method } = ticket;
     // A completed check consumes its interval even for 403, 429 or an offline error.
-    let state = state.record(&reply, now(), latest::jitter());
-    let next = state.wait(now());
+    let state = state.record(&reply, clock(), latest::jitter());
+    let next = state.wait(clock());
     match tokio::task::spawn_blocking(move || save(lock, dir, reservation, state)).await {
         Ok(Ok(())) => (),
         Ok(Err(error)) => eprintln!("rex-gui: could not save the release check: {error}"),
@@ -143,28 +147,31 @@ fn prepare(
     running: &str,
     lock: impl FnOnce() -> io::Result<File>,
     inspect: impl FnOnce() -> Option<NoticeMethod>,
+    baseline: Option<Baseline>,
+    clock: fn() -> u64,
 ) -> Result<Ticket, Skip> {
     if !enabled_on_disk() {
         return Err(Skip::wait(INTERVAL));
     }
     let dir = last_session::state_dir().ok_or(Skip::wait(INTERVAL))?;
-    let lock = lock().map_err(|error| {
-        // The other copy may exit or be ineligible, so look for its answer again soon.
-        Skip::wait(if error.kind() == io::ErrorKind::WouldBlock { LOCK_RETRY } else { INTERVAL })
+    let baseline = baseline.or_else(|| Baseline::read(&dir));
+    let lock = lock().map_err(|error| match error.kind() {
+        io::ErrorKind::WouldBlock => Skip::Busy(baseline),
+        _ => Skip::wait(INTERVAL),
     })?;
-    let now = now();
+    let now = clock();
     let state = latest::load(&dir, now).map_err(|_| Skip::wait(INTERVAL))?;
     let wait = state.wait(now);
     if !wait.is_zero() {
-        // Only an answer no later failure contradicts stands in for a request.
-        let shared = state.shared(now, INTERVAL, None).and_then(|(reply, _)| {
-            let release = reply.ok()?;
-            if !listing::newer(&release, running) {
-                return Some((release, None));
-            }
-            inspect().map(|method| (release, Some(method)))
-        });
-        return Err(Skip { next: wait, shared });
+        let Some((Ok(release), _)) = state.shared(now, INTERVAL, baseline) else {
+            return Err(Skip::wait(wait));
+        };
+        let offer = if listing::newer(&release, running) {
+            Some(Available { release, method: inspect().ok_or(Skip::wait(wait))? })
+        } else {
+            None
+        };
+        return Err(Skip::Done(Outcome { next: wait, offer, replace_offer: true }));
     }
     let method = inspect().ok_or(Skip::wait(INTERVAL))?;
     // An independent Settings process can opt out while inspection runs.

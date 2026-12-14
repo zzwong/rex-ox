@@ -41,12 +41,9 @@ fn only_one_check_can_hold_the_ticket_and_even_a_failure_consumes_the_interval()
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
-        let attempt = prepare(RUNNING, lock, || Some(NoticeMethod::OriginalMethod)).ok().unwrap();
-        let blocked = run(RUNNING, lock, || panic!("a contender must not inspect"), async {
-            panic!("a contender must not start a request");
-        })
-        .await;
-        assert_eq!(blocked.next, LOCK_RETRY);
+        let attempt = prepare(RUNNING, lock, || Some(NoticeMethod::OriginalMethod), None, now).ok().unwrap();
+        let blocked = prepare(RUNNING, lock, || panic!("a contender must not inspect"), None, now);
+        assert!(matches!(blocked, Err(Skip::Busy(_))));
         drop(attempt);
         let failed =
             run(RUNNING, lock, || Some(NoticeMethod::OriginalMethod), async { Err(listing::Error::Unavailable) }).await;
@@ -60,6 +57,57 @@ fn only_one_check_can_hold_the_ticket_and_even_a_failure_consumes_the_interval()
         assert!(throttled.next > INTERVAL - Duration::from_secs(5) && throttled.next <= INTERVAL);
         assert!(throttled.offer.is_none() && !throttled.replace_offer);
     });
+}
+
+fn race_across_clock_step(winner: &'static str, waiter: &'static str) {
+    const SAVED: u64 = 1_800_000_000_000;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+    rt.block_on(async {
+        let method = || Some(NoticeMethod::InApp);
+        let checking = tokio::sync::Notify::new();
+        let busy = Arc::new(tokio::sync::Notify::new());
+        let request = async {
+            checking.notify_one();
+            busy.notified().await;
+            Ok(release("1.4.1"))
+        };
+        let retry = async {
+            checking.notified().await;
+            let busy = busy.clone();
+            let contend = move || {
+                let result = lock();
+                if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock) {
+                    busy.notify_one();
+                }
+                result
+            };
+            let started = tokio::time::Instant::now();
+            let unexpected = async { panic!("the winner already asked") };
+            let result = run_with(waiter, contend, method, unexpected, finish, || SAVED - 60_000).await;
+            assert!(started.elapsed() >= LOCK_RETRY);
+            result
+        };
+        let (first, second) = tokio::join!(run_with(winner, lock, method, request, finish, || SAVED), retry);
+        for (version, result) in [(winner, first), (waiter, second)] {
+            let expected = (version == RUNNING).then_some("1.4.1");
+            assert_eq!((offered(&result), result.replace_offer), (expected, true), "running {version}");
+            assert_eq!(result.next, INTERVAL);
+        }
+    });
+}
+
+#[test]
+fn automatic_retry_after_clock_step_offers_the_release_to_the_older_waiter() {
+    if private_profile("automatic_retry_after_clock_step_offers_the_release_to_the_older_waiter") {
+        race_across_clock_step("1.5.0", RUNNING);
+    }
+}
+
+#[test]
+fn automatic_retry_after_clock_step_retracts_the_newer_waiters_notice() {
+    if private_profile("automatic_retry_after_clock_step_retracts_the_newer_waiters_notice") {
+        race_across_clock_step(RUNNING, "1.5.0");
+    }
 }
 
 #[test]
@@ -180,13 +228,6 @@ fn a_daily_and_a_manual_check_in_one_process_make_one_request() {
         let (daily, manual) =
             tokio::join!(run(RUNNING, lock, || Some(NoticeMethod::InApp), ask()), check::manual(RUNNING, lock, ask()));
         assert_eq!(manual.offered(std::time::Instant::now()), Some("1.4.1"));
-        // Whichever took the lock asked. The daily check either asked or comes
-        // back shortly for the shared answer.
-        let daily = if daily.next == LOCK_RETRY {
-            run(RUNNING, lock, || Some(NoticeMethod::InApp), async { panic!("the answer is shared") }).await
-        } else {
-            daily
-        };
         assert_eq!(offered(&daily), Some("1.4.1"));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     });
@@ -229,16 +270,8 @@ fn two_processes_racing_for_a_due_check_make_one_request() {
         let running: &'static str = Box::leak(running.into_boxed_str());
         let address = feed.parse().unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let outcome = rt.block_on(async {
-            loop {
-                let request = listing::latest_at(running, address, enabled_on_disk);
-                let outcome = run(running, lock, || Some(NoticeMethod::InstallerCommand), request).await;
-                if outcome.next != LOCK_RETRY {
-                    break outcome;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
+        let request = listing::latest_at(running, address, enabled_on_disk);
+        let outcome = rt.block_on(run(running, lock, || Some(NoticeMethod::InstallerCommand), request));
         println!("OFFER={}", offered(&outcome).unwrap_or("none"));
         return;
     }
@@ -332,6 +365,7 @@ fn canceling_the_worker_keeps_the_lock_until_the_save_finishes() {
             || Some(NoticeMethod::OriginalMethod),
             async { Err(listing::Error::Unavailable) },
             save,
+            now,
         ));
         started_rx.await.unwrap();
         worker.abort();
