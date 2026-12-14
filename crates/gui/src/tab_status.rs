@@ -151,32 +151,28 @@ impl Workspace {
 }
 
 pub(crate) fn icon_mark(mark: Option<Mark>, theme: &Theme) -> Option<AnyElement> {
-    let tone = match mark? {
-        Mark::Error => theme.danger,
-        Mark::Done | Mark::Blocked { .. } => theme.ansi[4],
+    let badge = match mark? {
+        Mark::Blocked { .. } => SummaryMark::Blocked,
+        Mark::Error => SummaryMark::Failed,
+        Mark::Done => SummaryMark::Done,
         Mark::Progress(p) => return Some(progress_pie(f32::from(p) / 100.0, color(theme.ok))),
         Mark::Working => return None,
     };
-    Some(
-        div()
-            .size(px(7.0))
-            .rounded_full()
-            .border_1()
-            .border_color(color(theme.chrome))
-            .bg(color(tone))
-            .into_any_element(),
-    )
+    Some(status_badge(badge, theme).border_1().border_color(color(theme.chrome)).into_any_element())
 }
 
-/// The dot a session's chip, its row in the picker and the Activity button
-/// show: blue for what wants the user, red for a failure that is all there
-/// is. It doesn't move: work and progress alone raise nothing.
-pub(crate) fn summary_dot(mark: SummaryMark, theme: &Theme) -> Div {
-    let tone = match mark {
-        SummaryMark::Wanted => theme.ansi[4],
-        SummaryMark::Failed => theme.danger,
-    };
-    div().size(px(7.0)).flex_shrink_0().rounded_full().bg(color(tone))
+/// Use the same silhouettes on the tab and on controls that summarize it.
+/// The strokes stay legible even when the theme gives both states one color.
+pub(crate) fn status_badge(mark: SummaryMark, theme: &Theme) -> Div {
+    let tone = if mark == SummaryMark::Failed { theme.danger } else { theme.ansi[4] };
+    let badge = div().flex_shrink_0().bg(color(tone));
+    let stroke = |h| div().w(px(1.5)).h(px(h)).bg(Theme::on_color(tone));
+    let symbol = badge.size(px(10.0)).flex().items_center().justify_center().gap(px(1.0));
+    match mark {
+        SummaryMark::Blocked => symbol.rounded(px(2.5)).child(stroke(5.0)).child(stroke(5.0)),
+        SummaryMark::Failed => symbol.rounded_full().flex_col().child(stroke(3.5)).child(stroke(1.5)),
+        SummaryMark::Done => symbol.size(px(7.0)).rounded_full(),
+    }
 }
 
 #[cfg(test)]
