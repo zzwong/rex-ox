@@ -160,6 +160,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if !composing && !ev.is_held && k.key == "escape" && !k.modifiers.modified() && self.escape_session_switch(cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let dispatch = self.handle_shortcut_ordinary(ev, physical, composing, window, cx);
         if dispatch == KeyDispatch::Taken {
             return;

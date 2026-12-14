@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- When opening another session takes more than a moment, `rex-gui` shows its name and a **Cancel** button. Press Escape or choose **Cancel** to keep the current session.
 - `rex-gui` and `rex-tui` ask before pasting line breaks or control characters other than tabs when the program hasn't turned on bracketed paste.
 - A **Settings** button with a gear icon, at the end of the toolbar or of the sidebar's bottom row, opens **Settings**.
 - Choose the Quick Terminal's **Host** and whether it hides when it loses focus in **Settings > Interface**. If that host is offline, paused, disconnected, or doesn't answer a short check, Quick Terminal opens on **This Computer**. If the saved choice is no longer valid, it opens there and asks you to choose **Host** again.
@@ -29,6 +30,7 @@ development before that launch.
 
 ### Fixed
 
+- While a session switch waits for a reply on a live connection, `rex-gui` warns you if you type or paste into the old terminal. It discards that input. Wait for the session to open before trying again.
 - **What's new** in **About Rex Ox** and **Settings** opens the changelog at the running version.
 - Ctrl+Home and Ctrl+End select the first and last results in the **Command Palette** while the search field has focus. Home and End still move the caret.
 - `rex-tui` escapes `&`, `<`, and `>` in the summary and body of terminal notifications (OSC 9 and OSC 777) before calling `notify-send`. On direct D-Bus delivery, `rex-gui` escapes both fields when the notification daemon advertises `body-markup` or its capabilities are unknown. `rex-tui` drops further notifications from the same pane for two seconds after accepting one.

@@ -210,6 +210,9 @@ impl Workspace {
     }
 
     pub(crate) fn pointer_write_target<'a>(&self, block: &'a str) -> Option<PointerWriteTarget<'a>> {
+        if self.session_input_paused() {
+            return None;
+        }
         if !self.main_stage_requires_address() {
             return Some(PointerWriteTarget::Ordinary(block));
         }
@@ -305,6 +308,9 @@ impl Workspace {
     /// The pane is named because a click that focuses it pastes before the
     /// server has said it's focused.
     pub fn paste_into(&mut self, block: &str, text: String, cx: &mut Context<Self>) {
+        if self.reject_pending_session_input(cx) {
+            return;
+        }
         if !self.surface.key.allows_stage_input() {
             if let Some(target) = self.surface_target(self.entered_presenter(), block) {
                 self.paste_on_surface(target, super::image_paste::PasteContent::Text(text), cx);

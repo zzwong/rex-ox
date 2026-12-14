@@ -137,6 +137,9 @@ impl Workspace {
     }
 
     pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>) {
+        if self.selected_session_destination().is_some() {
+            self.retire_session_composition();
+        }
         if let Some(error) = error {
             self.toast(error, true);
         }
@@ -201,7 +204,11 @@ impl Workspace {
             }
         }
         self.displayed.begin_same_id_attach(&id, self.accepted_epoch());
+        let destination = id.clone();
         self.spawn_session_switch_to(target, |_| async move { Ok(id) });
+        if self.is_switching() {
+            self.switches.destination = Some(destination);
+        }
     }
 
     /// Starts a sequenced session switch or creation when none is in flight.
@@ -226,6 +233,7 @@ impl Workspace {
         let (connection, tx) = (self.accepted_epoch(), self.msg_tx.clone());
         self.retire_file_targets_if_moved();
         self.switches.tab = None;
+        let focus_wanted = self.switches.focus_intent();
         let sessions_epoch = self.sessions.epoch();
         let control_id = self.incarnation();
         self.connection_receipt.start_attempt(AttemptKey::Session { seq, control_id });
@@ -260,6 +268,7 @@ impl Workspace {
                             let (method, payload) = crate::anything::Aim::Tab(tab.clone()).focus(&id);
                             let selected =
                                 match attach.attach_without_ownership_observed(&id, &mut attach_outcome).await {
+                                    Ok(_) if !focus_wanted() => anyhow::bail!(TAB_PICK_FAILED),
                                     Ok(_) => attach.socket.call(method, payload).await,
                                     Err(error) => Err(error),
                                 };
@@ -282,7 +291,7 @@ impl Workspace {
                         }
                     }
                     SessionTarget::ExactPane(block) => {
-                        match attach.attach_exact_pane(&id, block, &mut attach_outcome).await {
+                        match attach.attach_exact_pane(&id, block, &mut attach_outcome, focus_wanted).await {
                             Ok(Some(view)) => {
                                 exact = Some(ExactSwitch::Pane);
                                 view
@@ -295,7 +304,7 @@ impl Workspace {
                     }
                     SessionTarget::Show(aim) => {
                         // Retry a definite refusal after attaching, never an unknown result.
-                        let focus = aim.as_ref().map(|aim| aim.focus(&id));
+                        let focus = aim.as_ref().filter(|_| focus_wanted()).map(|aim| aim.focus(&id));
                         let refused = match &focus {
                             Some((method, payload)) => match attach.socket.call(method, payload.clone()).await {
                                 Ok(_) => false,
@@ -308,6 +317,7 @@ impl Workspace {
                         };
                         let view = attach.attach_without_ownership_observed(&id, &mut attach_outcome).await?;
                         if refused
+                            && focus_wanted()
                             && let Some((method, payload)) = focus
                             && attach.socket.call(method, payload).await.is_ok()
                             && let Ok(updated) = attach.socket.call("session.view", json!({"session_id": id})).await

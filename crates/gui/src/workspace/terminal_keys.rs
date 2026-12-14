@@ -190,6 +190,9 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_pending_session_input(cx) {
+            return;
+        }
         if self.has_presenter_windows()
             || (key.action == "repeat"
                 && physical

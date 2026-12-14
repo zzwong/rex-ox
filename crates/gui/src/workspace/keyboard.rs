@@ -482,6 +482,21 @@ impl Workspace {
         dispatch
     }
 
+    pub(super) fn retire_session_composition(&mut self) {
+        // A platform can deliver the commit after the handoff. Keep the
+        // composition without a send target until that commit or a new key.
+        let composing = self.surface.marked_text.take().is_some()
+            || self.surface.typed_by.as_ref().is_some_and(|by| matches!(by.composition, Some(None)))
+            || !matches!(self.surface.empty_preedit, EmptyPreedit::Idle | EmptyPreedit::AfterVisibleCommit);
+        // Only the main stage registers a native input method handler.
+        self.surface.typed_by = (composing && self.surface.key.allows_stage_input()).then(|| {
+            let mut by = TypedBy::new(None, false);
+            by.composition = Some(None);
+            by
+        });
+        self.surface.empty_preedit = EmptyPreedit::Idle;
+    }
+
     pub(super) fn composition_owns_key(&mut self, key: &Keystroke) -> bool {
         self.surface.empty_preedit.owns_key(key, self.surface.marked_text.is_some())
     }
@@ -573,6 +588,11 @@ impl Workspace {
             }
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if !composing && !ev.is_held && k.key == "escape" && !k.modifiers.modified() && self.escape_session_switch(cx) {
+            window.prevent_default();
+            cx.stop_propagation();
             return;
         }
         let dispatch = self.handle_presenter_shortcut(ev, physical, composing, window, cx);

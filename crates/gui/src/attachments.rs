@@ -314,6 +314,7 @@ impl Transaction<'_> {
         session: &str,
         block: &str,
         outcome: &mut Option<AttachOutcome>,
+        focus_wanted: impl FnOnce() -> bool,
     ) -> anyhow::Result<Option<Value>> {
         let view = match self.attach_without_ownership_observed(session, outcome).await {
             Ok(view) => view,
@@ -322,7 +323,7 @@ impl Transaction<'_> {
             }
             Err(e) => return Err(e),
         };
-        if self.select_attached_pane(session, block, &view).await? {
+        if focus_wanted() && self.select_attached_pane(session, block, &view).await? {
             self.confirm_exact_pane(session, block).await
         } else {
             Ok(None)

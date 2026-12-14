@@ -238,7 +238,8 @@ impl PasteTarget {
     }
 
     pub(super) fn is_current(&self, ws: &Workspace) -> bool {
-        ws.incarnation() == self.control
+        !ws.session_input_paused()
+            && ws.incarnation() == self.control
             && ws.accepted_epoch() == self.connection
             && ws.installed_control().is_none_or(|ctl| ctl.connection() == self.connection)
             && self.pane_is_present(ws)
@@ -301,7 +302,10 @@ impl Workspace {
     }
 
     pub(super) fn queue_pane_paste(&mut self, block: Option<String>, content: PasteContent, cx: &mut Context<Self>) {
-        if !self.surface.key.allows_stage_input() || self.main_window_input_pending() {
+        if !self.surface.key.allows_stage_input()
+            || self.main_window_input_pending()
+            || self.reject_pending_session_input(cx)
+        {
             return;
         }
         if self.keeps_main_tab() {

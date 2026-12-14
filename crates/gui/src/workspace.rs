@@ -2967,15 +2967,17 @@ impl Workspace {
             Instant::now(),
         );
         self.for_each_surface(|ws| {
-            if ws.surface.typed_by.is_none() && ws.surface.empty_preedit == EmptyPreedit::Idle {
+            if ws.surface.marked_text.is_none()
+                && ws.surface.typed_by.is_none()
+                && ws.surface.empty_preedit == EmptyPreedit::Idle
+            {
                 return;
             }
             // A commit already carries its captured target while the main tab is pinned.
             let focus_moved = (matches!(ws.surface.key, SurfaceKey::Presenter(_)) || !ws.main_stage_requires_address())
                 && ws.stage_focus_in(arriving) != ws.stage_focused_block();
             if focus_moved {
-                ws.surface.typed_by = None;
-                ws.surface.empty_preedit = EmptyPreedit::Idle;
+                ws.retire_session_composition();
             }
         });
         let reset_swipe = self.surface.selected_tab_in(arriving) != self.main_tab_id();
@@ -3228,8 +3230,7 @@ impl Workspace {
         surface.hovered_divider = None;
         surface.ring.clear();
         surface.last_click = None;
-        surface.typed_by = None;
-        surface.empty_preedit = EmptyPreedit::Idle;
+        self.retire_session_composition();
     }
 
     fn install_switched_view(

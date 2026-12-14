@@ -569,3 +569,83 @@ fn same_session_tabs_keep_their_slide_and_fade() {
         }
     });
 }
+
+#[::core::prelude::v1::test]
+fn slow_session_choice_rejects_a_stale_cancel_and_escape_retires_the_queue() {
+    let name = "slow_session_choice_rejects_a_stale_cancel_and_escape_retires_the_queue";
+    with_test_clipboard_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        let (seq, _rx) = app.update(|app| {
+            handle
+                .update(app, |ws, _, cx| {
+                    let rx = fixture(ws, &rt, &ctl);
+                    ws.on_view(source("left", 1));
+                    ws.switch_to("destination".into());
+                    assert!(ws.session_switch_progress(cx).is_none());
+                    assert!(ws.pointer_write_target("left").is_none());
+                    assert!(ws.press_terminal_mouse("left", vec![1], true).is_none());
+                    (ws.switches.attempt.unwrap(), rx)
+                })
+                .unwrap()
+        });
+        app.run_until_parked();
+        app.advance_clock(Duration::from_millis(200));
+        app.update(|app| handle.update(app, |ws, _, cx| assert!(ws.session_switch_progress(cx).is_none())).unwrap());
+        app.advance_clock(Duration::from_millis(100));
+        app.update(|app| {
+            handle
+                .update(app, |ws, _, cx| {
+                    let (old, name) = ws.session_switch_progress(cx).unwrap();
+                    assert_eq!(name, "destination");
+                    ws.switch_to("another".into());
+                    assert!(!ws.cancel_session_choice(old, cx));
+                    assert!(ws.session_input_paused());
+                    assert!(ws.session_switch_progress(cx).is_none());
+                    ws.switches.defer_tab(switching::TabTarget::Last);
+                })
+                .unwrap();
+            dispatch_key(handle, app, Keystroke::parse("escape").unwrap());
+            handle
+                .update(app, |ws, _, cx| {
+                    assert!(!ws.is_switching() && !ws.session_input_paused());
+                    assert!(ws.switches.next.is_none() && ws.switches.tab.is_none());
+                    assert!(ws.pointer_write_target("left").is_some());
+                    let (reply, mut handoff) = late_reply(ws.incarnation(), ctl.connection(), seq, None);
+                    ws.on_msg(reply, cx);
+                    assert!(matches!(handoff.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+                    assert_eq!(ws.shown_id(), "source");
+                })
+                .unwrap();
+        });
+        app.advance_clock(Duration::from_secs(1));
+        app.update(|app| handle.update(app, |ws, _, cx| assert!(ws.session_switch_progress(cx).is_none())).unwrap());
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_closed_source_cannot_cancel_a_switch_and_a_confirmed_destination_stays_selected() {
+    let name = "a_closed_source_cannot_cancel_a_switch_and_a_confirmed_destination_stays_selected";
+    with_test_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        handle
+            .update(app, |ws, window, cx| {
+                let _rx = fixture(ws, &rt, &ctl);
+                ws.on_view(source("left", 1));
+                ws.switch_to("destination".into());
+                let seq = ws.switches.attempt.unwrap();
+                destroy_test_shown(ws, window, cx);
+                assert!(!ws.escape_session_switch(cx));
+                assert!(ws.is_switching());
+                let (reply, mut handoff) = late_reply(ws.incarnation(), ctl.connection(), seq, None);
+                ws.on_msg(reply, cx);
+                assert!(matches!(handoff.try_recv(), Ok(SwitchHandoff::Shown(_))));
+                assert_eq!(ws.shown_id(), "destination");
+                assert!(!ws.escape_session_switch(cx));
+            })
+            .unwrap();
+        ctl.close();
+    });
+}

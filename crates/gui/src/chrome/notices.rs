@@ -83,6 +83,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let max_w = (viewport.width.as_f32() - 36.0).clamp(160.0, 640.0);
+        let switching = self.session_switch_notice(theme, max_w, cx);
         let card = self.transfer_card(theme, now, animating, max_w, cx);
         let remote = self.remote_control_notices(theme, max_w);
         let update = self.update_notice(theme, max_w, cx);
@@ -90,8 +91,13 @@ impl Workspace {
         let Some(toast) = self.question_notices.toast.as_ref().or(self.toast.as_ref()) else {
             // A transfer's card on its own sits where a settled toast does.
             let (v_anchor, h_align) = toast_anchor(self.settings.notification_position, bars, 1.0);
-            return (card.is_some() || !remote.is_empty() || update.is_some()).then(|| {
-                notices(v_anchor, h_align).children(card).children(remote).children(update).into_any_element()
+            return (switching.is_some() || card.is_some() || !remote.is_empty() || update.is_some()).then(|| {
+                notices(v_anchor, h_align)
+                    .children(switching)
+                    .children(card)
+                    .children(remote)
+                    .children(update)
+                    .into_any_element()
             });
         };
         let (shown, toast_animating) =
@@ -107,10 +113,10 @@ impl Workspace {
         };
         // Beside a transfer's card the toast only fades: the card keeps its
         // place, and the toast takes the next one in from the edge.
-        let settled = card.is_some() || update.is_some();
+        let settled = switching.is_some() || card.is_some() || update.is_some();
         let (v_anchor, h_align) =
             toast_anchor(self.settings.notification_position, bars, if settled { 1.0 } else { shown });
-        let container = notices(v_anchor, h_align).children(card).children(remote).children(update);
+        let container = notices(v_anchor, h_align).children(switching).children(card).children(remote).children(update);
         Some(
             container
                 .child(
@@ -200,6 +206,56 @@ impl Workspace {
                             }))
                         }),
                 )
+                .into_any_element(),
+        )
+    }
+
+    fn session_switch_notice(&mut self, theme: &Theme, max_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (choice, name) = self.session_switch_progress(cx)?;
+        let message = format!("Opening {name}…");
+        let cancel = kit::dialog_button(
+            "cancel-session-switch",
+            "Cancel",
+            ButtonStyle::Neutral,
+            true,
+            theme,
+            cx.listener(move |ws, _, window, cx| {
+                if ws.cancel_session_choice(choice, cx) {
+                    ws.surface.focus.focus(window, cx);
+                }
+            }),
+        )
+        .map_element(|button| crate::bounds::watching(button.flex_shrink_0(), "cancel-session-switch"));
+        Some(
+            div()
+                .id("session-switch")
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .max_w(px(max_w.min(440.)))
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(10.))
+                .bg(color(theme.raised))
+                .border_1()
+                .border_color(alpha(theme.accent, 0.45))
+                .text_color(color(theme.text))
+                .child(
+                    div()
+                        .id("session-switch-status")
+                        .role(Role::Status)
+                        .aria_label(format!("{message} Terminal input paused."))
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(message))
+                        .child(div().text_size(px(11.5)).text_color(color(theme.muted)).child("Terminal input paused")),
+                )
+                .child(cancel)
                 .into_any_element(),
         )
     }

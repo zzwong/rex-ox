@@ -2,9 +2,9 @@
 //! Workspace supplies the current control, navigation and view evidence, then carries out
 //! the decision. Displayed evidence and attachment leases have separate owners.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
-use gpui_kit::{Context, Modifiers};
+use gpui_kit::{Context, Modifiers, Task};
 use rex_core::{
     control,
     input::{InputFailure, PhysicalKey},
@@ -71,12 +71,32 @@ impl TabTarget {
     }
 }
 
+/// A queued selection can change without starting another attachment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SessionChoice {
+    attempt: u64,
+    navigation: u64,
+}
+
+struct SwitchProgress {
+    choice: SessionChoice,
+    visible: bool,
+    _delay: Task<()>,
+}
+
 /// In-flight session and host switches and the work held for them.
 #[derive(Default)]
 pub(super) struct SwitchState {
     // A sequence also fences creations that switch to the new session.
     session_seq: u64,
     pub(super) attempt: Option<u64>,
+    // Creations also use the attachment lane. Only a known destination
+    // in another session makes the shown pane ambiguous for typing.
+    pub(super) destination: Option<String>,
+    // A late attachment may still need release. It must not start a new
+    // focus request once the user has abandoned the selection.
+    focus_intent: Option<Arc<()>>,
+    progress: Option<SwitchProgress>,
     pub(super) navigation: u64,
     /// The next target while a switch is in flight. Background requests fill
     /// an empty slot; an explicit selection clears it first.
@@ -101,6 +121,98 @@ pub(super) enum ReconnectInput {
 }
 
 impl Workspace {
+    fn pending_session_destination(&self) -> Option<&str> {
+        if !self.is_switching() || self.switch_input_waiting() {
+            return None;
+        }
+        self.selected_session_destination()
+    }
+
+    pub(super) fn selected_session_destination(&self) -> Option<&str> {
+        let destination = match &self.switches.next {
+            Some((id, _)) => id.as_str(),
+            None if self.switches.navigation == self.navigation => self.switches.destination.as_deref()?,
+            None => return None,
+        };
+        (destination != self.shown_id()).then_some(destination)
+    }
+
+    pub(super) fn session_input_paused(&self) -> bool {
+        self.pending_session_destination().is_some()
+    }
+
+    fn cancellable_session(&self) -> Option<(SessionChoice, &str)> {
+        // Creation, recovery and replacement of a closed session have no
+        // live source the user can choose to keep here.
+        if self.switches.destination.is_none()
+            || self.was_destroyed()
+            || self.shown_id().is_empty()
+            || self.last_direct_epoch() != self.accepted_epoch()
+            || self.switches.host.is_some()
+        {
+            return None;
+        }
+        let id = self.pending_session_destination()?;
+        Some((SessionChoice { attempt: self.switches.attempt?, navigation: self.navigation }, id))
+    }
+
+    pub(crate) fn session_switch_progress(&mut self, cx: &mut Context<Self>) -> Option<(SessionChoice, String)> {
+        let Some((choice, id)) = self.cancellable_session() else {
+            self.switches.progress = None;
+            return None;
+        };
+        if let Some(progress) = &self.switches.progress
+            && progress.choice == choice
+        {
+            return progress.visible.then(|| (choice, self.session_name(id)));
+        }
+        // A single delayed wake also works when animations are off.
+        let delay = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(progress) = &mut ws.switches.progress
+                    && progress.choice == choice
+                {
+                    progress.visible = true;
+                    cx.notify();
+                }
+            });
+        });
+        self.switches.progress = Some(SwitchProgress { choice, visible: false, _delay: delay });
+        None
+    }
+
+    pub(crate) fn cancel_session_choice(&mut self, choice: SessionChoice, cx: &mut Context<Self>) -> bool {
+        if self.cancellable_session().map(|(current, _)| current) != Some(choice) {
+            return false;
+        }
+        // Retire the local handoff only. The worker still owns the request
+        // and releases an unused attachment when its reply arrives.
+        self.choose_switch_target();
+        self.switches.cancel_session();
+        self.check_shown();
+        cx.notify();
+        true
+    }
+
+    pub(super) fn escape_session_switch(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((choice, _)) = self.cancellable_session() else { return false };
+        self.cancel_session_choice(choice, cx)
+    }
+
+    /// While a live session choice is pending, the old pane is still on
+    /// screen. Sending there or buffering for the new session would guess
+    /// where the user meant to type. Reconnect has its own input lifetime.
+    pub(super) fn reject_pending_session_input(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.session_input_paused() {
+            return false;
+        }
+        self.clear_key_repeat();
+        self.toast_wrapped("Input wasn’t sent while switching sessions.", true);
+        cx.notify();
+        true
+    }
+
     pub(super) fn switch_input_waiting(&self) -> bool {
         self.switches.reconnect_input.is_some() || (self.is_switching() && !self.current_control(self.accepted_epoch()))
     }
@@ -148,10 +260,16 @@ impl SwitchState {
         self.startup_exact = None;
     }
 
+    pub(super) fn focus_intent(&mut self) -> impl Fn() -> bool + use<> {
+        let intent = Arc::downgrade(self.focus_intent.insert(Arc::new(())));
+        move || intent.upgrade().is_some()
+    }
+
     pub(super) fn begin_session(&mut self, navigation: u64) -> Option<u64> {
         if self.session_pending() {
             return None;
         }
+        self.destination = None;
         self.session_seq += 1;
         self.navigation = navigation;
         self.attempt = Some(self.session_seq);
@@ -314,6 +432,8 @@ impl SwitchState {
     pub(super) fn choose(&mut self) {
         self.next = None;
         self.tab = None;
+        self.focus_intent = None;
+        self.progress = None;
     }
 
     /// Queues a destination behind the switch in flight, unless one waits.
@@ -533,6 +653,9 @@ impl Workspace {
     }
 
     pub(crate) fn choose_switch_target(&mut self) -> u64 {
+        if self.session_input_paused() {
+            self.retire_session_composition();
+        }
         self.reset_navigation();
         self.cancel_host_switch();
         self.connection_receipt.supersede(AttemptKind::Session);

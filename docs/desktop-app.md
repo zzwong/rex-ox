@@ -378,6 +378,18 @@ Chosen in the **Command Palette**, **Change Session…** shows the same list
 inside the palette, without Ctrl+1 to Ctrl+9. There, Escape on an empty
 field returns to the command list.
 
+When you switch sessions on the same host, the current session stays on
+screen until the new one opens. If the switch takes more than a moment,
+Rex Ox shows the session name and **Cancel**. While you wait, the terminal
+doesn't receive new keystrokes or pastes. Enter them again after the
+switch.
+
+Press Escape or choose **Cancel** to stay in the current session. You can
+cancel while the current session is still available and the new session
+hasn't opened. Cancelling stops the local switch. It can't undo a focus
+change the server has already applied. Once the new session opens, you
+can switch back even if a pane is still loading.
+
 Most workspace shortcuts use Ctrl and Shift, so plain Ctrl keys reach the
 terminal except for Ctrl+PageUp/Down and the text size keys. Keys reach Rex as
 the physical keys they are, on any keyboard layout, so a program sees the
