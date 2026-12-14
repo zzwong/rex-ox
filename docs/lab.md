@@ -309,6 +309,14 @@ command with `--backend x11` or `--backend gnome` and one of:
 - `--relaunch failed`: select a GUI that passes the version check but exits
   before readiness. Check that the previous workspace returns, both clients
   switch back and the failed release is not offered again.
+- `--relaunch close`: open a second workspace and close one replacement
+  window as the two open. Check that **Rex Ox update** reports uncertain
+  startup. Launch the public link again and check that it reaches the
+  remaining workspace. Quit normally. Neither client should switch back
+  and no window should reopen.
+- `--relaunch concurrent`: launch the public link just after the selector
+  switches. Check that the launcher waits for the restore child, hands off
+  and exits. Both workspaces should belong to the restore child.
 
 Each run uses a fresh install, starts the GUI without arguments and
 removes the download helper before the archive transfer finishes. The
@@ -328,8 +336,8 @@ attachment.
 
 Repeat with a slow replacement. Pause only the lab replacement by PID after
 it receives the reservation and before it reports readiness. Wait past the
-15-second deadline for **Rex Ox update** to say the installed version may
-still be starting. Resume the replacement and wait for its workspace.
+15-second deadline for **Rex Ox update** to report that it could not
+confirm startup. Resume the replacement and wait for its workspace.
 Dismiss the recovery window. Launch the public link without arguments and
 check that it raises the replacement without a 30-second wait or a second
 workspace. Confirm that `rex-tui` still has the same attachment.

@@ -759,7 +759,8 @@ For **Install Update and Relaunch**, check that both GUI builds report
 readiness with the [offline update lab](lab.md#test-a-desktop-update-offline).
 The supervisor uses the previous build's installer for one offline return.
 It saves the failed pair in `.rex-ox-update-v1/failed-launch.json`. That
-record prevents a repeat install. It cannot authorize a switch.
+record stops another in-app install of the failed release against the same
+predecessor. It does not block a terminal install or authorize a switch.
 
 ## Renewal and rotation
 

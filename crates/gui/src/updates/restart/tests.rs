@@ -120,7 +120,7 @@ fn guarded_restart_waits_past_the_deadline_and_accepts_late_readiness() {
         .spawn()
         .unwrap();
     let pipe = child.stdout.take().unwrap();
-    let result = observe(&mut child, pipe, Duration::from_millis(10), true);
+    let result = observe(&mut child, pipe, Duration::from_millis(10), Duration::from_secs(1));
     child.wait().unwrap();
     assert!(matches!(result, Ok(Restarted::Ready)));
 }
@@ -150,6 +150,62 @@ fn guarded_restart_stops_after_the_previous_launch_fails_and_suppresses_the_tag(
         assert_eq!(base.reread().unwrap(), base);
         assert_eq!(coordinator::inspect(&base).unwrap().recovered.as_deref(), Some("9.0.2"));
         assert!(matches!(install(), Ended::Blocked(_)));
+        assert_eq!(base.reread().unwrap(), base);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn guarded_supervisor_distinguishes_a_waiting_launcher_from_a_legacy_peer() {
+    use crate::updates::{coordinator, transaction::Journal};
+    const WAIT: &str = "REX_TEST_WAITING_LAUNCHER";
+    if let Some(data) = std::env::var_os(WAIT) {
+        let _presence = Presence::enter(Path::new(&data), None).unwrap();
+        return;
+    }
+    coordinator::tests::offline(|base, _| {
+        assert!(matches!(coordinator::install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let installed = base.reread().unwrap();
+        let pair = Journal::open(&installed.data).unwrap().inspect(&installed).unwrap();
+        let lease = Presence::enter(&base.data, None).unwrap().reserve(&base.data).unwrap().handoff().unwrap();
+        let image = base.data.join(".rex-ox-installer-v1/release.wait1234/bin/rex-gui");
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        let expose = |child: &Child| {
+            let pid = child.id().to_string();
+            symlink(format!("/proc/{pid}"), base.data.join(pid)).unwrap();
+        };
+        // A fork in the test harness must not inherit the image open for writing.
+        let copy = |path: &Path| assert!(Command::new("/bin/cp").arg(path).arg(&image).status().unwrap().success());
+        copy(Path::new("/bin/sleep"));
+        let mut older = Command::new(&image).arg("10").spawn().unwrap();
+        expose(&older);
+        let blocked = Presence::reclaim(&base.data, &lease);
+        older.kill().unwrap();
+        older.wait().unwrap();
+        assert_eq!(blocked, Err(Blocked::Peer));
+        copy(&std::env::current_exe().unwrap());
+        let mut launcher = Command::new(&image)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(WAIT, &base.data)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        expose(&launcher);
+        let mut request = Request {
+            bin: base.bin.clone(),
+            data: base.data.clone(),
+            selected: pair.name.clone(),
+            restore: true,
+            pair: None,
+            recovered: None,
+        };
+        // Both fixture GUIs deliberately exit before readiness. Reaching
+        // the previous launch proves neither reclaim mistook the waiter for a peer.
+        let result = fallback::run(&mut request, b"{}", None, &lease, &pair);
+        let waiting = launcher.try_wait().unwrap().is_none();
+        drop(lease);
+        assert!(launcher.wait().unwrap().success());
+        assert!(waiting);
+        assert_eq!(result, Some("Rex Ox restored the previous version, but it didn't open."));
         assert_eq!(base.reread().unwrap(), base);
     });
 }

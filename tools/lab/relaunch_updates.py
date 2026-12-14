@@ -9,15 +9,17 @@ import time
 
 from desktop_updates import (BASE, UPDATE, Feed, PORT, backend, gui_start, install, installer_tools,
                              publish, require, rex_command, selected, server_start, x11_start)
+from core import is_workspace_title
+from lab import display_env
 from smoke import BoundsFile
 
 
-def wait_for(query, label, timeout=60):
+def wait_for(query, label, timeout=60, interval=.1):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         if result := query():
             return result
-        time.sleep(.1)
+        time.sleep(interval)
     raise RuntimeError(f'timed out waiting for {label}')
 
 
@@ -32,7 +34,7 @@ def clients(lab, argument):
             args = (proc / 'cmdline').read_bytes().split(b'\0')
             if args[1:2] == [argument]:
                 yield int(proc.name)
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             pass
 
 
@@ -82,10 +84,78 @@ def exercise_relaunch(lab, kind, case):
         with Feed(PORT) as feed, backend(lab) as display:
             drive(lab, display, case, feed)
     finally:
-        for argument in (b'--internal-update-workspaces-v1', b'--internal-update-supervisor'):
+        # A test failure must not turn teardown of a live child into a rollback.
+        for argument in (b'--internal-update-supervisor', b'--internal-update-workspaces-v1'):
             for pid in clients(lab, argument):
                 os.kill(pid, signal.SIGTERM)
             wait_for(lambda: not list(clients(lab, argument)), 'client shutdown', 10)
+
+
+def workspaces(display, pid):
+    if hasattr(display, 'named_window_owners'):
+        windows = display.windows(pid=pid)
+    else:
+        windows = display.result('JSON.stringify(global.get_window_actors().map(a => a.meta_window)'
+                                 f'.filter(w => w.get_pid() === {pid}).map(w => [w.get_id(), w.get_title()]))')
+    return [wid for wid, title in windows if is_workspace_title(title)]
+
+
+def close_window(display, wid):
+    if hasattr(display, 'request_window_close'):
+        display.request_window_close(wid)
+    else:
+        display.eval('global.get_window_actors().map(a => a.meta_window)'
+                     f'.find(w => w.get_id() === {wid}).delete(global.get_current_time())')
+
+
+def restore_race(lab, display, case, gui, tools, first):
+    child = b'--internal-update-workspaces-v1'
+    supervisor = b'--internal-update-supervisor'
+    env = lab.env(PATH=tools, **display_env(lab))
+    store = lab.dir / 'data/.rex-ox-installer-v1'
+    wait_for(lambda: (store / 'current').readlink() != first, 'selector switch', interval=.01)
+    launcher = None
+    try:
+        if case == 'concurrent':
+            launcher = subprocess.Popen([gui], env=env, cwd=lab.home)
+            # Observe the launch, not a particular registration mechanism.
+            time.sleep(.1)
+            require(launcher.poll() is None and not list(clients(lab, child)), 'launcher missed the handoff')
+            require(Path(f'/proc/{launcher.pid}/exe').samefile(gui), 'launcher did not start the selected GUI')
+        pid = wait_for(lambda: next(clients(lab, child), None), 'restore child', 20, interval=.01)
+
+        def restored():
+            ids = workspaces(display, pid)
+            return ids if len(ids) == 2 else None
+
+        windows = wait_for(restored, 'two restored workspaces', 15, interval=.005)
+        if case == 'close':
+            close_window(display, windows[0])
+            owner = wait_for(lambda: next(clients(lab, supervisor), None), 'supervisor', 5)
+            wait_for(lambda: len(workspaces(display, pid)) == 1, 'remaining workspace', 5)
+            launcher = subprocess.Popen([gui], env=env, cwd=lab.home)
+            require(launcher.wait(timeout=10) == 0, 'ordinary activation is still blocked')
+            dialog = display.wait_for_window('Rex Ox update', owner, timeout=10)
+        else:
+            require(launcher.wait(timeout=10) == 0, 'waiting launcher did not hand off')
+            wait_for(lambda: not list(clients(lab, supervisor)), 'supervisor exit', 10)
+        require(list(clients(lab, child)) == [pid], 'unexpected replacement')
+        remaining = workspaces(display, pid)
+        require(len(remaining) == (1 if case == 'close' else 2), 'wrong workspace count after activation')
+        installed = selected(env, UPDATE, first)
+        display.activate(remaining[0])
+        display.run(['sleep:0.3', 'ctrl+shift+q'])
+        wait_for(lambda: not list(clients(lab, child)), 'normal quit', 15)
+        if case == 'close':
+            close_window(display, dialog)
+            wait_for(lambda: not list(clients(lab, supervisor)), 'recovery dialog exit', 10)
+        require(selected(env, UPDATE, first) == installed, 'normal quit rolled back the update')
+        require(not list(clients(lab, child)) and not list(clients(lab, supervisor)), 'quit reopened workspaces')
+        print(json.dumps(dict(case=case, restored=2, after_activation=len(remaining), quit=True)), flush=True)
+    finally:
+        if launcher and launcher.poll() is None:
+            launcher.terminate()
+            launcher.wait(timeout=10)
 
 
 def drive(lab, display, case, feed):
@@ -103,6 +173,11 @@ def drive(lab, display, case, feed):
               bounds=True, gui_path=tools)
     original = lab.load()['procs']['gui']['pid']
     bounds = BoundsFile(lab.dir / 'bounds.jsonl')
+    if case in ('close', 'concurrent'):
+        command(display, 'new window')
+        wait_for(lambda: len(workspaces(display, original)) == 2, 'second workspace', 15)
+        display.activate(workspaces(display, original)[0])
+        time.sleep(2)
     command(display, 'install update and relaunch')
     about = display.wait_for_window('About Rex Ox', original)
     bounds.wait_for('about-restart-confirm', timeout=30)
@@ -114,6 +189,10 @@ def drive(lab, display, case, feed):
     require(selected(env, BASE) == first, 'selection changed before verification')
     (tools / 'curl').unlink()
     feed.release.set()
+    if case in ('close', 'concurrent'):
+        restore_race(lab, display, case, gui, tools, first)
+        feed.finish()
+        return
     child = b'--internal-update-workspaces-v1'
     pid = wait_for(lambda: next(clients(lab, child), None), 'successor', 90)
     display.wait_for_window('Rex Ox', pid)

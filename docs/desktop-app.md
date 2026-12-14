@@ -311,14 +311,21 @@ because it missed the result.
 
 With **Install and relaunch**, Rex Ox checks that it can reopen your
 workspaces before switching versions. If a new blocker appears after the
-switch, open **About Rex Ox** to restart later. If the new desktop app
-cannot start or exits before its windows are ready, Rex Ox checks both
-releases again. If they still match, it restores both earlier clients
-offline and tries to reopen your workspaces once. Rex Ox reports the
-failure and skips that release. It never switches back because startup
-is slow, the result is unclear or the app crashes after startup. If neither
+switch, open **About Rex Ox** to restart later.
+
+If the new app cannot start or exits before confirming readiness, Rex Ox
+checks the in-app install record and both releases. If they match, Rex Ox
+restores the two previous clients offline. It then tries once to reopen
+your workspace windows. The earlier clients can be installed even if their
+desktop app cannot open. If the app opens, it reports the failure and skips
+that update.
+
+If you close a window during startup or Rex Ox loses track of startup, it
+stops automatic recovery. A slow start or a later crash does not switch
+versions. Check for open windows before starting another copy. If neither
 version opens, check **Rex Ox update** and use your saved installer if a
-rollback is still available.
+rollback is still available. A separate terminal update may need manual
+recovery.
 
 If you choose **Restart Rex Ox** separately and the updated client exits
 before it confirms startup, **Rex Ox update** can offer **Use previous

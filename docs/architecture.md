@@ -197,12 +197,26 @@ depend on monitor geometry or a server login.
 
 **Install Update and Relaunch** reserves the install and desktop before
 applying the download. The writer waits for a fresh workspace check on the
-UI thread before it authorizes the switch. The supervisor retains both
-reservations and the window list across one possible fallback. It accepts
-a late acknowledgement from a live child. Only a failed spawn or a confirmed
-exit before readiness can trigger rollback. The installer checks the exact
-selected and saved releases again under its locks. A second failure ends
-the handoff.
+UI thread before it authorizes the switch. The supervisor keeps both
+reservations and the window list across one possible fallback. An ordinary
+launcher keeps its presence descriptor open while it waits. Under exclusive
+presence the supervisor can distinguish these registrations from older
+processes that never registered.
+
+The replacement reports one terminal outcome on the handoff socket:
+**ready** after every expected window responds or **unconfirmed** if the
+watcher loses a window, stops observing or the app quits normally first.
+Either outcome ends automatic recovery. The supervisor accepts late
+readiness for up to 25 seconds in total, compared with 15 seconds for a
+separate restart. A timeout, malformed reply or lost observation also ends
+eligibility. A later exit cannot trigger a rollback.
+
+Only a failed spawn or confirmed exit before a terminal outcome can trigger
+fallback. The installer checks the exact selected and saved releases again
+under its locks. The replacement downgrades its exclusive presence to a
+shared claim when observation ends. The supervisor releases its copies of
+the presence and desktop activation reservations before showing recovery
+or exiting. It never tries a second fallback.
 
 ## Terminal client (`rex-tui`)
 

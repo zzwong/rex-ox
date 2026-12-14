@@ -8,7 +8,7 @@ development before that launch.
 
 ### Added
 
-- On one-line tarball installs, choose **Install Update and Relaunch** in the **Command Palette**. If the new desktop app fails to start, Rex Ox can restore the previous version offline and reopen your workspaces once.
+- On one-line tarball installs, choose **Install Update and Relaunch** in the **Command Palette**. If the new desktop app fails before its windows are ready, Rex Ox can restore both previous clients offline and try to reopen your workspaces once.
 - **Settings > Interface > Closing tabs** offers **Always ask** before closing work and **Longer undo** for unprompted closes on servers that support it.
 - In `rex-gui`, right-click a pane and choose **Copy Block ID** to copy its ID even when another pane has focus.
 - In a left or right sidebar, **Activity** opens below the session tree. Scroll the lists separately, expand **Activity** to fill the sidebar, or choose a program with Up, Down and Enter.

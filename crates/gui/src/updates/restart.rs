@@ -43,7 +43,10 @@ pub(crate) use restore::{CAPABILITY, CHILD as RESTORE_CHILD, Protocol, Target, c
 pub(crate) const SUPERVISOR: &str = "--internal-update-supervisor";
 pub(crate) const CHILD: &str = "--internal-update-child";
 const READY: &[u8] = b"rex-update-ui-ready-v1\n";
+const UNCONFIRMED: &[u8; READY.len()] = b"rex-update-ui-abort-v1\n";
 const READY_LIMIT: Duration = Duration::from_secs(15);
+// Allow late frames without holding activation for the lifetime of a silent child.
+const GUARDED_LIMIT: Duration = Duration::from_secs(25);
 const TITLE: &str = "Rex Ox update";
 
 #[derive(Clone, Default)]
@@ -414,7 +417,7 @@ impl Failure {
     fn line(self) -> &'static str {
         match self {
             Self::StillRunning => "Rex Ox took too long to quit, so the installed version didn't open.",
-            Self::NotSeen => "Check for open Rex Ox windows. The installed version may still be starting.",
+            Self::NotSeen => "Rex Ox couldn't confirm that all workspace windows opened.",
             Self::NotOpened => "Couldn't open the installed version of Rex Ox.",
         }
     }
@@ -465,25 +468,26 @@ fn launch_workspaces(
     );
     handoff::send(&mut socket, &message, reservation)?;
     socket.shutdown(std::net::Shutdown::Write)?;
-    observe(child, socket, READY_LIMIT, guarded)
+    let grace = if guarded { GUARDED_LIMIT - READY_LIMIT } else { Duration::ZERO };
+    observe(child, socket, READY_LIMIT, grace)
 }
 
 fn await_ready(child: &mut Child, limit: Duration) -> anyhow::Result<Restarted> {
     let pipe = child.stdout.take().expect("piped readiness");
-    observe(child, pipe, limit, false)
+    observe(child, pipe, limit, Duration::ZERO)
 }
 
 fn observe(
     child: &mut Child,
     mut pipe: impl Read + std::os::fd::AsFd,
     limit: Duration,
-    guarded: bool,
+    grace: Duration,
 ) -> anyhow::Result<Restarted> {
     fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
-    let deadline = Instant::now() + limit;
+    let deadline = Instant::now() + limit + grace;
     let mut reply = [0; READY.len()];
     let mut used = 0;
-    while guarded || Instant::now() < deadline {
+    while Instant::now() < deadline {
         match pipe.read(&mut reply[used..]) {
             Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
             Ok(n) => used += n,
@@ -498,9 +502,15 @@ fn observe(
             }
             Err(error) => return Err(error.into()),
         }
-        anyhow::ensure!(reply[..used] == READY[..used], "unexpected readiness reply");
-        if used == READY.len() {
-            return Ok(Restarted::Ready);
+        if reply[..used] == UNCONFIRMED[..used] {
+            if used == UNCONFIRMED.len() {
+                return Ok(Restarted::Unconfirmed);
+            }
+        } else {
+            anyhow::ensure!(reply[..used] == READY[..used], "unexpected readiness reply");
+            if used == READY.len() {
+                return Ok(Restarted::Ready);
+            }
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -509,9 +519,40 @@ fn observe(
 }
 
 pub(crate) fn ready(expected: usize, cx: &mut App) {
-    restore::when_ready(expected, cx, || {
-        let mut stdout = io::stdout().lock();
-        let _ = stdout.write_all(READY).and_then(|_| stdout.flush());
+    ready_on(expected, io::stdout(), cx);
+}
+
+// Losing a handle or dropping the observer is a terminal result too. EOF
+// alone would let a later, unrelated quit look like a failed launch.
+struct Readiness<W: Write>(std::cell::Cell<Option<W>>);
+
+impl<W: Write> Readiness<W> {
+    fn finish(&self, message: &[u8]) {
+        if let Some(mut out) = self.0.take() {
+            let _ = out.write_all(message).and_then(|_| out.flush());
+        }
+    }
+}
+
+impl<W: Write> Drop for Readiness<W> {
+    fn drop(&mut self) {
+        self.finish(UNCONFIRMED);
+    }
+}
+
+fn ready_on(expected: usize, out: impl Write + 'static, cx: &mut App) {
+    let signal = Rc::new(Readiness(std::cell::Cell::new(Some(out))));
+    let quit = Rc::downgrade(&signal);
+    let subscription = cx.on_app_quit(move |_| {
+        // Shutdown need not run another timer turn before process exit.
+        if let Some(signal) = quit.upgrade() {
+            signal.finish(UNCONFIRMED);
+        }
+        async {}
+    });
+    restore::when_ready(expected, cx, move || {
+        signal.finish(READY);
+        drop(subscription);
     });
 }
 
@@ -561,7 +602,7 @@ fn open_previous(bin: &Path, update: Option<&mut Child>) -> Result<(), &'static 
 fn recovery_window(message: &'static str, command: Option<String>, previous: Option<Rollback>) {
     match &command {
         Some(command) => eprintln!("{message} {command}"),
-        None => eprintln!("{message} Open Rex Ox from your launcher."),
+        None => eprintln!("{message}"),
     }
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
@@ -722,6 +763,10 @@ impl Render for RecoveryWindow {
                     .child(if command.is_some() {
                         div().child(
                             "Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.",
+                        )
+                    } else if self.message == Failure::NotSeen.line() {
+                        div().child(
+                            "Your sessions keep running. Check for open Rex Ox windows before starting another copy.",
                         )
                     } else {
                         // Nothing here can go back: the selection is settled, or its earlier version is gone.

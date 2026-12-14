@@ -165,10 +165,9 @@ fn watch_windows(
     ready: impl FnOnce() + 'static,
 ) {
     use std::cell::Cell;
-    // A workspace supervisor keeps the duplex socket open while it can
-    // still accept a late acknowledgement. Legacy pipes have a fixed limit.
-    let deadline =
-        rustix::net::getpeername(stdio::stdout()).is_err().then(|| cx.background_executor().now() + READY_LIMIT);
+    // The supervisor closes the socket earlier for an ordinary restart.
+    let limit = if rustix::net::getpeername(stdio::stdout()).is_ok() { GUARDED_LIMIT } else { READY_LIMIT };
+    let deadline = cx.background_executor().now() + limit;
     let handles = workspace::workspace_windows(cx);
     if expected == 0 || handles.len() != expected {
         return;
@@ -202,7 +201,7 @@ fn watch_windows(
             cx.background_executor().timer(Duration::from_millis(40)).await;
             // The supervisor may have stopped waiting before this process opened a window.
             let out = stdio::stdout();
-            if deadline.is_some_and(|end| cx.background_executor().now() >= end)
+            if cx.background_executor().now() >= deadline
                 || !matches!(poll(&mut [PollFd::new(&out, PollFlags::empty())], Some(&Timespec::default())), Ok(0))
             {
                 return;

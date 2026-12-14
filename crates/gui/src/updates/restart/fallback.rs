@@ -59,13 +59,30 @@ fn guarded_attempt_requires_spawn_failure_or_a_reaped_child() {
     let mut child =
         Command::new("/bin/sh").args(["-c", "printf malformed; exec sleep 5"]).stdout(Stdio::piped()).spawn().unwrap();
     let pipe = child.stdout.take().unwrap();
-    let result = observe(&mut child, pipe, Duration::from_millis(25), true);
+    let result = observe(&mut child, pipe, Duration::from_millis(25), Duration::from_secs(1));
     let observed = outcome(result, Some(&mut child));
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(observed, Attempt::Unknown);
     let lost = Err(io::Error::from(io::ErrorKind::InvalidData).into());
     assert_eq!(outcome(lost, Some(&mut child)), Attempt::Unknown);
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn silent_child_loses_fallback_eligibility_at_the_hard_limit() {
+    let mut child = Command::new("/bin/sleep").arg("2").stdout(Stdio::piped()).spawn().unwrap();
+    let pipe = child.stdout.take().unwrap();
+    let limit = Duration::from_millis(40);
+    let result = observe(&mut child, pipe, limit, limit);
+    let live = child.try_wait().unwrap().is_none();
+    if live {
+        child.kill().unwrap();
+    }
+    child.wait().unwrap();
+    assert!(live);
+    assert_eq!(outcome(result, Some(&mut child)), Attempt::Unknown);
+    assert_eq!(outcome(Ok(Restarted::Ready), Some(&mut child)), Attempt::Ready);
 }
 
 fn attempt(request: &Request, snapshot: &[u8], startup: Option<OwnedFd>, reservation: &File) -> Attempt {
