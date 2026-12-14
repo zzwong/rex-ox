@@ -66,6 +66,51 @@ fn composition_from_a_pending_switch_cannot_commit_after_cancel_or_landing() {
 }
 
 #[::core::prelude::v1::test]
+fn cancelling_a_tab_jump_before_attach_prevents_a_late_focus_request() {
+    let name = "cancelling_a_tab_jump_before_attach_prevents_a_late_focus_request";
+    workspace_case(name, |ws, _, cx, rt, _, mut peer, _, _| {
+        ws.go_to_anything_tab("destination".into(), "tab".into(), cx);
+        let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(attach["method"], "session.attach");
+        assert!(ws.escape_session_switch(cx));
+        rt.block_on(async {
+            answer(
+                &mut peer,
+                &attach,
+                json!({"payload":{"view":{
+                    "session_id":"destination", "revision":3, "windows":[{"window_id":"tab"}]
+                }}}),
+            )
+            .await;
+            let detach = timeout(SHORT, request(&mut peer)).await.unwrap();
+            assert_eq!(detach["method"], "session.detach");
+            assert_eq!(detach["payload"]["session_id"], "destination");
+            answer(&mut peer, &detach, json!({"payload":{}})).await;
+            assert!(timeout_request(&mut peer).await.is_none());
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_switch_discards_an_unfinished_composition() {
+    use gpui_kit::EntityInputHandler;
+
+    let name = "a_refused_switch_discards_an_unfinished_composition";
+    workspace_case(name, |ws, window, cx, rt, _, mut peer, _, mut rx| {
+        ws.switch_to("destination".into());
+        let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(attach["method"], "session.attach");
+        ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
+        rt.block_on(answer(&mut peer, &attach, json!({"error":{"code":"not_found","message":"gone"}})));
+        ws.on_msg(rt.block_on(message(&mut rx)), cx);
+        assert!(!ws.is_switching());
+        assert!(ws.surface.marked_text.is_none());
+        ws.replace_text_in_range(None, "é", window, cx);
+        assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn background_creation_keeps_the_shown_terminal_writable() {
     workspace_case("background_creation_keeps_the_shown_terminal_writable", |ws, _, cx, rt, _, mut peer, _, _| {
         ws.spawn_session_switch(None, |_| std::future::pending());

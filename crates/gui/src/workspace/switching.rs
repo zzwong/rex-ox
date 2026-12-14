@@ -2,7 +2,7 @@
 //! Workspace supplies the current control, navigation and view evidence, then carries out
 //! the decision. Displayed evidence and attachment leases have separate owners.
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use gpui_kit::{Context, Modifiers, Task};
 use rex_core::{
@@ -93,6 +93,9 @@ pub(super) struct SwitchState {
     // Creations also use the attachment lane. Only a known destination
     // in another session makes the shown pane ambiguous for typing.
     pub(super) destination: Option<String>,
+    // A late attachment may still need release. It must not start a new
+    // focus request once the user has abandoned the selection.
+    focus_intent: Option<Arc<()>>,
     progress: Option<SwitchProgress>,
     pub(super) navigation: u64,
     /// The next target while a switch is in flight. Background requests fill
@@ -122,6 +125,10 @@ impl Workspace {
         if !self.is_switching() || self.switch_input_waiting() {
             return None;
         }
+        self.selected_session_destination()
+    }
+
+    pub(super) fn selected_session_destination(&self) -> Option<&str> {
         let destination = match &self.switches.next {
             Some((id, _)) => id.as_str(),
             None if self.switches.navigation == self.navigation => self.switches.destination.as_deref()?,
@@ -201,7 +208,7 @@ impl Workspace {
             return false;
         }
         self.clear_key_repeat();
-        self.toast_wrapped("Input wasn’t sent. Wait for the session to open and try again.", true);
+        self.toast_wrapped("Input wasn’t sent while switching sessions.", true);
         cx.notify();
         true
     }
@@ -251,6 +258,11 @@ impl SwitchState {
 
     pub(super) fn clear_startup_exact(&mut self) {
         self.startup_exact = None;
+    }
+
+    pub(super) fn focus_intent(&mut self) -> impl Fn() -> bool + use<> {
+        let intent = Arc::downgrade(self.focus_intent.insert(Arc::new(())));
+        move || intent.upgrade().is_some()
     }
 
     pub(super) fn begin_session(&mut self, navigation: u64) -> Option<u64> {
@@ -420,6 +432,7 @@ impl SwitchState {
     pub(super) fn choose(&mut self) {
         self.next = None;
         self.tab = None;
+        self.focus_intent = None;
         self.progress = None;
     }
 
