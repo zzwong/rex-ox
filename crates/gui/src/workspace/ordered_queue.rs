@@ -39,6 +39,8 @@ pub(super) enum Ordered {
         connection: u64,
         payload: Value,
     },
+    // Keep the ordering receipt behind earlier input even after cancellation.
+    CancelledTab(oneshot::Sender<()>),
     Focus {
         connection: u64,
         method: &'static str,
@@ -266,6 +268,32 @@ impl OrderedTx {
         queue.jobs.push_back(Queued { job, route });
         self.notify(&mut queue);
         Ok(())
+    }
+
+    pub(super) fn queued_tab(
+        &self,
+        receipt: &watch::Receiver<Option<super::pane_focus::FocusView>>,
+        cancel: bool,
+    ) -> bool {
+        let mut queue = self.queue.lock().unwrap();
+        let Some(Queued { job, .. }) = queue.jobs.back_mut() else { return false };
+        let Ordered::Focus {
+            method: "session.focus_window" | "session.focus_next_window" | "session.focus_previous_window",
+            completed: Some(focus),
+            sent,
+            ..
+        } = job
+        else {
+            return false;
+        };
+        if !receipt.same_channel(&focus.reply.subscribe()) {
+            return false;
+        }
+        if cancel {
+            let receipt = std::mem::replace(sent, oneshot::channel().0);
+            *job = Ordered::CancelledTab(receipt);
+        }
+        true
     }
 
     pub(super) fn focus_route(&self) -> FocusRoute {
@@ -602,6 +630,10 @@ pub(super) async fn run_ordered(
             Ordered::SetTheme { connection, payload } => {
                 let result = worker.call_on_connection(connection, "block.method", payload).await;
                 ("block.method".to_owned(), result, false)
+            }
+            Ordered::CancelledTab(sent) => {
+                let _ = sent.send(());
+                continue;
             }
             Ordered::Focus { connection, method, payload, sent, completed, ignore_missing, error_notice } => {
                 let answer = if let Some(focus) = completed.as_ref()

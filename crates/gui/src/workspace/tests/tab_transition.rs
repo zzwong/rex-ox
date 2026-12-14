@@ -649,3 +649,59 @@ fn a_closed_source_cannot_cancel_a_switch_and_a_confirmed_destination_stays_sele
         ctl.close();
     });
 }
+
+#[::core::prelude::v1::test]
+fn queued_tab_can_be_cancelled_only_until_the_worker_takes_it() {
+    let name = "queued_tab_can_be_cancelled_only_until_the_worker_takes_it";
+    with_test_clipboard_workspace(module_path!(), name, |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        let (tx, mut queue) = ordered_queue::channel();
+        let (_held, _rx) = app.update(|app| {
+            handle
+                .update(app, |ws, _, cx| {
+                    let rx = fixture(ws, &rt, &ctl);
+                    ws.on_view(source("left", 1));
+                    ws.ordered_tx = Some(tx);
+                    let held = ws.focus_order.track(ctl.connection());
+                    ws.switch_to_tab("source".into(), Some("right".into()));
+                    assert!(ws.session_switch_progress(cx).is_none());
+                    assert!(ws.session_input_paused());
+                    assert!(ws.pointer_write_target("left").is_none());
+                    assert!(ws.press_terminal_mouse("left", vec![1], true).is_none());
+                    (held, rx)
+                })
+                .unwrap()
+        });
+        app.run_until_parked();
+        app.advance_clock(Duration::from_millis(300));
+        app.update(|app| {
+            handle
+                .update(app, |ws, window, cx| {
+                    let (old, label) = ws.session_switch_progress(cx).unwrap();
+                    assert_eq!(label, "Tab 2");
+                    assert!(ws.can_cancel_choice(old));
+                    ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
+                    assert!(ws.escape_session_switch(cx));
+                    ws.replace_text_in_range(None, "é", window, cx);
+                    assert!(!ws.session_input_paused());
+                    assert!(ws.focus_order.pending(ctl.connection()));
+                    ws.switch_to_tab("source".into(), Some("right".into()));
+                    assert!(!ws.cancel_session_choice(old, cx));
+                    assert!(matches!(queue.try_recv(), Ok(Ordered::CancelledTab(_))));
+                    let Ok(Ordered::Focus { completed: Some(done), .. }) = queue.try_recv() else { panic!() };
+                    assert!(!ws.escape_session_switch(cx));
+                    assert!(ws.session_input_paused());
+                    done.finish_revision(Ok(Some(3)));
+                    ws.on_view(source("left", 2));
+                    assert!(ws.session_input_paused());
+                    ws.on_view(source("right", 3));
+                    assert!(!ws.session_input_paused());
+                    assert!(ws.session_switch_progress(cx).is_none());
+                    assert!(queue.try_recv().is_err());
+                })
+                .unwrap();
+        });
+        ctl.close();
+    });
+}

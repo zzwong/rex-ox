@@ -232,19 +232,21 @@ impl Workspace {
     fn session_switch_notice(&mut self, theme: &Theme, max_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (choice, name) = self.session_switch_progress(cx)?;
         let message = format!("Opening {name}…");
-        let cancel = kit::dialog_button(
-            "cancel-session-switch",
-            "Cancel",
-            ButtonStyle::Neutral,
-            true,
-            theme,
-            cx.listener(move |ws, _, window, cx| {
-                if ws.cancel_session_choice(choice, cx) {
-                    ws.surface.focus.focus(window, cx);
-                }
-            }),
-        )
-        .map_element(|button| crate::bounds::watching(button.flex_shrink_0(), "cancel-session-switch"));
+        let cancel = self.can_cancel_choice(choice).then(|| {
+            kit::dialog_button(
+                "cancel-session-switch",
+                "Cancel",
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx.listener(move |ws, _, window, cx| {
+                    if ws.cancel_session_choice(choice, cx) {
+                        ws.surface.focus.focus(window, cx);
+                    }
+                }),
+            )
+            .map_element(|button| crate::bounds::watching(button.flex_shrink_0(), "cancel-session-switch"))
+        });
         Some(
             div()
                 .id("session-switch")
@@ -274,7 +276,7 @@ impl Workspace {
                         .child(div().truncate().font_weight(FontWeight::MEDIUM).child(message))
                         .child(div().text_size(px(11.5)).text_color(color(theme.muted)).child("Terminal input paused")),
                 )
-                .child(cancel)
+                .children(cancel)
                 .into_any_element(),
         )
     }
