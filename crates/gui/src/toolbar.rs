@@ -147,6 +147,12 @@ struct PillMotion {
 }
 
 impl PillMotion {
+    fn visible_at_target(&self, scroll: f32, view: f32) -> bool {
+        // During a resize the tab and the scroll may be at different points in their animations.
+        let x = self.x.target();
+        view > 0.0 && x + self.w.target() > scroll && x < scroll + view
+    }
+
     fn place(&mut self, x: f32, width: f32, replacing_placeholder: bool) {
         if replacing_placeholder {
             // The placeholder and the readable pill trade places on the same frame.
@@ -192,7 +198,7 @@ pub struct Toolbar {
     scroll: Spring,
     /// The tab last brought into view and whether it had keyboard focus.
     kept_in_view: Option<(String, bool)>,
-    /// Last horizontal tab viewport, before a live change to the title buttons.
+    /// Window button widths and the previous visible width of the tab strip.
     tab_view: ([f32; 2], f32),
     chip_press: Spring,
     pane_drop: PaneDropStrip,
@@ -882,11 +888,14 @@ impl Workspace {
         let button_widths = [left.width(), right.width()];
         let (old_buttons, old_view_w) = std::mem::replace(&mut self.toolbar.tab_view, (button_widths, view_w));
         let old_scroll = self.toolbar.scroll.target();
-        let was_visible = |x, w| old_view_w > 0.0 && x + w > old_scroll && x < old_scroll + old_view_w;
-        let keep_on_button_change = old_buttons != button_widths
-            && self.toolbar.kept_in_view.as_ref().is_some_and(|(id, _)| {
-                self.toolbar.drawn.iter().any(|(tab, _, x, w)| tab == id && was_visible(*x, *w))
-            });
+        // Follow a shrinking strip only if the user hasn't scrolled the tab out of view.
+        let keep_visible = (view_w < old_view_w || old_buttons != button_widths)
+            && self
+                .toolbar
+                .kept_in_view
+                .as_ref()
+                .and_then(|(id, _)| self.toolbar.pills.get(id))
+                .is_some_and(|tab| tab.visible_at_target(old_scroll, old_view_w));
 
         let style = self.motion;
         // Follow keyboard focus even before the user activates that tab.
@@ -894,11 +903,11 @@ impl Workspace {
         let focused_at = pills
             .iter()
             .position(|p| self.toolbar.tab_focus.get(&p.id).is_some_and(|focus| focus.contains_focused(window, cx)));
-        let mut target = self.toolbar.scroll.target();
+        let mut target = old_scroll;
         if let Some(i) = focused_at.or_else(|| pills.iter().position(|p| p.active)) {
             let id = &pills[i].id;
             let focused = focused_at.is_some();
-            if keep_on_button_change
+            if keep_visible
                 || self
                     .toolbar
                     .kept_in_view
@@ -912,12 +921,15 @@ impl Workspace {
             }
         }
         self.toolbar.scroll.set(target.clamp(0.0, max_scroll));
-        let scroll = self.toolbar.scroll.step(style, now);
+        // Move the tabs with the shrinking clip edge instead of chasing it a few frames later.
+        let track = self.tab_reorder.track(&self.toolbar.session, Axis::X);
+        let moving = self.tab_reorder.moving(&track);
+        let strip_style = if keep_visible && overflow && view_w < old_view_w && !moving { Style::Off } else { style };
+        let scroll = self.toolbar.scroll.step(strip_style, now);
         *animating |= !self.toolbar.scroll.settled();
         // A still lane draws the pills where they sit; only a drag or a
         // landing builds the slots it moves them between.
-        let track = self.tab_reorder.track(&self.toolbar.session, Axis::X);
-        let tabs = if self.tab_reorder.moving(&track) {
+        let tabs = if moving {
             let ids: Vec<&str> = pills.iter().map(|p| p.id.as_str()).collect();
             self.tab_reorder.layout(track.clone(), &ids, &widths, PILL_GAP, scroll)
         } else {
@@ -975,8 +987,8 @@ impl Workspace {
                 PillMotion { x: Spring::pixels(tx, TOOLBAR_TAB), w }
             });
             m.place(tx, tw, landing.as_deref() == Some(p.id.as_str()));
-            let (x, lifted) = tabs.step(i, tx, &mut m.x, style, now);
-            let w = m.w.step(style, now);
+            let (x, lifted) = tabs.step(i, tx, &mut m.x, strip_style, now);
+            let w = m.w.step(strip_style, now);
             *animating |= !m.x.settled() || !m.w.settled();
             if tabs.has_landed(i, lifted) {
                 self.tab_reorder.landed();
@@ -3268,6 +3280,18 @@ mod tests {
         // A floor never makes a short pill wider than it wants.
         let (w, _) = fit_pills(&[60.0, 240.0], &[76.0, 76.0], 100.0, 0.0);
         assert_eq!(w[0], 60.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn resize_checks_the_target_tab_bounds_during_motion() {
+        let mut tab = PillMotion { x: Spring::pixels(564.0, TOOLBAR_TAB), w: Spring::pixels(186.0, TOOLBAR_TAB) };
+        tab.x.set(225.0);
+        tab.w.set(73.0);
+        assert!(tab.visible_at_target(0.0, 298.0));
+        assert!(tab.visible_at_target(150.0, 148.0));
+        assert!(!tab.visible_at_target(0.0, 148.0));
+        assert!(!tab.visible_at_target(298.0, 148.0));
+        assert!(!tab.visible_at_target(230.0, 0.0));
     }
 
     #[::core::prelude::v1::test]

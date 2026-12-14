@@ -2183,8 +2183,9 @@ Use `tools/lab/titlebar_geometry.py` with the same binaries and revision, a
 fresh lab name, and `--display :N` for the Xvfb geometry checks. It requires
 Pillow. It checks the PTY rows with and without buttons over the stage, clicks
 Close Pane and Close Window separately, checks Split Right beside Toggle
-Sidebar, and follows the selected tab as the buttons change width. Pass
-`--shots DIR` to keep the screenshots.
+Sidebar, and follows the selected tab when the buttons change width or
+the window narrows. It also checks that both changes preserve manual
+scrolling. Pass `--shots DIR` to keep the screenshots.
 
 Use `tools/lab/titlebar_followups.py` on X11 and GNOME Wayland with
 `--case folded` and `--case restart` in separate labs. The folded case checks
