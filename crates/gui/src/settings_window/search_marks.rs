@@ -839,6 +839,106 @@ mod mark_tests {
     }
 
     #[::core::prelude::v1::test]
+    fn opening_a_shortcut_result_keeps_every_control_inside_the_row() {
+        use super::super::{detail_focus::TabReveal, open_window};
+        use crate::workspace::tests::with_test_native_input_workspace;
+
+        const KEYS: [&str; 4] = ["Ctrl+Alt+Shift+F10", "Ctrl+Alt+Shift+F11", "Ctrl+Alt+Shift+F12", "Ctrl+Alt+Shift+F9"];
+        let name = "opening_a_shortcut_result_keeps_every_control_inside_the_row";
+        with_test_native_input_workspace(module_path!(), name, |_, app| {
+            let settings = app.update(|_, cx| {
+                let endpoint = "fixture.invalid";
+                open_window(
+                    Section::General,
+                    Default::default(),
+                    None,
+                    endpoint.into(),
+                    crate::diagnostics::local(endpoint, false, false),
+                    cx,
+                )
+                .unwrap()
+            });
+            let mut view = VisualTestContext::from_window(settings.into(), app);
+            for width in [720., 880.] {
+                view.simulate_resize(size(px(width), px(640.)));
+                view.update(|window, _| window.activate_window());
+                view.run_until_parked();
+                settings
+                    .update(&mut view, |sw, window, cx| {
+                        sw.use_test_search_cue_clock();
+                        sw.system_motion = Style::Off;
+                        let entry = sw.data.shortcuts.iter_mut().find(|e| e.id == "tab.prev").unwrap();
+                        entry.custom_keys = Some(KEYS.map(String::from).into());
+                        let mut server = entry.clone();
+                        server.custom_keys = Some(vec![KEYS[3].into()]);
+                        sw.effective_shortcuts = Some(crate::keybind::Keymap::new(&[server]));
+                        sw.search_query = "Show Previous Tab".into();
+                        sw.search_input.update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                    })
+                    .unwrap();
+                view.update(|window, cx| window.draw(cx).clear(cx));
+                settings
+                    .update(&mut view, |sw, window, cx| {
+                        assert!(window.is_window_active());
+                        let hit = sw.search_hits().remove(0);
+                        assert_eq!(hit.title, "Show Previous Tab");
+                        sw.choose_search_result(&hit, window, cx);
+                    })
+                    .unwrap();
+                for _ in 0..4 {
+                    view.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                let row = settings
+                    .update(&mut view, |sw, window, _| {
+                        assert_eq!(window.viewport_size().width, px(width));
+                        let mark = sw.landing.mark.as_ref().expect("revealed shortcut row");
+                        let row = mark.frame.get().unwrap().row;
+                        let viewport = sw.detail_scroll(ScrollId::Page(Page::Section(Section::Shortcuts))).bounds();
+                        assert_eq!(row.intersect(&viewport), row);
+                        row
+                    })
+                    .unwrap();
+                // Measure the actual Reset, removal and Add Key targets, not just
+                // the visible portion of their paint after the card clips it.
+                let ids =
+                    [ElementId::from("sc-reset-tab.prev")]
+                        .into_iter()
+                        .chain(KEYS.map(|key| {
+                            ElementId::from((SharedString::from(format!("sc-key-tab.prev:{key}")), 0_usize))
+                        }))
+                        .chain([ElementId::from("sc-tab.prev")]);
+                let mut previous: Option<Bounds<Pixels>> = None;
+                for id in ids {
+                    let reveal = settings
+                        .update(&mut view, |sw, _, cx| {
+                            let reveal = TabReveal::new(sw.control_focus(id.clone(), cx));
+                            sw.detail_tab_reveal = Some(reveal.clone());
+                            cx.notify();
+                            reveal
+                        })
+                        .unwrap();
+                    view.update(|window, cx| window.draw(cx).clear(cx));
+                    let control = reveal.measured_bounds().expect("mounted control").inset(px(3.));
+                    assert_eq!(control.intersect(&row), control, "{id:?} at {width}px");
+                    if let Some(last) = previous {
+                        assert!(
+                            control.top() >= last.bottom()
+                                || (control.center().y == last.center().y && control.left() >= last.right()),
+                            "{id:?} at {width}px: {last:?} then {control:?}"
+                        );
+                    }
+                    previous = Some(control);
+                }
+                assert!(
+                    row.bottom() - previous.unwrap().bottom() >= px(crate::keycaps::HEIGHT),
+                    "space for the server note"
+                );
+            }
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn selection_reveals_once_and_focuses_without_activation_or_stale_work() {
         use super::super::model::{ServerCheckFailure, ServerLiveInfo};
         use crate::workspace::tests::with_test_clipboard_workspace;

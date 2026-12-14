@@ -721,7 +721,8 @@ fn section_match(query: &str, crumb: Option<&'static str>) -> Option<Rank> {
 /// together.
 pub fn results(query: &str, entries: &[ShortcutEntry], filter: Option<Section>) -> Vec<Hit> {
     let mut ranked: Vec<(Rank, usize, Hit)> = Vec::new();
-    for (index, hit) in all_hits(entries).into_iter().enumerate() {
+    let chord = normalize(query).replace(' ', "+");
+    for (index, mut hit) in all_hits(entries).into_iter().enumerate() {
         if filter.is_some_and(|section| hit.section != section) {
             continue;
         }
@@ -730,6 +731,11 @@ pub fn results(query: &str, entries: &[ShortcutEntry], filter: Option<Section>) 
             .or_else(|| hit.keywords.iter().filter_map(|label| score(query, "", label)).min())
             .or_else(|| section_match(query, hit.crumb));
         if let Some(rank) = rank {
+            // The preview may only fit the first few bindings. Promote an exact
+            // match in this result, keeping all other keys in their saved order.
+            if let Some(index) = hit.bindings.iter().position(|key| key.eq_ignore_ascii_case(&chord)) {
+                hit.bindings[..=index].rotate_right(1);
+            }
             ranked.push((rank, index, hit));
         }
     }
@@ -757,6 +763,19 @@ mod tests {
 
     fn titles(query: &str) -> Vec<String> {
         results(query, &default_shortcuts(), None).into_iter().map(|h| h.title).collect()
+    }
+
+    #[test]
+    fn exact_chord_leads_only_the_matching_preview() {
+        let mut entries = default_shortcuts();
+        let keys = ["Ctrl+Alt+Shift+F10", "Ctrl+Alt+Shift+F11", "Ctrl+Alt+Shift+F12", "Ctrl+Alt+Shift+F9"];
+        entries.iter_mut().find(|e| e.id == "tab.prev").unwrap().custom_keys = Some(keys.map(String::from).into());
+        let preview = |query| {
+            results(query, &entries, None).into_iter().find(|hit| hit.title == "Show Previous Tab").unwrap().bindings
+        };
+        assert_eq!(preview("ctrl+alt+shift+f9"), [keys[3], keys[0], keys[1], keys[2]]);
+        assert_eq!(preview("Ctrl+Alt+Shift+F1"), keys);
+        assert_eq!(preview("Show Previous Tab"), keys);
     }
 
     #[test]

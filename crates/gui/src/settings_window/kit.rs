@@ -189,10 +189,11 @@ pub fn row(label: &str, subtitle: Option<&str>, right: impl IntoElement, theme: 
     row_inner(None, label, subtitle.map(str::to_owned), right, theme)
 }
 
-pub(super) fn row_with_note(label: &str, note: Div, right: impl IntoElement, theme: &Theme) -> Div {
-    // A server chord cannot shrink with the label column. Give the note
-    // the full width below Reset and the editable bindings.
+pub(super) fn shortcut_row(label: &str, note: Option<Div>, right: Div, theme: &Theme) -> Div {
+    // The controls can take several lines. A server note always follows
+    // the last line and has the full width of the row.
     div()
+        .min_h(px(40.0))
         .flex()
         .flex_col()
         .px(px(14.0))
@@ -209,7 +210,7 @@ pub(super) fn row_with_note(label: &str, note: Div, right: impl IntoElement, the
                 .child(div().text_size(px(13.0)).text_color(color(theme.text)).child(label.to_owned()))
                 .child(right),
         )
-        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child(note))
+        .children(note.map(|note| note.text_size(px(11.0)).text_color(color(theme.muted))))
 }
 
 /// A row with an icon or badge in front of its label.

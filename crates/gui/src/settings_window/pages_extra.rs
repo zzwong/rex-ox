@@ -637,48 +637,51 @@ impl SettingsWindow {
         }
 
         let subtitle = (!notes.is_empty()).then(|| notes.join(" · "));
-        let mut right = div().flex().items_center().gap(px(4.0));
-        if entry.custom_keys.is_some() {
+        let reset = entry.custom_keys.as_ref().map(|_| {
             let id = entry.id.clone();
-            right = right.child(
-                self.secondary_button(
-                    SharedString::from(format!("sc-reset-{}", entry.id)),
-                    "Reset",
-                    ButtonStyle::Neutral,
-                    true,
-                    theme,
-                    cx,
-                    cx.listener(move |sw, _, window, cx| {
-                        if let Some(e) = sw.data.shortcuts.iter_mut().find(|e| e.id == id) {
-                            e.custom_keys = None;
-                        }
-                        sw.recording_shortcut = None;
-                        sw.save_and_notify(cx);
-                        sw.focus_after_shortcut_edit(&id, window, cx);
-                    }),
-                )
-                .description(entry.label().to_owned()),
-            );
-        }
-        right = right.child(self.shortcut_key_controls(entry, theme, cx));
-        if let Some((hint, explanation)) = server_note {
+            self.secondary_button(
+                SharedString::from(format!("sc-reset-{}", entry.id)),
+                "Reset",
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx,
+                cx.listener(move |sw, _, window, cx| {
+                    if let Some(e) = sw.data.shortcuts.iter_mut().find(|e| e.id == id) {
+                        e.custom_keys = None;
+                    }
+                    sw.recording_shortcut = None;
+                    sw.save_and_notify(cx);
+                    sw.focus_after_shortcut_edit(&id, window, cx);
+                }),
+            )
+            .description(entry.label().to_owned())
+        });
+        let right = self.shortcut_key_controls(entry, reset, theme, cx);
+        let note = if let Some((hint, explanation)) = server_note {
             let text = format!("{hint} {explanation}");
             self.search_summary(&mark, &text);
-            let note = div().flex().flex_col().gap(px(2.0)).children(subtitle).child(
-                div()
-                    .id("server-binding")
-                    .role(accesskit::Role::Label)
-                    .aria_value(text)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(crate::keycaps::keycaps(&hint, color(theme.muted)))
-                    .child(explanation),
-            );
-            return self.marked(&mark, kit::row_with_note(entry.label(), note, right, theme), theme).into_any_element();
-        }
-        self.row_with_search_mark(&mark, entry.label(), subtitle.as_deref(), right, theme).into_any_element()
+            Some(
+                div().flex().flex_col().gap(px(2.0)).children(subtitle).child(
+                    div()
+                        .id("server-binding")
+                        .role(accesskit::Role::Label)
+                        .aria_value(text)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(crate::keycaps::keycaps(&hint, color(theme.muted)))
+                        .child(explanation),
+                ),
+            )
+        } else {
+            subtitle.map(|text| {
+                self.search_summary(&mark, &text);
+                div().child(text)
+            })
+        };
+        self.marked(&mark, kit::shortcut_row(entry.label(), note, right, theme), theme).into_any_element()
     }
 
     /// A row naming one value of its action's argument, indented under it:
@@ -695,7 +698,7 @@ impl SettingsWindow {
         let argument = crate::commands::shortcut_argument(&entry.id).unwrap_or("value");
         let label =
             if filtered { format!("{} · {argument}: {value}", entry.label()) } else { format!("{argument}: {value}") };
-        let right = self.shortcut_key_controls(entry, theme, cx);
+        let right = self.shortcut_key_controls(entry, None, theme, cx);
         self.marked(
             &super::search::shortcut_mark(entry),
             div()
@@ -704,12 +707,13 @@ impl SettingsWindow {
                 .pr(px(14.0))
                 .py(px(6.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap_x(px(12.0))
+                .gap_y(px(4.0))
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
@@ -736,10 +740,12 @@ impl SettingsWindow {
     fn shortcut_key_controls(
         &self,
         entry: &crate::settings::ShortcutEntry,
+        reset: Option<crate::a11y::Control>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut right = div().flex().items_center().gap(px(4.0));
+        // Keep Reset, each complete chord and Add Key in one wrapping flow.
+        let mut right = div().max_w_full().min_w_0().flex().flex_wrap().items_center().gap(px(4.0)).children(reset);
         let record_id = shortcut_record_id(&entry.id);
         let record_focus = self.primary_focus(&super::search::shortcut_mark(entry), record_id.clone(), cx);
         if self.recording_shortcut.as_deref() == Some(entry.id.as_str()) {
@@ -760,9 +766,6 @@ impl SettingsWindow {
         // Duplicate spellings in saved settings do not share an element ID.
         let mut occurrences = HashMap::new();
         for (index, keys) in entry.effective_keys().into_iter().enumerate() {
-            if index != 0 {
-                right = right.child(div().text_color(color(theme.muted)).child("·"));
-            }
             let ordinal = occurrences.entry(keys).and_modify(|n| *n += 1).or_insert(0);
             let id = entry.id.clone();
             let key = keys.to_owned();
@@ -785,8 +788,16 @@ impl SettingsWindow {
                     sw.focus_after_shortcut_edit(&id, window, cx);
                 }));
             right = right.child(
-                self.secondary_control(crate::a11y::Control::new(remove, true), cx)
-                    .description(entry.label().to_owned()),
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(4.0))
+                    .when(index != 0, |d| d.child(div().text_color(color(theme.muted)).child("·")))
+                    .child(
+                        self.secondary_control(crate::a11y::Control::new(remove, true), cx)
+                            .description(entry.label().to_owned()),
+                    ),
             );
         }
         let id = entry.id.clone();
