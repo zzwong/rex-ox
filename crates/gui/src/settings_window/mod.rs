@@ -764,7 +764,12 @@ impl SettingsWindow {
                 cx.stop_propagation();
                 return;
             };
-            match crate::keybind::record(&mut self.data.shortcuts, &id, &chord) {
+            match crate::keybind::record_for_install(
+                &mut self.data.shortcuts,
+                &self.data.unavailable_shortcuts,
+                &id,
+                &chord,
+            ) {
                 Ok(()) => {
                     self.recording_shortcut = None;
                     self.save_and_notify(cx);

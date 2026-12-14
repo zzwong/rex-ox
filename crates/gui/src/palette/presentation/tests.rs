@@ -191,6 +191,40 @@ fn change_keybinding_exposes_the_selected_chord() {
 }
 
 #[::core::prelude::v1::test]
+fn package_palette_refuses_shared_tarball_shortcuts() {
+    crate::workspace::tests::with_test_clipboard_workspace_configured(
+        module_path!(),
+        "package_palette_refuses_shared_tarball_shortcuts",
+        |child, _| {
+            child.env("FLATPAK_ID", "invalid.example.LabAlpha");
+        },
+        |workspace, app| {
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.settings =
+                            crate::settings::Settings::parse(r#"{"shortcuts":{"client.update.install":"Alt+F9"}}"#);
+                        ws.open_palette(Mode::Commands, window, cx);
+                        ws.push_page(
+                            Mode::Keybinding { id: "client.about", title: crate::ABOUT_REX_OX.into() },
+                            window,
+                            cx,
+                        );
+                        ws.palette_shortcut_key(&gpui_kit::Keystroke::parse("alt-f9").unwrap(), window, cx);
+                        let warning = ws.palette.as_ref().unwrap().key_error.as_ref().unwrap();
+                        assert_eq!(
+                            warning.as_ref(),
+                            "Alt+F9 is saved for Install Update and Relaunch on tarball installs."
+                        );
+                        assert!(ws.keys.hint(&crate::workspace::Command::About).is_none());
+                    })
+                    .unwrap();
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn keybinding_conflict_paints_caps_and_exports_the_sentence() {
     crate::workspace::tests::with_test_native_input_workspace(
         module_path!(),

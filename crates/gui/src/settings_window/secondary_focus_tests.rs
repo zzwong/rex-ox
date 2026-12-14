@@ -342,6 +342,54 @@ fn package_settings_skip_relaunch_shortcuts_without_erasing_them() {
 }
 
 #[::core::prelude::v1::test]
+fn package_settings_refuse_shared_tarball_shortcuts() {
+    use serde_json::json;
+
+    let saved = json!({
+        "client.update.install": "Alt+F9",
+        "client.update.accept_when_idle": ["Alt+F10"]
+    });
+    crate::workspace::tests::with_test_clipboard_workspace_configured(
+        module_path!(),
+        "package_settings_refuse_shared_tarball_shortcuts",
+        |child, home| {
+            child.env("FLATPAK_ID", "invalid.example.LabAlpha");
+            let dir = home.join("config/rex-gui");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), json!({"shortcuts": saved}).to_string()).unwrap();
+        },
+        |_, app| {
+            app.update(|cx| {
+                let settings = open_at(Page::Section(Section::Shortcuts), Settings::load(), cx);
+                settings
+                    .update(cx, |sw, window, _| {
+                        window.activate_window();
+                        sw.recording_shortcut = Some("client.about".into());
+                    })
+                    .unwrap();
+                draw(&settings, cx);
+                for (key, warning) in [
+                    ("alt-f9", "Alt+F9 is saved for Install Update and Relaunch on tarball installs."),
+                    ("alt-f10", "Alt+F10 is saved for Relaunch when Idle on tarball installs."),
+                ] {
+                    press_key(&settings, key, cx);
+                    let sw = settings.read(cx).unwrap();
+                    assert_eq!(sw.recording_shortcut.as_deref(), Some("client.about"));
+                    assert_eq!(sw.toast.as_ref().unwrap().0.as_ref(), warning);
+                }
+                press_key(&settings, "alt-f11", cx);
+                assert!(settings.read(cx).unwrap().recording_shortcut.is_none());
+                let bytes = std::fs::read(Settings::settings_path().unwrap()).unwrap();
+                let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let mut expected = saved.clone();
+                expected["client.about"] = json!("Alt+F11");
+                assert_eq!(disk["shortcuts"], expected);
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn updates_opens_and_reuses_about_from_the_keyboard() {
     crate::workspace::tests::with_test_clipboard_workspace(
         module_path!(),

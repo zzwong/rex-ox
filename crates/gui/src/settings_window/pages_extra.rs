@@ -394,8 +394,12 @@ impl SettingsWindow {
             return col.child(self.shortcut_lookup(&chord, theme, cx)).into_any_element();
         }
 
-        let clashes = crate::keybind::conflicts(&self.data.shortcuts);
+        let unavailable = &self.data.unavailable_shortcuts;
+        let clashes = crate::keybind::conflicts(self.data.shortcuts.iter().chain(unavailable));
         let label_of = |id: &str| -> String {
+            if let Some(other) = unavailable.iter().find(|e| e.id == id) {
+                return format!("{} on tarball installs", other.label());
+            }
             self.data.shortcuts.iter().find(|e| e.id == id).map_or_else(|| id.to_owned(), |e| e.label().to_owned())
         };
         let mut groups: Vec<&'static str> = Vec::new();
