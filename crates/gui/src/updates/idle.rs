@@ -15,7 +15,7 @@ use crate::workspace::Workspace;
 use gpui_kit::*;
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -97,8 +97,31 @@ impl Ticket {
     }
 }
 
+// Only the nonblocking packet send holds this lock. A reveal can revoke a
+// vote while the writer waits for settings or rechecks the release listing.
+#[derive(Clone, Default)]
+pub(super) struct Vote(Arc<Mutex<bool>>);
+
+impl Vote {
+    pub(super) fn send(&self, send: impl FnOnce()) -> bool {
+        let Ok(revoked) = self.0.lock() else { return false };
+        if *revoked {
+            return false;
+        }
+        send();
+        true
+    }
+}
+
+pub(super) fn watch_vote(cx: &mut App) -> Vote {
+    let vote = Vote::default();
+    cx.global_mut::<Idle>().clock.vote = Some(vote.clone());
+    vote
+}
+
 #[derive(Default)]
 struct Clock {
+    vote: Option<Vote>,
     since: Option<Instant>,
     last: Option<Instant>,
     suspended: Option<Duration>,
@@ -107,6 +130,9 @@ struct Clock {
 
 impl Clock {
     fn reset(&mut self) {
+        if let Some(vote) = self.vote.take() {
+            *vote.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        }
         self.since = None;
         self.epoch += 1;
     }

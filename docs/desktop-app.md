@@ -187,8 +187,12 @@ Idle**. Running terminal clients and sessions keep going.
 
 Choose **Later** in the notice or **Cancel** in **About Rex Ox** to skip
 automatic installation of that version. You can still install it manually.
-Rex Ox waits for a current release check. If you roll back an update the
-app installed, even with the saved installer, Rex Ox skips that version.
+If Rex Ox can't save your choice in the usual folder, it warns you and
+tries to save a backup. If no location is writable, turn off automatic
+installation before you reopen Rex Ox.
+
+Rex Ox waits for a current release check. **Use previous version** and
+the saved installer's offline `--rollback` skip the version you left.
 A newer release can still install.
 
 Turning off checks, downloads or automatic installation cancels the wait.
@@ -197,6 +201,11 @@ If the installer already has permission to switch, turning off the setting
 cancels a pending restart but does not undo the switch. A separate
 **Relaunch when Idle** request keeps its own permission. Rex Ox does not
 start updates after you quit.
+
+If you open an older version that supports downloads but not automatic
+installation, it can show downloads as off while the two choices are
+linked. Turning downloads back on there only enables downloads. To resume
+automatic installation, turn it on again in a version that supports it.
 
 **Copy update command** is available only for:
 

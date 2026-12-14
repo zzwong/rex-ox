@@ -789,6 +789,41 @@ class InstallTests(unittest.TestCase):
         self.run_installer()
         self.assertFalse(marker.exists(), 'repair or upgrade enabled downloads')
 
+    def test_uninstall_retires_owned_rollback_markers_for_a_clean_reinstall(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        self.run_installer()
+        directory = self.data / '.rex-ox-update-v1'
+        locks = [directory / name for name in ('entry.lock', 'presence.lock')]
+        for lock in locks:
+            lock.touch(mode=0o600)
+        inodes = [lock.stat().st_ino for lock in locks]
+        self.run_installer('--update', tag=NEW_TAG)
+        self.run_installer('--rollback', tag=None)
+        # Include a marker written by the desktop independently of this installer.
+        marker = directory / 'rolled-back-9.0.3.json'
+        marker.write_text('"9.0.3"')
+        marker.chmod(0o600)
+        self.run_installer('--update', tag=NEW_TAG)
+        self.run_installer('--uninstall', tag=None)
+        self.assertCountEqual(directory.iterdir(), locks)
+        self.run_installer()
+        self.assertTrue((directory / 'fresh.json').is_file())
+        self.assertEqual([lock.stat().st_ino for lock in locks], inodes)
+
+        for name, body in [('rolled-back-9.0.4.json', '"9.0.3"'), ('rolled-back-09.0.4.json', '"09.0.4"'),
+                           ('source-release.12345678.json', 'Lab Alpha')]:
+            other = directory / name
+            other.write_text(body)
+            other.chmod(0o600)
+        link = directory / 'rolled-back-9.0.3.json'
+        link.symlink_to(directory / 'rolled-back-9.0.4.json')
+        self.run_installer('--uninstall', tag=None)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.read_text(), '"9.0.3"')
+        self.assertTrue((directory / 'rolled-back-09.0.4.json').exists())
+        self.assertTrue(other.exists())
+
     def test_clean_reinstall_keeps_restart_locks_and_restores_the_download_default(self):
         self.publish()
         self.run_installer()

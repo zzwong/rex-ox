@@ -390,8 +390,22 @@ pub(super) fn skip(version: &str, cx: &mut App) {
 impl Notice {
     fn skip(&mut self, version: &str, cx: &mut Context<Self>) {
         self.dismissed_here.insert(version.to_owned());
-        if let Err(error) = dismiss(version) {
-            eprintln!("rex-gui: could not save the dismissed update: {error}");
+        if dismiss(version).is_err() {
+            let saved = backup_paths(version).is_some_and(|paths| paths.iter().any(|path| save_marker(path).is_ok()))
+                || self.target.as_ref().is_some_and(|copy| {
+                    super::transaction::Journal::open(&copy.data).and_then(|j| j.record_skip(version)).is_ok()
+                });
+            let message = if saved {
+                format!(
+                    "Couldn't save Later in the usual folder. Rex Ox saved a backup and will skip version {version}."
+                )
+            } else {
+                format!(
+                    "Couldn't save Later. Version {version} is skipped for this run. Turn off automatic installation before reopening Rex Ox."
+                )
+            };
+            // The notice owner may be handling the click right now.
+            cx.defer(move |cx| writer::tell_a_workspace(message, true, cx));
         }
         if self.offer.take_if(|offer| offer.release.version == version).is_some() {
             self.restore_focus(cx);
@@ -539,18 +553,35 @@ fn dismissal_path(offered: &str) -> Option<PathBuf> {
     Some(last_session::state_dir()?.join("dismissed-updates").join(offered))
 }
 
+// The dismissal directory can be read-only even when its parent is
+// writable. The settings profile is independent of a read-only state root.
+fn backup_paths(offered: &str) -> Option<[PathBuf; 2]> {
+    version(offered)?;
+    let marker = format!("skipped-update-{offered}");
+    Some([last_session::state_dir()?.join(&marker), Settings::settings_path()?.with_file_name(marker)])
+}
+
 pub(super) fn dismissed(offered: &str) -> bool {
     // Only absence is permission. An unreadable marker must not undo Later.
-    !dismissal_path(offered)
-        .is_some_and(|path| path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound))
+    let absent = |path: PathBuf| path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    !dismissal_path(offered).is_some_and(absent)
+        || !backup_paths(offered).is_some_and(|paths| paths.into_iter().all(absent))
 }
 
 pub(super) fn dismiss(offered: &str) -> io::Result<()> {
     let path = dismissal_path(offered).ok_or_else(|| io::Error::other("could not locate the update state file"))?;
-    fs::create_dir_all(path.parent().unwrap())?;
+    save_marker(&path)
+}
+
+fn save_marker(path: &std::path::Path) -> io::Result<()> {
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
     // A marker per version lets two processes dismiss releases without overwriting each other.
     match fs::File::create_new(path) {
-        Ok(_) => Ok(()),
+        Ok(file) => {
+            file.sync_all()?;
+            fs::File::open(dir)?.sync_all()
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }

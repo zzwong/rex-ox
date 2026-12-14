@@ -86,6 +86,20 @@ struct Record {
 }
 
 impl Record {
+    // Older rollback scripts consume .previous and prune the outgoing
+    // release, but leave its version receipt behind. A vetoed proposal
+    // names that release as its base, not its target.
+    fn retired_source(&self, selected: &Selection) -> Option<&str> {
+        if selected.previous.is_some() {
+            return None;
+        }
+        match self.phase {
+            Phase::Unchanged if self.previous.as_ref() == Some(&selected.name) => Some(&self.base),
+            Phase::Proposed if selected.name == self.base && selected.identity == self.identity => Some(&self.target),
+            _ => None,
+        }
+    }
+
     fn superseded(&self, selected: &Selection, store: &Path) -> bool {
         if self.phase == Phase::Proposed || selected.name == self.base {
             return false;
@@ -154,10 +168,13 @@ impl Journal {
             // The next proposal replaces transaction.json. Keep a confirmed
             // rollback even if that proposal is vetoed or itself rolled back.
             if record.phase == Phase::RolledBack || reconciled == Some(Phase::RolledBack) {
-                let marker = format!("rolled-back-{}.json", record.version);
-                if self.0.read::<String>(&marker)?.is_none() {
-                    self.0.save(&marker, &record.version)?;
-                }
+                self.record_rollback(&record.version)?;
+            } else if let Some(source) = record.retired_source(&selection)
+                && missing(&store.join(source))
+                && let Some(number) = self.0.read::<String>(&format!("source-{source}.json"))?
+            {
+                // This evidence can veto a retry, never resolve an unknown switch.
+                self.record_rollback(&number)?;
             }
             match reconciled {
                 Some(phase) if phase != record.phase => {
@@ -175,9 +192,27 @@ impl Journal {
         Ok(selection)
     }
 
+    pub fn record_rollback(&self, outgoing: &str) -> io::Result<()> {
+        self.suppress("rolled-back", outgoing)
+    }
+
+    pub fn record_skip(&self, offered: &str) -> io::Result<()> {
+        self.suppress("skipped", offered)
+    }
+
+    fn suppress(&self, reason: &str, number: &str) -> io::Result<()> {
+        version(number).ok_or(io::ErrorKind::InvalidData)?;
+        let marker = format!("{reason}-{number}.json");
+        if self.0.read::<String>(&marker)?.is_none() {
+            self.0.save(&marker, &number)?;
+        }
+        Ok(())
+    }
+
     pub fn suppressed(&self, offered: &str) -> io::Result<bool> {
         version(offered).ok_or(io::ErrorKind::InvalidData)?;
         Ok(self.0.read::<String>(&format!("rolled-back-{offered}.json"))?.is_some()
+            || self.0.read::<String>(&format!("skipped-{offered}.json"))?.is_some()
             || self.failed()?.is_some_and(|pair| pair.version == offered))
     }
 

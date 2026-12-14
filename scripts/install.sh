@@ -770,6 +770,39 @@ mark_fresh_install() (
     printf '{"schema":1,"identity":"%s"}\n' "$identity" > "$dir/fresh.json"
 )
 
+# Keep the verified version with the selector name, independent of the GUI's
+# next proposal. Offline recovery must not execute a broken outgoing client.
+remember_rollback_source() (
+    dir=$data/.rex-ox-update-v1
+    if ! exists "$dir"; then mkdir -m700 -- "$dir" || exit 1; fi
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 1
+    umask 077
+    set -C
+    if exists "$dir/source-$selected.json"; then exit 1; fi
+    printf '"%s"' "$version" > "$dir/source-$selected.json" || exit 1
+    if [ "$mode" = apply ]; then sync -- "$dir/source-$selected.json" "$dir"; fi
+)
+
+rollback_source() (
+    private_record "$1" 600 || exit 1
+    value=$(head -n 1 -- "$1") || exit 1
+    number=${value#\"}
+    number=${number%\"}
+    valid_version "$number" && [ "$value" = "\"$number\"" ] || exit 1
+    [ "$(stat -c %s -- "$1")" = "${#value}" ] || exit 1
+    printf '%s\n' "$number"
+)
+
+suppress_outgoing() (
+    dir=$data/.rex-ox-update-v1
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 1
+    source=$dir/source-$old.json
+    number=$(rollback_source "$source") || exit 1
+    # Publish before consuming the selector. While it is still selected the
+    # same version cannot be a newer update, even if the switch is interrupted.
+    mv -Tn -- "$source" "$dir/rolled-back-$number.json" || exit 1
+)
+
 install_tarball() {
     expected_selection=$owned/$old/$legacy_version/$legacy_view/$legacy_object
     if [ "$mode" != apply ]; then lock_tarball_roots create; fi
@@ -842,6 +875,12 @@ install_tarball() {
             fi
         done
     fi
+    if [ -n "$previous" ]; then
+        if ! remember_rollback_source; then
+            [ "$mode" != apply ] || die 'Could not record the version for offline rollback. Nothing was switched.'
+            say 'Could not record the version for offline rollback.'
+        fi
+    fi
     switch_tarball "$selected"
     staged=''
     prune_releases "$selected" "$previous"
@@ -862,6 +901,7 @@ rollback_tarball() {
     if [ -n "$base" ]; then check_roots; fi
     # Rollback consumes the saved release even if unused directories cannot be removed.
     rm -f -- "$store/$previous/.previous" || die 'Could not clear the saved rollback record. Nothing was switched.'
+    suppress_outgoing || say 'Could not record the version being rolled back.'
     switch_tarball "$previous"
     prune_releases "$previous"
     say "Rolled back to Rex Ox $(reported_version "$output")."
@@ -1013,6 +1053,22 @@ retire_update_record() (
         . == [{schema:1, identity:$identity}]' "$file" >/dev/null 2>&1; then
         rm -- "$file"
     fi
+    for file in "$dir"/rolled-back-*.json "$dir"/skipped-*.json; do
+        case ${file##*/} in
+            rolled-back-*) number=${file##*/rolled-back-} ;;
+            skipped-*) number=${file##*/skipped-} ;;
+        esac
+        number=${number%.json}
+        valid_version "$number" && private_record "$file" 600 &&
+            printf '"%s"' "$number" | cmp -s -- - "$file" || continue
+        rm -- "$file"
+    done
+    for file in "$dir"/source-release.*.json; do
+        name=${file##*/source-}
+        release_name "${name%.json}" && number=$(rollback_source "$file") &&
+            printf '"%s"' "$number" | cmp -s -- - "$file" || continue
+        rm -- "$file"
+    done
     file=$dir/failed-launch.json
     if private_record "$file" 600 && jq -es '
         def release: keys == ["identity", "name", "version"] and

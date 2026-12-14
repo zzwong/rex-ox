@@ -474,6 +474,40 @@ fn automatic_install_opt_out_wins_in_either_save_order() {
 }
 
 #[test]
+fn older_download_writer_cannot_restore_install_consent() {
+    for explicit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        if explicit {
+            fs::write(&path, r#"{"download_updates_automatically":true}"#).unwrap();
+        }
+        let base = Settings::load_from_path(&path);
+        let opted_in = Settings { install_updates_automatically: true, ..base.clone() };
+        let saved = opted_in.save_changes_to_path(&base, &path).unwrap();
+        assert!(saved.install_updates_automatically);
+        assert_eq!(saved.download_updates_automatically, base.download_updates_automatically);
+        assert!(opted_in.save_changes_to_path(&base, &path).unwrap().install_updates_automatically);
+        // The older writer preserves install_updates_automatically verbatim.
+        for enabled in [false, true] {
+            let mut root = raw_settings(&path);
+            assert_eq!(root["install_updates_automatically"], true);
+            root["download_updates_automatically"] = json!(enabled);
+            fs::write(&path, root.to_string()).unwrap();
+        }
+        let returned = Settings::load_from_path(&path);
+        assert_eq!(returned.download_updates_automatically, Some(true));
+        assert!(!returned.install_updates_automatically);
+        let again = Settings { install_updates_automatically: true, ..returned.clone() };
+        let saved = again.save_changes_to_path(&returned, &path).unwrap();
+        assert!(saved.install_updates_automatically);
+        let off = returned.save_changes_to_path(&saved, &path).unwrap();
+        assert_eq!(off.download_updates_automatically, Some(true));
+        assert!(!off.install_updates_automatically);
+        assert_eq!(raw_settings(&path)["download_updates_automatically"], true);
+    }
+}
+
+#[test]
 fn download_delta_merges_reset_and_parent_opt_out_under_the_same_lock() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");

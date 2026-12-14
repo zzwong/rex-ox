@@ -160,16 +160,20 @@ fn update(
     };
     let mut vetoed = false;
     let mut denied = None;
-    let result = run.run(|packet| {
+    let result = run.run(|packet, channel| {
         if superseded(offered) {
             vetoed = true;
             return Err(io::ErrorKind::InvalidData.into());
         }
         let vote = journal.vote(packet, before, &candidate)?;
-        let mut permission = None;
+        let send = || {
+            let _ = channel.send(vote.as_bytes());
+        };
         if let Some(commit) = &mut commit {
             let target = packet.rsplit_once(' ').ok_or(io::ErrorKind::InvalidData)?.1;
-            permission = commit.authorize(tarball, target, offered).map_err(|reason| {
+            // Hold settings.lock until the UI vote and the nonblocking send
+            // have been serialized against any new restart blocker.
+            let _permission = commit.authorize(tarball, target, offered).map_err(|reason| {
                 denied = Some(reason);
                 io::ErrorKind::PermissionDenied
             })?;
@@ -178,9 +182,15 @@ fn update(
                 vetoed = true;
                 return Err(io::ErrorKind::InvalidData.into());
             }
+            commit.send(send).map_err(|reason| {
+                denied = Some(reason);
+                io::ErrorKind::PermissionDenied
+            })?;
+        } else {
+            send();
         }
         report(Phase::Installing);
-        Ok((vote, permission))
+        Ok(())
     });
     if let Some(reason) = denied {
         return Err(reason);
@@ -269,6 +279,11 @@ fn change(
     };
     if !switched {
         return Err(Ended::Unknown);
+    }
+    // A previous installer may have left neither a GUI proposal nor a
+    // version receipt. The verified pair still identifies what we removed.
+    if offered.is_none() {
+        journal.record_rollback(&before.version).map_err(|_| Ended::Unknown)?;
     }
     if let Ok(cache) = Cache::open(tarball) {
         let _ = cache.clear();

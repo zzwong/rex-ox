@@ -269,9 +269,10 @@ def handoff(lab, display, case, feed, tools, assets, first):
     bounds.wait_for('about-cancel-idle', timeout=30)
     wait_for(lambda: list((lab.dir / 'cache').rglob('receipt.json')), 'saved download', 40)
     feed.finish()
-    (tools / 'curl').unlink()
-    if automatic:
-        feed.disconnect()
+    if case != 'auto-failed':
+        (tools / 'curl').unlink()
+        if automatic:
+            feed.disconnect()
     time.sleep(1)
     if case == 'idle-quit':
         click(display, about, bounds, 'about-cancel-idle')
@@ -335,9 +336,17 @@ def handoff(lab, display, case, feed, tools, assets, first):
     if case == 'idle-races':
         require((lab.home / 'after').read_text().splitlines() == ['switch'], 'repeated switch')
     if case == 'auto-failed':
-        time.sleep(46)
+        # Keep both the listing and the download helper live. Any asset request
+        # after fallback must fail the feed's request-order assertion.
+        feed.expect(UPDATE, {}, listing=True)
+        make_check_due(lab)
+        require(feed.listed.wait(45), 'missing check for the failed release')
+        time.sleep(16)
+        feed.finish()
         require(list(clients(lab, child)) == [pid] and len((lab.home / 'attempts').read_text().splitlines()) == 1,
                 'failed update repeated')
+        require(selected(lab.env(PATH=tools), BASE) == first, 'failed update switched again')
+        print(json.dumps(dict(reoffered=UPDATE, repeated=False)), flush=True)
     reveal(display, ids[0])
     if case == 'auto-about':
         bounds = BoundsFile(lab.dir / 'bounds.jsonl')
@@ -358,6 +367,11 @@ def handoff(lab, display, case, feed, tools, assets, first):
             after_rollback(lab, display, gui, tools, next_feed, first)
 
 
+def make_check_due(lab):
+    for name in ('last-release-check', 'release-check.json'):
+        (lab.dir / 'state/rex-gui' / name).unlink(missing_ok=True)
+
+
 def after_rollback(lab, display, gui, tools, feed, first):
     # Keep the old listing and watch for even an attempted second transfer.
     lab.stop('gui')
@@ -373,9 +387,7 @@ def after_rollback(lab, display, gui, tools, feed, first):
     display.run(['sleep:0.5', 'ctrl+shift+q'])
     wait_for(lambda: not Path(f'/proc/{original}/exe').exists(), 'normal quit', 10)
     lab.stop('gui')
-    # Make the next scheduled check due without waiting four hours.
-    for name in ('last-release-check', 'release-check.json'):
-        (lab.dir / 'state/rex-gui' / name).unlink(missing_ok=True)
+    make_check_due(lab)
     feed.expect(NEWER, publish(lab.dir, NEWER, os.uname().machine, Path('/fixture') / NEWER), listing=True)
     gui_start(lab, str(gui), None, False, None, True, 'off', gui_path=tools)
     original = lab.load()['procs']['gui']['pid']

@@ -60,7 +60,7 @@ fn automatic_install_final_vote_checks_saved_policy_and_fresh_undismissed_listin
                         &path,
                         serde_json::json!({
                             "check_for_updates_automatically": checks,
-                            "download_updates_automatically": downloads,
+                            "download_updates_automatically": if downloads && install { serde_json::json!("download-and-install") } else { serde_json::json!(downloads) },
                             "install_updates_automatically": install
                         })
                         .to_string(),
@@ -97,6 +97,62 @@ fn automatic_install_final_vote_checks_saved_policy_and_fresh_undismissed_listin
         assert!(vote().is_ok());
         notice::dismiss(version).unwrap();
         assert!(vote().is_err());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn reveal_during_settings_contention_revokes_the_permission_packet() {
+    use crate::{
+        settings::{Settings, lock_sibling},
+        updates::{latest, listing},
+    };
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::{fs, os::unix::net::UnixDatagram};
+    coordinator::tests::offline(|copy, _| {
+        let path = Settings::settings_path().unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"install_updates_automatically":true}"#).unwrap();
+        let release = listing::Release {
+            version: "9.0.2".into(),
+            url: "https://github.com/zzwong/rex-ox/releases/tag/v9.0.2".into(),
+        };
+        let state =
+            latest::State::default().record(&Ok(release), latest::millis(std::time::SystemTime::now()), Duration::ZERO);
+        latest::save(&crate::last_session::state_dir().unwrap(), &state).unwrap();
+        let mut app = TestAppContext::single();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        app.update(install);
+        let window = app.add_window(|w, cx| test_workspace_root_at(rt.handle(), "/lab/server.sock", w, cx));
+        app.simulate_window_visibility_change(window.into(), WindowVisibility::Hidden);
+        for reveal in [false, true] {
+            let lock = lock_sibling(&path, "busy").unwrap();
+            let events = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+            inotify::add_watch(&events, path.with_extension("lock"), WatchFlags::OPEN).unwrap();
+            let vote = app.update(watch_vote);
+            let copy = copy.clone();
+            let (sender, receiver) = UnixDatagram::pair().unwrap();
+            let worker = std::thread::spawn(move || {
+                let ticket = Ticket { generation: 1, epoch: 0, consent: Consent::Automatic };
+                let _permission = ticket.permission(&copy, "9.0.2").unwrap();
+                vote.send(|| {
+                    sender.send(b"commit-v1").unwrap();
+                })
+            });
+            // Wait for the writer's open, not a guess at how long the thread needs to start.
+            let until = Instant::now() + Duration::from_secs(2);
+            while rustix::io::read(&events, &mut [0u8; 128]).is_err() {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if reveal {
+                app.simulate_window_visibility_change(window.into(), WindowVisibility::Visible);
+                app.simulate_window_visibility_change(window.into(), WindowVisibility::Hidden);
+            }
+            drop(lock);
+            assert_eq!(worker.join().unwrap(), !reveal);
+            receiver.set_nonblocking(true).unwrap();
+            assert_eq!(receiver.recv(&mut [0; 16]).is_ok(), !reveal);
+        }
     });
 }
 
