@@ -132,7 +132,11 @@ fn veil_bands(body: Bounds<Pixels>, hole: Bounds<Pixels>) -> [Bounds<Pixels>; 4]
 
 impl SettingsWindow {
     pub fn search_hits(&self) -> Vec<Hit> {
-        search::results(&self.search_query, &self.data.shortcuts, self.search_filter)
+        let mut hits = search::results(&self.search_query, &self.data.shortcuts, self.search_filter);
+        if self.download_default.is_none() {
+            hits.retain(|hit| hit.mark != search::DOWNLOADS);
+        }
+        hits
     }
 
     pub fn searching(&self) -> bool {

@@ -87,6 +87,7 @@ struct ShortcutSource {
 
 pub struct SettingsWindow {
     pub data: Settings,
+    download_default: Option<bool>,
     saved_base: Settings,
     window_handle: WindowHandle<Self>,
     on_change: Option<SettingsChangeHook>,
@@ -534,7 +535,9 @@ impl SettingsWindow {
         })
         .detach();
         cx.observe_window_activation(window, |sw, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                Self::read_update_policy(cx);
+            } else {
                 sw.cancel_search_landing(cx);
             }
         })
@@ -552,7 +555,9 @@ impl SettingsWindow {
         let boot_family = data.font_family.clone().unwrap_or_else(|| FONT_FAMILY.to_owned());
         let weight_axis = model::cached_weight_axis(&boot_family).flatten();
         let faces = model::cached_faces(&boot_family).flatten();
+        Self::read_update_policy(cx);
         let mut sw = Self {
+            download_default: None,
             saved_base: data.clone(),
             data,
             window_handle: window.window_handle().downcast::<Self>().expect("Settings window"),
@@ -1074,7 +1079,7 @@ impl SettingsWindow {
             self.ssh_agent_custom = !self.data.ssh_agent_socket.trim().is_empty();
             self.check_ssh_agent(cx);
         }
-        crate::updates::notice::set_enabled(self.data.check_for_updates_automatically, cx);
+        crate::updates::notice::configure(&self.data, cx);
         if let Some(cb) = &self.on_change {
             cb(self.data.clone(), cx);
         }
@@ -1090,6 +1095,40 @@ impl SettingsWindow {
         });
         cx.notify();
         Ok(())
+    }
+
+    // The installer or a standalone Settings window can change either half
+    // of the default while this window is closed or in the background.
+    fn read_update_policy(cx: &mut Context<Self>) {
+        cx.spawn(async |this, cx| {
+            let (default, saved) = cx
+                .background_executor()
+                .spawn(async {
+                    let default = crate::updates::RunningCopy::download_default();
+                    (default, default.and_then(|_| Settings::read_committed().ok()))
+                })
+                .await;
+            let _ = this.update(cx, |sw, cx| {
+                sw.download_default = default;
+                if let Some(saved) = saved {
+                    sw.sync_update_policy(
+                        saved.check_for_updates_automatically,
+                        saved.download_updates_automatically,
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn sync_update_policy(&mut self, enabled: bool, downloads: Option<bool>, cx: &mut Context<Self>) {
+        for settings in [&mut self.saved_base, &mut self.data] {
+            settings.check_for_updates_automatically = enabled;
+            settings.download_updates_automatically = downloads;
+        }
+        cx.notify();
     }
 
     pub fn sync_from_workspace(&mut self, next: Settings, window: &mut Window, cx: &mut Context<Self>) {

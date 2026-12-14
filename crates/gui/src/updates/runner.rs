@@ -56,11 +56,15 @@ pub(super) struct Invocation<'a> {
 
 impl Invocation<'_> {
     pub fn run(&self, reply: impl FnMut(&str) -> io::Result<String>) -> Result<String, Ended> {
-        self.execute(BUNDLED, LIMIT, reply, None)
+        self.execute(BUNDLED, LIMIT, reply, None, None)
     }
 
-    pub fn download(&self, progress: &mut dyn FnMut(Phase)) -> Result<String, Ended> {
-        self.execute(BUNDLED, LIMIT, no_vote, Some(progress))
+    pub fn download(
+        &self,
+        progress: &mut dyn FnMut(Phase),
+        allowed: Option<&dyn Fn() -> bool>,
+    ) -> Result<String, Ended> {
+        self.execute(BUNDLED, LIMIT, no_vote, Some(progress), allowed)
     }
 
     fn execute(
@@ -69,6 +73,7 @@ impl Invocation<'_> {
         limit: Duration,
         mut reply: impl FnMut(&str) -> io::Result<String>,
         mut progress: Option<&mut dyn FnMut(Phase)>,
+        allowed: Option<&dyn Fn() -> bool>,
     ) -> Result<String, Ended> {
         // Observe only this prepare's scratch, never other installers' files.
         // Its size is a progress hint, not part of the verification protocol.
@@ -79,11 +84,27 @@ impl Invocation<'_> {
             .map_err(|_| Ended::Unstarted)?;
         let (mut child, channel, output) = self.start(script, scratch.as_ref()).map_err(|_| Ended::Unstarted)?;
         let mut sampled = Instant::now();
+        let mut checked = sampled;
         let mut received = 0;
         let deadline = Instant::now() + limit;
         let mut packet = None;
         loop {
             let status = child.try_wait().map_err(|_| Ended::Unknown)?;
+            if status.is_none()
+                && checked.elapsed() >= Duration::from_millis(500)
+                && let Some(allowed) = allowed
+            {
+                checked = Instant::now();
+                if !allowed() {
+                    // Only a background prepare has a cancellation gate. Its private
+                    // group includes the active transfer; the leader is still unreaped.
+                    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+                    }
+                    let _ = child.wait();
+                    return Err(Ended::Refused(None));
+                }
+            }
             if Instant::now() >= deadline {
                 // The child retains the locks. Never send a late vote, kill a
                 // committed switch or infer its result from a missed deadline.
@@ -107,6 +128,13 @@ impl Invocation<'_> {
             let mut buf = [0; 512];
             if let Ok(n @ 1..) = channel.recv(&mut buf) {
                 let line = std::str::from_utf8(&buf[..n]).ok().and_then(|s| s.strip_suffix('\n'));
+                if line == Some("request-v1")
+                    && packet.is_none()
+                    && let Some(allowed) = allowed
+                {
+                    let _ = channel.send(if allowed() { b"y" } else { b"n" });
+                    continue;
+                }
                 let response = line
                     .filter(|s| packet.is_none() && n < buf.len() && !s.contains('\n'))
                     .ok_or(io::ErrorKind::InvalidData.into())

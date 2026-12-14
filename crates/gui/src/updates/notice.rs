@@ -1,17 +1,19 @@
 //! A release notice that never changes the installed copy itself.
 
-use std::{collections::HashSet, fs, io, path::PathBuf, time::Duration};
+use std::{collections::HashSet, fs, io, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{prelude::*, *};
 use tokio::{runtime::Handle, task::AbortHandle};
 
 use super::{
+    Candidate, background,
     install::{NoticeMethod, UPDATE_COMMAND, version},
     listing::Release,
     writer,
 };
 use crate::{
     last_session, links,
+    settings::Settings,
     workspace::{workspace_windows, write_explicit_clipboard},
 };
 
@@ -27,6 +29,9 @@ impl Global for Controller {}
 struct Notice {
     runtime: Handle,
     enabled: bool,
+    downloads: Option<bool>,
+    downloading: Option<String>,
+    ready: Option<Candidate>,
     timer: Option<Task<()>>,
     check: Option<CheckTask>,
     offer: Option<Available>,
@@ -38,6 +43,8 @@ struct Notice {
 }
 
 struct CheckTask {
+    // A blocking prepare cannot be aborted by dropping a Tokio handle.
+    _lifetime: Arc<()>,
     abort: AbortHandle,
     _delivery: Task<()>,
 }
@@ -81,8 +88,7 @@ impl Available {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     WhatsNew,
-    /// Opens About Rex Ox, which checks for the release again before it
-    /// offers to install it. The notice itself only ever read the listing.
+    /// Opens About Rex Ox. Only its separate Install button can switch releases.
     Install,
     Copy,
     Later,
@@ -121,10 +127,60 @@ fn controller(cx: &App) -> Option<Entity<Notice>> {
     cx.try_global::<Controller>().map(|global| global.0.clone())
 }
 
-pub(crate) fn install(enabled: bool, runtime: &Handle, cx: &mut App) {
+pub(crate) fn start(settings: &Settings, runtime: &Handle, cx: &mut App) {
+    install(false, runtime, cx);
+    configure(settings, cx);
+    if !settings.check_for_updates_automatically && settings.download_updates_automatically.is_none() {
+        runtime.spawn_blocking(background::discard_if_disabled);
+    }
+    // A standalone Settings process has no workspace to notify. Observe the
+    // committed policy even when checks are off, without polling the feed.
+    cx.spawn(async |cx| {
+        let mut last = None;
+        loop {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let (stamp, policy) = cx
+                .background_executor()
+                .spawn(async move {
+                    use std::os::unix::fs::MetadataExt;
+                    let stamp = Settings::settings_path()
+                        .and_then(|path| fs::metadata(path).ok())
+                        .map(|m| (m.ino(), m.ctime(), m.ctime_nsec()));
+                    let policy = (last != Some(stamp)).then(|| {
+                        Settings::read_committed()
+                            .map(|s| (s.check_for_updates_automatically, s.download_updates_automatically))
+                            .unwrap_or((false, Some(false)))
+                    });
+                    (stamp, policy)
+                })
+                .await;
+            last = Some(stamp);
+            if let Some((enabled, downloads)) = policy {
+                cx.update(|cx| {
+                    set_policy(enabled, downloads, cx);
+                    for window in
+                        cx.windows().into_iter().filter_map(|w| w.downcast::<crate::settings_window::SettingsWindow>())
+                    {
+                        let _ = window.update(cx, |sw, _, cx| sw.sync_update_policy(enabled, downloads, cx));
+                    }
+                });
+            }
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn configure(settings: &Settings, cx: &mut App) {
+    set_policy(settings.check_for_updates_automatically, settings.download_updates_automatically, cx);
+}
+
+fn install(enabled: bool, runtime: &Handle, cx: &mut App) {
     let notice = cx.new(|cx| Notice {
         runtime: runtime.clone(),
         enabled: false,
+        downloads: None,
+        downloading: None,
+        ready: None,
         timer: None,
         check: None,
         offer: None,
@@ -149,23 +205,56 @@ pub(crate) fn install(enabled: bool, runtime: &Handle, cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn set_enabled(enabled: bool, cx: &mut App) {
+fn set_enabled(enabled: bool, cx: &mut App) {
+    set_policy(enabled, None, cx);
+}
+
+fn set_policy(enabled: bool, downloads: Option<bool>, cx: &mut App) {
     let Some(notice) = controller(cx) else { return };
     notice.update(cx, |notice, cx| {
-        if notice.enabled == enabled {
+        if (notice.enabled, notice.downloads) == (enabled, downloads) {
             return;
         }
         notice.enabled = enabled;
+        notice.downloads = downloads;
+        notice.check = None;
+        notice.downloading = None;
+        notice.ready = None;
+        notice.timer = None;
+        notice.replace(None, cx);
+        if !enabled || downloads == Some(false) {
+            cx.defer(crate::about::downloads_disabled);
+            notice.runtime.spawn_blocking(background::discard_if_disabled);
+        }
         if enabled {
             notice.schedule(FIRST_CHECK, cx);
-        } else {
-            notice.timer = None;
-            notice.check = None;
-            if notice.offer.take().is_some() {
-                notice.restore_focus(cx);
-                cx.refresh_windows();
-            }
-            notice.owner = None;
+        }
+        cx.refresh_windows();
+    });
+}
+
+pub(crate) fn downloading(cx: &App) -> Option<String> {
+    controller(cx)?.read(cx).downloading.clone()
+}
+
+pub(crate) fn ready(cx: &App) -> Option<Candidate> {
+    controller(cx)?.read(cx).ready.clone()
+}
+
+pub(crate) fn forget_ready(cx: &mut App) {
+    if let Some(notice) = controller(cx) {
+        notice.update(cx, |notice, _| notice.ready = None);
+    }
+}
+
+pub(crate) fn observed(version: Option<&str>, cx: &mut App) {
+    let Some(notice) = controller(cx) else { return };
+    notice.update(cx, |notice, cx| {
+        if notice.ready.as_ref().is_some_and(|c| Some(c.version.as_str()) != version) {
+            notice.ready = None;
+        }
+        if notice.offer.as_ref().is_some_and(|o| Some(o.release.version.as_str()) != version) {
+            notice.replace(None, cx);
         }
     });
 }
@@ -184,10 +273,12 @@ pub(crate) fn card(window: AnyWindowHandle, cx: &App) -> Option<Card> {
     if notice_window(notice.owner, cx)?.window_id() != window.window_id() {
         return None;
     }
+    let ready = notice.ready.as_ref().is_some_and(|c| c.version == offer.release.version);
+    let status = if ready { "ready to install" } else { "available" };
     Some(Card {
-        message: format!("Rex Ox {} is available.", offer.release.version),
+        message: format!("Rex Ox {} is {status}.", offer.release.version),
         version: offer.release.version.clone(),
-        detail: offer.detail(),
+        detail: if ready { "Your sessions keep running." } else { offer.detail() },
         actions: offer.actions(),
         focus: notice.focus.clone(),
     })
@@ -229,7 +320,7 @@ pub(crate) fn dispatch(window: AnyWindowHandle, action: Action, version: &str, c
 }
 
 /// Takes the card for `version` down once About Rex Ox has its next step.
-/// No dismissal is saved, so the next daily check shows an offered release
+/// No dismissal is saved, so the next scheduled check shows an offered release
 /// again if it is still not installed.
 pub(crate) fn retire(version: &str, cx: &mut App) {
     let Some(notice) = controller(cx) else { return };
@@ -246,6 +337,7 @@ pub(crate) fn retire(version: &str, cx: &mut App) {
 pub(super) fn settled(installed: &str, cx: &mut App) {
     let Some(notice) = controller(cx) else { return };
     notice.update(cx, |notice, cx| {
+        notice.ready.take_if(|candidate| candidate.version == installed);
         if notice.offer.take_if(|offer| offer.release.version == installed).is_some() {
             notice.restore_focus(cx);
             notice.settle_owner(cx);
@@ -295,39 +387,79 @@ impl Notice {
         }));
     }
 
+    fn replace(&mut self, offer: Option<Available>, cx: &mut Context<Self>) {
+        let was_visible = self.offer.is_some();
+        self.offer = offer.filter(|offer| {
+            let version = &offer.release.version;
+            !(self.dismissed_here.contains(version) || dismissed(version))
+        });
+        if was_visible && self.offer.is_none() {
+            self.restore_focus(cx);
+        }
+        if was_visible || self.offer.is_some() {
+            self.settle_owner(cx);
+        }
+    }
+
     fn check(&mut self, cx: &mut Context<Self>) {
         #[cfg(test)]
         let fixture = self.fixture;
         let worker = self.runtime.spawn(async move {
             #[cfg(test)]
             if let Some(fixture) = fixture {
-                return poll::check_fixture(fixture).await;
+                return (poll::check_fixture(fixture).await, None);
             }
-            poll::check().await
+            let result = poll::check().await;
+            let target = if result.offer.as_ref().is_some_and(|offer| offer.method == NoticeMethod::InApp) {
+                tokio::task::spawn_blocking(background::target).await.unwrap_or_default()
+            } else {
+                None
+            };
+            (result, target)
         });
         let abort = worker.abort_handle();
+        let lifetime = Arc::new(());
+        let active = Arc::downgrade(&lifetime);
+        let runtime = self.runtime.clone();
         self.check = Some(CheckTask {
+            _lifetime: lifetime,
             abort,
             _delivery: cx.spawn(async move |this, cx| {
-                let result = worker.await.unwrap_or_default();
+                let (mut result, target) = worker.await.unwrap_or_default();
+                let mut ready = None;
+                if let (Some(copy), Some(offer)) = (target, &result.offer) {
+                    let version = offer.release.version.clone();
+                    let _ = this.update(cx, |notice, cx| {
+                        notice.downloading = Some(version.clone());
+                        notice.replace(None, cx);
+                        cx.refresh_windows();
+                    });
+                    let prepared = runtime
+                        .spawn_blocking(move || background::prepare(&copy, &version, || active.upgrade().is_none()))
+                        .await;
+                    match prepared {
+                        Ok(background::Result::Ready(candidate)) => ready = Some(candidate),
+                        Ok(background::Result::Busy) => {
+                            result.offer = None;
+                            result.next = Duration::from_secs(5);
+                        }
+                        // A failed listing save also invalidates permission. Don't
+                        // turn it into a five-second network retry loop.
+                        Ok(background::Result::Cancelled) => result.offer = None,
+                        _ => (),
+                    }
+                }
                 let _ = this.update(cx, |notice, cx| {
                     notice.check = None;
-                    if notice.enabled {
-                        if result.replace_offer {
-                            let was_visible = notice.offer.is_some();
-                            notice.offer = result.offer.filter(|offer| {
-                                let version = &offer.release.version;
-                                !(notice.dismissed_here.contains(version) || dismissed(version))
-                            });
-                            if was_visible && notice.offer.is_none() {
-                                notice.restore_focus(cx);
-                            }
-                            if was_visible || notice.offer.is_some() {
-                                notice.settle_owner(cx);
-                            }
-                        }
-                        notice.schedule(result.next, cx);
+                    notice.downloading = None;
+                    if result.replace_offer {
+                        notice.ready = ready;
+                        let version = result.offer.as_ref().map(|o| o.release.version.clone());
+                        notice.replace(result.offer, cx);
+                        cx.defer(move |cx| crate::about::listing_changed(version.as_deref(), cx));
+                        cx.refresh_windows();
                     }
+                    notice.schedule(result.next, cx);
                 });
             }),
         });
@@ -352,6 +484,12 @@ fn dismiss(offered: &str) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_ready(runtime: &Handle, cx: &mut App) {
+    install(false, runtime, cx);
+    controller(cx).unwrap().update(cx, |notice, _| notice.ready = Some(super::cache::tests::candidate()));
 }
 
 #[cfg(test)]

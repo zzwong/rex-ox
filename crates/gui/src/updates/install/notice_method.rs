@@ -166,7 +166,47 @@ fn tarball(exe: &Path, image: &Path, uid: u32) -> Option<RunningCopy> {
     })
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fresh {
+    schema: u8,
+    identity: String,
+}
+
 impl Tarball {
+    pub(in crate::updates) fn fresh(&self) -> bool {
+        use crate::updates::guard::Directory;
+        let Ok(dir) = Directory::open(&self.data.join(".rex-ox-update-v1"), true) else { return false };
+        let Ok(Some(marker)) = dir.read::<Fresh>("fresh.json") else { return false };
+        marker.schema == 1 && self.store_identity().is_ok_and(|id| id == marker.identity)
+    }
+
+    // Unlike a prepared download, the default follows this store across switches.
+    fn store_identity(&self) -> io::Result<String> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for root in [&self.bin, &self.data] {
+            hash.update(root.as_os_str().as_bytes());
+            hash.update(b"\n");
+        }
+        let store = self.data.join(STORE);
+        let record = store.join("bin-root");
+        let meta = fs::symlink_metadata(&record)?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.uid() != rustix::process::getuid().as_raw()
+            || meta.mode() & 0o022 != 0
+            || read_regular(&record, false) != Some([self.bin.as_os_str().as_bytes(), b"\n"].concat())
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        for path in [&self.bin, &self.data, &store, &record] {
+            let meta = fs::symlink_metadata(path)?;
+            hash.update(format!("{}:{}\n", meta.dev(), meta.ino()));
+        }
+        Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
     /// The one-line install whose store is under `data`, as it stands now.
     /// `release` names the selected release.
     pub(crate) fn at(data: &Path) -> Option<Self> {

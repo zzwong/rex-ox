@@ -32,6 +32,10 @@ download() {
     origin=$repo/releases/download/$tag/$1
     asset_url=$origin
     for _ in 1 2 3 4; do
+        if [ -n "$background" ]; then
+            # A Settings process can revoke permission between assets or redirects.
+            printf 'request-v1\n' >&4 && [ "$(head -c 1 <&4)" = y ] || die 'Background download cancelled.'
+        fi
         reply=$(request "$2" "$scratch/$1" "$asset_url") || {
             # curl exits 23 when it cannot write the file, usually because the disk is full.
             [ "$?" != 23 ] || die "Could not save $1 in $temp_base. Check that it has free space."
@@ -728,6 +732,40 @@ finish_adoption() {
     printf '%s\n' "$1"
 }
 
+fresh_identity() (
+    ids=$(stat -c '%d:%i' -- "$bin" "$data" "$1" "$1/bin-root") || exit 1
+    digest=$(printf '%s\n' "$bin" "$data" "$ids" | sha256sum) || exit 1
+    printf '%s\n' "${digest%% *}"
+)
+
+# A missing marker means checks only. Never let a preference write turn a
+# successful installation into a failure or replace an unrelated file.
+mark_fresh_install() (
+    dir=$data/.rex-ox-update-v1
+    if exists "$dir"; then
+        # Desktop restart locks outlive uninstall. Keep their inodes and
+        # treat any other record, including a prior default, as existing state.
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 0
+        exec 6< "$dir"
+        flock -n 6 || exit 0
+        extra=$(find -P "$dir" -mindepth 1 -maxdepth 1 ! -name entry.lock ! -name presence.lock -printf x -quit) || exit 1
+        [ -z "$extra" ] || exit 0
+        has_lock=''
+        for lock in "$dir/entry.lock" "$dir/presence.lock"; do
+            exists "$lock" || continue
+            private_record "$lock" 600 && [ ! -s "$lock" ] || exit 0
+            has_lock=yes
+        done
+        [ -n "$has_lock" ] || exit 0
+    else
+        mkdir -m700 -- "$dir" || exit 1
+    fi
+    identity=$(fresh_identity "$store") || exit 1
+    umask 077
+    set -C
+    printf '{"schema":1,"identity":"%s"}\n' "$identity" > "$dir/fresh.json"
+)
+
 install_tarball() {
     expected_selection=$owned/$old/$legacy_version/$legacy_view/$legacy_object
     if [ "$mode" != apply ]; then lock_tarball_roots create; fi
@@ -764,7 +802,7 @@ install_tarball() {
     fi
     if [ -z "$owned" ]; then
         if [ -z "$adoption_stage" ]; then mkdir -m700 -- "$destination"; fi
-        printf '%s\n' "$bin" > "$destination/bin-root"
+        (umask 077; printf '%s\n' "$bin" > "$destination/bin-root")
     fi
     if [ -n "$adoption_stage" ]; then
         staged=$destination/$selected
@@ -803,6 +841,9 @@ install_tarball() {
     switch_tarball "$selected"
     staged=''
     prune_releases "$selected" "$previous"
+    if [ -z "$owned$legacy_version$rc" ]; then
+        mark_fresh_install || say 'Could not save the background download default.'
+    fi
     say "Installed Rex Ox $version in $bin."
     printf '%s\n' "$output"
 }
@@ -963,6 +1004,11 @@ retire_update_record() (
     [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 0
     exec 6< "$dir"
     flock -n 6 || exit 0
+    file=$dir/fresh.json
+    if hex_id "$1" 64 && private_record "$file" 600 && jq -es --arg identity "$1" '
+        . == [{schema:1, identity:$identity}]' "$file" >/dev/null 2>&1; then
+        rm -- "$file"
+    fi
     file=$dir/transaction.json
     if private_record "$file" 600 && jq -es '
         def release: test("\\Arelease[.][a-zA-Z0-9]{8}\\z");
@@ -1010,6 +1056,7 @@ uninstall_tarball() {
     check_inventory "$store" paths store_inventory || die 'The store has unrecognized entries. Nothing was removed.'
     check_store_hashes
     unrecorded_trash=''
+    removed_identity=$(fresh_identity "$store" 2>/dev/null) || removed_identity=''
     # Keep the store until every public link has been checked and removed or left in place.
     links remove_link
     user_dir "$store"
@@ -1022,7 +1069,7 @@ uninstall_tarball() {
     tree=$(recorded_stage_tree "$trash") || die "The staging directory changed at $trash."
     check_stage "$trash" "$tree" moved
     rm -rf --one-file-system -- "$trash/store" || die "Could not remove the tarball store at $trash/store. Rerun --uninstall."
-    retire_update_record || :
+    retire_update_record "$removed_identity" || :
     discard_stage "$trash"
     say "Removed the one-line tarball install at $store and its remaining install links."
     say 'Rex Ox settings and state were kept in XDG_CONFIG_HOME and XDG_STATE_HOME (by default ~/.config and ~/.local/state).'
@@ -1322,12 +1369,18 @@ prune_stages() (
     done
     for stage do
         tree=$(recorded_stage_tree "$stage") || die "The staging directory changed at $stage."
+        # A partial removal can already have lost bin-root. Without its inode
+        # we can't prove that the marker belongs to this staged store.
+        removed_identity=''
+        case ${stage##*/} in
+            .rex-ox-stage.uninstall.*) removed_identity=$(fresh_identity "$stage/$tree" 2>/dev/null) || removed_identity='' ;;
+        esac
         if [ -d "$stage/$tree" ]; then
             rm -rf --one-file-system -- "${stage:?}/${tree:?}" || die "Could not remove the unused staging directory at $stage."
         fi
         # Only a recorded removal with no live store can retire the GUI's proposal.
         case ${stage##*/} in
-            .rex-ox-stage.uninstall.*) if [ -z "$owned" ]; then retire_update_record || :; fi ;;
+            .rex-ox-stage.uninstall.*) if [ -z "$owned" ]; then retire_update_record "$removed_identity" || :; fi ;;
         esac
         discard_stage "$stage"
     done
@@ -1553,7 +1606,7 @@ main() {
     tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' record=''
     bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp='' unrecorded_trash=''
     legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
-    base='' saved='' receipt=''
+    base='' saved='' receipt='' background=''
     case ${1:-} in
         --prepare-tarball|--apply-tarball)
             if [ "${2:-}" != --version ] || [ "${4:-}" != --base ] || ! release_name "${5:-}"; then
@@ -1563,6 +1616,10 @@ main() {
             mode=${mode%-tarball}
             valid_version "${tag#v}" && [ "$tag" != "${tag#v}" ] || die 'Choose an exact stable tag (vX.Y.Z).'
             shift 5
+            if [ "$mode" = prepare ] && [ "${1:-}" = --background ]; then
+                background=yes
+                shift
+            fi
             if [ "$mode" = apply ]; then
                 if [ "${1:-}" != --receipt ] || ! hex_id "${2:-}" 64; then die 'Expected --receipt SHA256.'; fi
                 receipt=$2

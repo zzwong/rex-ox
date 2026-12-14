@@ -31,6 +31,8 @@ pub(crate) struct Candidate {
     arch: String,
     prepared: u64,
     pub receipt: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) background: bool,
 }
 
 fn now() -> u64 {
@@ -50,6 +52,7 @@ impl Candidate {
             arch: arch.into(),
             prepared: now(),
             receipt: receipt.into(),
+            background: false,
         })
     }
 
@@ -123,6 +126,13 @@ impl Cache {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(dir)
+    }
+
+    pub fn discard_background(&self) -> io::Result<()> {
+        if self.0.read::<Candidate>(RECORD)?.is_some_and(|c| c.background) {
+            self.clear()?;
+        }
+        self.discard("incoming")
     }
 
     pub fn clear(&self) -> io::Result<()> {

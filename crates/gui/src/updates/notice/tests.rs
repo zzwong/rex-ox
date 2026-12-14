@@ -184,6 +184,30 @@ fn scheduling_persists_last_check_and_later_is_per_release() {
 }
 
 #[::core::prelude::v1::test]
+fn ready_notice_hands_off_once_and_retires_when_a_new_listing_arrives() {
+    with_app("ready_notice_hands_off_once_and_retires_when_a_new_listing_arrives", |app, window, rt| {
+        launch(app, rt, &Feed::start(rt), false);
+        app.update(|cx| {
+            let mut candidate = crate::updates::cache::tests::candidate();
+            candidate.version = "99.0.1".into();
+            controller(cx).unwrap().update(cx, |notice, cx| {
+                notice.ready = Some(candidate.clone());
+                notice.replace(Some(offer(NoticeMethod::InApp)), cx);
+            });
+            let shown = card(window.into(), cx).unwrap();
+            assert_eq!(shown.message, "Rex Ox 99.0.1 is ready to install.");
+            assert_eq!(shown.detail, "Your sessions keep running.");
+            assert!(dispatch(window.into(), Action::Install, "99.0.1", cx));
+            retire("99.0.1", cx);
+            assert!(card(window.into(), cx).is_none());
+            assert_eq!(ready(cx), Some(candidate));
+            observed(Some("99.0.2"), cx);
+            assert!(ready(cx).is_none());
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn later_returns_focus_to_the_workspace() {
     workspace::tests::with_test_native_input_workspace(
         module_path!(),
@@ -353,7 +377,7 @@ fn an_offer_waits_while_an_install_runs_and_leaves_once_it_is_installed() {
             assert!(!dismissed("99.0.1"), "installing is not a dismissal");
             assert!(toast(view).is_some());
 
-            assert!(handle.update(view, |ws, window, cx| ws.open_about_and_check(window, cx)).unwrap());
+            assert!(handle.update(view, |ws, window, cx| ws.open_about_and_check("99.0.1", window, cx)).unwrap());
             let held = install(view, "99.0.2");
             held.finish.send(refused()).unwrap();
             settle(view, &writer);

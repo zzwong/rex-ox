@@ -92,13 +92,60 @@ fn publish_newer(dir: &Path) {
 }
 
 #[test]
+fn background_prepare_respects_a_peer_opt_out_between_requests_and_leaves_manual_install_available() {
+    use crate::settings::Settings;
+    offline(|tarball, _| {
+        let settings = Settings::settings_path().unwrap();
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "{").unwrap();
+        assert!(Settings::read_committed().is_err());
+        std::fs::write(&settings, r#"{"download_updates_automatically":true}"#).unwrap();
+        assert!(tarball.fresh());
+        {
+            let journal = Journal::open(&tarball.data).unwrap();
+            let before = journal.inspect(&tarball).unwrap();
+            let cache = Cache::open(&tarball).unwrap();
+            let calls = std::cell::Cell::new(0);
+            let allowed = || {
+                let saved = Settings::read_committed().unwrap();
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    terminal_write(&settings);
+                }
+                saved.download_updates_automatically == Some(true)
+            };
+            let result = prepare(&tarball, &journal, &cache, &before, "9.0.2", &mut |_| {}, Some(&allowed));
+            assert!(result.is_err());
+            assert!(calls.get() >= 2);
+            assert!(cache.lookup(&before).unwrap().is_none());
+        }
+        assert_eq!(inspect(&tarball).unwrap().version, "9.0.1");
+        assert_eq!(
+            install(&tarball, "9.0.2", None, |_| {}),
+            Ended::Done { version: Some("9.0.2".into()), unchanged: false }
+        );
+    });
+
+    fn terminal_write(path: &Path) {
+        assert!(
+            Command::new("/bin/sh")
+                .args(["-c", r#"echo '{"download_updates_automatically":false}' > "$1""#, "settings"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[test]
 fn veto_at_click_retires_the_saved_offer() {
     offline(|tarball, _| {
         let saved = {
             let journal = Journal::open(&tarball.data).unwrap();
             let before = journal.inspect(&tarball).unwrap();
             let cache = Cache::open(&tarball).unwrap();
-            prepare(&tarball, &journal, &cache, &before, "9.0.2", &mut |_| {}).unwrap()
+            prepare(&tarball, &journal, &cache, &before, "9.0.2", &mut |_| {}, None).unwrap()
         };
         let dir = crate::last_session::state_dir().unwrap();
         publish_newer(&dir);

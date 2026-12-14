@@ -112,7 +112,7 @@ def selected(env, version, previous=None):
 def manual_update(lab, feed, tools, assets):
     feed.expect(UPDATE, {}, listing=True)
     gui = lab.home / '.local/bin/rex-gui'
-    gui_start(lab, str(gui), 'alpha', False, '{"check_for_updates_automatically":true}', False, 'off',
+    gui_start(lab, str(gui), 'alpha', False, '{"check_for_updates_automatically":true,"download_updates_automatically":false}', False, 'off',
               bounds=True, gui_path=tools)
     pid = lab.load()['procs']['gui']['pid']
     bounds = BoundsFile(lab.dir / 'bounds.jsonl')

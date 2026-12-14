@@ -111,7 +111,8 @@ impl SettingsWindow {
             return false;
         }
         let searching = self.searching();
-        let counts = searching.then(|| search::page_counts(&self.search_query, &self.data.shortcuts));
+        let counts = searching
+            .then(|| search::page_counts(&self.search_query, &self.data.shortcuts, self.download_default.is_some()));
         let options: Vec<_> = std::iter::once(PageOption::All)
             .chain(Section::ALL.map(PageOption::Section))
             .filter(|option| option.enabled(counts.as_ref()))

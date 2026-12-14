@@ -303,9 +303,8 @@ impl Workspace {
                     cx.listener(move |ws, _, window, cx| {
                         if notice::dispatch(window.window_handle(), action, &version, cx) {
                             match action {
-                                // About checks for the release again before it offers to install it.
                                 Action::Install => {
-                                    if ws.open_about_and_check(window, cx) {
+                                    if ws.open_about_and_check(&version, window, cx) {
                                         notice::retire(&version, cx);
                                         ws.surface.focus.focus(window, cx);
                                     }

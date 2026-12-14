@@ -132,14 +132,30 @@ your **Notification position**. Choose **What's new** to open the release
 notes or **Later** to hide the notice until a newer release. The notice
 does not install updates.
 
-On a tarball install made with the one-line installer, the notice also
-offers **Install update…**. It opens **About Rex Ox**, which checks for the
-release before it offers **Install update**. See [Update from About Rex
-Ox](#update-from-about-rex-ox). The notice leaves when **About Rex Ox**
-opens. If the release is still not installed, the next daily check shows
-the notice again. The notice stays hidden while an install runs. Rex Ox
-shows no notice while the install selects another release than the one
-running, until you restart into it.
+On a one-line tarball install, choose **Install update…** to open
+**About Rex Ox**. If the notice says the release is ready to install,
+About uses the saved download if it is still available. Otherwise About
+runs a normal update check, which may offer a newer release. If the version
+has changed, About says **The update changed** and shows both version
+numbers. Choose **Show update** to see the new offer. Only **Install
+update** in About switches versions.
+
+The notice leaves when About opens. It can return at the next check. It
+stays hidden while an install runs and until you restart into the selected
+release.
+
+On these installs, **Settings > General > App Version** has a **Download
+new updates when available** switch. It defaults to on for fresh stable
+installs only. Existing installs keep their previous behavior. With the
+switch on, Rex Ox checks for a newer stable release about every four hours
+and tries to download the update before showing the notice. This uses
+network data and local cache space. GitHub sees the requested version
+and architecture.
+If the download fails, you can still [update from About Rex Ox](#update-from-about-rex-ox).
+
+Turn off downloads to keep daily checks without downloading files.
+Turning off **Check for updates automatically** also turns off downloads.
+Turning checks back on does not turn downloads back on.
 
 **Copy update command** is available only for:
 
@@ -150,9 +166,9 @@ Close Rex Ox before you run the command in a terminal. The installer checks
 the files before updating them.
 
 On all other copies that check automatically, the notice says "Update Rex Ox
-the same way you installed it." That includes exact-tag tarballs, other
-package installs such as Arch packages, and copies whose install type is
-unknown.
+the same way you installed it." That includes legacy exact-tag tarball
+installs, other package installs such as Arch packages, and copies whose
+install type is unknown.
 
 Source installs and Nix do not check automatically. Rex Ox tells copies
 apart by the path of the running `rex-gui` and the installer's own records
@@ -161,14 +177,15 @@ next to it.
 Rex Ox checks about 30 seconds after you open it if a check is due. Copies
 using the same profile can share a check. If another copy is checking,
 Rex Ox looks for its answer again after five seconds. Each copy compares
-the release with its own version. A saved request postpones the next
-automatic check by at least 24 hours, even if you checked manually or the
-request failed while you were offline. Reusing an answer does not reset
-the interval. A GitHub rate limit can extend the wait.
+the release with its own version. Rex Ox waits four hours plus up to
+15 minutes with downloads on, or 24 hours otherwise. The wait starts when
+the request finishes, even if you checked manually or the request failed
+while you were offline. Reusing an answer does not reset the interval.
+A GitHub rate limit can extend the wait.
 
-Rex Ox requests public release metadata over HTTPS from `api.github.com`.
-The request sends no user, account, or machine data beyond what a normal
-HTTPS request exposes. The check does not download or install updates.
+Rex Ox requests public release metadata over HTTPS from GitHub. The
+request sends no user, account or machine data beyond what a normal HTTPS
+request exposes.
 
 Automatic checks are on by default. To turn them off, go to **Settings >
 General > App Version** and turn off **Check for updates automatically**.
@@ -187,7 +204,8 @@ install made with the one-line installer, About runs the installer for
 you. Rex Ox reads the install's bin and data directories from the
 installer's records, not from its own environment.
 
-1. Choose **Check for updates**. If a newer release is out, About shows the
+1. If About shows a downloaded version, skip to step 2. Otherwise choose
+   **Check for updates**. If a newer release is out, About shows the
    running and offered versions and **Install update**. When Rex Ox can
    lock and read the profile, About honors saved retry deadlines and can
    reuse a successful answer less than five minutes old unless a later
@@ -197,10 +215,10 @@ installer's records, not from its own environment.
    recorded age and the time spent waiting. If GitHub gives a supported
    retry time, About says when to check again. If Rex Ox cannot save the
    deadline, other copies and later launches cannot rely on it.
-2. Choose **Install update**. Rex Ox downloads the version you chose, even
-   if another release comes out. Rex Ox never switches to a different
-   offer. If a newer check stops the update, Rex Ox tries to discard the
-   download for the version you chose. If it succeeds, About asks you to
+2. Choose **Install update**. Rex Ox uses the saved files or downloads
+   the version you chose. Rex Ox never switches to a different offer. If a
+   newer check stops the update, Rex Ox tries to discard the download for
+   the version you chose. If it succeeds, About asks you to
    check again. About shows progress as Rex Ox
    downloads, checks and installs the update. The bundled installer needs
    Python 3.

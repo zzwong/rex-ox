@@ -469,6 +469,25 @@ verification fails or Cosign does not support the required options.
 
 #### Update or roll back a one-line install
 
+Fresh stable one-line tarball installs default to downloading updates in
+the background. An upgrade, repair or rollback keeps the existing default.
+The installer records the default in `.rex-ox-update-v1/fresh.json` beside
+the store. It belongs to that store and its original roots. You still
+choose when to install the update. See
+[Update notices](desktop-app.md#update-notices).
+
+If a clean uninstall leaves only the desktop's restart locks (`entry.lock`
+and `presence.lock`) in the private `.rex-ox-update-v1` directory, a fresh
+stable reinstall keeps those files and records the download default again.
+Otherwise, an existing directory or a failure to save the record leaves the
+default at checks only. The installer never overwrites an existing record.
+
+Uninstall tries to remove the matching record but keeps your settings.
+If uninstall cannot confirm that the background-download record belongs to
+the removed store, it leaves the record in place. A later reinstall at
+those roots can default to checks only. You can turn downloads on in
+**Settings > General > App Version**.
+
 On a tarball install, **About Rex Ox** can run the update for you; see
 [Update from About Rex Ox](desktop-app.md#update-from-about-rex-ox).
 From a terminal, close both clients. Download the installer and run it
@@ -697,6 +716,9 @@ usual installer dependencies.
    exit before publishing the directory. Keep the receipt separately. It
    binds the three file digests to the tag, architecture, roots, store and
    selected release. SHA-256 checks integrity, not publisher identity.
+   With `--background` after `BASE`, prepare sends `request-v1` before
+   each request, including redirects. Reply with the single byte `y` only
+   while downloads are still allowed. Preparation never switches versions.
 2. Pass `--apply-tarball --version vX.Y.Z --base BASE --receipt RECEIPT`
    with the prepared directory. Apply takes the install locks and copies
    the exact files into private scratch. It checks the receipt and repeats
@@ -716,9 +738,11 @@ record authorizes a retry.
 
 Desktop processes share `entry.lock` and `presence.lock` in the same
 private directory to coordinate **Restart Rex Ox**. The files can remain
-after uninstall. Only an open descriptor can hold a lock. Do not remove
-these files while a client is running. The installer still takes its own
-locks before changing the install.
+after uninstall without blocking the
+[fresh download default](#update-or-roll-back-a-one-line-install).
+Only an open descriptor can hold a lock. Do not remove these files while
+a client is running. The installer still takes its own locks before
+changing the install.
 
 `--inspect-tarball BASE` checks `current`, `.previous`, payload hashes and
 both client versions under the installer locks. It reports the selected

@@ -76,6 +76,26 @@ fn a_rate_limit_waits_for_the_later_of_the_interval_and_the_reply_plus_jitter() 
 }
 
 #[test]
+fn download_policy_reuses_the_elapsed_interval_jitter_and_server_deadline() {
+    let dir = profile();
+    let jitter = MINUTE * 7;
+    for reply in [found("1.4.1"), Err(listing::Error::Unavailable)] {
+        let state = State::default().record(&reply, NOW, jitter);
+        save(dir.path(), &state).unwrap();
+        let elapsed = DOWNLOAD_INTERVAL / 2;
+        let now = NOW + ms(elapsed);
+        let loaded = load(dir.path(), now).unwrap();
+        assert_eq!(loaded.automatic_wait(now, true), elapsed + jitter);
+        assert_eq!(loaded.automatic_wait(now, false), INTERVAL - elapsed);
+        assert_eq!(loaded.download_observation("1.4.1", now).is_some(), reply.is_ok());
+        assert_eq!(loaded.download_observation("1.4.1", NOW + ms(DOWNLOAD_INTERVAL + jitter)), None);
+    }
+    let limited = State::default().record(&Err(listing::Error::Limited(Some(INTERVAL / 2))), NOW, jitter);
+    assert_eq!(limited.automatic_wait(NOW, true), INTERVAL / 2 + jitter);
+    assert_eq!(limited.automatic_wait(NOW, false), INTERVAL + jitter);
+}
+
+#[test]
 fn jitter_stays_within_its_bounds() {
     assert_eq!(spread(0), Duration::ZERO);
     assert_eq!(spread(ms(JITTER)), JITTER);

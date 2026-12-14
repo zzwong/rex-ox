@@ -5,7 +5,7 @@ use gpui_kit::{prelude::*, *};
 use super::{
     SettingsWindow,
     kit::{self, ButtonStyle, text_field_box},
-    search::AUTOMATIC_UPDATES_HELP,
+    search::{DOWNLOADS, DOWNLOADS_HELP},
 };
 use crate::{
     ABOUT_REX_OX, about,
@@ -15,6 +15,35 @@ use crate::{
 };
 
 impl SettingsWindow {
+    pub(super) fn download_switch(
+        &self,
+        default: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> (&'static str, crate::a11y::Control) {
+        let enabled = self.data.check_for_updates_automatically;
+        let on = enabled && self.data.download_updates_automatically.unwrap_or(default);
+        let help = if enabled { DOWNLOADS_HELP } else { "Turn on Check for updates automatically first." };
+        let switch = kit::toggle_switch_when(
+            "general-download-updates",
+            DOWNLOADS,
+            on,
+            enabled,
+            theme,
+            cx.listener(move |sw, _, _, cx| {
+                if sw.data.check_for_updates_automatically && sw.download_default.is_some() {
+                    sw.data.download_updates_automatically = Some(!on);
+                    sw.save_and_notify(cx);
+                }
+            }),
+        )
+        .description(help)
+        .map_element(|d| {
+            crate::bounds::watching(d.debug_selector(|| "general-download-updates".into()), "general-download-updates")
+        });
+        (help, self.primary_control(DOWNLOADS, switch, cx))
+    }
+
     pub fn render_general_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut col = div().flex().flex_col();
 
@@ -43,53 +72,62 @@ impl SettingsWindow {
             .gap(px(12.0))
             .child(div().text_color(color(theme.muted)).child(format!("rex-gui {}", self.report.version_only())))
             .child(self.secondary_element(changelog, cx));
-        col = col.child(kit::section_heading("App Version", false, theme)).child(kit::card(
-            theme,
-            vec![
-                self.row("Version", None, version_control, theme).into_any_element(),
-                self.row(
+        let mut version_rows = vec![
+            self.row("Version", None, version_control, theme).into_any_element(),
+            self.row(
+                "Updates",
+                Some("See how to update this copy of Rex Ox."),
+                self.primary_button(
                     "Updates",
-                    Some("See how to update this copy of Rex Ox."),
-                    self.primary_button(
-                        "Updates",
-                        "general-updates",
-                        ABOUT_REX_OX,
-                        ButtonStyle::Neutral,
-                        true,
+                    "general-updates",
+                    ABOUT_REX_OX,
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx,
+                    cx.listener(|settings, _, _, cx| {
+                        if about::open_or_raise(settings.report.clone(), settings.theme.clone(), cx).is_err() {
+                            settings.toast(format!("Couldn't open {ABOUT_REX_OX}."), cx);
+                        }
+                    }),
+                ),
+                theme,
+            )
+            .into_any_element(),
+            crate::bounds::watching(
+                self.row(
+                    "Check for updates automatically",
+                    Some(if self.download_default.is_some() {
+                        "Checks GitHub for a newer stable release. You can also check in About Rex Ox."
+                    } else {
+                        "Checks GitHub once a day for a newer Rex Ox release. It never installs an update."
+                    }),
+                    self.toggle_switch(
+                        "general-automatic-updates",
+                        "Check for updates automatically",
+                        self.data.check_for_updates_automatically,
                         theme,
                         cx,
-                        cx.listener(|settings, _, _, cx| {
-                            if about::open_or_raise(settings.report.clone(), settings.theme.clone(), cx).is_err() {
-                                settings.toast(format!("Couldn't open {ABOUT_REX_OX}."), cx);
-                            }
+                        cx.listener(|sw, _, _, cx| {
+                            sw.data.check_for_updates_automatically = !sw.data.check_for_updates_automatically;
+                            // Re-enabling checks is not permission to resume a download.
+                            sw.data.download_updates_automatically = Some(false);
+                            sw.save_and_notify(cx);
                         }),
-                    ),
+                    )
+                    .map_element(|d| crate::bounds::watching(d, "general-automatic-updates")),
                     theme,
-                )
-                .into_any_element(),
-                crate::bounds::watching(
-                    self.row(
-                        "Check for updates automatically",
-                        Some(AUTOMATIC_UPDATES_HELP),
-                        self.toggle_switch(
-                            "general-automatic-updates",
-                            "Check for updates automatically",
-                            self.data.check_for_updates_automatically,
-                            theme,
-                            cx,
-                            cx.listener(|sw, _, _, cx| {
-                                sw.data.check_for_updates_automatically = !sw.data.check_for_updates_automatically;
-                                sw.save_and_notify(cx);
-                            }),
-                        )
-                        .map_element(|d| crate::bounds::watching(d, "general-automatic-updates")),
-                        theme,
-                    ),
-                    "general-check-for-updates",
-                )
-                .into_any_element(),
-            ],
-        ));
+                ),
+                "general-check-for-updates",
+            )
+            .into_any_element(),
+        ];
+        if let Some(default) = self.download_default {
+            let (help, switch) = self.download_switch(default, theme, cx);
+            version_rows
+                .push(self.row("Download new updates when available", Some(help), switch, theme).into_any_element());
+        }
+        col = col.child(kit::section_heading("App Version", false, theme)).child(kit::card(theme, version_rows));
 
         let label_focus = self.search_primary("Label", self.client_label_input.read(cx).focus_handle(cx));
         let label_control = div()

@@ -1440,6 +1440,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "developer_mode",
     "dock_badge",
     "done_rule",
+    "download_updates_automatically",
     "error_rule",
     "extended_palette_dark",
     "extended_palette_light",
@@ -1632,6 +1633,8 @@ pub struct Settings {
 
     // General
     pub check_for_updates_automatically: bool,
+    /// None follows the default recorded by this copy's installer.
+    pub download_updates_automatically: Option<bool>,
 
     // Server
     pub client_label: String,
@@ -1792,6 +1795,7 @@ impl Default for Settings {
             animate_blocked_tabs: true,
 
             check_for_updates_automatically: true,
+            download_updates_automatically: None,
 
             client_label: String::new(),
             ssh_agent_socket: String::new(),
@@ -1955,6 +1959,7 @@ impl Settings {
         if let Some(value) = v.get("check_for_updates_automatically") {
             s.check_for_updates_automatically = value.as_bool() == Some(true);
         }
+        s.download_updates_automatically = v.get("download_updates_automatically").map(|v| v.as_bool() == Some(true));
 
         s.client_label = text("client_label").unwrap_or_default();
         s.ssh_agent_socket = text("ssh_agent_socket").unwrap_or_default();

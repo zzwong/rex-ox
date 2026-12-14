@@ -433,12 +433,39 @@ fn automatic_update_check_opt_out_persists_without_overwriting_other_edits() {
     assert!(!Settings::load_from_path(&path).check_for_updates_automatically);
     assert_eq!(
         raw_settings(&path),
-        with_default_opacities(json!({"check_for_updates_automatically": false, "future_flag": true, "opacity": 0.85}))
+        with_default_opacities(
+            json!({"check_for_updates_automatically": false, "download_updates_automatically": false, "future_flag": true, "opacity": 0.85})
+        )
     );
 
-    let reset = base.save_changes_to_path(&off, &path).unwrap();
+    let reset =
+        Settings { check_for_updates_automatically: true, download_updates_automatically: None, ..saved.clone() }
+            .save_changes_to_path(&saved, &path)
+            .unwrap();
     assert!(reset.check_for_updates_automatically);
     assert_eq!(raw_settings(&path), with_default_opacities(json!({"future_flag": true, "opacity": 0.85})));
+}
+
+#[test]
+fn download_delta_merges_reset_and_parent_opt_out_under_the_same_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let base = Settings::default();
+    let opt_in = Settings { download_updates_automatically: Some(true), ..base.clone() };
+    let opt_out = Settings { check_for_updates_automatically: false, ..base.clone() };
+    fs::write(&path, r#"{"auto_download_updates":true,"client_label":"Lab Alpha"}"#).unwrap();
+    let saved = opt_in.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(saved.download_updates_automatically, Some(true));
+    let off = opt_out.save_changes_to_path(&base, &path).unwrap();
+    assert_eq!(off.download_updates_automatically, Some(false));
+    let stale = opt_in.save_changes_to_path(&base, &path).unwrap();
+    assert!(!stale.check_for_updates_automatically);
+    assert_eq!(stale.download_updates_automatically, Some(false));
+    let reset = Settings { check_for_updates_automatically: true, download_updates_automatically: None, ..off.clone() };
+    let saved = reset.save_changes_to_path(&off, &path).unwrap();
+    assert_eq!(saved.download_updates_automatically, None);
+    assert_eq!(saved.client_label, "Lab Alpha");
+    assert_eq!(raw_settings(&path)["auto_download_updates"], true);
 }
 
 #[test]
