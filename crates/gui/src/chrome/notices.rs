@@ -104,6 +104,7 @@ impl Workspace {
             toast_presentation(now.duration_since(toast.start), toast.host_switch_seq.is_some());
         *animating |= toast_animating;
         let tone = if toast.danger { theme.danger } else { theme.accent };
+        let accessible_message = toast.accessible_message;
         let question_grant = toast.question_grant.clone();
         let go = match (&toast.session, &toast.block) {
             (Some(s), Some(b)) => Some(Go::Program { session: s.clone(), block: b.clone() }),
@@ -151,7 +152,17 @@ impl Workspace {
                                 .flex()
                                 .flex_col()
                                 .gap(px(1.0))
-                                .child(div().when(!toast.wrap, |d| d.truncate()).child(toast.text.clone()))
+                                .child(
+                                    div()
+                                        .id("toast-status")
+                                        .when_some(accessible_message, |d, message| {
+                                            d.role(Role::Status).aria_label(message).a11y_synthetic_children(|tree| {
+                                                tree.parent_node().set_live(accesskit::Live::Polite)
+                                            })
+                                        })
+                                        .when(!toast.wrap, |d| d.truncate())
+                                        .child(toast.text.clone()),
+                                )
                                 .children(toast.detail.clone().map(|detail| {
                                     div()
                                         .when(!toast.wrap, |d| d.truncate())
@@ -164,6 +175,14 @@ impl Workspace {
                             d.child(
                                 div()
                                     .id("toast-close")
+                                    .role(Role::Button)
+                                    .aria_label("Dismiss Notice")
+                                    .on_a11y_action(accesskit::Action::Click, {
+                                        let workspace = cx.weak_entity();
+                                        move |_, _, cx| {
+                                            let _ = workspace.update(cx, |ws, cx| ws.dismiss_toast(cx));
+                                        }
+                                    })
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()

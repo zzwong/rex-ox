@@ -13,6 +13,7 @@ development before that launch.
 - When opening another session takes more than a moment, `rex-gui` shows its name and a **Cancel** button. Press Escape or choose **Cancel** to keep the current session.
 - `rex-gui` and `rex-tui` ask before pasting line breaks or control characters other than tabs when the program hasn't turned on bracketed paste.
 - A **Settings** button with a gear icon, at the end of the toolbar or of the sidebar's bottom row, opens **Settings**.
+- **Focus Toolbar Tabs** moves keyboard focus from the terminal to the selected toolbar tab. Copy confirmations expose a dismiss button to screen readers.
 - Choose the Quick Terminal's **Host** and whether it hides when it loses focus in **Settings > Interface**. If that host is offline, paused, disconnected, or doesn't answer a short check, Quick Terminal opens on **This Computer**. If the saved choice is no longer valid, it opens there and asks you to choose **Host** again.
 - **Toggle Quick Terminal** opens a floating window on the listed `quick-terminal` session. Its programs and split panes survive closing the window.
 - **Settings > Remote Hosts** marks saved and synced `http://` and `ws://` addresses as **Not encrypted**. Loopback addresses, `localhost`, `*.localhost`, `*.ts.net`, and Tailscale ranges (except 4via6) are exempt. On the first workspace attachment to a marked address or a bare host's plain HTTP fallback, `rex-gui` schedules a notice. After delivery, a successful settings save normally prevents another notice for the same canonical address across launches.

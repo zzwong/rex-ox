@@ -968,6 +968,11 @@ fn registry() -> Vec<Entry> {
                 "filter search find type query focus keyboard sidebar activity tabs sessions hosts",
             )
             .shortcut("client.sidebar.filter.focus"),
+        row("Focus Toolbar Tabs", Command::FocusToolbarTabs)
+            .local_only()
+            .named("client.toolbar.tabs.focus")
+            .with_search_metadata("View", "focus keyboard toolbar tab strip navigation")
+            .shortcut("client.toolbar.tabs.focus"),
         row("Reveal Toolbar", Command::RevealToolbar)
             .app()
             .named("client.toolbar.reveal")
@@ -1602,6 +1607,7 @@ mod tests {
         ("client.sidebar.activity.by_session", "Show Activity by Session"),
         ("client.sidebar.activity.by_priority", "Show Activity by Priority"),
         ("client.sidebar.filter.focus", "Focus Tab Filter"),
+        ("client.toolbar.tabs.focus", "Focus Toolbar Tabs"),
         ("client.tab_style.toggle", "Toggle Toolbar Layout"),
         ("client.toolbar.reveal", "Reveal Toolbar"),
         ("client.pane_header.reveal", "Reveal Pane Header"),
@@ -2436,6 +2442,7 @@ mod tests {
             "Show Activity by Session",
             "Show Activity by Priority",
             "Focus Tab Filter",
+            "Focus Toolbar Tabs",
             "Reveal Toolbar",
             "Reveal Pane Header",
             "Auto Color Scheme",

@@ -1306,6 +1306,7 @@ const SPECS: &[Spec] = &[
             ("client.sidebar.activity.by_session", &[]),
             ("client.sidebar.activity.by_priority", &[]),
             ("client.sidebar.filter.focus", &[]),
+            ("client.toolbar.tabs.focus", &[]),
             ("view.toolbar_layout", &["Ctrl+Shift+S"]),
             ("client.toolbar.reveal", &[]),
             ("client.pane_header.reveal", &[]),

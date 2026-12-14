@@ -169,6 +169,7 @@ pub enum Command {
     CollapseOtherSessions,
     FoldSession(Fold, String),
     FocusTabFilter,
+    FocusToolbarTabs,
     CloseSession,
     UndoClose,
     GoToDirectory,
@@ -439,13 +440,13 @@ impl Workspace {
             Command::CopyVersionInfo => {
                 let report = self.report(window);
                 write_explicit_clipboard(report.version_info(), cx);
-                self.copied_toast("Copied version info", report.copy_summary());
+                self.copied_report_toast("Copied version info", report.copy_summary());
                 cx.notify();
             }
             Command::CopyDebugInfo => {
                 let report = self.report(window);
                 write_explicit_clipboard(report.debug_info(), cx);
-                self.copied_toast("Copied debug info", report.copy_summary());
+                self.copied_report_toast("Copied debug info", report.copy_summary());
                 cx.notify();
             }
             Command::ModeExit => self.key_state.exit(),
@@ -551,6 +552,7 @@ impl Workspace {
                 }
             }
             Command::FocusTabFilter => self.focus_sidebar_filter(window, cx),
+            Command::FocusToolbarTabs => self.focus_toolbar_tabs(window, cx),
             Command::FoldSession(Fold::Collapse, ref id)
                 if self.settings.toolbar_layout.has_sidebar() && !self.sessions.entries.iter().any(|s| &s.id == id) => {
             }
@@ -896,6 +898,7 @@ impl Workspace {
             | Command::FindNext(_)
             | Command::Close
             | Command::FocusTabFilter
+            | Command::FocusToolbarTabs
             | Command::ShowProgramResume
             | Command::RestartServer
             | Command::Find => return,
