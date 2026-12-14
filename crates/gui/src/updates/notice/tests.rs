@@ -318,10 +318,7 @@ fn an_offer_waits_while_an_install_runs_and_leaves_once_it_is_installed() {
                 writer.update(view, |writer, cx| writer.hold_install(version, copy.clone(), cx))
             };
             let installed = |version: &str| {
-                (
-                    Ended::Done { version: Some(version.into()), unchanged: false, unsigned: false },
-                    fixture_tarball(false, true),
-                )
+                (Ended::Done { version: Some(version.into()), unchanged: false }, fixture_tarball(false, true))
             };
             let refused = || (Ended::Refused(None), fixture_tarball(true, false));
 
@@ -338,7 +335,7 @@ fn an_offer_waits_while_an_install_runs_and_leaves_once_it_is_installed() {
             );
 
             let held = install(view, "99.0.1");
-            let unchanged = Ended::Done { version: Some("99.0.1".into()), unchanged: true, unsigned: false };
+            let unchanged = Ended::Done { version: Some("99.0.1".into()), unchanged: true };
             held.finish.send((unchanged, fixture_tarball(true, false))).unwrap();
             settle(view, &writer);
             assert_eq!(toast(view), Some(("Version 99.0.1 is already installed.".into(), false)), "not an error");

@@ -321,7 +321,7 @@ class InstallTests(unittest.TestCase):
         command = [self.tool("sh"), "-s", "--", *args]
         if tag is not None:
             command += ["--version", tag]
-        if args and args[0] in ("--prepare-tarball", "--apply-tarball"):
+        if args and args[0] in ("--prepare-tarball", "--apply-tarball", "--inspect-tarball"):
             env["PROBES"] = str(self.work / "probes")
             result = self.supervise(args, env, vote)
         else:
@@ -890,6 +890,28 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(os.readlink(self.current / ".previous"), base)
         self.assert_selected(self.run_installer("--rollback-pair", selected, base, tag=None), TAG)
 
+    def test_inspection_requires_a_locked_intact_pair(self):
+        self.supervised_fixture()
+        self.prepare()
+        self.apply()
+        target = os.readlink(self.current)
+        self.run_installer("--inspect-tarball", target, tag=None)
+        self.assertRegex(self.packet, rf"^selected-v1 {target} 9\.0\.2 [0-9a-f]{{64}} {self.base} 9\.0\.1 [0-9a-f]{{64}}\n\Z")
+        self.assertEqual(self.events, [])
+        self.run_installer("--inspect-tarball", self.base, tag=None, error="selected tarball changed")
+        self.assertEqual(self.packet, "")
+        fd = os.open(self.data, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.run_installer("--inspect-tarball", target, tag=None, error="using the data root")
+            self.assertEqual(self.packet, "")
+        finally:
+            os.close(fd)
+        (self.store / self.base / 'bin/rex-tui').write_text('changed')
+        self.run_installer("--inspect-tarball", target, tag=None, error="saved release changed")
+        self.assertEqual(self.packet, "")
+        self.assertEqual(os.readlink(self.current), target)
+
     def test_supervised_x86_switch(self):
         self.check_offline_switch("x86_64")
 
@@ -1158,6 +1180,27 @@ class InstallTests(unittest.TestCase):
         self.assert_rename(first, second)
         self.assertEqual(self.requests, [])
         self.run_installer("--rollback", tag=None, os_id="fedora", error="No previous tarball")
+
+    def test_uninstall_retires_only_the_private_update_journal(self):
+        self.publish()
+        self.run_installer()
+        directory = self.data / '.rex-ox-update-v1'
+        directory.mkdir(mode=0o700)
+        journal = directory / 'transaction.json'
+        journal.write_text(json.dumps(dict(schema=1, base='release.11111111', target='release.22222222',
+                                           identity='a' * 64, receipt='b' * 64, previous=None,
+                                           version='9.0.2', phase='Installed')))
+        journal.chmod(0o600)
+        other = directory / 'keep'
+        other.write_text('Lab Alpha')
+        self.run_installer('--uninstall', tag=None)
+        self.assertFalse(journal.exists())
+        self.assertEqual(other.read_text(), 'Lab Alpha')
+        self.run_installer()
+        journal.symlink_to(other)
+        self.run_installer('--uninstall', tag=None)
+        self.assertTrue(journal.is_symlink())
+        self.assertEqual(other.read_text(), 'Lab Alpha')
 
     def test_uninstall_removes_fresh_and_updated_tarballs_offline(self):
         self.publish()

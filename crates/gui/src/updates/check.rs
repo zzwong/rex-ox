@@ -26,6 +26,7 @@ const UNAVAILABLE: &str = "Couldn't check for updates. Check your connection and
 const CURRENT: &str = "You have the current version.";
 
 pub(crate) enum Outcome {
+    Saved(super::Candidate),
     Available {
         version: String,
         expires: Instant,
@@ -50,6 +51,7 @@ impl Outcome {
     /// The offered version, while the offer stands.
     pub(crate) fn offered(&self, now: Instant) -> Option<&str> {
         match self {
+            Self::Saved(candidate) => Some(&candidate.version),
             Self::Available { version, expires } if now < *expires => Some(version),
             _ => None,
         }
@@ -58,6 +60,12 @@ impl Outcome {
     /// The standing offer as About's card heads it: the offered version,
     /// then the running one.
     pub(crate) fn headline(&self, now: Instant) -> Option<(String, String)> {
+        if let Self::Saved(candidate) = self {
+            return Some((
+                format!("Version {} is downloaded", candidate.version),
+                "Rex Ox will check the saved files again before installing.".into(),
+            ));
+        }
         self.offered(now)
             .map(|version| (format!("Version {version} is available"), format!("You're running {RUNNING_VERSION}.")))
     }
@@ -76,6 +84,10 @@ impl Outcome {
                 format!("You're running {RUNNING_VERSION}. Version {version} is available.")
             }
             Self::Available { .. } | Self::Expired => EXPIRED.into(),
+            Self::Saved(candidate) => format!(
+                "Version {} is downloaded. Rex Ox will check the saved files again before installing.",
+                candidate.version
+            ),
             Self::Current => CURRENT.into(),
             Self::Unavailable => UNAVAILABLE.into(),
             Self::Limited { until } => limited(until.saturating_duration_since(Instant::now())),

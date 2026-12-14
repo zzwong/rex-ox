@@ -207,7 +207,7 @@ fn store_at(data: &Path, uid: u32) -> Option<Tarball> {
 }
 
 /// The installer's `mktemp release.XXXXXXXX` names, which `current` names relatively.
-fn release_name(name: &OsStr) -> bool {
+pub(in crate::updates) fn release_name(name: &OsStr) -> bool {
     name.as_bytes()
         .strip_prefix(b"release.")
         .is_some_and(|suffix| suffix.len() == 8 && suffix.iter().all(u8::is_ascii_alphanumeric))
@@ -226,7 +226,7 @@ fn source_build(exe: &Path) -> bool {
         .is_some_and(|receipt| receipt["schema"] == 1 && receipt["kind"] == "source")
 }
 
-fn safe_dir(dir: &Path, uid: u32) -> bool {
+pub(in crate::updates) fn safe_dir(dir: &Path, uid: u32) -> bool {
     // Walk from the root so a symlink never hides an unsafe ancestor.
     let mut path = PathBuf::from("/");
     dir.components()

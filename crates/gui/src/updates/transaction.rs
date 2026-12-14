@@ -1,0 +1,169 @@
+//! The journal records a proposal, never permission to replay it. Only a
+//! locked inspection of the installer records can establish the outcome.
+
+use super::{
+    cache::Candidate,
+    guard::Directory,
+    install::{Tarball, release_name, version},
+    runner::{Invocation, no_vote},
+};
+use serde::{Deserialize, Serialize};
+use std::{io, path::Path};
+
+#[cfg(test)]
+mod tests;
+
+const FILE: &str = "transaction.json";
+
+pub(super) fn digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Release {
+    pub name: String,
+    pub version: String,
+    pub identity: String,
+}
+
+#[derive(Debug)]
+pub(super) struct Selection {
+    pub current: Release,
+    pub previous: Option<Release>,
+}
+
+impl std::ops::Deref for Selection {
+    type Target = Release;
+    fn deref(&self) -> &Release {
+        &self.current
+    }
+}
+
+impl Selection {
+    fn parse(packet: &str, expected: &str) -> Option<Self> {
+        let fields = packet.split(' ').collect::<Vec<_>>();
+        let ["selected-v1", base, number, id, previous, saved, saved_id] = fields.as_slice() else { return None };
+        let release = |name: &str, number: &str, id: &str| {
+            (release_name(name.as_ref()) && version(number).is_some() && digest(id)).then(|| Release {
+                name: name.into(),
+                version: number.into(),
+                identity: id.into(),
+            })
+        };
+        if *base != expected || base == previous {
+            return None;
+        }
+        let previous = if (*previous, *saved, *saved_id) == ("-", "-", "-") {
+            None
+        } else {
+            Some(release(previous, saved, saved_id)?)
+        };
+        Some(Self { current: release(base, number, id)?, previous })
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Proposed,
+    Unchanged,
+    Installed,
+    RolledBack,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    schema: u8,
+    base: String,
+    identity: String,
+    previous: Option<String>,
+    target: String,
+    version: String,
+    receipt: String,
+    phase: Phase,
+}
+
+impl Record {
+    fn reconcile(&self, selected: &Selection, target_gone: bool) -> Option<Phase> {
+        if selected.name == self.target
+            && selected.version == self.version
+            && selected.previous.as_ref().is_some_and(|old| old.name == self.base && old.identity == self.identity)
+        {
+            return Some(Phase::Installed);
+        }
+        if selected.name == self.base && selected.identity == self.identity {
+            if matches!(self.phase, Phase::Installed | Phase::RolledBack) {
+                return (target_gone && selected.previous.is_none()).then_some(Phase::RolledBack);
+            }
+            if selected.previous.as_ref().map(|old| &old.name) == self.previous.as_ref() {
+                return Some(Phase::Unchanged);
+            }
+        }
+        None
+    }
+}
+
+pub(super) struct Journal(pub Directory);
+
+impl Journal {
+    pub fn open(data: &Path) -> io::Result<Self> {
+        Ok(Self(Directory::open(data, false)?.child(".rex-ox-update-v1", true)?.lock()?))
+    }
+
+    pub fn inspect(&self, tarball: &Tarball) -> io::Result<Selection> {
+        let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+        let name = tarball.selected.to_str().ok_or_else(invalid)?;
+        let packet = Invocation { tarball, flags: &["--inspect-tarball", name], directory: None, locks: &[&self.0] }
+            .run(no_vote)
+            .map_err(|_| invalid())?;
+        let selection = Selection::parse(&packet, name).ok_or_else(invalid)?;
+        if let Some(mut record) = self.0.read::<Record>(FILE)? {
+            if record.schema != 1
+                || !release_name(record.target.as_ref())
+                || !release_name(record.base.as_ref())
+                || record.base == record.target
+                || !digest(&record.identity)
+                || !digest(&record.receipt)
+                || version(&record.version).is_none()
+            {
+                return Err(invalid());
+            }
+            let target = tarball.data.join(".rex-ox-installer-v1").join(&record.target);
+            let gone = target.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            match record.reconcile(&selection, gone) {
+                Some(phase) if phase != record.phase => {
+                    record.phase = phase;
+                    self.0.save(FILE, &record)?;
+                }
+                // A completed transaction can be superseded by a terminal install.
+                None if record.phase == Phase::Proposed
+                    || selection.name == record.target
+                    || selection.name == record.base =>
+                {
+                    return Err(invalid());
+                }
+                _ => (),
+            }
+        }
+        Ok(selection)
+    }
+
+    pub fn vote(&self, packet: &str, before: &Selection, candidate: &Candidate) -> io::Result<String> {
+        let target = packet
+            .strip_prefix(&format!("ready-v1 {} ", before.name))
+            .filter(|name| *name != before.name && release_name((*name).as_ref()))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let record = Record {
+            schema: 1,
+            base: before.name.clone(),
+            identity: before.identity.clone(),
+            previous: before.previous.as_ref().map(|old| old.name.clone()),
+            target: target.into(),
+            version: candidate.version.clone(),
+            receipt: candidate.receipt.clone(),
+            phase: Phase::Proposed,
+        };
+        self.0.save(FILE, &record)?;
+        Ok(format!("commit-v1 {} {target}\n", before.name))
+    }
+}

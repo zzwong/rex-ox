@@ -17,6 +17,7 @@ development before that launch.
 
 ### Changed
 
+- On one-line tarball installs, **Install update** in **About Rex Ox** installs only the version you chose. It checks SHA-256 only, even if Cosign is installed. You can reuse a saved download offline. After an interruption, About shows the selected version or says it cannot confirm that version.
 - When all tabs and panes share one window, ordinary output in hidden tabs no longer redraws the selected tab. Terminal title changes still update the tab bar.
 - The sidebar spends less time preparing tab icons and status marks when several sessions are open.
 - The tab bar redraws faster in sessions with many tabs.

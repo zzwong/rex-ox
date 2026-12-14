@@ -1,37 +1,29 @@
-//! Runs the one-line installer on the tarball install this client came from.
-//!
-//! The script owns the locks, hashes, version comparison, rollback record and
-//! the switch. This side passes it the install's roots, shows coarse progress
-//! from the lines it prints, and reports how it ended.
+//! Run only the bundled installer. Machine replies travel separately from
+//! diagnostics, so neither a client version line nor stderr can grant a switch.
 
+use super::{guard::Directory, install::Tarball};
+use rustix::{
+    fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create},
+    io::{FdFlags, fcntl_setfd},
+    net::{AddressFamily, SocketFlags, SocketType, socketpair},
+};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Seek, Write},
     os::{
         fd::AsRawFd,
-        unix::{fs::FileExt, process::CommandExt},
+        unix::{
+            fs::{FileExt, PermissionsExt},
+            net::UnixDatagram,
+            process::CommandExt,
+        },
     },
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
-use rustix::{
-    fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create},
-    io::{FdFlags, fcntl_setfd},
-};
-
-use super::install::{Tarball, version};
-
-/// The installer this build shipped with. It was checked with the release
-/// that carried it, so Rex Ox runs no script it downloads.
 const BUNDLED: &[u8] = include_bytes!("../../../../scripts/install.sh");
-/// How the installer starts its line when `cosign` is not on the `PATH`.
-const UNSIGNED: &str = "Signature not checked:";
-/// Each of the script's downloads stops after 15 minutes. Past this limit the
-/// result is unknown, and the script is left to finish on its own.
 const LIMIT: Duration = Duration::from_secs(60 * 60);
-const MAX_OUTPUT: u64 = 64 * 1024;
-const MAX_REASON: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
@@ -39,137 +31,182 @@ pub(crate) enum Request {
     Rollback,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Phase {
-    /// The installer is looking up and downloading the release it names.
-    Downloading(Option<String>),
-    /// The installer is checking the new copy and switching to it.
-    Installing(Option<String>),
+    Downloading,
+    Received(u64),
+    Prepared,
+    Installing,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// The installer finished. `version` is what the selected clients
-    /// report; `unchanged` means that version was already installed;
-    /// `unsigned` means the installer skipped the Sigstore check because
-    /// `cosign` was not on the `PATH`.
-    Done { version: Option<String>, unchanged: bool, unsigned: bool },
-    /// The installer stopped, with its own reason when it gave one. It
-    /// switches only as its last step.
+    Done { version: Option<String>, unchanged: bool },
     Refused(Option<String>),
-    /// The installer could not be started. Nothing ran.
     Unstarted,
-    /// No usable answer: the script was killed or did not exit in time.
     Unknown,
 }
 
-/// Runs the built-in installer on a background thread until it exits.
-pub(crate) fn run(request: Request, tarball: &Tarball, report: impl FnMut(Phase)) -> Ended {
-    let flags: &[&str] = match request {
-        Request::Update => &["--tarball", "--update"],
-        Request::Rollback => &["--rollback"],
-    };
-    run_script(BUNDLED, flags, tarball, report)
+pub(super) struct Invocation<'a> {
+    pub tarball: &'a Tarball,
+    pub flags: &'a [&'a str],
+    pub directory: Option<&'a File>,
+    pub locks: &'a [&'a Directory],
 }
 
-fn run_script(script: &[u8], flags: &[&str], tarball: &Tarball, mut report: impl FnMut(Phase)) -> Ended {
-    let Ok((mut child, output)) = start(script, flags, tarball) else { return Ended::Unstarted };
-    let deadline = Instant::now() + LIMIT;
-    let mut text = Vec::new();
-    let mut phase = Phase::Downloading(None);
-    loop {
-        let Ok(status) = child.try_wait() else { return Ended::Unknown };
-        drain(&output, &mut text);
-        if let Some(next) = progress(&text).filter(|next| *next > phase) {
-            phase = next.clone();
-            report(next);
+impl Invocation<'_> {
+    pub fn run(&self, reply: impl FnMut(&str) -> io::Result<String>) -> Result<String, Ended> {
+        self.execute(BUNDLED, LIMIT, reply, None)
+    }
+
+    pub fn download(&self, progress: &mut dyn FnMut(Phase)) -> Result<String, Ended> {
+        self.execute(BUNDLED, LIMIT, no_vote, Some(progress))
+    }
+
+    fn execute(
+        &self,
+        script: &[u8],
+        limit: Duration,
+        mut reply: impl FnMut(&str) -> io::Result<String>,
+        mut progress: Option<&mut dyn FnMut(Phase)>,
+    ) -> Result<String, Ended> {
+        // Observe only this prepare's scratch, never other installers' files.
+        // Its size is a progress hint, not part of the verification protocol.
+        let scratch = progress
+            .as_ref()
+            .map(|_| tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o700)).tempdir())
+            .transpose()
+            .map_err(|_| Ended::Unstarted)?;
+        let (mut child, channel, output) = self.start(script, scratch.as_ref()).map_err(|_| Ended::Unstarted)?;
+        let mut sampled = Instant::now();
+        let mut received = 0;
+        let deadline = Instant::now() + limit;
+        let mut packet = None;
+        loop {
+            let status = child.try_wait().map_err(|_| Ended::Unknown)?;
+            if Instant::now() >= deadline {
+                // The child retains the locks. Never send a late vote, kill a
+                // committed switch or infer its result from a missed deadline.
+                let _ = std::thread::Builder::new().spawn(move || {
+                    let _scratch = scratch;
+                    child.wait()
+                });
+                return Err(Ended::Unknown);
+            }
+            if let (Some(dir), Some(report)) = (&scratch, &mut progress)
+                && sampled.elapsed() >= Duration::from_millis(250)
+            {
+                sampled = Instant::now();
+                if let Some(bytes) = archive_size(dir)
+                    && bytes > received
+                {
+                    received = bytes;
+                    report(Phase::Received(bytes));
+                }
+            }
+            let mut buf = [0; 512];
+            if let Ok(n @ 1..) = channel.recv(&mut buf) {
+                let line = std::str::from_utf8(&buf[..n]).ok().and_then(|s| s.strip_suffix('\n'));
+                let response = line
+                    .filter(|s| packet.is_none() && n < buf.len() && !s.contains('\n'))
+                    .ok_or(io::ErrorKind::InvalidData.into())
+                    .and_then(&mut reply);
+                match response {
+                    Ok(answer) => {
+                        packet = line.map(str::to_owned);
+                        if !answer.is_empty() {
+                            let _ = channel.send(answer.as_bytes());
+                        }
+                    }
+                    Err(_) => {
+                        // EOF vetoes an unjournaled or malformed proposal.
+                        let _ = channel.shutdown(std::net::Shutdown::Both);
+                        let _ = child.wait();
+                        return Err(Ended::Unknown);
+                    }
+                }
+            }
+            if let Some(status) = status {
+                return match status.code() {
+                    Some(0) => Ok(packet.unwrap_or_default()),
+                    Some(_) => Err(Ended::Refused(reason(&output))),
+                    None => Err(Ended::Unknown),
+                };
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        if let Some(status) = status {
-            let text = String::from_utf8_lossy(&text);
-            return match status.code() {
-                Some(0) => Ended::Done {
-                    version: reported_version(&text),
-                    unchanged: text.lines().any(|line| line.ends_with(" is already up to date.")),
-                    unsigned: text.lines().any(|line| line.starts_with(UNSIGNED)),
-                },
-                Some(_) => Ended::Refused(reason(&text)),
-                None => Ended::Unknown,
-            };
+    }
+
+    fn start(
+        &self,
+        script: &[u8],
+        scratch: Option<&tempfile::TempDir>,
+    ) -> io::Result<(std::process::Child, UnixDatagram, File)> {
+        let mut code = File::from(memfd_create("rex-ox-install.sh", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
+        code.write_all(script)?;
+        code.rewind()?;
+        fcntl_add_seals(&code, SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL)?;
+        let (parent, child) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+        let channel = UnixDatagram::from(parent);
+        channel.set_nonblocking(true)?;
+        // Keep inherited descriptors above the installer's reserved 3..9.
+        let mut inherited = vec![rustix::io::fcntl_dupfd_cloexec(&code, 10)?];
+        for lock in self.locks {
+            inherited.push(rustix::io::fcntl_dupfd_cloexec(&lock.0, 10)?);
         }
-        if Instant::now() >= deadline {
-            return Ended::Unknown;
+        let output = tempfile::tempfile()?;
+        let mut command = Command::new("/bin/sh");
+        if let Some(dir) = scratch {
+            command.env("TMPDIR", dir.path());
         }
-        std::thread::sleep(Duration::from_millis(100));
+        command
+            .args(["-c", "exec 3<&0 4>&1 0</dev/null 1>&2; exec /bin/sh \"$@\"", "installer"])
+            .arg(format!("/proc/self/fd/{}", inherited[0].as_raw_fd()))
+            .args(self.flags)
+            .env("REX_OX_BIN", &self.tarball.bin)
+            .env("XDG_DATA_HOME", &self.tarball.data)
+            .current_dir("/")
+            .stdin(match self.directory {
+                Some(dir) => Stdio::from(dir.try_clone()?),
+                None => Stdio::null(),
+            })
+            .stdout(Stdio::from(child))
+            .stderr(output.try_clone()?)
+            .process_group(0);
+        // SAFETY: fcntl is async-signal-safe. No parent descriptor changes.
+        unsafe {
+            command.pre_exec(move || {
+                for file in &inherited {
+                    fcntl_setfd(file, FdFlags::empty())?;
+                }
+                Ok(())
+            })
+        };
+        Ok((command.spawn()?, channel, output))
     }
 }
 
-fn start(script: &[u8], flags: &[&str], tarball: &Tarball) -> io::Result<(std::process::Child, File)> {
-    let mut code = File::from(memfd_create("rex-ox-install.sh", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
-    code.write_all(script)?;
-    code.rewind()?;
-    fcntl_add_seals(&code, SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL)?;
-    // An unlinked file, not a pipe: the script must not die writing to a
-    // reader that went away when Rex Ox quit during the switch.
-    let output = tempfile::tempfile()?;
-    let mut command = Command::new("/bin/sh");
-    command
-        .arg(format!("/proc/self/fd/{}", code.as_raw_fd()))
-        .args(flags)
-        .env("REX_OX_BIN", &tarball.bin)
-        .env("XDG_DATA_HOME", &tarball.data)
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(output.try_clone()?)
-        .stderr(output.try_clone()?)
-        .process_group(0);
-    // SAFETY: fcntl is async-signal-safe. The script stays open only in this child.
-    unsafe {
-        command.pre_exec(move || {
-            fcntl_setfd(&code, FdFlags::empty())?;
-            Ok(())
-        })
-    };
-    Ok((command.spawn()?, output))
-}
-
-fn drain(output: &File, text: &mut Vec<u8>) {
-    let mut buffer = [0; 4096];
-    while (text.len() as u64) < MAX_OUTPUT {
-        match output.read_at(&mut buffer, text.len() as u64) {
-            Ok(0) | Err(_) => return,
-            Ok(count) => text.extend_from_slice(&buffer[..count.min((MAX_OUTPUT as usize) - text.len())]),
-        }
+fn archive_size(dir: &tempfile::TempDir) -> Option<u64> {
+    let scratch = fs::read_dir(dir.path()).ok()?.next()?.ok()?;
+    if !scratch.file_type().ok()?.is_dir() {
+        return None;
     }
-}
-
-/// The furthest step the script's complete lines name.
-fn progress(text: &[u8]) -> Option<Phase> {
-    let text = String::from_utf8_lossy(text);
-    let complete = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
-    complete.lines().rev().find_map(|line| {
-        if let Some(rest) = line.strip_prefix("Checking Rex Ox ")
-            && rest.ends_with(" before switching the tarball install.")
-        {
-            return Some(Phase::Installing(rest.split(' ').next().and_then(checked)));
-        }
-        let tag = line.strip_prefix("Downloading ")?.rsplit(' ').next()?.strip_suffix('.')?;
-        Some(Phase::Downloading(tag.strip_prefix('v').and_then(checked)))
+    fs::read_dir(scratch.path()).ok()?.take(8).flatten().find_map(|entry| {
+        let meta = entry.metadata().ok()?;
+        (meta.is_file() && entry.file_name().as_encoded_bytes().ends_with(b".tar.gz")).then_some(meta.len())
     })
 }
 
-fn checked(value: &str) -> Option<String> {
-    version(value).map(|_| value.to_owned())
+pub(super) fn no_vote(_: &str) -> io::Result<String> {
+    Ok(String::new())
 }
 
-/// `versions` in the script prints each client's `--version` line last.
-fn reported_version(text: &str) -> Option<String> {
-    text.lines().rev().find_map(|line| checked(line.strip_prefix("rex-gui ")?.split(' ').next()?))
-}
-
-/// The script's last `install:` line, as plain text.
-fn reason(text: &str) -> Option<String> {
+fn reason(output: &File) -> Option<String> {
+    let mut bytes = vec![0; 64 * 1024];
+    let n = output.read_at(&mut bytes, 0).ok()?;
+    let text = String::from_utf8_lossy(&bytes[..n]);
     let line = text.lines().rev().find_map(|line| line.strip_prefix("install: "))?;
-    let line: String = line.chars().filter(|c| !c.is_control()).take(MAX_REASON).collect();
+    let line: String = line.chars().filter(|c| !c.is_control()).take(300).collect();
     (!line.is_empty()).then_some(line)
 }
 

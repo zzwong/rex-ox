@@ -1,6 +1,8 @@
 //! Update notices, About Rex Ox's check and install, and client restart.
 
+mod cache;
 mod check;
+pub(crate) mod coordinator;
 mod guard;
 mod install;
 mod latest;
@@ -8,8 +10,10 @@ mod listing;
 pub(crate) mod notice;
 pub(crate) mod restart;
 pub(crate) mod runner;
+mod transaction;
 pub(crate) mod writer;
 
+pub(crate) use cache::Candidate;
 pub(crate) use check::{Outcome, check};
 #[cfg(test)]
 pub(crate) use install::Manager;

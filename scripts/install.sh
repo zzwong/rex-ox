@@ -956,6 +956,28 @@ package_removal_advice() {
     printf '%s\n' 'Rex Ox is installed as a system package. Run sudo dnf remove rex-ox.'
 }
 
+# The GUI keeps its journal outside the store. Never remove a replacement
+# directory or unrelated files, even when the store itself is ours.
+retire_update_record() (
+    dir=$data/.rex-ox-update-v1
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 0
+    exec 6< "$dir"
+    flock -n 6 || exit 0
+    file=$dir/transaction.json
+    if private_record "$file" 600 && jq -es '
+        def release: test("\\Arelease[.][a-zA-Z0-9]{8}\\z");
+        def digest: test("\\A[a-f0-9]{64}\\z");
+        length == 1 and (.[0] | .schema == 1 and
+            keys == ["base", "identity", "phase", "previous", "receipt", "schema", "target", "version"] and
+            (.base | release) and (.target | release) and .target != .base and
+            (.previous == null or (.previous | release)) and (.identity | digest) and (.receipt | digest) and
+            (.version | test("\\A[0-9]+[.][0-9]+[.][0-9]+\\z")) and
+            (.phase | IN("Proposed", "Unchanged", "Installed", "RolledBack")))' "$file" >/dev/null 2>&1; then
+        rm -- "$file"
+    fi
+    rmdir -- "$dir" 2>/dev/null || :
+)
+
 uninstall_tarball() {
     # Package advice is read-only, even when empty wrappers could otherwise be removed.
     if [ -z "$owned" ] && ! pending_uninstall && advice=$(package_removal_advice); then
@@ -1001,6 +1023,7 @@ uninstall_tarball() {
     check_stage "$trash" "$tree" moved
     rm -rf --one-file-system -- "$trash/store" || die "Could not remove the tarball store at $trash/store. Rerun --uninstall."
     discard_stage "$trash"
+    retire_update_record || :
     say "Removed the one-line tarball install at $store and its remaining install links."
     say 'Rex Ox settings and state were kept in XDG_CONFIG_HOME and XDG_STATE_HOME (by default ~/.config and ~/.local/state).'
 }
@@ -1042,7 +1065,7 @@ need_native_tools() {
 
 prepare_tarball_roots() {
     for tool in flock head readlink tail; do need "$tool"; done
-    if [ "$mode" != uninstall ]; then
+    if [ "$mode" != uninstall ] && [ "$mode" != inspect ]; then
         for tool in mkdir ln mv rmdir; do need "$tool"; done
         if [ "$mode" != rollback ]; then for tool in tar gzip install; do need "$tool"; done; fi
     fi
@@ -1054,7 +1077,7 @@ prepare_tarball_roots() {
     flock -n 9 || die 'Another Rex Ox install is running for this home directory.'
     lock_tarball_roots
     check_roots
-    [ "$mode" != uninstall ] || return 0
+    case $mode in uninstall|inspect) return 0 ;; esac
     if [ -n "$owned" ] && [ -z "$legacy_version" ]; then prune_switches; fi
     report_unrecognized_stages prune-empty
     prune_stages
@@ -1473,6 +1496,28 @@ sys.exit('install: No commit permission. Nothing was switched.')
 PY
 }
 
+# An exit status cannot tell the supervisor which side of the rename won.
+# Read the pair and both payloads in one lock interval, without pruning.
+inspect_selection() {
+    need cmp
+    prepare_tarball_roots
+    installed_tarball_ok "$old" || die 'The selected release changed.'
+    current_output=$(versions "$store/$old/bin")
+    current_id=$(base_identity)
+    previous=- previous_version=- previous_id=-
+    if exists "$store/$old/.previous"; then
+        previous=$(previous_release) || die 'Invalid previous release.'
+        literal_link "$store/$old/.previous" "$previous" || die 'Invalid previous release.'
+        user_dir "$store/$previous"
+        installed_tarball_ok "$previous" || die 'The saved release changed.'
+        previous_output=$(versions "$store/$previous/bin")
+        previous_version=$(reported_version "$previous_output")
+        previous_id=$(base=$previous base_identity)
+    fi
+    printf 'selected-v1 %s %s %s %s %s %s\n' "$old" "$(reported_version "$current_output")" "$current_id" \
+        "$previous" "$previous_version" "$previous_id" >&4
+}
+
 supervised_update() {
     umask 077
     start_downloads
@@ -1520,6 +1565,10 @@ main() {
                 shift 2
             fi
             [ "$#" = 0 ] || die 'Unexpected supervised update arguments.' ;;
+        --inspect-tarball)
+            [ "$#" = 2 ] && release_name "$2" || die 'Expected the selected release name.'
+            mode=inspect kind=tar base=$2
+            shift 2 ;;
         --rollback-pair)
             [ "$#" = 3 ] && release_name "$2" && release_name "$3" && [ "$2" != "$3" ] ||
                 die 'Expected the selected and saved release names.'
@@ -1603,6 +1652,10 @@ main() {
         check_state_path
         prepare_tarball_roots
         uninstall_tarball
+        return
+    fi
+    if [ "$mode" = inspect ]; then
+        inspect_selection
         return
     fi
     if [ "$mode" = rollback ]; then

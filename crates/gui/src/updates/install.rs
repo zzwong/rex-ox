@@ -5,6 +5,7 @@ mod notice_method;
 use std::path::Path;
 
 pub(crate) use notice_method::{Manager, RunningCopy, Tarball};
+pub(super) use notice_method::{release_name, safe_dir};
 
 pub(super) const UPDATE_COMMAND: &str = "curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh -s -- --update";
 

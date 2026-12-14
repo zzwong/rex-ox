@@ -14,6 +14,9 @@ use rustix::{
     process::getuid,
 };
 
+mod private;
+pub(super) use private::Directory;
+
 const DIRECTORY: &str = "rex-ox-update";
 
 pub(super) fn acquire(install_key: &str) -> io::Result<File> {
@@ -30,7 +33,7 @@ fn absolute(path: Option<OsString>) -> Option<PathBuf> {
     path.map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
-fn cache(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+pub(super) fn cache(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     absolute(var("XDG_CACHE_HOME")).or_else(|| absolute(var("HOME")).map(|home| home.join(".cache")))
 }
 

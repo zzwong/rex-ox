@@ -313,8 +313,8 @@ This uses the same network isolation and synthetic version-only clients.
 It prepares one update, advances the feed, then stops the feed and removes
 `curl`. It interrupts extraction and checks cleanup of the recorded stage.
 It stops the installer on each side of the `current` rename and checks
-both version lines and the rollback record. It then rolls back, applies
-the pinned update again and uninstalls offline.
+both version lines and the rollback record. It interrupts pruning, rolls
+back, applies the pinned update again and uninstalls offline.
 
 ## Check the installed clients
 
