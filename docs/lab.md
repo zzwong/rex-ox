@@ -2362,6 +2362,12 @@ An app-owned input can be accessible; the test looks for terminal Text
 nodes, selections, text events and the synthetic marker, not for the
 absence of all text in rex-gui.
 
+Add `--input-boundaries` to turn echo off midway through a line, paste
+while echo is off, type after reconnect and save a line in a full-screen
+editor. Install Vim as `vi` and, on X11, install `xsel`. The driver uses
+only the lab display's clipboard. The editor runs without user settings
+or saved history. See [Typing over a delayed connection](lab-remote-typing.md).
+
 The lab child reports PTY flags and whether it received synthetic input
 through a side channel. The feature build samples the render snapshot even
 with no printable output and no painted cursor. It writes numeric samples
