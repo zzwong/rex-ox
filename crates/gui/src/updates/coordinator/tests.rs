@@ -1,6 +1,6 @@
 use super::*;
 use crate::updates::listing;
-use std::{env, path::Path, process::Command, time::Duration};
+use std::{env, path::Path, process::Command};
 
 pub(in crate::updates) fn offline(run: impl FnOnce(Tarball, &Path)) {
     if let Some(script) = env::var_os("REX_TEST_INSTALLER") {
@@ -153,6 +153,33 @@ fn background_prepare_respects_a_peer_opt_out_between_requests_and_leaves_manual
                 .success()
         );
     }
+}
+
+#[test]
+fn inspection_waits_for_inherited_locks_after_cancellation() {
+    offline(|tarball, _| {
+        // Model a helper that outlives the reaped installer shell. Hold the
+        // same locks without depending on how the host shell handles TERM.
+        let journal = Journal::open(&tarball.data).unwrap();
+        let cache = Cache::open(&tarball).unwrap();
+        let helper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop((cache, journal));
+        });
+        let result = inspect(&tarball);
+        helper.join().unwrap();
+        let snapshot = result.unwrap();
+        assert_eq!(snapshot.version, "9.0.1");
+        assert!(snapshot.ready.is_none());
+    });
+}
+
+#[test]
+fn inspection_still_reports_a_busy_installer() {
+    offline(|tarball, _| {
+        let _journal = Journal::open(&tarball.data).unwrap();
+        assert!(matches!(inspect(&tarball), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    });
 }
 
 #[test]

@@ -9,7 +9,10 @@ use super::{
     runner::{Ended, Invocation, Phase, no_vote},
     transaction::{Journal, Selection},
 };
-use std::{io, time::SystemTime};
+use std::{
+    io,
+    time::{Duration, SystemTime},
+};
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -29,7 +32,9 @@ fn superseded(offered: &str) -> bool {
 }
 
 pub(crate) fn inspect(tarball: &Tarball) -> io::Result<Snapshot> {
-    let journal = Journal::open(&tarball.data)?;
+    // After a background cancellation the installer shell may be reaped
+    // before its transfer helpers close their inherited journal descriptors.
+    let journal = super::presence::wait(Duration::from_millis(500), || Journal::open(&tarball.data))?;
     let selected = journal.inspect(tarball)?;
     let recovered = journal
         .failed()?
