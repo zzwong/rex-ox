@@ -79,6 +79,8 @@ pub struct AboutWindow {
     _install_task: Task<()>,
     check: Option<Task<()>>,
     outcome: Option<updates::Outcome>,
+    /// A failed listing doesn't invalidate an already checked offline offer.
+    check_warning: Option<updates::Outcome>,
     expiry: Option<Task<()>>,
     /// The app's install or version change. It outlives this window.
     writer: Entity<Writer>,
@@ -200,6 +202,7 @@ impl AboutWindow {
             _install_task: task,
             check: None,
             outcome: None,
+            check_warning: None,
             expiry: None,
             writer,
             _writer_sub: writer_sub,
@@ -227,8 +230,19 @@ impl AboutWindow {
         match result {
             Ok(snapshot) => {
                 self.installed = Some(snapshot.version);
-                if selected && let Some(candidate) = snapshot.ready {
-                    self.set_outcome(updates::Outcome::Saved(candidate), cx);
+                if selected {
+                    // An old notice cannot vouch for files evicted or replaced since publication.
+                    if matches!(self.outcome, Some(updates::Outcome::Saved(_))) {
+                        self.outcome = None;
+                        self.offer_generation += 1;
+                    }
+                    let hint = updates::notice::ready(cx);
+                    if hint.is_some() && hint != snapshot.ready {
+                        updates::notice::forget_ready(cx);
+                        cx.refresh_windows();
+                    } else if let Some(candidate) = snapshot.ready {
+                        self.set_outcome(updates::Outcome::Saved(candidate), cx);
+                    }
                 }
             }
             Err(_) => {
@@ -271,6 +285,7 @@ impl AboutWindow {
             && !self.busy(cx)
             && !self.refresh_required
             && let Some(candidate) = updates::notice::ready(cx)
+            && !matches!(&self.outcome, Some(updates::Outcome::Saved(saved)) if *saved == candidate)
         {
             self.mutation_message.clear();
             self.refused_command = None;
@@ -320,8 +335,20 @@ impl AboutWindow {
                     updates::Outcome::Current => updates::notice::observed(None, cx),
                     _ => (),
                 }
-                about.set_outcome(outcome, cx);
+                // A download may also have finished while the listing was in flight.
                 about.accept_prepared(cx);
+                if let Some(updates::Outcome::Saved(candidate)) = &about.outcome {
+                    if outcome.failed() {
+                        about.check_warning = Some(outcome);
+                        cx.notify();
+                        return;
+                    }
+                    if outcome.offered(Instant::now()) == Some(&candidate.version) {
+                        cx.notify();
+                        return;
+                    }
+                }
+                about.set_outcome(outcome, cx);
             });
         });
         // The button is disabled while the check runs, so focus moves to the window.
@@ -329,7 +356,10 @@ impl AboutWindow {
             self.focus.focus(window, cx);
         }
         self.expiry = None;
-        self.outcome = None;
+        self.check_warning = None;
+        if !matches!(self.outcome, Some(updates::Outcome::Saved(_))) {
+            self.outcome = None;
+        }
         self.mutation_message.clear();
         self.refused_command = None;
         self.failed = false;
@@ -339,6 +369,7 @@ impl AboutWindow {
     }
 
     fn set_outcome(&mut self, outcome: updates::Outcome, cx: &mut Context<Self>) {
+        self.check_warning = None;
         self.offer_generation += 1;
         self.expiry = outcome.expires_at().map(|deadline| {
             let timer = cx.background_executor().timer(deadline.saturating_duration_since(Instant::now()));
@@ -599,6 +630,11 @@ impl AboutWindow {
         }
         if let Some(outcome) = &self.outcome {
             if let Some((title, detail)) = outcome.headline(Instant::now()) {
+                if let Some(warning) = &self.check_warning {
+                    let detail = warning.message();
+                    let line = format!("{title}. {detail}");
+                    return Status { icon: IconName::CircleAlert, tone: Tone::Bad, line, title, detail };
+                }
                 return Status { icon: IconName::Download, tone: Tone::Accent, line: outcome.message(), title, detail };
             }
             let (icon, tone) = if outcome.failed() {
@@ -634,7 +670,8 @@ impl AboutWindow {
             previous: copy.can_roll_back() && !self.refresh_required,
             check: copy.can_install() && !busy && !self.refresh_required,
             checking: self.check.is_some(),
-            offered: self.outcome.as_ref().is_some_and(|outcome| outcome.offered(Instant::now()).is_some()),
+            offered: self.check.is_none()
+                && self.outcome.as_ref().is_some_and(|outcome| outcome.offered(Instant::now()).is_some()),
             refused: self.refused_command.is_some() && !busy,
         }
     }
@@ -2111,6 +2148,74 @@ mod tests {
             listing_changed(Some("1.3.2"), cx);
         });
         assert!(!drawn(&mut app, handle, "about-install-update"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn inspection_rejects_a_missing_or_replaced_notice_download() {
+        updates::CHECK_FIXTURE.set(Some(counted));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        for replaced in [false, true] {
+            let mut app = TestAppContext::single();
+            let copy = updates::fixture_tarball(true, false);
+            let handle = about_with(&mut app, copy.clone());
+            let checks = CHECKS.get();
+            handle
+                .update(&mut app, |about, window, cx| {
+                    updates::notice::fixture_ready(rt.handle(), cx);
+                    let ready = replaced.then(|| {
+                        let mut candidate = updates::notice::ready(cx).unwrap();
+                        candidate.receipt = "c".repeat(64);
+                        candidate
+                    });
+                    about.install = InstallGuidance::Reading;
+                    about.check_when_ready(window, cx);
+                    about.inspected(Ok(updates::coordinator::Snapshot { version: "1.3.0".into(), ready }), true, cx);
+                    about.set_install(InstallGuidance::Ready(Arc::new(copy)), window, cx);
+                    assert_eq!(CHECKS.get(), checks + 1);
+                    assert!(updates::notice::ready(cx).is_none());
+                })
+                .unwrap();
+            app.run_until_parked();
+            assert!(!drawn(&mut app, handle, "about-install-update"));
+            assert!(drawn(&mut app, handle, "about-check-updates"));
+        }
+    }
+
+    fn failed_recheck_with_saved_offer(reply: fn() -> updates::Outcome, advice: &str) {
+        updates::CHECK_FIXTURE.set(Some(reply));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        handle
+            .update(&mut app, |about, window, cx| {
+                updates::notice::fixture_ready(rt.handle(), cx);
+                about.check_when_ready(window, cx);
+            })
+            .unwrap();
+        click(&mut app, handle, "about-check-updates");
+        app.run_until_parked();
+        handle.update(&mut app, |about, _, cx| {
+            let status = about.status(cx);
+            assert!(status.detail.contains(advice), "{}", status.detail);
+            assert!(status.line.contains(advice));
+            assert!(status.title.contains("1.3.1"));
+            assert!(matches!(&about.outcome, Some(updates::Outcome::Saved(c)) if Some(c) == updates::notice::ready(cx).as_ref()));
+        }).unwrap();
+        assert!(drawn(&mut app, handle, "about-install-update"));
+        assert!(drawn(&mut app, handle, "about-check-updates"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn manual_rate_limit_stays_visible_beside_the_download() {
+        failed_recheck_with_saved_offer(
+            || updates::Outcome::Limited { until: Instant::now() + Duration::from_secs(150) },
+            "Try again in 3 minutes.",
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn manual_listing_failure_stays_visible_beside_the_download() {
+        failed_recheck_with_saved_offer(|| updates::Outcome::Unavailable, "Couldn't check for updates.");
     }
 
     #[::core::prelude::v1::test]

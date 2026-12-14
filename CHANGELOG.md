@@ -11,7 +11,7 @@ development before that launch.
 - **Settings > Interface > Closing tabs** offers **Always ask** before closing work and **Longer undo** for unprompted closes on servers that support it.
 - In `rex-gui`, right-click a pane and choose **Copy Block ID** to copy its ID even when another pane has focus.
 - In a left or right sidebar, **Activity** opens below the session tree. Scroll the lists separately, expand **Activity** to fill the sidebar, or choose a program with Up, Down and Enter.
-- **Download new updates when available** in **Settings > General > App Version** prepares stable updates in the background. It defaults to on only for fresh one-line tarball installs. Choose **Install update** in **About Rex Ox** to switch versions.
+- **Download new updates when available** in **Settings > General** prepares stable updates in the background. It's on by default for new stable one-line tarball installs. Choose **Install update** in **About Rex Ox** to switch versions.
 - When opening another session takes more than a moment, `rex-gui` shows its name and a **Cancel** button. Press Escape or choose **Cancel** to keep the current session.
 - The sidebar and **Change Session…** show the focused pane’s local folder and Git branch when available.
 - `rex-gui` and `rex-tui` ask before pasting line breaks or control characters other than tabs when the program hasn't turned on bracketed paste.

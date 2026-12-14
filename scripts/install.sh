@@ -732,16 +732,21 @@ finish_adoption() {
     printf '%s\n' "$1"
 }
 
+fresh_identity() (
+    ids=$(stat -c '%d:%i' -- "$bin" "$data" "$1" "$1/bin-root") || exit 1
+    digest=$(printf '%s\n' "$bin" "$data" "$ids" | sha256sum) || exit 1
+    printf '%s\n' "${digest%% *}"
+)
+
 # A missing marker means checks only. Never let a preference write turn a
 # successful installation into a failure or replace an unrelated file.
 mark_fresh_install() (
     dir=$data/.rex-ox-update-v1
     mkdir -m700 -- "$dir" || exit 1
-    ids=$(stat -c '%d:%i' -- "$bin" "$data" "$store" "$store/bin-root") || exit 1
-    identity=$(printf '%s\n' "$bin" "$data" "$ids" | sha256sum) || exit 1
+    identity=$(fresh_identity "$store") || exit 1
     umask 077
     set -C
-    printf '{"schema":1,"identity":"%s"}\n' "${identity%% *}" > "$dir/fresh.json"
+    printf '{"schema":1,"identity":"%s"}\n' "$identity" > "$dir/fresh.json"
 )
 
 install_tarball() {
@@ -983,9 +988,8 @@ retire_update_record() (
     exec 6< "$dir"
     flock -n 6 || exit 0
     file=$dir/fresh.json
-    if private_record "$file" 600 && jq -es '
-        length == 1 and (.[0] | keys == ["identity", "schema"] and .schema == 1 and
-            (.identity | test("\\A[a-f0-9]{64}\\z")))' "$file" >/dev/null 2>&1; then
+    if hex_id "$1" 64 && private_record "$file" 600 && jq -es --arg identity "$1" '
+        . == [{schema:1, identity:$identity}]' "$file" >/dev/null 2>&1; then
         rm -- "$file"
     fi
     file=$dir/transaction.json
@@ -1035,6 +1039,7 @@ uninstall_tarball() {
     check_inventory "$store" paths store_inventory || die 'The store has unrecognized entries. Nothing was removed.'
     check_store_hashes
     unrecorded_trash=''
+    removed_identity=$(fresh_identity "$store" 2>/dev/null) || removed_identity=''
     # Keep the store until every public link has been checked and removed or left in place.
     links remove_link
     user_dir "$store"
@@ -1047,7 +1052,7 @@ uninstall_tarball() {
     tree=$(recorded_stage_tree "$trash") || die "The staging directory changed at $trash."
     check_stage "$trash" "$tree" moved
     rm -rf --one-file-system -- "$trash/store" || die "Could not remove the tarball store at $trash/store. Rerun --uninstall."
-    retire_update_record || :
+    retire_update_record "$removed_identity" || :
     discard_stage "$trash"
     say "Removed the one-line tarball install at $store and its remaining install links."
     say 'Rex Ox settings and state were kept in XDG_CONFIG_HOME and XDG_STATE_HOME (by default ~/.config and ~/.local/state).'
@@ -1347,12 +1352,18 @@ prune_stages() (
     done
     for stage do
         tree=$(recorded_stage_tree "$stage") || die "The staging directory changed at $stage."
+        # A partial removal can already have lost bin-root. Without its inode
+        # we can't prove that the marker belongs to this staged store.
+        removed_identity=''
+        case ${stage##*/} in
+            .rex-ox-stage.uninstall.*) removed_identity=$(fresh_identity "$stage/$tree" 2>/dev/null) || removed_identity='' ;;
+        esac
         if [ -d "$stage/$tree" ]; then
             rm -rf --one-file-system -- "${stage:?}/${tree:?}" || die "Could not remove the unused staging directory at $stage."
         fi
         # Only a recorded removal with no live store can retire the GUI's proposal.
         case ${stage##*/} in
-            .rex-ox-stage.uninstall.*) if [ -z "$owned" ]; then retire_update_record || :; fi ;;
+            .rex-ox-stage.uninstall.*) if [ -z "$owned" ]; then retire_update_record "$removed_identity" || :; fi ;;
         esac
         discard_stage "$stage"
     done

@@ -143,11 +143,12 @@ On these installs, **Settings > General > App Version** has a **Download
 new updates when available** switch. It defaults to on for fresh stable
 installs only. Existing installs keep their previous behavior. With the
 switch on, Rex Ox checks for a newer stable release about every four hours
-and downloads it before showing the notice. This uses network data and
-local cache space. GitHub sees the requested version and architecture.
+and tries to download the update before showing the notice. This uses
+network data and local cache space. GitHub sees the requested version
+and architecture.
 If the download fails, you can still [update from About Rex Ox](#update-from-about-rex-ox).
 
-Turn off downloads to keep daily notices without downloading files.
+Turn off downloads to keep daily checks without downloading files.
 Turning off **Check for updates automatically** also turns off downloads.
 Turning checks back on does not turn downloads back on.
 
@@ -160,9 +161,9 @@ Close Rex Ox before you run the command in a terminal. The installer checks
 the files before updating them.
 
 On all other copies that check automatically, the notice says "Update Rex Ox
-the same way you installed it." That includes exact-tag tarballs, other
-package installs such as Arch packages, and copies whose install type is
-unknown.
+the same way you installed it." That includes legacy exact-tag tarball
+installs, other package installs such as Arch packages, and copies whose
+install type is unknown.
 
 Source installs and Nix do not check automatically. Rex Ox tells copies
 apart by the path of the running `rex-gui` and the installer's own records

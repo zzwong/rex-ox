@@ -1237,6 +1237,23 @@ class InstallTests(unittest.TestCase):
         self.run_installer('--uninstall', tag=None)
         self.assertTrue(journal.is_file())
 
+    def test_uninstall_preserves_another_stores_download_default(self):
+        self.publish()
+        self.run_installer()
+        foreign = (self.data / '.rex-ox-update-v1/fresh.json').read_bytes()
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                self.set_roots(self.home / f'bin {interrupted}', self.home / f'data {interrupted}')
+                self.run_installer()
+                marker = self.data / '.rex-ox-update-v1/fresh.json'
+                self.assertNotEqual(marker.read_bytes(), foreign)
+                marker.write_bytes(foreign)
+                if interrupted:
+                    self.interrupt_removal()
+                self.run_installer('--uninstall', tag=None)
+                self.assert_no_install()
+                self.assertEqual(marker.read_bytes(), foreign)
+
     def test_uninstall_retires_only_the_private_update_journal(self):
         self.publish()
         self.run_installer()
