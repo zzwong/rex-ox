@@ -151,15 +151,16 @@ activation or window creation. A shared
 [presence lock](../crates/gui/src/updates/presence.rs) covers the release
 store across displays and profiles. A short entry lock covers registration
 and lock conversion. Only a sole holder can reserve restart. Without the
-entry lock, a process still takes a shared claim if it can open the
-presence lock. If neither file is accessible, the process can start
-unregistered. Neither fallback can authorize a restart.
+entry lock, a process still takes a shared claim if it can open a
+presence lock that passes the ownership and permission checks. If neither
+file is accessible, the process can start unregistered. Neither fallback
+can authorize a restart.
 
 The supervisor receives the reservation on the restart socket. It passes
 the same open file description to a replacement that supports the protocol.
-The replacement returns to shared access when the readiness watch ends.
-A timeout, disconnect or lost window ends the watch without reporting
-success. If the entry lock is busy, release retries off the UI thread.
+The replacement starts returning to shared access when the readiness watch
+ends; contention on the entry lock can delay it. A timeout, disconnect or
+lost window ends the watch without reporting success. If the entry lock is busy, release retries off the UI thread.
 Other launches check the selection after entry. Only the installer can
 switch releases under its own locks.
 
