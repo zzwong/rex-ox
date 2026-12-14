@@ -370,6 +370,10 @@ impl std::ops::DerefMut for Palette {
 }
 
 impl Palette {
+    pub(crate) fn has_list_navigation(&self) -> bool {
+        self.shown.len() > 1
+    }
+
     pub fn new(
         mode: Mode,
         items: Vec<Item>,
@@ -1635,8 +1639,12 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        self.palette_list_key(k, window, cx);
+    }
+
+    pub(crate) fn palette_list_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let vim = self.settings.vim_list_motions;
-        let Some(p) = self.palette.as_mut() else { return };
+        let Some(p) = self.palette_input(cx) else { return };
         if !p.list_key(k, vim) {
             return;
         }

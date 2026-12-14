@@ -86,12 +86,22 @@ impl Workspace {
                 if !field.is_some_and(|field| field.is_focused(window)) {
                     return;
                 }
-                if let Some(Command::HighlightListRow(down)) =
-                    shortcut_with_physical(&ev.keystroke, keys::current_physical(), &ws.keys)
-                {
+                let key = &ev.keystroke;
+                let command = shortcut_with_physical(key, keys::current_physical(), &ws.keys);
+                if let Some(Command::HighlightListRow(down)) = command {
                     window.prevent_default();
                     cx.stop_propagation();
                     ws.highlight_list_row(down, window, cx);
+                } else if command.is_none()
+                    && key.modifiers == Modifiers::control()
+                    && matches!(key.key.as_str(), "home" | "end")
+                    && ws.palette.as_ref().is_some_and(|p| p.has_list_navigation())
+                {
+                    // The input binds these to MoveToStart and MoveToEnd
+                    // before the palette's key-down listener sees them.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    ws.palette_list_key(key, window, cx);
                 }
             });
         })
