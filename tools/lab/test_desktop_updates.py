@@ -40,6 +40,29 @@ class InstallerTests(unittest.TestCase):
     def test_arm_selection(self):
         self.check_arch('aarch64', 'SHA256SUMS-aarch64')
 
+    def test_selected_checks_both_client_versions(self):
+        self.feed.expect(BASE, self.release('x86_64'))
+        install(self.env, '--tarball', '--version', 'v' + BASE)
+        for name in ('rex-gui', 'rex-tui'):
+            binary = self.root / '.local/bin' / name
+            body = binary.read_text()
+            binary.write_text(body.replace(BASE, '9.0.9'))
+            with self.assertRaisesRegex(RuntimeError, 'unexpected client version'):
+                selected(self.env, BASE)
+            binary.write_text(body)
+
+    def test_selected_checks_the_saved_release(self):
+        self.feed.expect(BASE, self.release('x86_64'))
+        install(self.env, '--tarball', '--version', 'v' + BASE)
+        link = self.root / 'data/.rex-ox-installer-v1/current/.previous'
+        link.symlink_to('release.aaaaaaaa')
+        with self.assertRaisesRegex(RuntimeError, 'wrong rollback record'):
+            selected(self.env, BASE, Path('release.bbbbbbbb'))
+        link.unlink()
+        link.touch()
+        with self.assertRaisesRegex(RuntimeError, 'wrong rollback record'):
+            selected(self.env, BASE)
+
     def check_checksum(self, content):
         assets = self.release('x86_64')
         package, archive = assets.popitem()

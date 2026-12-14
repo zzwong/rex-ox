@@ -300,6 +300,22 @@ AArch64 archive names without running foreign binaries.
 This checks SHA-256 integrity, not signatures. The X11 run checks a fresh
 launch, not desktop restart handoff.
 
+### Check an offline tarball switch
+
+To exercise the installer without a display, server or client builds, set
+`TMPDIR` to private executable scratch outside `/tmp` and run:
+
+```sh
+python3 -I -B tools/lab/desktop_updates.py --installer-only
+```
+
+This uses the same network isolation and synthetic version-only clients.
+It prepares one update, advances the feed, then stops the feed and removes
+`curl`. It interrupts extraction and checks cleanup of the recorded stage.
+It stops the installer on each side of the `current` rename and checks
+both version lines and the rollback record. It then rolls back, applies
+the pinned update again and uninstalls offline.
+
 ## Check the installed clients
 
 Run `check-installed-prompts.sh` in a disposable guest after installing the

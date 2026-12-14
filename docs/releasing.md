@@ -673,6 +673,47 @@ releases.
 Before changing a format, check that supported installers can read the
 new release or keep publishing the compatible format.
 
+### Supervised tarball updates
+
+The bundled installer can prepare a stable tarball without switching the
+install. **About Rex Ox** still uses `--tarball --update`. The following
+requests are internal. They require an intact one-line install, the same
+bin and data roots and the exact `release.XXXXXXXX` name from `current`.
+They do not adopt or repair an install.
+
+Use a private directory owned by the caller (mode `0700`) outside the
+install as descriptor 3. Pass a connected Unix `SOCK_SEQPACKET` socket as
+descriptor 4. Keep standard input separate. The supervisor owns the cache
+lock, publication and cleanup. Use a fresh, empty incoming directory and
+discard it on failure. These requests need Python 3 in addition to the
+usual installer dependencies.
+
+1. Pass `--prepare-tarball --version vX.Y.Z --base BASE`. Prepare takes no
+   install locks and runs neither client. It checks the native manifest,
+   glibc floor, release checksum, archive digest and archive entries. It
+   writes only the manifest, checksum file and archive to the incoming
+   directory. Wait for `prepared-v1 TAG ARCH BASE RECEIPT` and a successful
+   exit before publishing the directory. Keep the receipt separately. It
+   binds the three file digests to the tag, architecture, roots, store and
+   selected release. SHA-256 checks integrity, not publisher identity.
+2. Pass `--apply-tarball --version vX.Y.Z --base BASE --receipt RECEIPT`
+   with the prepared directory. Apply takes the install locks and copies
+   the exact files into private scratch. It checks the receipt and repeats
+   verification offline. It checks the installed hashes and both versions,
+   stages a strictly newer release, checks both staged clients and saves
+   `BASE` as `.previous` before asking for permission.
+3. On `ready-v1 BASE STAGED`, reply with `commit-v1 BASE STAGED` within
+   ten seconds. Each message is one newline-terminated ASCII packet. EOF,
+   timeout or any other reply cancels the switch. After approval, apply
+   rechecks the selection and replaces `current` in one rename. Both
+   clients and the desktop files follow that selector.
+
+After an interruption, inspect `current` and `.previous` before deciding
+what happened. A lost exit status does not mean the switch failed. For an
+exact offline rollback, `--rollback-pair STAGED BASE` checks both names
+under the install locks before restoring the saved release. The ordinary
+`--rollback` command still works without a cache or supervisor.
+
 ## Renewal and rotation
 
 Release verification uses the committed
