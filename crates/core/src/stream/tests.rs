@@ -6,6 +6,7 @@ use std::sync::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use tokio::{
+    io::AsyncWriteExt,
     net::TcpListener,
     task::JoinHandle,
     time::{Instant, sleep, timeout},
@@ -39,6 +40,8 @@ async fn data_listener() -> (TcpListener, String) {
 #[allow(clippy::result_large_err)]
 async fn data_peer(listener: &TcpListener) -> (PeerWs, Vec<u8>) {
     let (socket, _) = listener.accept().await.unwrap();
+    // Send WELCOME and the first chunk without waiting for a delayed ACK.
+    socket.set_nodelay(true).unwrap();
     let mut ws = accept_hdr_async(socket, |request: &Request, mut response: Response| {
         assert_eq!(request.uri().path(), "/api/data");
         assert_eq!(request.headers()["Sec-WebSocket-Protocol"], TERMINAL_SUBPROTOCOL);
@@ -65,6 +68,7 @@ async fn welcome(ws: &mut PeerWs, window_ms: u32, nonce: u64) {
 }
 
 struct Fixture {
+    retries: mpsc::UnboundedReceiver<Duration>,
     listener: TcpListener,
     ctl: Control,
     control_peer: JoinHandle<()>,
@@ -81,15 +85,21 @@ impl Fixture {
         let (tx, rx) = mpsc::unbounded_channel();
         let phases = Arc::new(Mutex::new(Vec::new()));
         let observations = phases.clone();
+        let (retry, retries) = mpsc::unbounded_channel();
         let cancel = spawn_observed(
             ctl.clone(),
             data_endpoint,
             "session".into(),
             "block".into(),
             tx,
-            Some(Box::new(move |phase| observations.lock().unwrap().push(phase))),
+            Some(Box::new(move |phase| {
+                observations.lock().unwrap().push(phase);
+                if let RetryScheduled { delay_ms } = phase {
+                    retry.send(Duration::from_millis(delay_ms.into())).unwrap();
+                }
+            })),
         );
-        Self { listener, ctl, control_peer, tickets, phases, cancel, rx }
+        Self { retries, listener, ctl, control_peer, tickets, phases, cancel, rx }
     }
 
     async fn connect(&self) -> (PeerWs, Vec<u8>) {
@@ -110,10 +120,20 @@ impl Fixture {
         ws
     }
 
+    async fn advance_retry(&mut self) {
+        // The peer has either withheld its reply or seen the client close.
+        // Wait for the supervisor to arm its retry before advancing past it.
+        tokio::time::pause();
+        let delay = self.retries.recv().await.expect("stream ended before retry");
+        sleep(delay).await;
+        tokio::time::resume();
+    }
+
     async fn recover(&mut self, deadline: Duration, expected: &[StreamPhase]) {
         let started = Instant::now();
         timeout(deadline, async {
             assert_eq!(self.ctl.call("server.status", json!({})).await.unwrap(), "alive");
+            self.advance_retry().await;
             let (mut ws, first) = data_peer(&self.listener).await;
             assert_eq!(first, hello(2));
             welcome(&mut ws, 0, 8).await;
@@ -319,10 +339,15 @@ async fn unanswered_resume_opens_a_fresh_stream() {
 async fn resume_only_reports_retries_that_fit_the_window() {
     let mut f = Fixture::new().await;
     drop(f.establish(1_200).await);
-    for _ in 0..2 {
-        let (peer, first) = f.connect().await;
+    for attempt in 0..2 {
+        if attempt == 1 {
+            timeout(Duration::from_secs(1), f.advance_retry()).await.unwrap();
+        }
+        let (mut peer, first) = f.connect().await;
         assert_eq!(first, resume_message());
-        drop(peer);
+        // Half-close so we can observe the failed RESUME before advancing time.
+        peer.get_mut().shutdown().await.unwrap();
+        timeout(Duration::from_secs(1), until_closed(peer)).await.expect("failed RESUME socket stayed open");
     }
     f.recover(
         Duration::from_secs(2),
@@ -380,6 +405,7 @@ async fn rejected_resume_falls_back_to_a_snapshot() {
     let (mut peer, first) = f.connect().await;
     assert_eq!(first, resume_message());
     peer.send(Message::binary(vec![0x82, 0x01])).await.unwrap();
+    timeout(Duration::from_secs(1), until_closed(peer)).await.expect("refused RESUME socket stayed open");
     f.recover(
         Duration::from_secs(2),
         &[
