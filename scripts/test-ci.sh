@@ -79,7 +79,8 @@ case_ false false 'mkdir -p tools/lab; git mv docs/lab.md tools/lab/new.md' lab
 case_ true false 'mkdir -p tools/lab; git mv crates/gui/assets/glyphs/SOURCES.md tools/lab/new.md'
 case_ true false 'mkdir -p crates/tui/src; touch crates/tui/src/main.rs' tui
 case_ true false 'mkdir -p crates/tui; touch crates/tui/new.rs; echo more >>README.md' tui
-case_ true false 'mkdir -p crates/tui; touch crates/tui/new.rs; echo more >>CHANGELOG.md' tui
+case_ true false 'echo more >>CHANGELOG.md'
+case_ true false 'mkdir -p crates/tui; touch crates/tui/new.rs; echo more >>CHANGELOG.md'
 case_ true false 'mkdir -p crates/tui tools/lab; touch crates/tui/new.rs tools/lab/new.py; echo more >>CHANGELOG.md'
 case_ true true 'mkdir -p crates/tui; touch crates/tui/Cargo.toml'
 case_ true false 'mkdir -p crates/tui; touch crates/tui/build.rs'

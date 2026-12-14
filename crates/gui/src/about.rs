@@ -19,7 +19,8 @@ use crate::{
     workspace::{EditorThemePreview, write_explicit_clipboard},
 };
 
-pub(crate) const CHANGELOG_URL: &str = "https://github.com/zzwong/rex-ox/blob/main/CHANGELOG.md";
+pub(crate) const CHANGELOG_URL: &str =
+    concat!("https://github.com/zzwong/rex-ox/blob/main/CHANGELOG.md#", env!("CHANGELOG_ANCHOR"));
 pub(crate) const CHANGELOG_LABEL: &str = "What's new";
 
 /// The update card's caption when the installer skipped the release's

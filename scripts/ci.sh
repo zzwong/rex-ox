@@ -45,7 +45,8 @@ cmd_scope() {
             changed=$(git -C "$here" -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD --) &&
             [ -n "$changed" ]; then
             printf '%s\n' "$changed" | awk '
-                /^docs\// || /^[^\/".][^\/]*\.md$/ { next }
+                # The GUI derives its release link from the changelog at build time.
+                /^docs\// || (/^[^\/".][^\/]*\.md$/ && $0 != "CHANGELOG.md") { next }
                 { not_docs = 1 }
                 !/^tools\/lab\// { not_lab = 1 }
                 !/^crates\/tui\// { not_tui = 1 }

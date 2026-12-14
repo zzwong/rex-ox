@@ -21,7 +21,7 @@ EXTERNAL_INPUTS = {
         "vendor/gpui-pre-wgpu",
     },
     "crates/core/src/lib.rs": {"crates/test_support/property.rs"},
-    "crates/gui/build.rs": {"build/git_revision.rs"},
+    "crates/gui/build.rs": {"build/git_revision.rs", "CHANGELOG.md"},
     "crates/gui/src/badge/tests.rs": {
         "packaging/linux/io.github.zzwong.RexOx.desktop",
         "packaging/linux/icons/hicolor/256x256/apps/io.github.zzwong.RexOx.png",
