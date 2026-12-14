@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::{NotificationRaise, Workspace, script_questions, workspace_windows};
 
+#[derive(Clone)]
 pub struct Toast {
     pub text: SharedString,
     pub start: Instant,
@@ -340,22 +341,20 @@ impl Workspace {
     }
 
     fn present_plain_http_notice(&mut self, message: String) {
+        let warning = Toast { wrap: true, ..Toast::message(message, false) };
         let current = self.switches.host.as_ref().map(|switch| switch.seq);
         // A cancelled switch can still own the toast until the next draw.
         if let Some(toast) = self.toast.as_mut().filter(|toast| {
             toast.detail.is_none() && toast.host_switch_seq.map_or(toast.danger, |seq| Some(seq) == current)
         }) {
-            let warning = Toast { wrap: true, ..Toast::message(message, false) };
             toast.detail = Some(warning.text.clone());
             toast.wrap = true;
             toast.start = warning.start;
-            if toast.host_switch_seq.is_some() {
-                // Progress can be replaced by a switch failure before the next draw.
-                self.switch_warning = Some(warning);
-            }
         } else {
-            self.toast_wrapped(message, false);
+            self.toast = Some(warning.clone());
         }
+        // A switch can fail before the next draw even if it never showed progress.
+        self.plain_http_warning = Some(warning);
     }
 
     pub fn toast(&mut self, text: impl Into<SharedString>, danger: bool) {
@@ -374,19 +373,19 @@ impl Workspace {
             Some(seq) => self.switches.host.as_ref().is_none_or(|switch| switch.seq != seq),
             None => now.duration_since(toast.start) > lifetime,
         });
-        let Some(warning) = &self.switch_warning else { return };
+        let Some(warning) = &self.plain_http_warning else { return };
         if now.duration_since(warning.start) > lifetime {
             if let Some(toast) = self.toast.as_mut().filter(|t| t.detail.as_ref() == Some(&warning.text)) {
                 toast.detail = None;
             }
-            self.switch_warning = None;
+            self.plain_http_warning = None;
         } else if let Some(toast) = self.toast.as_mut() {
-            if toast.detail.is_none() {
+            if toast.text != warning.text && toast.detail.is_none() {
                 toast.detail = Some(warning.text.clone());
                 toast.wrap = true;
             }
         } else {
-            self.toast = self.switch_warning.take();
+            self.toast = Some(warning.clone());
         }
     }
 
@@ -394,7 +393,7 @@ impl Workspace {
         if self.question_notices.toast.take().is_some() {
             cx.notify();
         } else if self.toast.take().is_some() {
-            self.switch_warning = None;
+            self.plain_http_warning = None;
             cx.notify();
         }
     }
@@ -516,7 +515,9 @@ mod tests {
                     .unwrap();
                     window
                         .update(cx, |ws, window, _| {
-                            assert!(ws.toast.is_some());
+                            let toast = ws.toast.as_ref().unwrap();
+                            assert_eq!(toast.text.as_ref(), TEXT);
+                            assert!(toast.detail.is_none());
                             assert!(ws.surface.focus.is_focused(window));
                             ws.prune_toast(Instant::now() + Duration::from_secs(60), Duration::from_secs(5));
                             assert!(ws.toast.is_none());
@@ -652,6 +653,78 @@ mod tests {
                             assert!(toast.detail.as_ref().unwrap().contains("plain HTTP"));
                         })
                         .unwrap()
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn plain_http_pane_switch_failure_without_progress_keeps_the_warning() {
+        use crate::workspace::{Msg, SwitchIntent};
+        use rex_core::control::ProbeError;
+
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "plain_http_pane_switch_failure_without_progress_keeps_the_warning",
+            HOST,
+            |window, app| {
+                let sockets = tempfile::tempdir().unwrap();
+                let address = sockets.path().join("lab.sock").to_str().unwrap().to_owned();
+                let seq = app.update(|cx| {
+                    request(window, cx);
+                    window
+                        .update(cx, |ws, _, _| {
+                            let target = session::HostTarget::ExactPane {
+                                id: "session".into(),
+                                label: "Lab".into(),
+                                block: "pane".into(),
+                            };
+                            let seq = ws.start_pre_flight_switch(
+                                address.clone(),
+                                "Lab Beta".into(),
+                                target,
+                                SwitchIntent::Chosen,
+                            );
+                            assert!(ws.toast.is_none());
+                            seq
+                        })
+                        .unwrap()
+                });
+                assert_eq!(Settings::load().plain_http_notices, [server::canonical_address(HOST)]);
+                app.update(|cx| {
+                    // Deliver the failure after the settings write but before the first draw.
+                    let warning = window
+                        .update(cx, |ws, _, cx| {
+                            let warning = ws.toast.as_ref().unwrap().text.clone();
+                            assert!(warning.contains("plain HTTP"));
+                            ws.on_msg(
+                                Msg::HostSwitchFailed {
+                                    seq,
+                                    canonical: server::canonical_address(&address),
+                                    host_name: "Lab Beta".into(),
+                                    error: session::HostSwitchError::Connect(ProbeError::ConnectionRefused),
+                                    attach_outcome: None,
+                                },
+                                cx,
+                            );
+                            warning
+                        })
+                        .unwrap();
+                    cx.update_window(*window, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    window
+                        .update(cx, |ws, _, cx| {
+                            let toast = ws.toast.as_ref().unwrap();
+                            assert!(toast.danger && toast.text.contains("Could not connect to Lab Beta"));
+                            assert_eq!(toast.detail.as_ref(), Some(&warning));
+                            assert!(toast.wrap);
+                            ws.dismiss_toast(cx);
+                            ws.prune_toast(Instant::now(), Duration::from_secs(5));
+                            assert!(ws.toast.is_none());
+                        })
+                        .unwrap();
                 });
             },
         );
