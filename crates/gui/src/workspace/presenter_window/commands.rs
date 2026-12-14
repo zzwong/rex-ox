@@ -140,6 +140,7 @@ fn layer_command_allowed(cmd: &Command) -> bool {
         cmd,
         Command::Paste
             | Command::Copy
+            | Command::CopyPaneId
             | Command::SelectAll
             | Command::Find
             | Command::FindNext(_)
@@ -231,6 +232,7 @@ impl Workspace {
         }
         match cmd {
             Command::Paste => self.paste_on_surface(target, PasteContent::Clipboard { allow_image }, cx),
+            Command::CopyPaneId => return self.copy_block_id(target.block, cx),
             Command::Copy => {
                 if let Some(text) = self.terminals.get(block).and_then(|t| t.pane.selection_text()) {
                     super::super::clipboard::write_explicit_clipboard(text.clone(), cx);
