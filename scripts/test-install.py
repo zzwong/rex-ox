@@ -789,6 +789,33 @@ class InstallTests(unittest.TestCase):
         self.run_installer()
         self.assertFalse(marker.exists(), 'repair or upgrade enabled downloads')
 
+    def test_clean_reinstall_keeps_restart_locks_and_restores_the_download_default(self):
+        self.publish()
+        self.run_installer()
+        directory = self.data / '.rex-ox-update-v1'
+        marker = directory / 'fresh.json'
+        locks = [directory / name for name in ('entry.lock', 'presence.lock')]
+        for lock in locks:
+            lock.touch(mode=0o600)
+        inodes = [lock.stat().st_ino for lock in locks]
+        self.run_installer('--uninstall', tag=None)
+        self.assertCountEqual(directory.iterdir(), locks)
+        self.run_installer()
+        self.assertEqual([lock.stat().st_ino for lock in locks], inodes)
+        self.assertTrue(marker.is_file())
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.run_installer('--uninstall', tag=None)
+        self.assertFalse(marker.exists(), 'the marker must belong to the new store')
+
+        marker.write_text('Keep this record')
+        self.run_installer()
+        self.assertEqual(marker.read_text(), 'Keep this record')
+        self.run_installer('--uninstall', tag=None)
+        marker.unlink()
+        (directory / '.other').touch()
+        self.run_installer()
+        self.assertFalse(marker.exists(), 'unrecognized entries must keep the default off')
+
     def test_fresh_same_release_and_atomic_switch(self):
         self.publish()
         result = self.run_installer()

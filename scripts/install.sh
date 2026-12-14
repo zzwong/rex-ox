@@ -742,7 +742,24 @@ fresh_identity() (
 # successful installation into a failure or replace an unrelated file.
 mark_fresh_install() (
     dir=$data/.rex-ox-update-v1
-    mkdir -m700 -- "$dir" || exit 1
+    if exists "$dir"; then
+        # Desktop restart locks outlive uninstall. Keep their inodes and
+        # treat any other record, including a prior default, as existing state.
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 0
+        exec 6< "$dir"
+        flock -n 6 || exit 0
+        extra=$(find -P "$dir" -mindepth 1 -maxdepth 1 ! -name entry.lock ! -name presence.lock -printf x -quit) || exit 1
+        [ -z "$extra" ] || exit 0
+        has_lock=''
+        for lock in "$dir/entry.lock" "$dir/presence.lock"; do
+            exists "$lock" || continue
+            private_record "$lock" 600 && [ ! -s "$lock" ] || exit 0
+            has_lock=yes
+        done
+        [ -n "$has_lock" ] || exit 0
+    else
+        mkdir -m700 -- "$dir" || exit 1
+    fi
     identity=$(fresh_identity "$store") || exit 1
     umask 077
     set -C
@@ -824,7 +841,7 @@ install_tarball() {
     switch_tarball "$selected"
     staged=''
     prune_releases "$selected" "$previous"
-    if [ -z "$owned$legacy_version$rc" ] && ! exists "$data/.rex-ox-update-v1"; then
+    if [ -z "$owned$legacy_version$rc" ]; then
         mark_fresh_install || say 'Could not save the background download default.'
     fi
     say "Installed Rex Ox $version in $bin."

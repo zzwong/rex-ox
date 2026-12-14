@@ -377,7 +377,7 @@ fn an_offer_waits_while_an_install_runs_and_leaves_once_it_is_installed() {
             assert!(!dismissed("99.0.1"), "installing is not a dismissal");
             assert!(toast(view).is_some());
 
-            assert!(handle.update(view, |ws, window, cx| ws.open_about_and_check(window, cx)).unwrap());
+            assert!(handle.update(view, |ws, window, cx| ws.open_about_and_check("99.0.1", window, cx)).unwrap());
             let held = install(view, "99.0.2");
             held.finish.send(refused()).unwrap();
             settle(view, &writer);

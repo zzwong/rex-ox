@@ -304,7 +304,7 @@ impl Workspace {
                         if notice::dispatch(window.window_handle(), action, &version, cx) {
                             match action {
                                 Action::Install => {
-                                    if ws.open_about_and_check(window, cx) {
+                                    if ws.open_about_and_check(&version, window, cx) {
                                         notice::retire(&version, cx);
                                         ws.surface.focus.focus(window, cx);
                                     }

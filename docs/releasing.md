@@ -472,10 +472,15 @@ verification fails or Cosign does not support the required options.
 Fresh stable one-line tarball installs default to downloading updates in
 the background. An upgrade, repair or rollback keeps the existing default.
 The installer records the default in `.rex-ox-update-v1/fresh.json` beside
-the store. It belongs to that store and its original roots. If the
-`.rex-ox-update-v1` directory already exists or the installer cannot save
-the record, Rex Ox defaults to checks only. You still choose when to install
-the update. See [Update notices](desktop-app.md#update-notices).
+the store. It belongs to that store and its original roots. You still
+choose when to install the update. See
+[Update notices](desktop-app.md#update-notices).
+
+If a clean uninstall leaves only the desktop's restart locks (`entry.lock`
+and `presence.lock`) in the private `.rex-ox-update-v1` directory, a fresh
+stable reinstall keeps those files and records the download default again.
+Otherwise, an existing directory or a failure to save the record leaves the
+default at checks only. The installer never overwrites an existing record.
 
 Uninstall tries to remove the matching record but keeps your settings.
 If uninstall cannot confirm that the background-download record belongs to
@@ -733,9 +738,11 @@ record authorizes a retry.
 
 Desktop processes share `entry.lock` and `presence.lock` in the same
 private directory to coordinate **Restart Rex Ox**. The files can remain
-after uninstall. Only an open descriptor can hold a lock. Do not remove
-these files while a client is running. The installer still takes its own
-locks before changing the install.
+after uninstall without blocking the
+[fresh download default](#update-or-roll-back-a-one-line-install).
+Only an open descriptor can hold a lock. Do not remove these files while
+a client is running. The installer still takes its own locks before
+changing the install.
 
 `--inspect-tarball BASE` checks `current`, `.previous`, payload hashes and
 both client versions under the installer locks. It reports the selected

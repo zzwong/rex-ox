@@ -259,8 +259,8 @@ impl Workspace {
 
     /// Shows About and has it start the verified update check, for the
     /// update notice's **Install update…**. Returns whether About is showing.
-    pub(crate) fn open_about_and_check(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let opened = crate::about::open_and_check(self.report(window), self.saved_theme.clone(), cx);
+    pub(crate) fn open_about_and_check(&mut self, version: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let opened = crate::about::open_and_check(self.report(window), self.saved_theme.clone(), version, cx);
         if let Err(error) = &opened {
             self.toast(crate::window_open::report_failure("About", error), true);
             cx.notify();
