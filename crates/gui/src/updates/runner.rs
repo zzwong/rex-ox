@@ -60,7 +60,7 @@ pub(super) struct Invocation<'a> {
 }
 
 impl Invocation<'_> {
-    pub fn run(&self, reply: impl FnMut(&str) -> io::Result<String>) -> Result<String, Ended> {
+    pub fn run(&self, reply: impl FnMut(&str, &UnixDatagram) -> io::Result<()>) -> Result<String, Ended> {
         self.execute(BUNDLED, LIMIT, reply, None, None)
     }
 
@@ -76,7 +76,7 @@ impl Invocation<'_> {
         &self,
         script: &[u8],
         limit: Duration,
-        mut reply: impl FnMut(&str) -> io::Result<String>,
+        mut reply: impl FnMut(&str, &UnixDatagram) -> io::Result<()>,
         mut progress: Option<&mut dyn FnMut(Phase)>,
         allowed: Option<&dyn Fn() -> bool>,
     ) -> Result<String, Ended> {
@@ -143,14 +143,9 @@ impl Invocation<'_> {
                 let response = line
                     .filter(|s| packet.is_none() && n < buf.len() && !s.contains('\n'))
                     .ok_or(io::ErrorKind::InvalidData.into())
-                    .and_then(&mut reply);
+                    .and_then(|line| reply(line, &channel));
                 match response {
-                    Ok(answer) => {
-                        packet = line.map(str::to_owned);
-                        if !answer.is_empty() {
-                            let _ = channel.send(answer.as_bytes());
-                        }
-                    }
+                    Ok(()) => packet = line.map(str::to_owned),
                     Err(_) => {
                         // EOF vetoes an unjournaled or malformed proposal.
                         let _ = channel.shutdown(std::net::Shutdown::Both);
@@ -230,8 +225,8 @@ fn archive_size(dir: &tempfile::TempDir) -> Option<u64> {
     })
 }
 
-pub(super) fn no_vote(_: &str) -> io::Result<String> {
-    Ok(String::new())
+pub(super) fn no_vote(_: &str, _: &UnixDatagram) -> io::Result<()> {
+    Ok(())
 }
 
 fn reason(output: &File) -> Option<String> {

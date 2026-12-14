@@ -85,7 +85,52 @@ struct Record {
     phase: Phase,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rollback {
+    base: String,
+    identity: String,
+    previous: String,
+    version: String,
+}
+
 impl Record {
+    // A version-wide suppression marker could be from a different attempt.
+    // Only a post-switch record for this exact target can explain the lost link.
+    fn confirmed_return(&self, selected: &Selection, dir: &Directory) -> io::Result<bool> {
+        let Some(previous) = &self.previous else { return Ok(false) };
+        if self.phase != Phase::Proposed
+            || selected.name != self.base
+            || selected.identity != self.identity
+            || selected.previous.is_some()
+            || !release_name(previous.as_ref())
+            || previous == &self.base
+            || previous == &self.target
+        {
+            return Ok(false);
+        }
+        Ok(dir.read::<Rollback>(&format!("rollback-{}.json", self.target))?.is_some_and(|rollback| {
+            rollback.base == self.base
+                && rollback.identity == self.identity
+                && rollback.previous == *previous
+                && rollback.version == self.version
+        }))
+    }
+
+    // Older rollback scripts consume .previous and prune the outgoing
+    // release, but leave its version receipt behind. A vetoed proposal
+    // names that release as its base, not its target.
+    fn retired_source(&self, selected: &Selection) -> Option<&str> {
+        if selected.previous.is_some() {
+            return None;
+        }
+        match self.phase {
+            Phase::Unchanged if self.previous.as_ref() == Some(&selected.name) => Some(&self.base),
+            Phase::Proposed if selected.name == self.base && selected.identity == self.identity => Some(&self.target),
+            _ => None,
+        }
+    }
+
     fn superseded(&self, selected: &Selection, store: &Path) -> bool {
         if self.phase == Phase::Proposed || selected.name == self.base {
             return false;
@@ -150,7 +195,23 @@ impl Journal {
                 return Err(invalid());
             }
             let store = tarball.data.join(".rex-ox-installer-v1");
-            match record.reconcile(&selection, missing(&store.join(&record.target))) {
+            let target_gone = missing(&store.join(&record.target));
+            let reconciled = match record.reconcile(&selection, target_gone) {
+                None if target_gone && record.confirmed_return(&selection, &self.0)? => Some(Phase::RolledBack),
+                other => other,
+            };
+            // The next proposal replaces transaction.json. Keep a confirmed
+            // rollback even if that proposal is vetoed or itself rolled back.
+            if record.phase == Phase::RolledBack || reconciled == Some(Phase::RolledBack) {
+                self.record_rollback(&record.version)?;
+            } else if let Some(source) = record.retired_source(&selection)
+                && missing(&store.join(source))
+                && let Some(number) = self.0.read::<String>(&format!("source-{source}.json"))?
+            {
+                // This evidence can veto a retry, never resolve an unknown switch.
+                self.record_rollback(&number)?;
+            }
+            match reconciled {
                 Some(phase) if phase != record.phase => {
                     record.phase = phase;
                     self.0.save(FILE, &record)?;
@@ -166,8 +227,28 @@ impl Journal {
         Ok(selection)
     }
 
-    pub fn rolled_back(&self, version: &str) -> io::Result<bool> {
-        Ok(self.0.read::<Record>(FILE)?.is_some_and(|r| r.phase == Phase::RolledBack && r.version == version))
+    pub fn record_rollback(&self, outgoing: &str) -> io::Result<()> {
+        self.suppress("rolled-back", outgoing)
+    }
+
+    pub fn record_skip(&self, offered: &str) -> io::Result<()> {
+        self.suppress("skipped", offered)
+    }
+
+    fn suppress(&self, reason: &str, number: &str) -> io::Result<()> {
+        version(number).ok_or(io::ErrorKind::InvalidData)?;
+        let marker = format!("{reason}-{number}.json");
+        if self.0.read::<String>(&marker)?.is_none() {
+            self.0.save(&marker, &number)?;
+        }
+        Ok(())
+    }
+
+    pub fn suppressed(&self, offered: &str) -> io::Result<bool> {
+        version(offered).ok_or(io::ErrorKind::InvalidData)?;
+        Ok(self.0.read::<String>(&format!("rolled-back-{offered}.json"))?.is_some()
+            || self.0.read::<String>(&format!("skipped-{offered}.json"))?.is_some()
+            || self.failed()?.is_some_and(|pair| pair.version == offered))
     }
 
     pub fn installed_pair(&self, tarball: &Tarball) -> io::Result<Option<Selection>> {

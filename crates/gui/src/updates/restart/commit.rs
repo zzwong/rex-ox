@@ -6,7 +6,7 @@ use crate::updates::{RunningCopy, idle, transaction::Selection, writer::Writer};
 use futures::channel::oneshot;
 use std::sync::mpsc;
 
-type Reply = mpsc::SyncSender<Result<(), &'static str>>;
+type Reply = mpsc::SyncSender<Result<Option<idle::Vote>, &'static str>>;
 
 pub(in crate::updates) struct Commit {
     presence: Presence,
@@ -14,6 +14,7 @@ pub(in crate::updates) struct Commit {
     guards: Option<Guards>,
     staged: Option<String>,
     idle: Option<idle::Ticket>,
+    vote: Option<idle::Vote>,
     deliver: Option<oneshot::Sender<Decision>>,
 }
 
@@ -44,14 +45,17 @@ impl Commit {
                         if idle.is_some_and(|ticket| !idle::authorize(ticket, cx)) {
                             return Err("Rex Ox is waiting for all windows to be hidden.");
                         }
-                        Ok(())
+                        Ok(idle.map(|_| idle::watch_vote(cx)))
                     });
                     let _ = reply.send(result);
                 });
             }
         })
         .detach();
-        (Self { presence, ask: Some(ask), guards: None, staged: None, idle, deliver: Some(deliver) }, pending)
+        (
+            Self { presence, ask: Some(ask), guards: None, staged: None, idle, vote: None, deliver: Some(deliver) },
+            pending,
+        )
     }
 
     // An explicit veto is distinguishable from losing the worker or its reply.
@@ -74,7 +78,16 @@ impl Commit {
         Ok(())
     }
 
-    pub fn authorize(&mut self, tarball: &Tarball, target: &str, offered: &str) -> Result<(), Ended> {
+    pub fn automatic(&self) -> bool {
+        self.idle.is_some_and(|ticket| ticket.automatic())
+    }
+
+    pub fn authorize(
+        &mut self,
+        tarball: &Tarball,
+        target: &str,
+        offered: &str,
+    ) -> Result<Option<std::fs::File>, Ended> {
         let veto = || refused("Rex Ox couldn't confirm it can restart. Nothing was switched.");
         if !matches!(RunningCopy::detect(), RunningCopy::SelectedTarball(t) if t == *tarball)
             || !self.guards.as_ref().is_some_and(|g| g.reservation.covers(&tarball.data))
@@ -92,13 +105,28 @@ impl Commit {
             return Err(refused("Both versions must support reopening workspaces. Use Install update instead."));
         }
         self.guards.as_ref().ok_or_else(veto)?.reservation.recheck().map_err(|e| self.defer(e.reason()))?;
-        if self.idle.is_some_and(|ticket| !idle::fresh(offered, ticket.dismissed_at_request)) {
-            return Err(veto());
-        }
         let (reply, answer) = mpsc::sync_channel(1);
         self.ask.take().ok_or_else(veto)?.send(reply).map_err(|_| veto())?;
-        answer.recv_timeout(Duration::from_secs(2)).map_err(|_| veto())?.map_err(|reason| self.defer(reason))?;
+        self.vote =
+            answer.recv_timeout(Duration::from_secs(2)).map_err(|_| veto())?.map_err(|reason| self.defer(reason))?;
+        let permission = match self.idle {
+            Some(ticket) => ticket.permission(tarball, offered).map_err(|_| veto())?,
+            None => None,
+        };
         self.staged = Some(target.to_owned());
+        Ok(permission)
+    }
+
+    pub fn send(&mut self, send: impl FnOnce()) -> Result<(), Ended> {
+        if let Some(vote) = self.vote.take() {
+            if !vote.send(send) {
+                return Err(self.defer("Rex Ox is waiting for all windows to be hidden."));
+            }
+        } else if self.idle.is_none() {
+            send();
+        } else {
+            return Err(refused("Rex Ox couldn't confirm it can restart. Nothing was switched."));
+        }
         Ok(())
     }
 

@@ -104,11 +104,14 @@ class Feed:
         self._thread.start()
         return self
 
-    def __exit__(self, _exc_type, exc, _traceback):
+    def disconnect(self):
         self.release.set()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
+
+    def __exit__(self, _exc_type, exc, _traceback):
+        self.disconnect()
         try:
             self.finish()
         except AssertionError as failure:

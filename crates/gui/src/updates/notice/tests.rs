@@ -228,6 +228,104 @@ fn later_keeps_the_notice_hidden_but_allows_new_idle_consent() {
 }
 
 #[::core::prelude::v1::test]
+fn automatic_install_notice_follows_the_wait_and_cancel_skips_only_that_version() {
+    with_app("automatic_install_notice_follows_the_wait_and_cancel_skips_only_that_version", |app, window, rt| {
+        launch(app, rt, &Feed::start(rt), false);
+        app.update(|cx| {
+            let version = "99.0.1";
+            set_policy(true, Some(true), true, cx);
+            idle::tests::arm_automatic(version, cx);
+            let other = workspace::tests::open_test_workspace(rt.handle(), cx);
+            controller(cx).unwrap().update(cx, |notice, cx| {
+                notice.ready = idle::ready(cx);
+                notice.owner = Some(window.into());
+                notice.replace(Some(offer(NoticeMethod::InApp)), cx);
+            });
+            assert!(card(other.into(), cx).is_none());
+            assert!(card(window.into(), cx).unwrap().detail.contains("Later skips this version"));
+            assert!(idle::status(cx).unwrap().1.contains(version));
+            set_policy(true, Some(true), false, cx);
+            assert_eq!(idle::version(cx), None);
+            assert_eq!(card(window.into(), cx).unwrap().detail, "Your sessions keep running.");
+            assert!(ready(cx).is_some());
+            idle::tests::arm(version, cx);
+            set_policy(true, Some(false), false, cx);
+            assert_eq!(idle::version(cx), Some(version), "one-shot consent is independent");
+            set_policy(true, Some(true), true, cx);
+            idle::tests::arm_automatic(version, cx);
+            idle::skip(cx);
+            assert!(dismissed(version));
+            assert!(!dismissed("99.0.2"));
+            controller(cx).unwrap().update(cx, |notice, cx| notice.replace(Some(offer(NoticeMethod::InApp)), cx));
+            assert!(card(window.into(), cx).is_none());
+            assert!(controller(cx).unwrap().read(cx).automatic);
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn later_save_failure_warns_and_vetoes_automatic_install_after_relaunch() {
+    use std::os::unix::fs::PermissionsExt;
+    with_app("later_save_failure_warns_and_vetoes_automatic_install_after_relaunch", |app, window, rt| {
+        let feed = Feed::start(rt);
+        launch(app, rt, &feed, true);
+        advance(app, FIRST_CHECK);
+        let version = "99.0.1";
+        let dir = last_session::state_dir().unwrap().join("dismissed-updates");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        app.update(|cx| {
+            idle::tests::arm_automatic(version, cx);
+            assert!(dispatch(window.into(), Action::Later, version, cx));
+            assert!(idle::version(cx).is_none());
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            let toast = window.read(cx).unwrap().toast.as_ref().unwrap();
+            assert!(toast.danger && toast.text.contains("Couldn't save Later") && toast.text.contains(version));
+        });
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!dir.join(version).exists());
+        launch(app, rt, &feed, true);
+        advance(app, FIRST_CHECK);
+        assert!(dismissed(version));
+        assert!(!dismissed("99.0.2"));
+        assert!(!idle::fresh(version, false));
+        assert!(idle::fresh(version, true), "the listing is still current");
+        assert!(app.update(|cx| card(window.into(), cx).is_none()));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn later_save_failure_on_a_read_only_profile_still_blocks_the_install() {
+    use crate::updates::{fixture_tarball, transaction::Journal};
+    use std::os::unix::fs::PermissionsExt;
+    with_app("later_save_failure_on_a_read_only_profile_still_blocks_the_install", |app, _, rt| {
+        launch(app, rt, &Feed::start(rt), false);
+        let data = tempfile::tempdir().unwrap();
+        let mut target = fixture_tarball(true, false).tarball().unwrap().clone();
+        target.data = data.path().into();
+        let config = Settings::settings_path().unwrap();
+        let state = last_session::state_dir().unwrap();
+        let dirs = [config.parent().unwrap(), state.as_path()];
+        for dir in dirs {
+            fs::create_dir_all(dir).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        app.update(|cx| {
+            controller(cx).unwrap().update(cx, |notice, _| notice.target = Some(target));
+            skip("99.0.1", cx);
+        });
+        for dir in dirs {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let journal = Journal::open(data.path()).unwrap();
+        assert!(journal.suppressed("99.0.1").unwrap());
+        assert!(!journal.suppressed("99.0.2").unwrap());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn later_cancels_only_the_matching_idle_version() {
     with_app("later_cancels_only_the_matching_idle_version", |app, window, rt| {
         launch(app, rt, &Feed::start(rt), false);

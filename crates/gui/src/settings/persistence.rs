@@ -450,6 +450,7 @@ impl Settings {
             self.download_updates_automatically.is_some(),
             json!(self.download_updates_automatically),
         );
+        set_or_remove(map, "install_updates_automatically", self.install_updates_automatically, json!(true));
 
         set_or_remove(map, "client_label", !self.client_label.is_empty(), json!(self.client_label));
         set_or_remove(map, "ssh_agent_socket", !self.ssh_agent_socket.is_empty(), json!(self.ssh_agent_socket));
@@ -915,6 +916,9 @@ impl Settings {
     pub fn to_json(&self) -> Value {
         let mut map = Map::new();
         self.merge_scalar_settings(&mut map);
+        if self.install_updates_automatically && self.download_updates_automatically == Some(true) {
+            map.insert("download_updates_automatically".into(), json!(PAIRED_DOWNLOAD));
+        }
         let base = Self::default();
         self.patch_activity_rules(&mut map, &base);
         self.patch_shortcuts(&mut map, &base);
@@ -1010,6 +1014,35 @@ impl Settings {
                 && root.get("check_for_updates_automatically").is_some_and(|v| v.as_bool() != Some(true)))
         {
             root.insert("download_updates_automatically".into(), json!(false));
+        }
+        // Parent edits revoke even a concurrent opt-in. A stale child edit
+        // cannot re-enable installation behind a disabled parent.
+        if self.check_for_updates_automatically != base.check_for_updates_automatically
+            || self.download_updates_automatically != base.download_updates_automatically
+            || (self.install_updates_automatically != base.install_updates_automatically
+                && (root.get("check_for_updates_automatically").is_some_and(|v| v.as_bool() != Some(true))
+                    || root
+                        .get("download_updates_automatically")
+                        .is_some_and(|v| v.as_bool() != Some(true) && v != PAIRED_DOWNLOAD)))
+        {
+            set_or_remove(
+                root,
+                "install_updates_automatically",
+                root.contains_key("download_updates_automatically"),
+                json!(false),
+            );
+        }
+        // Bind only an explicit download override. A fresh-install default
+        // stays implicit so consent cannot turn downloads on in another store.
+        if self.install_updates_automatically != base.install_updates_automatically {
+            let enabled = root.get("install_updates_automatically") == Some(&Value::Bool(true));
+            if let Some(downloads) = root.get_mut("download_updates_automatically") {
+                if enabled && downloads.as_bool() == Some(true) {
+                    *downloads = json!(PAIRED_DOWNLOAD);
+                } else if !enabled && *downloads == PAIRED_DOWNLOAD {
+                    *downloads = json!(true);
+                }
+            }
         }
         self.patch_shortcuts(root, base);
         // The edit delta compares parsed values, so it can't see a legacy spelling on disk.

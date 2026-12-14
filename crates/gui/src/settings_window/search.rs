@@ -48,7 +48,10 @@ const fn titled(
     Row { page, crumb, title, mark, detail, keywords: &[] }
 }
 
-const AUTOMATIC_UPDATES_HELP: &str = "Checks GitHub for a newer stable release. It never installs an update.";
+pub(super) const AUTOMATIC_UPDATES_HELP: &str =
+    "Checks GitHub for a newer stable release. You can also check in About Rex Ox.";
+pub(super) const INSTALLS: &str = "Install updates automatically";
+pub(super) const INSTALLS_HELP: &str = "Waits until all Rex Ox windows are hidden, then installs the update and reopens your windows. Your sessions keep running.";
 pub(super) const DOWNLOADS: &str = "Download new updates when available";
 pub(super) const DOWNLOADS_HELP: &str = "Checks about every four hours and downloads updates in the background.";
 pub(super) const LAST_TAB_CLOSING_HELP: &str = "Choose what happens when you close the last tab or its program exits.";
@@ -99,6 +102,7 @@ pub const ROWS: &[Row] = &[
     row(GENERAL, Some("App Version"), "Check for updates automatically", AUTOMATIC_UPDATES_HELP)
         .with_keywords(&["automatic updates"]),
     row(GENERAL, Some("App Version"), DOWNLOADS, DOWNLOADS_HELP).with_keywords(&["automatic downloads"]),
+    row(GENERAL, Some("App Version"), INSTALLS, INSTALLS_HELP).with_keywords(&["automatic installation", "idle"]),
     row(GENERAL, Some("Client Info"), "Label", "Shared label for all rex-gui windows in connected client lists"),
     row(GENERAL, Some("Client Info"), "Remote Control", "Let Rex and other clients perform actions in this app"),
     row(GENERAL, Some("Launch"), "Reopen the last session on launch", "Start on the host and session last on screen"),
@@ -748,7 +752,7 @@ pub fn results(query: &str, entries: &[ShortcutEntry], filter: Option<Section>) 
 pub fn page_counts(query: &str, entries: &[ShortcutEntry], downloads: bool) -> BTreeMap<Section, usize> {
     let mut counts = BTreeMap::new();
     for hit in results(query, entries, None) {
-        if !downloads && hit.mark == DOWNLOADS {
+        if !downloads && matches!(hit.mark.as_str(), DOWNLOADS | INSTALLS) {
             continue;
         }
         *counts.entry(hit.section).or_insert(0) += 1;

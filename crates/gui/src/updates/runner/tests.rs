@@ -21,9 +21,9 @@ vote=$(head -c 7 <&4)
     let answer = run.execute(
         script,
         LIMIT,
-        |line| {
+        |line, channel| {
             assert_eq!(line, "ready-v1 base target");
-            Ok("commit\n".into())
+            channel.send(b"commit\n").map(drop)
         },
         None,
         None,

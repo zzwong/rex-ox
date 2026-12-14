@@ -80,10 +80,19 @@ elif name == "mv":
     if os.environ["LATE_COLLISION"] == "store-rename" and args[-2] == str(current.parent):
         log(args)
         sys.exit("Synthetic store rename refusal")
+    # Coreutils 9.4 and 9.10 report different statuses for the same skipped move.
+    if args[:2] == ["-Tn", "--"] and Path(args[-1]).name.startswith("rolled-back-") and Path(args[-1]).exists():
+        if os.environ["LATE_COLLISION"] == "skip-error":
+            sys.exit("Synthetic mv: not replacing marker")
+        if os.environ["LATE_COLLISION"] == "skip-success":
+            sys.exit(0)
     if args[-1] == str(current):
         log(args, os.readlink(current) if current.is_symlink() else None)
         if os.environ["LATE_COLLISION"] == "switch":
             sys.exit("Synthetic selector rename failure")
+        if os.environ["LATE_COLLISION"] == "lost-switch-result":
+            run_tool(os.environ["MV"], *args)
+            sys.exit("Synthetic lost rename result")
     interrupt = {"after-switch": str(current),
                  "after-retarget": str(Path(os.environ.get("REX_OX_BIN", "")) / "rex-gui")}
     if args[-1] == interrupt.get(os.environ["LATE_COLLISION"]):
@@ -788,6 +797,115 @@ class InstallTests(unittest.TestCase):
         (self.current / 'bin/rex-gui').write_text('damaged')
         self.run_installer()
         self.assertFalse(marker.exists(), 'repair or upgrade enabled downloads')
+
+    def test_only_a_successful_rollback_records_the_consumed_link(self):
+        newer = 'v9.0.3'
+        for tag in (TAG, NEW_TAG, newer):
+            self.publish(tag)
+        for collision in ('switch', 'lost-switch-result', 'none'):
+            with self.subTest(collision=collision):
+                self.set_roots(self.home / f'bin {collision}', self.home / f'data {collision}')
+                first = self.assert_selected(self.run_installer('--tarball'), TAG)
+                second = self.assert_selected(self.run_installer('--update', tag=NEW_TAG), NEW_TAG, previous=first)
+                third = self.assert_selected(self.run_installer('--update', tag=newer), newer, previous=second)
+                directory = self.data / '.rex-ox-update-v1'
+                confirmation = directory / f'rollback-{third}.json'
+                if collision == 'lost-switch-result':
+                    self.run_installer('--rollback', tag=None, late_collision=collision, error='lost rename result')
+                    self.assertEqual(os.readlink(self.current), second)
+                    self.assertFalse((self.current / '.previous').is_symlink())
+                    self.assertFalse((directory / f'source-{third}.json').exists())
+                    self.assertFalse(confirmation.exists())
+                    continue
+                if collision == 'switch':
+                    self.run_installer('--rollback', tag=None, late_collision=collision, error='selector rename failure')
+                    self.assertEqual(os.readlink(self.current), third)
+                    self.assertFalse(confirmation.exists())
+                    self.assertEqual(os.readlink(self.store / second / '.previous'), first)
+                    self.assertEqual((directory / f'source-{third}.json').read_text(), '"9.0.3"')
+                self.assertEqual(self.assert_selected(self.run_installer('--rollback', tag=None), NEW_TAG), second)
+                record = json.loads(confirmation.read_bytes())
+                self.assertRegex(record['identity'], r'^[0-9a-f]{64}$')
+                self.assertEqual(record, dict(base=second, identity=record['identity'], previous=first, version='9.0.3'))
+                self.assertEqual(confirmation.stat().st_mode & 0o777, 0o600)
+                other = directory / 'rollback-release.12345678.json'
+                other.write_text('Lab Alpha')
+                other.chmod(0o600)
+                malformed = directory / 'rollback-release.abcdefgh.json'
+                malformed.write_text(json.dumps(dict(record, version='09.0.3')))
+                malformed.chmod(0o600)
+                self.run_installer('--uninstall', tag=None)
+                self.assertFalse(confirmation.exists())
+                self.assertEqual(other.read_text(), 'Lab Alpha')
+                self.assertEqual(json.loads(malformed.read_text())['version'], '09.0.3')
+
+    def test_rollback_checks_the_existing_marker_instead_of_the_move_status(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        for collision, version in [('skip-error', '9.0.2'), ('skip-success', '9.0.3')]:
+            with self.subTest(collision=collision):
+                self.set_roots(self.home / f'bin {collision}', self.home / f'data {collision}')
+                self.run_installer()
+                self.run_installer('--update', tag=NEW_TAG)
+                marker = self.data / '.rex-ox-update-v1/rolled-back-9.0.2.json'
+                marker.write_text(json.dumps(version))
+                marker.chmod(0o600)
+                inode = marker.stat().st_ino
+                result = self.run_installer('--rollback', tag=None, late_collision=collision)
+                self.assert_selected(result, TAG)
+                self.assertEqual(marker.stat().st_ino, inode)
+                self.assertEqual(json.loads(marker.read_text()), version)
+                self.assertEqual(b'Rex Ox may install it automatically again' in result.stderr, version != '9.0.2')
+
+    def test_rollback_warns_when_it_cannot_prevent_automatic_reinstallation(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        self.run_installer()
+        self.run_installer('--update', tag=NEW_TAG)
+        directory = self.data / '.rex-ox-update-v1'
+        directory.chmod(0o500)
+        try:
+            result = self.run_installer('--rollback', tag=None)
+            self.assert_selected(result, TAG)
+            self.assertIn(b'Rex Ox may install it automatically again', result.stderr)
+            self.assertFalse((directory / 'rolled-back-9.0.2.json').exists())
+        finally:
+            directory.chmod(0o700)
+
+    def test_uninstall_retires_owned_rollback_markers_for_a_clean_reinstall(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        self.run_installer()
+        directory = self.data / '.rex-ox-update-v1'
+        locks = [directory / name for name in ('entry.lock', 'presence.lock')]
+        for lock in locks:
+            lock.touch(mode=0o600)
+        inodes = [lock.stat().st_ino for lock in locks]
+        self.run_installer('--update', tag=NEW_TAG)
+        self.run_installer('--rollback', tag=None)
+        # Include a marker written by the desktop independently of this installer.
+        marker = directory / 'rolled-back-9.0.3.json'
+        marker.write_text('"9.0.3"')
+        marker.chmod(0o600)
+        self.run_installer('--update', tag=NEW_TAG)
+        self.run_installer('--uninstall', tag=None)
+        self.assertCountEqual(directory.iterdir(), locks)
+        self.run_installer()
+        self.assertTrue((directory / 'fresh.json').is_file())
+        self.assertEqual([lock.stat().st_ino for lock in locks], inodes)
+
+        for name, body in [('rolled-back-9.0.4.json', '"9.0.3"'), ('rolled-back-09.0.4.json', '"09.0.4"'),
+                           ('source-release.12345678.json', 'Lab Alpha')]:
+            other = directory / name
+            other.write_text(body)
+            other.chmod(0o600)
+        link = directory / 'rolled-back-9.0.3.json'
+        link.symlink_to(directory / 'rolled-back-9.0.4.json')
+        self.run_installer('--uninstall', tag=None)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.read_text(), '"9.0.3"')
+        self.assertTrue((directory / 'rolled-back-09.0.4.json').exists())
+        self.assertTrue(other.exists())
 
     def test_clean_reinstall_keeps_restart_locks_and_restores_the_download_default(self):
         self.publish()
@@ -2280,7 +2398,7 @@ def run_coordinator(binary, test, arch):
     fixture = InstallTests()
     try:
         fixture.setUp()
-        for tag in (TAG, NEW_TAG, 'v9.0.3'):
+        for tag in (TAG, NEW_TAG, 'v9.0.3', 'v9.0.4'):
             fixture.publish(tag, arch=arch)
         fixture.run_installer('--tarball', arch=arch)
         saved = fixture.work / 'install.sh'

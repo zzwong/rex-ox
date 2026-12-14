@@ -1,8 +1,10 @@
-//! One explicit choice, tied to this process, its installation and the exact
+//! Each wait is tied to this process, its installation and the exact
 //! download. No installer or startup lock is held while waiting for windows.
 
 use super::{
-    Candidate, RunningCopy, background, coordinator, notice,
+    Candidate, RunningCopy, background, coordinator,
+    install::Tarball,
+    notice,
     presence::Presence,
     restart::{self, Blocked, Decision, Pending},
     runner::Ended,
@@ -13,7 +15,7 @@ use crate::workspace::Workspace;
 use gpui_kit::*;
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -37,7 +39,7 @@ impl Global for Idle {}
 
 struct Job {
     version: String,
-    dismissed_at_request: bool,
+    consent: Consent,
     copy: Arc<RunningCopy>,
     stage: Stage,
     reason: &'static str,
@@ -54,12 +56,72 @@ enum Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ticket {
     generation: u64,
-    pub(super) dismissed_at_request: bool,
+    consent: Consent,
     epoch: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Consent {
+    Once { dismissed: bool },
+    Automatic,
+}
+
+impl Consent {
+    fn fresh(self, version: &str) -> bool {
+        fresh(version, matches!(self, Self::Once { dismissed: true }))
+    }
+}
+
+impl Ticket {
+    pub(super) fn automatic(self) -> bool {
+        self.consent == Consent::Automatic
+    }
+
+    pub(super) fn permission(self, copy: &Tarball, offered: &str) -> std::io::Result<Option<std::fs::File>> {
+        use crate::settings::{Settings, lock_sibling};
+        use std::io::ErrorKind;
+        let lock = if self.automatic() {
+            let path = Settings::settings_path().ok_or(ErrorKind::NotFound)?;
+            let lock = lock_sibling(&path, "Settings are being saved.")?;
+            if !background::installs_enabled(copy) {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            Some(lock)
+        } else {
+            None
+        };
+        if !self.consent.fresh(offered) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        Ok(lock)
+    }
+}
+
+// Only the nonblocking packet send holds this lock. A reveal can revoke a
+// vote while the writer waits for settings or rechecks the release listing.
+#[derive(Clone, Default)]
+pub(super) struct Vote(Arc<Mutex<bool>>);
+
+impl Vote {
+    pub(super) fn send(&self, send: impl FnOnce()) -> bool {
+        let Ok(revoked) = self.0.lock() else { return false };
+        if *revoked {
+            return false;
+        }
+        send();
+        true
+    }
+}
+
+pub(super) fn watch_vote(cx: &mut App) -> Vote {
+    let vote = Vote::default();
+    cx.global_mut::<Idle>().clock.vote = Some(vote.clone());
+    vote
 }
 
 #[derive(Default)]
 struct Clock {
+    vote: Option<Vote>,
     since: Option<Instant>,
     last: Option<Instant>,
     suspended: Option<Duration>,
@@ -68,6 +130,9 @@ struct Clock {
 
 impl Clock {
     fn reset(&mut self) {
+        if let Some(vote) = self.vote.take() {
+            *vote.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        }
         self.since = None;
         self.epoch += 1;
     }
@@ -181,6 +246,19 @@ pub(crate) fn status(cx: &App) -> Option<(u64, String)> {
     Some((cx.global::<Idle>().generation, line))
 }
 
+pub(super) fn cancel_automatic(cx: &mut App) {
+    if job(cx).is_some_and(|j| j.consent == Consent::Automatic) {
+        cancel(cx);
+    }
+}
+
+pub(crate) fn skip(cx: &mut App) {
+    if let Some(version) = job(cx).filter(|j| j.consent == Consent::Automatic).map(|j| j.version.clone()) {
+        notice::skip(&version, cx);
+    }
+    cancel(cx);
+}
+
 pub(crate) fn cancel(cx: &mut App) {
     if cx.has_global::<Idle>() {
         let idle = cx.global_mut::<Idle>();
@@ -251,8 +329,7 @@ fn sample(peer: Option<Blocked>, cx: &mut App) -> Option<Ticket> {
     };
     idle.clock.check_sleep(time(ClockId::Boottime).saturating_sub(time(ClockId::Monotonic)));
     let ready = idle.clock.sample(now, reason.is_none());
-    let ticket =
-        Ticket { generation: idle.generation, epoch: idle.clock.epoch, dismissed_at_request: job.dismissed_at_request };
+    let ticket = Ticket { generation: idle.generation, epoch: idle.clock.epoch, consent: job.consent };
     let line = reason.unwrap_or("Your sessions keep running.");
     if job.reason != line {
         job.reason = line;
@@ -262,8 +339,11 @@ fn sample(peer: Option<Blocked>, cx: &mut App) -> Option<Ticket> {
 }
 
 pub(super) fn authorize(ticket: Ticket, cx: &mut App) -> bool {
-    job(cx).is_some_and(|job| matches!(job.stage, Stage::Applying(_) | Stage::Installed(_)))
-        && restart::quiet::qualified(cx)
+    job(cx).is_some_and(|job| match job.stage {
+        Stage::Applying(_) => true,
+        Stage::Installed(_) => !ticket.automatic() || job.copy.tarball().is_some_and(background::installs_enabled),
+        _ => false,
+    }) && restart::quiet::qualified(cx)
         && sample(None, cx) == Some(ticket)
 }
 
@@ -298,6 +378,43 @@ fn prepare(
     coordinator::pin(tarball, version, pinned)
         .map(Stage::Ready)
         .map_err(|_| "Couldn't verify the download. Check for updates again.")
+}
+
+// Unlike a one-shot request, never prepare or promote a missing download.
+// It must remain eligible for eviction when downloads are switched off.
+pub(super) fn automatic(copy: &Tarball, candidate: &Candidate, cx: &mut App) {
+    if let Some(current) = job(cx) {
+        if current.consent != Consent::Automatic
+            || !matches!(&current.stage, Stage::Ready(old) if !old.same_download(candidate))
+        {
+            return;
+        }
+        cancel(cx);
+    }
+    if writer::writer(cx).read(cx).running().is_some() || notice::dismissed(&candidate.version) {
+        return;
+    }
+    if !restart::quiet::qualified(cx) {
+        cx.default_global::<Idle>().failure = Some(UNSUPPORTED);
+        cx.refresh_windows();
+        return;
+    }
+    let presence = cx.try_global::<Presence>().cloned().unwrap_or_default();
+    let idle = cx.default_global::<Idle>();
+    idle.clock.reset();
+    idle.failure = None;
+    idle.generation += 1;
+    let generation = idle.generation;
+    let watch = cx.spawn(async move |cx| monitor(generation, presence, cx).await);
+    cx.global_mut::<Idle>().job = Some(Job {
+        version: candidate.version.clone(),
+        consent: Consent::Automatic,
+        copy: Arc::new(RunningCopy::SelectedTarball(copy.clone())),
+        stage: Stage::Ready(candidate.clone()),
+        reason: "Your sessions keep running.",
+        _watch: watch,
+    });
+    cx.refresh_windows();
 }
 
 pub(crate) fn request(copy: Arc<RunningCopy>, version: String, pinned: Option<Candidate>, cx: &mut App) {
@@ -344,22 +461,23 @@ pub(crate) fn request(copy: Arc<RunningCopy>, version: String, pinned: Option<Ca
         });
         monitor(generation, presence, cx).await;
     });
-    cx.global_mut::<Idle>().job =
-        Some(Job { version, dismissed_at_request, copy, stage: Stage::Preparing, reason: "", _watch: watch });
+    cx.global_mut::<Idle>().job = Some(Job {
+        version,
+        consent: Consent::Once { dismissed: dismissed_at_request },
+        copy,
+        stage: Stage::Preparing,
+        reason: "",
+        _watch: watch,
+    });
     cx.refresh_windows();
 }
 
 async fn monitor(generation: u64, presence: Presence, cx: &mut AsyncApp) {
     loop {
         cx.background_executor().timer(POLL).await;
-        let Some((copy, version, applying, dismissed)) = cx.update(|cx| {
+        let Some((copy, version, applying, consent)) = cx.update(|cx| {
             let job = job(cx)?;
-            Some((
-                job.copy.clone(),
-                job.version.clone(),
-                matches!(job.stage, Stage::Applying(_)),
-                job.dismissed_at_request,
-            ))
+            Some((job.copy.clone(), job.version.clone(), matches!(job.stage, Stage::Applying(_)), job.consent))
         }) else {
             return;
         };
@@ -367,16 +485,18 @@ async fn monitor(generation: u64, presence: Presence, cx: &mut AsyncApp) {
         let check = cx
             .background_executor()
             .spawn(async move {
-                if !copy.needs_restart() && !fresh(&version, dismissed) {
-                    return Err(STALE);
+                if consent == Consent::Automatic && !copy.tarball().is_some_and(background::installs_enabled) {
+                    return None;
                 }
-                if applying {
-                    return Ok(None);
-                }
-                if RunningCopy::detect() != *copy {
-                    return Err(CHANGED);
-                }
-                Ok(owner.blocker())
+                Some(if !copy.needs_restart() && !consent.fresh(&version) {
+                    Err(STALE)
+                } else if applying {
+                    Ok(None)
+                } else if RunningCopy::detect() != *copy {
+                    Err(CHANGED)
+                } else {
+                    Ok(owner.blocker())
+                })
             })
             .await;
         let restart = cx.update(|cx| {
@@ -384,6 +504,14 @@ async fn monitor(generation: u64, presence: Presence, cx: &mut AsyncApp) {
             if applying != job(cx).is_some_and(|j| matches!(j.stage, Stage::Applying(_))) {
                 return None;
             }
+            // A separate Settings window can revoke permission before the
+            // next settings reload. Opting out isn't an installer failure.
+            let Some(check) = check else {
+                if current(generation, cx) {
+                    cancel(cx);
+                }
+                return None;
+            };
             advance(generation, check, cx)
         });
         if let Some((ticket, copy, pair)) = restart {

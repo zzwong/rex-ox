@@ -361,5 +361,5 @@ this window does not start a release check or change the install. On a
 tarball install made with the one-line installer, About can install the
 update; see [Update from About Rex Ox](desktop-app.md#update-from-about-rex-ox).
 If the app cannot identify the copy, use the installer you last installed
-or updated with, or your package manager. Automatic checks do not install
-releases. See [Update notices](desktop-app.md#update-notices) for details.
+or updated with, or your package manager. Automatic installation is off by
+default. See [Update notices](desktop-app.md#update-notices) for details.

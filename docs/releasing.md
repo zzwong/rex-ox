@@ -472,8 +472,8 @@ verification fails or Cosign does not support the required options.
 Fresh stable one-line tarball installs default to downloading updates in
 the background. An upgrade, repair or rollback keeps the existing default.
 The installer records the default in `.rex-ox-update-v1/fresh.json` beside
-the store. It belongs to that store and its original roots. You still
-choose when to install the update. See
+the store. It belongs to that store and its original roots. **Install
+updates automatically** is off by default, even on fresh installs. See
 [Update notices](desktop-app.md#update-notices).
 
 If a clean uninstall leaves only the desktop's restart locks (`entry.lock`
@@ -757,13 +757,40 @@ command still works without a cache or supervisor.
 For **Install Update and Relaunch**, check that both GUI builds report
 `workspace-restore-v1`. Test a successful handoff and a failure before
 readiness with the [offline update lab](lab.md#test-a-desktop-update-offline).
-For **Relaunch when Idle**, both builds must also report `quiet-restore-v1`.
+For **Relaunch when Idle** and **Install updates automatically**, both
+builds must also report `quiet-restore-v1`.
 Check minimized reopening and focus on both desktops for the update and
 its fallback. Do not qualify a desktop if a window flashes or takes focus.
 The supervisor uses the previous build's installer for one offline return.
 It saves the failed pair in `.rex-ox-update-v1/failed-launch.json`. That
 record stops another in-app install of the failed release against the same
 predecessor. It does not block a terminal install or authorize a switch.
+
+Before an update switches releases, the installer saves the verified
+version in `source-release.XXXXXXXX.json` beside `transaction.json`. The
+name matches the staged release. On rollback it moves the outgoing
+release's record to `rolled-back-VERSION.json` before switching back.
+It does not need to launch the outgoing clients or trust the last desktop
+proposal. The desktop also records the outgoing version after confirming
+a rollback of a pair that predates these records. If an older saved script
+leaves a version receipt behind, the desktop can use it to block a retry,
+not to authorize a switch.
+
+When rollback consumes the restored release's own `.previous` link, the
+installer writes `rollback-release.XXXXXXXX.json` after switching back.
+The filename identifies the outgoing release. The record binds its version
+to the restored release name and identity and the link it consumed. If the
+desktop was interrupted before it confirmed the update, it checks that
+record against its proposal and the inspected selection. A version number
+alone cannot explain a missing link. If the selector rename fails and
+both links still point to their original releases, the installer restores
+the inputs for a later rollback attempt. It does not confirm the return.
+Check both rollback routes offline, then offer a newer stable release.
+
+If neither the state nor the settings folder can save **Later**, the
+desktop can save `skipped-VERSION.json` in the same install directory.
+Uninstall removes recognized private records but keeps the restart locks
+and unrelated files.
 
 ## Renewal and rotation
 

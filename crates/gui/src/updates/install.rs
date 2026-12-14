@@ -52,7 +52,12 @@ impl RunningCopy {
     }
 
     pub(crate) fn download_default() -> Option<bool> {
-        Self::detect().download_target().map(|tarball| tarball.fresh())
+        // After the switch the earlier GUI can still be waiting to quit.
+        // Keep the opt-out available without letting it start a new download.
+        if Self::flatpak() {
+            return None;
+        }
+        Self::detect().tarball().map(Tarball::fresh)
     }
 
     pub(crate) fn tarball(&self) -> Option<&Tarball> {

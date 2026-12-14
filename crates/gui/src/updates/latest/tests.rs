@@ -96,6 +96,15 @@ fn download_policy_reuses_the_elapsed_interval_jitter_and_server_deadline() {
 }
 
 #[test]
+fn automatic_install_cannot_borrow_extra_time_from_a_delayed_check() {
+    let mut state = State::default().record(&found("1.4.1"), NOW, JITTER);
+    state.download_delay = Some(ms(INTERVAL));
+    let late = NOW + ms(DOWNLOAD_INTERVAL + JITTER);
+    assert!(!state.automatic_wait(late, true).is_zero());
+    assert_eq!(state.download_observation("1.4.1", late), None);
+}
+
+#[test]
 fn jitter_stays_within_its_bounds() {
     assert_eq!(spread(0), Duration::ZERO);
     assert_eq!(spread(ms(JITTER)), JITTER);

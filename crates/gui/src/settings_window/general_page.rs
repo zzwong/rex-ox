@@ -5,7 +5,7 @@ use gpui_kit::{prelude::*, *};
 use super::{
     SettingsWindow,
     kit::{self, ButtonStyle, text_field_box},
-    search::{DOWNLOADS, DOWNLOADS_HELP},
+    search::{AUTOMATIC_UPDATES_HELP, DOWNLOADS, DOWNLOADS_HELP, INSTALLS, INSTALLS_HELP},
 };
 use crate::{
     ABOUT_REX_OX, about,
@@ -33,6 +33,7 @@ impl SettingsWindow {
             cx.listener(move |sw, _, _, cx| {
                 if sw.data.check_for_updates_automatically && sw.download_default.is_some() {
                     sw.data.download_updates_automatically = Some(!on);
+                    sw.data.install_updates_automatically = false;
                     sw.save_and_notify(cx);
                 }
             }),
@@ -42,6 +43,34 @@ impl SettingsWindow {
             crate::bounds::watching(d.debug_selector(|| "general-download-updates".into()), "general-download-updates")
         });
         (help, self.primary_control(DOWNLOADS, switch, cx))
+    }
+
+    fn downloads_enabled(&self) -> bool {
+        self.data.check_for_updates_automatically
+            && self.download_default.is_some_and(|default| self.data.download_updates_automatically.unwrap_or(default))
+    }
+
+    pub(super) fn install_switch(&self, theme: &Theme, cx: &mut Context<Self>) -> (&'static str, crate::a11y::Control) {
+        let enabled = self.downloads_enabled();
+        let help = if enabled { INSTALLS_HELP } else { "Turn on Download new updates when available first." };
+        let switch = kit::toggle_switch_when(
+            "general-install-updates",
+            INSTALLS,
+            enabled && self.data.install_updates_automatically,
+            enabled,
+            theme,
+            cx.listener(|sw, _, _, cx| {
+                if sw.downloads_enabled() {
+                    sw.data.install_updates_automatically = !sw.data.install_updates_automatically;
+                    sw.save_and_notify(cx);
+                }
+            }),
+        )
+        .description(help)
+        .map_element(|d| {
+            crate::bounds::watching(d.debug_selector(|| "general-install-updates".into()), "general-install-updates")
+        });
+        (help, self.primary_control(INSTALLS, switch, cx))
     }
 
     pub fn render_general_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -98,7 +127,7 @@ impl SettingsWindow {
                 self.row(
                     "Check for updates automatically",
                     Some(if self.download_default.is_some() {
-                        "Checks GitHub for a newer stable release. You can also check in About Rex Ox."
+                        AUTOMATIC_UPDATES_HELP
                     } else {
                         "Checks GitHub once a day for a newer Rex Ox release. It never installs an update."
                     }),
@@ -112,6 +141,7 @@ impl SettingsWindow {
                             sw.data.check_for_updates_automatically = !sw.data.check_for_updates_automatically;
                             // Re-enabling checks is not permission to resume a download.
                             sw.data.download_updates_automatically = Some(false);
+                            sw.data.install_updates_automatically = false;
                             sw.save_and_notify(cx);
                         }),
                     )
@@ -126,6 +156,8 @@ impl SettingsWindow {
             let (help, switch) = self.download_switch(default, theme, cx);
             version_rows
                 .push(self.row("Download new updates when available", Some(help), switch, theme).into_any_element());
+            let (help, switch) = self.install_switch(theme, cx);
+            version_rows.push(self.row("Install updates automatically", Some(help), switch, theme).into_any_element());
         }
         col = col.child(kit::section_heading("App Version", false, theme)).child(kit::card(theme, version_rows));
 

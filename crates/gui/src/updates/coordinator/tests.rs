@@ -63,6 +63,166 @@ fn saved_installer_rollback_before_first_inspection() {
 }
 
 #[test]
+fn automatic_install_remembers_both_offline_rollbacks_across_new_proposals() {
+    offline(|base, script| {
+        let suppressed = |version| {
+            let journal = Journal::open(&base.data).unwrap();
+            assert_eq!(journal.inspect(&base).unwrap().version, "9.0.1");
+            journal.suppressed(version).unwrap()
+        };
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        terminal(script, &["--rollback"]);
+        assert!(suppressed("9.0.2"));
+        assert!(!suppressed("9.0.3"));
+        assert!(matches!(install(&base, "9.0.3", None, None, |_| {}), Ended::Done { .. }));
+        assert!(matches!(rollback(&base.reread().unwrap()), Ended::Done { .. }));
+        assert!(suppressed("9.0.3"));
+        assert!(suppressed("9.0.2"));
+        assert!(!suppressed("9.0.4"));
+    });
+}
+
+fn assert_rollback_suppression(base: &Tarball) {
+    let journal = Journal::open(&base.data).unwrap();
+    assert_eq!(journal.inspect(base).unwrap().version, "9.0.1");
+    assert!(journal.suppressed("9.0.2").unwrap());
+    assert!(!journal.suppressed("9.0.3").unwrap());
+}
+
+#[test]
+fn rollback_suppression_after_terminal_install_without_gui_proposal() {
+    offline(|base, script| {
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.2"]);
+        let installed = base.reread().unwrap();
+        // An older terminal installer has no version receipt.
+        let source =
+            base.data.join(".rex-ox-update-v1").join(format!("source-{}.json", installed.selected.to_str().unwrap()));
+        if source.exists() {
+            std::fs::remove_file(source).unwrap();
+        }
+        assert!(matches!(rollback(&installed), Ended::Done { .. }));
+        assert_rollback_suppression(&base);
+    });
+}
+
+fn check_saved_rollback(base: &Tarball, script: &Path) {
+    let outgoing = base.reread().unwrap().selected;
+    terminal(script, &["--rollback"]);
+    let dir = base.data.join(".rex-ox-update-v1");
+    let marker = dir.join("rolled-back-9.0.2.json");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), r#""9.0.2""#);
+    // An older saved script performs the same selector change but leaves
+    // the source receipt in place. Reconcile that state before any new vote.
+    std::fs::rename(marker, dir.join(format!("source-{}.json", outgoing.to_str().unwrap()))).unwrap();
+    assert_rollback_suppression(base);
+}
+
+#[test]
+fn rollback_suppression_after_veto_of_a_newer_proposal() {
+    use crate::updates::{presence::Presence, writer};
+    use gpui_kit::TestAppContext;
+    offline(|base, script| {
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let installed = base.reread().unwrap();
+        let mut app = TestAppContext::single();
+        let writer = app.update(|cx| {
+            cx.set_global(Presence::enter(&base.data, None).unwrap());
+            writer::writer(cx)
+        });
+        let (commit, _) = writer.update(&mut app, |_, cx| Commit::new(None, cx));
+        assert!(matches!(install(&installed, "9.0.3", None, Some(commit), |_| {}), Ended::Blocked(_)));
+        let record =
+            Journal::open(&base.data).unwrap().0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+        assert_eq!(record["phase"], "Unchanged");
+        assert_eq!(record["version"], "9.0.3");
+        check_saved_rollback(&base, script);
+    });
+}
+
+#[test]
+fn rollback_suppression_when_switch_precedes_journal_confirmation() {
+    offline(|base, script| {
+        assert!(matches!(install(&base, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        {
+            let journal = Journal::open(&base.data).unwrap();
+            let mut record = journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+            record["phase"] = "Proposed".into();
+            journal.0.save("transaction.json", &record).unwrap();
+        }
+        // Rollback must work without launching the outgoing clients.
+        let current = base.data.join(".rex-ox-installer-v1/current/bin/rex-gui");
+        std::fs::write(current, b"damaged").unwrap();
+        check_saved_rollback(&base, script);
+    });
+}
+
+#[test]
+fn interrupted_second_upgrade_can_advance_after_confirmed_offline_rollback() {
+    interrupted_second_upgrade(false);
+}
+
+#[test]
+fn interrupted_second_upgrade_can_advance_after_retrying_a_failed_rollback() {
+    interrupted_second_upgrade(true);
+}
+
+fn interrupted_second_upgrade(fail_first: bool) {
+    offline(|first, script| {
+        assert!(matches!(install(&first, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let second = first.reread().unwrap();
+        assert!(second.previous);
+        // Stop after the installer switches, before change() inspects the result.
+        let proposed = {
+            let journal = Journal::open(&second.data).unwrap();
+            let before = journal.inspect(&second).unwrap();
+            update(&second, &journal, &before, "9.0.3", None, None, |_| {}).unwrap();
+            let record = journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+            assert_eq!(record["previous"], first.selected.to_str().unwrap());
+            assert_eq!(record["phase"], "Proposed");
+            record
+        };
+        if fail_first {
+            let failed =
+                Command::new("/bin/sh").arg(script).arg("--rollback").env("LATE_COLLISION", "switch").output().unwrap();
+            assert!(!failed.status.success());
+            assert!(String::from_utf8_lossy(&failed.stderr).contains("selector rename failure"));
+            assert_eq!(second.reread().unwrap().selected.to_str().unwrap(), proposed["target"]);
+        }
+        terminal(script, &["--rollback"]);
+        let restored = second.reread().unwrap();
+        assert_eq!(restored.selected, second.selected);
+        assert!(!restored.previous);
+        {
+            let journal = Journal::open(&restored.data).unwrap();
+            assert!(journal.suppressed("9.0.3").unwrap());
+            // A per-version suppression marker alone cannot settle another
+            // proposal, even against the same selected release.
+            for field in ["target", "previous"] {
+                let mut conflict = proposed.clone();
+                conflict[field] = "release.aaaaaaaa".into();
+                journal.0.save("transaction.json", &conflict).unwrap();
+                assert_eq!(journal.inspect(&restored).unwrap_err().kind(), io::ErrorKind::InvalidData);
+                assert_eq!(journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap(), conflict);
+            }
+            journal.0.save("transaction.json", &proposed).unwrap();
+            assert_eq!(journal.inspect(&restored).unwrap().version, "9.0.2");
+            assert_eq!(
+                journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap()["phase"],
+                "RolledBack"
+            );
+            assert!(!journal.suppressed("9.0.4").unwrap());
+        }
+        assert!(matches!(install(&restored, "9.0.4", None, None, |_| {}), Ended::Done { .. }));
+        let fourth = restored.reread().unwrap();
+        let journal = Journal::open(&fourth.data).unwrap();
+        let pair = journal.inspect(&fourth).unwrap();
+        assert_eq!(pair.version, "9.0.4");
+        assert_eq!(pair.previous.unwrap().version, "9.0.2");
+        assert!(journal.suppressed("9.0.3").unwrap());
+    });
+}
+
+#[test]
 fn neither_terminal_selection_resolves_an_outstanding_proposal() {
     offline(|tarball, script| {
         let installed = mixed_update(&tarball, script);

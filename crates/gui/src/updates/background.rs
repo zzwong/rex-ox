@@ -1,4 +1,5 @@
-//! Background work ends at cache publication. It never enters the writer.
+//! The background worker publishes a download. Only the idle monitor can
+//! bring that exact download to the writer without a manual request.
 
 use super::{
     Candidate, RunningCopy, cache::Cache, coordinator, install::Tarball, latest, runner::Ended, transaction::Journal,
@@ -13,6 +14,14 @@ pub(super) fn target() -> Option<Tarball> {
     }
     let copy = RunningCopy::detect().download_target()?;
     settings.download_updates_automatically.unwrap_or_else(|| copy.fresh()).then_some(copy)
+}
+
+pub(super) fn installs_enabled(copy: &Tarball) -> bool {
+    Settings::read_committed().is_ok_and(|settings| {
+        settings.install_updates_automatically
+            && settings.check_for_updates_automatically
+            && settings.download_updates_automatically.unwrap_or_else(|| copy.fresh())
+    })
 }
 
 pub(super) fn discard_if_disabled() {
@@ -61,7 +70,7 @@ fn download(copy: &Tarball, version: &str, allowed: &dyn Fn() -> bool) -> io::Re
     let before = journal.inspect(copy)?;
     let cache = Cache::open(copy)?;
     let saved = cache.lookup(&before)?;
-    if !allowed() || journal.rolled_back(version)? {
+    if !allowed() || journal.suppressed(version)? {
         return Ok(None);
     }
     if let Some(candidate) = saved {

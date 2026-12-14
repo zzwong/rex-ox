@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- One-line tarball installs have **Install updates automatically** in **Settings > General > App Version**, off by default. Turn it on to install verified updates and reopen workspaces after all windows stay hidden for ten seconds.
 - Use `rex-gui --hold -e COMMAND` or `xdg-terminal-exec --hold COMMAND` to keep the output available for copying after the command exits.
 - Use `rex-gui --app-id=ID` to match a new terminal window by its Wayland app ID or X11 window class. `xdg-terminal-exec` accepts the same option.
 - Choose **Relaunch when Idle** to accept one tarball update. Rex Ox installs it and restarts after all its windows stay hidden for ten seconds. You can cancel in **About Rex Ox**.

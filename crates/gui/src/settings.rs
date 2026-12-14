@@ -1046,6 +1046,10 @@ pub(crate) mod remote_control;
 
 pub(crate) use persistence::lock_sibling;
 
+// An older Settings writer preserves unknown fields, but replaces the
+// download choice with a plain boolean on every off/on cycle.
+const PAIRED_DOWNLOAD: &str = "download-and-install";
+
 const SCRIPT_QUESTIONS_VERSION: &str = "script_questions_version";
 const LEGACY_ALLOW_SCRIPT_QUESTIONS: &str = "allow_script_questions";
 const SCRIPT_QUESTIONS_ENDPOINT: &str = "script_questions_endpoint";
@@ -1465,6 +1469,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "inactive_content_opacity",
     "inactive_surface_opacity",
     "include_idle_processes",
+    "install_updates_automatically",
     "last_tab_closing",
     "ligatures",
     "line_height_pct",
@@ -1637,6 +1642,7 @@ pub struct Settings {
     pub check_for_updates_automatically: bool,
     /// None follows the default recorded by this copy's installer.
     pub download_updates_automatically: Option<bool>,
+    pub install_updates_automatically: bool,
 
     // Server
     pub client_label: String,
@@ -1798,6 +1804,7 @@ impl Default for Settings {
 
             check_for_updates_automatically: true,
             download_updates_automatically: None,
+            install_updates_automatically: false,
 
             client_label: String::new(),
             ssh_agent_socket: String::new(),
@@ -1961,7 +1968,11 @@ impl Settings {
         if let Some(value) = v.get("check_for_updates_automatically") {
             s.check_for_updates_automatically = value.as_bool() == Some(true);
         }
-        s.download_updates_automatically = v.get("download_updates_automatically").map(|v| v.as_bool() == Some(true));
+        let downloads = v.get("download_updates_automatically");
+        let consent = v["install_updates_automatically"].as_bool() == Some(true);
+        let paired = consent && downloads.is_some_and(|value| value == PAIRED_DOWNLOAD);
+        s.download_updates_automatically = downloads.map(|value| paired || value.as_bool() == Some(true));
+        s.install_updates_automatically = (downloads.is_none() && consent) || paired;
 
         s.client_label = text("client_label").unwrap_or_default();
         s.ssh_agent_socket = text("ssh_agent_socket").unwrap_or_default();

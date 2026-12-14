@@ -449,7 +449,7 @@ impl AboutWindow {
         if updates::idle::status(cx).is_none_or(|(id, _)| id != generation) {
             return;
         }
-        updates::idle::cancel(cx);
+        updates::idle::skip(cx);
         self.offer_generation += 1;
         if !self.busy(cx) {
             self.refresh_required = false;
@@ -874,7 +874,11 @@ impl AboutWindow {
 
     /// What the update card's main row says, and how its icon marks it.
     fn status(&self, cx: &App) -> Status {
-        if let Some((_, line)) = updates::idle::status(cx) {
+        if let Some((_, mut line)) = updates::idle::status(cx) {
+            if self.failed_launch.is_some() && !self.mutation_message.is_empty() {
+                line.push(' ');
+                line.push_str(&self.mutation_message);
+            }
             return Status::line(IconName::Clock, Tone::Accent, line);
         }
         if let Some(reason) = updates::idle::failure(cx) {
@@ -1289,7 +1293,7 @@ impl AboutWindow {
                         if updates::idle::status(cx).map(|(id, _)| id) != idle {
                             return;
                         }
-                        updates::idle::cancel(cx);
+                        updates::idle::skip(cx);
                         window.remove_window();
                     }),
                 )
@@ -2709,6 +2713,42 @@ mod tests {
                 assert_eq!(status.line, format!("{}. {}", status.title, status.detail));
             })
             .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn automatic_install_shows_recovery_beside_the_new_wait_and_cancel_skips_it() {
+        if !crate::workspace::tests::test_workspace_child(
+            module_path!(),
+            "automatic_install_shows_recovery_beside_the_new_wait_and_cancel_skips_it",
+            |_, _| {},
+        ) {
+            return;
+        }
+        let mut app = TestAppContext::single();
+        let rt = beside_a_workspace(&mut app);
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        handle
+            .update(&mut app, |about, _, cx| {
+                updates::notice::fixture_ready(rt.handle(), cx);
+                about.inspected(
+                    Ok(updates::coordinator::Snapshot {
+                        version: "9.0.1".into(),
+                        recovered: Some("9.0.2".into()),
+                        ready: None,
+                    }),
+                    true,
+                    cx,
+                );
+                updates::idle::tests::arm_automatic("9.0.3", cx);
+                let status = about.status(cx);
+                assert!(status.title.contains("9.0.3"));
+                assert!(status.detail.contains("Version 9.0.2 didn't open. Rex Ox restored version 9.0.1."));
+            })
+            .unwrap();
+        assert!(drawn(&mut app, handle, "about-cancel-idle"));
+        click(&mut app, handle, "about-cancel-idle");
+        app.update(|cx| assert!(updates::idle::version(cx).is_none()));
+        assert!(crate::last_session::state_dir().unwrap().join("dismissed-updates/9.0.3").is_file());
     }
 
     #[::core::prelude::v1::test]

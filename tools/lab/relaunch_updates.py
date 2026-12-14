@@ -89,7 +89,7 @@ def exercise_relaunch(lab, kind, case):
         from gnome import Gnome
         Gnome(lab).start('1400x900', private_system_bus=True)
     try:
-        if case.startswith('idle'):
+        if case.startswith(('idle', 'auto')):
             from idle_updates import exercise_idle
             exercise_idle(lab, kind, case)
         else:
@@ -177,9 +177,9 @@ def drive(lab, display, case, feed):
     feed.expect(BASE, publish(lab.dir, BASE, arch, Path('/fixture') / BASE))
     install(env, '--tarball', '--version', 'v' + BASE)
     first = selected(env, BASE)
-    binaries = broken_release(lab, case) if case in ('failed', 'deadline', 'idle-failed') else Path('/fixture') / UPDATE
+    binaries = broken_release(lab, case) if case in ('failed', 'deadline', 'idle-failed', 'auto-failed') else Path('/fixture') / UPDATE
     assets = publish(lab.dir, UPDATE, arch, binaries)
-    if case.startswith('idle'):
+    if case.startswith(('idle', 'auto')):
         from idle_updates import drive_idle
         drive_idle(lab, display, case, feed, tools, assets, first)
         return

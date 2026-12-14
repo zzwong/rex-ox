@@ -156,8 +156,7 @@ About uses the saved download if it is still available. Otherwise About
 runs a normal update check, which may offer a newer release. If the version
 has changed, About says **The update changed** and shows both version
 numbers. Choose **Show update** to see the new offer. Opening the notice
-does not install anything. Confirm the version in **About Rex Ox** before
-installing it.
+does not give permission to install it.
 
 The notice leaves when About opens. It can return at the next check. It
 stays hidden while an install runs and until you restart into the selected
@@ -175,6 +174,50 @@ If the download fails, you can still [update from About Rex Ox](#update-from-abo
 Turn off downloads to keep daily checks without downloading files.
 Turning off **Check for updates automatically** also turns off downloads.
 Turning checks back on does not turn downloads back on.
+
+For one-line tarball installs, turn on **Install updates automatically**
+under **Settings > General > App Version** to accept future stable updates.
+It is off by default and requires **Download new updates when available**.
+Rex Ox checks the archive against the release's SHA-256 checksum. This
+checks integrity, not publisher identity. Rex Ox waits for ten seconds
+with all windows hidden, then installs both clients and reopens your
+workspaces without asking for focus. The same [restart conditions and
+desktop limits](#update-from-about-rex-ox) apply as for **Relaunch when
+Idle**. Running terminal clients and sessions keep going.
+
+Choose **Later** in the notice or **Cancel** in **About Rex Ox** to skip
+automatic installation of that version. You can still install it manually.
+If Rex Ox can't save your choice in the usual folder, it warns you and
+tries to save a backup. If no location is writable, turn off automatic
+installation before you reopen Rex Ox.
+
+Rex Ox waits for a current release check. After **Use previous version**
+or the saved installer's offline `--rollback`, Rex Ox skips automatic
+installation of the version you left if it can confirm the rollback.
+A newer release can still install once Rex Ox confirms the selected
+version.
+
+Rex Ox may not know which version you left if either the update or the
+rollback used an older installer. For example, the current script can't
+always identify an update installed by the 1.4.0 script. If `--rollback`
+can't save the record, it warns you that Rex Ox may install that version
+again automatically.
+
+Rolling back a release candidate such as `vX.Y.Z-rc.N` also skips the
+stable `X.Y.Z` update because both report the same version number. You
+can still install the stable release manually.
+
+Turning off checks, downloads or automatic installation cancels the wait.
+Turning checks or downloads back on leaves automatic installation off.
+If the installer already has permission to switch, turning off the setting
+cancels a pending restart but does not undo the switch. A separate
+**Relaunch when Idle** request keeps its own permission. Rex Ox does not
+start updates after you quit.
+
+If you open an older version that supports downloads but not automatic
+installation, it can show downloads as off while the two choices are
+linked. Turning downloads back on there only enables downloads. To resume
+automatic installation, turn it on again in a version that supports it.
 
 **Copy update command** is available only for:
 

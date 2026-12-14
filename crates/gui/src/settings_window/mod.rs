@@ -1111,11 +1111,7 @@ impl SettingsWindow {
             let _ = this.update(cx, |sw, cx| {
                 sw.download_default = default;
                 if let Some(saved) = saved {
-                    sw.sync_update_policy(
-                        saved.check_for_updates_automatically,
-                        saved.download_updates_automatically,
-                        cx,
-                    );
+                    sw.sync_update_policy(&saved, cx);
                 }
                 cx.notify();
             });
@@ -1123,10 +1119,11 @@ impl SettingsWindow {
         .detach();
     }
 
-    pub(crate) fn sync_update_policy(&mut self, enabled: bool, downloads: Option<bool>, cx: &mut Context<Self>) {
+    pub(crate) fn sync_update_policy(&mut self, saved: &Settings, cx: &mut Context<Self>) {
         for settings in [&mut self.saved_base, &mut self.data] {
-            settings.check_for_updates_automatically = enabled;
-            settings.download_updates_automatically = downloads;
+            settings.check_for_updates_automatically = saved.check_for_updates_automatically;
+            settings.download_updates_automatically = saved.download_updates_automatically;
+            settings.install_updates_automatically = saved.install_updates_automatically;
         }
         cx.notify();
     }
