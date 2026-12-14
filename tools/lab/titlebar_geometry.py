@@ -152,8 +152,22 @@ def run(args, lab):
             selected = bounds.wait_for(pill)
             assert view("tabs")["active_window_id"] == active
             print("PASS selected last tab stayed visible when the toolbar lost 96 px", flush=True)
+
+            def narrow(width):
+                before = bounds.wait_for("toolbar-settings")
+                display.resize_window(wid, x, y, width, 600)
+                bounds.wait("narrower toolbar", lambda rows: "toolbar-settings" in rows
+                            and rows["toolbar-settings"].x < before.x)
+
+            narrow(840)
+            selected = bounds.wait_for(pill)
+            assert selected.x + selected.w <= bounds.wait_for("toolbar-activity").x
+            assert view("tabs")["active_window_id"] == active
+            print("PASS selected last tab stayed visible after narrowing the window", flush=True)
             display.run([move(selected), "scroll:-20"])
             bounds.wait_gone(pill)
+            narrow(760)
+            assert pill not in bounds.read()
             lab.preference(":")
             bounds.wait_gone("max")
             assert pill not in bounds.read()
