@@ -134,10 +134,11 @@ does not install updates.
 
 On a one-line tarball install, choose **Install update…** to open
 **About Rex Ox**. If the notice says the release is ready to install,
-About uses the saved download. Otherwise it checks for the release. You
-still choose **Install update** in About to change versions. The notice
-leaves when About opens. It can return at the next check. It stays hidden
-while an install runs and until you restart into the selected release.
+About uses the saved download if it is still available. Otherwise it checks
+for the release. You still choose **Install update** in About to change
+versions. The notice leaves when About opens. It can return at the next
+check. It stays hidden while an install runs and until you restart into the
+selected release.
 
 On these installs, **Settings > General > App Version** has a **Download
 new updates when available** switch. It defaults to on for fresh stable

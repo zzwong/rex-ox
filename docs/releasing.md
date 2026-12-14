@@ -474,9 +474,14 @@ the background. An upgrade, repair or rollback keeps the existing default.
 The installer records the default in `.rex-ox-update-v1/fresh.json` beside
 the store. It belongs to that store and its original roots. If the
 `.rex-ox-update-v1` directory already exists or the installer cannot save
-the record, Rex Ox defaults to checks only. Uninstall tries to remove the
-matching record but keeps your settings. You still choose when to install
+the record, Rex Ox defaults to checks only. You still choose when to install
 the update. See [Update notices](desktop-app.md#update-notices).
+
+Uninstall tries to remove the matching record but keeps your settings.
+If uninstall cannot confirm that the background-download record belongs to
+the removed store, it leaves the record in place. A later reinstall at
+those roots can default to checks only. You can turn downloads on in
+**Settings > General > App Version**.
 
 On a tarball install, **About Rex Ox** can run the update for you; see
 [Update from About Rex Ox](desktop-app.md#update-from-about-rex-ox).

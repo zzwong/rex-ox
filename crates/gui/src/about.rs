@@ -101,7 +101,12 @@ pub struct AboutWindow {
     restart_peer: Option<Blocked>,
     /// Start a check once the install is known. The update notice's
     /// **Install update…** opens About to do this.
-    check_requested: bool,
+    check_requested: Option<NoticeCheck>,
+}
+
+struct NoticeCheck {
+    // Pin the hint at the click, not when the inspection finishes.
+    download: Option<updates::Candidate>,
 }
 
 /// What closing About does to the install it shows, said while one runs
@@ -163,28 +168,9 @@ impl AboutWindow {
             writer.result_for_new_window().map(|finished| (finished.serial, outcome_of(finished))).unwrap_or_default()
         });
         let running = writer.read(cx).running().map(|job| job.copy().clone());
-        let preparing = updates::notice::downloading(cx).is_some();
         let (install, task) = match running {
             Some(copy) => (InstallGuidance::Ready(copy), Task::ready(())),
-            None => (
-                InstallGuidance::Reading,
-                cx.spawn_in(window, async move |this, cx| {
-                    let (copy, inspection) = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let copy = RunningCopy::detect();
-                            let inspection = copy.tarball().filter(|_| !preparing).map(updates::coordinator::inspect);
-                            (copy, inspection)
-                        })
-                        .await;
-                    let _ = this.update_in(cx, |about, window, cx| {
-                        if let Some(result) = inspection {
-                            about.inspected(result, copy.can_install(), cx);
-                        }
-                        about.set_install(InstallGuidance::Ready(Arc::new(copy)), window, cx);
-                    });
-                }),
-            ),
+            None => (InstallGuidance::Reading, Self::read_install(window, cx)),
         };
         Self {
             report,
@@ -217,8 +203,28 @@ impl AboutWindow {
             restart_probe: None,
             restart_watch: None,
             restart_peer: None,
-            check_requested: false,
+            check_requested: None,
         }
+    }
+
+    fn read_install(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        let preparing = updates::notice::downloading(cx).is_some();
+        cx.spawn_in(window, async move |this, cx| {
+            let (copy, inspection) = cx
+                .background_executor()
+                .spawn(async move {
+                    let copy = RunningCopy::detect();
+                    let inspection = copy.tarball().filter(|_| !preparing).map(updates::coordinator::inspect);
+                    (copy, inspection)
+                })
+                .await;
+            let _ = this.update_in(cx, |about, window, cx| {
+                if let Some(result) = inspection {
+                    about.inspected(result, copy.can_install(), cx);
+                }
+                about.set_install(InstallGuidance::Ready(Arc::new(copy)), window, cx);
+            });
+        })
     }
 
     fn inspected(
@@ -240,7 +246,12 @@ impl AboutWindow {
                     if hint.is_some() && hint != snapshot.ready {
                         updates::notice::forget_ready(cx);
                         cx.refresh_windows();
-                    } else if let Some(candidate) = snapshot.ready {
+                    }
+                    // Direct openings use whatever is prepared. A notice is only
+                    // a shortcut for the exact download the user clicked.
+                    if self.check_requested.as_ref().is_none_or(|request| request.download == snapshot.ready)
+                        && let Some(candidate) = snapshot.ready
+                    {
                         self.set_outcome(updates::Outcome::Saved(candidate), cx);
                     }
                 }
@@ -257,21 +268,39 @@ impl AboutWindow {
 
     fn set_install(&mut self, install: InstallGuidance, window: &mut Window, cx: &mut Context<Self>) {
         self.install = install;
-        self.accept_prepared(cx);
+        if self.check_requested.is_none() {
+            self.accept_prepared(cx);
+        }
         self.start_requested_check(window, cx);
         cx.notify();
     }
 
-    /// Starts the check as soon as the install is known, unless this window
-    /// already holds an offer or the copy can't install one.
-    pub(crate) fn check_when_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.check_requested = true;
-        self.accept_prepared(cx);
+    fn check_when_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let download = updates::notice::ready(cx);
+        // A raised window can outlive its files. While reading, neither the
+        // old install button nor a pending listing can act on that offer.
+        if matches!(&self.install, InstallGuidance::Ready(copy) if copy.can_install())
+            && !self.busy(cx)
+            && !self.refresh_required
+            && (download.is_some() || matches!(self.outcome, Some(updates::Outcome::Saved(_))))
+        {
+            self.check = None;
+            self.expiry = None;
+            self.mutation_message.clear();
+            self.refused_command = None;
+            self.failed = false;
+            self.outcome = None;
+            self.offer_generation += 1;
+            self.install = InstallGuidance::Reading;
+            self._install_task = Self::read_install(window, cx);
+            cx.notify();
+        }
+        self.check_requested = Some(NoticeCheck { download });
         self.start_requested_check(window, cx);
     }
 
     fn start_requested_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.install, InstallGuidance::Reading) || !std::mem::take(&mut self.check_requested) {
+        if matches!(self.install, InstallGuidance::Reading) || self.check_requested.take().is_none() {
             return;
         }
         if !matches!(self.outcome, Some(updates::Outcome::Available { .. } | updates::Outcome::Saved(_))) {
@@ -330,6 +359,7 @@ impl AboutWindow {
             let outcome = cx.background_executor().spawn(async move { check() }).await;
             let _ = this.update_in(cx, |about, _, cx| {
                 about.check = None;
+                about.check_warning = None;
                 match &outcome {
                     updates::Outcome::Available { version, .. } => updates::notice::observed(Some(version), cx),
                     updates::Outcome::Current => updates::notice::observed(None, cx),
@@ -356,8 +386,8 @@ impl AboutWindow {
             self.focus.focus(window, cx);
         }
         self.expiry = None;
-        self.check_warning = None;
         if !matches!(self.outcome, Some(updates::Outcome::Saved(_))) {
+            self.check_warning = None;
             self.outcome = None;
         }
         self.mutation_message.clear();
@@ -626,7 +656,14 @@ impl AboutWindow {
             return Status::line(icon, tone, line);
         }
         if self.check.is_some() {
-            return Status::line(IconName::Hourglass, Tone::Quiet, "Checking for updates…".into());
+            let mut status = Status::line(IconName::Hourglass, Tone::Quiet, "Checking for updates…".into());
+            if let Some(outcome) = &self.outcome
+                && let Some((title, detail)) = outcome.headline(Instant::now())
+            {
+                status.title = title;
+                status.detail = self.check_warning.as_ref().map_or(detail, updates::Outcome::message);
+            }
+            return status;
         }
         if let Some(outcome) = &self.outcome {
             if let Some((title, detail)) = outcome.headline(Instant::now()) {
@@ -670,8 +707,7 @@ impl AboutWindow {
             previous: copy.can_roll_back() && !self.refresh_required,
             check: copy.can_install() && !busy && !self.refresh_required,
             checking: self.check.is_some(),
-            offered: self.check.is_none()
-                && self.outcome.as_ref().is_some_and(|outcome| outcome.offered(Instant::now()).is_some()),
+            offered: self.outcome.as_ref().is_some_and(|outcome| outcome.offered(Instant::now()).is_some()),
             refused: self.refused_command.is_some() && !busy,
         }
     }
@@ -765,14 +801,14 @@ impl AboutWindow {
                     "about-install-update",
                     "Install update",
                     ButtonStyle::Primary,
-                    true,
+                    !c.checking,
                     theme,
                     cx.listener(move |about, _, _, cx| about.install_update(generation, cx)),
                 )
                 .map_element(|d| {
                     crate::bounds::watching(d, "about-install-update")
                         .debug_selector(|| "about-install-update".into())
-                        .track_focus(&self.update_focus.clone().tab_stop(true))
+                        .track_focus(&self.update_focus.clone().tab_stop(!c.checking))
                         .focus_visible(move |d| d.border_color(focus_ring))
                 })
                 .into_any_element(),
@@ -955,7 +991,7 @@ impl AboutWindow {
                     "about-previous-version",
                     "Use previous version",
                     ButtonStyle::Neutral,
-                    !c.busy,
+                    !c.busy && !c.checking,
                     theme,
                     cx.listener(|about, _, _, cx| about.roll_back(cx)),
                 )
@@ -2136,6 +2172,11 @@ mod tests {
                 about.set_outcome(updates::Outcome::fixture_offer("1.3.0", Duration::from_secs(3)), cx);
                 updates::notice::fixture_ready(rt.handle(), cx);
                 about.check_when_ready(window, cx);
+                about._install_task = Task::ready(());
+                let snapshot =
+                    updates::coordinator::Snapshot { version: "1.3.0".into(), ready: updates::notice::ready(cx) };
+                about.inspected(Ok(snapshot), true, cx);
+                about.set_install(InstallGuidance::Ready(Arc::new(updates::fixture_tarball(true, false))), window, cx);
                 assert!(matches!(&about.outcome, Some(updates::Outcome::Saved(c)) if c.version == "1.3.1"));
             })
             .unwrap();
@@ -2154,7 +2195,7 @@ mod tests {
     fn inspection_rejects_a_missing_or_replaced_notice_download() {
         updates::CHECK_FIXTURE.set(Some(counted));
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        for replaced in [false, true] {
+        for replacement in [None, Some("1.3.1"), Some("1.3.2")] {
             let mut app = TestAppContext::single();
             let copy = updates::fixture_tarball(true, false);
             let handle = about_with(&mut app, copy.clone());
@@ -2162,8 +2203,9 @@ mod tests {
             handle
                 .update(&mut app, |about, window, cx| {
                     updates::notice::fixture_ready(rt.handle(), cx);
-                    let ready = replaced.then(|| {
+                    let ready = replacement.map(|version| {
                         let mut candidate = updates::notice::ready(cx).unwrap();
+                        candidate.version = version.into();
                         candidate.receipt = "c".repeat(64);
                         candidate
                     });
@@ -2181,17 +2223,110 @@ mod tests {
         }
     }
 
+    #[::core::prelude::v1::test]
+    fn direct_about_uses_a_newer_download_from_another_process_on_first_inspection() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut app = TestAppContext::single();
+        let copy = updates::fixture_tarball(true, false);
+        let handle = about_with(&mut app, copy.clone());
+        handle
+            .update(&mut app, |about, window, cx| {
+                updates::notice::fixture_ready(rt.handle(), cx);
+                let mut newer = updates::notice::ready(cx).unwrap();
+                newer.version = "1.3.2".into();
+                newer.receipt = "d".repeat(64);
+                about.install = InstallGuidance::Reading;
+                let snapshot = updates::coordinator::Snapshot { version: "1.3.0".into(), ready: Some(newer.clone()) };
+                about.inspected(Ok(snapshot), true, cx);
+                about.set_install(InstallGuidance::Ready(Arc::new(copy)), window, cx);
+                assert!(updates::notice::ready(cx).is_none());
+                assert!(matches!(&about.outcome, Some(updates::Outcome::Saved(c)) if *c == newer));
+                assert_eq!(about.status(cx).title, "Version 1.3.2 is downloaded");
+            })
+            .unwrap();
+        assert!(drawn(&mut app, handle, "about-install-update"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn raising_about_from_a_notice_rechecks_an_evicted_download() {
+        updates::CHECK_FIXTURE.set(Some(counted));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut app = TestAppContext::single();
+        let copy = updates::fixture_tarball(true, false);
+        let handle = about_with(&mut app, copy.clone());
+        app.update(|cx| {
+            updates::notice::fixture_ready(rt.handle(), cx);
+            listing_changed(Some("1.3.1"), cx);
+        });
+        assert!(drawn(&mut app, handle, "about-install-update"));
+        app.update(|cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            open_and_check(report, Theme::kiln(), cx).unwrap();
+            handle
+                .update(cx, |about, window, cx| {
+                    assert!(matches!(about.install, InstallGuidance::Reading));
+                    assert!(!about.controls(cx).check);
+                    // Complete the pending inspection without touching a real store.
+                    about._install_task = Task::ready(());
+                    let snapshot = updates::coordinator::Snapshot { version: "1.3.0".into(), ready: None };
+                    about.inspected(Ok(snapshot), true, cx);
+                    about.set_install(InstallGuidance::Ready(Arc::new(copy)), window, cx);
+                    assert!(updates::notice::ready(cx).is_none());
+                    assert_eq!(CHECKS.get(), 1);
+                })
+                .unwrap();
+        });
+        assert!(!drawn(&mut app, handle, "about-install-update"));
+        assert!(drawn(&mut app, handle, "about-check-updates"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn checking_again_keeps_the_download_row_and_both_button_positions() {
+        updates::CHECK_FIXTURE.set(Some(counted));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        app.update(|cx| {
+            updates::notice::fixture_ready(rt.handle(), cx);
+            listing_changed(Some("1.3.1"), cx);
+        });
+        let layout = |app: &mut TestAppContext| {
+            let mut view = VisualTestContext::from_window(handle.into(), app);
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            let install = view.debug_bounds("about-install-update").unwrap();
+            let check = view.debug_bounds("about-check-updates").unwrap();
+            handle
+                .update(&mut view, |about, _, cx| {
+                    let status = about.status(cx);
+                    (status.title, status.detail, about.scroll.bounds_for_item(0).unwrap().size.height, install, check)
+                })
+                .unwrap()
+        };
+        let before = layout(&mut app);
+        handle
+            .update(&mut app, |about, window, cx| {
+                about.check_updates(window, cx);
+                assert!(about.controls(cx).checking);
+                // Hold the in-flight frame until both disabled actions have been exercised.
+                about.check = Some(Task::ready(()));
+            })
+            .unwrap();
+        assert_eq!(layout(&mut app), before);
+        click(&mut app, handle, "about-install-update");
+        click(&mut app, handle, "about-check-updates");
+        assert_eq!(CHECKS.get(), 1);
+        assert_eq!(layout(&mut app), before);
+    }
+
     fn failed_recheck_with_saved_offer(reply: fn() -> updates::Outcome, advice: &str) {
         updates::CHECK_FIXTURE.set(Some(reply));
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let mut app = TestAppContext::single();
         let handle = about_with(&mut app, updates::fixture_tarball(true, false));
-        handle
-            .update(&mut app, |about, window, cx| {
-                updates::notice::fixture_ready(rt.handle(), cx);
-                about.check_when_ready(window, cx);
-            })
-            .unwrap();
+        app.update(|cx| {
+            updates::notice::fixture_ready(rt.handle(), cx);
+            listing_changed(Some("1.3.1"), cx);
+        });
         click(&mut app, handle, "about-check-updates");
         app.run_until_parked();
         handle.update(&mut app, |about, _, cx| {
@@ -2239,7 +2374,7 @@ mod tests {
                 assert_eq!(CHECKS.get(), 0, "the install is not known yet");
                 about.set_install(InstallGuidance::Ready(Arc::new(updates::fixture_tarball(true, false))), window, cx);
                 assert_eq!(CHECKS.get(), 1, "the check starts with the install");
-                assert!(!about.check_requested);
+                assert!(about.check_requested.is_none());
                 // Raising About from the notice again must not start another.
                 about.check_when_ready(window, cx);
                 assert_eq!(CHECKS.get(), 1);
@@ -2254,7 +2389,7 @@ mod tests {
             .update(&mut app, |about, window, cx| {
                 about.check_when_ready(window, cx);
                 about.set_install(InstallGuidance::Ready(Arc::new(updates::fixture_tarball(false, true))), window, cx);
-                assert!(about.check.is_none() && !about.check_requested);
+                assert!(about.check.is_none() && about.check_requested.is_none());
 
                 let copy = Arc::new(updates::fixture_tarball(true, false));
                 about.install = InstallGuidance::Ready(copy.clone());
@@ -2282,7 +2417,7 @@ mod tests {
             assert!(is_open(cx));
             cx.windows().into_iter().find_map(|window| window.downcast::<AboutWindow>()).unwrap()
         });
-        about.update(&mut app, |about, _, _| assert!(about.check_requested)).unwrap();
+        about.update(&mut app, |about, _, _| assert!(about.check_requested.is_some())).unwrap();
         app.update(|cx| open_and_check(report(), Theme::kiln(), cx).unwrap());
         assert_eq!(app.windows().len(), 1);
     }
