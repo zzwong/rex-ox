@@ -132,7 +132,7 @@ pub(super) fn capture(cx: &mut App, current: Option<&Settings>) -> Result<Snapsh
     Ok(Snapshot { version: 1, windows })
 }
 
-pub(crate) fn child_targets() -> anyhow::Result<(Vec<Target>, Option<File>)> {
+pub(crate) fn child_targets() -> anyhow::Result<(Vec<Target>, Option<File>, Option<String>)> {
     // Only this explicit launch has a duplex readiness socket. Cold launches never look for a file.
     let socket = UnixStream::from(fcntl_dupfd_cloexec(stdio::stdout(), 3)?);
     socket.set_read_timeout(Some(READY_LIMIT))?;
@@ -143,7 +143,7 @@ pub(crate) fn child_targets() -> anyhow::Result<(Vec<Target>, Option<File>)> {
         copy.tarball().is_some_and(|t| request.matches(t) && t.release == t.selected),
         "restart selection changed"
     );
-    Ok((Snapshot::decode(&snapshot)?.windows, reservation))
+    Ok((Snapshot::decode(&snapshot)?.windows, reservation, request.recovered))
 }
 
 pub(crate) fn when_ready(expected: usize, cx: &mut App, ready: impl FnOnce() + 'static) {
@@ -165,7 +165,10 @@ fn watch_windows(
     ready: impl FnOnce() + 'static,
 ) {
     use std::cell::Cell;
-    let deadline = cx.background_executor().now() + READY_LIMIT;
+    // A workspace supervisor keeps the duplex socket open while it can
+    // still accept a late acknowledgement. Legacy pipes have a fixed limit.
+    let deadline =
+        rustix::net::getpeername(stdio::stdout()).is_err().then(|| cx.background_executor().now() + READY_LIMIT);
     let handles = workspace::workspace_windows(cx);
     if expected == 0 || handles.len() != expected {
         return;
@@ -199,7 +202,7 @@ fn watch_windows(
             cx.background_executor().timer(Duration::from_millis(40)).await;
             // The supervisor may have stopped waiting before this process opened a window.
             let out = stdio::stdout();
-            if cx.background_executor().now() >= deadline
+            if deadline.is_some_and(|end| cx.background_executor().now() >= end)
                 || !matches!(poll(&mut [PollFd::new(&out, PollFlags::empty())], Some(&Timespec::default())), Ok(0))
             {
                 return;
@@ -252,7 +255,11 @@ impl Protocol {
 
     pub(crate) fn probe(tarball: &Tarball) -> Option<Self> {
         let selected = tarball.reread().filter(|t| t.selected == tarball.selected)?;
-        let mut child = Command::new(selected.bin.join("rex-gui"))
+        Self::probe_path(&selected.bin.join("rex-gui"))
+    }
+
+    pub(super) fn probe_path(path: &Path) -> Option<Self> {
+        let mut child = Command::new(path)
             .arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -2,7 +2,7 @@ use super::*;
 use crate::updates::listing;
 use std::{env, path::Path, process::Command, time::Duration};
 
-fn offline(run: impl FnOnce(Tarball, &Path)) {
+pub(in crate::updates) fn offline(run: impl FnOnce(Tarball, &Path)) {
     if let Some(script) = env::var_os("REX_TEST_INSTALLER") {
         let data = env::var_os("XDG_DATA_HOME").unwrap();
         run(Tarball::at(Path::new(&data)).unwrap(), Path::new(&script));
@@ -24,7 +24,7 @@ fn terminal(script: &Path, args: &[&str]) {
 
 fn mixed_update(tarball: &Tarball, script: &Path) -> Tarball {
     let done = Ended::Done { version: Some("9.0.2".into()), unchanged: false };
-    assert_eq!(install(tarball, "9.0.2", None, |_| {}), done);
+    assert_eq!(install(tarball, "9.0.2", None, None, |_| {}), done);
     let installed = tarball.reread().unwrap();
     assert!(installed.previous);
     terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
@@ -81,6 +81,23 @@ fn neither_terminal_selection_resolves_an_outstanding_proposal() {
     });
 }
 
+#[test]
+fn guarded_rollback_rejects_a_changed_predecessor_or_missing_pair() {
+    offline(|tarball, _| {
+        assert!(matches!(install(&tarball, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
+        let installed = tarball.reread().unwrap();
+        let mut expected = Journal::open(&installed.data).unwrap().inspect(&installed).unwrap();
+        let original = expected.clone();
+        expected.previous.as_mut().unwrap().identity = "b".repeat(64);
+        assert_eq!(rollback_pair(&installed, Some(&expected)), Err(Ended::Unknown));
+        assert_eq!(installed.reread().unwrap(), installed);
+        let store = installed.data.join(".rex-ox-installer-v1");
+        std::fs::remove_file(store.join(&installed.selected).join(".previous")).unwrap();
+        assert_eq!(rollback_pair(&installed, Some(&original)), Err(Ended::Unknown));
+        assert_eq!(installed.reread().unwrap().selected, installed.selected);
+    });
+}
+
 fn publish_newer(dir: &Path) {
     let release = listing::Release {
         version: "9.0.3".into(),
@@ -121,7 +138,7 @@ fn background_prepare_respects_a_peer_opt_out_between_requests_and_leaves_manual
         }
         assert_eq!(inspect(&tarball).unwrap().version, "9.0.1");
         assert_eq!(
-            install(&tarball, "9.0.2", None, |_| {}),
+            install(&tarball, "9.0.2", None, None, |_| {}),
             Ended::Done { version: Some("9.0.2".into()), unchanged: false }
         );
     });
@@ -149,7 +166,7 @@ fn veto_at_click_retires_the_saved_offer() {
         };
         let dir = crate::last_session::state_dir().unwrap();
         publish_newer(&dir);
-        let result = install(&tarball, "9.0.2", Some(&saved), |_| panic!("started a superseded update"));
+        let result = install(&tarball, "9.0.2", Some(&saved), None, |_| panic!("started a superseded update"));
         assert_eq!(result, Ended::Refused(Some("The offer changed. Check for updates again.".into())));
         latest::age(&dir, latest::INTERVAL);
         assert_eq!(inspect(&tarball).unwrap().ready, None);
@@ -159,7 +176,7 @@ fn veto_at_click_retires_the_saved_offer() {
 fn veto_then(change: impl FnOnce(&Path)) {
     offline(|tarball, _| {
         let dir = crate::last_session::state_dir().unwrap();
-        let result = install(&tarball, "9.0.2", None, |phase| match phase {
+        let result = install(&tarball, "9.0.2", None, None, |phase| match phase {
             Phase::Prepared => publish_newer(&dir),
             Phase::Installing => panic!("approved a superseded offer"),
             _ => (),

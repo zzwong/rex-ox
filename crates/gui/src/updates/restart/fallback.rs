@@ -1,0 +1,124 @@
+//! A single fallback belongs to this handoff, never to a journal replay.
+
+use super::*;
+use crate::updates::{coordinator, transaction::Journal};
+
+#[derive(Debug)]
+pub(super) struct Spawn(pub io::Error);
+impl std::fmt::Display for Spawn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for Spawn {}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Attempt {
+    Ready,
+    Failed,
+    Unknown,
+}
+
+fn outcome(result: anyhow::Result<Restarted>, child: Option<&mut Child>) -> Attempt {
+    match result {
+        Ok(Restarted::Ready) => return Attempt::Ready,
+        Ok(Restarted::Unconfirmed) => return Attempt::Unknown,
+        Err(error) if error.is::<Spawn>() => return Attempt::Failed,
+        // A local observation error may have lost a valid acknowledgement.
+        // Even reaping the child later cannot recover that information.
+        Err(error) => match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+            Some(io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe) => (),
+            _ => return Attempt::Unknown,
+        },
+    }
+    let Some(child) = child else { return Attempt::Unknown };
+    // Socket EOF can precede waitability by a scheduling turn. Neither EOF
+    // nor an unreadable reply alone is evidence the child is gone.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Attempt::Failed,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => return Attempt::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn guarded_attempt_requires_spawn_failure_or_a_reaped_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = tempfile::tempfile().unwrap();
+    let mut request = super::tests::install(dir.path(), "#!/bin/sh\nexit 42\n");
+    request.restore = true;
+    let gui = request.bin.join("rex-gui");
+    assert_eq!(attempt(&request, b"{}", None, &file), Attempt::Failed);
+    fs::remove_file(gui).unwrap();
+    assert_eq!(attempt(&request, b"{}", None, &file), Attempt::Failed);
+    assert_eq!(outcome(Err(io::Error::from(io::ErrorKind::InvalidData).into()), None), Attempt::Unknown);
+    let mut child =
+        Command::new("/bin/sh").args(["-c", "printf malformed; exec sleep 5"]).stdout(Stdio::piped()).spawn().unwrap();
+    let pipe = child.stdout.take().unwrap();
+    let result = observe(&mut child, pipe, Duration::from_millis(25), true);
+    let observed = outcome(result, Some(&mut child));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(observed, Attempt::Unknown);
+    let lost = Err(io::Error::from(io::ErrorKind::InvalidData).into());
+    assert_eq!(outcome(lost, Some(&mut child)), Attempt::Unknown);
+}
+
+fn attempt(request: &Request, snapshot: &[u8], startup: Option<OwnedFd>, reservation: &File) -> Attempt {
+    let mut child = None;
+    let result = launch_workspaces(request, snapshot, startup, reservation, &mut child, true);
+    outcome(result, child.as_mut())
+}
+
+pub(super) fn run(
+    request: &mut Request,
+    snapshot: &[u8],
+    startup: Option<OwnedFd>,
+    reservation: &File,
+    pair: &Selection,
+) -> Option<&'static str> {
+    let selected = || Tarball::at(&request.data).filter(|t| request.matches(t));
+    let Some(tarball) = selected() else { return Some(PREVIOUS_CHANGED) };
+    let Some(old) = &pair.previous else { return Some(PREVIOUS_CHANGED) };
+    let inspected = Journal::open(&tarball.data).and_then(|journal| journal.inspect(&tarball));
+    if !request.restore || inspected.as_ref().ok() != Some(pair) || selected().is_none() {
+        return Some(PREVIOUS_CHANGED);
+    }
+    if let Err(blocked) = Presence::reclaim(&request.data, reservation) {
+        return Some(blocked.reason());
+    }
+    let Ok(gate) = startup.as_ref().map(OwnedFd::try_clone).transpose() else { return Some(Failure::NotSeen.line()) };
+    match attempt(request, snapshot, gate, reservation) {
+        Attempt::Ready => return None,
+        Attempt::Unknown => return Some(Failure::NotSeen.line()),
+        Attempt::Failed => (),
+    }
+    if selected().is_none() {
+        return Some(PREVIOUS_CHANGED);
+    }
+    if let Err(blocked) = Presence::reclaim(&request.data, reservation) {
+        return Some(blocked.reason());
+    }
+    let restored = match coordinator::rollback_pair(&tarball, Some(pair)) {
+        Ok(restored) => restored,
+        Err(Ended::Unstarted | Ended::Refused(_)) => return Some(PREVIOUS_FAILED),
+        Err(_) => return Some(PREVIOUS_UNKNOWN),
+    };
+    if &restored.current != old || restored.previous.is_some() {
+        return Some(PREVIOUS_UNKNOWN);
+    }
+    request.selected.clone_from(&old.name);
+    request.recovered = Some(pair.version.clone());
+    if !Tarball::at(&request.data).is_some_and(|t| request.matches(&t) && !t.previous) {
+        return Some(PREVIOUS_UNKNOWN);
+    }
+    match attempt(request, snapshot, startup, reservation) {
+        Attempt::Ready => None,
+        Attempt::Unknown => Some(Failure::NotSeen.line()),
+        Attempt::Failed => Some("Rex Ox restored the previous version, but it didn't open."),
+    }
+}

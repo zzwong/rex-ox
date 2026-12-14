@@ -29,9 +29,14 @@ use super::{
     install::{Tarball, installer_command},
     presence::{Presence, Reservation},
     runner::Ended,
+    transaction::Selection,
 };
 
+mod commit;
+mod fallback;
 mod handoff;
+use commit::Guards;
+pub(super) use commit::{Commit, Pending};
 mod restore;
 pub(crate) use restore::{CAPABILITY, CHILD as RESTORE_CHILD, Protocol, Target, child_targets};
 
@@ -65,6 +70,10 @@ struct Request {
     data: PathBuf,
     selected: String,
     restore: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pair: Option<Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovered: Option<String>,
 }
 
 impl Request {
@@ -177,17 +186,65 @@ pub(crate) fn blocked(cx: &mut App) -> Option<Blocked> {
     restore::capture(cx, None).and_then(|snapshot| snapshot.encode()).err()
 }
 
+pub(crate) struct Plan {
+    protocol: Protocol,
+    pair: Option<Selection>,
+}
+
+impl Plan {
+    pub(crate) fn probe(tarball: &Tarball, combined: bool) -> Option<Self> {
+        let protocol = Protocol::probe(tarball)?;
+        let pair = if combined && tarball.previous && protocol == Protocol::Workspaces {
+            super::transaction::Journal::open(&tarball.data).ok()?.installed_pair(tarball).ok()?
+        } else {
+            None
+        };
+        Some(Self { protocol, pair })
+    }
+}
+
+impl From<Protocol> for Plan {
+    fn from(protocol: Protocol) -> Self {
+        Self { protocol, pair: None }
+    }
+}
+
 pub(crate) fn start(
     tarball: &Tarball,
-    protocol: Protocol,
+    plan: impl Into<Plan>,
     reservation: Reservation,
     cx: &mut App,
 ) -> Result<(), &'static str> {
-    const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
+    let plan = plan.into();
+    start_reserved(tarball, plan.protocol, Guards { reservation, startup: reserve_startup()? }, plan.pair, cx)
+}
+
+fn reserve_startup() -> Result<Option<OwnedFd>, &'static str> {
+    pidfd_open(getpid(), PidfdFlags::empty()).map_err(|_| Blocked::Unmanaged.reason())?;
+    crate::activation::Scope::for_launch(true)
+        .and_then(|scope| scope.map(|scope| scope.reserve_restart()).transpose())
+        .map_err(|_| "Rex Ox is already opening. Wait for it to finish before restarting.")
+}
+
+fn capture(cx: &mut App) -> Result<restore::Snapshot, &'static str> {
     let settings = crate::settings::Settings::settings_path()
         .and_then(|path| crate::settings::Settings::load_from_path_checked(&path).ok())
         .ok_or("Could not read the saved hosts. Check your settings before restarting.")?;
     let snapshot = restore::capture(cx, Some(&settings)).map_err(Blocked::reason)?;
+    snapshot.encode().map_err(Blocked::reason)?;
+    Ok(snapshot)
+}
+
+fn start_reserved(
+    tarball: &Tarball,
+    protocol: Protocol,
+    guards: Guards,
+    pair: Option<Selection>,
+    cx: &mut App,
+) -> Result<(), &'static str> {
+    const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
+    let Guards { reservation, startup } = guards;
+    let snapshot = capture(cx)?;
     let payload = protocol.payload(&snapshot).map_err(Blocked::reason)?;
     let restart = cx.global::<RestartContext>().gate.clone();
     if restart.0.borrow().is_some() {
@@ -201,16 +258,13 @@ pub(crate) fn start(
         data: tarball.data.clone(),
         selected: tarball.selected.to_str().ok_or(FAILED)?.into(),
         restore: !payload.is_empty(),
+        pair,
+        recovered: None,
     };
     // Check again at the point of quit: the window may be showing a
     // selection that a terminal install has changed since.
     tarball.reread().filter(|t| request.matches(t)).ok_or(FAILED)?;
     let request = request.message(&payload).map_err(|_| FAILED)?;
-    let startup = crate::activation::Scope::for_launch(true)
-        .and_then(|scope| scope.map(|scope| scope.reserve_restart()).transpose())
-        .map_err(|_| "Rex Ox is already opening. Wait for it to finish before restarting.")?;
-    // Refuse before quitting if this kernel cannot monitor the old process.
-    pidfd_open(getpid(), PidfdFlags::empty()).map_err(|_| FAILED)?;
     let (socket, peer) = UnixStream::pair().map_err(|_| FAILED)?;
     socket.set_write_timeout(Some(Duration::from_millis(250))).map_err(|_| FAILED)?;
     Command::new("/proc/self/exe")
@@ -271,33 +325,65 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
     let socket = UnixStream::from(fcntl_dupfd_cloexec(stdio::stdin(), 3)?);
     let Some(handoff::Handoff { request, snapshot, reservation }) = handoff::receive(socket)? else { return Ok(()) };
     let reservation = reservation.ok_or_else(|| anyhow::anyhow!("missing restart reservation"))?;
-    let mut update = None;
-    let result = (|| {
-        // A live activation listener must not turn this restart into a handoff.
-        if let Some(old) = old {
-            let mut fds = [PollFd::new(&old, PollFlags::IN)];
-            if poll(&mut fds, Some(&Timespec { tv_sec: 10, tv_nsec: 0 }))? == 0 {
-                // Nothing is launched beside a client that is still running.
-                return Ok(None);
-            }
+    // An interrupted wait isn't evidence that the activation listener is gone.
+    if let Some(old) = old {
+        let mut fds = [PollFd::new(&old, PollFlags::IN)];
+        if !matches!(poll(&mut fds, Some(&Timespec { tv_sec: 10, tv_nsec: 0 })), Ok(1))
+            || !fds[0].revents().contains(PollFlags::IN)
+        {
+            drop((reservation, startup));
+            recovery_window(Failure::StillRunning.line(), None, None);
+            return Ok(());
         }
-        launch(&request, &snapshot, startup, &reservation, &mut update).map(Some)
-    })();
+    }
+    let mut request = request;
+    if let Some(pair) = request.pair.take() {
+        let failure = fallback::run(&mut request, &snapshot, startup, &reservation, &pair);
+        drop(reservation);
+        if let Some(message) = failure {
+            // Never retry a mutation here. A terminal rollback is useful only
+            // if the first attempt definitively left the same pair in place.
+            let command = (message == PREVIOUS_FAILED)
+                .then(|| rollback_offer(&request))
+                .flatten()
+                .filter(|(_, actual)| *actual == pair)
+                .map(|(command, _)| command);
+            recovery_window(message, command, None);
+        }
+        return Ok(());
+    }
+    let mut update = None;
+    let result = launch(&request, &snapshot, startup, &reservation, &mut update).map(Some);
     drop(reservation);
     let Some(mut failure) = Failure::of(&result) else { return Ok(()) };
     // A broken readiness channel doesn't prove that the child stopped.
     if update.as_mut().is_some_and(|child| !matches!(child.try_wait(), Ok(Some(_)))) {
         failure = Failure::NotSeen;
     }
-    let selected =
-        Tarball::at(&request.data).filter(|tarball| failure == Failure::NotOpened && request.matches(tarball));
-    let command =
-        selected.as_ref().filter(|tarball| tarball.previous).map(|tarball| installer_command(tarball, "--rollback"));
-    let previous = command
-        .as_ref()
-        .map(|_| -> Rollback { Box::new(move || use_previous(&request, update, super::coordinator::rollback)) });
+    let (command, previous) = (failure == Failure::NotOpened)
+        .then(|| rollback_offer(&request))
+        .flatten()
+        .map(|(command, pair)| {
+            let rollback: Rollback = Box::new(move || {
+                use_previous(&request, update, |tarball| {
+                    match super::coordinator::rollback_pair(tarball, Some(&pair)) {
+                        Ok(restored) => Ended::Done { version: Some(restored.current.version), unchanged: false },
+                        Err(ended) => ended,
+                    }
+                })
+            });
+            (command, rollback)
+        })
+        .unzip();
     recovery_window(failure.line(), command, previous);
     Ok(())
+}
+
+fn rollback_offer(request: &Request) -> Option<(String, Selection)> {
+    let tarball = Tarball::at(&request.data).filter(|t| request.matches(t) && t.previous)?;
+    let pair = super::transaction::Journal::open(&tarball.data).ok()?.inspect(&tarball).ok()?;
+    pair.previous.as_ref()?;
+    Some((installer_command(&tarball, "--rollback"), pair))
 }
 
 enum Restarted {
@@ -346,18 +432,7 @@ fn launch(
     anyhow::ensure!(tarball.is_some(), "the install changed");
     let entry = request.bin.join("rex-gui");
     if request.restore {
-        let (mut socket, peer) = UnixStream::pair()?;
-        let child = update.insert(
-            Command::new(&entry)
-                .arg(RESTORE_CHILD)
-                .stdin(startup.map_or_else(Stdio::null, Stdio::from))
-                .stdout(Stdio::from(OwnedFd::from(peer)))
-                .spawn()?,
-        );
-        socket.set_write_timeout(Some(READY_LIMIT))?;
-        handoff::send(&mut socket, &request.message(snapshot)?, reservation)?;
-        socket.shutdown(std::net::Shutdown::Write)?;
-        return observe(child, socket, READY_LIMIT);
+        return launch_workspaces(request, snapshot, startup, reservation, update, false);
     }
     let child = update.insert(
         Command::new(&entry)
@@ -369,28 +444,64 @@ fn launch(
     await_ready(child, READY_LIMIT)
 }
 
-fn await_ready(child: &mut Child, limit: Duration) -> anyhow::Result<Restarted> {
-    let pipe = child.stdout.take().expect("piped readiness");
-    observe(child, pipe, limit)
+fn launch_workspaces(
+    request: &Request,
+    snapshot: &[u8],
+    startup: Option<OwnedFd>,
+    reservation: &File,
+    update: &mut Option<Child>,
+    guarded: bool,
+) -> anyhow::Result<Restarted> {
+    let (mut socket, peer) = UnixStream::pair()?;
+    socket.set_write_timeout(Some(READY_LIMIT))?;
+    let message = request.message(snapshot)?;
+    let child = update.insert(
+        Command::new(request.bin.join("rex-gui"))
+            .arg(RESTORE_CHILD)
+            .stdin(startup.map_or_else(Stdio::null, Stdio::from))
+            .stdout(Stdio::from(OwnedFd::from(peer)))
+            .spawn()
+            .map_err(fallback::Spawn)?,
+    );
+    handoff::send(&mut socket, &message, reservation)?;
+    socket.shutdown(std::net::Shutdown::Write)?;
+    observe(child, socket, READY_LIMIT, guarded)
 }
 
-fn observe(child: &mut Child, mut pipe: impl Read + std::os::fd::AsFd, limit: Duration) -> anyhow::Result<Restarted> {
+fn await_ready(child: &mut Child, limit: Duration) -> anyhow::Result<Restarted> {
+    let pipe = child.stdout.take().expect("piped readiness");
+    observe(child, pipe, limit, false)
+}
+
+fn observe(
+    child: &mut Child,
+    mut pipe: impl Read + std::os::fd::AsFd,
+    limit: Duration,
+    guarded: bool,
+) -> anyhow::Result<Restarted> {
     fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
     let deadline = Instant::now() + limit;
     let mut reply = [0; READY.len()];
     let mut used = 0;
-    while Instant::now() < deadline {
+    while guarded || Instant::now() < deadline {
         match pipe.read(&mut reply[used..]) {
-            Ok(0) => anyhow::bail!("child closed without opening a window"),
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
             Ok(n) => used += n,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if child.try_wait()?.is_some() {
+                    // Drain a final acknowledgement written between read and wait.
+                    used += pipe.read(&mut reply[used..])?;
+                    if used != READY.len() {
+                        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+                    }
+                }
+            }
             Err(error) => return Err(error.into()),
         }
         anyhow::ensure!(reply[..used] == READY[..used], "unexpected readiness reply");
         if used == READY.len() {
             return Ok(Restarted::Ready);
         }
-        anyhow::ensure!(child.try_wait()?.is_none(), "child exited before opening a window");
         std::thread::sleep(Duration::from_millis(25));
     }
     // A slow client may still open. Never stop it or select another version.
@@ -427,21 +538,16 @@ fn use_previous(
         .ok_or(PREVIOUS_CHANGED)?;
     match rollback(&tarball) {
         Ended::Done { .. } => open_previous(&request.bin, update.as_mut()),
-        Ended::Refused(_) | Ended::Unstarted => Err(PREVIOUS_FAILED),
+        Ended::Refused(_) | Ended::Blocked(_) | Ended::Unstarted => Err(PREVIOUS_FAILED),
         Ended::Unknown => Err(PREVIOUS_UNKNOWN),
     }
-}
-
-/// Whether the window's line reports a rollback that already happened.
-fn rolled_back(line: &str) -> bool {
-    matches!(line, PREVIOUS_INSTALLED | PREVIOUS_UPDATE_OPEN)
 }
 
 /// Opens the earlier release as an ordinary launch, with no window to
 /// recover to if it fails.
 fn open_previous(bin: &Path, update: Option<&mut Child>) -> Result<(), &'static str> {
     // A newer client that is still starting would take this launch over.
-    if update.is_some_and(|child| matches!(child.try_wait(), Ok(None))) {
+    if update.is_some_and(|child| !matches!(child.try_wait(), Ok(Some(_)))) {
         return Err(PREVIOUS_UPDATE_OPEN);
     }
     Command::new(bin.join("rex-gui"))
@@ -568,8 +674,9 @@ impl Render for RecoveryWindow {
             .map_element(|d| d.debug_selector(|| "recovery-previous".into()))
         });
         // After the rollback the command has nothing left to roll back.
-        let command =
-            self.command.as_ref().filter(|_| !matches!(self.previous, Previous::Finished(line) if rolled_back(line)));
+        let command = self.command.as_ref().filter(|_| {
+            matches!(self.previous, Previous::Unavailable | Previous::Offered(_) | Previous::Finished(PREVIOUS_FAILED))
+        });
         let copy = command.map(|command| {
             let command = command.clone();
             let style = if previous.is_some() { ButtonStyle::Neutral } else { ButtonStyle::Primary };
@@ -612,7 +719,7 @@ impl Render for RecoveryWindow {
                     .pt(px(8.))
                     .pb(px(20.))
                     .child(self.message)
-                    .child(if self.command.is_some() {
+                    .child(if command.is_some() {
                         div().child(
                             "Your sessions keep running. Try opening Rex Ox again, or return to the earlier version.",
                         )

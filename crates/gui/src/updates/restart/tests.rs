@@ -18,7 +18,7 @@ pub(super) fn install(dir: &Path, script: &str) -> Request {
     fs::write(store.join("bin-root"), format!("{}\n", bin.display())).unwrap();
     symlink("release.a1B2c3D4", store.join("current")).unwrap();
     symlink(store.join("current/bin/rex-gui"), bin.join("rex-gui")).unwrap();
-    Request { bin, data, selected: "release.a1B2c3D4".into(), restore: false }
+    Request { bin, data, selected: "release.a1B2c3D4".into(), restore: false, pair: None, recovered: None }
 }
 
 fn launched(dir: &Path, script: &str) -> anyhow::Result<Restarted> {
@@ -110,6 +110,48 @@ fn a_child_must_send_readiness() {
         let _ = child.wait();
         assert_eq!(result, expected, "{script}");
     }
+}
+
+#[::core::prelude::v1::test]
+fn guarded_restart_waits_past_the_deadline_and_accepts_late_readiness() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "sleep 0.15; printf 'rex-update-ui-ready-v1\\n'"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipe = child.stdout.take().unwrap();
+    let result = observe(&mut child, pipe, Duration::from_millis(10), true);
+    child.wait().unwrap();
+    assert!(matches!(result, Ok(Restarted::Ready)));
+}
+
+#[::core::prelude::v1::test]
+fn guarded_restart_stops_after_the_previous_launch_fails_and_suppresses_the_tag() {
+    use crate::updates::{coordinator, transaction::Journal};
+    coordinator::tests::offline(|base, _| {
+        let install = || coordinator::install(&base, "9.0.2", None, None, |_| {});
+        assert!(matches!(install(), Ended::Done { .. }));
+        let installed = base.reread().unwrap();
+        let pair = Journal::open(&installed.data).unwrap().inspect(&installed).unwrap();
+        let lease = Presence::enter(&base.data, None).unwrap().reserve(&base.data).unwrap().handoff().unwrap();
+        let mut request = Request {
+            bin: base.bin.clone(),
+            data: base.data.clone(),
+            selected: pair.name.clone(),
+            restore: true,
+            pair: None,
+            recovered: None,
+        };
+        // Both version probes pass, but neither fixture accepts a workspace launch.
+        assert_eq!(
+            fallback::run(&mut request, b"{}", None, &lease, &pair),
+            Some("Rex Ox restored the previous version, but it didn't open.")
+        );
+        assert_eq!(base.reread().unwrap(), base);
+        assert_eq!(coordinator::inspect(&base).unwrap().recovered.as_deref(), Some("9.0.2"));
+        assert!(matches!(install(), Ended::Blocked(_)));
+        assert_eq!(base.reread().unwrap(), base);
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -259,6 +301,21 @@ fn a_refused_rollback_keeps_the_rollback_command() {
     let mut view = VisualTestContext::from_window(handle.into(), &app);
     assert!(!shown(&mut view, "recovery-previous"), "a refused rollback is not offered again");
     assert!(shown(&mut view, "copy-recovery"), "the rollback command stays as the fallback");
+}
+
+#[::core::prelude::v1::test]
+fn guarded_recovery_consumes_the_action_and_hides_uncertain_commands() {
+    for line in [PREVIOUS_UNKNOWN, PREVIOUS_CHANGED] {
+        let mut app = TestAppContext::single();
+        let (handle, runs) = recovery_window(&mut app, Err(line));
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
+        click(&mut view, "recovery-previous");
+        assert!(!shown(&mut view, "copy-recovery"));
+        app.run_until_parked();
+        handle.update(&mut app, |view, window, cx| view.use_previous(window, cx)).unwrap();
+        assert!(!shown(&mut view, "copy-recovery") && !shown(&mut view, "recovery-previous"));
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 }
 
 #[::core::prelude::v1::test]

@@ -149,6 +149,18 @@ impl Presence {
         Ok(Reservation::new(lease))
     }
 
+    pub(super) fn reclaim(data: &Path, file: &File) -> Result<(), Blocked> {
+        // The failed receiver may have downgraded its copy. Don't wait for
+        // a contender and then assume the handoff was uninterrupted.
+        let (_mutex, expected) = coordinate(data).map_err(|_| Blocked::Ownership)?;
+        if !same_file(file, &expected).unwrap_or(false) {
+            return Err(Blocked::Ownership);
+        }
+        flock(file, EXCLUSIVE).map_err(|_| Blocked::Peer)?;
+        drop(_mutex);
+        peers::check(data)
+    }
+
     pub(super) fn startup_reservation(&self) -> Option<Reservation> {
         let lease = self.lease.as_ref()?;
         lease.exclusive.load(Ordering::Acquire).then(|| Reservation::new(lease))
@@ -233,6 +245,10 @@ impl Reservation {
                 .and_then(|dir| dir.lock_file("presence"))
                 .and_then(|file| same_file(&self.lease.file, &file))
                 .unwrap_or(false)
+    }
+
+    pub(super) fn recheck(&self) -> Result<(), Blocked> {
+        peers::check(&self.lease.data)
     }
 
     pub(super) fn handoff(mut self) -> io::Result<File> {

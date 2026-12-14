@@ -195,6 +195,15 @@ frame. On X11, an initial hidden state does not prove that a window has
 mapped. A map or paint still counts after minimization. Readiness does not
 depend on monitor geometry or a server login.
 
+**Install Update and Relaunch** reserves the install and desktop before
+applying the download. The writer waits for a fresh workspace check on the
+UI thread before it authorizes the switch. The supervisor retains both
+reservations and the window list across one possible fallback. It accepts
+a late acknowledgement from a live child. Only a failed spawn or a confirmed
+exit before readiness can trigger rollback. The installer checks the exact
+selected and saved releases again under its locks. A second failure ends
+the handoff.
+
 ## Terminal client (`rex-tui`)
 
 Rex owns session membership, layout, pane ownership, and the PTY grid. The

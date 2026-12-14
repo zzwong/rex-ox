@@ -204,6 +204,15 @@ install made with the one-line installer, About runs the installer for
 you. Rex Ox reads the install's bin and data directories from the
 installer's records, not from its own environment.
 
+To install and restart in one step, choose **Install Update and Relaunch**
+in the **Command Palette**. **About Rex Ox** uses a saved download or
+checks for a newer stable release. Check the version, then choose
+**Install and relaunch**. **Cancel** starts focused and leaves both
+clients unchanged. If another version is already installed, you only need
+to confirm the restart. Only a local action can request this update.
+
+To install without restarting right away:
+
 1. If About shows a downloaded version, skip to step 2. Otherwise choose
    **Check for updates**. If a newer release is out, About shows the
    running and offered versions and **Install update**. When Rex Ox can
@@ -300,9 +309,21 @@ install's own paths before making another change. Rex Ox checks the selected cli
 rollback record before offering another change. It never repeats a switch
 because it missed the result.
 
-If the updated client exits before it confirms startup and a previous
-version is available, **Rex Ox update** can offer **Use previous version**
-and **Copy rollback command**. Only the copied command needs a network
+With **Install and relaunch**, Rex Ox checks that it can reopen your
+workspaces before switching versions. If a new blocker appears after the
+switch, open **About Rex Ox** to restart later. If the new desktop app
+cannot start or exits before its windows are ready, Rex Ox checks both
+releases again. If they still match, it restores both earlier clients
+offline and tries to reopen your workspaces once. Rex Ox reports the
+failure and skips that release. It never switches back because startup
+is slow, the result is unclear or the app crashes after startup. If neither
+version opens, check **Rex Ox update** and use your saved installer if a
+rollback is still available.
+
+If you choose **Restart Rex Ox** separately and the updated client exits
+before it confirms startup, **Rex Ox update** can offer **Use previous
+version** and **Copy rollback command** when a previous release is
+available. Only the copied command needs a network
 connection. If Rex Ox cannot confirm startup, check for a running copy
 before opening another one.
 

@@ -475,7 +475,7 @@ fn dismissed(offered: &str) -> bool {
     dismissal_path(offered).is_some_and(|path| path.is_file())
 }
 
-fn dismiss(offered: &str) -> io::Result<()> {
+pub(super) fn dismiss(offered: &str) -> io::Result<()> {
     let path = dismissal_path(offered).ok_or_else(|| io::Error::other("could not locate the update state file"))?;
     fs::create_dir_all(path.parent().unwrap())?;
     // A marker per version lets two processes dismiss releases without overwriting each other.

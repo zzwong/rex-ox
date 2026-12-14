@@ -207,9 +207,14 @@ fn main() -> Result<ExitCode> {
             Parsed::Run(cli) => cli,
         };
 
-    let (targets, inherited) = restore.then(updates::restart::child_targets).transpose()?.unzip();
+    let (targets, inherited, recovered) = if restore {
+        let (windows, lease, recovered) = updates::restart::child_targets()?;
+        (Some(windows), lease, recovered)
+    } else {
+        (None, None, None)
+    };
     // Register before activation, including launches that never publish a workspace.
-    let presence = updates::presence::Presence::register(inherited.flatten())?;
+    let presence = updates::presence::Presence::register(inherited)?;
 
     if std::env::var_os("REX_GUI_PROGRAM_GALLERY").is_some_and(|value| value == "1") {
         // SAFETY: No threads have started, so the platform can take WAYLAND_SOCKET.
@@ -385,6 +390,9 @@ fn main() -> Result<ExitCode> {
         }
         if restarted {
             updates::restart::ready(expected, cx);
+            if let Some(version) = recovered {
+                updates::writer::recovered(version, cx);
+            }
         }
         updates::notice::start(&initial_settings, &handle, cx);
         // The local notification watcher signs in even when no workspace can open.

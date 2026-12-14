@@ -298,8 +298,21 @@ The stand-ins report the requested version for `--version` and exit 42 on
 launch. This lets a test simulate launch failure or check the x86-64 and
 AArch64 archive names without running foreign binaries.
 
-This checks SHA-256 integrity, not signatures. The X11 run checks a fresh
-launch, not desktop restart handoff.
+This checks SHA-256 integrity, not signatures. The default X11 run checks
+a fresh launch. To test **Install Update and Relaunch**, repeat the last
+command with `--backend x11` or `--backend gnome` and one of:
+
+- `--relaunch about`: reopen the workspace and choose **Use previous
+  version** in **About Rex Ox**.
+- `--relaunch installer`: quit the replacement and run the saved installer
+  with `--rollback`.
+- `--relaunch failed`: select a GUI that passes the version check but exits
+  before readiness. Check that the previous workspace returns, both clients
+  switch back and the failed release is not offered again.
+
+Each run uses a fresh install, starts the GUI without arguments and
+removes the download helper before the archive transfer finishes. The
+Wayland run also needs the headless GNOME requirements.
 
 To check the restart handoff separately, use the same isolated feed and
 install on managed X11 and native Wayland. Use `gui start --bare` for the

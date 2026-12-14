@@ -209,6 +209,7 @@ pub enum Command {
     Help,
     /// The versions of this window and its server, in a window of their own.
     About,
+    InstallAndRelaunch,
     /// Open Settings > Integrations and install Rex agent skills/hooks.
     InstallAgents,
     /// Settings > Remote Hosts, with the new host's form open.
@@ -468,6 +469,12 @@ impl Workspace {
                 crate::quick_terminal::toggle(crate::quick_terminal::Trigger::local(window), cx);
             }
             Command::About => self.open_about(window, cx),
+            Command::InstallAndRelaunch => {
+                if let Err(error) = crate::about::open_and_relaunch(self.report(window), self.saved_theme.clone(), cx) {
+                    self.toast(crate::window_open::report_failure("About", &error), true);
+                    cx.notify();
+                }
+            }
             Command::OpenSessions if self.quick_switcher_enabled() => {
                 self.open_quick_switcher(crate::palette::QuickSwitch::Session, window, cx);
             }
@@ -850,6 +857,7 @@ impl Workspace {
             | Command::ToggleVisibility
             | Command::ToggleQuickTerminal
             | Command::About
+            | Command::InstallAndRelaunch
             | Command::InstallAgents
             | Command::OpenSessions
             | Command::OpenAnything

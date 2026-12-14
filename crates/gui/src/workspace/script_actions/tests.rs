@@ -7,6 +7,7 @@ fn script_returned_actions_skip_local_only_and_custom_schemes() {
     let actions = crate::actions::ClientActions::new();
     let list = [
         json!({"action": "client.agents.setup"}),
+        json!({"action": "client.update.install"}),
         json!({"action": "client.tab.goto", "args": {"index": 2}}),
         json!({"action": "client.agents.setup", "args": [true]}),
         json!({"action": crate::setting_actions::CUSTOM_SCHEMES_ACTION, "args": {"value": "always_open"}}),

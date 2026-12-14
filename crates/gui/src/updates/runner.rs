@@ -41,8 +41,13 @@ pub(crate) enum Phase {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    Done { version: Option<String>, unchanged: bool },
+    Done {
+        version: Option<String>,
+        unchanged: bool,
+    },
     Refused(Option<String>),
+    /// A restart veto is not an installer incompatibility. Don't suggest bypassing it.
+    Blocked(String),
     Unstarted,
     Unknown,
 }
