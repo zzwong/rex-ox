@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{Bounds, Pixels, Point};
+use rex_core::session::PaneResize;
 use serde_json::{Value, json};
 
 use crate::{float_resize::FloatDrag, split::Divider, workspace::SurfaceKey};
@@ -99,10 +100,9 @@ impl DragUpdate {
             (Target::Layer(layer), Geometry::BoundsFractions(bounds)) => {
                 ("session.resize_layer", json!({"session_id": self.session, "layer_id": layer, "bounds": bounds}))
             }
-            (Target::Split { direction, before, after, .. }, Geometry::Ratio(ratio)) => (
-                "session.resize_pane",
-                json!({"session_id": self.session, "direction": direction, "before_block_id": before, "after_block_id": after, "ratio": ratio}),
-            ),
+            (Target::Split { direction, before, after, .. }, Geometry::Ratio(ratio)) => {
+                (PaneResize::METHOD, PaneResize { direction, before, after, ratio }.payload(&self.session))
+            }
             _ => unreachable!("drag geometry must match its target"),
         }
     }

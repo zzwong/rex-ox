@@ -4,8 +4,11 @@
 //! ratios, rather than scaling each node's fractional rect, keeps exactly one
 //! border cell between neighbours at every size.
 
-use rex_core::{session::create::Direction, view::Window};
-use serde_json::{Value, json};
+use rex_core::{
+    session::{PaneResize, create::Direction},
+    view::Window,
+};
+use serde_json::Value;
 
 const MIN_SPLIT_EXTENT: u16 = 3;
 
@@ -77,14 +80,8 @@ impl Border {
         }
     }
 
-    pub fn resize_payload(&self, session_id: &str, ratio: f64) -> Value {
-        json!({
-            "session_id": session_id,
-            "direction": self.direction,
-            "before_block_id": self.before,
-            "after_block_id": self.after,
-            "ratio": ratio,
-        })
+    pub fn resize(&self, ratio: f64) -> PaneResize<'_> {
+        PaneResize { direction: self.direction, before: &self.before, after: &self.after, ratio }
     }
 }
 

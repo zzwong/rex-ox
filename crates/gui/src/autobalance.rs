@@ -15,7 +15,7 @@ use rex_core::{
     session,
     view::{first_leaf, last_leaf, shares},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::workspace::{Drag, Workspace};
 
@@ -218,16 +218,8 @@ impl Workspace {
         // Let Float Tab retire its hold only after this view's layout was tracked.
         self.observe_float_tab_view();
         for (direction, before, after, ratio) in resizes {
-            self.call_ordered(
-                "session.resize_pane",
-                json!({
-                    "session_id": self.shown_id(),
-                    "direction": direction,
-                    "before_block_id": before,
-                    "after_block_id": after,
-                    "ratio": ratio,
-                }),
-            );
+            let resize = session::PaneResize { direction, before: &before, after: &after, ratio };
+            self.call_ordered(session::PaneResize::METHOD, resize.payload(self.shown_id()));
         }
     }
 }

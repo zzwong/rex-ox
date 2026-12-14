@@ -10,6 +10,7 @@ mod attachment;
 pub mod close;
 pub mod create;
 mod list;
+mod resize;
 mod server;
 mod sizing;
 
@@ -27,6 +28,7 @@ pub use list::{
     bootstrap_session_list, checked_list_sessions_on_connection, list_sessions, list_sessions_on_connection,
     list_sessions_seq, listed_block_ids, probe_sessions, probe_sessions_detailed, reconcile_session_list,
 };
+pub use resize::PaneResize;
 pub use server::{
     ServerListener, ServerStatus, ServerVersion, ServerWhoami, TailscaleHttps, TailscaleHttpsState, TailscaleState,
     TailscaleStatus, server_status, server_stop, server_tailscale_disable, server_tailscale_enable,

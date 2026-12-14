@@ -886,7 +886,7 @@ impl Workspace {
             | "session.set_block_label"
             | "block.close" => here("block_id"),
             "session.move_block" => here("block_id") && here("anchor_block_id"),
-            "session.resize_pane" => here("before_block_id") && here("after_block_id"),
+            session::PaneResize::METHOD => here("before_block_id") && here("after_block_id"),
             "session.set_layer_state" => payload["layer_id"].as_str().is_some_and(|id| {
                 self.stage_tab().is_some_and(|tab| {
                     tab.raw()["layers"]

@@ -22,6 +22,18 @@ clients, see [Design and scope](design.md).
 - **Size candidate:** A debounced local pane size waiting to settle before
   the presenting window sends a resize request to Rex.
 
+## Resizing a split
+
+Moving a divider changes the split ratio in Rex. Both clients use
+[`PaneResize`](../crates/core/src/session/resize.rs) to send the session,
+split direction, ordered block IDs and the before side's share. Focus can
+change which divider moves. It never reverses the order of the two IDs.
+
+`rex-gui` measures pixels around a gap. `rex-tui` reserves one cell for the
+border and rounds each side to whole cells. Each client computes its own
+ratio and keeps its own input and reply handling. The resulting terminal
+grid sizes travel separately from the split request.
+
 ## Desktop app (`rex-gui`)
 
 Each `rex-gui` workspace is one Rex client, with at most one installed
