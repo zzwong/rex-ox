@@ -480,23 +480,28 @@ impl SettingsWindow {
 
         let last_tab_opts: Vec<(&str, bool)> =
             LastTabClosing::ALL.iter().map(|&s| (s.label(), s == self.data.last_tab_closing)).collect();
+        let help = if self.data.close_policy == ClosePolicy::Busy {
+            "Ask if busy checks the foreground program. It can miss background jobs and shell built-ins."
+        } else {
+            "Longer undo keeps unprompted closes for up to ten minutes when the server supports it."
+        };
+        let choices = kit::segmented(
+            "if-close-policy",
+            "Closing work",
+            &ClosePolicy::ALL.iter().map(|&s| (s.label(), s == self.data.close_policy)).collect::<Vec<_>>(),
+            theme,
+            Some(&self.primary_focus("Closing work", "if-close-policy", cx)),
+            cx.listener(|sw, &idx, _, cx| {
+                sw.data.close_policy = ClosePolicy::ALL[idx];
+                sw.save_and_notify(cx);
+            }),
+        );
         col = col.child(kit::section_heading("Closing tabs", true, theme)).child(kit::card(
             theme,
             vec![
-                self.row(
+                self.marked(
                     "Closing work",
-                    Some("Longer undo keeps unprompted closes for up to ten minutes when the server supports it."),
-                    kit::segmented(
-                        "if-close-policy",
-                        "Closing work",
-                        &ClosePolicy::ALL.iter().map(|&s| (s.label(), s == self.data.close_policy)).collect::<Vec<_>>(),
-                        theme,
-                        Some(&self.primary_focus("Closing work", "if-close-policy", cx)),
-                        cx.listener(|sw, &idx, _, cx| {
-                            sw.data.close_policy = ClosePolicy::ALL[idx];
-                            sw.save_and_notify(cx);
-                        }),
-                    ),
+                    kit::shortcut_row("Closing work", Some(div().child(help)), div().child(choices), theme),
                     theme,
                 )
                 .into_any_element(),

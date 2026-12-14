@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- In **Settings > Interface > Closing tabs**, **Ask if busy** checks the foreground program before closing a pane or tab. It can miss background jobs and shell built-ins.
 - Slow tab switches show the destination and pause terminal input. Use **Cancel** or Escape while the switch is still queued.
 
 - One-line tarball installs have **Install updates automatically** in **Settings > General > App Version**, off by default. Turn it on to install verified updates and reopen workspaces after all windows stay hidden for ten seconds.

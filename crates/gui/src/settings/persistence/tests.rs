@@ -2137,7 +2137,7 @@ fn close_policy_defaults_and_round_trips_without_changing_other_settings() {
     let path = dir.path().join("settings.json");
     fs::write(&path, r#"{"future_flag":true}"#).unwrap();
     let base = Settings::load_from_path(&path);
-    for policy in [ClosePolicy::Extended, ClosePolicy::Always] {
+    for policy in [ClosePolicy::Extended, ClosePolicy::Busy, ClosePolicy::Always] {
         let changed = Settings { close_policy: policy, ..base.clone() };
         changed.save_changes_to_path(&base, &path).unwrap();
         assert_eq!(Settings::load_from_path(&path).close_policy, policy);

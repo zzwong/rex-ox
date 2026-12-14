@@ -576,7 +576,14 @@ str_enum! {
         #[default]
         Existing => ("existing", "Existing safeguards"),
         Extended => ("extended", "Longer undo"),
+        Busy => ("busy", "Ask if busy"),
         Always => ("always", "Always ask"),
+    }
+}
+
+impl ClosePolicy {
+    pub(crate) fn checks_work(self) -> bool {
+        matches!(self, Self::Always | Self::Busy)
     }
 }
 

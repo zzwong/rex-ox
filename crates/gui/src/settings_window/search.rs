@@ -128,7 +128,7 @@ pub const ROWS: &[Row] = &[
         INTERFACE,
         Some("Closing tabs"),
         "Closing work",
-        "Choose existing safeguards, longer undo or a confirmation before closing",
+        "Choose existing safeguards, longer undo, ask if busy or always ask before closing",
     )
     .with_keywords(&["undo close", "close pane", "close session"]),
     row(INTERFACE, Some("Closing tabs"), "Closing last tab", LAST_TAB_CLOSING_HELP)
@@ -1368,6 +1368,7 @@ mod tests {
         for open in [
             ".row(",
             ".row_with_search_mark(",
+            ".marked(",
             ".row_with_leading(",
             ".disclosure_row(",
             ".disabled_row(",

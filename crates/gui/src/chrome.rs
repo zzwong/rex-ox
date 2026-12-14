@@ -764,14 +764,14 @@ impl Workspace {
     /// second within a moment closes the tab and the programs in it.
     pub fn close_tab_clicked(&mut self, window_id: &str, cx: &mut Context<Self>) {
         if self.confirm_tab_close(window_id, cx) {
-            self.close_click_confirmed = self.settings.close_policy != crate::settings::ClosePolicy::Always;
+            self.close_click_confirmed = !self.settings.close_policy.checks_work();
             self.command(Command::CloseTab(window_id.to_owned()), cx);
             self.close_click_confirmed = false;
         }
     }
 
     pub(crate) fn confirm_tab_close(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        if self.settings.close_policy == crate::settings::ClosePolicy::Always {
+        if self.settings.close_policy.checks_work() {
             return true;
         }
         let now = Instant::now();
