@@ -80,13 +80,19 @@ impl Workspace {
         let mut nodes = Vec::new();
         let focused = self.stage_focused_block();
         let hovered = self.hovered_pane_header(pointer);
-        let mut append = |surface: Surface<'_>, block: &str, clip, layout: HeaderLayout, window: &mut Window| {
+        let mut append = |surface: Surface<'_>,
+                          block: &str,
+                          clip,
+                          layout: HeaderLayout,
+                          reserve_icon,
+                          window: &mut Window| {
             let clip = window.content_mask().bounds.intersect(&clip);
             let scale = window.scale_factor();
             let key = surface.key();
             let title = self.block_presentation(block).title;
-            let title_bounds = title_line(layout.title, &title, transparent_black(), layout.title_max(), window)
-                .map(|(at, line)| Bounds::new(at, size(line.width, layout.title.size.height)));
+            let title_bounds =
+                title_line(layout.title, &title, transparent_black(), layout.title_max(), reserve_icon, window)
+                    .map(|label| Bounds::new(label.at, size(label.line.width, layout.title.size.height)));
             let visible = |bounds: Bounds<Pixels>| {
                 let bounds = bounds.intersect(&clip);
                 let at = bounds.center();
@@ -140,7 +146,8 @@ impl Workspace {
             {
                 let allow = (focused == Some(block) || hovered == Some(block)).then(|| self.header_allow(block));
                 let layout = self.tiled_header_layout(block, hb, allow);
-                append(Surface::Tiled(block), block, *r, layout, window);
+                let handle = self.shows_drag_handle(block, hb, hovered == Some(block));
+                append(Surface::Tiled(block), block, *r, layout, handle, window);
             }
         }
         for f in &self.surface.placement.floats {
@@ -154,6 +161,7 @@ impl Workspace {
                 &self.float_target(f),
                 r,
                 self.float_header_layout(bar(r), show_buttons),
+                false,
                 window,
             );
         }

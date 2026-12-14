@@ -32,6 +32,7 @@ development before that launch.
 
 ### Fixed
 
+- Narrow pane headers show the title in place of the icon when there is too little room for both. Shortened titles keep combined characters together.
 - The tab bar keeps the selected or keyboard-focused tab in view when you narrow the window. If you scrolled away from that tab, narrowing the window preserves your scroll position.
 - **About Rex Ox** can confirm a rollback after you update in the app and then in a terminal. If a newer check stops an update, About discards the matching download and asks you to check again.
 - While a session switch waits for a reply on a live connection, `rex-gui` warns you if you type or paste into the old terminal. It discards that input. Wait for the session to open before trying again.
