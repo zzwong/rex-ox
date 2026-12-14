@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lab as kit
-from atspi_probe import PrivateAtspi, children
+from atspi_probe import PrivateAtspi, children, speech_since
 from core import WORKSPACE_TITLE
 from smoke import Failed, Rect, Smoke
 
@@ -33,6 +33,7 @@ class ToolbarProbe(Smoke):
         self.args = args
         self.bus = None
         self.report = []
+        self.speech = None
 
     def open_gui(self, settings, *, relay):
         if not hasattr(self, "first"):
@@ -55,6 +56,8 @@ class ToolbarProbe(Smoke):
             self.bus.start(self.wait_for)
             self.bus.start_reader()
             self.atspi = self.bus.atspi
+            if self.args.orca:
+                self.speech = self.bus.start_orca(self.wait_for)
         kit.gui_start(self.lab, self.binary, self.SESSION, relay, json.dumps(settings), False, "off",
                       bounds=self.bounds.path, api_revision=self.api_revision, gui_path=self.gui_path,
                       x11_session_bus=self.backend == "x11")
@@ -206,6 +209,17 @@ class ToolbarProbe(Smoke):
         self.terminal_tab()
         self.report.append("PASS closing the focused tab returned keyboard input to the pane")
 
+    def focus_second(self):
+        if self.speech:
+            offset = self.speech.stat().st_size
+        self.keys("right")
+        second = self.wait_named(SECOND, "FOCUSED")
+        if self.speech:
+            self.wait_for("Orca to speak the focused tab", lambda: any(
+                SECOND in line for line in speech_since(self.speech, offset)))
+            self.report.append("PASS Orca requested speech for the second tab before activation")
+        return second
+
     def run(self):
         if self.backend == "gnome":
             from gnome import run_checked
@@ -223,8 +237,7 @@ class ToolbarProbe(Smoke):
             self.wait_named(FIRST, "FOCUSED", "SELECTED")
             time.sleep(4)
             self.wait_named(FIRST, "FOCUSED", "SELECTED")
-            self.keys("right")
-            self.wait_named(SECOND, "FOCUSED")
+            self.focus_second()
             self.selected(FIRST)
             self.keys("esc")
             self.wait_for("Escape returned focus to the pane",
@@ -272,10 +285,12 @@ class ToolbarProbe(Smoke):
         self.selected(FIRST)
         self.report.append("PASS Focus Toolbar Tabs enters the selected tab and Escape leaves it selected")
 
-        second = self.grab(SECOND)
+        self.keys("ctrl+shift+p", "text:focus toolbar tabs", "enter")
+        self.wait_named(FIRST, "FOCUSED", "SELECTED")
+        second = self.focus_second()
         self.selected(FIRST)
         assert self.active_tab() == self.first
-        self.checkpoint("AT-SPI focused the second tab while the first stayed selected", "focused")
+        self.checkpoint("Right focused the second tab while the first stayed selected", "focused")
         self.keys("enter")
         self.wait_active(self.second)
         self.selected(SECOND)
@@ -354,6 +369,7 @@ def main():
     parser.add_argument("--rex", required=True, type=Path)
     parser.add_argument("--bin", required=True, type=Path)
     parser.add_argument("--out", type=Path, help="new evidence directory")
+    parser.add_argument("--orca", action="store_true", help="check focus speech on the private bus")
     parser.add_argument("--overflow", action="store_true", help="also test focus on clipped tabs")
     args = parser.parse_args()
     lab = kit.Lab(args.name)

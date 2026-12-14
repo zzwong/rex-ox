@@ -2,11 +2,23 @@
 
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from atspi_probe import speech_since
 from atspi_workspace import disclosure_states, expansion_details, session_matches
+
+
+class SpeechTests(unittest.TestCase):
+    def test_only_completed_speech_after_the_key_press(self):
+        with TemporaryDirectory() as directory:
+            log = Path(directory) / "debug"
+            offset = log.write_bytes(b"0 - SPEECH OUTPUT: old\n")
+            with log.open("ab") as out:
+                out.write(b"1 - EVENT: new\n2 - SPEECH OUTPUT: new\n3 - SPEECH OUTPUT: part")
+            self.assertEqual(speech_since(log, offset), ["new\n"])
 
 
 class DisclosureTests(unittest.TestCase):

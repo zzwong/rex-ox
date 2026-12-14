@@ -2126,6 +2126,13 @@ The copy version and debug info confirmations expose their text and a
 notices do not expose their text. Press Ctrl+Alt+Shift+. to run
 **Dismiss Notice**. Update notices are announced.
 
+In private X11 and GNOME Wayland labs, Orca 50.3 requested speech for
+the next tab's name when Right moved focus, before Enter selected it.
+It requested “Copied version info” once per **Copy Version Info** action.
+The pane received keyboard input after **Dismiss Notice** and after
+the notice expired. These checks used Orca's English speech log with
+sound muted. They did not assess pronunciation or interruptions.
+
 Rex Ox does not expose terminal text, scrollback, or text selections to
 screen readers. The server owns the terminal, and the desktop app cannot
 verify that the output is safe to share. A terminal with screen reader
