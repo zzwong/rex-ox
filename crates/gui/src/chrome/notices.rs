@@ -148,7 +148,7 @@ impl Workspace {
                                 .child(div().when(!toast.wrap, |d| d.truncate()).child(toast.text.clone()))
                                 .children(toast.detail.clone().map(|detail| {
                                     div()
-                                        .truncate()
+                                        .when(!toast.wrap, |d| d.truncate())
                                         .text_size(px(11.5))
                                         .text_color(alpha(theme.muted, shown))
                                         .child(detail)

@@ -701,6 +701,7 @@ impl Settings {
             json!(self.terminal_anchoring.key()),
         );
         set_or_remove(map, "onboarded", self.onboarded != def.onboarded, json!(self.onboarded));
+        set_or_remove(map, "plain_http_notices", !self.plain_http_notices.is_empty(), json!(self.plain_http_notices));
     }
 
     fn patch_activity_rules(&self, root: &mut Map<String, Value>, base: &Self) {

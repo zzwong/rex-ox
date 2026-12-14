@@ -1382,14 +1382,33 @@ not encrypt plain HTTP. Specify a scheme or port to skip the search.
 
 **Remote Hosts** keeps the address as saved and shows a caption if the
 remembered choice uses port 7297. The caption describes new connections,
-not an already open workspace. The first time a window connects to that
-host over the plain HTTP fallback, `rex-gui` shows a notice. **Save** or
-**Test** in the host form clears the remembered choice for new connections.
+not an already open workspace. **Save** or **Test** in the host form clears
+the remembered choice for new connections.
 An open workspace keeps its scheme and port for reconnects and pane streams.
 For HTTPS, it looks up the name again; for plain HTTP, it keeps the original
-socket address. No choice is stored across launches.
+socket address. No scheme or port choice is stored across launches.
 A bare host and the same host entered as `http://HOST:7297` remain separate
 saved hosts.
+
+**Settings > Remote Hosts** marks explicit `http://` and `ws://` addresses
+as **Not encrypted**, including addresses synced from a home server.
+Loopback addresses, `localhost`, `*.localhost`, `*.ts.net` and Tailscale
+address ranges (except 4via6) are exempt. These exemptions do not prove
+that the route is encrypted. The check reads only the address. For example,
+it skips other networks that use `100.64.0.0/10` and marks short tailnet
+names such as `http://lab-alpha:7297`.
+
+On first attachment to a marked address or a bare host’s plain HTTP
+fallback, `rex-gui` schedules a notice. You can keep working without
+confirming it. If you close the window or switch hosts before delivery,
+another window waiting for the same address in the same app process can
+show the notice. If none remains, the app tries to remove its record so it
+can retry later. If removal fails, only the running process knows to retry.
+
+After delivery, the app remembers the canonical address across launches if
+it saved the record. For example, `ws://lab-alpha` and `http://lab-alpha:80`
+share a notice. If the app cannot check or save the record, you may see the
+notice again.
 
 An `ssh://` host needs no network listener for Rex: the system `ssh`
 forwards a private local socket to the server's socket on the host. It uses

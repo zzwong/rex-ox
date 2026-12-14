@@ -4,14 +4,21 @@
 //! HTTPS, such as the address built-in Tailscale gives it,
 //! `https://rex.example.test`, or over SSH (see [`crate::ssh`]). A host
 //! without a scheme or port tries HTTPS on 443, then HTTPS on 7297, then
-//! plain HTTP on 7297. Plain HTTP requires both socket addresses to be
+//! plain HTTP on 7297. That fallback requires both socket addresses to be
 //! loopback or both to be in Tailscale ranges, excluding 4via6. The range
 //! check does not verify the route. Rex does not encrypt plain HTTP.
 //! Reconnects and data streams keep the chosen scheme and port. HTTPS
 //! resolves the name again; plain HTTP keeps the original socket address.
 //! New connections reuse the remembered choice until it is forgotten.
 
-use std::{net::Ipv6Addr, os::fd::AsRawFd, path::PathBuf, time::Duration};
+use std::{
+    ffi::CString,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    os::fd::AsRawFd,
+    path::PathBuf,
+    ptr,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::{
@@ -228,6 +235,74 @@ pub fn transport(address: &str) -> Option<Transport> {
         Target::Net { tls: true, .. } => Some(Transport::Https),
         Target::Net { tls: false, .. } => Some(Transport::Http),
         Target::Ssh(_) => Some(Transport::Ssh),
+    }
+}
+
+/// The port of an explicit `http://` or `ws://` address that gets a warning.
+/// Loopback literals, `localhost` and its subdomains, `.ts.net` names, and
+/// Tailscale address ranges (except 4via6) are exempt. This check does not
+/// resolve names or verify the route.
+pub fn unencrypted_remote_port(address: &str) -> Option<u16> {
+    let address = address.trim();
+    if address_refusal(address).is_some() {
+        return None;
+    }
+    // A bare host tries HTTPS first, so only an explicit scheme says the
+    // saved address is plain HTTP.
+    let plain = ["http://", "ws://"]
+        .iter()
+        .any(|scheme| address.get(..scheme.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme)));
+    if !plain {
+        return None;
+    }
+    let Target::Net { tls: false, host, port } = Target::parse(address).ok()? else { return None };
+    (!exempt_from_plain_http_warning(&host)).then_some(port)
+}
+
+fn exempt_from_plain_http_warning(host: &str) -> bool {
+    if let Some(ip) = host.parse::<IpAddr>().ok().or_else(|| numeric_host_ip(host)) {
+        let ip = ip.to_canonical();
+        return ip.is_loopback() || bare_host::is_tailscale(ip);
+    }
+    let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost") || name.ends_with(".ts.net")
+}
+
+fn numeric_host_ip(host: &str) -> Option<IpAddr> {
+    let host = CString::new(host).ok()?;
+    // Match the dialer's legacy IPv4 and scoped IPv6 syntax without looking up names.
+    let hints = libc::addrinfo {
+        ai_flags: libc::AI_NUMERICHOST,
+        ai_family: libc::AF_UNSPEC,
+        ai_socktype: libc::SOCK_STREAM,
+        ai_protocol: 0,
+        ai_addrlen: 0,
+        ai_addr: ptr::null_mut(),
+        ai_canonname: ptr::null_mut(),
+        ai_next: ptr::null_mut(),
+    };
+    let mut result = ptr::null_mut();
+    // SAFETY: `host` is NUL-terminated, `hints` is initialized, and `result`
+    // is writable. On success the list owns a socket address of the stated
+    // family. Copy the IP before freeing the list.
+    unsafe {
+        if libc::getaddrinfo(host.as_ptr(), ptr::null(), &hints, &mut result) != 0 || result.is_null() {
+            return None;
+        }
+        let addr = &*result;
+        let ip = match addr.ai_family {
+            libc::AF_INET => {
+                let addr = &*addr.ai_addr.cast::<libc::sockaddr_in>();
+                Some(Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr)).into())
+            }
+            libc::AF_INET6 => {
+                let addr = &*addr.ai_addr.cast::<libc::sockaddr_in6>();
+                Some(Ipv6Addr::from(addr.sin6_addr.s6_addr).into())
+            }
+            _ => None,
+        };
+        libc::freeaddrinfo(result);
+        ip
     }
 }
 
@@ -704,6 +779,77 @@ mod tests {
         }
         for bad in ["", "ftp://x", "https://a/b", "https://:443", "http://:80", "wss://[]:443"] {
             assert!(check_address(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn unencrypted_remote_port_warns_only_for_nonexempt_plain_addresses() {
+        for (address, port) in [
+            ("http://192.168.0.20:7297", 7297),
+            (" http://192.168.0.20:7297/ ", 7297),
+            ("ws://rex.example.com:8080", 8080),
+            ("http://rex.example.com:8080", 8080),
+            ("http://lab-alpha.example.invalid", 80),
+            // Just outside the Tailscale IPv4 range.
+            ("http://100.63.0.1", 80),
+        ] {
+            assert_eq!(unencrypted_remote_port(address), Some(port), "{address}");
+        }
+        for address in [
+            "https://rex.example.com:7297",
+            "wss://rex.example.com:7297",
+            "http://127.0.0.1:7297",
+            "http://[::1]:7297",
+            "http://localhost:7297",
+            "http://LOCALHOST.:7297",
+            "http://[::ffff:127.0.0.1]:7297",
+            "http://100.101.102.103:7297",
+            "http://[fd7a:115c:a1e0::1]:7297",
+            "http://studio.tail1234.ts.net:7297",
+            "http://STUDIO.Tail1234.TS.net.:7297",
+            "unix:///var/tmp/lab/rex.sock",
+            "/var/tmp/lab/rex.sock",
+            "ssh://lab-alpha.example.invalid",
+            "lab-alpha.example.invalid",
+            "lab-alpha.example.invalid:7297",
+            "http://SYNTHETIC_USER@rex.example.com:7297",
+            "",
+        ] {
+            assert_eq!(unencrypted_remote_port(address), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn unencrypted_remote_port_exempts_legacy_and_scoped_loopback_and_tailscale_literals() {
+        for address in [
+            "http://127.1",
+            "ws://100.64.1",
+            "http://[::1%0]",
+            "http://[::ffff:127.0.0.1%0]",
+            "http://[fd7a:115c:a1e0::1%0]",
+            "http://0177.0.0.1",
+            "http://0x7f000001",
+            "http://2130706433",
+            "http://0x64400001",
+        ] {
+            assert_eq!(transport(address), Some(Transport::Http), "{address}");
+            assert_eq!(unencrypted_remote_port(address), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn unencrypted_remote_port_keeps_warnings_for_nonexempt_numeric_forms() {
+        for address in [
+            "http://100.128.1",
+            "http://0xc0000201",
+            "http://[2001:db8::1%0]",
+            "http://[::ffff:192.0.2.1%0]",
+            "http://[fd7a:115c:a1e0:b1a::1%0]",
+            "http://[::1%4294967296]",
+            "http://127.1.",
+            "http://127.1.example.invalid",
+        ] {
+            assert_eq!(unencrypted_remote_port(address), Some(80), "{address}");
         }
     }
 

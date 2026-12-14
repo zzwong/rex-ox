@@ -561,6 +561,7 @@ pub struct Workspace {
     pub shine: Option<Shine>,
     pub chip: Option<Chip>,
     pub toast: Option<Toast>,
+    plain_http_warning: Option<Toast>,
     pane_sizing: session::PaneSizing,
     pub link_pulse: Instant,
     pub(crate) sidebar_swipe: crate::stage::SidebarSwipe,
@@ -1461,6 +1462,7 @@ impl Workspace {
             shine: None,
             chip: None,
             toast: None,
+            plain_http_warning: None,
             pane_sizing: Default::default(),
             link_pulse: Instant::now(),
             sidebar_swipe: Default::default(),
@@ -1749,7 +1751,7 @@ impl Workspace {
         }
         let installed = self.apply_view(view);
         let fallback = self.installed_control().and_then(Control::resolved_fallback);
-        self.show_bare_http_notice(fallback, cx);
+        self.show_plain_http_notice(fallback, cx);
         if let Some(tab) = self.main_tab_id().filter(|tab| self.attention.tab(self.shown_id(), tab).unread) {
             let tab = tab.to_owned();
             self.unread_hold.hold(&tab);

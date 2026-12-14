@@ -335,7 +335,7 @@ fn authorize_http(
     Ok(Some(peer))
 }
 
-fn is_tailscale(ip: IpAddr) -> bool {
+pub(super) fn is_tailscale(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [first, second, ..] = ip.octets();
