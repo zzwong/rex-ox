@@ -2578,6 +2578,7 @@ mod tests {
             })
             .unwrap();
         drop(peer);
+        app.update(|cx| cx.global::<Presence>().wait_for_peer_exit());
         app.background_executor.advance_clock(Duration::from_millis(550));
         assert!(!drawn(&mut app, handle, "about-restart-blocked"));
         handle

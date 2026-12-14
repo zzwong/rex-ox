@@ -10,6 +10,28 @@ use std::{
 
 const ROOT: &str = "REX_TEST_PRESENCE_ROOT";
 
+impl Presence {
+    pub(crate) fn wait_for_peer_exit(&self) {
+        // Another test's fork can keep the peer's shared lock until exec.
+        // GPUI's simulated clock cannot advance that child.
+        let lease = self.lease.as_ref().unwrap();
+        wait(Duration::from_secs(2), || lease.convert(false)).unwrap();
+    }
+}
+
+#[test]
+fn a_forked_descriptor_cannot_extend_the_entry_lock() {
+    use rustix::io::{FdFlags, fcntl_getfd};
+    let dir = tempfile::tempdir().unwrap();
+    let (entry, presence) = coordinate(dir.path()).unwrap();
+    for file in [&entry.0, &presence] {
+        assert!(fcntl_getfd(file).unwrap().contains(FdFlags::CLOEXEC));
+    }
+    let _inherited = entry.0.try_clone().unwrap();
+    drop(entry);
+    coordinate(dir.path()).unwrap();
+}
+
 fn spawn(test: &str, root: &Path) -> (Child, UnixStream) {
     let (socket, peer) = UnixStream::pair().unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -116,6 +138,7 @@ fn a_launch_rechecks_the_running_image_after_registration() {
     });
     assert!(result.is_err());
     let lease = Presence::enter(&copy.data, None).unwrap();
+    lease.wait_for_peer_exit();
     assert!(lease.reserve(&copy.data).is_ok());
 }
 
@@ -132,6 +155,7 @@ fn abandoned_preflight_retries_downgrade_after_entry_contention() {
     wait(Duration::from_secs(3), || Ok(flock(&probe, SHARED)?)).unwrap();
     assert_eq!(presence.blocker(), Some(Blocked::Peer));
     drop(probe);
+    presence.wait_for_peer_exit();
     assert!(presence.reserve(dir.path()).is_ok());
 }
 
@@ -165,6 +189,7 @@ fn denied_entry_still_waits_for_an_active_reservation_and_keeps_a_passive_claim(
     let other = Presence::enter(data, None).unwrap();
     assert_eq!(other.blocker(), Some(Blocked::Peer));
     drop(passive);
+    other.wait_for_peer_exit();
     assert!(other.reserve(data).is_ok());
 }
 
@@ -198,8 +223,13 @@ fn older_gui_images_block_even_after_pruning_but_a_tui_does_not() {
     fs::create_dir_all(&bin).unwrap();
     for (name, blocker) in [("rex-gui", Some(Blocked::Peer)), ("rex-tui", None)] {
         let path = bin.join(name);
-        fs::copy("/bin/sleep", &path).unwrap();
+        // Keep the writable executable out of concurrent forks, which would make exec fail with ETXTBSY.
+        assert!(Command::new("/bin/cp").arg("/bin/sleep").arg(&path).status().unwrap().success());
         let mut child = Command::new(&path).arg("5").spawn().unwrap();
+        let pid = child.id().to_string();
+        for root in [data, other.path()] {
+            symlink(format!("/proc/{pid}"), root.join(&pid)).unwrap();
+        }
         let unrelated = independent.blocker();
         let before = lease.blocker();
         fs::remove_file(path).unwrap();
@@ -209,5 +239,23 @@ fn older_gui_images_block_even_after_pruning_but_a_tui_does_not() {
         assert_eq!(unrelated, None);
         assert_eq!((before, after), (blocker, blocker));
         assert_eq!(lease.blocker(), None);
+        for root in [data, other.path()] {
+            fs::remove_file(root.join(&pid)).unwrap();
+        }
     }
+}
+
+#[test]
+fn an_unreadable_gui_store_cannot_authorize_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let lease = Presence::enter(data, None).unwrap();
+    fs::create_dir(data.join(".rex-ox-installer-v1")).unwrap();
+    let process = data.join("0");
+    fs::create_dir(&process).unwrap();
+    // A link loop makes the store inaccessible even to a privileged test runner.
+    let store = process.join(".rex-ox-installer-v1");
+    symlink(&store, &store).unwrap();
+    symlink(store.join("release.1234abcd/bin/rex-gui"), process.join("exe")).unwrap();
+    assert_eq!(lease.blocker(), Some(Blocked::Ownership));
 }

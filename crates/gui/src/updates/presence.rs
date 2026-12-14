@@ -44,12 +44,22 @@ fn directory(data: &Path) -> io::Result<Directory> {
     Directory::open(data, false)?.child(DIRECTORY, true)
 }
 
+struct EntryLock(File);
+
+impl Drop for EntryLock {
+    fn drop(&mut self) {
+        // A child between fork and exec can still hold the CLOEXEC descriptor.
+        // Only the presence lock needs to survive a handoff.
+        let _ = self.0.unlock();
+    }
+}
+
 // Open a separate description each time, including for concurrent checks in this process.
-fn coordinate(data: &Path) -> io::Result<(File, File)> {
+fn coordinate(data: &Path) -> io::Result<(EntryLock, File)> {
     let directory = directory(data)?;
     let mutex = directory.lock_file("entry")?;
     flock(&mutex, EXCLUSIVE)?;
-    Ok((mutex, directory.lock_file("presence")?))
+    Ok((EntryLock(mutex), directory.lock_file("presence")?))
 }
 
 fn same_file(a: &File, b: &File) -> io::Result<bool> {
@@ -57,7 +67,7 @@ fn same_file(a: &File, b: &File) -> io::Result<bool> {
     Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
-fn wait<T>(limit: Duration, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(super) fn wait<T>(limit: Duration, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let deadline = Instant::now() + limit;
     loop {
         match attempt() {

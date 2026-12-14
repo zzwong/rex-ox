@@ -40,6 +40,7 @@ development before that launch.
 
 ### Fixed
 
+- **About Rex Ox** no longer asks you to close another copy when a helper process briefly holds the restart entry lock.
 - **Close Other Tabs** and **Close Other Panes** keep their confirmed targets when the layout changes before the close.
 - The **Activity** popover keeps the selected row in view when you use the arrow keys or make the window shorter. If you scroll away from the selection, resizing preserves your position.
 - Narrow pane headers show the title in place of the icon when there is too little room for both. Shortened titles keep combined characters together.

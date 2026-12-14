@@ -11,8 +11,9 @@ use rex_core::session::SessionEntry;
 fn settings_pruning_keeps_a_pending_ssh_destination_until_its_last_move_finishes() {
     let address = "ssh://move-fixture";
     let retained = || crate::sidebar_ssh::retained().iter().any(|s| s == address);
-    let first = super::PendingWindow::on(address);
-    let second = super::PendingWindow::on(address);
+    let app = gpui_kit::TestAppContext::single();
+    let first = app.update(|cx| super::PendingWindow::on(address, cx));
+    let second = app.update(|cx| super::PendingWindow::on(address, cx));
     assert!(retained());
     drop(first);
     assert!(retained());
