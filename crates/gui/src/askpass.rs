@@ -21,6 +21,13 @@ use crate::{
 };
 
 const CHECK_CONTEXT: &str = "check:";
+const QUIET_CONTEXT: &str = "restore:";
+
+// Authentication can outlive the startup acknowledgement. Route the
+// question with the attachment rather than guessing from current focus.
+pub(crate) async fn quiet_attach<T>(window: WindowId, attach: impl Future<Output = T>) -> T {
+    rex_core::ssh::with_askpass_context(format!("{QUIET_CONTEXT}{}", window.as_u64()), attach).await
+}
 
 type Checks = std::sync::Mutex<std::collections::HashMap<u64, oneshot::Sender<()>>>;
 
@@ -69,7 +76,24 @@ fn check_asked(context: &str) {
 pub struct AskRequest {
     prompt: String,
     reply: oneshot::Sender<Option<String>>,
-    probe: Option<ProbeAsk>,
+    destination: Destination,
+}
+
+#[derive(Clone, Copy)]
+enum Destination {
+    Active,
+    Probe(ProbeAsk),
+    Quiet(u64),
+}
+
+impl Destination {
+    fn parse(context: Option<&str>) -> Option<Self> {
+        let Some(context) = context else { return Some(Self::Active) };
+        if let Some(id) = context.strip_prefix(QUIET_CONTEXT) {
+            return Some(Self::Quiet(id.parse().ok()?));
+        }
+        ProbeAsk::parse(context).map(Self::Probe)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -128,16 +152,13 @@ pub fn listen(rt: &tokio::runtime::Handle) -> Option<mpsc::UnboundedReceiver<Ask
                 }
                 let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else { return };
                 let Some(prompt) = request["prompt"].as_str().map(tidy) else { return };
-                let probe = match request["context"].as_str() {
-                    Some(context) if context.starts_with(CHECK_CONTEXT) => return check_asked(context),
-                    Some(context) => {
-                        let Some(probe) = ProbeAsk::parse(context) else { return };
-                        Some(probe)
-                    }
-                    None => None,
-                };
+                let context = request["context"].as_str();
+                if let Some(check) = context.filter(|s| s.starts_with(CHECK_CONTEXT)) {
+                    return check_asked(check);
+                }
+                let Some(destination) = Destination::parse(context) else { return };
                 let (reply, answer) = oneshot::channel();
-                if tx.unbounded_send(AskRequest { prompt, reply, probe }).is_err() {
+                if tx.unbounded_send(AskRequest { prompt, reply, destination }).is_err() {
                     return;
                 }
                 let msg = match answer.await {
@@ -158,10 +179,13 @@ pub fn route(mut rx: mpsc::UnboundedReceiver<AskRequest>, cx: &mut App) {
         while let Some(req) = rx.next().await {
             cx.update(|cx| {
                 let windows = crate::workspace::workspace_windows(cx);
-                let target = if let Some(probe) = req.probe {
-                    windows.into_iter().find(|w| w.window_id().as_u64() == probe.window)
-                } else {
-                    cx.active_window().and_then(|w| w.downcast::<Workspace>()).or_else(|| windows.first().copied())
+                let target = match req.destination {
+                    Destination::Probe(ProbeAsk { window, .. }) | Destination::Quiet(window) => {
+                        windows.into_iter().find(|w| w.window_id().as_u64() == window)
+                    }
+                    Destination::Active => {
+                        cx.active_window().and_then(|w| w.downcast::<Workspace>()).or_else(|| windows.first().copied())
+                    }
                 };
                 match target {
                     Some(w) => {
@@ -189,7 +213,11 @@ impl Workspace {
     /// Shows ssh's question. One question shows at a time; a second one
     /// while the first is up is cancelled, and ssh asks again.
     fn ask_ssh(&mut self, req: AskRequest, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ssh_ask.is_some() || req.probe.is_some_and(|p| !self.host_sessions.probe_is_active(p.request)) {
+        let probe = match req.destination {
+            Destination::Probe(probe) => Some(probe),
+            _ => None,
+        };
+        if self.ssh_ask.is_some() || probe.is_some_and(|p| !self.host_sessions.probe_is_active(p.request)) {
             let _ = req.reply.send(None);
             return;
         }
@@ -208,10 +236,12 @@ impl Workspace {
             focus,
             prior_focus,
             reply: Some(req.reply),
-            probe: req.probe,
+            probe,
             _subscription: sub,
         });
-        window.activate_window();
+        if !matches!(req.destination, Destination::Quiet(_)) {
+            window.activate_window();
+        }
         cx.notify();
     }
 

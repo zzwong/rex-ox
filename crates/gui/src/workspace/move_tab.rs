@@ -22,6 +22,7 @@ struct PendingWindow {
 
 impl PendingWindow {
     fn on(server: &str, cx: &mut App) -> Self {
+        crate::updates::idle::interrupt(cx);
         let server = server.trim();
         let ssh = server.starts_with("ssh://").then(|| {
             PENDING_SSH.lock().unwrap().push(server.to_owned());

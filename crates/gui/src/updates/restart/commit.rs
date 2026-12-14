@@ -92,7 +92,7 @@ impl Commit {
             return Err(refused("Both versions must support reopening workspaces. Use Install update instead."));
         }
         self.guards.as_ref().ok_or_else(veto)?.reservation.recheck().map_err(|e| self.defer(e.reason()))?;
-        if self.idle.is_some() && !idle::fresh(offered) {
+        if self.idle.is_some_and(|ticket| !idle::fresh(offered, ticket.dismissed_at_request)) {
             return Err(veto());
         }
         let (reply, answer) = mpsc::sync_channel(1);

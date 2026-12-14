@@ -675,7 +675,7 @@ impl Workspace {
             self.terminal_forward_failed("The remote session is not connected.", cx);
             return None;
         };
-        let (rt, gate) = (self.rt.clone(), self.forward_gate.clone());
+        let (rt, gate) = (self.rt.clone(), self.claim_forward_gate(cx));
         cx.spawn(async move |this, cx| {
             let _start = gate.lock().await;
             let permitted = |ws: &Workspace| source.terminal_current(ws, &link);
@@ -783,7 +783,7 @@ impl Workspace {
         let sign_in = matches!(&job, Job::SignIn { .. });
         let control_id = self.incarnation();
         let rt = self.rt.clone();
-        let gate = self.forward_gate.clone();
+        let gate = self.claim_forward_gate(cx);
         let handle = self.surface.window_handle.downcast::<Workspace>();
         cx.spawn(async move |this, cx| {
             let (consent, grant) = match approval {

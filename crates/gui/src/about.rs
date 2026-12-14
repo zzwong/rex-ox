@@ -376,6 +376,41 @@ impl AboutWindow {
         self.offer_relaunch(window, cx);
     }
 
+    fn idle_version(&self, copy: &RunningCopy, cx: &App) -> Option<String> {
+        if copy.needs_restart() {
+            self.installed.clone().or_else(|| self.writer.read(cx).selected_version(copy.tarball()?).map(str::to_owned))
+        } else {
+            self.outcome.as_ref()?.offered(Instant::now()).map(str::to_owned)
+        }
+    }
+
+    // Only the palette can ask to discover a release. A button belongs to
+    // the exact offer painted in its frame, even before the expiry task runs.
+    fn accept_idle(&mut self, generation: u64, version: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let InstallGuidance::Ready(copy) = &self.install else { return };
+        if generation != self.offer_generation
+            || self.check.is_some()
+            || self.busy(cx)
+            || self.confirm_install
+            || self.confirm_restart
+            || self.restart_probe.is_some()
+            || self.refresh_required
+            || self.changed_update().is_some()
+            || updates::idle::version(cx).is_some()
+        {
+            return;
+        }
+        let Some(current) = self.idle_version(copy, cx) else {
+            if copy.can_install() {
+                self.set_outcome(updates::Outcome::Expired, cx);
+            }
+            return;
+        };
+        if current == version {
+            self.schedule_idle(copy.clone(), current, window, cx);
+        }
+    }
+
     fn offer_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let InstallGuidance::Ready(copy) = &self.install else { return };
         if self.check.is_some() {
@@ -385,30 +420,25 @@ impl AboutWindow {
         if !copy.can_relaunch() || self.refresh_required || self.changed_update().is_some() {
             return;
         }
-        let pinned = match &self.outcome {
-            Some(updates::Outcome::Saved(candidate)) => Some(candidate.clone()),
-            _ => None,
-        };
-        let version = if copy.needs_restart() {
-            self.installed.clone().or_else(|| self.writer.read(cx).selected_version(copy.tarball()?).map(str::to_owned))
-        } else {
-            self.outcome
-                .as_ref()
-                .and_then(|o| o.offered(Instant::now()))
-                .map(str::to_owned)
-                .or_else(|| updates::notice::downloading(cx))
-        };
-        if let Some(version) = version {
-            updates::idle::request(copy.clone(), version, pinned, cx);
-            self.offer_generation += 1;
-            if updates::idle::version(cx).is_some() {
-                self.update_focus.focus(window, cx);
-            }
-            cx.notify();
+        if let Some(version) = self.idle_version(copy, cx).or_else(|| updates::notice::downloading(cx)) {
+            self.schedule_idle(copy.clone(), version, window, cx);
         } else if copy.can_install() {
             self.idle_requested = true;
             self.check_updates(window, cx);
         }
+    }
+
+    fn schedule_idle(&mut self, copy: Arc<RunningCopy>, version: String, window: &mut Window, cx: &mut Context<Self>) {
+        let pinned = match &self.outcome {
+            Some(updates::Outcome::Saved(candidate)) => Some(candidate.clone()),
+            _ => None,
+        };
+        updates::idle::request(copy, version, pinned, cx);
+        self.offer_generation += 1;
+        if updates::idle::version(cx).is_some() {
+            self.update_focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     fn cancel_idle(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -1252,7 +1282,10 @@ impl AboutWindow {
             );
         }
         let waiting = idle.is_some();
-        if !waiting && (c.check && c.offered && !c.review || c.restart && !self.confirm_restart) && copy.can_relaunch()
+        if !waiting
+            && (c.check && c.offered && !c.review || c.restart && !self.confirm_restart)
+            && copy.can_relaunch()
+            && let Some(version) = self.idle_version(copy, cx)
         {
             let generation = self.offer_generation;
             buttons.push(
@@ -1262,11 +1295,7 @@ impl AboutWindow {
                     ButtonStyle::Neutral,
                     !c.checking,
                     theme,
-                    cx.listener(move |about, _, window, cx| {
-                        if generation == about.offer_generation && about.check.is_none() {
-                            about.request_idle(window, cx);
-                        }
-                    }),
+                    cx.listener(move |about, _, window, cx| about.accept_idle(generation, &version, window, cx)),
                 )
                 .map_element(|d| {
                     crate::bounds::watching(d, "about-idle")
@@ -2091,6 +2120,32 @@ mod tests {
             })
             .unwrap();
         assert!(!drawn(&mut app, handle, "about-install-update"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn idle_acceptance_cannot_refresh_or_replace_the_painted_offer() {
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        let generation = handle
+            .update(&mut app, |about, _, cx| {
+                about.set_outcome(updates::Outcome::fixture_offer("9.0.2", Duration::from_secs(60)), cx);
+                about.offer_generation
+            })
+            .unwrap();
+        assert!(drawn(&mut app, handle, "about-idle"));
+        handle
+            .update(&mut app, |about, window, cx| {
+                // Expiry can precede the repaint that removes the button.
+                about.outcome = Some(updates::Outcome::fixture_offer("9.0.2", Duration::ZERO));
+                about.accept_idle(generation, "9.0.2", window, cx);
+                assert!(about.check.is_none() && !about.idle_requested);
+                assert!(matches!(about.outcome, Some(updates::Outcome::Expired)));
+                about.set_outcome(updates::Outcome::fixture_offer("9.0.3", Duration::from_secs(60)), cx);
+                about.accept_idle(generation, "9.0.2", window, cx);
+                assert!(updates::idle::version(cx).is_none());
+                assert!(updates::idle::failure(cx).is_none());
+            })
+            .unwrap();
     }
 
     #[::core::prelude::v1::test]

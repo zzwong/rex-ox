@@ -62,6 +62,66 @@ fn remote_onboarding_disables_agents_and_cannot_submit_a_migration_split() {
 }
 
 #[::core::prelude::v1::test]
+fn restart_waits_for_ordered_paste_and_every_addressed_write_reply() {
+    use super::creation_tests::{answer, request};
+    use crate::updates::{
+        idle,
+        restart::{self, Blocked},
+    };
+    let mut app = gpui_kit::TestAppContext::single();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    app.update(|cx| {
+        restart::Restart::default().install(true, cx);
+        idle::install(cx);
+    });
+    let handle = app.add_window(|w, cx| test_workspace_root_at(rt.handle(), "/lab/server.sock", w, cx));
+    let (rt, mut peer) = handle.update(&mut app, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+    gpui_kit::VisualTestContext::from_window(handle.into(), &app).deactivate_window();
+    app.simulate_window_visibility_change(handle.into(), gpui_kit::WindowVisibility::Hidden);
+    let check = |app: &mut gpui_kit::TestAppContext, expected: Option<Blocked>| {
+        app.update(|cx| {
+            assert_eq!(restart::blocked(cx), expected);
+            assert_eq!(idle::blocker("Wayland", cx), expected.map(Blocked::reason));
+        })
+    };
+    check(&mut app, None);
+    let mut queue = handle
+        .update(&mut app, |ws, _, cx| {
+            let (tx, rx) = super::ordered_queue::channel();
+            ws.ordered_tx = Some(tx);
+            ws.queue_pane_paste(Some("b1".into()), super::image_paste::PasteContent::Text("alpha".into()), cx);
+            rx
+        })
+        .unwrap();
+    check(&mut app, Some(Blocked::Input));
+    drop(queue.try_recv().unwrap());
+    check(&mut app, None);
+    let input = handle.update(&mut app, |ws, _, _| ws.input.clone().unwrap()).unwrap();
+    input.paste("s1", "b1", &"x".repeat(1_100_000), true);
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut bytes = 0;
+            while bytes < 1_100_012 {
+                let rpc = request(&mut peer).await;
+                let chunk = rpc["payload"]["args"]["data"].as_str().unwrap();
+                if bytes == 0 {
+                    assert!(chunk.starts_with("\x1b[200~") && chunk.len() < 1_100_000);
+                }
+                bytes += chunk.len();
+                check(&mut app, Some(Blocked::Input));
+                answer(&mut peer, &rpc, json!({"payload": {}})).await;
+            }
+            while input.has_pending_input() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    });
+    check(&mut app, None);
+}
+
+#[::core::prelude::v1::test]
 fn queued_chunks_join_per_block_in_order() {
     use super::terminal_streams::InstallId;
 

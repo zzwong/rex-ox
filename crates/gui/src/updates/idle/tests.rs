@@ -14,6 +14,7 @@ pub(crate) fn arm(version: &str, cx: &mut App) {
     idle.generation += 1;
     idle.job = Some(Job {
         version: version.into(),
+        dismissed_at_request: notice::dismissed(version),
         copy: Arc::new(fixture_tarball(true, false)),
         stage: Stage::Ready(saved),
         reason: Blocked::Transfers.reason(),
@@ -93,6 +94,76 @@ fn idle_resets_on_a_rapid_reveal_and_checks_every_workspace_and_transfer() {
 }
 
 #[::core::prelude::v1::test]
+fn idle_short_palette_visit_invalidates_the_entire_interval() {
+    let mut app = TestAppContext::single();
+    app.update(gpui_kit::init);
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    app.update(install);
+    let handle = app.add_window(|w, cx| test_workspace_root_at(rt.handle(), "/lab/server.sock", w, cx));
+    let _peer = handle.update(&mut app, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+    let start = Instant::now();
+    app.update(|cx| {
+        for i in 0..20 {
+            cx.global_mut::<Idle>().clock.sample(start + POLL * i, true);
+        }
+    });
+    handle
+        .update(&mut app, |ws, w, cx| {
+            ws.command_in(Command::OpenPalette, w, cx);
+            ws.command_in(Command::OpenPalette, w, cx);
+        })
+        .unwrap();
+    app.update(|cx| {
+        let clock = &mut cx.global_mut::<Idle>().clock;
+        assert!(!clock.sample(start + WAIT, true));
+        for i in 1..20 {
+            assert!(!clock.sample(start + WAIT + POLL * i, true));
+        }
+        assert!(clock.sample(start + WAIT * 2, true));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn idle_slow_reservation_keeps_sampling_but_does_not_renew_a_stale_ticket() {
+    for reveal in [false, true] {
+        let app = TestAppContext::single();
+        let result = std::rc::Rc::new(std::cell::Cell::new(None));
+        let done = result.clone();
+        app.update(|cx| {
+            install(cx);
+            let now = cx.background_executor().now();
+            let clock = &mut cx.global_mut::<Idle>().clock;
+            clock.since = Some(now - WAIT);
+            assert!(clock.sample(now, true));
+            let epoch = clock.epoch;
+            let probe = cx.background_executor().timer(POLL * 7);
+            cx.spawn(async move |cx| {
+                let tick = |cx: &mut App| {
+                    let now = cx.background_executor().now();
+                    let clock = &mut cx.global_mut::<Idle>().clock;
+                    clock.sample(now, true) && clock.epoch == epoch
+                };
+                monitor_probe(probe, cx, |cx| {
+                    tick(cx);
+                })
+                .await;
+                done.set(Some(cx.update(tick)));
+            })
+            .detach();
+        });
+        app.run_until_parked();
+        for i in 0..8 {
+            if i == 3 && reveal {
+                app.update(interrupt);
+            }
+            app.background_executor.advance_clock(POLL);
+            app.run_until_parked();
+        }
+        assert_eq!(result.get(), Some(!reveal));
+    }
+}
+
+#[::core::prelude::v1::test]
 fn idle_blocks_dialogs_settings_and_hidden_presenters() {
     let mut app = TestAppContext::single();
     app.update(gpui_kit::init);
@@ -133,7 +204,7 @@ fn idle_peer_veto_can_wait_again_but_lost_results_and_old_generations_cannot() {
     let RunningCopy::SelectedTarball(tarball) = &mut base else { unreachable!() };
     tarball.data = dir.path().into();
     let peer = Presence::enter(dir.path(), None).unwrap();
-    let ticket = Ticket { generation: 1, epoch: 0 };
+    let ticket = Ticket { generation: 1, epoch: 0, dismissed_at_request: false };
     let writer = app.update(|cx| {
         cx.set_global(Presence::enter(dir.path(), None).unwrap());
         arm("9.0.2", cx);

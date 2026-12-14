@@ -12,7 +12,7 @@ use super::{
 use crate::workspace::Workspace;
 use gpui_kit::*;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -27,6 +27,7 @@ const UNSUPPORTED: &str =
 #[derive(Default)]
 struct Idle {
     mapped: HashSet<WindowId>,
+    input: HashMap<WindowId, (u64, u64)>,
     clock: Clock,
     generation: u64,
     job: Option<Job>,
@@ -36,6 +37,7 @@ impl Global for Idle {}
 
 struct Job {
     version: String,
+    dismissed_at_request: bool,
     copy: Arc<RunningCopy>,
     stage: Stage,
     reason: &'static str,
@@ -52,6 +54,7 @@ enum Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ticket {
     generation: u64,
+    pub(super) dismissed_at_request: bool,
     epoch: u64,
 }
 
@@ -93,7 +96,9 @@ pub(crate) fn install(cx: &mut App) {
     cx.on_system_sleep(interrupt).detach();
     cx.on_system_wake(interrupt).detach();
     cx.on_window_closed(|cx, id| {
-        cx.global_mut::<Idle>().mapped.remove(&id);
+        let idle = cx.global_mut::<Idle>();
+        idle.mapped.remove(&id);
+        idle.input.remove(&id);
         interrupt(cx);
     })
     .detach();
@@ -107,6 +112,14 @@ pub(crate) fn install(cx: &mut App) {
 pub(crate) fn interrupt(cx: &mut App) {
     if cx.has_global::<Idle>() {
         cx.global_mut::<Idle>().clock.reset();
+    }
+}
+
+pub(crate) fn workspace_changed(ws: &Workspace, window: &Window, cx: &mut App) {
+    // A dialog or other short-lived blocker can come and go between polls.
+    // Ordinary redraws and output must not restart the wait.
+    if cx.try_global::<Idle>().is_some_and(|idle| idle.clock.since.is_some()) && ws.restart_host(window, cx).is_err() {
+        interrupt(cx);
     }
 }
 
@@ -198,10 +211,17 @@ pub(crate) fn blocker(backend: &str, cx: &mut App) -> Option<&'static str> {
         return Some("Close About Rex Ox to start the wait.");
     }
     for handle in cx.windows() {
-        if handle.downcast::<Workspace>().is_none() {
+        let Some(ws) = handle.downcast::<Workspace>().and_then(|w| w.read(cx).ok()) else {
             return Some(Blocked::OtherWindows.reason());
+        };
+        // A fast input round trip may neither wake the view nor leave a
+        // lane outstanding at the next vote.
+        let progress = ws.input_progress();
+        let idle = cx.global_mut::<Idle>();
+        if idle.input.insert(handle.window_id(), progress).is_some_and(|last| last != progress) {
+            idle.clock.reset();
         }
-        let mapped = cx.global::<Idle>().mapped.contains(&handle.window_id());
+        let mapped = idle.mapped.contains(&handle.window_id());
         if !handle
             .update(cx, |_, window, _| hidden(backend, mapped, window.is_visible(), window.is_window_active()))
             .unwrap_or(false)
@@ -224,7 +244,8 @@ fn sample(peer: Option<Blocked>, cx: &mut App) -> Option<Ticket> {
     };
     idle.clock.check_sleep(time(ClockId::Boottime).saturating_sub(time(ClockId::Monotonic)));
     let ready = idle.clock.sample(now, reason.is_none());
-    let ticket = Ticket { generation: idle.generation, epoch: idle.clock.epoch };
+    let ticket =
+        Ticket { generation: idle.generation, epoch: idle.clock.epoch, dismissed_at_request: job.dismissed_at_request };
     let line = reason.unwrap_or("Your sessions keep running.");
     if job.reason != line {
         job.reason = line;
@@ -239,11 +260,18 @@ pub(super) fn authorize(ticket: Ticket, cx: &mut App) -> bool {
         && sample(None, cx) == Some(ticket)
 }
 
-pub(super) fn fresh(version: &str) -> bool {
-    background::observation(version).is_some() && !notice::dismissed(version)
+// A dismissal by a peer after this choice still vetoes it. A marker
+// already present at consent hides the notice, not the explicit action.
+pub(super) fn fresh(version: &str, dismissed_at_request: bool) -> bool {
+    background::observation(version).is_some() && (dismissed_at_request || !notice::dismissed(version))
 }
 
-fn prepare(copy: &RunningCopy, version: &str, pinned: Option<&Candidate>) -> Result<Stage, &'static str> {
+fn prepare(
+    copy: &RunningCopy,
+    version: &str,
+    pinned: Option<&Candidate>,
+    dismissed_at_request: bool,
+) -> Result<Stage, &'static str> {
     if RunningCopy::detect() != *copy {
         return Err(CHANGED);
     }
@@ -257,7 +285,7 @@ fn prepare(copy: &RunningCopy, version: &str, pinned: Option<&Candidate>) -> Res
             .ok_or("Use Restart Rex Ox to open this installed version.")?;
         return Ok(Stage::Installed(pair));
     }
-    if !fresh(version) {
+    if !fresh(version, dismissed_at_request) {
         return Err(STALE);
     }
     coordinator::pin(tarball, version, pinned)
@@ -280,6 +308,7 @@ pub(crate) fn request(copy: Arc<RunningCopy>, version: String, pinned: Option<Ca
     let generation = idle.generation;
     let target = copy.clone();
     let offered = version.clone();
+    let dismissed_at_request = notice::dismissed(&version);
     let presence = cx.try_global::<Presence>().cloned().unwrap_or_default();
     let watch = cx.spawn(async move |cx| {
         // Join a transfer started by the notice before taking its cache lock.
@@ -289,7 +318,10 @@ pub(crate) fn request(copy: Arc<RunningCopy>, version: String, pinned: Option<Ca
         if !cx.update(|cx| current(generation, cx)) {
             return;
         }
-        let prepared = cx.background_executor().spawn(async move { prepare(&target, &offered, pinned.as_ref()) }).await;
+        let prepared = cx
+            .background_executor()
+            .spawn(async move { prepare(&target, &offered, pinned.as_ref(), dismissed_at_request) })
+            .await;
         cx.update(|cx| {
             if !current(generation, cx) {
                 return;
@@ -305,16 +337,22 @@ pub(crate) fn request(copy: Arc<RunningCopy>, version: String, pinned: Option<Ca
         });
         monitor(generation, presence, cx).await;
     });
-    cx.global_mut::<Idle>().job = Some(Job { version, copy, stage: Stage::Preparing, reason: "", _watch: watch });
+    cx.global_mut::<Idle>().job =
+        Some(Job { version, dismissed_at_request, copy, stage: Stage::Preparing, reason: "", _watch: watch });
     cx.refresh_windows();
 }
 
 async fn monitor(generation: u64, presence: Presence, cx: &mut AsyncApp) {
     loop {
         cx.background_executor().timer(POLL).await;
-        let Some((copy, version, applying)) = cx.update(|cx| {
+        let Some((copy, version, applying, dismissed)) = cx.update(|cx| {
             let job = job(cx)?;
-            Some((job.copy.clone(), job.version.clone(), matches!(job.stage, Stage::Applying(_))))
+            Some((
+                job.copy.clone(),
+                job.version.clone(),
+                matches!(job.stage, Stage::Applying(_)),
+                job.dismissed_at_request,
+            ))
         }) else {
             return;
         };
@@ -322,7 +360,7 @@ async fn monitor(generation: u64, presence: Presence, cx: &mut AsyncApp) {
         let check = cx
             .background_executor()
             .spawn(async move {
-                if !copy.needs_restart() && !fresh(&version) {
+                if !copy.needs_restart() && !fresh(&version, dismissed) {
                     return Err(STALE);
                 }
                 if applying {
@@ -344,8 +382,11 @@ async fn monitor(generation: u64, presence: Presence, cx: &mut AsyncApp) {
         if let Some((ticket, copy, pair)) = restart {
             let owner = presence.clone();
             let tarball = copy.tarball().unwrap().clone();
-            let reservation =
-                cx.background_executor().spawn(async move { Pending::reserve_quiet(&tarball, pair, &owner) }).await;
+            let probe = cx.background_executor().spawn(async move { Pending::reserve_quiet(&tarball, pair, &owner) });
+            let reservation = monitor_probe(probe, cx, |cx| {
+                sample(None, cx);
+            })
+            .await;
             cx.update(|cx| {
                 if !current(generation, cx) || !authorize(ticket, cx) {
                     return;
@@ -360,6 +401,22 @@ async fn monitor(generation: u64, presence: Presence, cx: &mut AsyncApp) {
                     }
                 }
             });
+        }
+    }
+}
+
+// Keep sampling the UI while a single reservation checks the pair. The
+// reservation owns peer exclusion; a second presence probe would see our
+// own exclusive lease. Only the original, uninterrupted ticket may quit.
+async fn monitor_probe<T: Unpin + 'static>(mut probe: Task<T>, cx: &mut AsyncApp, mut tick: impl FnMut(&mut App)) -> T {
+    use futures::future::{Either, select};
+    loop {
+        match select(probe, cx.background_executor().timer(POLL)).await {
+            Either::Left((result, _)) => return result,
+            Either::Right((_, pending)) => {
+                probe = pending;
+                cx.update(&mut tick);
+            }
         }
     }
 }

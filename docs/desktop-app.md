@@ -234,21 +234,24 @@ To wait until your windows are hidden, choose **Relaunch when Idle** in
 **About Rex Ox** or the **Command Palette**. This local choice applies to
 one version and leaves your update settings alone. Rex Ox downloads and
 checks that release if needed. It waits for ten continuous seconds with
-all workspaces hidden and no restart blockers. Close **About Rex Ox**,
+all workspaces hidden and no restart blockers. Pending terminal input
+and pastes must finish first. Close **About Rex Ox**,
 **Settings** and other extra windows. Hide **Quick Terminal** and minimize
 each workspace. Switching focus alone does not start the wait.
 
 Reopen **About Rex Ox** to see what Rex Ox is waiting for or choose
-**Cancel**. **Later** also cancels the wait. Showing any window resets
-the ten seconds. If the installer already has permission to switch, it
+**Cancel**. **Later** cancels the wait and hides the notice. You can still
+choose the same version again. Showing any window resets the ten seconds.
+If the installer already has permission to switch, it
 can finish, but Rex Ox waits again before quitting. It does not install
 twice. Quitting yourself ends the wait. If the release check expires or
 fails, check again before scheduling another update.
 
 Quiet relaunch requires support in both versions. Rex Ox requests minimized
 windows on Openbox under X11 and GNOME under Wayland, including when it
-reopens the previous version. The desktop decides whether to honor this
-request. A covered window can still count as visible. Some desktops never
+reopens the previous version. If SSH asks a question, reopen the workspace
+to answer it. The desktop decides whether to honor the minimize request.
+A covered window can still count as visible. Some desktops never
 report hidden windows. On other desktops, or to skip the wait, choose
 **Install Update and Relaunch**.
 

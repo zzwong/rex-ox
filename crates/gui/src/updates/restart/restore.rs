@@ -22,6 +22,9 @@ pub(crate) struct Target {
     host: [u8; 32],
     pub(crate) session: String,
     pub(crate) geometry: window_state::Record,
+    // Only the receiving launch can opt out of foreground SSH prompts.
+    #[serde(skip)]
+    pub(crate) quiet: bool,
 }
 
 // The same saved row can acquire a different address, or be removed and re-added.
@@ -36,7 +39,7 @@ fn fingerprint(host: &HostIdentity) -> [u8; 32] {
 
 impl Target {
     pub(crate) fn new(host: &HostIdentity, session: &str, geometry: window_state::Record) -> Self {
-        Self { host: fingerprint(host), session: session.to_owned(), geometry }
+        Self { host: fingerprint(host), session: session.to_owned(), geometry, quiet: false }
     }
 
     pub(crate) fn matches(&self, host: Option<&HostIdentity>) -> bool {
@@ -151,12 +154,11 @@ pub(crate) fn child_targets() -> anyhow::Result<Restore> {
         copy.tarball().is_some_and(|t| request.matches(t) && t.release == t.selected),
         "restart selection changed"
     );
-    Ok(Restore {
-        windows: Snapshot::decode(&snapshot)?.windows,
-        reservation,
-        recovered: request.recovered,
-        quiet: request.quiet,
-    })
+    let mut windows = Snapshot::decode(&snapshot)?.windows;
+    for target in &mut windows {
+        target.quiet = request.quiet;
+    }
+    Ok(Restore { windows, reservation, recovered: request.recovered, quiet: request.quiet })
 }
 
 pub(crate) fn when_ready(expected: usize, cx: &mut App, ready: impl FnOnce() + 'static) {

@@ -339,7 +339,7 @@ bindings and Openbox on X11, or headless GNOME on Wayland. Repeat with
 - `--relaunch idle-quit`: cancel and schedule the same download again.
   Leave the workspace partly visible with another app focused. Quit Rex Ox
   yourself and check that it neither switches versions nor reopens.
-- `--relaunch idle-races`: hide Quick Terminal and open a second process.
+- `--relaunch idle-races`: hide **Quick Terminal** and open a second process.
   Check that staging waits for it to exit. Reveal a workspace during
   extraction and again after authorization. Check for a veto, then a
   deferred quit and only one selector change.

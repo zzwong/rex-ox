@@ -78,12 +78,14 @@ impl Workspace {
     // Terminal uploads can overlap and outlive the root that submitted them. Keep a
     // claim in each UI task until it has handled the result, including early returns.
     pub(in crate::workspace) fn hold_terminal_upload(cx: &mut App) -> Rc<()> {
+        crate::updates::idle::interrupt(cx);
         cx.default_global::<TransferExits>().terminal_uploads.clone()
     }
 
     // Cancellation can end the card or replace its workspace before the worker
     // drops its block. Only after joining the worker is its close handle final.
     pub(super) fn track_transfer_cleanup(result: TransferResult, commit: Arc<TransferCommit>, cx: &mut App) {
+        crate::updates::idle::interrupt(cx);
         cx.default_global::<TransferExits>().workers += 1;
         cx.spawn(async move |cx| {
             result.await;

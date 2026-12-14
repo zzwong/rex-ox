@@ -208,6 +208,26 @@ fn ready_notice_hands_off_once_and_retires_when_a_new_listing_arrives() {
 }
 
 #[::core::prelude::v1::test]
+fn later_keeps_the_notice_hidden_but_allows_new_idle_consent() {
+    use crate::updates::idle;
+    with_app("later_keeps_the_notice_hidden_but_allows_new_idle_consent", |app, window, rt| {
+        let feed = Feed::start(rt);
+        launch(app, rt, &feed, true);
+        advance(app, FIRST_CHECK);
+        let version = "99.0.1";
+        app.update(|cx| {
+            idle::tests::arm(version, cx);
+            assert!(dispatch(window.into(), Action::Later, version, cx));
+            assert!(idle::version(cx).is_none());
+            assert!(dismissed(version));
+            assert!(!idle::fresh(version, false));
+            assert!(idle::fresh(version, dismissed(version)));
+            assert!(card(window.into(), cx).is_none());
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn later_cancels_only_the_matching_idle_version() {
     with_app("later_cancels_only_the_matching_idle_version", |app, window, rt| {
         launch(app, rt, &Feed::start(rt), false);

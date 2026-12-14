@@ -1256,6 +1256,10 @@ impl Workspace {
         // Kept current here, not only when drawing: a compositor can hide the
         // window without letting it draw again.
         crate::updates::idle::visibility(window, window.is_visible(), cx);
+        cx.observe_in(&cx.entity(), window, |ws, _, window, cx| {
+            crate::updates::idle::workspace_changed(ws, window, cx);
+        })
+        .detach();
         cx.observe_window_activation(window, |ws, window, cx| {
             crate::updates::idle::interrupt(cx);
             ws.surface.window_active = window.is_window_active();
