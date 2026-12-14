@@ -332,7 +332,96 @@ impl CloseOthers {
     }
 }
 
+// Only a single tiled shell is eligible. In particular, a detached pane is
+// missing from the layout and a last-tab close can end the whole session.
+fn shell_target<'a>(method: &str, payload: &Value, view: &'a Value, inventory: &Value) -> Option<&'a str> {
+    const SHELL: &str = "com.superlogical.terminal.shell";
+    let session = payload["session_id"].as_str()?;
+    if view["session_id"].as_str()? != session || view["revision"].as_u64().is_none() {
+        return None;
+    }
+    let windows = view["windows"].as_array()?;
+    let mut found = None;
+    let mut placed = std::collections::HashMap::new();
+    let blocks = inventory["blocks"].as_array()?;
+    for item in blocks {
+        let id = item["block_id"].as_str()?;
+        if id.is_empty() || item["placement"] != "placed" || placed.insert(id, item).is_some() {
+            return None;
+        }
+    }
+    for window in windows {
+        let tab = window["window_id"].as_str()?;
+        for layer in window["layers"].as_array()? {
+            for block in layer["blocks"].as_array()? {
+                let id = block["block_id"].as_str()?;
+                let item = placed.remove(id)?;
+                if item["window_id"] != tab || item["flavor"].as_str()? != block["flavor"].as_str()? {
+                    return None;
+                }
+                let selected = match method {
+                    "block.close" => id == payload["block_id"].as_str()?,
+                    "session.close_window" => tab == payload["window_id"].as_str()?,
+                    _ => return None,
+                };
+                if selected {
+                    if found.is_some() || layer["kind"] != "tiled" || block["flavor"] != SHELL {
+                        return None;
+                    }
+                    found = Some(id);
+                }
+            }
+        }
+    }
+    if placed.is_empty() { found } else { None }
+}
+
+fn login_shell_pid(process: &Value, status: &Value) -> Option<u64> {
+    if !status["records"].as_array()?.is_empty()
+        || process.get("ancestors").is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+    {
+        return None;
+    }
+    let child = &process["child"];
+    let name = child["name"].as_str()?;
+    let pid = child["pid"].as_u64()?;
+    if pid == 0 || !matches!(name, "bash" | "zsh" | "fish" | "sh" | "dash" | "ksh") {
+        return None;
+    }
+    for task in [child, &process["foreground"]] {
+        if task["pid"] != pid
+            || task["name"] != name
+            || task["argv0"].as_str()?.strip_prefix('-')? != name
+            || task["path"].as_str()?.rsplit_once('/')?.1 != name
+        {
+            return None;
+        }
+    }
+    Some(pid)
+}
+
+async fn idle_shell(
+    socket: &Socket,
+    method: &str,
+    payload: &Value,
+    view: &Value,
+    inventory: &Value,
+) -> Option<(String, u64)> {
+    let id = shell_target(method, payload, view, inventory)?;
+    let read = |method: &str| {
+        socket.call(
+            "block.method",
+            json!({
+                "session_id": payload["session_id"], "block_id": id, "method": method, "args": {}
+            }),
+        )
+    };
+    let (status, process) = tokio::join!(read("program_status"), read("process"));
+    Some((id.to_owned(), login_shell_pid(&process.ok()?, &status.ok()?)?))
+}
+
 pub(crate) struct UndoableClose {
+    idle: Option<(String, u64)>,
     method: &'static str,
     payload: Value,
     connection: u64,
@@ -382,6 +471,7 @@ impl UndoableClose {
             hold: UndoHold::Standard,
             confirmed_revision: None,
             confirmed_inventory: None,
+            idle: None,
             required_layer: None,
             group: None,
         }
@@ -709,6 +799,22 @@ impl UndoableClose {
         } else {
             None
         };
+        if let Some(expected) = &self.idle {
+            // Input or another client may have changed the target while this close waited in the queue.
+            let current = async {
+                let inventory = attach.socket.call("session.list_blocks", json!({"session_id": session})).await.ok()?;
+                let shell = idle_shell(&attach.socket, self.method, &self.payload, &view, &inventory).await?;
+                let latest = session::unwrap_view(
+                    attach.socket.call("session.view", json!({"session_id": session})).await.ok()?,
+                );
+                (latest["session_id"] == session && latest["revision"] == view["revision"]).then_some(shell)
+            }
+            .await;
+            if current.as_ref() != Some(expected) {
+                attach.release_idle(session).await;
+                return Err(anyhow::anyhow!("Work changed or could not be checked. Choose Close again.").into());
+            }
+        }
         let connection = self.connection;
         let socket = attach.socket.clone();
         let notices = replies.clone();
@@ -854,16 +960,24 @@ impl Workspace {
             }
             return;
         };
+        let check = (closes.len() == 1 && self.settings.close_policy == crate::settings::ClosePolicy::Busy)
+            .then(|| (first.method, first.payload.clone()));
         let worker = self.rt.spawn(async move {
-            let Ok(mut tx) = attachments.begin(connection).await else { return (None, None) };
+            let Ok(mut tx) = attachments.begin(connection).await else { return (None, None, None) };
             let view = tx.attach_without_ownership(&session).await.ok();
             let inventory = tx.socket.call("session.list_blocks", json!({"session_id": session})).await.ok();
+            let idle = match (check, &view, &inventory) {
+                (Some((method, payload)), Some(view), Some(inventory)) => {
+                    idle_shell(&tx.socket, method, &payload, view, inventory).await
+                }
+                _ => None,
+            };
             tx.release_idle(&session).await;
-            (view, inventory)
+            (view, inventory, idle)
         });
         let owner = self.surface.window_handle;
         cx.spawn(async move |this, cx| {
-            let Ok((view, inventory)) = worker.await else {
+            let Ok((view, inventory, idle)) = worker.await else {
                 let _ = this.update(cx, |ws, cx| {
                     ws.close_policy_pending = false;
                     for close in closes {
@@ -904,6 +1018,10 @@ impl Workspace {
                     if !ws.current_control(connection) || ws.quick_dialog_open(window) {
                         return None;
                     }
+                    if idle.is_some() && ws.settings.close_policy == crate::settings::ClosePolicy::Busy {
+                        closes[0].idle = idle;
+                        return Some(None);
+                    }
                     let title = if closes.len() > 1 {
                         let session = closes[0].prompt_address().0;
                         format!("Close floating panes in “{}”?", prompt_label(&ws.session_name(session)))
@@ -923,7 +1041,7 @@ impl Workspace {
                     let answer =
                         window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Keep Running", "Close"], cx);
                     cx.reset_prompt_builder();
-                    Some(answer)
+                    Some(Some(answer))
                 })
                 .ok()
                 .flatten()
@@ -936,7 +1054,10 @@ impl Workspace {
                 });
                 return;
             };
-            let accepted = answer.await == Ok(1);
+            let accepted = match answer {
+                Some(answer) => answer.await == Ok(1),
+                None => true,
+            };
             let _ = this.update(cx, |ws, cx| {
                 ws.close_policy_pending = false;
                 let (_, connection) = closes[0].prompt_address();
@@ -998,7 +1119,7 @@ impl Workspace {
         if self.ending.contains(session) {
             return;
         }
-        let asks = !confirmed && self.settings.close_policy == crate::settings::ClosePolicy::Always;
+        let asks = !confirmed && self.settings.close_policy.checks_work();
         if !asks {
             self.ending.insert(session.to_owned());
         }
@@ -1012,7 +1133,7 @@ impl Workspace {
         if self.ending.contains(&session) {
             return;
         }
-        if self.settings.close_policy != crate::settings::ClosePolicy::Always {
+        if !self.settings.close_policy.checks_work() {
             self.ending.insert(session.clone());
         }
         let mut close = UndoableClose::session(json!({"session_id": session}), connection, false);
@@ -1158,6 +1279,49 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn busy_requires_a_known_login_shell_and_empty_status() {
+        let task = json!({"name":"bash","path":"/bin/bash","argv0":"-bash","pid":4});
+        let process = json!({"foreground":task,"child":task});
+        let empty = json!({"records":[]});
+        assert_eq!(login_shell_pid(&process, &empty), Some(4));
+        for status in [json!({}), json!({"records":null}), json!({"records":[{}]})] {
+            assert_eq!(login_shell_pid(&process, &status), None);
+        }
+        for (field, value) in
+            [("pid", json!(5)), ("argv0", json!("bash")), ("name", json!("sleep")), ("path", Value::Null)]
+        {
+            let mut changed = process.clone();
+            changed["foreground"][field] = value;
+            assert_eq!(login_shell_pid(&changed, &empty), None);
+        }
+        assert_eq!(login_shell_pid(&json!({}), &empty), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn busy_requires_one_tiled_shell_and_matching_inventory() {
+        let shell =
+            json!({"block_id":"a","flavor":"com.superlogical.terminal.shell","window_id":"t","placement":"placed"});
+        let inventory = json!({"blocks":[shell]});
+        let mut layout = view(3, vec![json!({"window_id":"t","layers":[{"kind":"tiled","blocks":[shell]}]})]);
+        let payload = json!({"session_id":"work","window_id":"t","block_id":"a"});
+        let target = |method, view: &Value, list: &Value| shell_target(method, &payload, view, list).map(str::to_owned);
+        for method in ["block.close", "session.close_window"] {
+            assert_eq!(target(method, &layout, &inventory).as_deref(), Some("a"));
+            assert_eq!(target(method, &layout, &json!({})), None);
+            assert_eq!(
+                target(method, &layout, &json!({"blocks":[shell,{"block_id":"b","placement":"detached"}]})),
+                None
+            );
+        }
+        assert_eq!(target("session.destroy", &layout, &inventory), None);
+        layout["windows"][0]["layers"][0]["kind"] = json!("floating");
+        assert_eq!(target("block.close", &layout, &inventory), None);
+        layout["windows"][0]["layers"][0]["kind"] = json!("tiled");
+        layout["windows"][0]["layers"][0]["blocks"] = json!([shell, shell]);
+        assert_eq!(target("session.close_window", &layout, &inventory), None);
+    }
 
     fn view(revision: u64, windows: Vec<Value>) -> Value {
         json!({"session_id": "work", "revision": revision, "windows": windows})

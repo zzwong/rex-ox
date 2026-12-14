@@ -2413,8 +2413,7 @@ impl Workspace {
                                 if let Some((session, tab)) = sidebar_close
                                     && session == ws.shown_id()
                                 {
-                                    ws.close_click_confirmed =
-                                        ws.settings.close_policy != crate::settings::ClosePolicy::Always;
+                                    ws.close_click_confirmed = !ws.settings.close_policy.checks_work();
                                     ws.command(Command::CloseTab(tab), cx);
                                     ws.close_click_confirmed = false;
                                 }

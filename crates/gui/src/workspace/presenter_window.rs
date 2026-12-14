@@ -536,7 +536,7 @@ impl Workspace {
             && self.presented_tab_close_enabled(token)
             && self.confirm_tab_close(&Self::presented_tab_close_key(token), cx)
         {
-            self.close_click_confirmed = self.settings.close_policy != crate::settings::ClosePolicy::Always;
+            self.close_click_confirmed = !self.settings.close_policy.checks_work();
             self.close_ordered(
                 "session.close_window",
                 serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
@@ -610,7 +610,7 @@ impl Workspace {
             return false;
         }
         if closes.iter().all(|close| close.needs_optional_prompt()) {
-            if self.settings.close_policy == crate::settings::ClosePolicy::Always {
+            if self.settings.close_policy.checks_work() {
                 if self.close_policy_pending {
                     return false;
                 }

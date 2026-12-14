@@ -900,3 +900,46 @@ async fn a_changed_float_group_does_not_submit_later_panes() {
     assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no pane close can be sent");
     ctl.close();
 }
+
+#[tokio::test]
+async fn a_job_started_while_an_idle_close_waited_prevents_submission() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let mut close = UndoableClose::new(
+        "session.close_window",
+        json!({"session_id":SESSION,"window_id":TAB}),
+        connection,
+        ImplicitEnd::new(LastTabClosing::KeepSession),
+    )
+    .confirmed_at(3, None);
+    close.idle = Some((PANE.to_owned(), 4));
+    let worker = tokio::spawn(async move { close.run(&replies, &attachments).await });
+    let shell =
+        json!({"block_id":PANE,"flavor":"com.superlogical.terminal.shell","placement":"placed","window_id":TAB});
+    let tab = json!({"window_id":TAB,"layers":[{"kind":"tiled","blocks":[shell]}]});
+    for _ in 0..4 {
+        let call = next_request(&mut peer, Duration::from_secs(2)).await;
+        let payload = match call["method"].as_str().unwrap() {
+            "session.attach" => json!({"view":{"session_id":SESSION,"revision":3,"windows":[tab]}}),
+            "session.list_blocks" => json!({"blocks":[shell]}),
+            "block.method" => match call["payload"]["method"].as_str().unwrap() {
+                "program_status" => json!({"records":[]}),
+                "process" => {
+                    json!({"child":{"pid":4,"name":"bash","path":"/bin/bash","argv0":"-bash"},"foreground":{"pid":5,"name":"sleep"}})
+                }
+                other => panic!("unexpected read {other}"),
+            },
+            other => panic!("unexpected request {other}"),
+        };
+        peer.send(Message::text(json!({"type":"response","id":call["id"],"payload":payload}).to_string()))
+            .await
+            .unwrap();
+    }
+    timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
+    assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("Work changed")));
+    assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no close can be sent");
+    ctl.close();
+}

@@ -814,7 +814,7 @@ palette's main search is unchanged.
 Double-click a tab in the current session to rename it; an empty tab name
 brings back the automatic one. By default, a tab's × asks before it closes
 the tab and the programs in it: click it once to arm it, and again to close.
-With **Always ask** selected, the × opens a confirmation instead. A
+With **Always ask** or **Ask if busy**, the × uses that policy instead. A
 right-click on a session's row in the sidebar, or in the session picker,
 opens its menu: **New Tab**, **Rename Session** and **Close Session**, for
 any session of the host, shown or not. **Undo Close** reopens the last pane,
@@ -831,13 +831,19 @@ In **Settings > Interface > Closing tabs**, **Closing work** chooses how
 - **Longer undo** requests a hold of up to ten minutes for closes that skip
   a prompt on API r33 and newer. Earlier revisions hold them for about a
   minute. A close that already asked keeps the usual hold.
+- **Ask if busy** skips the prompt only for a pane or tab with one tiled
+  shell. Rex must report a recognized login shell as the foreground
+  process and no program status records. The app checks again before
+  closing. If the result changes, the close stops. Session closes,
+  floating panes and uncertain results still ask.
 - **Always ask** shows the target and asks before closing its programs.
   Choose **Keep Running** to cancel. If the session changes while the
   question is open, choose **Close** again and review the new state.
 
 Process information can change between the last check and the close. Rex
 reports the foreground process, but it does not provide a complete list of
-background jobs. There is no option to ask only when work is running.
+background jobs. **Ask if busy** can miss those jobs and shell built-ins.
+Use **Always ask** if you want to review those closes too.
 The longer hold keeps server resources alive until it expires. Undo history
 is tied to this client and may be lost if it disconnects or the server ends.
 

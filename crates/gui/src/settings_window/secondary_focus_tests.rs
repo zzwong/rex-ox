@@ -428,7 +428,7 @@ fn closing_last_tab_choices_can_be_set_from_the_keyboard() {
 
 #[::core::prelude::v1::test]
 fn closing_work_choices_can_be_set_from_the_keyboard() {
-    use crate::settings::ClosePolicy::{Always, Existing, Extended};
+    use crate::settings::ClosePolicy::{Always, Busy, Existing, Extended};
     crate::workspace::tests::with_test_clipboard_workspace(
         module_path!(),
         "closing_work_choices_can_be_set_from_the_keyboard",
@@ -437,7 +437,14 @@ fn closing_work_choices_can_be_set_from_the_keyboard() {
             app.update(|cx| settings.update(cx, |_, window, _| window.activate_window()).unwrap());
             app.update(|cx| draw(&settings, cx));
             tab_to(&settings, app, |sw, cx| sw.control_focus("if-close-policy", cx), "Closing work");
-            for (key, expected) in [("right", Extended), ("right", Always), ("left", Extended), ("left", Existing)] {
+            for (key, expected) in [
+                ("right", Extended),
+                ("right", Busy),
+                ("right", Always),
+                ("left", Busy),
+                ("left", Extended),
+                ("left", Existing),
+            ] {
                 app.update(|cx| press_key(&settings, key, cx));
                 app.update(|cx| draw(&settings, cx));
                 app.update(|cx| {
