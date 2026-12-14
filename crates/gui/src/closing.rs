@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui_kit::{prelude::*, *};
-use rex_core::{control, session};
+use rex_core::{control, session, session::close::UndoHold};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -314,6 +314,7 @@ pub(crate) struct UndoableClose {
     presenter_tab: Option<String>,
     surface: Option<SurfaceTarget>,
     keep: Option<CloseOthers>,
+    hold: UndoHold,
 }
 
 struct CloseFailure {
@@ -346,7 +347,13 @@ impl UndoableClose {
             presenter_tab: None,
             surface: None,
             keep: None,
+            hold: UndoHold::Standard,
         }
+    }
+
+    pub(crate) fn with_extended_undo(mut self) -> Self {
+        self.hold = UndoHold::Extended;
+        self
     }
 
     pub(crate) fn other(
@@ -446,7 +453,7 @@ impl UndoableClose {
         replies: &mpsc::UnboundedSender<Msg>,
     ) -> Result<bool, CloseFailure> {
         let mut attach = attachments.begin(self.connection).await?;
-        self.payload = attach.socket.undoable(self.payload)?;
+        self.payload = attach.socket.undoable_with_hold(self.payload, self.hold)?;
         let view = attach.attach_without_ownership(session).await?;
         if let Some(keep) = &self.keep {
             // The queue can wait behind another mutation. Check both IDs in Rex's view, not its focus.
@@ -517,8 +524,11 @@ impl UndoableClose {
             sole_target_tab(fresh, self.method, &self.payload) == Some(tab)
                 && before.is_some_and(|r| fresh["revision"].as_u64() == Some(r))
         });
-        let destroy_payload =
-            if destroy { Some(attach.socket.undoable(json!({"session_id": session}))?) } else { None };
+        let destroy_payload = if destroy {
+            Some(attach.socket.undoable_with_hold(json!({"session_id": session}), self.hold)?)
+        } else {
+            None
+        };
         let connection = self.connection;
         let socket = attach.socket.clone();
         let notices = replies.clone();
