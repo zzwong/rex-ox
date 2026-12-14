@@ -480,20 +480,27 @@ async fn handshake_pings_do_not_extend_the_welcome_deadline() {
     let peer = async {
         let (mut ws, first) = data_peer(&listener).await;
         assert_eq!(first, hello(1));
-        loop {
-            let ping = Message::Ping(Default::default());
-            if ws.send(ping).await.is_err() {
-                return;
-            }
-            sleep(Duration::from_millis(50)).await;
+        // Keep real time for socket I/O. Each pong proves that the client
+        // processed a ping before the original welcome deadline.
+        for byte in [1, 2] {
+            tokio::time::pause();
+            sleep(Duration::from_secs(2)).await;
+            tokio::time::resume();
+            ws.send(Message::Ping(vec![byte].into())).await.unwrap();
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Pong(vec![byte].into()));
         }
+        ws
     };
     let started = Instant::now();
     let result = timeout(Duration::from_secs(7), async {
-        tokio::select! {
-            result = client => result,
-            () = peer => panic!("pinging peer closed before the client reported a timeout"),
-        }
+        tokio::pin!(client);
+        let _peer = tokio::select! {
+            result = &mut client => panic!("handshake ended before both pongs: {:?}", result.err()),
+            ws = peer => ws,
+        };
+        // Keep the socket open without a WELCOME until the next deadline.
+        tokio::time::pause();
+        client.await
     })
     .await
     .expect("data welcome deadline did not expire while peer sent pings");
