@@ -277,7 +277,8 @@ fn releasing_over_paste_after_leaving_insert_path_sends_nothing() {
                 window.draw(cx).clear(cx);
                 let viewport = crate::chrome::frame_viewport(window);
                 // Each page has one heading above its first row.
-                let y = card_top_for(viewport.height.as_f32()) + 1.0 + CARD_PAD + FIELD_H + FIELD_GAP + SECTION_H;
+                let y =
+                    layout::card_top_for(viewport.height.as_f32()) + 1.0 + CARD_PAD + FIELD_H + FIELD_GAP + SECTION_H;
                 let position = point(viewport.width / 2.0, px(y + ROW_H / 2.0));
                 let down = PlatformInput::MouseDown(MouseDownEvent {
                     position,
@@ -1634,6 +1635,43 @@ fn enter_bound_to_a_list_row_action_moves_the_highlight_without_accepting() {
                     let p = ws.palette.as_ref().expect("Enter moved the highlight instead of running the row");
                     assert_eq!(p.mode, Mode::Commands);
                     assert_eq!(p.selected, start + 1);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn dismissing_a_palette_only_keeps_painted_rows_for_visible_motion() {
+    use crate::motion::Style;
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "dismissing_a_palette_only_keeps_painted_rows_for_visible_motion",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    for style in [Style::Natural, Style::Snappy, Style::Off] {
+                        ws.motion = style;
+                        ws.open_palette(Mode::Commands, window, cx);
+                        let p = ws.palette.as_mut().unwrap();
+                        p.input.update(cx, |input, cx| input.set_value("Change Session", window, cx));
+                        p.refilter(cx);
+                        p.reveal.step(style, Instant::now(), &mut false);
+                        ws.dismiss_palette(window, cx);
+                        assert!(ws.palette.is_none());
+                        if style == Style::Off {
+                            assert!(ws.palette_snapshot.is_none());
+                            continue;
+                        }
+                        let card = ws.palette_snapshot.as_ref().unwrap();
+                        assert!(card.lines.len() <= VISIBLE);
+                        assert!(card.footer.is_some() && card.glyphs && card.reveal.closing);
+                        let ClosedLine::Row(item, matched, None, false) = &card.lines[card.selected.unwrap()] else {
+                            panic!("the dismissed command should still be selected");
+                        };
+                        assert_eq!(item.title, "Change Session…");
+                        assert!(item.keys.is_some() && !matched.positions.is_empty());
+                    }
                 })
                 .unwrap();
         },

@@ -38,7 +38,6 @@ mod presentation;
 mod rows;
 
 use captions::{confirm_title, shortcut_id};
-use layout::card_top_for;
 pub use layout::card_width;
 pub use model::{Asking, Browse, Mode};
 use model::{Field, Finished, HostSave, Line, Role, SessionStep, StepModel, key_role, ticked};
@@ -52,12 +51,12 @@ const SUB_ROW_H: f32 = 40.0;
 /// The most rows the list shows, however tall the window is.
 const VISIBLE: usize = 15;
 /// The card's width in a roomy window.
-const WIDTH: f32 = 360.0;
+const WIDTH: f32 = 448.0;
 /// Space kept between the card and the window's edges.
 const EDGE: f32 = 16.0;
 /// Space around the query field inside the card.
-const CARD_PAD: f32 = 6.0;
-const FIELD_H: f32 = 30.0;
+const CARD_PAD: f32 = 10.0;
+const FIELD_H: f32 = 34.0;
 /// Between the field and the first row.
 const FIELD_GAP: f32 = 10.0;
 /// Below the last row, above the footer's rule.
@@ -71,7 +70,7 @@ const TOP: f32 = 72.0;
 /// Space kept below the card in a roomy window.
 const BOTTOM_GAP: f32 = 16.0;
 /// How far a list slides in from as it opens over another, or comes back.
-const SLIDE: f32 = 28.0;
+const SLIDE: f32 = 16.0;
 const ADD_HOST_PLACEHOLDER: &str = "ssh://me@host, https://host, /sock";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -269,7 +268,7 @@ impl Item {
 #[derive(Clone, Debug)]
 enum ClosedLine {
     Heading(String),
-    Row(String, f32),
+    Row(Box<Item>, Match, Option<&'static str>, bool),
     Picker(PickerEntry),
 }
 
@@ -285,7 +284,11 @@ pub struct ClosedPalette {
     new_session_keys: Option<String>,
     list_height: f32,
     list_message: Option<SharedString>,
-    show_footer: bool,
+    footer: Option<presentation::Footer>,
+    glyphs: bool,
+    reveal: crate::popover::Reveal,
+    slide: f32,
+    empty_text: &'static str,
     pub selected: Option<usize>,
     /// The card's size when it closed, so its ghost fades where it stood.
     pub width: f32,
@@ -334,6 +337,7 @@ pub struct Palette {
     restore_name: Option<RestoreBinding>,
     rename_scope: RenameScope,
     opened: Instant,
+    reveal: crate::popover::Reveal,
     /// The list's sideways offset as it slides in over, or back from
     /// under, another.
     slide: Spring,
@@ -428,7 +432,8 @@ impl Palette {
             restore_name: None,
             rename_scope: RenameScope::default(),
             opened: Instant::now(),
-            slide: Spring::pixels(0.0, Feel::Move),
+            reveal: crate::popover::Reveal::opening(),
+            slide: Spring::pixels(0.0, Feel::Span(0.12)),
             keyboard_pointer: Some(window.mouse_position()),
             pressed_row: None,
             scroll_rest: 0.0,
@@ -956,39 +961,15 @@ impl Workspace {
         self.cancel_prompt(cx);
         self.leave_palette_sessions();
         if let Some(mut p) = self.palette.take() {
-            let viewport = crate::chrome::frame_viewport(window);
-            p.fit_view(viewport, self.palette_availability());
-            let rows = p.visible();
-            let selected = (p.selected < p.shown.len())
-                .then(|| p.line_of(p.selected))
-                .and_then(|line| line.checked_sub(p.first))
-                .filter(|&i| i < rows);
-            let lines = p.lines.iter().skip(p.first).take(rows).map(|l| match l {
-                Line::Heading(title) => ClosedLine::Heading((*title).to_owned()),
-                Line::Row(n) => {
-                    let item = &p.items[p.shown[*n].0];
-                    ClosedLine::Row(item.title.clone(), p.line_height(l))
-                }
-                Line::Picker(i) => ClosedLine::Picker(p.sessions.entries[*i].clone()),
-                Line::DisabledHost(i) => ClosedLine::Row(p.items[*i].title.clone(), p.line_height(l)),
-            });
-            self.palette_snapshot = Some(ClosedPalette {
-                query: p.query(cx),
-                placeholder: p.placeholder.clone(),
-                section: p.section(),
-                chip: p.chip(),
-                lines: lines.collect(),
-                new_session_keys: (p.mode == Mode::Sessions).then(|| self.keys.hint(&Command::NewSession)).flatten(),
-                list_height: p.list_layout().viewport_height(),
-                list_message: p.list_message(cx),
-                show_footer: p.mode != Mode::AddHost
-                    || p.chosen().is_some()
-                    || p.host_save.action(&p.query(cx)).is_some(),
-                selected,
-                width: card_width(viewport),
-                top: card_top_for(viewport.height.as_f32()),
-            });
-            self.palette_closed = Some(Instant::now());
+            self.palette_snapshot = if self.motion != crate::motion::Style::Off && p.reveal.visible() {
+                let viewport = crate::chrome::frame_viewport(window);
+                p.fit_view(viewport, self.palette_availability());
+                let keys = (p.mode == Mode::Sessions).then(|| self.keys.hint(&Command::NewSession)).flatten();
+                let asks = self.needs_session_close_confirmation(self.shown_id());
+                Some(p.snapshot(keys, asks, self.script_question_submitting(), cx))
+            } else {
+                None
+            };
             if restore_focus {
                 let previous = p.dialog_title().and(p.prior_focus.as_ref());
                 previous.unwrap_or(&self.surface.focus).focus(window, cx);
