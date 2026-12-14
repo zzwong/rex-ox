@@ -23,8 +23,9 @@ defaults to General. `--settings=SECTION` also works. This is different from
 the lab launcher's JSON `--settings` option.
 
 `--version` (`-V`) opens no window and reads no settings. It prints the
-version, build commit and the libghostty-vt release built into the client,
-such as `rex-gui 0.1.0 (a488720) libghostty-vt 1.1.0`. The commit is
+version, build commit, the libghostty-vt release built into the client and
+the workspace restore capability, such as
+`rex-gui 0.1.0 (a488720) libghostty-vt 1.1.0 workspace-restore-v1`. The commit is
 followed by `modified` when the tree had uncommitted changes. A substituted
 Git archive supplies the abbreviated commit; an export without Git metadata
 or a valid archive revision reports `unknown`. **Copy Version Info** adds
@@ -202,10 +203,33 @@ installer's records, not from its own environment.
    as it does in a terminal and switches only as its last step. It checks
    the release's signature when `cosign` is installed. When it wasn't
    checked, the card's last line says "Signature not checked".
-3. Choose **Restart Rex Ox**, then **Restart now**, or choose **Later** to
-   keep working. Your sessions and a running `rex-tui` stay open. If
-   **Restart Rex Ox** is unavailable, the line under it says why, for
-   example while other Rex Ox windows are open.
+3. Choose **Later** to keep working, or **Restart Rex Ox** to open the
+   confirmation. Then choose **Restart now** or **Cancel**. Your sessions
+   and a running `rex-tui` stay open.
+
+When both versions support workspace restore, **Restart Rex Ox** tries to
+reopen each workspace on its original host and session, even with
+**Reopen the last session on launch** off. A hidden Quick Terminal stays
+hidden. Opening Rex Ox later still uses your launch preference.
+
+If a session is gone or its server is offline, that window shows
+[recovery options](#startup-recovery). **Retry** checks the saved host
+before asking for the same session. If Rex Ox cannot confirm the original
+host identity or the host is paused, the window offers only **Change Host**. Rex Ox does not start a replacement
+session or run your startup command again.
+
+If **Restart Rex Ox** is unavailable, the line under it says why. Wait for
+transfers and pane or tab moves to finish. This includes **Float Tab**
+and a transfer's first cleanup attempt. Let host or session changes finish. Stop local port
+forwards, finish edits, hide Quick Terminal and close dialogs, detached
+views and other windows such as **Settings**. Keep at least one workspace
+open on **This Computer** or a saved host. If you launched with arguments
+or a server override, close and reopen the app yourself.
+
+Rex Ox can reopen up to 32 workspaces. An older version without this
+feature requires a single workspace and uses its normal launch behavior.
+The desktop controls placement and focus. Local selections and scroll
+positions do not carry over.
 
 When the installer has recorded the release it replaced, About also offers
 **Use previous version**. It runs `install.sh --rollback` from the copy
@@ -230,9 +254,11 @@ project site in a terminal, which also covers a later release that the
 built-in installer refuses. If About cannot tell whether the install
 finished, it asks you to reopen the window, which reads the install again.
 
-If the updated `rex-gui` doesn't open after **Restart Rex Ox**, the **Rex
-Ox update** window offers **Use previous version** and **Copy rollback
-command**. The command needs a network connection.
+If the updated client exits before it confirms startup and a previous
+version is available, **Rex Ox update** can offer **Use previous version**
+and **Copy rollback command**. Only the copied command needs a network
+connection. If Rex Ox cannot confirm startup, check for a running copy
+before opening another one.
 
 ## Startup recovery
 

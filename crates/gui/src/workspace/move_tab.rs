@@ -27,6 +27,22 @@ impl Drop for PendingWindow {
     }
 }
 
+pub(crate) fn move_pending() -> bool {
+    !PENDING.lock().unwrap().is_empty()
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn restart_waits_for_a_pending_move_even_after_its_source_closes() {
+    use crate::updates::restart::{Blocked, Restart, blocked};
+    let app = gpui_kit::TestAppContext::single();
+    app.update(|cx| Restart::default().install(true, cx));
+    let pending = PendingWindow::on("/lab/rex.sock");
+    assert_eq!(app.update(blocked), Some(Blocked::Transfers));
+    drop(pending);
+    assert_eq!(app.update(blocked), Some(Blocked::Empty));
+}
+
 pub(crate) fn quit_if_idle(cx: &mut App) {
     if cx.windows().is_empty() && PENDING.lock().unwrap().is_empty() {
         cx.quit();

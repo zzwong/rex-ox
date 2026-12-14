@@ -122,6 +122,7 @@ impl Workspace {
         });
         let task = TransferTask::new(task, commit.clone());
         let result = task.result.clone();
+        Self::track_transfer_cleanup(result.clone(), commit.clone(), cx);
         let state = State::Running { progress: rx, seen: start, commit, settling: false, stopping: None, task };
         self.file_transfer.job = Some(Job { id, connection, label, state });
         self.file_transfer.cleanups.retain(|cleanup| !cleanup.is_finished());

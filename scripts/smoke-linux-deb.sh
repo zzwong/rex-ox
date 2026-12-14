@@ -131,7 +131,7 @@ stage_expected() {
 }
 
 verify_install() {
-    local stage=$1 commit=$2 label=$3 version package status arch binary actual path owner
+    local stage=$1 commit=$2 label=$3 version package status arch binary actual report path owner
     version=$(<"$stage/version")
     IFS=$'\t' read -r package status arch < <(dpkg-query -W -f='${Version}\t${Status}\t${Architecture}\n' rex-ox)
     [[ $package == "$version-1" && $status == 'install ok installed' && $arch == "$deb_arch" ]] ||
@@ -158,7 +158,9 @@ verify_install() {
     for binary in rex-gui rex-tui; do
         actual=$("${user[@]}" HOME="$work/version-home" timeout 15s "/usr/bin/$binary" --version)
         # Only the older package may predate the libghostty-vt suffix.
-        [[ $actual =~ ^"$binary $version ("([0-9a-f]{7,40})\)( libghostty-vt [0-9][-+.0-9A-Za-z]*)?$ &&
+        report=$actual
+        if [[ $binary == rex-gui ]]; then report=${report% workspace-restore-v1}; fi
+        [[ $report =~ ^"$binary $version ("([0-9a-f]{7,40})\)( libghostty-vt [0-9][-+.0-9A-Za-z]*)?$ &&
            $commit == "${BASH_REMATCH[1]}"* && ($label == old || -n ${BASH_REMATCH[2]}) ]] ||
             fail "The installed $binary did not report the expected version and commit."
         printf '%s\n' "$actual"

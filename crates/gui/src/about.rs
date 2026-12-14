@@ -106,6 +106,8 @@ pub struct AboutWindow {
     unsigned: bool,
     refresh_required: bool,
     confirm_restart: bool,
+    restart_probe: Option<Task<()>>,
+    restart_watch: Option<Task<()>>,
     /// Start a check once the install is known. The update notice's
     /// **Install update…** opens About to do this.
     check_requested: bool,
@@ -186,6 +188,8 @@ impl AboutWindow {
             unsigned,
             refresh_required: false,
             confirm_restart: false,
+            restart_probe: None,
+            restart_watch: None,
             check_requested: false,
         }
     }
@@ -320,7 +324,12 @@ impl AboutWindow {
 
     fn restart_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let InstallGuidance::Ready(copy) = &self.install else { return };
-        if self.confirm_restart || self.busy(cx) || self.refresh_required || !copy.needs_restart() {
+        if self.confirm_restart
+            || self.restart_probe.is_some()
+            || self.busy(cx)
+            || self.refresh_required
+            || !copy.needs_restart()
+        {
             return;
         }
         self.confirm_restart = true;
@@ -336,18 +345,38 @@ impl AboutWindow {
 
     fn restart_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let InstallGuidance::Ready(copy) = &self.install else { return };
-        if !self.confirm_restart || self.busy(cx) {
+        if !self.confirm_restart
+            || self.busy(cx)
+            || self.refresh_required
+            || !copy.needs_restart()
+            || self.restart_probe.is_some()
+        {
             return;
         }
+        let Some(tarball) = copy.tarball().cloned() else { return };
         self.confirm_restart = false;
         self.focus.focus(window, cx);
-        let copy = copy.clone();
-        if let Some(tarball) = copy.tarball()
-            && let Err(message) = updates::restart::start(tarball, cx)
-        {
-            self.mutation_message = message.into();
-            self.failed = true;
-        }
+        let probe = cx.background_executor().spawn(async move {
+            let protocol = updates::restart::Protocol::probe(&tarball);
+            (tarball, protocol)
+        });
+        self.restart_probe = Some(cx.spawn_in(window, async move |this, cx| {
+            let (tarball, protocol) = probe.await;
+            let _ = this.update_in(cx, |about, _, cx| {
+                about.restart_probe = None;
+                if about.busy(cx) || about.refresh_required {
+                    return;
+                }
+                let result = protocol
+                    .ok_or("Could not check the installed version. Close and reopen Rex Ox.")
+                    .and_then(|protocol| updates::restart::start(&tarball, protocol, cx));
+                if let Err(message) = result {
+                    about.mutation_message = message.into();
+                    about.failed = true;
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -499,10 +528,10 @@ impl AboutWindow {
         Status::advice(icon, copy.guidance())
     }
 
-    fn controls(&self, cx: &App) -> Controls {
+    fn controls(&self, cx: &mut App) -> Controls {
         let InstallGuidance::Ready(copy) = &self.install else { return Controls::default() };
         let job = self.writer.read(cx).running();
-        let busy = job.is_some();
+        let busy = job.is_some() || self.restart_probe.is_some();
         // While a job runs, the installed version is in flux.
         let restart = copy.needs_restart() && !self.refresh_required && !busy;
         Controls {
@@ -518,8 +547,31 @@ impl AboutWindow {
         }
     }
 
-    fn render_updates(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_updates(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let controls = self.controls(cx);
+        if controls.restart && self.restart_watch.is_none() {
+            // A transfer or a host switch in another window can finish without invalidating About.
+            let mut previous = (controls.blocked, cx.windows().len());
+            self.restart_watch = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    if this
+                        .update(cx, |_, cx| {
+                            let next = (updates::restart::blocked(cx), cx.windows().len());
+                            if next != previous {
+                                previous = next;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        } else if !controls.restart {
+            self.restart_watch = None;
+        }
         let mut rows = vec![self.render_status(&controls, theme, cx)];
         rows.extend(self.render_command(&controls, theme));
         rows.extend(self.render_confirm(&controls, theme, cx));
@@ -673,6 +725,10 @@ impl AboutWindow {
         if !(c.restart && self.confirm_restart) {
             return None;
         }
+        let count = crate::workspace::workspace_windows(cx)
+            .into_iter()
+            .filter(|handle| handle.read(cx).is_ok_and(|ws| !ws.is_quick_terminal()))
+            .count();
         let enabled = c.blocked.is_none();
         let focus_ring = color(theme.text);
         let buttons = div()
@@ -716,7 +772,13 @@ impl AboutWindow {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(div().text_size(px(12.0)).child("Restart now? Your running rex-tui stays open."))
+                .child(div().text_size(px(12.0)).child(if count > 1 {
+                    div().debug_selector(|| "about-restart-workspaces".into()).child(format!(
+                        "Restart Rex Ox and reopen all {count} workspaces? Your running rex-tui stays open."
+                    ))
+                } else {
+                    div().child("Restart now? Your running rex-tui stays open.")
+                }))
                 .child(
                     div()
                         .flex()
@@ -1645,6 +1707,13 @@ mod tests {
         view.simulate_mouse_up(at, MouseButton::Left, Default::default());
     }
 
+    fn attached_workspace(app: &mut TestAppContext, rt: &Runtime) -> (Runtime, crate::workspace::tests::TestPeer) {
+        let handle = app.add_window(|window, cx| {
+            crate::workspace::tests::test_workspace_root_at(rt.handle(), "/lab/server.sock", window, cx)
+        });
+        handle.update(app, |ws, _, _| crate::workspace::tests::install_test_terminal_peer(ws)).unwrap()
+    }
+
     /// A second window, so that closing About would not quit the app. The
     /// runtime lives as long as the workspace needs it.
     fn beside_a_workspace(app: &mut TestAppContext) -> Runtime {
@@ -1973,10 +2042,47 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn restart_confirmation_covers_both_workspaces_and_rechecks_deferred_blockers() {
+        let mut app = TestAppContext::single();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _first = attached_workspace(&mut app, &rt);
+        let _second = attached_workspace(&mut app, &rt);
+        app.update(|cx| updates::restart::Restart::default().install(true, cx));
+        let handle = about_with(&mut app, updates::fixture_tarball(false, false));
+        handle.update(&mut app, |about, window, cx| about.restart_rex(window, cx)).unwrap();
+        assert!(drawn(&mut app, handle, "about-restart-workspaces"));
+        assert!(!drawn(&mut app, handle, "about-restart-blocked"));
+        let other = app.update(|cx| crate::workspace::workspace_windows(cx)[1]);
+        let pending = other.update(&mut app, |ws, _, _| ws.forward_gate.clone()).unwrap();
+        assert!(drawn(&mut app, handle, "about-restart-blocked"));
+        drop(pending);
+        assert!(!drawn(&mut app, handle, "about-restart-blocked"));
+        other.update(&mut app, |ws, _, cx| ws.test_hold_transfer_close(cx)).unwrap();
+        assert!(drawn(&mut app, handle, "about-restart-blocked"));
+        assert_eq!(app.update(updates::restart::blocked), Some(Blocked::Transfers));
+    }
+
+    #[::core::prelude::v1::test]
+    fn restart_confirmation_does_not_count_a_shown_quick_terminal() {
+        let mut app = TestAppContext::single();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _first = attached_workspace(&mut app, &rt);
+        let _second = attached_workspace(&mut app, &rt);
+        app.update(|cx| updates::restart::Restart::default().install(true, cx));
+        let handle = about_with(&mut app, updates::fixture_tarball(false, false));
+        handle.update(&mut app, |about, window, cx| about.restart_rex(window, cx)).unwrap();
+        assert!(drawn(&mut app, handle, "about-restart-workspaces"));
+        let quick = app.update(|cx| crate::workspace::workspace_windows(cx)[1]);
+        quick.update(&mut app, |ws, _, _| crate::workspace::tests::pin_test_quick_tab(ws)).unwrap();
+        assert!(drawn(&mut app, handle, "about-restart-blocked"));
+        assert!(!drawn(&mut app, handle, "about-restart-workspaces"));
+    }
+
+    #[::core::prelude::v1::test]
     fn second_click_on_restart_opener_leaves_confirmation_open() {
         let mut app = TestAppContext::single();
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        app.add_window(|window, cx| crate::workspace::tests::test_workspace_root(rt.handle(), window, cx));
+        let _attached = attached_workspace(&mut app, &rt);
         app.update(|cx| updates::restart::Restart::default().install(true, cx));
         let handle = app.open_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
             let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
@@ -2063,7 +2169,8 @@ mod tests {
         assert!(drawn(&mut app, handle, "about-restart-blocked"));
         // About beside one workspace, in a process that can restart.
         app.update(|cx| updates::restart::Restart::default().install(true, cx));
-        let _rt = beside_a_workspace(&mut app);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _attached = attached_workspace(&mut app, &rt);
         assert!(drawn(&mut app, handle, "about-restart"));
         assert!(!drawn(&mut app, handle, "about-restart-blocked"));
     }

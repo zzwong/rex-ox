@@ -129,7 +129,9 @@ install_packages "$rpm"
 for bin in rex-gui rex-tui; do
     actual=$("/usr/bin/$bin" --version)
     expected="$bin $version ($commit)"
-    [[ $actual =~ ^"$expected libghostty-vt "[0-9][-+.0-9A-Za-z]*$ ]] || { printf 'Expected %s, got %s\n' "$expected" "$actual" >&2; exit 1; }
+    report=$actual
+    if [[ $bin == rex-gui ]]; then report=${report% workspace-restore-v1}; fi
+    [[ $report =~ ^"$expected libghostty-vt "[0-9][-+.0-9A-Za-z]*$ ]] || { printf 'Expected %s, got %s\n' "$expected" "$actual" >&2; exit 1; }
     printf '%s\n' "$actual"
 done
 # Check runtime-loaded libraries before installing test utilities that might bring them in.

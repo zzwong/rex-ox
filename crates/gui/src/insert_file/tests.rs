@@ -26,6 +26,41 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn enable_restart(&self, app: &mut TestApp) {
+        use crate::settings::{HostIcon, RemoteHost};
+        app.update(|cx| {
+            crate::updates::restart::Restart::default().install(true, cx);
+            self.window
+                .update(cx, |ws, _, _| {
+                    let address = ws.endpoint().to_owned();
+                    ws.settings.remote_hosts.push(RemoteHost {
+                        id: "alpha".into(),
+                        name: "Lab Alpha".into(),
+                        address: address.clone(),
+                        icon: HostIcon::Server,
+                        paused: false,
+                        home_key: None,
+                        allow_script_questions: false,
+                        script_questions_identity: Some("one".into()),
+                    });
+                    let host = ws.settings.remote_control_source(&ws.local_server, &address).unwrap();
+                    ws.remote_control.pin_host(Some(host));
+                })
+                .unwrap();
+        });
+    }
+
+    fn wait_for_restart(&self, app: &mut TestApp) {
+        for _ in 0..100 {
+            app.run_until_parked();
+            if app.update(crate::updates::restart::blocked).is_none() {
+                return;
+            }
+            self.rt.block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
+        }
+        panic!("restart stayed blocked after the peer replied");
+    }
+
     fn open(&self, app: &mut TestApp) -> Reply {
         let (reply, chosen) = oneshot::channel();
         app.update(|cx| {
@@ -199,6 +234,53 @@ fn with_fixture_using(
         let file = PathBuf::from(std::env::var_os("HOME").unwrap()).join("selection.txt");
         std::fs::write(&file, b"selected fixture").unwrap();
         test(&mut Fixture { window, rt, listener, peer, events, file }, app);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn restart_waits_for_insert_and_drop_uploads_started_after_the_preview() {
+    use crate::updates::restart::{self, Blocked, Protocol};
+    with_fixture("restart_waits_for_insert_and_drop_uploads_started_after_the_preview", |fixture, app| {
+        fixture.enable_restart(app);
+        assert_eq!(app.update(restart::blocked), None);
+        let chosen = fixture.open(app);
+        assert_eq!(app.update(restart::blocked), Some(Blocked::Dialog));
+        fixture.select(chosen, app);
+        let insert = fixture.request(app);
+        assert_eq!(insert["method"], UPLOAD);
+        assert_eq!(app.update(restart::blocked), Some(Blocked::Transfers));
+        // The capability reply can arrive after an upload has replaced the chooser.
+        let copy = crate::updates::fixture_tarball(false, false);
+        assert_eq!(
+            app.update(|cx| restart::start(copy.tarball().unwrap(), Protocol::Workspaces, cx)),
+            Err(Blocked::Transfers.reason())
+        );
+        fixture.drop_paths(app, std::slice::from_ref(&fixture.file));
+        let dropped = fixture.request(app);
+        assert_eq!(dropped["method"], UPLOAD);
+        fixture.reply(&insert, json!({"error":{"code":"refused","message":"fixture"}}));
+        fixture.wait(app, |ws| ws.toast.as_ref().is_some_and(|toast| toast.text.contains("Insert File")));
+        assert_eq!(app.update(restart::blocked), Some(Blocked::Transfers));
+        fixture.reply(&dropped, json!({"error":{"code":"refused","message":"fixture"}}));
+        fixture.wait_for_restart(app);
+        fixture.assert_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn restart_waits_for_drop_transfer_preparation() {
+    use crate::updates::restart::{Blocked, blocked};
+    with_fixture("restart_waits_for_drop_transfer_preparation", |fixture, app| {
+        fixture.enable_restart(app);
+        let folder = fixture.file.with_file_name("Lab Alpha");
+        std::fs::create_dir(&folder).unwrap();
+        fixture.drop_paths(app, &[folder]);
+        let request = fixture.request(app);
+        assert_eq!(request["method"], "block_creator.list");
+        assert_eq!(app.update(blocked), Some(Blocked::Transfers));
+        fixture.reply(&request, json!({"payload":{"creators":[]}}));
+        fixture.wait_for_restart(app);
+        fixture.assert_quiet();
     });
 }
 

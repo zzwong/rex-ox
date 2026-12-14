@@ -504,7 +504,9 @@ impl Workspace {
         }
 
         if self.settings.remote_hosts != old_remote_hosts {
-            if !self.is_configured_target(self.endpoint())
+            if let Some(target) = self.pending_restart() {
+                self.check_restart_host(&target, window, cx);
+            } else if !self.is_configured_target(self.endpoint())
                 && old_remote_hosts.iter().any(|h| rex_core::server::same_server(&h.address, self.endpoint()))
             {
                 self.pause_active_connection("Remote host".to_owned(), window, cx);

@@ -3,6 +3,10 @@ pub(crate) fn bare(args: &[String], env: impl Fn(&str) -> Option<std::ffi::OsStr
         && ["REX_SERVER", "REX_SOCKET", rex_core::ssh::ASKPASS_SOCKET_ENV].into_iter().all(|key| env(key).is_none())
 }
 
+pub(crate) fn repeatable(args: &[String], env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    env("WAYLAND_SOCKET").is_none() && bare(args, env)
+}
+
 const ACTIVATION_TOKEN_ENV: &str = "XDG_ACTIVATION_TOKEN";
 
 /// Takes the launcher's token without letting child processes inherit it.

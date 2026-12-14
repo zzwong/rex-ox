@@ -81,6 +81,11 @@ pub(crate) fn install(rt: &Handle, local: String, cx: &mut App) {
     cx.set_global(Controller { rt: rt.clone(), local, phase: Phase::Hidden, owner: None, generation: 0 });
 }
 
+pub(crate) fn blocks_restart(cx: &App) -> bool {
+    cx.try_global::<Controller>()
+        .is_some_and(|controller| !matches!(controller.phase, Phase::Hidden) || controller.owner.is_some())
+}
+
 fn lock_profile(profile: &Path) -> Result<File> {
     // Use the state directory itself as the identity, even across aliases and
     // launches with different runtime directories. Leave its permissions alone.

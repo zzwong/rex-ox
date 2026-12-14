@@ -115,7 +115,9 @@ install -d -m700 "$root/run" "$root/rex-run"
 for app_bin in rex-gui rex-tui; do
     actual=$("${clients_env[@]}" timeout -k 5s 30s "$pkg/bin/$app_bin" --version)
     expected="$app_bin $version ($commit)"
-    [[ $actual =~ ^"$expected libghostty-vt "[0-9][-+.0-9A-Za-z]*$ ]] || { printf 'Expected %s, got %s\n' "$expected" "$actual" >&2; exit 1; }
+    report=$actual
+    if [[ $app_bin == rex-gui ]]; then report=${report% workspace-restore-v1}; fi
+    [[ $report =~ ^"$expected libghostty-vt "[0-9][-+.0-9A-Za-z]*$ ]] || { printf 'Expected %s, got %s\n' "$expected" "$actual" >&2; exit 1; }
     printf '%s\n' "$actual"
 done
 desktop_entry="$pkg/share/applications/$app.desktop"

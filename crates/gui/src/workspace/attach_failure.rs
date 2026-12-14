@@ -339,6 +339,14 @@ impl StartupFailure {
         Self { kind, detail, retry }
     }
 
+    pub(super) fn changed_host() -> Self {
+        Self {
+            kind: Kind::Other,
+            detail: "Rex Ox could not confirm the original host is available for this workspace. Choose Change Host to continue.".into(),
+            retry: RetryTarget::Superseded,
+        }
+    }
+
     fn exact(error: HostSwitchError, retry: RetryTarget) -> Self {
         let (kind, detail) = match error {
             HostSwitchError::Connect(ProbeError::UntrustedHostKey) => (
@@ -381,6 +389,15 @@ impl StartupFailure {
 
     fn presentation_for(&self, host: &str, endpoint: &str, is_local: bool, role: WorkspaceRole) -> Presentation {
         use Action::*;
+        if role == WorkspaceRole::Normal && matches!(self.retry, RetryTarget::Superseded) {
+            return Presentation {
+                title: "Could not reopen this workspace.".into(),
+                detail: self.detail.clone(),
+                chip: "Host unavailable",
+                actions: vec![ChangeHost],
+                can_edit: false,
+            };
+        }
         if matches!(self.retry, RetryTarget::Unconfirmed(Unconfirmed::Create)) {
             return Presentation {
                 title: format!("{host} did not confirm the new session."),
@@ -584,21 +601,20 @@ async fn attempt_with_shell(
 ) -> Result<(Attachment, Option<StartupNotice>), Box<StartupFailure>> {
     *attach_outcome = None;
     let Some(retry) = progress.target() else { return Err(Box::new(StartupFailure::unconfirmed(Unconfirmed::Create))) };
-    if let RetryTarget::Original(Opening::Exact(exact)) = &retry {
+    let exact = match &retry {
+        RetryTarget::Original(Opening::Exact(exact)) => Some(exact.clone().host_target()),
+        RetryTarget::Original(Opening::Restart(target)) => {
+            Some(session::HostTarget::ExactSession { id: target.session.clone(), label: String::new() })
+        }
+        _ => None,
+    };
+    if let Some(exact) = exact {
         let list_at = Instant::now();
         let timeout = if server.trim().starts_with("ssh://") { SSH_HOST_SWITCH_TIMEOUT } else { HOST_SWITCH_TIMEOUT };
         let session::AttachedHost { connection, ctl, events, session_id, view, sessions, seq, instance_id, .. } =
-            session::connect_host_target_observed(
-                server,
-                "rex-gui",
-                label,
-                exact.clone().host_target(),
-                timeout,
-                None,
-                attach_outcome,
-            )
-            .await
-            .map_err(|error| Box::new(StartupFailure::exact(error, retry)))?;
+            session::connect_host_target_observed(server, "rex-gui", label, exact, timeout, None, attach_outcome)
+                .await
+                .map_err(|error| Box::new(StartupFailure::exact(error, retry)))?;
         return Ok((
             Attachment { quick: None, connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
             None,
@@ -823,11 +839,83 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn pending_restart(&self) -> Option<crate::updates::restart::Target> {
+        match self.pending_attach.as_ref()?.target()? {
+            RetryTarget::Original(Opening::Restart(target)) => Some(target),
+            _ => None,
+        }
+    }
+
+    // A sibling can refresh shared hosts before this window attaches. Retire late
+    // replies without the ordinary pause fallback or a later automatic reconnect.
+    pub(super) fn check_restart_host(
+        &mut self,
+        target: &crate::updates::restart::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_restore_host(target)
+            || matches!(self.status(), Link::StartupFailed(failure) if failure.retry == RetryTarget::Superseded)
+        {
+            return;
+        }
+        self.drop_connection(window, cx);
+        self.control_state.startup_failed(StartupFailure::changed_host());
+        self.reset_sidebar_hosts();
+        cx.notify();
+    }
+
+    fn can_restore_host(&self, target: &crate::updates::restart::Target) -> bool {
+        let Some(host) = self.remote_control.host().filter(|host| target.matches(Some(host))) else { return false };
+        let unchanged = |settings: &crate::settings::Settings| {
+            !settings.is_host_paused(self.endpoint())
+                && settings.remote_control_source(&self.local_server, self.endpoint()).as_ref() == Some(host)
+        };
+        // A separate Settings process can commit a change without notifying this window.
+        !crate::host_link::is_disconnected(self.endpoint())
+            && unchanged(&self.settings)
+            && super::remote_control::read_settings().as_ref().is_some_and(unchanged)
+    }
+
+    pub(super) fn accept_startup_result(
+        &mut self,
+        id: u64,
+        failure: Option<StartupFailure>,
+        attach_outcome: Option<AttachOutcome>,
+        cx: &mut Context<Self>,
+    ) -> Option<&mut PendingAttach> {
+        if !self.pending_attach.as_ref()?.accepts(id) {
+            return None;
+        }
+        // Even an exact session ID is unsafe if the host changed during the request.
+        let failure = if self.pending_restart().is_some_and(|target| !self.can_restore_host(&target)) {
+            StartupFailure::changed_host()
+        } else if let Some(failure) = failure {
+            failure
+        } else {
+            return self.pending_attach.as_mut();
+        };
+        self.pending_attach.as_mut()?.suspend();
+        self.switches.take_startup_exact(Some(id));
+        self.connection_receipt.fail_attempt(AttemptKey::Startup(id), attach_outcome, false);
+        self.connection_receipt.observe(super::ReceiptTransition::Disconnected, cx);
+        self.on_initial_failure(failure);
+        cx.notify();
+        None
+    }
+
     pub(super) fn start_attach(&mut self, retry: RetryTarget) {
         self.switches.deferred_reopen = None;
         self.switches.clear_startup_exact();
-        if matches!(retry, RetryTarget::Original(Opening::Exact(_))) {
+        if matches!(retry, RetryTarget::Original(Opening::Exact(_) | Opening::Restart(_))) {
             self.first_run = false;
+        }
+        if let RetryTarget::Original(Opening::Restart(target)) = &retry
+            && !self.can_restore_host(target)
+        {
+            self.pending_attach = Some(PendingAttach::new(retry));
+            self.control_state.startup_failed(StartupFailure::changed_host());
+            return;
         }
         let (server, tx, label) = (self.endpoint().to_owned(), self.msg_tx.clone(), self.settings.client_label.clone());
         let role = self.role;

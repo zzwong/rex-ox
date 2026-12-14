@@ -135,6 +135,44 @@ frame, on the current control, using the ownership history in
 [`PaneSizing`](../crates/core/src/session/sizing.rs). Rex still decides which
 client's size applies to the PTY.
 
+### Desktop update restart
+
+When both versions support workspace restore, **Restart Rex Ox** tries to
+reopen the workspace windows of this process. It leaves sessions, tabs and
+running programs on the server. The
+[restart supervisor](../crates/gui/src/updates/restart.rs) reserves
+startup, waits for normal quit and checks the selected install again
+before launching its public entry point. The selected GUI advertises
+`workspace-restore-v1` in `--version`. Without it, only the single-window
+launch protocol is available.
+
+The [handoff](../crates/gui/src/updates/restart/restore.rs) carries up to
+32 destinations in activation order, within 64 KiB. It uses private
+sockets, separate from the saved last session. Each destination holds a
+fingerprint of the pinned local or configured host identity, the directly
+attached session ID and window geometry. The sender checks the current
+control generation and saved hosts. The receiver resolves the fingerprint
+against its own settings and publishes each window before attempting an
+exact attach. The window keeps the original host identity through a failed
+attempt and **Retry**. It checks the identity and pause state in memory
+and on disk before each attempt and before accepting the result. If a
+shared host change invalidates a pending or failed attempt, that window
+offers **Change Host** instead of switching to **This Computer**. A
+missing session also leaves the window in startup recovery. There is no
+first-session or creation fallback.
+
+Restart waits for **Float Tab** to finish, including the gaps between
+pane moves. A transfer can outlive its card or workspace. Restart stays
+blocked until its worker exits and the original `block.close` attempt
+finishes, if there is one. If the connection drops first, cleanup can
+continue after reconnection, and restart does not wait for that request.
+
+Readiness covers all expected workspace handles. Visible windows must
+paint. Hidden windows can respond on the UI event loop without another
+frame. On X11, an initial hidden state does not prove that a window has
+mapped. A map or paint still counts after minimization. Readiness does not
+depend on monitor geometry or a server login.
+
 ## Terminal client (`rex-tui`)
 
 Rex owns session membership, layout, pane ownership, and the PTY grid. The

@@ -256,7 +256,9 @@ impl Workspace {
 
     /// Acts on the disconnect (or reconnect) of the host this window shows.
     fn apply_host_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::host_link::is_disconnected(self.endpoint()) {
+        if let Some(target) = self.pending_restart() {
+            self.check_restart_host(&target, window, cx);
+        } else if crate::host_link::is_disconnected(self.endpoint()) {
             self.disconnect_here(window, cx);
         } else if matches!(self.status(), Link::Disconnected { .. }) && self.is_configured_target(self.endpoint()) {
             self.reconnect_here(None, window, cx);

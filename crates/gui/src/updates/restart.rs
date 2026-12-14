@@ -30,6 +30,9 @@ use super::{
     runner::{self, Ended},
 };
 
+mod restore;
+pub(crate) use restore::{CAPABILITY, CHILD as RESTORE_CHILD, Protocol, Target, child_targets};
+
 pub(crate) const SUPERVISOR: &str = "--internal-update-supervisor";
 pub(crate) const CHILD: &str = "--internal-update-child";
 const READY: &[u8] = b"rex-update-ui-ready-v1\n";
@@ -57,6 +60,39 @@ impl Global for RestartContext {}
 struct Request {
     bin: PathBuf,
     data: PathBuf,
+    selected: String,
+    restore: bool,
+}
+
+impl Request {
+    fn matches(&self, tarball: &Tarball) -> bool {
+        self.bin == tarball.bin && self.data == tarball.data && tarball.selected == self.selected.as_str()
+    }
+
+    fn message(&self, snapshot: &[u8]) -> anyhow::Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec(self)?;
+        anyhow::ensure!(bytes.len() <= 16 * 1024, "restart request too large");
+        bytes.push(b'\n');
+        bytes.extend_from_slice(snapshot);
+        Ok(bytes)
+    }
+
+    fn read(input: impl Read) -> anyhow::Result<Option<(Self, Vec<u8>)>> {
+        let mut bytes = Vec::new();
+        input.take((16 * 1024 + restore::LIMIT + 2) as u64).read_to_end(&mut bytes)?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let end = bytes.iter().position(|b| *b == b'\n').ok_or_else(|| anyhow::anyhow!("incomplete restart"))?;
+        anyhow::ensure!(end <= 16 * 1024, "restart request too large");
+        let request: Self = serde_json::from_slice(&bytes[..end])?;
+        let snapshot = bytes.split_off(end + 1);
+        anyhow::ensure!(
+            snapshot.len() <= restore::LIMIT && request.restore != snapshot.is_empty(),
+            "invalid restart payload"
+        );
+        Ok(Some((request, snapshot)))
+    }
 }
 
 impl Restart {
@@ -77,61 +113,80 @@ pub(crate) enum Blocked {
     /// This process can't start the copy that replaces it.
     Unmanaged,
     OtherWindows,
+    Empty,
+    Quick,
     Transfers,
+    Forwards,
+    Detached,
+    Dialog,
+    Attachment,
+    Host,
+    Limit,
+    Older,
 }
 
 impl Blocked {
     pub(crate) fn reason(self) -> &'static str {
         match self {
-            Self::Unmanaged => "Close Rex Ox and open it the way you started it to use the installed version.",
-            Self::OtherWindows => {
-                "Close your other Rex Ox windows before restarting, or reopen the app yourself later."
-            }
-            Self::Transfers => "Wait for transfers to finish before restarting Rex Ox.",
+            Self::Unmanaged => "Rex Ox cannot repeat this launch. Close it and reopen it the same way.",
+            Self::OtherWindows => "Close Settings, diagnostics and other extra windows before restarting.",
+            Self::Empty => "Open a workspace before restarting.",
+            Self::Quick => "Hide Quick Terminal before restarting.",
+            Self::Forwards => "Stop local port forwards before restarting.",
+            Self::Detached => "Close detached tab and pane windows before restarting.",
+            Self::Dialog => "Finish editing and close dialogs in your workspaces before restarting.",
+            Self::Attachment => "Wait for each workspace to connect and finish switching sessions or hosts.",
+            Self::Host => "Choose a saved host or This Computer in each workspace before restarting.",
+            Self::Limit => "Close some workspaces before restarting. Rex Ox can reopen up to 32 windows.",
+            Self::Older => "The installed version can restart with only one workspace. Close the others first.",
+            Self::Transfers => "Wait for transfers and pane or tab moves to finish.",
         }
     }
 
     /// The reason in a few words, to fit under the button it disables.
     pub(crate) fn brief(self) -> &'static str {
         match self {
-            Self::Unmanaged => "Reopen Rex Ox to use it",
-            Self::OtherWindows => "Close other windows first",
-            Self::Transfers => "Wait for transfers to finish",
+            Self::Unmanaged => "This launch cannot be repeated",
+            Self::OtherWindows => "Close extra windows first",
+            Self::Empty => "Open a workspace first",
+            Self::Quick => "Hide Quick Terminal first",
+            Self::Forwards => "Stop port forwards first",
+            Self::Detached => "Close detached views first",
+            Self::Dialog => "Finish edits and close dialogs",
+            Self::Attachment => "Wait for workspaces to connect",
+            Self::Host => "Choose a saved host first",
+            Self::Limit => "Close some workspaces first",
+            Self::Older => "Only one workspace supported",
+            Self::Transfers => "Wait for transfers and moves",
         }
     }
 }
 
-pub(crate) fn blocked(cx: &App) -> Option<Blocked> {
-    if !cx.try_global::<RestartContext>().is_some_and(|context| context.allowed) {
-        return Some(Blocked::Unmanaged);
-    }
-    let workspaces = crate::workspace::workspace_windows(cx);
-    if workspaces.len() != 1 || cx.windows().len() > 2 {
-        return Some(Blocked::OtherWindows);
-    }
-    if workspaces[0].read(cx).is_ok_and(|ws| ws.restart_blocked_by_transfer(cx)) {
-        return Some(Blocked::Transfers);
-    }
-    None
+pub(crate) fn blocked(cx: &mut App) -> Option<Blocked> {
+    restore::capture(cx, None).and_then(|snapshot| snapshot.encode()).err()
 }
 
-pub(crate) fn start(tarball: &Tarball, cx: &mut App) -> Result<(), &'static str> {
-    if let Some(blocked) = blocked(cx) {
-        return Err(blocked.reason());
-    }
+pub(crate) fn start(tarball: &Tarball, protocol: Protocol, cx: &mut App) -> Result<(), &'static str> {
     const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
+    let settings = crate::settings::Settings::settings_path()
+        .and_then(|path| crate::settings::Settings::load_from_path_checked(&path).ok())
+        .ok_or("Could not read the saved hosts. Check your settings before restarting.")?;
+    let snapshot = restore::capture(cx, Some(&settings)).map_err(Blocked::reason)?;
+    let payload = protocol.payload(&snapshot).map_err(Blocked::reason)?;
     let restart = cx.global::<RestartContext>().gate.clone();
     if restart.0.borrow().is_some() {
         return Err(FAILED);
     }
-    let request = Request { bin: tarball.bin.clone(), data: tarball.data.clone() };
-    let request = serde_json::to_vec(&request).map_err(|_| FAILED)?;
-    if request.len() > 16 * 1024 {
-        return Err(FAILED);
-    }
+    let request = Request {
+        bin: tarball.bin.clone(),
+        data: tarball.data.clone(),
+        selected: tarball.selected.to_str().ok_or(FAILED)?.into(),
+        restore: !payload.is_empty(),
+    };
     // Check again at the point of quit: the window may be showing a
     // selection that a terminal install has changed since.
-    tarball.reread().ok_or(FAILED)?;
+    tarball.reread().filter(|t| request.matches(t)).ok_or(FAILED)?;
+    let request = request.message(&payload).map_err(|_| FAILED)?;
     let startup = crate::activation::Scope::for_launch(true)
         .and_then(|scope| scope.map(|scope| scope.reserve_restart()).transpose())
         .map_err(|_| "Rex Ox is already opening. Wait for it to finish before restarting.")?;
@@ -148,7 +203,12 @@ pub(crate) fn start(tarball: &Tarball, cx: &mut App) -> Result<(), &'static str>
         .map_err(|_| FAILED)?;
     restart.0.replace(Some(Gate { socket, request }));
     let workspace = crate::workspace::workspace_windows(cx)[0];
-    if workspace.update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::Quit, window, cx)).is_err() {
+    // If Quit is refused, a later unrelated quit must not consume this handoff.
+    let quitting = workspace.update(cx, |ws, window, cx| {
+        ws.command_in(crate::workspace::Command::Quit, window, cx);
+        ws.transfer_exit_pending(cx)
+    });
+    if !quitting.unwrap_or(false) {
         restart.0.take();
         return Err(FAILED);
     }
@@ -189,13 +249,7 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
     } else {
         None
     };
-    let mut bytes = Vec::new();
-    io::stdin().take(16 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.is_empty() {
-        return Ok(());
-    }
-    anyhow::ensure!(bytes.len() <= 16 * 1024, "restart request too large");
-    let request = serde_json::from_slice::<Request>(&bytes)?;
+    let Some((request, snapshot)) = Request::read(io::stdin())? else { return Ok(()) };
     let mut update = None;
     let result = (|| {
         // A live activation listener must not turn this restart into a handoff.
@@ -206,11 +260,15 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
                 return Ok(None);
             }
         }
-        launch(&request, startup, &mut update).map(Some)
+        launch(&request, &snapshot, startup, &mut update).map(Some)
     })();
-    let Some(failure) = Failure::of(&result) else { return Ok(()) };
-    // Offer the way back only while the install still has one.
-    let selected = Tarball::at(&request.data).filter(|tarball| tarball.bin == request.bin);
+    let Some(mut failure) = Failure::of(&result) else { return Ok(()) };
+    // A broken readiness channel doesn't prove that the child stopped.
+    if update.as_mut().is_some_and(|child| !matches!(child.try_wait(), Ok(Some(_)))) {
+        failure = Failure::NotSeen;
+    }
+    let selected =
+        Tarball::at(&request.data).filter(|tarball| failure == Failure::NotOpened && request.matches(tarball));
     let command =
         selected.as_ref().filter(|tarball| tarball.previous).map(|tarball| installer_command(tarball, "--rollback"));
     let previous = command.as_ref().map(|_| -> Rollback {
@@ -250,17 +308,36 @@ impl Failure {
     fn line(self) -> &'static str {
         match self {
             Self::StillRunning => "Rex Ox took too long to quit, so the installed version didn't open.",
-            Self::NotSeen => "Couldn't tell if the Rex Ox window opened.",
+            Self::NotSeen => "Check for open Rex Ox windows. The installed version may still be starting.",
             Self::NotOpened => "Couldn't open the installed version of Rex Ox.",
         }
     }
 }
 
 /// Opens the release the install selects now, through its public launcher.
-fn launch(request: &Request, startup: Option<OwnedFd>, update: &mut Option<Child>) -> anyhow::Result<Restarted> {
-    let tarball = Tarball::at(&request.data).filter(|tarball| tarball.bin == request.bin);
+fn launch(
+    request: &Request,
+    snapshot: &[u8],
+    startup: Option<OwnedFd>,
+    update: &mut Option<Child>,
+) -> anyhow::Result<Restarted> {
+    let tarball = Tarball::at(&request.data).filter(|tarball| request.matches(tarball));
     anyhow::ensure!(tarball.is_some(), "the install changed");
     let entry = request.bin.join("rex-gui");
+    if request.restore {
+        let (mut socket, peer) = UnixStream::pair()?;
+        let child = update.insert(
+            Command::new(&entry)
+                .arg(RESTORE_CHILD)
+                .stdin(startup.map_or_else(Stdio::null, Stdio::from))
+                .stdout(Stdio::from(OwnedFd::from(peer)))
+                .spawn()?,
+        );
+        socket.set_write_timeout(Some(READY_LIMIT))?;
+        socket.write_all(&request.message(snapshot)?)?;
+        socket.shutdown(std::net::Shutdown::Write)?;
+        return observe(child, socket, READY_LIMIT);
+    }
     let child = update.insert(
         Command::new(&entry)
             .arg(CHILD)
@@ -272,7 +349,11 @@ fn launch(request: &Request, startup: Option<OwnedFd>, update: &mut Option<Child
 }
 
 fn await_ready(child: &mut Child, limit: Duration) -> anyhow::Result<Restarted> {
-    let mut pipe = child.stdout.take().expect("piped readiness");
+    let pipe = child.stdout.take().expect("piped readiness");
+    observe(child, pipe, limit)
+}
+
+fn observe(child: &mut Child, mut pipe: impl Read + std::os::fd::AsFd, limit: Duration) -> anyhow::Result<Restarted> {
     fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
     let deadline = Instant::now() + limit;
     let mut reply = [0; READY.len()];
@@ -295,13 +376,10 @@ fn await_ready(child: &mut Child, limit: Duration) -> anyhow::Result<Restarted> 
     Ok(Restarted::Unconfirmed)
 }
 
-pub(crate) fn ready(window: &mut Window) {
-    window.on_next_frame(|window, _| {
-        window.on_next_frame(|_, _| {
-            let mut stdout = io::stdout().lock();
-            let _ = stdout.write_all(READY).and_then(|_| stdout.flush());
-        });
-        window.refresh();
+pub(crate) fn ready(expected: usize, cx: &mut App) {
+    restore::when_ready(expected, cx, || {
+        let mut stdout = io::stdout().lock();
+        let _ = stdout.write_all(READY).and_then(|_| stdout.flush());
     });
 }
 
@@ -324,7 +402,7 @@ fn use_previous(
 ) -> Result<(), &'static str> {
     // The window may have waited while a terminal install changed the selection.
     let tarball = Tarball::at(&request.data)
-        .filter(|tarball| tarball.bin == request.bin && tarball.previous)
+        .filter(|tarball| request.matches(tarball) && tarball.previous)
         .ok_or(PREVIOUS_CHANGED)?;
     match rollback(&tarball) {
         Ended::Done { .. } => open_previous(&request.bin, update.as_mut()),

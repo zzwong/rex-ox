@@ -4,7 +4,7 @@ use futures::{
     FutureExt,
     future::{BoxFuture, Shared, join_all},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 use tokio::{task::AbortHandle, time};
 
 const EXIT_CLOSE_LIMIT: Duration = Duration::from_secs(2);
@@ -39,6 +39,9 @@ type WindowCleanup = Shared<BoxFuture<'static, ()>>;
 #[derive(Default)]
 struct TransferExits {
     closing: HashMap<WindowId, WindowCleanup>,
+    terminal_uploads: Rc<()>,
+    workers: usize,
+    block_closes: Vec<BlockCleanup>,
     quitting: bool,
 }
 
@@ -72,10 +75,36 @@ impl Workspace {
         cx.default_global::<TransferExits>().quitting = true;
     }
 
+    // Terminal uploads can overlap and outlive the root that submitted them. Keep a
+    // claim in each UI task until it has handled the result, including early returns.
+    pub(in crate::workspace) fn hold_terminal_upload(cx: &mut App) -> Rc<()> {
+        cx.default_global::<TransferExits>().terminal_uploads.clone()
+    }
+
+    // Cancellation can end the card or replace its workspace before the worker
+    // drops its block. Only after joining the worker is its close handle final.
+    pub(super) fn track_transfer_cleanup(result: TransferResult, commit: Arc<TransferCommit>, cx: &mut App) {
+        cx.default_global::<TransferExits>().workers += 1;
+        cx.spawn(async move |cx| {
+            result.await;
+            cx.update(|cx| {
+                let exits = cx.global_mut::<TransferExits>();
+                exits.workers -= 1;
+                exits.block_closes.retain(|cleanup| !cleanup.is_finished());
+                exits.block_closes.extend(commit.block_cleanup());
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn restart_blocked_by_transfer(&self, cx: &App) -> bool {
-        self.transfer_exit_pending(cx)
+        cx.try_global::<TransferExits>().is_some_and(|exits| {
+            exits.quitting || !exits.closing.is_empty() || Rc::strong_count(&exits.terminal_uploads) > 1
+                || exits.workers != 0 || exits.block_closes.iter().any(|cleanup| !cleanup.is_finished())
+        })
+            || matches!(self.file_transfer.waiting, Some((_, Wait::Work)))
+            || self.released_drop.is_some()
             || self.tab_move_pending()
-            || self.tab_transfer_pending()
             // A download can still be publishing after it stops offering a quit confirmation.
             || self.file_transfer.running().is_some()
             || self.file_transfer.cleanups.iter().any(|cleanup| !cleanup.is_finished())

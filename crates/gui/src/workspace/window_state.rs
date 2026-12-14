@@ -13,8 +13,9 @@ use persistence::{Lease, Profile};
 const SETTLE: Duration = Duration::from_millis(350);
 const DEFAULT_SIZE: [f32; 2] = [1280., 820.];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Record {
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Record {
     normal: [f32; 2],
     maximized: bool,
     fullscreen: bool,
@@ -23,6 +24,28 @@ struct Record {
 impl Record {
     const fn normal(normal: [f32; 2]) -> Self {
         Self { normal, maximized: false, fullscreen: false }
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        self.normal.iter().all(|v| v.is_finite() && (1.0..=65535.).contains(v))
+    }
+
+    pub(crate) fn capture(window: &Window, cx: &App) -> Self {
+        let size = window.window_bounds().get_bounds().size;
+        let mut record = Self::normal([size.width.into(), size.height.into()]);
+        if cx.compositor_name() == "X11" {
+            // X11 reports the outer frame while maximized, not the restore size.
+            if window.is_maximized() || window.is_fullscreen() {
+                return cx
+                    .try_global::<State>()
+                    .and_then(|s| s.windows.get(&window.window_handle().window_id())?.normal)
+                    .unwrap_or(Self::normal(DEFAULT_SIZE));
+            }
+        } else {
+            record.maximized = window.is_maximized();
+            record.fullscreen = window.is_fullscreen();
+        }
+        record
     }
 
     fn parse(raw: &Value) -> Option<Self> {
@@ -55,12 +78,12 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub fn new(cx: &App, minimum: Size<Pixels>) -> Self {
+    pub fn new(cx: &App, minimum: Size<Pixels>, restart: Option<Record>) -> Self {
         // An ordinary source window can itself be in an update and unreadable.
         let first_ordinary = super::workspace_windows(cx)
             .iter()
             .all(|handle| handle.read(cx).is_ok_and(|workspace| workspace.is_quick_terminal()));
-        let record = first_ordinary.then(|| Profile::load(&path()?)?.record).flatten();
+        let record = restart.or_else(|| first_ordinary.then(|| Profile::load(&path()?)?.record).flatten());
         let displays = cx.displays();
         let display = cx.primary_display().or_else(|| (displays.len() == 1).then(|| displays[0].clone()));
         let maximum = display.map_or(size(px(f32::MAX), px(f32::MAX)), |d| d.visible_bounds().size);
@@ -241,6 +264,7 @@ struct State {
     timer: Option<Task<()>>,
     closing: Option<Task<()>>,
     windows: HashMap<WindowId, X11Size>,
+    activation_order: Vec<WindowId>,
 }
 impl Global for State {}
 
@@ -290,6 +314,7 @@ pub(super) fn install(cx: &mut App) {
             flush_on_close(cx);
         }
         cx.global_mut::<State>().windows.remove(&id);
+        cx.global_mut::<State>().activation_order.retain(|w| *w != id);
     })
     .detach();
     cx.on_app_quit(|cx| {
@@ -308,6 +333,15 @@ pub(super) fn install(cx: &mut App) {
     .detach();
 }
 
+// X11 starts out Hidden before MapNotify. Wayland only reports Hidden after suspension.
+pub(crate) fn mapped(window: &Window, cx: &App) -> bool {
+    cx.compositor_name() != "X11" || x11::window_id(window).is_some_and(x11::mapped)
+}
+
+pub(crate) fn activation_order(id: WindowId, cx: &App) -> Option<usize> {
+    cx.try_global::<State>()?.activation_order.iter().position(|w| *w == id)
+}
+
 pub(super) fn blur(window: &Window, cx: &mut App) {
     if let Some(state) = cx.try_global::<State>()
         && state.last.is_some_and(|(id, _)| id == window.window_handle().window_id())
@@ -320,6 +354,12 @@ pub(super) fn blur(window: &Window, cx: &mut App) {
 pub(super) fn observe(window: &Window, cx: &mut App, activation: bool) {
     if !cx.has_global::<State>() || !window.is_window_active() {
         return;
+    }
+    if activation {
+        let id = window.window_handle().window_id();
+        let order = &mut cx.global_mut::<State>().activation_order;
+        order.retain(|w| *w != id);
+        order.push(id);
     }
     let Some(path) = path() else { return };
     let bounds = window.window_bounds().get_bounds().size;

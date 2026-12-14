@@ -92,6 +92,93 @@ fn transfer_root(
 }
 
 #[::core::prelude::v1::test]
+fn restart_waits_for_failed_transfer_cleanup() {
+    restart_during_cleanup("restart_waits_for_failed_transfer_cleanup", false);
+}
+
+#[::core::prelude::v1::test]
+fn restart_waits_for_cancelled_transfer_cleanup() {
+    restart_during_cleanup("restart_waits_for_cancelled_transfer_cleanup", true);
+}
+
+fn restart_during_cleanup(name: &str, cancel: bool) {
+    use crate::{
+        updates::restart::{Blocked, Restart, blocked},
+        workspace::tests::{
+            drag_resize::{reply, request, request_method},
+            install_test_terminal_peer, with_test_clipboard_workspace_at,
+        },
+    };
+    with_test_clipboard_workspace_at(module_path!(), name, "/lab/server.sock", |handle, app| {
+        let files = tempfile::tempdir().unwrap();
+        let file = files.path().join("test.bin");
+        std::fs::write(&file, b"hello").unwrap();
+        app.update(|cx| Restart::default().install(true, cx));
+        for (method, what) in [
+            ("com.superlogical.fs.upload_begin", What::upload(&[file]).unwrap()),
+            (
+                "com.superlogical.fs.download_begin",
+                What::Download { names: vec!["test.bin".into()], to: files.path().join("downloads") },
+            ),
+        ] {
+            let (rt, mut peer, result, commit) = app.update(|cx| {
+                let (rt, peer) = handle.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+                assert_eq!(blocked(cx), None);
+                handle
+                    .update(cx, |ws, _, cx| {
+                        ws.run_transfer(Offer { id: 0, binding: shown_binding(ws), dir: "/fixture".into(), what }, cx);
+                        let State::Running { task, commit, .. } = &ws.file_transfer.job.as_ref().unwrap().state else {
+                            panic!()
+                        };
+                        (rt, peer, task.result.clone(), commit.clone())
+                    })
+                    .unwrap()
+            });
+            let close = rt.block_on(async {
+                let id = request(&mut peer, "block_creator.list", json!({})).await;
+                reply(&mut peer, id, json!({"creators":[{"flavors":[{"flavor":fs_transfer::FLAVOR}]}]})).await;
+                let create = request_method(&mut peer, "session.new_block").await;
+                reply(&mut peer, create["id"].clone(), json!({"block_id":"transfer-block"})).await;
+                let begin = request_method(&mut peer, method).await;
+                if cancel {
+                    app.update(|cx| {
+                        handle
+                            .update(cx, |ws, _, cx| {
+                                ws.cancel_transfer(ws.file_transfer.job.as_ref().unwrap().id, cx);
+                                assert!(ws.file_transfer.running().is_none());
+                            })
+                            .unwrap()
+                    });
+                    // The card has ended, but Tokio has not dropped the worker yet.
+                    assert!(commit.block_cleanup().is_none());
+                    assert_eq!(app.update(blocked), Some(Blocked::Transfers));
+                } else {
+                    // A missing ticket fails the worker after the block exists.
+                    reply(&mut peer, begin["id"].clone(), json!({})).await;
+                }
+                let close = request_method(&mut peer, "block.close").await;
+                if cancel {
+                    assert_eq!(result.await, None);
+                } else {
+                    assert!(matches!(result.await, Some(Outcome::Failed(_))));
+                }
+                close["id"].clone()
+            });
+            app.run_until_parked();
+            let cleanup = commit.block_cleanup().unwrap();
+            assert!(!cleanup.is_finished());
+            assert_eq!(app.update(blocked), Some(Blocked::Transfers));
+            rt.block_on(async {
+                reply(&mut peer, close, json!({})).await;
+                cleanup.wait().await;
+            });
+            app.run_until_parked();
+            assert_eq!(app.update(blocked), None);
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn queued_upload_cancel_preserves_the_receipt_result() {
     use crate::workspace::{
         creation_tests::{answer, drive_until, request},
@@ -215,6 +302,20 @@ fn queued_upload_cancel_preserves_the_receipt_result() {
                 } else {
                     assert_eq!(ended.text, "Upload sent, but its outcome is unknown");
                 }
+                let close = rt.block_on(async {
+                    loop {
+                        let rpc = timeout(wait, request(&mut peer)).await.unwrap();
+                        match rpc["method"].as_str().unwrap() {
+                            "block.close" => break rpc,
+                            "session.list" | "session.view" => answer(&mut peer, &rpc, json!({"payload":{}})).await,
+                            other => panic!("unexpected request: {other}"),
+                        }
+                    }
+                });
+                let blocked = |cx: &App| workspace.read(cx).unwrap().restart_blocked_by_transfer(cx);
+                assert!(app.update(|cx| blocked(cx)));
+                rt.block_on(answer(&mut peer, &close, json!({"payload":{}})));
+                drive_until(app, &rt, |app| app.update(|cx| (!blocked(cx)).then_some(())));
                 ctl.close();
             }
         },
