@@ -2076,6 +2076,48 @@ bounded, and follow does not execute config commands, import fonts or write
 the source. Very large theme catalogs, procfs magic links and file bind
 mounts over special files are not supported.
 
+#### Follow Noctalia
+
+If Noctalia already themes Ghostty, select **Following Ghostty** in
+**Settings > Themes** for each mode you want to follow. Otherwise, use
+Noctalia's built-in **Ghostty** template. This also changes Ghostty itself.
+
+1. Back up both Ghostty config files if they exist. Noctalia can replace
+   the `theme` line in **both** files. If neither exists, create an empty
+   `ghostty/config.ghostty` under your config directory.
+2. In Noctalia's **Settings > Templates**, enable the built-in **Ghostty**
+   template. For a file-based setup, merge these entries into
+   `noctalia/config.toml`. Keep any other IDs in `builtin_ids`.
+
+   ```toml
+   [theme.templates]
+   enable_builtin_templates = true
+   builtin_ids = ["ghostty"]
+   ```
+
+3. Change Noctalia's `[theme].mode` between dark and light. The template
+   writes `ghostty/themes/noctalia` and selects `theme = noctalia`.
+   Both **Following Ghostty** tiles show `noctalia` with the same current
+   colors. **Active** marks the Rex Ox mode, which can differ from
+   Noctalia's. Check for direct color overrides or a second theme named
+   `noctalia` under `rex-gui/themes` if the colors differ.
+
+The terminal follows the palette. **Tint with theme** also colors the
+interface. Fonts, borders and corner shapes stay local. Desktop **High
+Contrast** and **Reduced Motion** still apply as described under
+[Accessibility](#reduce-motion-and-change-contrast). Connecting to a host
+does not select a theme. A host you grant **Remote Control** can still
+request appearance changes.
+
+To stop following in Rex Ox alone, choose an explicit theme for each mode.
+To undo the shared setup, disable the template and restore your previous
+`theme` lines. Noctalia removes its selection and generated file without
+restoring the previous theme. If no palette remains, restart Rex Ox to
+return unpinned modes to Paper and Kiln.
+
+These steps target the [Noctalia 5.8.0 template](https://github.com/noctalia-dev/noctalia/tree/v5.8.0/assets/templates/ghostty).
+Other versions are unverified. Rex Ox has no native Noctalia dependency.
+
 ### Import and migration
 
 **Import Theme File…** in the palette, or **Import** under **Import Theme**

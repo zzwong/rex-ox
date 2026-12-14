@@ -207,6 +207,33 @@ fn directory_link_swap_watches_new_target_and_releases_old_one() {
 }
 
 #[test]
+fn replacing_a_generated_theme_updates_only_followed_slots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("ghostty")).unwrap();
+    fs::create_dir(root.join("low")).unwrap();
+    fs::write(root.join("ghostty/config"), "theme = noctalia").unwrap();
+    let mut reader = Reader::start(root);
+    reader.notices.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let settings = Settings { theme_light: Some("Paper".into()), ..Settings::default() };
+    let file = root.join("low/noctalia");
+    let staged = root.join("staged");
+    for (bg, fg) in [(0x112233, 0xeeeeee), (0xfefefe, 0x222222), (0x112233, 0xeeeeee)] {
+        fs::write(&staged, format!("background = #{bg:06x}\nforeground = #{fg:06x}\npalette = 15=#{fg:06x}\n"))
+            .unwrap();
+        fs::rename(&staged, &file).unwrap();
+        reader.expect(bg);
+        let choices = Choices { settings: &settings, base: reader.value.borrow().clone() };
+        assert!(choices.followed(false).is_none());
+        assert_eq!(choices.theme(false).bg, Theme::paper().bg);
+        assert_eq!(choices.followed(true).unwrap().label, "noctalia");
+        let theme = choices.theme(true);
+        assert_eq!((theme.bg, theme.fg, theme.ansi[15]), (bg, fg, fg));
+    }
+}
+
+#[test]
 fn follows_a_name_change_with_identical_colors() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
