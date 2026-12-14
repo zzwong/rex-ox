@@ -44,8 +44,16 @@ cmd_scope() {
         if git -C "$here" rev-parse --verify -q HEAD^2 >/dev/null &&
             changed=$(git -C "$here" -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD --) &&
             [ -n "$changed" ]; then
-            printf '%s\n' "$changed" | awk '
-                /^docs\// || /^[^\/".][^\/]*\.md$/ { next }
+            # The GUI reads the changelog as UTF-8 but only uses release headings.
+            # Keep ordinary release notes on the docs, lab or TUI fast path.
+            notes_only=0
+            if [ -f "$here/CHANGELOG.md" ] && [ ! -L "$here/CHANGELOG.md" ] &&
+                iconv -f UTF-8 -t UTF-8 "$here/CHANGELOG.md" >/dev/null &&
+                git -C "$here" diff --quiet --text -G'^## ' HEAD^1 HEAD -- CHANGELOG.md; then
+                notes_only=1
+            fi
+            printf '%s\n' "$changed" | awk -v notes_only="$notes_only" '
+                /^docs\// || (/^[^\/".][^\/]*\.md$/ && ($0 != "CHANGELOG.md" || notes_only)) { next }
                 { not_docs = 1 }
                 !/^tools\/lab\// { not_lab = 1 }
                 !/^crates\/tui\// { not_tui = 1 }

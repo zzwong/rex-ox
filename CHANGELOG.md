@@ -26,6 +26,7 @@ development before that launch.
 
 ### Fixed
 
+- **What's new** in **About Rex Ox** and **Settings** opens the changelog at the running version.
 - Ctrl+Home and Ctrl+End select the first and last results in the **Command Palette** while the search field has focus. Home and End still move the caret.
 - `rex-tui` escapes `&`, `<`, and `>` in the summary and body of terminal notifications (OSC 9 and OSC 777) before calling `notify-send`. On direct D-Bus delivery, `rex-gui` escapes both fields when the notification daemon advertises `body-markup` or its capabilities are unknown. `rex-tui` drops further notifications from the same pane for two seconds after accepting one.
 - `rex-gui` ignores Unix socket addresses in host lists and save replies received over TCP or SSH. It reserves **This Computer** on every synced list. **Settings** rejects that name for shared hosts. When you change a host's address, the GUI keeps unrelated addresses and removes duplicates of the new one.

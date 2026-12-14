@@ -12,8 +12,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# These inputs all force a full run when edited. List individual inputs so a
-# new dependency on a skipped directory does not inherit an existing exception.
+# Changes to these inputs (only release headings for CHANGELOG.md) force
+# a full run. List files individually so new dependencies on skipped directories
+# do not inherit an existing exception.
 EXTERNAL_INPUTS = {
     "Cargo.toml": {
         "crates/core", "vendor/accesskit_atspi_common", "vendor/ghostty-vt",
@@ -21,7 +22,7 @@ EXTERNAL_INPUTS = {
         "vendor/gpui-pre-wgpu",
     },
     "crates/core/src/lib.rs": {"crates/test_support/property.rs"},
-    "crates/gui/build.rs": {"build/git_revision.rs"},
+    "crates/gui/build.rs": {"build/git_revision.rs", "CHANGELOG.md"},
     "crates/gui/src/badge/tests.rs": {
         "packaging/linux/io.github.zzwong.RexOx.desktop",
         "packaging/linux/icons/hicolor/256x256/apps/io.github.zzwong.RexOx.png",
