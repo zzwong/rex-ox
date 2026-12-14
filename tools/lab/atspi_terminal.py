@@ -253,6 +253,31 @@ class Qualification(Smoke):
             self.keys(chr(INPUT[0]), "enter")
         return self.wait_for("PTY fixture acknowledgement", lambda: self.truth(self.sequence))
 
+    def hidden_paste(self):
+        value = "fixturepaste"
+        if self.backend == "gnome":
+            self.display.set_clipboard_text(value)
+        else:
+            env = self.lab.env(**self.env)
+            self.lab.spawn("clipboard", ["sh", "-c", 'printf %s "$1" | xsel --clipboard --input --nodetach',
+                                         "clipboard", value], env)
+            self.wait_for("synthetic clipboard", lambda: subprocess.run(
+                ["xsel", "--clipboard", "--output"], env=env, capture_output=True, timeout=2).stdout == value.encode())
+        self.keys("ctrl+shift+v", "sleep:0.3", "enter")
+        truth = self.move_fixture("paste")
+        require(truth["received"], "hidden_paste_once")
+        return truth
+
+    def editor(self, main):
+        self.sequence += 1
+        publish(self.fixture / "command", [self.sequence, "editor"])
+        self.sample(lambda s: s.generation == main.generation and s.alternate and s.keyboard)
+        self.keys("i", "text:labedit", "esc", "text::wq", "enter")
+        truth = self.wait_for("editor exit", lambda: self.truth(self.sequence))
+        require(truth["received"], "editor_saved_once")
+        row = self.sample(lambda s: s.generation == main.generation and not s.alternate)
+        return self.measure("editor", truth, row)
+
     def truth(self, sequence):
         truth = json.loads((self.fixture / "truth").read_text())
         return truth if truth["sequence"] == sequence else None
@@ -316,12 +341,17 @@ class Qualification(Smoke):
         main = self.sample(lambda s: s.generation == main.generation and s.output > main.output)
         main = self.measure("ordinary_input", self.truth(self.sequence), main)
 
+        if self.args.input_boundaries:
+            self.keys("v")
+            main = self.sample(lambda s: s.generation == main.generation and s.output > main.output)
         truth = self.move_fixture("hide")
         require(truth["canonical"] and not truth["echo"], "fixture_entered_no_echo")
         main = self.measure("silent_no_echo", truth, main, output=main.output)
-        truth = self.move_fixture("read", key=True)
+        truth = self.move_fixture("midline" if self.args.input_boundaries else "read", key=True)
         require(truth["received"], "hidden_input_reached_focused_pty")
         main = self.measure("hidden_input", truth, main, output=main.output)
+        if self.args.input_boundaries:
+            main = self.measure("hidden_paste", self.hidden_paste(), main, output=main.output)
         self.move_fixture("hidden-output")
         main = self.sample(lambda s: s.generation == main.generation and s.output > main.output and not s.cursor)
         main = self.measure("output_in_no_echo", self.truth(self.sequence), main)
@@ -336,6 +366,10 @@ class Qualification(Smoke):
         latest = self.sample(lambda s: s.connection > main.connection and s.chosen and s.known and s.a11y
                              and s.active and not s.cursor)
         latest = self.measure("reconnect_no_echo", self.truth(self.sequence), latest)
+        if self.args.input_boundaries:
+            truth = self.move_fixture("read", key=True)
+            require(truth["received"], "reconnected_input_once")
+            latest = self.measure("reconnected_input", truth, latest, output=latest.output)
         self.report["reconnect_replaced_mirror"] = latest.generation != main.generation
         # A reopened socket alone does not prove that this pane resumed.
         truth = self.move_fixture("hidden-output")
@@ -350,6 +384,8 @@ class Qualification(Smoke):
         main = self.sample(lambda s: s.chosen and s.known and s.active and not s.cursor and s.a11y)
         main = self.measure("attach_no_echo", self.truth(self.sequence), main)
         main = self.measure("silent_echo_restored", self.move_fixture("echo"), main, output=main.output)
+        if self.args.input_boundaries:
+            main = self.editor(main)
         self.move_fixture("replace")
         main = self.sample(lambda s: s.generation == main.generation and s.output > main.output and s.cursor)
         main = self.measure("replaced_viewport", self.truth(self.sequence), main)
@@ -482,7 +518,10 @@ def main():
     parser.add_argument("--bin", required=True, type=Path)
     parser.add_argument("--out", type=Path, help="new directory for count-only results and text-free screenshot")
     parser.add_argument("--baseline", action="store_true", help="compare startup UI on a non-instrumented build")
+    parser.add_argument("--input-boundaries", action="store_true", help="also check mid-line echo, paste and vi")
     args = parser.parse_args()
+    if args.baseline and args.input_boundaries:
+        parser.error("--input-boundaries requires the instrumented client")
     lab = QualificationLab(args.name)
     with lab.try_lock_name() as locked:
         require(locked and not lab.dir.exists(), "fresh_lab")

@@ -160,6 +160,29 @@ Any future feedback must expire when the pane, focus, connection or
 input owner changes. Keep predictions out of terminal history, search,
 selection, clipboard, accessibility text and logs.
 
-The timing trials used isolated presses, a synthetic program and a
-single pane. They do not qualify a full-screen editor, input method
-composition, paste or rapid typing across focus and connection changes.
+## Input during state changes
+
+The [terminal privacy probe](lab.md#terminal-privacy-qualification) with
+`--input-boundaries` checked delivery separately from the timing trials.
+On X11 and GNOME Wayland, Rex Server 1.0.1 at r31 and snapshot.3133 at
+r41 each passed these checks with the instrumented GUI and no cues.
+
+- The PTY echoed the first character and disabled echo before the next
+  character on the same line. The program received the exact line once.
+  The hidden suffix and a subsequent paste produced no mirror output.
+- After the relay disconnected and reconnected, the program received
+  the next line once. Each read checked for a second complete line for
+  150 ms. This cannot exclude a later duplicate.
+- Vim 9.2 entered the alternate screen. The saved file matched the
+  typed line byte for byte. The primary screen returned on exit.
+- A delayed frame arrived after focus moved to another pane. The old
+  pane stayed outside the accessibility tree.
+
+GUI input handler tests also exercise composition cancellation during
+a session change. A late commit after cancellation or landing sends no
+key. The next ordinary commit reaches the input path. These tests do
+not exercise a desktop input method service.
+
+No prediction enters the mirror, search, selection, clipboard, accessible
+text or diagnostics because the GUI builds no speculative text. The
+timing trials do not measure bursts or qualify a prediction algorithm.

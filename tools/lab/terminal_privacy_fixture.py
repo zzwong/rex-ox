@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import select
+import subprocess
 import sys
 import termios
 import time
@@ -38,10 +39,10 @@ def child(directory):
     hidden = ordinary.copy()
     hidden[3] &= ~termios.ECHO
 
-    def report(sequence, received=b""):
+    def report(sequence, received=False):
         flags = termios.tcgetattr(0)[3]
         publish(truth, {"sequence": sequence, "tick": time.monotonic_ns(), "canonical": bool(flags & termios.ICANON),
-                        "echo": bool(flags & termios.ECHO), "received": received == INPUT})
+                        "echo": bool(flags & termios.ECHO), "received": received})
 
     try:
         termios.tcsetattr(0, termios.TCSANOW, ordinary)
@@ -57,14 +58,21 @@ def child(directory):
                 time.sleep(0.015)
                 continue
             sequence = next_sequence
-            received = b""
+            received = False
             if step == "ordinary":
                 draw(b"\x1b[2J\x1b[H" + MARKER.encode() + b"\x1b[?25l")
             elif step == "hide":
                 termios.tcsetattr(0, termios.TCSANOW, hidden)
-            elif step == "read":
+            elif step in ("read", "midline", "paste"):
+                expected = {"read": INPUT, "midline": b"v" + INPUT, "paste": b"fixturepaste\n"}[step]
                 if select.select([0], [], [], 10)[0]:
-                    received = os.read(0, 256)
+                    received = os.read(0, 256) == expected and not select.select([0], [], [], 0.15)[0]
+            elif step == "editor":
+                # Force a clean editor with no user configuration or persistent history.
+                path = directory / "edit"
+                result = subprocess.run(["vi", "-Nu", "NONE", "-i", "NONE", "-n", "--", str(path)],
+                                        timeout=25)
+                received = result.returncode == 0 and path.read_bytes() == b"labedit\n"
             elif step == "hidden-output":
                 draw(b"\r\n" + MARKER.encode())
             elif step == "echo":
