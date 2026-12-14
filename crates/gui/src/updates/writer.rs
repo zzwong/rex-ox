@@ -14,6 +14,7 @@ use gpui_kit::{prelude::*, *};
 use super::{
     Candidate, coordinator,
     install::{self, RunningCopy, Tarball},
+    restart,
     runner::{Ended, Phase, Request},
 };
 
@@ -41,6 +42,7 @@ pub(crate) struct Running {
     /// The install as the job found it.
     copy: Arc<RunningCopy>,
     work: Work,
+    relaunch: Option<oneshot::Receiver<restart::Pending>>,
     _result: Task<()>,
     _progress: Option<Task<()>>,
 }
@@ -165,16 +167,21 @@ impl Writer {
         copy: Arc<RunningCopy>,
         offered: String,
         pinned: Option<Candidate>,
+        relaunch: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         let (progress, records) = mpsc::unbounded();
         let phase = if pinned.is_some() { Phase::Prepared } else { Phase::Downloading };
         let work = Work::Install { offered: offered.clone(), phase };
+        let (commit, pending) = relaunch.then(|| restart::Commit::new(cx)).unzip();
         self.start(copy, Request::Update, work, Some(records), cx, move |tarball, deliver| {
-            let ended =
-                coordinator::install(&tarball, &offered, pinned.as_ref(), |phase| drop(progress.unbounded_send(phase)));
+            let ended = coordinator::install(&tarball, &offered, pinned.as_ref(), commit, |phase| {
+                drop(progress.unbounded_send(phase))
+            });
             deliver(ended, RunningCopy::detect());
-        })
+        })?;
+        self.running.as_mut().expect("started writer").relaunch = pending;
+        Ok(())
     }
 
     /// Switches back to the release before the selected one, offline.
@@ -231,7 +238,7 @@ impl Writer {
             })
         });
         self.finished = None;
-        self.running = Some(Running { copy, work, _result: result, _progress: progress });
+        self.running = Some(Running { copy, work, relaunch: None, _result: result, _progress: progress });
         // The update notice steps aside while an install runs.
         cx.refresh_windows();
         cx.notify();
@@ -255,8 +262,8 @@ impl Writer {
         if let (Ended::Done { version: Some(version), .. }, Some(tarball)) = (&ended, copy.tarball()) {
             self.selected = Some((tarball.selected.clone(), version.clone()));
         }
-        let (message, refresh_required) = result_line(request, &ended, &copy);
-        let failed = matches!(ended, Ended::Refused(_) | Ended::Unstarted | Ended::Unknown);
+        let (mut message, refresh_required) = result_line(request, &ended, &copy);
+        let failed = !matches!(ended, Ended::Done { .. });
         // A later release can change what the installer expects. The current
         // installer from the project site may still take the update.
         let command = matches!((request, &ended), (Request::Update, Ended::Refused(_)))
@@ -266,7 +273,17 @@ impl Writer {
             if let Ended::Done { version: Some(version), unchanged: false, .. } = &ended {
                 super::notice::settled(version, cx);
             }
-            if !crate::about::is_open(cx) {
+            let mut restarting = false;
+            if let Some(mut receiver) = job.relaunch
+                && matches!(ended, Ended::Done { unchanged: false, .. })
+            {
+                match receiver.try_recv().ok().flatten().map(|pending| pending.restart(&copy, cx)) {
+                    Some(Ok(())) => restarting = true,
+                    Some(Err(reason)) => message = reason.into(),
+                    None => message = "The selection changed. Reopen About Rex Ox to check.".into(),
+                }
+            }
+            if !restarting && !crate::about::is_open(cx) {
                 let text = unattended_line(&ended);
                 cx.defer(move |cx| tell_a_workspace(text, failed, cx));
             }
@@ -292,6 +309,7 @@ fn result_line(request: Request, ended: &Ended, after: &RunningCopy) -> (String,
         (_, Ended::Done { version: Some(version), .. }) => format!("Version {version} is installed."),
         (Request::Rollback, Ended::Done { .. }) => "The earlier version is installed.".into(),
         (Request::Update, Ended::Done { .. }) => "The update is installed.".into(),
+        (_, Ended::Blocked(reason)) => reason.clone(),
         (Request::Update, Ended::Refused(reason)) => format!(
             "The update didn't finish. {} You can run the update command in a terminal instead.",
             reason.as_deref().unwrap_or("Nothing was switched.")
@@ -326,10 +344,16 @@ fn unattended_line(ended: &Ended) -> String {
             format!("Version {version} is installed. Open {about} to restart.")
         }
         Ended::Done { .. } => format!("The update is installed. Open {about} to restart."),
+        Ended::Blocked(reason) => reason.clone(),
         Ended::Unstarted => format!("The update didn't start. Open {about} and check again."),
         Ended::Unknown => format!("Couldn't tell whether the update finished. Open {about} to check."),
         Ended::Refused(_) => format!("The update didn't finish. Open {about} for details."),
     }
+}
+
+pub(crate) fn recovered(version: String, cx: &mut App) {
+    let previous = env!("CARGO_PKG_VERSION");
+    tell_a_workspace(format!("Version {version} didn't open. Rex Ox restored version {previous}."), true, cx);
 }
 
 fn tell_a_workspace(text: String, danger: bool, cx: &mut App) {

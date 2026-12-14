@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the installed desktop updater in a disposable X11 session."""
+"""Exercise the installed desktop updater on a disposable display."""
 
 import argparse
 import hashlib
@@ -171,7 +171,7 @@ def exercise(lab):
     require(selected(env, BASE) == first, 'rollback did not restore the original release')
 
 
-def sandbox(rex, builds):
+def sandbox(rex, builds, relaunch=None, display='x11'):
     require(os.uname().machine == 'x86_64', 'the live lab needs an x86-64 server fixture')
     require(not is_installed_rex(rex) and digest(rex) == SERVER_SHA256, 'need a dedicated stable 1.0.1 fixture')
     mounts = ['--ro-bind', rex, '/fixture/rex']
@@ -183,10 +183,10 @@ def sandbox(rex, builds):
                 if installed and Path(installed).exists():
                     require(not path.samefile(installed), 'refusing an installed client')
             mounts.extend(['--ro-bind', path, f'/fixture/{version}/{name}'])
-    run_sandbox(mounts)
+    run_sandbox(mounts, relaunch=relaunch, display=display)
 
 
-def run_sandbox(mounts, *, installer_only=False):
+def run_sandbox(mounts, *, installer_only=False, relaunch=None, display='x11'):
     root = scratch_root()
     prepare_private_directory(root)
     for name in ('rex', 'rex-gui', 'rex-tui'):
@@ -208,7 +208,7 @@ def run_sandbox(mounts, *, installer_only=False):
             '--setenv', 'TMPDIR', '/work', '--setenv', 'HOME', '/work', '--setenv', 'LANG', 'C.UTF-8',
             '/usr/bin/python3', '-I', '-B', '-c',
             'import sys; sys.path.insert(0,"/src/tools/lab"); import desktop_updates; '
-            f'desktop_updates.run(installer_only={installer_only!r})',
+            f'desktop_updates.run(installer_only={installer_only!r}, relaunch={relaunch!r}, display={display!r})',
         ]
         try:
             result = subprocess.run(command, timeout=300)
@@ -218,7 +218,7 @@ def run_sandbox(mounts, *, installer_only=False):
             raise SystemExit('desktop update lab failed')
 
 
-def run(*, installer_only=False):
+def run(*, installer_only=False, relaunch=None, display='x11'):
     require(socket.if_nameindex() == [(1, 'lo')] and scratch_root() == Path('/work/rex-lab'),
             'expected a private loopback-only lab')
     lab = Lab('update')
@@ -226,6 +226,9 @@ def run(*, installer_only=False):
         if installer_only:
             from tarball_updates import exercise_installer
             exercise_installer(lab)
+        elif relaunch:
+            from relaunch_updates import exercise_relaunch
+            exercise_relaunch(lab, display, relaunch)
         else:
             exercise(lab)
     finally:
@@ -235,12 +238,16 @@ def run(*, installer_only=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installer-only', action='store_true')
+    parser.add_argument('--relaunch', choices=['about', 'installer', 'failed', 'deadline', 'close', 'concurrent'])
+    parser.add_argument('--backend', choices=['x11', 'gnome'], default='x11')
     parser.add_argument('--rex', type=Path)
     parser.add_argument('--builds', type=Path)
     args = parser.parse_args()
-    if args.installer_only and not (args.rex or args.builds):
+    if args.backend != 'x11' and not args.relaunch:
+        parser.error('--backend gnome requires --relaunch')
+    if args.installer_only and not (args.rex or args.builds or args.relaunch):
         run_sandbox([], installer_only=True)
     elif not args.installer_only and args.rex and args.builds:
-        sandbox(args.rex.resolve(), args.builds.resolve())
+        sandbox(args.rex.resolve(), args.builds.resolve(), args.relaunch, args.backend)
     else:
         parser.error('use --installer-only or supply both --rex and --builds')

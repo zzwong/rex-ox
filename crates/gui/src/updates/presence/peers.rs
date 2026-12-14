@@ -5,6 +5,22 @@ use super::*;
 use std::io::Read;
 
 pub(super) fn check(data: &Path) -> Result<(), Blocked> {
+    scan(data, None)
+}
+
+pub(super) fn check_handoff(data: &Path, exclusive: &File) -> Result<(), Blocked> {
+    // exec can win the race with registration. Give a new launcher a short
+    // chance to identify itself, never assume that its version participates.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match scan(data, Some(exclusive)) {
+            Err(Blocked::Peer) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            result => return result,
+        }
+    }
+}
+
+fn scan(data: &Path, exclusive: Option<&File>) -> Result<(), Blocked> {
     let uid = rustix::process::getuid().as_raw();
     let store = data.join(".rex-ox-installer-v1");
     #[cfg(not(test))]
@@ -19,6 +35,7 @@ pub(super) fn check(data: &Path) -> Result<(), Blocked> {
             continue;
         }
         match peer(&entry.path(), uid, &store) {
+            Ok(true) if exclusive.is_some_and(|file| registered(&entry.path(), file)) => (),
             Ok(true) => return Err(Blocked::Peer),
             Ok(false) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -26,6 +43,16 @@ pub(super) fn check(data: &Path) -> Result<(), Blocked> {
         }
     }
     Ok(())
+}
+
+fn registered(process: &Path, exclusive: &File) -> bool {
+    // A PID or executable name alone cannot establish participation. Match
+    // the actual open inode, including across aliases of the install root.
+    let Ok(lock) = exclusive.metadata() else { return false };
+    let Ok(mut fds) = fs::read_dir(process.join("fd")) else { return false };
+    fds.any(|fd| {
+        fd.and_then(|fd| fs::metadata(fd.path())).is_ok_and(|m| (m.dev(), m.ino()) == (lock.dev(), lock.ino()))
+    })
 }
 
 fn peer(process: &Path, uid: u32, store: &Path) -> io::Result<bool> {

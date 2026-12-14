@@ -507,6 +507,10 @@ fn registry() -> Vec<Entry> {
             .declared_as("Toggle Full Screen")
             .shortcut("app.fullscreen"),
         row(ABOUT_REX_OX, Command::About).app().named("client.about").shortcut("client.about"),
+        row("Install Update and Relaunch", Command::InstallAndRelaunch)
+            .local_only()
+            .named("client.update.install")
+            .shortcut("client.update.install"),
         row("Rex Help", Command::Help).app().named("client.help").shortcut("client.help"),
         row(QUIT_REX_OX, Command::Quit).app().named("client.quit").shortcut("app.quit"),
     ];
@@ -1625,7 +1629,6 @@ mod tests {
         ("client.update.accept_when_idle", "updates come from the package"),
         ("client.update.check", "updates come from the package"),
         ("client.update.status", "updates come from the package"),
-        ("client.update.install", "updates come from the package"),
         ("client.update.set_automation", "updates come from the package"),
         ("client.update.set_channel", "updates come from the package"),
         ("pane.insert_photo", "macOS photo library"),
@@ -2279,6 +2282,7 @@ mod tests {
             "Close Window",
             "Enter Full Screen",
             "About Rex",
+            "Install Update and Relaunch",
             "Rex Help",
             "Quit Rex",
             "Split Pane Left",
@@ -2488,6 +2492,18 @@ mod tests {
         }
         let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, expected);
+    }
+
+    #[::core::prelude::v1::test]
+    fn install_and_relaunch_is_local_and_has_no_default_chord() {
+        let id = "client.update.install";
+        let entry = by_shortcut(id).unwrap();
+        assert_eq!(entry.name, Some(id));
+        assert_eq!(entry.scope, Scope::LocalOnly);
+        assert!(entry.row && !entry.repeats);
+        assert_eq!(shortcut_command(id), Some(Command::InstallAndRelaunch));
+        let settings = crate::settings::Settings::default();
+        assert!(crate::keybind::Keymap::new(&settings.shortcuts).hint(&Command::InstallAndRelaunch).is_none());
     }
 
     #[::core::prelude::v1::test]

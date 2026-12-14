@@ -67,6 +67,10 @@ impl RunningCopy {
         matches!(self, Self::SelectedTarball(_))
     }
 
+    pub(crate) fn can_relaunch(&self) -> bool {
+        self.needs_restart() || self.notice_method() == Some(NoticeMethod::InApp)
+    }
+
     /// The install selects another release than the one this client runs.
     pub(crate) fn needs_restart(&self) -> bool {
         matches!(self, Self::EarlierTarball(_))

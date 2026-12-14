@@ -491,6 +491,15 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn install_and_relaunch_refuses_even_a_targeted_request() {
+        let action = "client.update.install";
+        assert_eq!(
+            shown_and_check(json!({"action":action, "session_id":"s1", "args":[true]})),
+            refusal(Code::Refused, "client.update.install must be invoked in the window.")
+        );
+    }
+
+    #[::core::prelude::v1::test]
     fn quick_terminal_is_local_only_before_target_and_argument_validation() {
         let action = crate::commands::QUICK_TERMINAL_ACTION;
         assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::LocalOnly);

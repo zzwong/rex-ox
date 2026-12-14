@@ -1210,6 +1210,8 @@ class InstallTests(unittest.TestCase):
         before = self.root_snapshot()
         self.run_installer("--rollback-pair", "release.aaaaaaaa", base, tag=None, error="selected tarball changed")
         self.run_installer("--rollback-pair", selected, "release.bbbbbbbb", tag=None, error="saved tarball changed")
+        self.run_installer("--rollback-pair", selected, base, 'a' * 64, 'b' * 64, tag=None,
+                           error="rollback pair changed")
         self.assertEqual(self.root_snapshot(), before)
 
     def test_update_switches_both_clients_and_rollback_uses_no_network_tools(self):
@@ -1285,10 +1287,15 @@ class InstallTests(unittest.TestCase):
         self.publish()
         self.run_installer()
         journal = self.update_journal('Installed')
+        failed = journal.parent / 'failed-launch.json'
+        failed.write_text(json.dumps(dict(current=dict(name='release.22222222', identity='b' * 64, version='9.0.2'),
+                                          previous=dict(name='release.11111111', identity='a' * 64, version='9.0.1'))))
+        failed.chmod(0o600)
         other = journal.parent / 'keep'
         other.write_text('Lab Alpha')
         self.run_installer('--uninstall', tag=None)
         self.assertFalse(journal.exists())
+        self.assertFalse(failed.exists())
         self.assertEqual(other.read_text(), 'Lab Alpha')
         self.run_installer()
         journal.symlink_to(other)

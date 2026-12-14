@@ -279,6 +279,7 @@ fn remote_control_and_palette_cannot_request_release_metadata() {
             ("client.about", true),
             ("client.palette.toggle", true),
             ("client.update.check", false),
+            ("client.update.install", false),
             ("Check for updates", false),
             ("Check for Updates…", false),
         ]
@@ -310,6 +311,8 @@ fn remote_control_and_palette_cannot_request_release_metadata() {
             assert_eq!(reply["payload"]["call_id"], action);
             if supported {
                 assert_eq!(reply["payload"], json!({"call_id":action, "result":null}));
+            } else if action == "client.update.install" {
+                assert_eq!(reply["payload"]["error"]["code"], "refused");
             } else {
                 assert_eq!(reply["payload"]["error"]["code"], "not_supported");
             }

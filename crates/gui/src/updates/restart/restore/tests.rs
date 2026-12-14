@@ -196,6 +196,36 @@ fn replacement(data: &Path, cx: &mut App) -> File {
 }
 
 #[::core::prelude::v1::test]
+fn closing_one_restored_window_reports_unconfirmed_before_normal_quit() {
+    let mut app = TestAppContext::single();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let first = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), LOCAL, window, cx));
+    let second = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), LOCAL, window, cx));
+    let dir = tempfile::tempdir().unwrap();
+    let lock = app.update(|cx| replacement(dir.path(), cx));
+    let (supervisor, child) = UnixStream::pair().unwrap();
+    supervisor.shutdown(std::net::Shutdown::Write).unwrap();
+    app.update(|cx| ready_on(2, child, cx));
+    app.run_until_parked();
+    first.update(&mut app, |_, window, _| window.remove_window()).unwrap();
+    app.background_executor.advance_clock(Duration::from_millis(60));
+    app.run_until_parked();
+    assert_eq!(app.windows().len(), 1);
+    lock.try_lock_shared().unwrap();
+    let entrant = Presence::enter(dir.path(), None).unwrap();
+    assert_eq!(entrant.blocker(), Some(Blocked::Peer));
+    let mut fds = [PollFd::new(&supervisor, PollFlags::IN)];
+    assert_eq!(poll(&mut fds, Some(&Timespec::default())).unwrap(), 1);
+    assert!(fds[0].revents().contains(PollFlags::IN));
+    // Even if exit is already waitable, the final packet wins over EOF.
+    second.update(&mut app, |_, window, _| window.remove_window()).unwrap();
+    app.run_until_parked();
+    let mut quit = Command::new("/bin/true").spawn().unwrap();
+    assert!(quit.wait().unwrap().success());
+    assert!(matches!(observe(&mut quit, supervisor, Instant::now() + READY_LIMIT), Ok(Restarted::Unconfirmed)));
+}
+
+#[::core::prelude::v1::test]
 fn a_replacement_outliving_the_readiness_deadline_admits_another_launch_without_acknowledging() {
     let mut app = TestAppContext::single();
     let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();

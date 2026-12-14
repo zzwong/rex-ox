@@ -121,18 +121,18 @@ impl Presence {
     }
 
     pub(crate) fn enter(data: &Path, inherited: Option<&File>) -> io::Result<Self> {
-        let file = wait(ENTRY_LIMIT, || {
+        // Keep the registration visible across retries. While the supervisor
+        // owns exclusive presence, no ordinary holder can publish a window.
+        let file = match inherited {
+            Some(file) => file.try_clone()?,
+            None => directory(data)?.lock_file("presence")?,
+        };
+        wait(ENTRY_LIMIT, || {
             let (_mutex, expected) = coordinate(data)?;
-            if let Some(file) = inherited {
-                if !same_file(file, &expected)? {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                flock(file, EXCLUSIVE)?;
-                Ok(file.try_clone()?)
-            } else {
-                flock(&expected, SHARED)?;
-                Ok(expected)
+            if !same_file(&file, &expected)? {
+                return Err(io::ErrorKind::InvalidData.into());
             }
+            Ok(flock(&file, if inherited.is_some() { EXCLUSIVE } else { SHARED })?)
         })?;
         let lease = Lease { data: data.to_owned(), file, exclusive: AtomicBool::new(inherited.is_some()) };
         Ok(Self { lease: Some(Arc::new(lease)), _passive: None })
@@ -147,6 +147,19 @@ impl Presence {
         let lease = self.lease.as_ref().filter(|l| l.data == data).ok_or(Blocked::Ownership)?;
         lease.check(true)?;
         Ok(Reservation::new(lease))
+    }
+
+    pub(super) fn reclaim(data: &Path, file: &File) -> Result<(), Blocked> {
+        // The failed receiver may have downgraded its copy. Don't wait for
+        // a contender and then assume the handoff was uninterrupted.
+        let (mutex, expected) =
+            wait(Duration::from_millis(250), || coordinate(data)).map_err(|_| Blocked::Ownership)?;
+        if !same_file(file, &expected).unwrap_or(false) {
+            return Err(Blocked::Ownership);
+        }
+        flock(file, EXCLUSIVE).map_err(|_| Blocked::Peer)?;
+        drop(mutex);
+        peers::check_handoff(data, file)
     }
 
     pub(super) fn startup_reservation(&self) -> Option<Reservation> {
@@ -233,6 +246,10 @@ impl Reservation {
                 .and_then(|dir| dir.lock_file("presence"))
                 .and_then(|file| same_file(&self.lease.file, &file))
                 .unwrap_or(false)
+    }
+
+    pub(super) fn recheck(&self) -> Result<(), Blocked> {
+        peers::check(&self.lease.data)
     }
 
     pub(super) fn handoff(mut self) -> io::Result<File> {

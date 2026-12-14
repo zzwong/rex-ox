@@ -5,17 +5,22 @@ use super::{
     cache::{Cache, Candidate},
     install::{Tarball, version},
     latest,
+    restart::Commit,
     runner::{Ended, Invocation, Phase, no_vote},
     transaction::{Journal, Selection},
 };
-use std::{io, time::SystemTime};
+use std::{
+    io,
+    time::{Duration, SystemTime},
+};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(crate) struct Snapshot {
     pub version: String,
     pub ready: Option<Candidate>,
+    pub recovered: Option<String>,
 }
 
 fn superseded(offered: &str) -> bool {
@@ -27,18 +32,24 @@ fn superseded(offered: &str) -> bool {
 }
 
 pub(crate) fn inspect(tarball: &Tarball) -> io::Result<Snapshot> {
-    let journal = Journal::open(&tarball.data)?;
+    // After a background cancellation the installer shell may be reaped
+    // before its transfer helpers close their inherited journal descriptors.
+    let journal = super::presence::wait(Duration::from_millis(500), || Journal::open(&tarball.data))?;
     let selected = journal.inspect(tarball)?;
+    let recovered = journal
+        .failed()?
+        .filter(|pair| pair.previous.as_ref() == Some(&selected.current))
+        .map(|pair| pair.current.version);
     // Cache eviction must never prevent inspection or offline rollback.
     let ready = Cache::open(tarball).ok().and_then(|cache| {
         let candidate = cache.lookup(&selected).ok()??;
-        if superseded(&candidate.version) {
+        if recovered.as_ref() == Some(&candidate.version) || superseded(&candidate.version) {
             let _ = cache.clear();
             return None;
         }
         Some(candidate)
     });
-    Ok(Snapshot { version: selected.version.clone(), ready })
+    Ok(Snapshot { version: selected.version.clone(), ready, recovered })
 }
 
 fn storage(_: io::Error) -> Ended {
@@ -81,10 +92,18 @@ fn update(
     before: &Selection,
     offered: &str,
     pinned: Option<&Candidate>,
+    mut commit: Option<&mut Commit>,
     mut report: impl FnMut(Phase),
 ) -> Result<String, Ended> {
     if version(offered) <= version(&before.version) {
         return Err(changed_offer());
+    }
+    if journal
+        .failed()
+        .map_err(storage)?
+        .is_some_and(|pair| pair.version == offered && pair.previous.as_ref() == Some(&before.current))
+    {
+        return Err(Ended::Blocked(format!("Version {offered} didn't open. Wait for a newer release.")));
     }
     let cache = Cache::open(tarball).map_err(storage)?;
     let saved = cache.lookup(before).map_err(storage)?;
@@ -102,6 +121,9 @@ fn update(
         _ => prepare(tarball, journal, &cache, before, offered, &mut report, None)?,
     };
     report(Phase::Prepared);
+    if let Some(commit) = &mut commit {
+        commit.reserve(tarball)?;
+    }
     let assets = cache.assets().map_err(storage)?;
     let tag = format!("v{offered}");
     let run = Invocation {
@@ -111,15 +133,31 @@ fn update(
         locks: &[&journal.0, &cache.0],
     };
     let mut vetoed = false;
+    let mut denied = None;
     let result = run.run(|packet| {
         if superseded(offered) {
             vetoed = true;
             return Err(io::ErrorKind::InvalidData.into());
         }
         let vote = journal.vote(packet, before, &candidate)?;
+        if let Some(commit) = &mut commit {
+            let target = packet.rsplit_once(' ').ok_or(io::ErrorKind::InvalidData)?.1;
+            if let Err(reason) = commit.authorize(tarball, target) {
+                denied = Some(reason);
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            // A listing may have finished while the probes or UI were busy.
+            if superseded(offered) {
+                vetoed = true;
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
         report(Phase::Installing);
         Ok(vote)
     });
+    if let Some(reason) = denied {
+        return Err(reason);
+    }
     if vetoed {
         // A later failed or expired check can't tell us this download lost its offer.
         cache.clear().map_err(storage)?;
@@ -136,17 +174,45 @@ pub(super) fn install(
     tarball: &Tarball,
     offered: &str,
     pinned: Option<&Candidate>,
+    mut commit: Option<Commit>,
     report: impl FnMut(Phase),
 ) -> Ended {
-    change(tarball, Some(offered), |journal, before| update(tarball, journal, before, offered, pinned, report))
+    let result = change(tarball, Some(offered), |journal, before| {
+        update(tarball, journal, before, offered, pinned, commit.as_mut(), report)
+    });
+    match result {
+        Err(ended) => ended,
+        Ok(pair) => {
+            let done = installed(&pair);
+            if let Some(commit) = commit {
+                commit.switched(pair);
+            }
+            done
+        }
+    }
+}
+
+fn installed(pair: &Selection) -> Ended {
+    Ended::Done { version: Some(pair.version.clone()), unchanged: false }
 }
 
 pub(super) fn rollback(tarball: &Tarball) -> Ended {
+    rollback_pair(tarball, None).map_or_else(|ended| ended, |pair| installed(&pair))
+}
+
+pub(super) fn rollback_pair(tarball: &Tarball, expected: Option<&Selection>) -> Result<Selection, Ended> {
     change(tarball, None, |journal, before| {
         let saved = before.previous.as_ref().ok_or(Ended::Unknown)?;
+        if let Some(expected) = expected {
+            if before != expected {
+                return Err(Ended::Unknown);
+            }
+            journal.record_failure(before).map_err(|_| Ended::Unknown)?;
+            let _ = super::notice::dismiss(&before.version);
+        }
         Invocation {
             tarball,
-            flags: &["--rollback-pair", &before.name, &saved.name],
+            flags: &["--rollback-pair", &before.name, &saved.name, &before.identity, &saved.identity],
             directory: None,
             locks: &[&journal.0],
         }
@@ -158,27 +224,27 @@ fn change(
     tarball: &Tarball,
     offered: Option<&str>,
     run: impl FnOnce(&Journal, &Selection) -> Result<String, Ended>,
-) -> Ended {
-    let Ok(journal) = Journal::open(&tarball.data) else { return Ended::Unknown };
-    let Ok(before) = journal.inspect(tarball) else { return Ended::Unknown };
+) -> Result<Selection, Ended> {
+    let journal = Journal::open(&tarball.data).map_err(|_| Ended::Unknown)?;
+    let before = journal.inspect(tarball).map_err(|_| Ended::Unknown)?;
     let result = run(&journal, &before);
     // Reacquire rather than sharing a lock with a child past its deadline.
     drop(journal);
-    let Ok(journal) = Journal::open(&tarball.data) else { return Ended::Unknown };
-    let Some(now) = tarball.reread() else { return Ended::Unknown };
-    let Ok(after) = journal.inspect(&now) else { return Ended::Unknown };
+    let journal = Journal::open(&tarball.data).map_err(|_| Ended::Unknown)?;
+    let now = tarball.reread().ok_or(Ended::Unknown)?;
+    let after = journal.inspect(&now).map_err(|_| Ended::Unknown)?;
     if after.current == before.current && after.previous == before.previous {
-        return result.err().unwrap_or(Ended::Unknown);
+        return Err(result.err().unwrap_or(Ended::Unknown));
     }
     let switched = match offered {
         Some(offered) => after.version == offered && after.previous.as_ref() == Some(&before.current),
         None => Some(&after.current) == before.previous.as_ref() && after.previous.is_none(),
     };
     if !switched {
-        return Ended::Unknown;
+        return Err(Ended::Unknown);
     }
     if let Ok(cache) = Cache::open(tarball) {
         let _ = cache.clear();
     }
-    Ended::Done { version: Some(after.version.clone()), unchanged: false }
+    Ok(after)
 }

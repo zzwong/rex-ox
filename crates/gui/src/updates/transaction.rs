@@ -19,14 +19,16 @@ pub(super) fn digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Release {
     pub name: String,
     pub version: String,
     pub identity: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Selection {
     pub current: Release,
     pub previous: Option<Release>,
@@ -166,6 +168,26 @@ impl Journal {
 
     pub fn rolled_back(&self, version: &str) -> io::Result<bool> {
         Ok(self.0.read::<Record>(FILE)?.is_some_and(|r| r.phase == Phase::RolledBack && r.version == version))
+    }
+
+    pub fn installed_pair(&self, tarball: &Tarball) -> io::Result<Option<Selection>> {
+        let selected = self.inspect(tarball)?;
+        // A restart can follow a separate install. Only a reconciled proposal
+        // from this running predecessor qualifies for automatic fallback.
+        Ok(self
+            .0
+            .read::<Record>(FILE)?
+            .filter(|r| r.phase == Phase::Installed && r.target == selected.name && tarball.release == r.base.as_str())
+            .map(|_| selected))
+    }
+
+    pub fn failed(&self) -> io::Result<Option<Selection>> {
+        let pair = self.0.read::<Selection>("failed-launch.json")?;
+        Ok(pair.filter(|pair| version(&pair.version).is_some() && digest(&pair.identity)))
+    }
+
+    pub fn record_failure(&self, pair: &Selection) -> io::Result<()> {
+        self.0.save("failed-launch.json", pair)
     }
 
     pub fn vote(&self, packet: &str, before: &Selection, candidate: &Candidate) -> io::Result<String> {

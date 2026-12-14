@@ -315,6 +315,9 @@ impl Workspace {
         Some(match mode {
             Mode::Commands => {
                 let mut items = commands(&self.keys, &self.settings);
+                if !crate::updates::RunningCopy::detect().can_relaunch() {
+                    items.retain(|item| item.action != Action::Run(Command::InstallAndRelaunch));
+                }
                 let front = self.main_tab_id();
                 if front.is_some_and(|w| self.tab_flags(w).muted)
                     && let Some(row) = items.iter_mut().find(|i| i.action == Action::Run(Command::ToggleMuteTab(None)))

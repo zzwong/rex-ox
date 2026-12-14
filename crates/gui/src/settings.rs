@@ -1174,6 +1174,7 @@ const SPECS: &[Spec] = &[
             ("client.agents.setup", &[]),
             ("client.server.restart", &[]),
             ("client.about", &[]),
+            ("client.update.install", &[]),
             ("client.help", &[]),
             ("app.quit", &["Ctrl+Shift+Q"]),
         ],

@@ -129,16 +129,16 @@ take these options.
 
 Rex Ox shows a notice when a newer release is available. The notice uses
 your **Notification position**. Choose **What's new** to open the release
-notes or **Later** to hide the notice until a newer release. The notice
-does not install updates.
+notes or **Later** to hide the notice until a newer release.
 
 On a one-line tarball install, choose **Install update…** to open
 **About Rex Ox**. If the notice says the release is ready to install,
 About uses the saved download if it is still available. Otherwise About
 runs a normal update check, which may offer a newer release. If the version
 has changed, About says **The update changed** and shows both version
-numbers. Choose **Show update** to see the new offer. Only **Install
-update** in About switches versions.
+numbers. Choose **Show update** to see the new offer. Opening the notice
+does not install anything. Confirm the version in **About Rex Ox** before
+installing it.
 
 The notice leaves when About opens. It can return at the next check. It
 stays hidden while an install runs and until you restart into the selected
@@ -203,6 +203,15 @@ button at its right. Its last line names the install method. On a tarball
 install made with the one-line installer, About runs the installer for
 you. Rex Ox reads the install's bin and data directories from the
 installer's records, not from its own environment.
+
+To install and restart in one step, choose **Install Update and Relaunch**
+in the **Command Palette**. **About Rex Ox** uses a saved download or
+checks for a newer stable release. Check the version, then choose
+**Install and relaunch**. **Cancel** starts focused and leaves both
+clients unchanged. If another version is already installed, you only need
+to confirm the restart. Only a local action can request this update.
+
+To install without restarting right away:
 
 1. If About shows a downloaded version, skip to step 2. Otherwise choose
    **Check for updates**. If a newer release is out, About shows the
@@ -300,9 +309,28 @@ install's own paths before making another change. Rex Ox checks the selected cli
 rollback record before offering another change. It never repeats a switch
 because it missed the result.
 
-If the updated client exits before it confirms startup and a previous
-version is available, **Rex Ox update** can offer **Use previous version**
-and **Copy rollback command**. Only the copied command needs a network
+With **Install and relaunch**, Rex Ox checks that it can reopen your
+workspaces before switching versions. If a new blocker appears after the
+switch, open **About Rex Ox** to restart later.
+
+If the new app cannot start or exits before confirming readiness, Rex Ox
+checks the in-app install record and both releases. If they match, Rex Ox
+restores the two previous clients offline. It then tries once to reopen
+your workspace windows. The earlier clients can be installed even if their
+desktop app cannot open. If the app opens, it reports the failure and skips
+that update.
+
+If you close a window during startup or Rex Ox loses track of startup, it
+stops automatic recovery. A slow start or a later crash does not switch
+versions. Check for open windows before starting another copy. If neither
+version opens, check **Rex Ox update** and use your saved installer if a
+rollback is still available. A separate terminal update may need manual
+recovery.
+
+If you choose **Restart Rex Ox** separately and the updated client exits
+before it confirms startup, **Rex Ox update** can offer **Use previous
+version** and **Copy rollback command** when a previous release is
+available. Only the copied command needs a network
 connection. If Rex Ox cannot confirm startup, check for a running copy
 before opening another one.
 

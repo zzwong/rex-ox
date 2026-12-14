@@ -548,6 +548,10 @@ check_roots() {
         links check_selected_link
         if [ "$mode" = rollback ]; then
             literal_link "$store/$old/.previous" "$saved" || die 'The saved tarball changed. Nothing was switched.'
+            if [ -n "$expected_id" ]; then
+                [ "$(base_identity)" = "$expected_id" ] && [ "$(base=$saved base_identity)" = "$saved_id" ] ||
+                    die 'The rollback pair changed. Nothing was switched.'
+            fi
         fi
     fi
 }
@@ -1007,6 +1011,16 @@ retire_update_record() (
     file=$dir/fresh.json
     if hex_id "$1" 64 && private_record "$file" 600 && jq -es --arg identity "$1" '
         . == [{schema:1, identity:$identity}]' "$file" >/dev/null 2>&1; then
+        rm -- "$file"
+    fi
+    file=$dir/failed-launch.json
+    if private_record "$file" 600 && jq -es '
+        def release: keys == ["identity", "name", "version"] and
+            (.name | test("\\Arelease[.][a-zA-Z0-9]{8}\\z")) and
+            (.identity | test("\\A[a-f0-9]{64}\\z")) and
+            (.version | test("\\A[0-9]+[.][0-9]+[.][0-9]+\\z"));
+        length == 1 and (.[0] | keys == ["current", "previous"] and
+            (.current | release) and (.previous | release) and .current.name != .previous.name)' "$file" >/dev/null 2>&1; then
         rm -- "$file"
     fi
     file=$dir/transaction.json
@@ -1606,7 +1620,7 @@ main() {
     tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' record=''
     bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp='' unrecorded_trash=''
     legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
-    base='' saved='' receipt='' background=''
+    base='' saved='' receipt='' background='' expected_id='' saved_id=''
     case ${1:-} in
         --prepare-tarball|--apply-tarball)
             if [ "${2:-}" != --version ] || [ "${4:-}" != --base ] || ! release_name "${5:-}"; then
@@ -1631,6 +1645,11 @@ main() {
             mode=inspect kind=tar base=$2
             shift 2 ;;
         --rollback-pair)
+            if [ "$#" = 5 ]; then
+                hex_id "$4" 64 && hex_id "$5" 64 || die 'Expected both release identities.'
+                expected_id=$4 saved_id=$5
+                set -- "$1" "$2" "$3"
+            fi
             [ "$#" = 3 ] && release_name "$2" && release_name "$3" && [ "$2" != "$3" ] ||
                 die 'Expected the selected and saved release names.'
             mode=rollback kind=tar base=$2 saved=$3

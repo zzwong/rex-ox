@@ -750,7 +750,17 @@ and saved releases on descriptor 4. After an interruption, compare this
 result with the proposal. A lost exit status does not mean the switch
 failed. For an exact offline rollback, `--rollback-pair STAGED BASE` checks
 both names under the install locks before restoring the saved release.
-The ordinary `--rollback` command still works without a cache or supervisor.
+The desktop app also passes both release identities after the names. The
+installer checks them under the same locks. The ordinary `--rollback`
+command still works without a cache or supervisor.
+
+For **Install Update and Relaunch**, check that both GUI builds report
+`workspace-restore-v1`. Test a successful handoff and a failure before
+readiness with the [offline update lab](lab.md#test-a-desktop-update-offline).
+The supervisor uses the previous build's installer for one offline return.
+It saves the failed pair in `.rex-ox-update-v1/failed-launch.json`. That
+record stops another in-app install of the failed release against the same
+predecessor. It does not block a terminal install or authorize a switch.
 
 ## Renewal and rotation
 
