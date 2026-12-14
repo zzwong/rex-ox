@@ -14,6 +14,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from atspi_probe import speech_since, start_orca
 from gnome import Gnome
 from lab import Lab, _server_start, api_revision, backend, display_env, gui_start, relay_start, shot, x11_start
 from smoke import Failed, Smoke, tailscale_fixture
@@ -99,7 +100,7 @@ def tick_count(pid):
     return int(fields[11]) + int(fields[12])
 
 
-def probe(s, out, revision, baseline=False):
+def probe(s, out, revision, baseline=False, speech=None):
     # libatspi must not initialize until both bus addresses have been checked.
     import gi
     gi.require_version("Atspi", "2.0")
@@ -126,6 +127,7 @@ def probe(s, out, revision, baseline=False):
     print(f"PASS negotiated r{revision}")
     enabled_events, expanded_events, selected_events = [], [], []
     bus_name = identity(app)[0]
+    announcements = []
 
     def changed(event):
         source = event.source
@@ -134,7 +136,10 @@ def probe(s, out, revision, baseline=False):
         source_id = identity(source)
         if source_id[0] != bus_name:
             return
-        if event.type == "object:state-changed:expanded":
+        if event.type == "object:announcement":
+            if event.any_data == "Copied version info":
+                announcements.append(source_id)
+        elif event.type == "object:state-changed:expanded":
             expanded_events.append((source_id, event.detail1))
         elif event.type == "object:state-changed:selected":
             selected_events.append((source_id, event.detail1))
@@ -144,7 +149,7 @@ def probe(s, out, revision, baseline=False):
 
     context = GLib.MainContext.default()
     listener = Atspi.EventListener.new(changed)
-    subscriptions = ("object:state-changed:enabled", "object:state-changed:expanded", "object:state-changed:selected")
+    subscriptions = ("object:announcement", "object:state-changed:enabled", "object:state-changed:expanded", "object:state-changed:selected")
     for event_type in subscriptions:
         assert listener.register(event_type), event_type
 
@@ -404,8 +409,24 @@ def probe(s, out, revision, baseline=False):
     try:
         assert len(s.tab_ids()) == 1
         if not baseline:
-            marker = "LAB_TERMINAL_PRIVATE_301"
-            s.keys(f"text:printf '{marker}\\n'", "enter")
+            marker = "lab-terminal-private"
+
+            def check_notice(count):
+                s.keys(f"text:echo notice-{count}-ready", "enter")
+                s.wait_for("keyboard input in the pane", lambda: f"notice-{count}-ready" in s.cli(
+                    ["capture", "-s", s.SESSION, "-b", block, "--trim"]).splitlines())
+                drain_events()
+                assert len(announcements) == count, (count, len(announcements))
+                if speech:
+                    lines = speech_since(speech)
+                    assert sum(line.startswith("'Copied version info'") for line in lines) == count
+                    assert not any(marker in line for line in lines)
+                    print(f"PASS Orca speech output for copy confirmation {count}")
+
+            s.keys("sleep:0.6", "text: printf 'lab-terminal-%s\\n' private", "enter")
+            block = s.focused_block()
+            s.wait_for("synthetic marker in the pane", lambda: marker in s.cli(
+                ["capture", "-s", s.SESSION, "-b", block, "--trim"]))
             filter_to("copy version info")
             s.keys("enter")
             s.bounds.wait_gone("palette")
@@ -418,11 +439,13 @@ def probe(s, out, revision, baseline=False):
             time.sleep(1)
             click(dismiss)
             s.wait_for("notice dismissed", lambda: find_now("Dismiss Notice", "button") is None)
+            check_notice(1)
             filter_to("copy version info")
             s.keys("enter")
             s.bounds.wait_gone("palette")
             find("Dismiss Notice", "button")
             s.wait_for("notice expired", lambda: find_now("Dismiss Notice", "button") is None, timeout=8)
+            check_notice(2)
             s.keys("ctrl+shift+p")
             focus("")
             s.keys("esc")
@@ -546,23 +569,7 @@ def main():
             if a.orca:
                 env = lab.env(**(display_env(lab) | {"DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"],
                                                      "AT_SPI_BUS_ADDRESS": os.environ["AT_SPI_BUS_ADDRESS"]}))
-                config = lab.dir / "speech-config"
-                (config / "modules").mkdir(parents=True)
-                shutil.copyfile("/etc/speech-dispatcher/modules/espeak-ng.conf", config / "modules/espeak-ng.conf")
-                (config / "speechd.conf").write_text('AudioOutputMethod "alsa"\nAudioALSADevice "null"\n'
-                                                     'AddModule "espeak-ng" "sd_espeak-ng" "espeak-ng.conf"\n'
-                                                     'DefaultModule espeak-ng\n')
-                socket = lab.run / "speech-dispatcher/speechd.sock"
-                socket.parent.mkdir(parents=True, exist_ok=True)
-                lab.spawn("speechd", ["speech-dispatcher", "--run-single", "--socket-path", str(socket),
-                                      "--config-dir", str(config)], env)
-                s.wait_for("private speech socket", socket.is_socket)
-                env.update(SPEECHD_ADDRESS=f"unix_socket:{socket}", LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
-                def voices_ready():
-                    result = subprocess.run(["spd-say", "-L"], env=env, capture_output=True, timeout=5)
-                    return result.returncode == 0 and b"English" in result.stdout
-                s.wait_for("private speech voices", voices_ready)
-                lab.spawn("orca", ["/usr/bin/orca", "--debug-file", str(lab.dir / "logs/orca-debug")], env)
+                speech = start_orca(lab, env, s.wait_for)
             settings = {"pane_headers": "always", "developer_mode": True, "toolbar_layout": "left"}
             if a.backend == "gnome":
                 settings["sidebar_width"] = 320
@@ -581,7 +588,7 @@ def main():
             else:
                 s.place = s.display.window_place(window)
             s.wait_for("attached GUI", lambda: s.attached_session() == s.session_id())
-            status = probe(s, a.out, a.expect_revision, a.baseline)
+            status = probe(s, a.out, a.expect_revision, a.baseline, speech if a.orca else None)
         finally:
             if a.orca and a.out and (lab.dir / "logs/orca-debug").exists():
                 shutil.copyfile(lab.dir / "logs/orca-debug", a.out / "orca-debug")

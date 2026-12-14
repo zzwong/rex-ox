@@ -2275,6 +2275,14 @@ Use a fresh lab name, `--backend gnome` for Wayland, and both revision options
 for r20. `--out` saves screenshots and samples idle, query-edit and sidebar
 navigation CPU.
 
+Use `--orca` on this probe or `atspi_toolbar.py` to check Orca's speech
+log on the private bus. Run one reader at a time. The probes need Orca,
+Speech Dispatcher, `spd-say` and the eSpeak NG module. ALSA sends sound
+to the null device. The workspace probe counts one announcement and
+one speech request per **Copy Version Info** action. It checks terminal
+input after dismissal and expiry. The toolbar probe checks that Right
+names the focused tab before Enter selects it.
+
 The probe also checks the sidebar's named **Filter Tabs** entry and tab rows.
 While the entry holds keyboard focus, the highlighted result reports Selected
 and selection events follow Up and Down. After focus leaves the entry, the
