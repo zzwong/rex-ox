@@ -378,9 +378,9 @@ impl Workspace {
         let tab_shortcuts = if activity_full { Default::default() } else { self.tab_shortcut_hints(window, cx) };
         let mut groups = if activity_full { Vec::new() } else { self.sidebar_groups() };
         let multi_host = groups.len() > 1;
+        let tab_count: usize = groups.iter().map(|g| g.tree.navigable.len()).sum();
         let selected_key = if filter_focused {
-            let count = groups.iter().map(|g| g.tree.navigable.len()).sum();
-            self.sidebar_state.clamped_selection(count).and_then(|ix| {
+            self.sidebar_state.clamped_selection(tab_count).and_then(|ix| {
                 groups
                     .iter()
                     .flat_map(SidebarGroup::navigable)
@@ -403,19 +403,26 @@ impl Workspace {
         let offset_y = LIST_TOP + self.sidebar_scroll.offset().y.as_f32();
         let sidebar_shown = in_sidebar && self.sidebar_open && width > 1.0;
         let changed = sidebar_shown && !activity_full && self.sidebar_active_tab_changed();
-        // A shorter list can clamp the scroll offset and expose earlier rows.
-        // Only skip rows below the window. During a jump, GPUI reveals the
-        // active tab in prepaint, so keep another window below its new slot.
         let keep_all = window.is_a11y_active() || filter_focused || self.rename.is_some() || pane_drag || view_h == 0.0;
         let screen = frame_viewport(window).height.as_f32() * scale + row_step;
         let revealing = changed || self.sidebar_reveal_pending;
+        // GPUI can clamp the offset in prepaint if the list shrinks. Full-height
+        // tabs alone give a lower bound on the new content height. Leave a row
+        // above the viewport and keep earlier rows during jumps and folds.
+        let viewport_top = -offset_y * scale;
+        let skip_before = if revealing || !self.session_rows.is_empty() || !self.session_folds.is_empty() {
+            0.0
+        } else {
+            (viewport_top - row_step).min(tab_count as f32 * row_step - screen)
+        };
         let can_skip = |i: usize, moving: bool, y: f32, active: Option<f32>| {
             // The first slot measures the drag lane even when clipped.
             !keep_all
                 && i != 0
                 && !moving
-                && y > screen - offset_y * scale
-                && (!revealing || active.is_some_and(|top| y > top + screen))
+                && (y + row_step < skip_before
+                    // A jump can expose another window below the active tab.
+                    || (y > viewport_top + screen && (!revealing || active.is_some_and(|top| y > top + screen))))
         };
         let spacer = || div().h(px(row_h)).flex_shrink_0().into_any_element();
         let row_visible = |y: f32, height: f32| {
