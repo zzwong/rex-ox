@@ -224,6 +224,7 @@ pub(crate) struct TitleProcess {
     pub name: String,
     pub shell: bool,
     pub cwd: Option<String>,
+    pub raw_cwd: Option<String>,
 }
 
 impl TitleProcess {
@@ -240,10 +241,16 @@ impl TitleProcess {
             return None;
         }
         let cwd = |v: &Value| v["cwd"].as_str().and_then(clean_title_text);
+        let raw_cwd = foreground["cwd"]
+            .as_str()
+            .or_else(|| shell.as_ref().and_then(|(v, _)| v["cwd"].as_str()))
+            .filter(|s| s.len() <= 4096 && s.starts_with('/') && !s.chars().any(char::is_control))
+            .map(str::to_owned);
         Some(Self {
             name: clean_title_text(&process_name(&process)).or_else(|| clean_title_text(&process.name))?,
             shell: interactive_shell(&process),
             cwd: cwd(foreground).or_else(|| shell.and_then(|(shell, _)| cwd(shell))),
+            raw_cwd,
             owner: Owner { pid: process.pid, name: process.name },
         })
     }
@@ -894,6 +901,9 @@ impl Activity {
     pub(crate) fn rebase_titles(&mut self) {
         for t in self.terminals.values_mut() {
             t.titles.rebase();
+            if let Some(process) = &mut t.titles.process {
+                process.raw_cwd = None;
+            }
         }
     }
 
@@ -1084,6 +1094,9 @@ impl Activity {
             t.records.retain(|_, r| !r.inferred);
             t.live = false;
             t.titles.rebase();
+            if let Some(process) = &mut t.titles.process {
+                process.raw_cwd = None;
+            }
         }
     }
 
@@ -2216,9 +2229,13 @@ mod tests {
         a.apply_front("s", "b", &shell("/home/test/src/same-pid"), 4);
         a.load_front("s", "b", &shell("/home/test/src"), 3);
         assert_eq!(process(&a).cwd.as_deref(), Some("/home/test/src/same-pid"));
+        assert_eq!(process(&a).raw_cwd.as_deref(), Some("/home/test/src/same-pid"));
+        a.stale();
+        assert_eq!(process(&a).raw_cwd, None);
 
         a.apply_front("s", "b", &json!({"foreground": {"pid": 12, "name": "sleep"}}), 5);
         assert_eq!(process(&a).cwd, None);
+        assert_eq!(process(&a).raw_cwd, None);
         assert_eq!(a.titles("b").unwrap().home.as_deref(), Some("/home/test"));
         a.apply_front(
             "s",

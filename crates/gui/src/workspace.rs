@@ -114,6 +114,7 @@ pub(crate) use script_actions::ActionOrigin;
 mod dropped_events;
 pub(crate) mod script_questions;
 mod session_activity;
+mod session_context;
 pub use session_activity::TerminalSample;
 use session_activity::read_activity;
 mod session_switch;
@@ -296,6 +297,11 @@ pub enum Msg {
         sample: StatusSample,
     },
     TerminalSample(TerminalSample),
+    SessionContext {
+        directory: String,
+        value: Option<(String, Option<String>)>,
+    },
+    SessionContextRefresh,
     BadgeObserversChanged,
     /// Every terminal's records in a session, read after events were lost.
     SessionActivity {
@@ -596,6 +602,7 @@ pub struct Workspace {
     /// The card **Show Key Hints** raised, until the next key or click.
     pub key_hints: Option<crate::hints::KeyHints>,
     pub activity: crate::activity::Activity,
+    session_context: session_context::Cache,
     /// A finish or failure in each tab not yet looked at. Rex drops a
     /// command's records once the shell's prompt is back, so the badge
     /// can't rest on them.
@@ -1500,6 +1507,7 @@ impl Workspace {
             leader: None,
             key_hints: None,
             activity: Default::default(),
+            session_context: Default::default(),
             outcomes: HashMap::new(),
             session_outcomes: HashMap::new(),
             attention,
@@ -2191,6 +2199,15 @@ impl Workspace {
                     return;
                 }
                 self.apply_block_activity(session, block, sample);
+            }
+            Msg::SessionContext { directory, value } => {
+                if !self.finish_session_context(&directory, value) {
+                    return;
+                }
+            }
+            Msg::SessionContextRefresh => {
+                self.refresh_session_context();
+                cx.notify();
             }
             Msg::TerminalSample(sample) => {
                 let accepted = self.accepted_epoch();
