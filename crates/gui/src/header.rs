@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{prelude::*, *};
 use rex_core::{program::Program, view::Window as RexWindow};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     icons::{self, IconName},
@@ -252,18 +253,25 @@ fn fitted(text: &str, size: Pixels, c: Hsla, weight: FontWeight, max: f32, windo
     if line.width.as_f32() <= max {
         return Some(line);
     }
-    let chars = text.chars().count().max(1);
-    let per = line.width.as_f32() / chars as f32;
-    let mut keep = ((max / per) as usize).saturating_sub(1);
-    while keep > 0 {
-        let cut = format!("{}…", text.chars().take(keep).collect::<String>().trim_end());
-        let line = shape(cut, window);
+    // Measure whole prefixes. A visual glyph index need not follow the
+    // logical order of mixed-direction text or end on a grapheme boundary.
+    let cuts: Vec<_> = text.grapheme_indices(true).skip(1).map(|(i, _)| i).collect();
+    let mut best = None;
+    let mut remaining = cuts.as_slice();
+    while !remaining.is_empty() {
+        let mid = remaining.len() / 2;
+        let head = text[..remaining[mid]].trim_end();
+        let line = shape(format!("{head}…"), window);
         if line.width.as_f32() <= max {
-            return Some(line);
+            if !head.is_empty() {
+                best = Some(line);
+            }
+            remaining = &remaining[mid + 1..];
+        } else {
+            remaining = &remaining[..mid];
         }
-        keep -= 1;
     }
-    None
+    best
 }
 
 fn button_icon(btn: HeaderBtn, zoomed: bool) -> crate::icons::IconName {
@@ -514,15 +522,28 @@ pub(crate) fn gallery_icon(
         .child(canvas(|_, _, _| (), move |slot, (), window, cx| icon.paint(slot, ink, window, cx)).size_full())
 }
 
+struct TitleLine {
+    at: Point<Pixels>,
+    line: ShapedLine,
+    beside_icon: bool,
+}
+
 fn title_line(
     bar: Bounds<Pixels>,
     title: &str,
     ink: Hsla,
     max: f32,
+    reserve_icon: bool,
     window: &mut Window,
-) -> Option<(Point<Pixels>, ShapedLine)> {
-    let at = bar.origin + point(px(TITLE_START), px(0.0));
-    fitted(title, px(TITLE_SIZE), ink, FontWeight::MEDIUM, max - TITLE_TILE_WIDTH - 1.0, window).map(|line| (at, line))
+) -> Option<TitleLine> {
+    let beside = max - TITLE_TILE_WIDTH - 1.0;
+    // Keep up to three em for the name before restoring the tile. As the
+    // pane grows, the icon must never replace letters already on screen.
+    let room = if reserve_icon && max >= TITLE_MIN { beside } else { beside.max(max.min(3.0 * TITLE_SIZE)) };
+    let line = fitted(title, px(TITLE_SIZE), ink, FontWeight::MEDIUM, room, window)?;
+    let beside_icon = line.width <= px(beside);
+    let offset = if beside_icon { TITLE_START } else { TITLE_ICON_PAD };
+    Some(TitleLine { at: bar.origin + point(px(offset), px(0.0)), line, beside_icon })
 }
 
 /// The icon and title at a bar's left, in no more than `max` width.
@@ -535,21 +556,21 @@ fn paint_title(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<HeaderArtwork> {
-    if max < TITLE_MIN {
+    let label = title_line(bar, title, ink, max, matches!(icon, TitleIcon::Handle { .. }), window);
+    if let Some(TitleLine { at, line, .. }) = &label {
+        let _ = line.paint(*at, bar.size.height, TextAlign::Left, None, window, cx);
+    }
+    if max < TITLE_MIN || label.is_some_and(|l| !l.beside_icon) {
         return None;
     }
     let slot = title_icon(bar);
-    let artwork = match icon {
+    match icon {
         TitleIcon::Program(tile) if tile.colour => Some(HeaderArtwork { tile, slot, clip: window.content_mask() }),
         _ => {
             icon.paint(slot, ink, window, cx);
             None
         }
-    };
-    if let Some((at, line)) = title_line(bar, title, ink, max, window) {
-        let _ = line.paint(at, bar.size.height, TextAlign::Left, None, window, cx);
     }
-    artwork
 }
 
 struct HeaderLayout {
@@ -994,6 +1015,10 @@ impl Workspace {
         !s.settled()
     }
 
+    fn shows_drag_handle(&self, block: &str, hb: Bounds<Pixels>, hovered: bool) -> bool {
+        hovered && self.surface.pointer.is_some_and(|p| hb.contains(&p)) && self.can_drag_tiled(block)
+    }
+
     fn tiled_header_layout(&self, block: &str, hb: Bounds<Pixels>, allow: Option<Allow>) -> HeaderLayout {
         let band = self.header_action_band(hb);
         let toggle = self.sidebar_toggle_rect(block, band);
@@ -1023,7 +1048,6 @@ impl Workspace {
         contrast_bg: Option<HeaderBackdrop>,
         is_focus: bool,
         hovered: bool,
-        can_drag_tiled: bool,
         show_artwork: bool,
         now: Instant,
         moving: &mut bool,
@@ -1054,9 +1078,7 @@ impl Workspace {
         let presentation = self.block_presentation(block);
         let mut ink = header_ink(color(if is_focus { theme.text } else { theme.muted }), contrast_bg, 4.5);
         ink.a *= shown;
-        let icon = if can_drag_tiled
-            && hovered
-            && self.surface.pointer.is_some_and(|p| hb.contains(&p))
+        let icon = if self.shows_drag_handle(block, hb, hovered)
             && let Some(bounds) = drag_handle_rect(title, title_max)
         {
             let ground = contrast_bg.map(|bg| bg.with_wash(theme.text, 0.08));
@@ -1381,6 +1403,83 @@ mod tests {
         assert_eq!(pane_inset(&placement, "floated", lower, HeaderMode::Always), HEADER - 10.0);
         let below_bar = Bounds { origin: r.origin + point(px(0.0), px(200.0)), ..r };
         assert_eq!(pane_inset(&placement, "floated", below_bar, HeaderMode::Always), 0.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn compact_titles_use_the_icon_slot_without_moving_the_controls() {
+        crate::workspace::tests::with_test_workspace(
+            module_path!(),
+            "compact_titles_use_the_icon_slot_without_moving_the_controls",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |_, window, _| {
+                        for (width, controls) in [(173., TILED), (197., FLOATING)] {
+                            let hb = bar(b(10.5, 30., width, 200.));
+                            let buttons = button_rects(hb, controls);
+                            let max = title_max(hb, &buttons);
+                            let label = title_line(hb, "sleep ~", color(0), max, false, window).unwrap();
+                            assert!(!label.beside_icon);
+                            assert_eq!(label.at.x, hb.left() + px(TITLE_ICON_PAD));
+                            assert!(label.line.text.starts_with('s'));
+                            assert!(label.at.x + label.line.width < buttons[0].1.left());
+                            assert!(buttons.iter().all(|(_, b)| b.size.width == px(BTN)));
+                            assert!(title_line(hb, "sleep ~", color(0), max, true, window).is_none());
+                            assert!(drag_handle_rect(hb, max).unwrap().right() <= buttons[0].1.left());
+                        }
+                        for title in ["Tests", "Build queue", "数据更新"] {
+                            let mut shown = 0;
+                            for width in 165..=280 {
+                                let hb = bar(b(0., 0., width as f32, 100.));
+                                let max = title_max(hb, &button_rects(hb, TILED));
+                                let label = title_line(hb, title, color(0), max, false, window);
+                                let len = label.map_or(0, |l| l.line.text.trim_end_matches('…').len());
+                                assert!(len >= shown, "{title} lost text at width {width}");
+                                shown = len;
+                            }
+                            assert_eq!(shown, title.len());
+                        }
+                        let hb = bar(b(0., 0., 400., 100.));
+                        let wide = title_line(hb, "sleep ~", color(0), 200., false, window).unwrap();
+                        assert!(wide.beside_icon);
+                        assert_eq!(wide.at.x, px(TITLE_START));
+                        assert_eq!(wide.line.text.as_ref(), "sleep ~");
+                        assert!(title_line(hb, "sleep ~", color(0), 4., false, window).is_none());
+                    })
+                    .unwrap();
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn pane_titles_truncate_at_complete_graphemes() {
+        crate::workspace::tests::with_test_workspace(
+            module_path!(),
+            "pane_titles_truncate_at_complete_graphemes",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |_, window, _| {
+                        let title = "e\u{301}quipe 👩‍💻 数据 — Lab";
+                        let mut saw_shortened = false;
+                        for width in (12..180).step_by(3) {
+                            let Some(line) =
+                                fitted(title, px(TITLE_SIZE), color(0), FontWeight::MEDIUM, width as f32, window)
+                            else {
+                                continue;
+                            };
+                            assert!(line.width <= px(width as f32));
+                            if let Some(head) = line.text.strip_suffix('…') {
+                                saw_shortened = true;
+                                assert!(!head.is_empty() && title.starts_with(head));
+                                assert!(title.grapheme_indices(true).any(|(i, _)| i == head.len()));
+                            } else {
+                                assert_eq!(line.text.as_ref(), title);
+                            }
+                        }
+                        assert!(saw_shortened);
+                    })
+                    .unwrap();
+            },
+        );
     }
 
     #[::core::prelude::v1::test]

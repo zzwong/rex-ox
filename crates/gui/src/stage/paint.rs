@@ -420,7 +420,6 @@ impl Workspace {
                 contrast_bg,
                 is_focus,
                 hovered,
-                self.can_drag_tiled(block),
                 show_header_artwork,
                 now,
                 moving,
