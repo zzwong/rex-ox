@@ -10,7 +10,8 @@ use crate::{
     activity::Grouping,
     copymode::Act,
     host_picker::HostVerb,
-    palette::{Action, Group, Item, Mode},
+    icons::IconName,
+    palette::{Action, Glyph, Group, Item, Mode},
     workspace::Command,
 };
 
@@ -1319,6 +1320,39 @@ pub fn shortcut_for(cmd: &Command) -> Option<&'static str> {
     entries().iter().find(|e| e.shortcut.is_some() && e.command().as_ref() == Some(cmd)).and_then(|e| e.shortcut)
 }
 
+fn command_icon(entry: &Entry) -> IconName {
+    use Command::*;
+    match &entry.run {
+        Run::ChangeTheme | Run::ImportTheme => IconName::Palette,
+        Run::Setting => IconName::SlidersHorizontal,
+        Run::Host(_) => IconName::Globe,
+        Run::Command(command) => match command {
+            RenameSession | RenameTab | RenamePane => IconName::Pencil,
+            AddRemoteHost => IconName::Server,
+            ForwardPort => IconName::Plug,
+            NewSession | NewTab | NewWindow => IconName::SquarePlus,
+            GoToDirectory => IconName::FolderOpen,
+            OpenAnything => IconName::Search,
+            MoveTabToNewWindow | MoveTabToSession(_) => IconName::Move,
+            SplitUp | SplitDown => IconName::Rows2,
+            SplitLeft | SplitRight => IconName::Columns2,
+            Copy => IconName::Copy,
+            Paste => IconName::ClipboardPaste,
+            OpenSettings => IconName::Settings,
+            Zoom => IconName::Maximize2,
+            _ => match entry.category {
+                Some("Session") => IconName::Layers2,
+                Some("Pane") => IconName::Terminal,
+                Some("Tab" | "Window") => IconName::AppWindow,
+                Some("Find") => IconName::Search,
+                Some("View") => IconName::PanelLeft,
+                _ => IconName::Command,
+            },
+        },
+        _ => IconName::Command,
+    }
+}
+
 /// Every entry's rows in palette order, each in its entry's group, as they
 /// read with these settings.
 pub fn commands(keys: &crate::keybind::Keymap, settings: &crate::settings::Settings) -> Vec<Item> {
@@ -1351,7 +1385,10 @@ pub fn commands(keys: &crate::keybind::Keymap, settings: &crate::settings::Setti
                     vec![Item { keys, ..item(title, action) }]
                 }),
             };
-            items.into_iter().map(|i| Item { group: e.group, ..i })
+            items.into_iter().map(|i| {
+                let glyph = if i.glyph == Glyph::None { Glyph::Icon(command_icon(e)) } else { i.glyph };
+                Item { group: e.group, glyph, ..i }
+            })
         })
         .collect()
 }

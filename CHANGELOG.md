@@ -14,6 +14,7 @@ development before that launch.
 
 ### Changed
 
+- The **Command Palette** shows command icons and shortcut labels in a wider card. The palette, session switcher, tab menu and activity panel open and close sooner and follow your animation preference.
 - Both clients split large pastes into server requests faster.
 - The tarball installer starts fewer shell processes when it checks directory permissions.
 - Terminal programs redraw sooner after you resize a window in Rex Ox. During a drag, Rex Ox groups further size changes until you pause.

@@ -201,3 +201,18 @@ fn shrinking_the_window_pulls_scroll_so_the_selected_row_stays_visible() {
 
     assert_eq!(tall.keep_in_view(selected, clamped_short), first_at_tall);
 }
+
+#[::core::prelude::v1::test]
+fn the_viewport_measures_each_line_once_even_when_the_page_wraps() {
+    let calls = std::cell::Cell::new(0);
+    let layout = ListLayout {
+        len: VISIBLE * 4,
+        room: 500.0,
+        height: |i| {
+            calls.set(calls.get() + 1);
+            if i >= VISIBLE * 3 { SUB_ROW_H } else { ROW_H }
+        },
+    };
+    assert_eq!(layout.viewport_height(), 500.0);
+    assert_eq!(calls.get(), layout.len);
+}

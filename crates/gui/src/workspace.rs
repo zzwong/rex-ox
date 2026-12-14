@@ -572,7 +572,6 @@ pub struct Workspace {
     /// turns into a window move there too.
     pub sidebar_top_press: Option<Point<Pixels>>,
     pub palette: Option<crate::palette::Palette>,
-    pub palette_closed: Option<Instant>,
     /// The card as it looked when the palette closed, kept for its fade.
     pub palette_snapshot: Option<crate::palette::ClosedPalette>,
     pub palette_flash: Option<Instant>,
@@ -1470,7 +1469,6 @@ impl Workspace {
             title_press: false,
             sidebar_top_press: None,
             palette: None,
-            palette_closed: None,
             palette_snapshot: None,
             palette_flash: None,
             pending_action: None,
@@ -3275,7 +3273,6 @@ impl Workspace {
             self.leave_palette_sessions();
             self.palette = None;
         }
-        self.palette_closed = None;
         self.palette_snapshot = None;
         self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
         self.leader = None;

@@ -11,6 +11,7 @@ use crate::{
 };
 
 /// How a popover is shown: opening or open, or on its way out.
+#[derive(Clone, Copy, Debug)]
 pub struct Reveal {
     spring: Spring,
     pub closing: bool,
@@ -18,22 +19,31 @@ pub struct Reveal {
 
 impl Reveal {
     pub fn opening() -> Self {
-        let mut spring = Spring::new(0.0, Feel::Quick);
+        let mut spring = Spring::new(0.0, Feel::Span(0.13));
         spring.set(1.0);
         Self { spring, closing: false }
     }
 
     pub fn close(&mut self) {
+        if self.closing {
+            return;
+        }
         self.closing = true;
+        // A dismissal can interrupt the reveal. Start at the painted value
+        // and shorten the return trip in proportion to the distance left.
+        self.spring.set_feel(Feel::Span(0.08 * self.spring.value()));
         self.spring.set(0.0);
     }
 
-    /// Advances to `now`: 0 is gone, 1 is fully open. A spring with give can
-    /// pass 1 a little, which the card shows as a slight swell.
+    /// Advances to `now`: 0 is gone, 1 is fully open.
     pub fn step(&mut self, style: Style, now: Instant, animating: &mut bool) -> f32 {
         let v = self.spring.step(style, now);
         *animating |= !self.spring.settled();
         v
+    }
+
+    pub fn visible(&self) -> bool {
+        self.spring.value() > 0.0
     }
 
     /// Closed and finished fading.
@@ -92,22 +102,19 @@ pub fn card(theme: &Theme, open: f32) -> Div {
         .border_1()
         .border_color(theme.interface_edge(if theme.dark { alpha(0xffffff, 0.09) } else { alpha(0x000000, 0.12) }))
         .opacity(open.clamp(0.0, 1.0))
-        .shadow(vec![
-            BoxShadow {
-                color: alpha(0x000000, 0.40 * open.clamp(0.0, 1.0)),
-                offset: point(px(0.0), px(12.0)),
-                blur_radius: px(32.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: alpha(0x000000, 0.25 * open.clamp(0.0, 1.0)),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(3.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ])
+        .shadow(shadow(theme, open))
+}
+
+pub fn shadow(theme: &Theme, open: f32) -> Vec<BoxShadow> {
+    let (ambient, edge) = if theme.dark { (0.40, 0.25) } else { (0.16, 0.12) };
+    let layer = |opacity, y, blur| BoxShadow {
+        color: alpha(0x000000, opacity * open),
+        offset: point(px(0.0), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.0),
+        inset: false,
+    };
+    vec![layer(ambient, 10.0, 28.0), layer(edge, 1.0, 3.0)]
 }
 
 pub const FIELD_RADIUS: Pixels = px(8.0);
@@ -142,4 +149,47 @@ pub fn separator(theme: &Theme) -> Div {
         .items_center()
         .px(px(12.0))
         .child(div().h(px(1.0)).w_full().bg(theme.interface_edge(alpha(theme.faint, 0.35))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Instant, Reveal, Style};
+    use std::time::Duration;
+
+    #[test]
+    fn reveals_stop_requesting_frames_and_respect_motion_preferences() {
+        let now = Instant::now();
+        for (style, open_ms, close_ms) in [(Style::Off, 0, 0), (Style::Snappy, 130, 80), (Style::Natural, 169, 104)] {
+            let mut reveal = Reveal::opening();
+            let mut moving = false;
+            let start = reveal.step(style, now, &mut moving);
+            assert_eq!(moving, style != Style::Off);
+            assert!(start > 0.0);
+            let opened = now + Duration::from_millis(open_ms);
+            moving = false;
+            assert_eq!(reveal.step(style, opened, &mut moving), 1.0);
+            assert!(!moving);
+            reveal.close();
+            reveal.step(style, opened, &mut moving);
+            assert_eq!(moving, style != Style::Off);
+            moving = false;
+            assert_eq!(reveal.step(style, opened + Duration::from_millis(close_ms), &mut moving), 0.0);
+            assert!(!moving && reveal.gone());
+        }
+    }
+
+    #[test]
+    fn closing_mid_reveal_never_flashes_the_full_card() {
+        let now = Instant::now();
+        let mut reveal = Reveal::opening();
+        let mut moving = false;
+        let start = reveal.step(Style::Natural, now, &mut moving);
+        reveal.close();
+        let partial = reveal.step(Style::Natural, now, &mut moving);
+        assert!(partial < start);
+        reveal.close();
+        moving = false;
+        reveal.step(Style::Natural, now + Duration::from_millis(20), &mut moving);
+        assert!(reveal.gone() && !moving);
+    }
 }

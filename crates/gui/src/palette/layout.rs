@@ -181,6 +181,9 @@ impl<F: Fn(usize) -> f32> ListLayout<F> {
     /// Reserve the tallest page so the wheel still hits when a shorter page
     /// leaves the pointer below its painted rows.
     pub(super) fn viewport_height(&self) -> f32 {
+        // A row can stay on the page for at most VISIBLE iterations.
+        // Keep its height until it leaves to avoid a second availability check.
+        let mut heights = [0.0_f32; VISIBLE.next_power_of_two()];
         let mut first = 0;
         let (mut used, mut painted, mut tallest) = (0.0, 0.0, 0.0_f32);
         for last in 0..self.len {
@@ -188,11 +191,12 @@ impl<F: Fn(usize) -> f32> ListLayout<F> {
             used += height.max(ROW_H);
             painted += height;
             while first < last && (last - first >= VISIBLE || used > self.room) {
-                let height = (self.height)(first);
+                let height = heights[first % heights.len()];
                 used -= height.max(ROW_H);
                 painted -= height;
                 first += 1;
             }
+            heights[last % heights.len()] = height;
             tallest = tallest.max(painted);
         }
         tallest
@@ -260,7 +264,7 @@ impl<F: Fn(usize) -> f32> ListLayout<F> {
 /// The card's distance from the window's top: the design gap on a tall
 /// window, tightened so a short one keeps a workable number of rows.
 pub(super) fn card_top_for(height: f32) -> f32 {
-    (height * 0.09).clamp(8.0, TOP)
+    (height * 0.1 - 8.0).clamp(8.0, TOP)
 }
 
 /// The scrollbar thumb for a track `list_h` pixels tall: its offset from the

@@ -26,7 +26,6 @@ use crate::{
     dirs::Step,
     fuzzy::Match,
     icons::{IconName, compact, icon},
-    motion::ease_out_cubic,
     scrollbar_style,
     switcher::{Entry as PickerEntry, PickerLabels, PickerRow, PickerSurface},
     theme::{Theme, alpha, color},
@@ -34,12 +33,97 @@ use crate::{
 };
 
 /// The selection pill's inset from the card's sides.
-const INSET: f32 = 5.0;
+const INSET: f32 = 8.0;
 
-/// How long the closed card takes to fade out.
-const CLOSE_FADE: f32 = 0.12;
-/// How far the closed card drifts up as it fades.
-const CLOSE_LIFT: f32 = 6.0;
+const LIFT: f32 = 6.0;
+
+#[derive(Clone, Debug)]
+pub(super) struct Footer {
+    hints: Vec<(SharedString, &'static str)>,
+    dimmed: bool,
+}
+
+fn slide_opacity(slide: f32) -> f32 {
+    1.0 - (slide.abs() / SLIDE).min(1.0) * 0.7
+}
+
+impl super::Palette {
+    fn glyphs(&self) -> bool {
+        if self.mode == Mode::Commands {
+            return card_width(self.viewport) >= 400.0;
+        }
+        self.mode != Mode::Sessions && self.shown.iter().any(|(i, _)| self.items[*i].glyph != Glyph::None)
+    }
+
+    fn footer(&self, asks: bool, submitting: bool, query: &str) -> Option<Footer> {
+        let mut hints = if submitting { Vec::new() } else { self.footer_hints(self.availability, asks) };
+        let dimmed = empty_footer(&self.mode, &mut hints, self.lines.is_empty());
+        if self.mode == Mode::AddHost {
+            if self.host_save.action(query).is_some() {
+                hints.push(("Save".into(), "↩"));
+            } else if self.chosen().is_none() {
+                return None;
+            }
+        }
+        Some(Footer { hints, dimmed })
+    }
+
+    pub(super) fn snapshot(
+        &mut self,
+        keys: Option<String>,
+        asks: bool,
+        submitting: bool,
+        cx: &App,
+    ) -> super::ClosedPalette {
+        let rows = self.visible();
+        let selected = (self.selected < self.shown.len())
+            .then(|| self.line_of(self.selected))
+            .and_then(|line| line.checked_sub(self.first))
+            .filter(|&i| i < rows);
+        self.reveal.close();
+        let query = self.query(cx);
+        let mut snapshot = super::ClosedPalette {
+            footer: self.footer(asks, submitting, &query),
+            query,
+            placeholder: self.placeholder.clone(),
+            section: self.section(),
+            chip: self.chip(),
+            lines: Vec::with_capacity(rows),
+            new_session_keys: keys,
+            list_height: self.list_layout().viewport_height(),
+            list_message: self.list_message(cx),
+            glyphs: self.glyphs(),
+            reveal: self.reveal,
+            slide: self.slide.value(),
+            empty_text: self.empty_text(cx),
+            selected,
+            width: card_width(self.viewport),
+            top: card_top_for(self.viewport.height.as_f32()),
+        };
+        // Only the painted rows survive dismissal. Move their contents so
+        // closing never clones the actions or their arguments.
+        for line in self.lines.iter().skip(self.first).take(rows) {
+            let take = |item: &mut Item| Box::new(std::mem::replace(item, Item::new("", Action::Back)));
+            snapshot.lines.push(match *line {
+                Line::Heading(title) => ClosedLine::Heading(title.to_owned()),
+                Line::Row(n) => {
+                    let (i, m) = &self.shown[n];
+                    let item = take(&mut self.step.items[*i]);
+                    let reason = self.availability.why(&item.action);
+                    ClosedLine::Row(item, m.clone(), reason, false)
+                }
+                Line::Picker(i) => ClosedLine::Picker(self.sessions.entries[i].clone()),
+                Line::DisabledHost(i) => ClosedLine::Row(
+                    take(&mut self.step.items[i]),
+                    Match { score: 0, positions: Vec::new() },
+                    None,
+                    true,
+                ),
+            });
+        }
+        snapshot
+    }
+}
 
 impl Workspace {
     /// Draws the palette, sized to fit `viewport` down to the smallest window.
@@ -52,6 +136,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.palette.is_some() {
+            self.palette_snapshot = None;
             return self.palette_card(theme, now, animating, viewport, cx);
         }
         self.palette_fade(theme, now, animating, cx)
@@ -64,54 +149,32 @@ impl Workspace {
         animating: &mut bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.motion == crate::motion::Style::Off {
-            self.palette_closed = None;
+        self.palette_snapshot.as_ref()?;
+        let mut look = crate::anything::Look::of(self, now);
+        look.show_artwork = false;
+        let snapshot = self.palette_snapshot.as_mut()?;
+        let open = snapshot.reveal.step(self.motion, now, animating);
+        if snapshot.reveal.gone() {
             self.palette_snapshot = None;
             return None;
         }
-        let age = now.duration_since(self.palette_closed?);
-        if age.as_secs_f32() >= CLOSE_FADE {
-            self.palette_closed = None;
-            self.palette_snapshot = None;
-            return None;
-        }
-        let snapshot = self.palette_snapshot.as_ref()?;
-        *animating = true;
-        let t = ease_out_cubic(age.as_secs_f32() / CLOSE_FADE);
         let rows: Vec<AnyElement> = snapshot
             .lines
             .iter()
             .enumerate()
             .map(|(i, line)| {
                 let selected = snapshot.selected == Some(i);
-                let (title, height) = match line {
-                    ClosedLine::Heading(title) => return section(title.clone().into(), theme).into_any_element(),
-                    ClosedLine::Row(title, height) => (title, *height),
-                    ClosedLine::Picker(entry) => {
-                        return palette_picker_row(
-                            entry,
-                            selected,
-                            None,
-                            snapshot.new_session_keys.as_deref(),
-                            None,
-                            theme,
-                            cx,
-                        );
+                match line {
+                    ClosedLine::Heading(title) => section(title.clone().into(), theme).into_any_element(),
+                    ClosedLine::Row(item, m, reason, disabled) => {
+                        row(item, m, selected, snapshot.glyphs || *disabled, theme, &look, *reason)
+                            .when(*disabled, |d| d.opacity(0.55))
+                            .into_any_element()
                     }
-                };
-                div()
-                    .h(px(height))
-                    .mx(px(INSET))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(selected, |d| d.bg(color(theme.accent)).text_color(theme.on_accent()))
-                    .when(!selected, |d| d.text_color(color(theme.text)))
-                    .truncate()
-                    .child(title.clone())
-                    .into_any_element()
+                    ClosedLine::Picker(entry) => {
+                        palette_picker_row(entry, selected, None, snapshot.new_session_keys.as_deref(), None, theme, cx)
+                    }
+                }
             })
             .collect();
         let empty = snapshot.lines.is_empty();
@@ -134,12 +197,15 @@ impl Workspace {
                     .child(header_text),
             );
         let body = div()
+            .relative()
+            .left(px(snapshot.slide))
+            .opacity(slide_opacity(snapshot.slide))
             .pt(px(FIELD_GAP))
             .pb(px(LIST_PAD))
             .children(snapshot.section.clone().map(|s| section(s, theme)))
             .child(div().h(px(snapshot.list_height)).children(rows))
             .children(snapshot.list_message.clone().map(|text| host_message(text, false, theme)))
-            .when(empty && snapshot.list_message.is_none(), |d| d.child(empty_row("", theme)));
+            .when(empty && snapshot.list_message.is_none(), |d| d.child(empty_row(snapshot.empty_text, theme)));
         Some(
             div()
                 .absolute()
@@ -149,17 +215,17 @@ impl Workspace {
                 .child(
                     div()
                         .absolute()
-                        .top(px(snapshot.top - CLOSE_LIFT * t))
+                        .top(px(snapshot.top - LIFT * (1.0 - open)))
                         .left_0()
                         .right_0()
                         .flex()
                         .justify_center()
-                        .opacity(1.0 - t)
+                        .opacity(open)
                         .child(
                             card(theme, snapshot.width)
                                 .child(div().p(px(CARD_PAD)).pb_0().child(field))
                                 .child(body)
-                                .when(snapshot.show_footer, |d| d.child(footer(&[], snapshot.lines.is_empty(), theme))),
+                                .children(snapshot.footer.as_ref().map(|f| footer(&f.hints, f.dimmed, theme))),
                         ),
                 )
                 .into_any_element(),
@@ -192,13 +258,12 @@ impl Workspace {
         let (visible, max_first) = (layout.visible(p.first), layout.max_first());
         let list_viewport_h = layout.viewport_height();
         let top = card_top_for(viewport.height.as_f32());
-        let since = now.duration_since(p.opened).as_secs_f32();
-        let enter = if style == crate::motion::Style::Off { 1.0 } else { ease_out_cubic(since / 0.22) };
+        let enter = p.reveal.step(style, now, animating);
         let first = p.first;
         let slide = p.slide.step(style, now);
-        let body_opacity = 1.0 - (slide.abs() / SLIDE).min(1.0) * 0.7;
+        let body_opacity = slide_opacity(slide);
         look.show_artwork = enter >= 1.0 && body_opacity >= 1.0;
-        *animating |= enter < 1.0 || !p.slide.settled() || flash.is_some_and(|f| f < 0.2);
+        *animating |= !p.slide.settled() || flash.is_some_and(|f| f < 0.2);
 
         let commands = p.mode == Mode::Commands;
         let sessions = p.mode == Mode::Sessions;
@@ -225,7 +290,7 @@ impl Workspace {
         let transfer_summary = transfer_detail.as_ref().map(|(lines, note)| transfer_summary(lines, note));
         let mut transfer_announcement = None;
         let question_picks = p.prompt.as_ref().is_some_and(|a| a.prompt.kind != prompt::Kind::Input);
-        let glyphs = p.mode != Mode::Sessions && p.shown.iter().any(|(i, _)| p.items[*i].glyph != Glyph::None);
+        let glyphs = p.glyphs();
         let new_session_keys = sessions.then(|| self.keys.hint(&Command::NewSession)).flatten();
         let mut status_moving = false;
         let query = p.input.read(cx).value();
@@ -379,15 +444,10 @@ impl Workspace {
         }
         let thumb_opacity = p.thumb.step(now, style == crate::motion::Style::Off, animating, cx);
         let card_w = card_width(viewport);
-        let mut hints = if submitting { Vec::new() } else { p.footer_hints(availability, close_session_asks) };
-        let dim_footer = empty_footer(&p.mode, &mut hints, empty);
-        if p.mode == Mode::AddHost && p.host_save.action(&p.query(cx)).is_some() {
-            hints.push(("Save".into(), "↩"));
-        }
-        let show_footer = p.mode != Mode::AddHost || p.chosen().is_some() || p.host_save.action(&p.query(cx)).is_some();
+        let foot = p.footer(close_session_asks, submitting, &query);
         let browsing = p.browse.is_some();
         let startup_command = matches!(p.mode, Mode::Setting(crate::setting_actions::STARTUP_COMMAND_ACTION));
-        let has_text = !p.query(cx).is_empty();
+        let has_text = !query.is_empty();
         let radius = px(8.0);
         let field_label = if transfer_browser { p.section() } else { dialog_title.clone() };
         let field = div()
@@ -551,7 +611,7 @@ impl Workspace {
                     div()
                         .id("palette")
                         .absolute()
-                        .top(px(top - 10.0 * (1.0 - enter)))
+                        .top(px(top - LIFT * (1.0 - enter)))
                         .left_0()
                         .right_0()
                         .flex()
@@ -592,8 +652,8 @@ impl Workspace {
                                 }))
                                 .child(div().p(px(CARD_PAD)).pb_0().child(field))
                                 .child(body)
-                                .when(show_footer, |d| {
-                                    let footer = footer(&hints, dim_footer, theme);
+                                .when_some(foot, |d, foot| {
+                                    let footer = footer(&foot.hints, foot.dimmed, theme);
                                     // Keep keyboard focus in the field, but announce the painted row
                                     // whose action the key hints describe.
                                     match transfer_announcement {
@@ -688,13 +748,7 @@ fn card(theme: &Theme, width: f32) -> Div {
         .bg(color(theme.raised))
         .border_1()
         .border_color(theme.interface_edge(alpha(theme.text, if theme.dark { 0.12 } else { 0.16 })))
-        .shadow(vec![BoxShadow {
-            color: alpha(0x000000, 0.22),
-            offset: point(px(0.0), px(4.0)),
-            blur_radius: px(12.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .shadow(crate::popover::shadow(theme, 1.0))
 }
 
 fn section(title: SharedString, theme: &Theme) -> impl IntoElement {
@@ -726,7 +780,7 @@ fn footer(hints: &[(SharedString, &'static str)], dimmed: bool, theme: &Theme) -
         .gap(px(14.0))
         .text_size(px(11.0))
         .children(hints.iter().map(|(label, key)| {
-            div().flex().items_center().gap(px(6.0)).text_color(color(theme.faint)).child(label.clone()).child(
+            div().flex().items_center().gap(px(6.0)).text_color(color(theme.muted)).child(label.clone()).child(
                 div()
                     .h(px(16.0))
                     .px(px(4.0))
@@ -734,7 +788,8 @@ fn footer(hints: &[(SharedString, &'static str)], dimmed: bool, theme: &Theme) -
                     .items_center()
                     .rounded(px(4.0))
                     .border_1()
-                    .border_color(theme.interface_edge(alpha(theme.faint, 0.9)))
+                    .bg(alpha(theme.text, 0.05))
+                    .border_color(theme.interface_edge(alpha(theme.text, 0.18)))
                     .text_size(px(10.0))
                     .text_color(color(theme.muted))
                     .child(*key),
@@ -835,7 +890,7 @@ fn row(
             .min_w_0()
             .gap(px(1.0))
             .child(title)
-            .child(div().text_size(px(11.0)).text_color(soft(theme.faint, 0.85)).truncate().child(sub.to_owned()))
+            .child(div().text_size(px(11.0)).text_color(soft(theme.muted, 0.85)).truncate().child(sub.to_owned()))
             .into_any_element(),
     };
     div()
@@ -854,7 +909,7 @@ fn row(
                 let plain_ink = if lit { ink } else { color(theme.muted) };
                 d.child(crate::anything::lead(p, plain_ink, theme, look))
             }
-            None => d.child(glyph(item.glyph, lit, theme)),
+            None => d.child(glyph(item.glyph, accented, theme)),
         })
         .children(item.theme_swatch.map(|colors| {
             let mut dots = div().flex().items_center();
@@ -877,8 +932,12 @@ fn row(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(12.0))
-                .text_color(soft(theme.muted, 0.8))
+                .text_size(px(11.0))
+                .rounded(px(5.0))
+                .px(px(5.0))
+                .py(px(1.0))
+                .bg(if accented { Hsla { a: 0.10, ..ink } } else { alpha(theme.text, 0.065) })
+                .text_color(soft(theme.muted, 1.0))
                 .child(k.to_owned())
         }))
         .when(item.current, |d| d.child(compact(IconName::Check).text_color(soft(theme.text, 1.0))))
