@@ -94,7 +94,7 @@ fn a_racing_launch_waits_for_the_successor_but_a_different_store_does_not() {
     drop(file);
     socket.set_read_timeout(Some(Duration::from_millis(150))).unwrap();
     assert_eq!(socket.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-    successor.ready();
+    drop(successor.startup_reservation().unwrap());
     assert!(child.wait().unwrap().success());
     receive(&mut socket);
 }
@@ -117,6 +117,55 @@ fn a_launch_rechecks_the_running_image_after_registration() {
     assert!(result.is_err());
     let lease = Presence::enter(&copy.data, None).unwrap();
     assert!(lease.reserve(&copy.data).is_ok());
+}
+
+#[test]
+fn abandoned_preflight_retries_downgrade_after_entry_contention() {
+    let dir = tempfile::tempdir().unwrap();
+    let presence = Presence::enter(dir.path(), None).unwrap();
+    let reservation = presence.reserve(dir.path()).unwrap();
+    let (mutex, probe) = coordinate(dir.path()).unwrap();
+    drop(reservation);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(probe.try_lock_shared().is_err());
+    drop(mutex);
+    wait(Duration::from_secs(3), || Ok(flock(&probe, SHARED)?)).unwrap();
+    assert_eq!(presence.blocker(), Some(Blocked::Peer));
+    drop(probe);
+    assert!(presence.reserve(dir.path()).is_ok());
+}
+
+#[test]
+fn denied_entry_still_waits_for_an_active_reservation_and_keeps_a_passive_claim() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let mut copy = crate::updates::fixture_tarball(true, false).tarball().unwrap().clone();
+    copy.data = data.to_owned();
+    let owner = Presence::enter(data, None).unwrap();
+    let file = owner.reserve(data).unwrap().handoff().unwrap();
+    drop(owner);
+    let entry = data.join(".rex-ox-update-v1/entry.lock");
+    let presence = data.join(".rex-ox-update-v1/presence.lock");
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::set_permissions(&presence, fs::Permissions::from_mode(0o400)).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let launch = std::thread::spawn(move || {
+        let result = Presence::register_with(None, || RunningCopy::SelectedTarball(copy.clone()));
+        tx.send(result).unwrap();
+    });
+    assert!(matches!(rx.recv_timeout(Duration::from_millis(200)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+    drop(file);
+    let passive = rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+    launch.join().unwrap();
+    for lock in [entry, presence] {
+        fs::set_permissions(lock, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(passive.blocker(), Some(Blocked::Ownership));
+    let other = Presence::enter(data, None).unwrap();
+    assert_eq!(other.blocker(), Some(Blocked::Peer));
+    drop(passive);
+    assert!(other.reserve(data).is_ok());
 }
 
 #[test]

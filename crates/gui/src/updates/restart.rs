@@ -398,9 +398,7 @@ fn observe(child: &mut Child, mut pipe: impl Read + std::os::fd::AsFd, limit: Du
 }
 
 pub(crate) fn ready(expected: usize, cx: &mut App) {
-    let presence = cx.global::<Presence>().clone();
-    restore::when_ready(expected, cx, move || {
-        presence.ready();
+    restore::when_ready(expected, cx, || {
         let mut stdout = io::stdout().lock();
         let _ = stdout.write_all(READY).and_then(|_| stdout.flush());
     });

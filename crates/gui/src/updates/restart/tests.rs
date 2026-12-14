@@ -65,7 +65,7 @@ fn reservation_survives_both_handoffs_and_stops_at_unrelated_exec() {
     let successor = Presence::enter(&request.data, Some(&file)).unwrap();
     drop(file);
     assert_eq!(shared(), Err(rustix::io::Errno::WOULDBLOCK));
-    successor.ready();
+    drop(successor.startup_reservation().unwrap());
     shared().unwrap();
     let exclusive = || flock(&lock, FlockOperation::NonBlockingLockExclusive);
     assert!(exclusive().is_err());

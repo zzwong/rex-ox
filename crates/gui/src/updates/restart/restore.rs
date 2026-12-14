@@ -147,7 +147,13 @@ pub(crate) fn child_targets() -> anyhow::Result<(Vec<Target>, Option<File>)> {
 }
 
 pub(crate) fn when_ready(expected: usize, cx: &mut App, ready: impl FnOnce() + 'static) {
-    watch_windows(expected, cx, window_state::mapped, ready);
+    // The watcher owns the reservation, not the acknowledgement. Dropping
+    // its callback on timeout, disconnect or window loss also ends exclusivity.
+    let reservation = cx.try_global::<Presence>().and_then(Presence::startup_reservation);
+    watch_windows(expected, cx, window_state::mapped, move || {
+        drop(reservation);
+        ready();
+    });
 }
 
 // A covered window can stop receiving frame callbacks altogether. Revisit all
