@@ -7,10 +7,12 @@ updates:
     cooldown:
       default-days: 7
     # rex-gui uses GPUI's versions to avoid a second portal client, SVG
-    # parser, font stack, file watcher or X11 client. These move when GPUI's
-    # versions do.
+    # renderer and parser, font stack, file watcher or X11 client. These
+    # move when GPUI's versions do.
     ignore:
       - dependency-name: ashpd
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: resvg
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: usvg
         update-types: [version-update:semver-major, version-update:semver-minor]
