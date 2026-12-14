@@ -1,4 +1,4 @@
-//! `-e`, `--dir` and `--title`: a new window on a new session on This
+//! `-e`, `--dir`, `--title` and `--app-id`: a new window on a new session on This
 //! Computer, which is how desktops use Rex Ox as their default terminal.
 
 use std::{
@@ -14,6 +14,7 @@ pub struct Request {
     pub command: Option<Vec<String>>,
     pub dir: Option<String>,
     pub title: Option<String>,
+    pub app_id: Option<String>,
 }
 
 // The command can carry secrets, so it never reaches a log or Copy Debug Info.
@@ -29,7 +30,7 @@ impl fmt::Debug for Request {
 
 impl Request {
     pub fn is_requested(&self) -> bool {
-        self.command.is_some() || self.dir.is_some() || self.title.is_some()
+        self.command.is_some() || self.dir.is_some() || self.title.is_some() || self.app_id.is_some()
     }
 
     /// The option an error names, never the command itself.
@@ -38,6 +39,8 @@ impl Request {
             "-e"
         } else if self.dir.is_some() {
             "--dir"
+        } else if self.app_id.is_some() {
+            "--app-id"
         } else {
             "--title"
         }
@@ -46,7 +49,7 @@ impl Request {
     /// Resolves the folder against `working_dir` and checks that the terminal
     /// can enter it before any window or session opens.
     pub fn shell(self, working_dir: impl FnOnce() -> std::io::Result<PathBuf>) -> Result<Shell> {
-        let Self { command, dir, title } = self;
+        let Self { command, dir, title, app_id } = self;
         let cwd = match (dir, &command) {
             (Some(dir), _) => Some(existing_folder(&absolute(Path::new(&dir), working_dir)?, "--dir")?),
             (None, Some(_)) => {
@@ -56,7 +59,7 @@ impl Request {
             (None, None) => None,
         };
         let label = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty());
-        Ok(Shell { command, cwd, label, launched: true })
+        Ok(Shell { command, cwd, label, app_id, launched: true })
     }
 }
 
@@ -87,6 +90,7 @@ pub struct Shell {
     pub command: Option<Vec<String>>,
     pub cwd: Option<String>,
     pub label: Option<String>,
+    pub app_id: Option<String>,
     /// Asked for on the command line, even when every value turned out
     /// empty, such as a blank `--title`.
     pub launched: bool,

@@ -966,7 +966,12 @@ pub fn open_workspace(
         Opening::Restart(target) => Some(target.geometry),
         _ => None,
     };
-    let (options, launch) = ordinary_options(cx, restart);
+    let (mut options, launch) = ordinary_options(cx, restart);
+    if let Opening::NewSession(shell) = &opening
+        && let Some(id) = &shell.app_id
+    {
+        options.app_id = Some(id.clone());
+    }
     open_window(rt, local_server, server, opening, started_via_cli_server, options, Some((launch, publication)), cx)?;
     Ok(())
 }

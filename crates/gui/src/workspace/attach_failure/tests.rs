@@ -1210,7 +1210,12 @@ fn a_launch_sends_its_command_folder_and_title_with_the_first_terminal() {
     let cases = [
         // -e replaces Startup command and starts in the folder it was given.
         (
-            Shell { command: Some(command.clone()), cwd: Some("/lab/alpha".into()), label: None, launched: true },
+            Shell {
+                command: Some(command.clone()),
+                cwd: Some("/lab/alpha".into()),
+                launched: true,
+                ..Shell::default()
+            },
             Some(json!(command)),
             Some("/lab/alpha"),
             None,
