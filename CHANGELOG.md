@@ -17,6 +17,7 @@ development before that launch.
 
 ### Changed
 
+- On one-line tarball installs, **Install update** in **About Rex Ox** checks and installs the version you chose. You can reuse a completed download offline and check which version is installed after an interruption.
 - When all tabs and panes share one window, ordinary output in hidden tabs no longer redraws the selected tab. Terminal title changes still update the tab bar.
 - The sidebar spends less time preparing tab icons and status marks when several sessions are open.
 - The tab bar redraws faster in sessions with many tabs.

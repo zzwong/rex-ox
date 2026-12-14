@@ -197,12 +197,12 @@ installer's records, not from its own environment.
    recorded age and the time spent waiting. If GitHub gives a supported
    retry time, About says when to check again. If Rex Ox cannot save the
    deadline, other copies and later launches cannot rely on it.
-2. Choose **Install update**. Rex Ox runs the copy of `install.sh` built
-   into it with `--update` for this install. About shows "Downloading
-   version", then "Installing version". The installer checks the release
-   as it does in a terminal and switches only as its last step. It checks
-   the release's signature when `cosign` is installed. When it wasn't
-   checked, the card's last line says "Signature not checked".
+2. Choose **Install update**. Rex Ox downloads the version you chose, even
+   if another release comes out. About shows progress as Rex Ox downloads,
+   checks and installs that version. The bundled installer needs Python 3.
+   It checks the archive against the release's SHA-256 checksum and
+   manifest. This checks integrity, not who published the release. It
+   repeats the checks offline before switching both clients.
 3. Choose **Later** to keep working, or **Restart Rex Ox** to open the
    confirmation. Then choose **Restart now** or **Cancel**. Your sessions
    and a running `rex-tui` stay open.
@@ -232,27 +232,37 @@ The desktop controls placement and focus. Local selections and scroll
 positions do not carry over.
 
 When the installer has recorded the release it replaced, About also offers
-**Use previous version**. It runs `install.sh --rollback` from the copy
-built into Rex Ox, which works offline. If Rex Ox is running the newer
-version, restart it to use the earlier one.
+**Use previous version**. The bundled installer switches back offline.
+You can also [use a saved installer](releasing.md#update-or-roll-back-a-one-line-install)
+without opening Rex Ox. If Rex Ox is running the newer version, restart it
+to use the earlier one. Rollback does not restore settings.
 
 The install belongs to the app, not to the window. While another Rex Ox
 window is open, you can close **About Rex Ox** during an install and reopen
 it to see the progress. If **About Rex Ox** is the only window, closing it
-quits Rex Ox, and About says so. The install keeps running after Rex Ox
-quits. Rex Ox runs one install at a time.
+quits Rex Ox. This can interrupt the update. An installer that already has
+permission to switch can finish after Rex Ox quits.
+
+If a download finished before an interruption, reopen **About Rex Ox**.
+When it offers the saved version, you can choose **Install update**
+without a network connection. Rex Ox keeps at most one ready download
+in your private cache for up to seven days. Clearing the cache does not
+remove the previous installed version.
 
 If the install ends while About is closed, a notification in the workspace
 says that the version is installed or was already installed, that the
 update didn't start or didn't finish, or that Rex Ox couldn't tell whether
 it finished. Open **About Rex Ox** to see which version is installed.
 
-When an install fails, About shows the installer's reason. Nothing is
-switched, and you can check again. About also shows the update command and
+If the installer refuses the update, About shows the reason when available.
+You can check again. About also shows the update command and
 offers **Copy update command**. The command runs the installer from the
 project site in a terminal, which also covers a later release that the
-built-in installer refuses. If About cannot tell whether the install
-finished, it asks you to reopen the window, which reads the install again.
+built-in installer refuses. That command checks for the latest version.
+If About cannot confirm the installed version, wait for the installer to
+finish and reopen the window. Rex Ox checks the selected clients and the
+rollback record before offering another change. It never repeats a switch
+because it missed the result.
 
 If the updated client exits before it confirms startup and a previous
 version is available, **Rex Ox update** can offer **Use previous version**

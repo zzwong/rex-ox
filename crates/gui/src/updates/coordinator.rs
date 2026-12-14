@@ -1,0 +1,159 @@
+//! Blocking half of the app writer. Only an explicit request can get here
+//! from inspection to preparation, and only this job can vote on its stage.
+
+use super::{
+    cache::{Cache, Candidate},
+    install::{Tarball, version},
+    latest,
+    runner::{Ended, Invocation, Phase, no_vote},
+    transaction::{Journal, Selection},
+};
+use std::{io, time::SystemTime};
+
+pub(crate) struct Snapshot {
+    pub version: String,
+    pub ready: Option<Candidate>,
+}
+
+fn superseded(offered: &str) -> bool {
+    let now = latest::millis(SystemTime::now());
+    crate::last_session::state_dir()
+        .and_then(|dir| latest::validated(&dir, now).ok())
+        .and_then(|(state, _)| state.shared(now, latest::INTERVAL, None))
+        .is_some_and(|(reply, _)| reply.is_ok_and(|release| release.version != offered))
+}
+
+pub(crate) fn inspect(tarball: &Tarball) -> io::Result<Snapshot> {
+    let journal = Journal::open(&tarball.data)?;
+    let selected = journal.inspect(tarball)?;
+    // Cache eviction must never prevent inspection or offline rollback.
+    let ready = Cache::open(tarball).ok().and_then(|cache| {
+        let candidate = cache.lookup(&selected).ok()??;
+        if superseded(&candidate.version) {
+            let _ = cache.clear();
+            return None;
+        }
+        Some(candidate)
+    });
+    Ok(Snapshot { version: selected.version.clone(), ready })
+}
+
+fn storage(_: io::Error) -> Ended {
+    Ended::Refused(Some("Couldn't use the private update cache. Check free space and permissions.".into()))
+}
+
+fn prepare(
+    tarball: &Tarball,
+    journal: &Journal,
+    cache: &Cache,
+    before: &Selection,
+    offered: &str,
+    report: &mut dyn FnMut(Phase),
+) -> Result<Candidate, Ended> {
+    let incoming = cache.incoming().map_err(storage)?;
+    let tag = format!("v{offered}");
+    let run = Invocation {
+        tarball,
+        flags: &["--prepare-tarball", "--version", &tag, "--base", &before.name],
+        directory: Some(&incoming.0),
+        locks: &[&journal.0, &cache.0],
+    };
+    let packet = run.download(report)?;
+    let candidate = Candidate::from_packet(&packet, offered, before).map_err(storage)?;
+    cache.publish(&candidate).map_err(storage)?;
+    Ok(candidate)
+}
+
+fn update(
+    tarball: &Tarball,
+    journal: &Journal,
+    before: &Selection,
+    offered: &str,
+    pinned: Option<&Candidate>,
+    mut report: impl FnMut(Phase),
+) -> Result<String, Ended> {
+    if version(offered) <= version(&before.version) || superseded(offered) {
+        return Err(Ended::Refused(Some("The offer changed. Check for updates again.".into())));
+    }
+    let cache = Cache::open(tarball).map_err(storage)?;
+    let candidate = match cache.lookup(before).map_err(storage)? {
+        Some(c) if c.version == offered && pinned.is_none_or(|expected| *expected == c) => c,
+        _ if pinned.is_some() => {
+            return Err(Ended::Refused(Some("The saved download changed. Check for updates again.".into())));
+        }
+        _ => prepare(tarball, journal, &cache, before, offered, &mut report)?,
+    };
+    report(Phase::Prepared);
+    let assets = cache.assets().map_err(storage)?;
+    let tag = format!("v{offered}");
+    let run = Invocation {
+        tarball,
+        flags: &["--apply-tarball", "--version", &tag, "--base", &before.name, "--receipt", &candidate.receipt],
+        directory: Some(&assets.0),
+        locks: &[&journal.0, &cache.0],
+    };
+    let result = run.run(|packet| {
+        if superseded(offered) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let vote = journal.vote(packet, before, &candidate)?;
+        report(Phase::Installing);
+        Ok(vote)
+    });
+    if matches!(result, Err(Ended::Refused(_))) {
+        // A failed recheck must not trap a manual retry on damaged bytes.
+        let _ = cache.clear();
+    }
+    result
+}
+
+pub(super) fn install(
+    tarball: &Tarball,
+    offered: &str,
+    pinned: Option<&Candidate>,
+    report: impl FnMut(Phase),
+) -> Ended {
+    change(tarball, Some(offered), |journal, before| update(tarball, journal, before, offered, pinned, report))
+}
+
+pub(super) fn rollback(tarball: &Tarball) -> Ended {
+    change(tarball, None, |journal, before| {
+        let saved = before.previous.as_ref().ok_or(Ended::Unknown)?;
+        Invocation {
+            tarball,
+            flags: &["--rollback-pair", &before.name, &saved.name],
+            directory: None,
+            locks: &[&journal.0],
+        }
+        .run(no_vote)
+    })
+}
+
+fn change(
+    tarball: &Tarball,
+    offered: Option<&str>,
+    run: impl FnOnce(&Journal, &Selection) -> Result<String, Ended>,
+) -> Ended {
+    let Ok(journal) = Journal::open(&tarball.data) else { return Ended::Unknown };
+    let Ok(before) = journal.inspect(tarball) else { return Ended::Unknown };
+    let result = run(&journal, &before);
+    // Reacquire rather than sharing a lock with a child past its deadline.
+    drop(journal);
+    let Ok(journal) = Journal::open(&tarball.data) else { return Ended::Unknown };
+    let Some(now) = tarball.reread() else { return Ended::Unknown };
+    let Ok(after) = journal.inspect(&now) else { return Ended::Unknown };
+    if after.current == before.current && after.previous == before.previous {
+        return result.err().unwrap_or(Ended::Unknown);
+    }
+    let switched = match offered {
+        Some(offered) => after.version == offered && after.previous.as_ref() == Some(&before.current),
+        None => Some(&after.current) == before.previous.as_ref() && after.previous.is_none(),
+    };
+    if !switched {
+        return Ended::Unknown;
+    }
+    if let Ok(cache) = Cache::open(tarball) {
+        let _ = cache.clear();
+    }
+    Ended::Done { version: Some(after.version.clone()), unchanged: false }
+}

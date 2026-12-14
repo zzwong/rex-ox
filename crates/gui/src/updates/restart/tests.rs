@@ -102,7 +102,7 @@ fn use_previous_rolls_back_only_while_the_install_still_has_a_previous_release()
         assert_eq!(result, Err(line));
         assert_eq!(asked, Some((request.bin.clone(), request.data.clone())), "the request's own roots");
     }
-    let done = || Ended::Done { version: Some("1.2.0".into()), unchanged: false, unsigned: false };
+    let done = || Ended::Done { version: Some("1.2.0".into()), unchanged: false };
     assert_eq!(use_previous(&request, None, |_| done()), Ok(()));
     let opened = store.join("release.a1B2c3D4/bin/opened");
     let deadline = Instant::now() + Duration::from_secs(3);

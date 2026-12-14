@@ -13,7 +13,12 @@ from update_feed import CURL_FLAGS, LATEST, REPO, WRITE_OUT, Feed
 
 # Stop the installer itself, not a subprocess whose failure would run the EXIT trap.
 FAULT = '''#!/bin/sh
-if [ "$1" = -xzf ] && [ "$FAULT" = extract ]; then
+if [ "${0##*/}" = rm ] && [ "$FAULT" = prune ] && [ "$1" = -rf ]; then
+    case $3 in
+        "$XDG_DATA_HOME"/.rex-ox-installer-v1/release.*) ;;
+        *) exec /usr/bin/rm "$@" ;;
+    esac
+elif [ "$1" = -xzf ] && [ "$FAULT" = extract ]; then
     /usr/bin/tar "$@" || exit 1
 elif [ "$1" = -Tf ] && [ "$4" = "$XDG_DATA_HOME/.rex-ox-installer-v1/current" ]; then
     case $FAULT in
@@ -72,7 +77,7 @@ def exercise_installer(lab):
         require(latest.decode() == f'302 {REPO}/releases/tag/v{INTERRUPTED}', 'latest did not advance')
         print(json.dumps(dict(latest=INTERRUPTED, prepared=UPDATE, requests=feed.requests)), flush=True)
     (tools / 'curl').unlink()
-    for tool in ('tar', 'mv'):
+    for tool in ('tar', 'mv', 'rm'):
         path = tools / tool
         path.unlink()
         path.write_text(FAULT)
@@ -90,9 +95,14 @@ def exercise_installer(lab):
     require(selected(env, UPDATE, base) == target, 'post-rename fault lost the switch')
     install(env, '--rollback')
     require(selected(env, BASE) == base and not (store / target).exists(), 'offline rollback failed')
+    # Leave an unselected release so the next switch has something to prune.
+    worker(env, entry, base, receipt, 'before')
+    target = worker(env, entry, base, receipt, 'prune')
+    require(selected(env, UPDATE, base) == target, 'prune interruption lost the pinned release')
+    install(env, '--rollback')
     target = worker(env, entry, base, receipt)
     require(selected(env, UPDATE, base) == target, 'wrong pinned release')
     require(not list(store.glob('.switch.*')), 'abandoned switch not cleaned up')
     install(env, '--uninstall')
     require(not store.exists() and not (lab.home / '.local/bin/rex-gui').is_symlink(), 'offline uninstall failed')
-    print(json.dumps(dict(stage_cleanup=True, before=BASE, after=UPDATE, rollback=BASE, offline_uninstall=True)))
+    print(json.dumps(dict(stage_cleanup=True, before=BASE, after=UPDATE, prune=UPDATE, rollback=BASE, offline_uninstall=True)))

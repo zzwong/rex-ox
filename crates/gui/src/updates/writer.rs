@@ -12,8 +12,9 @@ use futures::{
 use gpui_kit::{prelude::*, *};
 
 use super::{
+    Candidate, coordinator,
     install::{self, RunningCopy, Tarball},
-    runner::{self, Ended, Phase, Request},
+    runner::{Ended, Phase, Request},
 };
 
 type Delivery = Box<dyn FnOnce(Ended, RunningCopy) + Send>;
@@ -60,9 +61,6 @@ pub(crate) struct Finished {
     pub(crate) command: Option<String>,
     /// The job didn't do what it was asked, or can't tell whether it did.
     pub(crate) failed: bool,
-    /// The installer switched to a release without checking its signature,
-    /// because `cosign` was not on the `PATH`.
-    pub(crate) unsigned: bool,
 }
 
 impl Running {
@@ -83,10 +81,13 @@ impl Running {
 }
 
 fn install_line(offered: &str, phase: &Phase) -> String {
-    // The installer resolves the latest release itself, so its own line wins.
     match phase {
-        Phase::Downloading(version) => format!("Downloading version {}…", version.as_deref().unwrap_or(offered)),
-        Phase::Installing(version) => format!("Installing version {}…", version.as_deref().unwrap_or(offered)),
+        Phase::Downloading => format!("Downloading version {offered}…"),
+        Phase::Received(bytes) => {
+            format!("Downloading version {offered}… {:.1} MiB received.", *bytes as f64 / 1_048_576.0)
+        }
+        Phase::Prepared => format!("Checking the saved download for version {offered}…"),
+        Phase::Installing => format!("Installing version {offered}…"),
     }
 }
 
@@ -158,18 +159,20 @@ impl Writer {
         self.selected.as_ref().filter(|(release, _)| *release == tarball.selected).map(|(_, version)| version.as_str())
     }
 
-    /// Updates the tarball install to the latest release; `offered` is the
-    /// version About showed. `Err` is the line to show when nothing started.
+    /// A saved offer must not silently fall back to a fresh download.
     pub(crate) fn install(
         &mut self,
         copy: Arc<RunningCopy>,
         offered: String,
+        pinned: Option<Candidate>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         let (progress, records) = mpsc::unbounded();
-        let work = Work::Install { offered, phase: Phase::Downloading(None) };
+        let phase = if pinned.is_some() { Phase::Prepared } else { Phase::Downloading };
+        let work = Work::Install { offered: offered.clone(), phase };
         self.start(copy, Request::Update, work, Some(records), cx, move |tarball, deliver| {
-            let ended = runner::run(Request::Update, &tarball, |phase| drop(progress.unbounded_send(phase)));
+            let ended =
+                coordinator::install(&tarball, &offered, pinned.as_ref(), |phase| drop(progress.unbounded_send(phase)));
             deliver(ended, RunningCopy::detect());
         })
     }
@@ -177,7 +180,7 @@ impl Writer {
     /// Switches back to the release before the selected one, offline.
     pub(crate) fn roll_back(&mut self, copy: Arc<RunningCopy>, cx: &mut Context<Self>) -> Result<(), &'static str> {
         self.start(copy, Request::Rollback, Work::Rollback, None, cx, move |tarball, deliver| {
-            let ended = runner::run(Request::Rollback, &tarball, |_| ());
+            let ended = coordinator::rollback(&tarball);
             deliver(ended, RunningCopy::detect());
         })
     }
@@ -211,15 +214,17 @@ impl Writer {
         receive: oneshot::Receiver<(Ended, RunningCopy)>,
         cx: &mut Context<Self>,
     ) {
+        self.serial += 1;
+        let generation = self.serial;
         let result = cx.spawn(async move |this, cx| {
             // A writer that panicked may already have started the script.
             let (ended, copy) = receive.await.unwrap_or_else(|_| (Ended::Unknown, RunningCopy::detect()));
-            let _ = this.update(cx, |writer, cx| writer.finish(request, ended, copy, cx));
+            let _ = this.update(cx, |writer, cx| writer.finish(generation, request, ended, copy, cx));
         });
         let progress = records.map(|mut records| {
             cx.spawn(async move |this, cx| {
                 while let Some(phase) = records.next().await {
-                    if this.update(cx, |writer, cx| writer.report(phase, cx)).is_err() {
+                    if this.update(cx, |writer, cx| writer.report(generation, phase, cx)).is_err() {
                         return;
                     }
                 }
@@ -232,21 +237,26 @@ impl Writer {
         cx.notify();
     }
 
-    fn report(&mut self, next: Phase, cx: &mut Context<Self>) {
-        if let Some(Running { work: Work::Install { phase, .. }, .. }) = &mut self.running {
+    fn report(&mut self, generation: u64, next: Phase, cx: &mut Context<Self>) {
+        if generation == self.serial
+            && let Some(Running { work: Work::Install { phase, .. }, .. }) = &mut self.running
+            && next > *phase
+        {
             *phase = next;
             cx.notify();
         }
     }
 
-    fn finish(&mut self, request: Request, ended: Ended, copy: RunningCopy, cx: &mut Context<Self>) {
+    fn finish(&mut self, generation: u64, request: Request, ended: Ended, copy: RunningCopy, cx: &mut Context<Self>) {
+        if generation != self.serial {
+            return;
+        }
         let Some(job) = self.running.take() else { return };
         if let (Ended::Done { version: Some(version), .. }, Some(tarball)) = (&ended, copy.tarball()) {
             self.selected = Some((tarball.selected.clone(), version.clone()));
         }
         let (message, refresh_required) = result_line(request, &ended, &copy);
         let failed = matches!(ended, Ended::Refused(_) | Ended::Unstarted | Ended::Unknown);
-        let unsigned = matches!(ended, Ended::Done { unchanged: false, unsigned: true, .. });
         // A later release can change what the installer expects. The current
         // installer from the project site may still take the update.
         let command = matches!((request, &ended), (Request::Update, Ended::Refused(_)))
@@ -262,16 +272,8 @@ impl Writer {
             }
         }
         cx.refresh_windows();
-        self.serial += 1;
-        self.finished = Some(Finished {
-            serial: self.serial,
-            copy: Arc::new(copy),
-            message,
-            refresh_required,
-            command,
-            failed,
-            unsigned,
-        });
+        self.finished =
+            Some(Finished { serial: self.serial, copy: Arc::new(copy), message, refresh_required, command, failed });
         cx.notify();
     }
 }
@@ -287,8 +289,8 @@ fn result_line(request: Request, ended: &Ended, after: &RunningCopy) -> (String,
         }
         (Request::Update, Ended::Done { .. }) if restart => String::new(),
         (Request::Rollback, Ended::Done { version: Some(_), .. }) if restart => String::new(),
+        (_, Ended::Done { version: Some(version), .. }) => format!("Version {version} is installed."),
         (Request::Rollback, Ended::Done { .. }) => "The earlier version is installed.".into(),
-        (Request::Update, Ended::Done { version: Some(version), .. }) => format!("Version {version} is installed."),
         (Request::Update, Ended::Done { .. }) => "The update is installed.".into(),
         (Request::Update, Ended::Refused(reason)) => format!(
             "The update didn't finish. {} You can run the update command in a terminal instead.",

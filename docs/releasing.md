@@ -675,10 +675,11 @@ new release or keep publishing the compatible format.
 
 ### Supervised tarball updates
 
-The bundled installer can prepare a stable tarball without switching the
-install. **About Rex Ox** still uses `--tarball --update`. The following
-requests are internal. They require an intact one-line install, the same
-bin and data roots and the exact `release.XXXXXXXX` name from `current`.
+**Install update** in **About Rex Ox** pins the offered stable version.
+The bundled installer checks SHA-256 and applies the saved download
+offline. Unlike the public installer, this path does not check signatures.
+These internal requests require an intact one-line install, the same bin
+and data roots and the exact `release.XXXXXXXX` name from `current`.
 They do not adopt or repair an install.
 
 Use a private directory owned by the caller (mode `0700`) outside the
@@ -708,11 +709,18 @@ usual installer dependencies.
    rechecks the selection and replaces `current` in one rename. Both
    clients and the desktop files follow that selector.
 
-After an interruption, inspect `current` and `.previous` before deciding
-what happened. A lost exit status does not mean the switch failed. For an
-exact offline rollback, `--rollback-pair STAGED BASE` checks both names
-under the install locks before restoring the saved release. The ordinary
-`--rollback` command still works without a cache or supervisor.
+Rex Ox publishes complete downloads under `rex-gui/updates-v1` in the
+user's cache. Before sending permission it saves the proposal in
+`.rex-ox-update-v1/transaction.json` beside the release store. Neither
+record authorizes a retry.
+
+`--inspect-tarball BASE` checks `current`, `.previous`, payload hashes and
+both client versions under the installer locks. It reports the selected
+and saved releases on descriptor 4. After an interruption, compare this
+result with the proposal. A lost exit status does not mean the switch
+failed. For an exact offline rollback, `--rollback-pair STAGED BASE` checks
+both names under the install locks before restoring the saved release.
+The ordinary `--rollback` command still works without a cache or supervisor.
 
 ## Renewal and rotation
 

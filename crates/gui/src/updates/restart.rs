@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     install::{Tarball, installer_command},
-    runner::{self, Ended},
+    runner::Ended,
 };
 
 mod restore;
@@ -271,11 +271,9 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
         Tarball::at(&request.data).filter(|tarball| failure == Failure::NotOpened && request.matches(tarball));
     let command =
         selected.as_ref().filter(|tarball| tarball.previous).map(|tarball| installer_command(tarball, "--rollback"));
-    let previous = command.as_ref().map(|_| -> Rollback {
-        Box::new(move || {
-            use_previous(&request, update, |tarball| runner::run(runner::Request::Rollback, tarball, |_| ()))
-        })
-    });
+    let previous = command
+        .as_ref()
+        .map(|_| -> Rollback { Box::new(move || use_previous(&request, update, super::coordinator::rollback)) });
     recovery_window(failure.line(), command, previous);
     Ok(())
 }

@@ -10,7 +10,7 @@ impl Writer {
     pub(crate) fn hold_install(&mut self, offered: &str, copy: Arc<RunningCopy>, cx: &mut Context<Self>) -> Held {
         let (progress, records) = mpsc::unbounded();
         let (finish, receive) = oneshot::channel();
-        let work = Work::Install { offered: offered.into(), phase: Phase::Downloading(None) };
+        let work = Work::Install { offered: offered.into(), phase: Phase::Downloading };
         self.begin(copy, Request::Update, work, Some(records), receive, cx);
         Held { progress, finish }
     }
@@ -33,24 +33,23 @@ pub(crate) fn settle(app: &mut TestAppContext, writer: &Entity<Writer>) {
 }
 
 #[::core::prelude::v1::test]
-fn the_installer_line_names_the_version_it_reports() {
-    assert_eq!(install_line("1.3.1", &Phase::Downloading(None)), "Downloading version 1.3.1…");
-    // A release published after the check is what the installer fetches.
-    assert_eq!(install_line("1.3.1", &Phase::Installing(Some("1.3.2".into()))), "Installing version 1.3.2…");
+fn the_installer_line_names_the_version_the_user_accepted() {
+    assert_eq!(install_line("1.3.1", &Phase::Downloading), "Downloading version 1.3.1…");
+    assert_eq!(install_line("1.3.1", &Phase::Received(1_572_864)), "Downloading version 1.3.1… 1.5 MiB received.");
+    assert_eq!(install_line("1.3.1", &Phase::Installing), "Installing version 1.3.1…");
 }
 
 #[::core::prelude::v1::test]
 fn each_ending_says_what_changed() {
     let selected = crate::updates::fixture_tarball(true, false);
     let earlier = crate::updates::fixture_tarball(false, true);
-    let done = |version: &str, unchanged, unsigned| Ended::Done { version: Some(version.into()), unchanged, unsigned };
+    let done = |version: &str, unchanged| Ended::Done { version: Some(version.into()), unchanged };
     let cases = [
-        (Request::Update, done("1.3.1", false, false), &earlier, "", false),
-        (Request::Update, done("1.3.1", false, true), &earlier, "", false),
-        (Request::Update, done("1.3.1", false, false), &selected, "Version 1.3.1 is installed.", false),
-        (Request::Update, done("1.3.0", true, true), &selected, "Version 1.3.0 is already installed.", false),
-        (Request::Rollback, done("1.2.0", false, false), &earlier, "", false),
-        (Request::Rollback, done("1.2.0", false, false), &selected, "The earlier version is installed.", false),
+        (Request::Update, done("1.3.1", false), &earlier, "", false),
+        (Request::Update, done("1.3.1", false), &selected, "Version 1.3.1 is installed.", false),
+        (Request::Update, done("1.3.0", true), &selected, "Version 1.3.0 is already installed.", false),
+        (Request::Rollback, done("1.2.0", false), &earlier, "", false),
+        (Request::Rollback, done("1.2.0", false), &selected, "Version 1.2.0 is installed.", false),
         (
             Request::Update,
             Ended::Refused(Some("Not enough disk space.".into())),
@@ -80,27 +79,25 @@ fn each_ending_says_what_changed() {
 
 #[::core::prelude::v1::test]
 fn an_install_that_ends_unattended_tells_a_workspace() {
-    let done = |unchanged| Ended::Done { version: Some("1.3.1".into()), unchanged, unsigned: false };
+    let done = |unchanged| Ended::Done { version: Some("1.3.1".into()), unchanged };
     assert_eq!(unattended_line(&done(false)), "Version 1.3.1 is installed. Open About Rex Ox to restart.");
     assert_eq!(unattended_line(&done(true)), "Version 1.3.1 is already installed.");
     assert_eq!(unattended_line(&Ended::Refused(None)), "The update didn't finish. Open About Rex Ox for details.");
 }
 
 #[::core::prelude::v1::test]
-fn an_unchecked_signature_is_flagged_beside_the_line() {
+fn a_lost_worker_cannot_finish_or_advance_the_next_job() {
     let mut app = TestAppContext::single();
     let writer = app.update(writer);
-    for (unchanged, flagged) in [(false, true), (true, false)] {
-        let copy = Arc::new(crate::updates::fixture_tarball(true, false));
-        let held = writer.update(&mut app, |writer, cx| writer.hold_install("1.3.1", copy, cx));
-        let done = Ended::Done { version: Some("1.3.1".into()), unchanged, unsigned: true };
-        held.finish.send((done, crate::updates::fixture_tarball(!flagged, true))).unwrap();
-        settle(&mut app, &writer);
-        writer.read_with(&app, |writer, _| {
-            let finished = writer.finished().unwrap();
-            assert_eq!(finished.unsigned, flagged, "unchanged: {unchanged}");
-            assert!(!finished.message.contains("cosign"), "{}", finished.message);
-            assert!(!finished.failed);
-        });
-    }
+    let copy = Arc::new(crate::updates::fixture_tarball(true, false));
+    let first = writer.update(&mut app, |writer, cx| writer.hold_install("1.3.1", copy.clone(), cx));
+    drop(first);
+    settle(&mut app, &writer);
+    writer.update(&mut app, |writer, cx| {
+        assert!(writer.finished().unwrap().refresh_required);
+        let _second = writer.hold_install("1.3.2", copy.clone(), cx);
+        writer.report(1, Phase::Installing, cx);
+        writer.finish(1, Request::Update, Ended::Unknown, (*copy).clone(), cx);
+        assert_eq!(writer.running().unwrap().message(), "Downloading version 1.3.2…");
+    });
 }

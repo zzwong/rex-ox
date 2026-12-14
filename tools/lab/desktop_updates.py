@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'tools/lab'), str(ROOT / 'scripts')]
@@ -122,27 +121,20 @@ def manual_update(lab, feed, tools, assets):
         x, y = display.window_place(workspace)
         dx, dy = bounds.wait_for('update-notice-install', timeout=60).center
         feed.finish()
-        # About rechecks the listing before enabling its primary action.
-        feed.expect(UPDATE, {}, listing=True)
+        # About shares the notice's recent listing. No installer request
+        # (including a second lookup of latest) is expected before consent.
         display.run([f'move:{x+dx},{y+dy}', 'click'])
         about = display.wait_for_window('About Rex Ox', pid)
         display.activate(about)
-        require(feed.listed.wait(10), 'About did not check the listing')
-        # Give the window a frame to enable its primary action. An installer
-        # request before this keystroke must fail, even for the right tag.
-        time.sleep(0.5)
+        bounds.wait_for('about-install-update', timeout=20)
         feed.finish()
         display.run(['tab'])
-        feed.expect(UPDATE, assets, latest=True, hold=True)
+        feed.expect(UPDATE, assets, hold=True)
         display.run(['enter'])
         require(feed.held.wait(15), 'About did not request the tagged archive')
         selected(lab.env(PATH=tools), BASE)
         feed.release.set()
-        current = lab.dir / 'data/.rex-ox-installer-v1/current'
-        deadline = time.monotonic() + 60
-        while not (current / '.previous').is_symlink() or list(lab.dir.glob('rex-ox-install.*')):
-            require(time.monotonic() < deadline, 'installer did not finish')
-            time.sleep(0.1)
+        bounds.wait_for('about-previous-version', timeout=90)
     feed.finish()
     lab.stop('gui')
 
