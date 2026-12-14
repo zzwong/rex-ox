@@ -534,6 +534,7 @@ impl UndoableClose {
         let notices = replies.clone();
         let session_id = session.to_owned();
         let implicit_end = self.implicit_end.clone();
+        let lease = crate::attachments::close_lease(&self.payload);
         let submit = move || {
             if let Some(payload) = destroy_payload
                 && let Some(answer) = implicit_end.submit(|| {
@@ -559,7 +560,7 @@ impl UndoableClose {
             attach.release_idle(session).await;
             return Ok(false);
         };
-        let result = attach.finish_close(method, session, answer.await).await;
+        let result = attach.finish_close(method, session, lease, answer.await).await;
         if method == "session.destroy" && result.is_err() {
             let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned() });
         }

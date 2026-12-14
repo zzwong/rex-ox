@@ -173,6 +173,16 @@ async fn respond(peer: &mut TestPeer, call: &Value, payload: Value) {
 }
 
 async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target: CloseTarget, change: PeerChange) {
+    exercise_close(revision, policy, target, change, false).await;
+}
+
+async fn exercise_close(
+    revision: u64,
+    policy: LastTabClosing,
+    target: CloseTarget,
+    change: PeerChange,
+    extended: bool,
+) {
     use rex_core::{control::Control, session::close};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -186,6 +196,7 @@ async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target:
     let (addressed, payload) = target.request();
     let mut policy_permit = ImplicitEnd::new(policy);
     let close = UndoableClose::new(addressed, payload.clone(), connection, policy_permit.clone());
+    let close = if extended { close.with_extended_undo() } else { close };
     let mut worker = tokio::spawn({
         let leases = leases.clone();
         async move { close.run(&replies, &leases).await }
@@ -253,7 +264,7 @@ async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target:
                 if revision < 33 {
                     expected["undoable"] = json!(true);
                 } else {
-                    expected["undoable_for_secs"] = json!(60);
+                    expected["undoable_for_secs"] = json!(if extended { 600 } else { 60 });
                 }
                 assert_eq!(call["payload"], expected);
                 live.original = false;
@@ -336,6 +347,15 @@ async fn close_across_peer_change(revision: u64, policy: LastTabClosing, target:
 }
 
 #[tokio::test]
+async fn extended_hold_follows_the_last_tab_into_both_close_paths() {
+    for revision in [31, 32, 33, 41] {
+        for policy in [LastTabClosing::KeepSession, LastTabClosing::CloseSession] {
+            exercise_close(revision, policy, CloseTarget::Tab, PeerChange::None, true).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn keep_session_preserves_late_peer_work_that_close_session_can_remove() {
     for revision in [20, 31, 32, 33, 39, 40, 41] {
         for change in [PeerChange::LateTab, PeerChange::LateDetachedPane] {
@@ -407,7 +427,9 @@ async fn enabling_keep_session_revokes_cleanup_waiting_for_the_undo_hold() {
     let wait = Duration::from_secs(2);
     let arm = async {
         let mut tx = leases.begin(connection).await.unwrap();
-        tx.finish_close("session.close_window", SESSION, Ok(json!({"revision":5}))).await.unwrap();
+        tx.finish_close("session.close_window", SESSION, Duration::from_secs(61), Ok(json!({"revision":5})))
+            .await
+            .unwrap();
         tx.cleanup_after_hold(SESSION, super::EmptyCleanup::new(6, replies, permit.clone())).await;
     };
     let standby = async {
