@@ -1275,7 +1275,11 @@ impl Workspace {
 
     fn activate_sidebar_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_switcher(window, cx);
-        self.close_activity(window, cx);
+        if self.activity_sidebar {
+            self.sidebar_activity.expanded = false;
+        } else {
+            self.close_activity(window, cx);
+        }
         if self.surface.find.is_some() {
             self.close_find(window, cx);
         }

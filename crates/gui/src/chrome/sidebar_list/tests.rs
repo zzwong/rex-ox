@@ -74,6 +74,20 @@ fn active_tab_reveals_once_using_the_laid_out_sidebar_rows() {
                 viewport.bottom() - row(47).bottom(),
                 "reveal exactly the hidden bottom edge"
             );
+            let toggle = |cx: &mut App| {
+                workspace.update(cx, |ws, window, cx| ws.toggle_activity(window, cx)).unwrap();
+                draw(cx, None);
+                draw(cx, None);
+            };
+            toggle(cx);
+            assert!(scroll.bounds().size.height < viewport.size.height);
+            assert_eq!(row(47).bottom() + scroll.offset().y, scroll.bounds().bottom());
+            toggle(cx);
+            scroll.set_offset(point(px(0.), clipped));
+            draw(cx, None);
+            toggle(cx);
+            assert_eq!(scroll.offset().y, clipped, "opening Activity must respect a manual scroll");
+            toggle(cx);
             workspace.update(cx, |ws, _, _| ws.sidebar_state.collapse("fixture")).unwrap();
             draw(cx, Some(view(0, 6)));
             assert!(workspace.read(cx).unwrap().sidebar_state.is_collapsed("fixture"));
@@ -151,7 +165,10 @@ fn active_tab_reveals_once_using_the_laid_out_sidebar_rows() {
                                 ws.sidebar_state.collapse("fixture");
                             }
                             "filter" => ws.sidebar_state.set_filter_query("Tab 47".into()),
-                            "activity" => ws.activity_sidebar = true,
+                            "activity" => {
+                                ws.activity_sidebar = true;
+                                ws.sidebar_activity.expanded = true;
+                            }
                             _ => unreachable!(),
                         })
                         .unwrap();

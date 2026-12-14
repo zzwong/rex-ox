@@ -1,7 +1,9 @@
 //! The Activity list: every program that has said what it's doing, in every
 //! session on this host. The eye opens it as a popover under itself in the
-//! Above and Below layouts, and in the sidebar's place in the Left and Right
-//! ones.
+//! Above and Below layouts, and in the sidebar in the Left and Right ones.
+
+mod sidebar;
+pub(crate) use sidebar::SidebarActivity;
 
 use std::{
     collections::HashMap,
@@ -200,7 +202,7 @@ impl Scale {
         self.len(DETAIL_H)
     }
 
-    fn row(self, line: &Line, grouping: Grouping) -> Pixels {
+    pub(crate) fn row(self, line: &Line, grouping: Grouping) -> Pixels {
         self.len(ROW_H + extra(line.record.state, grouping, line.message().as_deref()))
     }
 }
@@ -310,7 +312,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Activity list in the sidebar's place, for the layouts that have one.
+    /// Side layouts keep the session tree and Activity independently scrollable.
     fn open_sidebar_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_switcher(window, cx);
         self.close_tab_menu(cx);
@@ -319,7 +321,9 @@ impl Workspace {
         }
         self.reveal_sidebar(window, cx);
         self.activity_panel = None;
+        self.sidebar_activity.splitting = !self.activity_sidebar && !self.sidebar_activity.expanded;
         self.activity_sidebar = true;
+        self.sidebar_activity.reveal();
         self.activity_focus.focus(window, cx);
         cx.notify();
     }
@@ -589,19 +593,23 @@ impl Workspace {
         cx.stop_propagation();
     }
 
-    /// Esc swaps the sidebar's list back for its sessions.
     pub(crate) fn sidebar_activity_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if let Some(cmd) = activity_shortcut(k, keys::current_physical(), &self.keys, false) {
-            self.close_activity(window, cx);
             self.command_in(cmd, window, cx);
             cx.stop_propagation();
             return;
         }
-        if k.key == "escape" {
-            self.close_activity(window, cx);
-            cx.stop_propagation();
+        match k.key.as_str() {
+            "escape" => self.close_activity(window, cx),
+            "enter" if k.modifiers.control => self.toggle_activity_height(window, cx),
+            "enter" if k.modifiers == Modifiers::default() => self.accept_sidebar_activity(window, cx),
+            "up" | "down" if k.modifiers == Modifiers::default() => {
+                self.move_sidebar_activity(if k.key == "down" { 1 } else { -1 }, cx);
+            }
+            _ => return,
         }
+        cx.stop_propagation();
     }
 
     pub fn activity_move(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -687,6 +695,12 @@ impl Workspace {
         let row_id = SharedString::from(format!("activity-row:{session}:{block}:{}", line.id));
         let row = div()
             .id(row_id.clone())
+            .when(keep_open, |d| {
+                d.role(Role::ListBoxOption)
+                    .aria_label(format!("{} · {}", title, r.state.heading()))
+                    .aria_selected(lit)
+                    .when(lit, |d| d.aria_active_descendant())
+            })
             .h(scale.row(line, grouping))
             .px(px(ROW_PAD_X))
             .flex()
@@ -846,7 +860,7 @@ impl Workspace {
                 }
                 ws.dismiss_card();
                 if keep_open {
-                    ws.activity_focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                 } else {
                     ws.close_activity(window, cx);
                 }
@@ -1135,6 +1149,80 @@ mod tests {
         let records =
             (0..count).map(|i| json!({"id": format!("lab-build-{i:02}"), "state": "working"})).collect::<Vec<_>>();
         ws.activity.load("lab-alpha", "b1", &json!({"records": records}));
+    }
+
+    #[::core::prelude::v1::test]
+    fn sidebar_activity_keeps_its_program_when_reports_reorder() {
+        let name = "sidebar_activity_keeps_its_program_when_reports_reorder";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(760.0), px(564.0)));
+            let press = |cx: &mut VisualTestContext, key: &'static str| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                });
+            };
+            for layout in [ToolbarLayout::Left, ToolbarLayout::Right] {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.motion = crate::motion::Style::Off;
+                        ws.settings.toolbar_layout = layout;
+                        show_test_session(ws, "lab-alpha");
+                        show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
+                        load_programs(ws, 16);
+                        ws.sidebar_state.set_filter_query("Lab".into());
+                        ws.open_sidebar_activity(window, cx);
+                    })
+                    .unwrap();
+                press(cx, "up");
+                let target = workspace
+                    .update(cx, |ws, window, cx| {
+                        assert!(ws.activity_focus.is_focused(window));
+                        let list = &ws.sidebar_activity.scroll;
+                        assert!(list.bounds().size.height > px(100.0));
+                        assert!(ws.sidebar_scroll.bounds().bottom() <= list.bounds().top());
+                        assert!(list.offset().y < px(0.0));
+                        let last = ws.flat_lines(cx).pop().unwrap();
+                        assert!(ws.sidebar_activity.selected(&last));
+                        let mut records: Vec<_> =
+                            (0..16).map(|i| json!({"id":format!("lab-build-{i:02}"),"state":"working"})).collect();
+                        records.iter_mut().find(|r| r["id"] == last.id).unwrap()["state"] = json!("blocked");
+                        ws.activity.load("lab-alpha", "b1", &json!({"records":records}));
+                        cx.notify();
+                        last
+                    })
+                    .unwrap();
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        let first = ws.flat_lines(cx).remove(0);
+                        assert_eq!(first.id, target.id);
+                        assert!(ws.sidebar_activity.selected(&first));
+                        assert!(ws.sidebar_activity.scroll.offset().y >= px(-30.0));
+                        assert_eq!(ws.sidebar_state.filter_query(), "Lab");
+                    })
+                    .unwrap();
+                press(cx, "ctrl-shift-p");
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        assert!(ws.palette.is_some());
+                        assert!(ws.activity_sidebar);
+                        ws.dismiss_palette(window, cx);
+                        ws.view_activity(window, cx);
+                    })
+                    .unwrap();
+                press(cx, "ctrl-enter");
+                assert!(workspace.update(cx, |ws, _, _| ws.activity_fills_sidebar()).unwrap());
+                press(cx, "ctrl-enter");
+                press(cx, "escape");
+                workspace
+                    .update(cx, |ws, window, _| {
+                        assert!(!ws.activity_open());
+                        assert!(ws.surface.focus.is_focused(window));
+                        assert_eq!(ws.sidebar_state.filter_query(), "Lab");
+                    })
+                    .unwrap();
+            }
+        });
     }
 
     fn open_popover(workspace: WindowHandle<Workspace>, cx: &mut VisualTestContext) -> (ScrollHandle, Theme) {

@@ -232,17 +232,25 @@ impl TabLane {
 }
 
 impl Workspace {
-    /// The Activity list where the sidebar's sessions go: the host header
-    /// when another host shares the sidebar, the group or session heading,
-    /// then a row per program. The tab in front keeps its row lit.
+    /// The front program keeps its highlight when the list loses keyboard focus.
     pub(super) fn sidebar_activity_rows(
         &mut self,
         theme: &Theme,
         now: Instant,
         step: Pixels,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let focused = self.activity_focus.is_focused(window);
         let groups = self.activity_groups(cx);
+        let host = self.endpoint().to_owned();
+        self.sidebar_activity.sync(&host, &groups);
+        // A reveal can jump in prepaint. Keep enough rows for either
+        // viewport and keep all rows available to accessibility clients.
+        let screen = crate::chrome::frame_viewport(window).height;
+        let mut bottom = screen - self.sidebar_activity.scroll.offset().y;
+        let mut past_selection = !focused;
+        let mut y = px(0.0);
         let grouping = self.activity_grouping;
         let (left, right) = sidebar_row_insets(self.settings.toolbar_layout);
         // The sidebar draws its own rows at the text size its setting names,
@@ -280,10 +288,24 @@ impl Workspace {
                 if line.in_front() {
                     crate::terminal_bench::front_activity(local, rows.len(), line.record.state);
                 }
+                let selected = self.sidebar_activity.selected(line);
+                let height = scale.row(line, grouping);
+                let top = y;
+                // Count only the rows, so headings and gaps provide overscan.
+                y += height;
+                if selected {
+                    self.sidebar_activity.track_slot(rows.len(), focused);
+                    past_selection = true;
+                    bottom = bottom.max(y + screen);
+                } else if past_selection && top > bottom && !window.is_a11y_active() {
+                    rows.push(div().mt(activity_panel::row_gap(index)).h(height).into_any_element());
+                    continue;
+                }
+                let lit = selected && focused;
                 let style = activity_panel::RowStyle {
-                    lit: false,
-                    fill: line.in_front().then(|| color(theme.raised)),
-                    hover: Some(alpha(theme.raised, 0.7)),
+                    lit,
+                    fill: if lit { Some(color(theme.accent)) } else { line.in_front().then(|| color(theme.raised)) },
+                    hover: (!lit).then(|| alpha(theme.raised, 0.7)),
                 };
                 let row = self.activity_row(
                     line,

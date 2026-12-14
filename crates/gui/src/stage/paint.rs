@@ -870,7 +870,7 @@ impl Workspace {
             // The sidebar's Activity list can have the keys, for Esc; what is
             // typed still goes to the pane under it.
             if self.activity_sidebar {
-                let list = self.sidebar_scroll.bounds();
+                let list = self.sidebar_activity.scroll.bounds();
                 window.handle_input(&self.activity_focus, ElementInputHandler::new(list, handle_ws), cx);
             }
         }

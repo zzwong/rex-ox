@@ -625,7 +625,7 @@ impl Workspace {
     }
 
     pub(crate) fn tab_drag_obscured(&self) -> bool {
-        self.activity_sidebar || self.drag_obscured_by_overlay()
+        self.activity_fills_sidebar() || self.drag_obscured_by_overlay()
     }
 
     pub(crate) fn drag_obscured_by_overlay(&self) -> bool {
