@@ -1072,6 +1072,21 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.renames, [])
         self.assertEqual(self.root_snapshot(), before)
 
+    def test_apply_refuses_group_writable_stage_and_preserves_rollback(self):
+        self.prepare_with_rollback()
+        previous = os.readlink(self.current / ".previous")
+        before = self.root_snapshot()
+
+        def allow_group_writes(_base, staged):
+            staged.chmod(0o775)
+            return "commit"
+
+        self.apply(vote=allow_group_writes, error="Directory is writable by other users")
+        self.assertEqual(self.renames, [])
+        self.assertEqual(self.root_snapshot(), before)
+        result = self.run_installer("--rollback", tag=None)
+        self.assertEqual(self.assert_selected(result, LEGACY_TAG), previous)
+
     def check_execute_loss(self, client, *, staged_release):
         self.prepare_with_rollback()
         previous = (self.current / ".previous").readlink()

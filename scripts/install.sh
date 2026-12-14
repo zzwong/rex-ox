@@ -789,6 +789,7 @@ install_tarball() {
         authorize_switch
         check_roots
         check_base
+        user_dir "$staged"
         if ! literal_link "$staged/.previous" "$base" || ! installed_tarball_ok "$selected" "$staged_inventory"; then
             die 'The staged tarball changed. Nothing was switched.'
         fi
