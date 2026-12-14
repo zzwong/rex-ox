@@ -71,7 +71,7 @@ exec 1>&-
 : > "$HOME/late-exit"
 ''' if case == 'deadline' else ''
     gui.write_text(f'''#!/bin/sh
-if [ "$1" = --version ]; then echo "rex-gui {UPDATE} workspace-restore-v1"; exit 0; fi
+if [ "$1" = --version ]; then echo "rex-gui {UPDATE} workspace-restore-v1 quiet-restore-v1"; exit 0; fi
 echo "$1" >> "$HOME/attempts"
 {delay}exit 42
 ''')
@@ -89,8 +89,12 @@ def exercise_relaunch(lab, kind, case):
         from gnome import Gnome
         Gnome(lab).start('1400x900', private_system_bus=True)
     try:
-        with Feed(PORT) as feed, backend(lab) as display:
-            drive(lab, display, case, feed)
+        if case.startswith('idle'):
+            from idle_updates import exercise_idle
+            exercise_idle(lab, kind, case)
+        else:
+            with Feed(PORT) as feed, backend(lab) as display:
+                drive(lab, display, case, feed)
     finally:
         # A test failure must not turn teardown of a live child into a rollback.
         for argument in (b'--internal-update-supervisor', b'--internal-update-workspaces-v1'):
@@ -173,8 +177,12 @@ def drive(lab, display, case, feed):
     feed.expect(BASE, publish(lab.dir, BASE, arch, Path('/fixture') / BASE))
     install(env, '--tarball', '--version', 'v' + BASE)
     first = selected(env, BASE)
-    binaries = broken_release(lab, case) if case in ('failed', 'deadline') else Path('/fixture') / UPDATE
+    binaries = broken_release(lab, case) if case in ('failed', 'deadline', 'idle-failed') else Path('/fixture') / UPDATE
     assets = publish(lab.dir, UPDATE, arch, binaries)
+    if case.startswith('idle'):
+        from idle_updates import drive_idle
+        drive_idle(lab, display, case, feed, tools, assets, first)
+        return
     feed.expect(UPDATE, {}, listing=True)
     gui = lab.home / '.local/bin/rex-gui'
     gui_start(lab, str(gui), None, False, '{"check_for_updates_automatically":false}', True, 'off',

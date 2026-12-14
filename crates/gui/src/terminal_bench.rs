@@ -40,6 +40,15 @@ impl PresenterKey {
     }
 }
 
+pub(crate) fn workspace_visibility(window: WindowId, visible: bool) {
+    TRACE.with_borrow_mut(|trace| {
+        if let Some(t) = trace {
+            writeln!(t.file, "{} workspace-visible {} {visible}", now_ns(), window.as_u64()).unwrap();
+            t.file.flush().unwrap();
+        }
+    });
+}
+
 pub(crate) fn presenter_frame(window: WindowId, suspended: bool) {
     TRACE.with_borrow_mut(|trace| {
         if let Some(t) = trace {

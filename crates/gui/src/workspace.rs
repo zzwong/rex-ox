@@ -1255,7 +1255,9 @@ impl Workspace {
 
         // Kept current here, not only when drawing: a compositor can hide the
         // window without letting it draw again.
+        crate::updates::idle::visibility(window, window.is_visible(), cx);
         cx.observe_window_activation(window, |ws, window, cx| {
+            crate::updates::idle::interrupt(cx);
             ws.surface.window_active = window.is_window_active();
             ws.reset_cursor_blink_at(Instant::now());
             ws.badge_front_changed(cx);
@@ -1297,7 +1299,8 @@ impl Workspace {
             cx.notify();
         })
         .detach();
-        cx.observe_window_visibility(window, |ws, visibility, _, cx| {
+        cx.observe_window_visibility(window, |ws, visibility, window, cx| {
+            crate::updates::idle::visibility(window, visibility.is_visible(), cx);
             ws.sidebar_window_visible = visibility.is_visible();
             ws.reset_cursor_blink_at(Instant::now());
             ws.reconcile_sidebar_hosts();

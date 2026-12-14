@@ -12,7 +12,7 @@ use futures::{
 use gpui_kit::{prelude::*, *};
 
 use super::{
-    Candidate, coordinator,
+    Candidate, coordinator, idle,
     install::{self, RunningCopy, Tarball},
     restart,
     runner::{Ended, Phase, Request},
@@ -42,9 +42,15 @@ pub(crate) struct Running {
     /// The install as the job found it.
     copy: Arc<RunningCopy>,
     work: Work,
-    relaunch: Option<oneshot::Receiver<restart::Pending>>,
+    relaunch: Option<(Relaunch, oneshot::Receiver<restart::Decision>)>,
     _result: Task<()>,
     _progress: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Relaunch {
+    Now,
+    Idle(idle::Ticket),
 }
 
 enum Work {
@@ -167,13 +173,22 @@ impl Writer {
         copy: Arc<RunningCopy>,
         offered: String,
         pinned: Option<Candidate>,
-        relaunch: bool,
+        relaunch: Option<Relaunch>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         let (progress, records) = mpsc::unbounded();
         let phase = if pinned.is_some() { Phase::Prepared } else { Phase::Downloading };
         let work = Work::Install { offered: offered.clone(), phase };
-        let (commit, pending) = relaunch.then(|| restart::Commit::new(cx)).unzip();
+        let (commit, pending) = relaunch
+            .map(|mode| {
+                let ticket = match mode {
+                    Relaunch::Now => None,
+                    Relaunch::Idle(ticket) => Some(ticket),
+                };
+                let (commit, pending) = restart::Commit::new(ticket, cx);
+                (commit, (mode, pending))
+            })
+            .unzip();
         self.start(copy, Request::Update, work, Some(records), cx, move |tarball, deliver| {
             let ended = coordinator::install(&tarball, &offered, pinned.as_ref(), commit, |phase| {
                 drop(progress.unbounded_send(phase))
@@ -274,13 +289,19 @@ impl Writer {
                 super::notice::settled(version, cx);
             }
             let mut restarting = false;
-            if let Some(mut receiver) = job.relaunch
-                && matches!(ended, Ended::Done { unchanged: false, .. })
-            {
-                match receiver.try_recv().ok().flatten().map(|pending| pending.restart(&copy, cx)) {
-                    Some(Ok(())) => restarting = true,
-                    Some(Err(reason)) => message = reason.into(),
-                    None => message = "The selection changed. Reopen About Rex Ox to check.".into(),
+            if let Some((mode, mut receiver)) = job.relaunch {
+                let decision = receiver.try_recv().ok().flatten();
+                let result = match mode {
+                    Relaunch::Idle(ticket) => idle::finish(ticket, &ended, &copy, decision, cx),
+                    Relaunch::Now if matches!(ended, Ended::Done { unchanged: false, .. }) => match decision {
+                        Some(restart::Decision::Switched(pending)) => pending.restart(&copy, false, cx).map(|_| true),
+                        _ => Err("The selection changed. Reopen About Rex Ox to check."),
+                    },
+                    Relaunch::Now => Ok(false),
+                };
+                match result {
+                    Ok(handled) => restarting = handled,
+                    Err(reason) => message = reason.into(),
                 }
             }
             if !restarting && !crate::about::is_open(cx) {
@@ -356,7 +377,7 @@ pub(crate) fn recovered(version: String, cx: &mut App) {
     tell_a_workspace(format!("Version {version} didn't open. Rex Ox restored version {previous}."), true, cx);
 }
 
-fn tell_a_workspace(text: String, danger: bool, cx: &mut App) {
+pub(super) fn tell_a_workspace(text: String, danger: bool, cx: &mut App) {
     let workspaces = crate::workspace::workspace_windows(cx);
     let active = cx.active_window().map(|window| window.window_id());
     let Some(workspace) =

@@ -215,6 +215,19 @@ launcher keeps its presence descriptor open while it waits. Under exclusive
 presence the supervisor can distinguish these registrations from older
 processes that never registered.
 
+**Relaunch when Idle** ties one [wait](../crates/gui/src/updates/idle.rs)
+to a verified download or an installed pair. A visibility or activation
+change invalidates the current ten-second interval. The writer checks the
+interval again before commit. If a window returns after commit, the app
+releases the reservations and waits with the installed pair. It rechecks
+that pair before a restart without another install. No intent survives quit.
+
+Both versions must advertise `quiet-restore-v1` for this handoff. The
+replacement and fallback request minimization before the first map and
+skip foreground activation. On X11 the window manager's iconic state can
+confirm startup readiness, but an initial unmapped window cannot start an
+idle interval. On Wayland only compositor suspension counts as hidden.
+
 The replacement reports one terminal outcome on the handoff socket:
 **ready** after every expected window responds or **unconfirmed** if the
 watcher loses a window, stops observing or the app quits normally first.

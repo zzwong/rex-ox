@@ -100,6 +100,7 @@ pub struct AboutWindow {
     /// The palette request waits for inspection or a check. If the update is
     /// already selected, keep its origin through the restart confirmation.
     relaunch_requested: bool,
+    idle_requested: bool,
     confirm_install: bool,
     restart_probe: Option<Task<()>>,
     restart_watch: Option<Task<()>>,
@@ -208,6 +209,7 @@ impl AboutWindow {
             refresh_required: false,
             confirm_restart: false,
             relaunch_requested: false,
+            idle_requested: false,
             confirm_install: false,
             restart_probe: None,
             restart_watch: None,
@@ -217,7 +219,7 @@ impl AboutWindow {
     }
 
     fn read_install(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        let preparing = updates::notice::downloading(cx).is_some();
+        let preparing = updates::notice::downloading(cx).is_some() || updates::idle::preparing(cx);
         cx.spawn_in(window, async move |this, cx| {
             let (copy, inspection) = cx
                 .background_executor()
@@ -292,7 +294,7 @@ impl AboutWindow {
     }
 
     fn check_when_ready(&mut self, version: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm_install || self.confirm_restart {
+        if self.confirm_install || self.confirm_restart || updates::idle::version(cx).is_some() {
             return;
         }
         let download = updates::notice::ready(cx).filter(|candidate| candidate.version == version);
@@ -360,16 +362,90 @@ impl AboutWindow {
         }
     }
 
+    fn request_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writer.read(cx).running().is_some()
+            || self.restart_probe.is_some()
+            || self.confirm_restart
+            || self.confirm_install
+            || updates::idle::version(cx).is_some()
+            || self.relaunch_requested
+        {
+            return;
+        }
+        self.idle_requested = true;
+        self.offer_relaunch(window, cx);
+    }
+
+    fn offer_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let InstallGuidance::Ready(copy) = &self.install else { return };
+        if self.check.is_some() {
+            return;
+        }
+        self.idle_requested = false;
+        if !copy.can_relaunch() || self.refresh_required || self.changed_update().is_some() {
+            return;
+        }
+        let pinned = match &self.outcome {
+            Some(updates::Outcome::Saved(candidate)) => Some(candidate.clone()),
+            _ => None,
+        };
+        let version = if copy.needs_restart() {
+            self.installed.clone().or_else(|| self.writer.read(cx).selected_version(copy.tarball()?).map(str::to_owned))
+        } else {
+            self.outcome
+                .as_ref()
+                .and_then(|o| o.offered(Instant::now()))
+                .map(str::to_owned)
+                .or_else(|| updates::notice::downloading(cx))
+        };
+        if let Some(version) = version {
+            updates::idle::request(copy.clone(), version, pinned, cx);
+            self.offer_generation += 1;
+            if updates::idle::version(cx).is_some() {
+                self.update_focus.focus(window, cx);
+            }
+            cx.notify();
+        } else if copy.can_install() {
+            self.idle_requested = true;
+            self.check_updates(window, cx);
+        }
+    }
+
+    fn cancel_idle(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if updates::idle::status(cx).is_none_or(|(id, _)| id != generation) {
+            return;
+        }
+        updates::idle::cancel(cx);
+        self.offer_generation += 1;
+        if !self.busy(cx) {
+            self.refresh_required = false;
+            self.install = InstallGuidance::Reading;
+            self._install_task = Self::read_install(window, cx);
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn request_relaunch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy(cx) || self.restart_probe.is_some() || self.confirm_restart || self.confirm_install {
             return;
         }
+        // The one-shot request may have finished preparing or taken ownership
+        // of a background download since this window read the cache.
+        if let Some(candidate) = updates::idle::ready(cx) {
+            self.set_outcome(updates::Outcome::Saved(candidate), cx);
+        }
+        updates::idle::cancel(cx);
+        self.idle_requested = false;
         self.notice_check = None;
         self.relaunch_requested = true;
         self.offer_relaunch(window, cx);
     }
 
     fn offer_relaunch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.idle_requested {
+            return self.offer_idle(window, cx);
+        }
         let InstallGuidance::Ready(copy) = &self.install else { return };
         if !self.relaunch_requested || self.check.is_some() {
             return;
@@ -393,7 +469,9 @@ impl AboutWindow {
     }
 
     fn busy(&self, cx: &App) -> bool {
-        self.writer.read(cx).running().is_some() || updates::notice::downloading(cx).is_some()
+        self.writer.read(cx).running().is_some()
+            || updates::notice::downloading(cx).is_some()
+            || updates::idle::preparing(cx)
     }
 
     fn writer_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,6 +502,10 @@ impl AboutWindow {
         {
             return;
         }
+        if updates::idle::version(cx).is_some() {
+            return;
+        }
+        updates::idle::cancel(cx);
         let check = updates::check();
         let task = cx.spawn_in(window, async move |this, cx| {
             let outcome = cx.background_executor().spawn(async move { check() }).await;
@@ -440,11 +522,13 @@ impl AboutWindow {
                     about.mutation_message = format!("Version {version} didn't open. Wait for a newer release.");
                     about.failed = true;
                     about.relaunch_requested = false;
+                    about.idle_requested = false;
                     about.notice_check = None;
                     cx.notify();
                     return;
                 }
                 about.relaunch_requested &= offered.is_some();
+                about.idle_requested &= offered.is_some();
                 // A download may also have finished while the listing was in flight.
                 about.accept_prepared(cx);
                 match &about.outcome {
@@ -503,7 +587,11 @@ impl AboutWindow {
     }
 
     fn start_install(&mut self, generation: u64, relaunch: bool, cx: &mut Context<Self>) {
-        if generation != self.offer_generation || relaunch != self.confirm_install || self.changed_update().is_some() {
+        if generation != self.offer_generation
+            || relaunch != self.confirm_install
+            || self.changed_update().is_some()
+            || updates::idle::version(cx).is_some()
+        {
             return;
         }
         if relaunch && (self.restart_peer.is_some() || updates::restart::blocked(cx).is_some()) {
@@ -525,7 +613,10 @@ impl AboutWindow {
             updates::Outcome::Saved(candidate) => Some(candidate),
             _ => None,
         };
-        let started = self.writer.update(cx, |writer, cx| writer.install(copy, version, pinned, relaunch, cx));
+        updates::idle::cancel(cx);
+        let started = self.writer.update(cx, |writer, cx| {
+            writer.install(copy, version, pinned, relaunch.then_some(updates::writer::Relaunch::Now), cx)
+        });
         if started.is_ok() {
             // A failed recheck can discard the pinned set. A retry must not reuse that hint.
             updates::notice::forget_ready(cx);
@@ -552,6 +643,7 @@ impl AboutWindow {
         self.outcome = None;
         self.expiry = None;
         let copy = copy.clone();
+        updates::idle::cancel(cx);
         let started = self.writer.update(cx, |writer, cx| writer.roll_back(copy, cx));
         self.failed = started.is_err();
         self.mutation_message = started.err().unwrap_or_default().into();
@@ -570,6 +662,7 @@ impl AboutWindow {
         {
             return;
         }
+        updates::idle::cancel(cx);
         self.confirm_restart = true;
         self.restart_cancel_focus.focus(window, cx);
         cx.notify();
@@ -735,6 +828,12 @@ impl AboutWindow {
 
     /// What the update card's main row says, and how its icon marks it.
     fn status(&self, cx: &App) -> Status {
+        if let Some((_, line)) = updates::idle::status(cx) {
+            return Status::line(IconName::Clock, Tone::Accent, line);
+        }
+        if let Some(reason) = updates::idle::failure(cx) {
+            return Status::line(IconName::CircleAlert, Tone::Bad, reason.into());
+        }
         let InstallGuidance::Ready(copy) = &self.install else {
             return Status::advice(IconName::Clock, self.guidance(cx));
         };
@@ -826,7 +925,7 @@ impl AboutWindow {
 
     fn render_updates(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let controls = self.controls(cx);
-        let watch = controls.restart || self.confirm_install;
+        let watch = (controls.restart || self.confirm_install) && updates::idle::version(cx).is_none();
         if watch && self.restart_watch.is_none() {
             // A peer can exit or a transfer can finish without invalidating About.
             let presence = cx.try_global::<Presence>().cloned();
@@ -866,7 +965,8 @@ impl AboutWindow {
         let status = self.status(cx);
         let muted = color(theme.muted);
         let focus_ring = color(theme.text);
-        let closing = c.installing.then(|| closing_line(crate::workspace::last_window_quits(cx)));
+        let closing = (c.installing && updates::idle::version(cx).is_none())
+            .then(|| closing_line(crate::workspace::last_window_quits(cx)));
         let title = if status.title.is_empty() { "Updates".into() } else { status.title };
         let text = div()
             .id("about-update-status")
@@ -886,7 +986,25 @@ impl AboutWindow {
                 div().debug_selector(move || selector.into()).text_size(px(11.5)).text_color(muted).child(line)
             }));
 
-        let action = if c.restart && !self.confirm_restart {
+        let action = if let Some((generation, _)) = updates::idle::status(cx) {
+            Some(
+                kit::dialog_button(
+                    "about-cancel-idle",
+                    "Cancel",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(move |about, _, window, cx| about.cancel_idle(generation, window, cx)),
+                )
+                .map_element(|d| {
+                    crate::bounds::watching(d, "about-cancel-idle")
+                        .debug_selector(|| "about-cancel-idle".into())
+                        .track_focus(&self.update_focus.clone().tab_stop(true))
+                        .focus_visible(move |d| d.border_color(focus_ring))
+                })
+                .into_any_element(),
+            )
+        } else if c.restart && !self.confirm_restart {
             let enabled = c.blocked.is_none();
             let reason = c.blocked.map(Blocked::reason);
             Some(
@@ -957,7 +1075,10 @@ impl AboutWindow {
         } else {
             None
         };
-        let blocked = c.blocked.filter(|_| !self.confirm_restart).map(|blocked| blocked_line(blocked, theme));
+        let blocked = c
+            .blocked
+            .filter(|_| !self.confirm_restart && updates::idle::version(cx).is_none())
+            .map(|blocked| blocked_line(blocked, theme));
 
         div()
             .px(px(14.0))
@@ -1109,6 +1230,7 @@ impl AboutWindow {
         let InstallGuidance::Ready(copy) = &self.install else { return None };
         let focus_ring = color(theme.text);
         let mut buttons: Vec<AnyElement> = Vec::new();
+        let idle = updates::idle::status(cx).map(|(id, _)| id);
         if c.restart && !self.confirm_restart {
             buttons.push(
                 kit::dialog_button(
@@ -1117,12 +1239,44 @@ impl AboutWindow {
                     ButtonStyle::Neutral,
                     true,
                     theme,
-                    cx.listener(|_, _, window, _| window.remove_window()),
+                    cx.listener(move |_, _, window, cx| {
+                        if updates::idle::status(cx).map(|(id, _)| id) != idle {
+                            return;
+                        }
+                        updates::idle::cancel(cx);
+                        window.remove_window();
+                    }),
                 )
+                .map_element(|d| d.debug_selector(|| "about-restart-later".into()))
                 .into_any_element(),
             );
         }
-        if c.previous && !c.installing && !self.confirm_restart && !self.confirm_install {
+        let waiting = idle.is_some();
+        if !waiting && (c.check && c.offered && !c.review || c.restart && !self.confirm_restart) && copy.can_relaunch()
+        {
+            let generation = self.offer_generation;
+            buttons.push(
+                kit::dialog_button(
+                    "about-idle",
+                    "Relaunch when Idle",
+                    ButtonStyle::Neutral,
+                    !c.checking,
+                    theme,
+                    cx.listener(move |about, _, window, cx| {
+                        if generation == about.offer_generation && about.check.is_none() {
+                            about.request_idle(window, cx);
+                        }
+                    }),
+                )
+                .map_element(|d| {
+                    crate::bounds::watching(d, "about-idle")
+                        .debug_selector(|| "about-idle".into())
+                        .focus_visible(move |d| d.border_color(focus_ring))
+                })
+                .into_any_element(),
+            );
+        }
+        if !waiting && c.previous && !c.installing && !self.confirm_restart && !self.confirm_install {
             buttons.push(
                 kit::dialog_button(
                     "about-previous-version",
@@ -1139,7 +1293,7 @@ impl AboutWindow {
                 .into_any_element(),
             );
         }
-        if c.check && c.offered && !c.review {
+        if !waiting && c.check && c.offered && !c.review {
             buttons.push(
                 kit::dialog_button(
                     "about-check-updates",
@@ -1487,6 +1641,10 @@ pub(crate) fn title_bar(
 /// Bring the same About window forward from any local entry point.
 pub(crate) fn open_or_raise(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<()> {
     shown(report, theme, cx).map(|_| ())
+}
+
+pub(crate) fn open_when_idle(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<()> {
+    shown(report, theme, cx)?.update(cx, |about, window, cx| about.request_idle(window, cx))
 }
 
 pub(crate) fn open_and_relaunch(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<()> {
@@ -2754,6 +2912,55 @@ mod tests {
                 assert!(about.mutation_message.is_empty());
             })
             .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn idle_wait_survives_about_and_cancel_returns_focus_without_starting_a_job() {
+        let mut app = TestAppContext::single();
+        let _rt = beside_a_workspace(&mut app);
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        handle
+            .update(&mut app, |about, _, cx| {
+                about.set_outcome(updates::Outcome::fixture_offer("9.0.2", Duration::from_secs(60)), cx);
+            })
+            .unwrap();
+        assert!(drawn(&mut app, handle, "about-idle"));
+        app.update(|cx| updates::idle::tests::arm("9.0.2", cx));
+        handle
+            .update(&mut app, |about, window, cx| {
+                let first = updates::idle::status(cx).unwrap();
+                about.request_idle(window, cx);
+                assert_eq!(updates::idle::status(cx).unwrap(), first);
+                assert!(about.status(cx).detail.contains(Blocked::Transfers.reason()));
+                window.remove_window();
+            })
+            .unwrap();
+        let next = about_with(&mut app, updates::fixture_tarball(true, false));
+        assert!(drawn(&mut app, next, "about-cancel-idle"));
+        assert!(!drawn(&mut app, next, "about-idle"));
+        next.update(&mut app, |about, window, cx| {
+            about.update_focus.focus(window, cx);
+            about.cancel_idle(0, window, cx);
+            assert_eq!(updates::idle::version(cx), Some("9.0.2"));
+        })
+        .unwrap();
+        click(&mut app, next, "about-cancel-idle");
+        next.update(&mut app, |about, window, cx| {
+            assert!(about.focus.is_focused(window));
+            assert_eq!(updates::idle::version(cx), None);
+            assert!(about.writer.read(cx).requests.is_empty());
+        })
+        .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn later_disarms_an_idle_restart_after_the_switch() {
+        let mut app = TestAppContext::single();
+        let _rt = beside_a_workspace(&mut app);
+        let about = about_with(&mut app, updates::fixture_tarball(false, true));
+        app.update(|cx| updates::idle::tests::arm("9.0.2", cx));
+        click(&mut app, about, "about-restart-later");
+        app.update(|cx| assert_eq!(updates::idle::version(cx), None));
     }
 
     #[::core::prelude::v1::test]

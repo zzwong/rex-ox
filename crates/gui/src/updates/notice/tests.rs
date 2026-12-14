@@ -208,6 +208,22 @@ fn ready_notice_hands_off_once_and_retires_when_a_new_listing_arrives() {
 }
 
 #[::core::prelude::v1::test]
+fn later_cancels_only_the_matching_idle_version() {
+    with_app("later_cancels_only_the_matching_idle_version", |app, window, rt| {
+        launch(app, rt, &Feed::start(rt), false);
+        app.update(|cx| {
+            crate::updates::idle::tests::arm("99.0.1", cx);
+            controller(cx).unwrap().update(cx, |notice, cx| notice.replace(Some(offer(NoticeMethod::InApp)), cx));
+            assert!(!dispatch(window.into(), Action::Later, "99.0.2", cx));
+            assert_eq!(crate::updates::idle::version(cx), Some("99.0.1"));
+            assert!(card(window.into(), cx).unwrap().detail.contains("Later"));
+            assert!(dispatch(window.into(), Action::Later, "99.0.1", cx));
+            assert_eq!(crate::updates::idle::version(cx), None);
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn later_returns_focus_to_the_workspace() {
     workspace::tests::with_test_native_input_workspace(
         module_path!(),

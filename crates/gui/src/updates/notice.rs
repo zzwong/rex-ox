@@ -278,7 +278,13 @@ pub(crate) fn card(window: AnyWindowHandle, cx: &App) -> Option<Card> {
     Some(Card {
         message: format!("Rex Ox {} is {status}.", offer.release.version),
         version: offer.release.version.clone(),
-        detail: if ready { "Your sessions keep running." } else { offer.detail() },
+        detail: if super::idle::version(cx) == Some(&offer.release.version) {
+            "Rex Ox will reopen when all windows are hidden. Later cancels this update."
+        } else if ready {
+            "Your sessions keep running."
+        } else {
+            offer.detail()
+        },
         actions: offer.actions(),
         focus: notice.focus.clone(),
     })
@@ -307,6 +313,9 @@ pub(crate) fn dispatch(window: AnyWindowHandle, action: Action, version: &str, c
                 write_explicit_clipboard(command.into(), cx);
             }
             Action::Later => {
+                if super::idle::version(cx) == Some(version) {
+                    super::idle::cancel(cx);
+                }
                 if let Err(error) = dismiss(version) {
                     notice.dismissed_here.insert(version.to_owned());
                     eprintln!("rex-gui: could not save the dismissed update: {error}");
@@ -471,7 +480,7 @@ fn dismissal_path(offered: &str) -> Option<PathBuf> {
     Some(last_session::state_dir()?.join("dismissed-updates").join(offered))
 }
 
-fn dismissed(offered: &str) -> bool {
+pub(super) fn dismissed(offered: &str) -> bool {
     dismissal_path(offered).is_some_and(|path| path.is_file())
 }
 

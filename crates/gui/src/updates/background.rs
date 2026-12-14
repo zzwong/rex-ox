@@ -26,7 +26,7 @@ pub(super) fn discard_if_disabled() {
     }
 }
 
-fn observation(version: &str) -> Option<u64> {
+pub(super) fn observation(version: &str) -> Option<u64> {
     let now = latest::millis(SystemTime::now());
     let (state, _) = latest::validated(&last_session::state_dir()?, now).ok()?;
     state.download_observation(version, now)

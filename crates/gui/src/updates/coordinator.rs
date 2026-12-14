@@ -86,15 +86,23 @@ fn changed_offer() -> Ended {
     Ended::Refused(Some("The offer changed. Check for updates again.".into()))
 }
 
-fn update(
+pub(super) fn pin(tarball: &Tarball, offered: &str, pinned: Option<&Candidate>) -> Result<Candidate, Ended> {
+    let journal =
+        super::presence::wait(Duration::from_millis(500), || Journal::open(&tarball.data)).map_err(storage)?;
+    let before = journal.inspect(tarball).map_err(|_| Ended::Unknown)?;
+    let (cache, mut saved) = candidate(tarball, &journal, &before, offered, pinned, |_| {})?;
+    cache.keep(&mut saved).map_err(storage)?;
+    Ok(saved)
+}
+
+fn candidate(
     tarball: &Tarball,
     journal: &Journal,
     before: &Selection,
     offered: &str,
     pinned: Option<&Candidate>,
-    mut commit: Option<&mut Commit>,
     mut report: impl FnMut(Phase),
-) -> Result<String, Ended> {
+) -> Result<(Cache, Candidate), Ended> {
     if version(offered) <= version(&before.version) {
         return Err(changed_offer());
     }
@@ -120,6 +128,19 @@ fn update(
         }
         _ => prepare(tarball, journal, &cache, before, offered, &mut report, None)?,
     };
+    Ok((cache, candidate))
+}
+
+fn update(
+    tarball: &Tarball,
+    journal: &Journal,
+    before: &Selection,
+    offered: &str,
+    pinned: Option<&Candidate>,
+    mut commit: Option<&mut Commit>,
+    mut report: impl FnMut(Phase),
+) -> Result<String, Ended> {
+    let (cache, candidate) = candidate(tarball, journal, before, offered, pinned, &mut report)?;
     report(Phase::Prepared);
     if let Some(commit) = &mut commit {
         commit.reserve(tarball)?;
@@ -142,7 +163,7 @@ fn update(
         let vote = journal.vote(packet, before, &candidate)?;
         if let Some(commit) = &mut commit {
             let target = packet.rsplit_once(' ').ok_or(io::ErrorKind::InvalidData)?.1;
-            if let Err(reason) = commit.authorize(tarball, target) {
+            if let Err(reason) = commit.authorize(tarball, target, offered) {
                 denied = Some(reason);
                 return Err(io::ErrorKind::PermissionDenied.into());
             }

@@ -491,6 +491,15 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn relaunch_when_idle_refuses_even_a_targeted_request() {
+        let action = "client.update.accept_when_idle";
+        assert_eq!(
+            shown_and_check(json!({"action":action, "session_id":"s1", "args":[true]})),
+            refusal(Code::Refused, "client.update.accept_when_idle must be invoked in the window.")
+        );
+    }
+
+    #[::core::prelude::v1::test]
     fn install_and_relaunch_refuses_even_a_targeted_request() {
         let action = "client.update.install";
         assert_eq!(

@@ -128,6 +128,15 @@ impl Cache {
         Ok(dir)
     }
 
+    // A separate, explicit choice now owns the bytes even if automatic downloads stop.
+    pub fn keep(&self, candidate: &mut Candidate) -> io::Result<()> {
+        if candidate.background {
+            candidate.background = false;
+            self.0.save(RECORD, candidate)?;
+        }
+        Ok(())
+    }
+
     pub fn discard_background(&self) -> io::Result<()> {
         if self.0.read::<Candidate>(RECORD)?.is_some_and(|c| c.background) {
             self.clear()?;

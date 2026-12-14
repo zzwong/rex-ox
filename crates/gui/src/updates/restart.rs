@@ -35,10 +35,11 @@ use super::{
 mod commit;
 mod fallback;
 mod handoff;
+pub(crate) mod quiet;
 use commit::Guards;
-pub(super) use commit::{Commit, Pending};
+pub(super) use commit::{Commit, Decision, Pending};
 mod restore;
-pub(crate) use restore::{CAPABILITY, CHILD as RESTORE_CHILD, Protocol, Target, child_targets};
+pub(crate) use restore::{CAPABILITY, CHILD as RESTORE_CHILD, Protocol, QUIET, Target, child_targets};
 
 pub(crate) const SUPERVISOR: &str = "--internal-update-supervisor";
 pub(crate) const CHILD: &str = "--internal-update-child";
@@ -73,6 +74,8 @@ struct Request {
     data: PathBuf,
     selected: String,
     restore: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quiet: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pair: Option<Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,7 +222,7 @@ pub(crate) fn start(
     cx: &mut App,
 ) -> Result<(), &'static str> {
     let plan = plan.into();
-    start_reserved(tarball, plan.protocol, Guards { reservation, startup: reserve_startup()? }, plan.pair, cx)
+    start_reserved(tarball, plan.protocol, Guards { reservation, startup: reserve_startup()? }, plan.pair, false, cx)
 }
 
 fn reserve_startup() -> Result<Option<OwnedFd>, &'static str> {
@@ -243,6 +246,7 @@ fn start_reserved(
     protocol: Protocol,
     guards: Guards,
     pair: Option<Selection>,
+    quiet: bool,
     cx: &mut App,
 ) -> Result<(), &'static str> {
     const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
@@ -261,6 +265,7 @@ fn start_reserved(
         data: tarball.data.clone(),
         selected: tarball.selected.to_str().ok_or(FAILED)?.into(),
         restore: !payload.is_empty(),
+        quiet,
         pair,
         recovered: None,
     };
@@ -272,6 +277,8 @@ fn start_reserved(
     socket.set_write_timeout(Some(Duration::from_millis(250))).map_err(|_| FAILED)?;
     Command::new("/proc/self/exe")
         .args([SUPERVISOR, &std::process::id().to_string()])
+        .env_remove("XDG_ACTIVATION_TOKEN")
+        .env_remove("DESKTOP_STARTUP_ID")
         .stdin(Stdio::from(OwnedFd::from(peer)))
         .stdout(startup.map_or_else(Stdio::null, Stdio::from))
         .process_group(0)
@@ -335,7 +342,7 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
             || !fds[0].revents().contains(PollFlags::IN)
         {
             drop((reservation, startup));
-            recovery_window(Failure::StillRunning.line(), None, None);
+            recovery_window(Failure::StillRunning.line(), None, None, request.quiet);
             return Ok(());
         }
     }
@@ -351,7 +358,7 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
                 .flatten()
                 .filter(|(_, actual)| *actual == pair)
                 .map(|(command, _)| command);
-            recovery_window(message, command, None);
+            recovery_window(message, command, None, request.quiet);
         }
         return Ok(());
     }
@@ -378,7 +385,7 @@ pub(crate) fn supervise(parent: &str) -> anyhow::Result<()> {
             (command, rollback)
         })
         .unzip();
-    recovery_window(failure.line(), command, previous);
+    recovery_window(failure.line(), command, previous, false);
     Ok(())
 }
 
@@ -592,13 +599,14 @@ fn open_previous(bin: &Path, update: Option<&mut Child>) -> Result<(), &'static 
         .map_err(|_| PREVIOUS_INSTALLED)
 }
 
-fn recovery_window(message: &'static str, command: Option<String>, previous: Option<Rollback>) {
+fn recovery_window(message: &'static str, command: Option<String>, previous: Option<Rollback>, quiet: bool) {
     match &command {
         Some(command) => eprintln!("{message} {command}"),
         None => eprintln!("{message}"),
     }
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
+    let platform: Rc<dyn Platform> = if quiet { Rc::new(quiet::RestorePlatform(platform, 1.into())) } else { platform };
     // Start compact, then fit the actual line wrapping, decorations and actions.
     let window_size = size(px(500.), px(254.));
     Application::with_platform(platform).with_assets(crate::icons::AppIcons).run(move |cx| {
@@ -621,7 +629,9 @@ fn recovery_window(message: &'static str, command: Option<String>, previous: Opt
             return;
         }
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
+        if !quiet {
+            cx.activate(true);
+        }
     });
 }
 

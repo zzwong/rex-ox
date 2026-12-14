@@ -39,6 +39,38 @@ fn focus(handle: Handle, app: &mut TestApp) {
 }
 
 #[test]
+fn idle_wait_requires_a_hidden_quick_terminal_without_an_owner() {
+    use crate::updates::{
+        idle,
+        restart::{Blocked, Restart},
+    };
+    fixture("idle_wait_requires_a_hidden_quick_terminal_without_an_owner", |main, app| {
+        app.update(|cx| {
+            Restart::default().install(true, cx);
+            idle::install(cx);
+            for phase in [
+                Phase::Opening { source: None, checking: true },
+                Phase::Shown { active: false },
+                Phase::Shown { active: true },
+                Phase::Closing,
+            ] {
+                cx.global_mut::<Controller>().phase = phase;
+                assert_eq!(idle::blocker("Wayland", cx), Some(Blocked::Quick.reason()));
+            }
+            cx.global_mut::<Controller>().phase = Phase::Hidden;
+            assert_ne!(idle::blocker("Wayland", cx), Some(Blocked::Quick.reason()));
+        });
+        toggle_from(main, app);
+        app.update(|cx| {
+            let controller = cx.global_mut::<Controller>();
+            assert!(controller.owner.is_some());
+            controller.phase = Phase::Hidden;
+            assert_eq!(idle::blocker("Wayland", cx), Some(Blocked::Quick.reason()));
+        });
+    });
+}
+
+#[test]
 fn double_press_maps_one_window_and_inactive_toggle_requests_focus() {
     fixture("double_press_maps_one_window_and_inactive_toggle_requests_focus", |main, app| {
         app.update(|cx| {
