@@ -261,6 +261,7 @@ struct RowText {
     label: String,
     icon: IconName,
     hint: Option<String>,
+    reason: Option<&'static str>,
 }
 
 /// A tab menu's row, in whatever state the tab is in.
@@ -291,7 +292,7 @@ fn tab_row(place: Place, item: Item, muted: bool, confirm: bool, others: usize) 
             (String::new(), IconName::X)
         }
     };
-    RowText { label, icon, hint: None }
+    RowText { label, icon, hint: None, reason: None }
 }
 
 /// A session row's label and icon. Close Session's label says what closing
@@ -306,7 +307,7 @@ fn session_row(item: Item, confirm: bool) -> RowText {
         Item::CloseSession => ("Close Session".to_owned(), IconName::X),
         _ => (String::new(), IconName::X),
     };
-    RowText { label, icon, hint: None }
+    RowText { label, icon, hint: None, reason: None }
 }
 
 /// The key that runs a row, where a binding does the same thing the row
@@ -1000,7 +1001,10 @@ impl Workspace {
                     Item::ShowInOwnWindow => presentation.show_reason,
                     _ => None,
                 };
-                text.hint = reason.map(str::to_owned).or_else(|| tab_hint(!other, item, keys));
+                text.reason = reason;
+                if reason.is_none() {
+                    text.hint = tab_hint(!other, item, keys);
+                }
                 text
             }
             Labels::Session { .. } => session_row(item, confirming),
@@ -1024,7 +1028,10 @@ impl Workspace {
 /// The width a row needs: its padding, icon and gap, its label, and its hint
 /// beyond `ROW_GAP`. `shape` returns the width of text at a size.
 fn row_width(text: &RowText, shape: &mut impl FnMut(&str, f32) -> f32) -> f32 {
-    let hint = text.hint.as_deref().map_or(0.0, |h| ROW_GAP + shape(h, HINT_SIZE));
+    let hint = match text.reason {
+        Some(why) => ROW_GAP + shape(why, HINT_SIZE),
+        None => text.hint.as_deref().map_or(0.0, |h| ROW_GAP + crate::keycaps::width(h, &mut *shape)),
+    };
     2.0 * (PAD + ROW_PAD_X) + ICON + ICON_GAP + shape(&text.label, LABEL_SIZE) + hint
 }
 
@@ -1108,43 +1115,42 @@ fn menu_card(
     let rows = list.into_iter().enumerate().map(|(n, entry)| {
         let Some((item, enabled)) = entry else { return popover::separator(theme).into_any_element() };
         let danger = asking == Some(item);
-        let RowText { label, icon, hint } = text(item);
-        let row = div()
-            .id(SharedString::from(format!("tab-menu-{n}")))
-            .h(px(ROW_H))
-            .mx(px(PAD))
-            .px(px(ROW_PAD_X))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(ROW_GAP))
-            .rounded(px(6.0))
-            .text_color(if !enabled {
-                color(theme.faint)
-            } else if danger {
-                color(theme.danger)
-            } else {
-                color(theme.text)
-            })
-            .when(danger, |d| d.bg(alpha(theme.danger, 0.14)))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(ICON_GAP))
-                    .child(div().w(px(ICON)).flex_shrink_0().flex().items_center().child(icons::sized(icon, ICON)))
-                    .child(div().min_w_0().truncate().child(label)),
-            )
-            .children(hint.map(|h| {
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(HINT_SIZE))
-                    .when(!theme.high_contrast || !enabled, |d| {
-                        d.text_color(if enabled { alpha(theme.muted, 0.9) } else { color(theme.muted) })
-                    })
-                    .child(h)
-            }));
+        let RowText { label, icon, hint, reason } = text(item);
+        let row =
+            div()
+                .id(SharedString::from(format!("tab-menu-{n}")))
+                .role(accesskit::Role::MenuItem)
+                .aria_label(label.clone())
+                .when_some(hint.as_deref().or(reason), |d, h| d.aria_description(h.to_owned()))
+                .h(px(ROW_H))
+                .mx(px(PAD))
+                .px(px(ROW_PAD_X))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(ROW_GAP))
+                .rounded(px(6.0))
+                .text_color(if !enabled {
+                    color(theme.faint)
+                } else if danger {
+                    color(theme.danger)
+                } else {
+                    color(theme.text)
+                })
+                .when(danger, |d| d.bg(alpha(theme.danger, 0.14)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(ICON_GAP))
+                        .child(div().w(px(ICON)).flex_shrink_0().flex().items_center().child(icons::sized(icon, ICON)))
+                        .child(div().min_w_0().truncate().child(label)),
+                )
+                .children(reason.map(|why| {
+                    div().flex_shrink_0().text_size(px(HINT_SIZE)).text_color(color(theme.muted)).child(why)
+                }))
+                .children(hint.map(|h| crate::keycaps::keycaps(&h, color(theme.muted))));
         let row = match item {
             Item::Float => crate::bounds::watching(row, "tab-menu-float"),
             Item::ShowInOwnWindow => crate::bounds::watching(row, "tab-menu-show-window"),
@@ -1152,7 +1158,7 @@ fn menu_card(
             _ => row,
         };
         if !enabled {
-            return row.into_any_element();
+            return crate::a11y::Control::new(row, false).into_any_element();
         }
         let hover_bg = if danger { color(theme.danger) } else { color(theme.accent) };
         let hover_ink = if danger { Theme::on_color(theme.danger) } else { on_accent };
@@ -1766,7 +1772,7 @@ mod tests {
         let width = menu_width(&[unread.clone()], false, viewport, &mut shape);
         assert!(width > WIDTH, "the shortcut widens the card past the minimum");
         assert!(width >= row_width(&unread, &mut shape), "neither the label nor the shortcut is cut off");
-        let short = [RowText { label: "Close Tab".to_owned(), icon: IconName::X, hint: None }];
+        let short = [RowText { label: "Close Tab".to_owned(), icon: IconName::X, hint: None, reason: None }];
         assert_eq!(menu_width(&short, false, viewport, &mut shape), WIDTH);
     }
 

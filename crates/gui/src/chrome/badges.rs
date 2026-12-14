@@ -18,26 +18,20 @@ pub(crate) fn tab_shortcut_badge(
     theme: &Theme,
     window: &mut Window,
 ) -> Option<Div> {
-    const TEXT: f32 = 11.0;
-    const HEIGHT: f32 = 16.0;
-    let width = (crate::toolbar::text_width(window, label, TEXT, FontWeight::SEMIBOLD).ceil() + 8.0).max(16.0);
+    let width =
+        crate::keycaps::width(label, |text, size| crate::toolbar::text_width(window, text, size, FontWeight::NORMAL));
     // Use only empty chrome: revealing a hint must not reflow or cover tab content.
     (width <= free).then(|| {
         div()
             .absolute()
-            .top(px((row_height - HEIGHT) / 2.0))
+            .child(
+                crate::keycaps::keycaps(label, color(theme.text))
+                    .id("tab-shortcut")
+                    .role(accesskit::Role::Label)
+                    .aria_value(label.to_owned()),
+            )
+            .top(px((row_height - crate::keycaps::HEIGHT) / 2.0))
             .right(px(right))
-            .w(px(width))
-            .h(px(HEIGHT))
-            .rounded(px(4.0))
-            .bg(color(crate::themes::mix(theme.raised, theme.text, 0.13)))
-            .text_color(color(theme.text))
-            .text_size(px(TEXT))
-            .font_weight(FontWeight::SEMIBOLD)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Text::new_inaccessible(label.to_owned().into()))
     })
 }
 

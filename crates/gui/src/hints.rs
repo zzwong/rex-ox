@@ -198,6 +198,9 @@ impl Workspace {
         };
         Some(
             div()
+                .id("pending-keys")
+                .role(accesskit::Role::Status)
+                .aria_label(text)
                 .absolute()
                 .left(px(14.0))
                 .bottom(px(14.0))
@@ -210,7 +213,13 @@ impl Workspace {
                 .text_color(theme.on_accent())
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(text)
+                .gap(px(5.0))
+                .children(mode.cloned())
+                .when(!keys.is_empty(), |d| {
+                    d.when(mode.is_some(), |d| d.child("·"))
+                        .child(crate::keycaps::keycaps(&keys.join(" "), theme.on_accent()))
+                        .child("…")
+                })
                 .into_any_element(),
         )
     }
@@ -241,16 +250,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let typed_any = self.key_hints.as_ref().is_some_and(|hints| !hints.typed.is_empty());
-        let (at, header, keys): (Instant, String, Vec<(SharedString, SharedString)>) =
+        let (at, header, keys): (Instant, Div, Vec<(SharedString, SharedString)>) =
             if let Some(at) = self.leader.filter(|_| self.settings.show_key_hints) {
                 let keys = KEYS.iter().map(|&(key, what)| (key.into(), what.into())).collect();
-                (at, "THEN PRESS · ESC TO CANCEL".to_owned(), keys)
+                let header = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child("THEN PRESS ·")
+                    .child(crate::keycaps::keycaps("Esc", color(theme.muted)))
+                    .child("TO CANCEL");
+                (at, header, keys)
             } else {
                 let hints = self.key_hints.as_ref().filter(|_| self.palette.is_none())?;
                 let header = if hints.typed.is_empty() {
-                    "KEYS YOU CAN PRESS".to_owned()
+                    div().child("KEYS YOU CAN PRESS")
                 } else {
-                    format!("{} · THEN PRESS", hints.typed.join(" "))
+                    let typed = hints.typed.join(" ");
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            crate::keycaps::keycaps(&typed, color(theme.muted))
+                                .id("typed-keys")
+                                .role(accesskit::Role::Label)
+                                .aria_value(typed),
+                        )
+                        .child("· THEN PRESS")
                 };
                 let keys = hints.keys.iter().map(|(key, what)| (key.clone().into(), what.clone().into())).collect();
                 (hints.at, header, keys)
@@ -280,21 +307,10 @@ impl Workspace {
                             .gap(px(8.0))
                             .opacity(t)
                             .mt(px(4.0 * (1.0 - t)))
-                            .child(
-                                div()
-                                    .min_w(px(22.0))
-                                    .px(px(6.0))
-                                    .h(px(20.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.0))
-                                    .bg(alpha(theme.accent, 0.16))
-                                    .text_color(color(theme.accent))
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(key.clone()),
-                            )
+                            .id(("next-key", i))
+                            .role(accesskit::Role::Label)
+                            .aria_value(format!("{key} {what}"))
+                            .child(crate::keycaps::keycaps(key, color(theme.accent)))
                             .child(div().min_w(px(0.0)).truncate().text_color(color(theme.muted)).child(what.clone()))
                             .into_any_element()
                     })
@@ -348,7 +364,9 @@ impl Workspace {
                             spread_radius: px(0.0),
                             inset: false,
                         }])
-                        .child(div().mb(px(8.0)).text_size(px(11.0)).text_color(color(theme.faint)).child(header))
+                        .child(
+                            header.h(px(HEADER_H - 6.0)).mb(px(6.0)).text_size(px(11.0)).text_color(color(theme.faint)),
+                        )
                         .child(body),
                 )
                 .into_any_element(),

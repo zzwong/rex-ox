@@ -129,15 +129,12 @@ impl Workspace {
                     Zoom => Some(zoomed),
                     _ => None,
                 };
-                nodes.push(HeaderNode::new(
-                    surface,
-                    Item::Button(btn),
-                    btn.label(zoomed),
-                    bounds,
-                    toggled,
-                    action,
-                    scale,
-                ));
+                let mut button =
+                    HeaderNode::new(surface, Item::Button(btn), btn.label(zoomed), bounds, toggled, action, scale);
+                if let Some(hint) = btn.hint(&self.keys) {
+                    button.node.set_description(hint);
+                }
+                nodes.push(button);
             }
         };
         for (block, r) in drawn {

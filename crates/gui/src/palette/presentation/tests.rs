@@ -99,8 +99,14 @@ fn command_option_exports_selection_and_availability_without_changing_row_id() {
     for (reason, selected, interactive) in
         [(availability.why(&action), true, true), (None, false, true), (None, true, false)]
     {
-        let row =
-            result_option(div().id("command").on_click(|_, _, _| {}), title.into(), selected, reason, interactive);
+        let row = result_option(
+            div().id("command").on_click(|_, _, _| {}),
+            title.into(),
+            None,
+            selected,
+            reason,
+            interactive,
+        );
         assert_eq!(Element::id(&row), Some("command".into()));
         let mut node = accesskit::Node::new(row.a11y_role().unwrap());
         row.write_a11y_info(&mut node);
@@ -110,6 +116,17 @@ fn command_option_exports_selection_and_availability_without_changing_row_id() {
         assert_eq!(node.is_disabled(), !interactive || reason.is_some());
         assert_eq!(node.description(), reason);
         assert_eq!(node.supports_action(accesskit::Action::Click), interactive && reason.is_none());
+    }
+}
+
+#[::core::prelude::v1::test]
+fn command_keycaps_keep_the_shortcut_in_the_accessible_description() {
+    let hint = crate::keybind::Keymap::default().hint(&Command::OpenPalette).unwrap();
+    for unavailable in [None, Some("Unavailable")] {
+        let row = result_option(div().id("command"), "Command Palette".into(), Some(&hint), true, unavailable, true);
+        let mut node = accesskit::Node::new(row.a11y_role().unwrap());
+        row.write_a11y_info(&mut node);
+        assert_eq!(node.description(), unavailable.or(Some("Ctrl+Shift+P")));
     }
 }
 

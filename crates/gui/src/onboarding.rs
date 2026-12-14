@@ -671,39 +671,6 @@ fn agent_state(id: &str, status: Option<&Result<SkillStatus, String>>) -> Option
     }
 }
 
-/// The keycaps a hint splits into, read the way `Chord::parse` reads a
-/// chord: a trailing `+` is the key itself, as in `Ctrl++`.
-fn keycap_parts(hint: &str) -> impl Iterator<Item = &str> {
-    let (mods, key) = match hint.strip_suffix("++") {
-        Some(rest) => (rest, "+"),
-        None => hint.rsplit_once('+').unwrap_or(("", hint)),
-    };
-    mods.split('+').filter(|part| !part.is_empty()).chain(std::iter::once(key)).filter(|part| !part.is_empty())
-}
-
-fn keycaps(theme: &Theme, hint: &str) -> AnyElement {
-    let mut row = div().flex().flex_row().items_center().gap(px(4.0));
-    for part in keycap_parts(hint) {
-        row = row.child(
-            div()
-                .min_w(px(24.0))
-                .h(px(22.0))
-                .px(px(6.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.0))
-                .bg(kit::control_bg(theme))
-                .border_1()
-                .border_color(kit::hairline(theme))
-                .text_size(px(12.0))
-                .text_color(color(theme.muted))
-                .child(part.to_owned()),
-        );
-    }
-    row.into_any_element()
-}
-
 impl Workspace {
     /// Leaves the walkthrough for good: the session it came from, else any
     /// other one, else a new one.
@@ -1392,7 +1359,11 @@ impl Workspace {
         let mut listed: Vec<AnyElement> = Vec::new();
         for (label, command) in rows {
             let keys = match self.keys.hint(&command) {
-                Some(hint) => keycaps(theme, &hint),
+                Some(hint) => crate::keycaps::keycaps(&hint, color(theme.muted))
+                    .id(label)
+                    .role(accesskit::Role::Label)
+                    .aria_value(hint)
+                    .into_any_element(),
                 None => div().text_size(px(12.0)).text_color(color(theme.muted)).child("Unassigned").into_any_element(),
             };
             listed.push(kit::row(label, None, keys, theme).min_h(px(44.0)).into_any_element());
@@ -2190,12 +2161,6 @@ mod tests {
         assert!(matches!(retried, MigrationLaunch::AlreadyReserved(MigrationNotice::Started("claude"))));
         let other = migration_path(state_dir.path(), "block:another-walkthrough").unwrap();
         assert!(!other.exists());
-    }
-
-    #[::core::prelude::v1::test]
-    fn keycaps_keep_a_trailing_plus_as_the_key() {
-        assert_eq!(keycap_parts("Ctrl++").collect::<Vec<_>>(), ["Ctrl", "+"]);
-        assert_eq!(keycap_parts("Ctrl+Shift+P").collect::<Vec<_>>(), ["Ctrl", "Shift", "P"]);
     }
 
     #[::core::prelude::v1::test]

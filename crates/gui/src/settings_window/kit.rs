@@ -186,7 +186,11 @@ pub fn card(theme: &Theme, rows: Vec<AnyElement>) -> Div {
 }
 
 pub fn row(label: &str, subtitle: Option<&str>, right: impl IntoElement, theme: &Theme) -> Div {
-    row_inner(None, label, subtitle, right, theme)
+    row_inner(None, label, subtitle.map(str::to_owned), right, theme)
+}
+
+pub(super) fn row_with_note(label: &str, note: Div, right: impl IntoElement, theme: &Theme) -> Div {
+    row_inner(None, label, Some(note), right, theme)
 }
 
 /// A row with an icon or badge in front of its label.
@@ -197,13 +201,13 @@ pub fn row_with_leading(
     right: impl IntoElement,
     theme: &Theme,
 ) -> Div {
-    row_inner(Some(leading.into_any_element()), label, subtitle, right, theme)
+    row_inner(Some(leading.into_any_element()), label, subtitle.map(str::to_owned), right, theme)
 }
 
 fn row_inner(
     leading: Option<AnyElement>,
     label: &str,
-    subtitle: Option<&str>,
+    subtitle: Option<impl IntoElement>,
     right: impl IntoElement,
     theme: &Theme,
 ) -> Div {
@@ -224,9 +228,7 @@ fn row_inner(
                     .flex_col()
                     .gap(px(2.0))
                     .child(div().text_size(px(13.0)).text_color(color(theme.text)).child(label.to_owned()))
-                    .children(
-                        subtitle.map(|s| div().text_size(px(11.0)).text_color(color(theme.muted)).child(s.to_owned())),
-                    ),
+                    .children(subtitle.map(|s| div().text_size(px(11.0)).text_color(color(theme.muted)).child(s))),
             ),
         )
         .child(div().flex_shrink_0().flex().items_center().child(right))

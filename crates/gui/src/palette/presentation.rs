@@ -442,7 +442,8 @@ impl Workspace {
                         })
                         .into_any_element()
                 } else if commands || question_picks {
-                    result_option(row, item.title.clone().into(), lit, unavailable, !submitting).into_any_element()
+                    result_option(row, item.title.clone().into(), item.keys.as_deref(), lit, unavailable, !submitting)
+                        .into_any_element()
                 } else if submitting {
                     Control::new(row, false).into_any_element()
                 } else {
@@ -800,20 +801,16 @@ fn footer(hints: &[(SharedString, &'static str)], dimmed: bool, theme: &Theme) -
         .gap(px(14.0))
         .text_size(px(11.0))
         .children(hints.iter().map(|(label, key)| {
-            div().flex().items_center().gap(px(6.0)).text_color(color(theme.muted)).child(label.clone()).child(
-                div()
-                    .h(px(16.0))
-                    .px(px(4.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .bg(alpha(theme.text, 0.05))
-                    .border_color(theme.interface_edge(alpha(theme.text, 0.18)))
-                    .text_size(px(10.0))
-                    .text_color(color(theme.muted))
-                    .child(*key),
-            )
+            div()
+                .id(label.clone())
+                .role(AccessibleRole::Label)
+                .aria_value(format!("{label} {key}"))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_color(color(theme.muted))
+                .child(label.clone())
+                .child(crate::keycaps::spaced(key, color(theme.muted)))
         }))
 }
 
@@ -868,6 +865,7 @@ fn transfer_status(row: Div, id: &'static str, text: impl Into<SharedString>) ->
 fn result_option(
     row: Stateful<Div>,
     title: SharedString,
+    hint: Option<&str>,
     selected: bool,
     unavailable: Option<&str>,
     interactive: bool,
@@ -876,7 +874,7 @@ fn result_option(
         .role(AccessibleRole::ListBoxOption)
         .aria_label(title)
         .aria_selected(selected)
-        .when_some(unavailable, |row, reason| row.aria_description(reason.to_owned()));
+        .when_some(unavailable.or(hint), |row, text| row.aria_description(text.to_owned()));
     Control::new(row, interactive && unavailable.is_none())
 }
 
@@ -948,18 +946,12 @@ fn row(
             div().text_size(px(size)).text_color(soft(theme.muted, 0.8)).child(t.to_owned())
         }))
         .children(place.and_then(|p| crate::anything::trail(p, lit, theme, look)))
-        .children(item.keys.as_deref().filter(|_| unavailable.is_none()).map(|k| {
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(px(11.0))
-                .rounded(px(5.0))
-                .px(px(5.0))
-                .py(px(1.0))
-                .bg(if accented { Hsla { a: 0.10, ..ink } } else { alpha(theme.text, 0.065) })
-                .text_color(soft(theme.muted, 1.0))
-                .child(k.to_owned())
-        }))
+        .children(
+            item.keys
+                .as_deref()
+                .filter(|_| unavailable.is_none())
+                .map(|k| crate::keycaps::keycaps(k, soft(theme.muted, 1.0))),
+        )
         .when(item.current, |d| d.child(compact(IconName::Check).text_color(soft(theme.text, 1.0))))
         .when(item.action.opens_step(), |d| d.child(compact(IconName::ChevronRight).text_color(soft(theme.muted, 0.9))))
 }

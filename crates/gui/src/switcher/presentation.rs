@@ -105,7 +105,7 @@ fn highlighted_runs(text: &str, positions: &[usize], base: Hsla, hit_color: Hsla
 }
 
 fn shortcut_label(hint: String, ink: Hsla) -> Div {
-    div().flex_shrink_0().text_size(px(11.0)).text_color(ink).child(hint)
+    crate::keycaps::keycaps(&hint, ink)
 }
 
 #[cfg(test)]
@@ -537,6 +537,7 @@ impl PickerRow<'_> {
                                         .child(context.to_owned())
                                 })),
                         )
+                        .when_some(number_hint.as_ref(), |d, hint| d.aria_description(hint.clone()))
                         .children(number_hint.map(|hint| shortcut_label(hint, hint_ink)))
                 })
             }
@@ -601,6 +602,7 @@ impl PickerRow<'_> {
                 interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Plus))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(text))
+                        .when_some(keys, |d, k| d.aria_description(k.to_owned()))
                         .children(keys.map(|k| {
                             let label = shortcut_label(k.to_owned(), hint);
                             #[cfg(test)]
