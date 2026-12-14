@@ -210,6 +210,7 @@ pub enum Command {
     /// The versions of this window and its server, in a window of their own.
     About,
     InstallAndRelaunch,
+    RelaunchWhenIdle,
     /// Open Settings > Integrations and install Rex agent skills/hooks.
     InstallAgents,
     /// Settings > Remote Hosts, with the new host's form open.
@@ -452,7 +453,10 @@ impl Workspace {
             }
             Command::ModeExit => self.key_state.exit(),
             Command::ModeExitAll => self.key_state.exit_all(),
-            Command::Quit => self.request_transfer_quit(window, cx),
+            Command::Quit => {
+                crate::updates::idle::cancel(cx);
+                self.request_transfer_quit(window, cx);
+            }
             Command::Help => {
                 self.report_link_failure(
                     crate::links::open_with_result(crate::links::REX_DOCS, cx),
@@ -469,8 +473,13 @@ impl Workspace {
                 crate::quick_terminal::toggle(crate::quick_terminal::Trigger::local(window), cx);
             }
             Command::About => self.open_about(window, cx),
-            Command::InstallAndRelaunch => {
-                if let Err(error) = crate::about::open_and_relaunch(self.report(window), self.saved_theme.clone(), cx) {
+            Command::InstallAndRelaunch | Command::RelaunchWhenIdle => {
+                let open = if cmd == Command::RelaunchWhenIdle {
+                    crate::about::open_when_idle
+                } else {
+                    crate::about::open_and_relaunch
+                };
+                if let Err(error) = open(self.report(window), self.saved_theme.clone(), cx) {
                     self.toast(crate::window_open::report_failure("About", &error), true);
                     cx.notify();
                 }
@@ -849,6 +858,7 @@ impl Workspace {
             | Command::ToggleQuickTerminal
             | Command::About
             | Command::InstallAndRelaunch
+            | Command::RelaunchWhenIdle
             | Command::InstallAgents
             | Command::OpenSessions
             | Command::OpenAnything

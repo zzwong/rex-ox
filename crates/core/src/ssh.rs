@@ -273,6 +273,40 @@ const ASKPASS_CONTEXT_ENV: &str = "REX_ASKPASS_CONTEXT";
 
 tokio::task_local! {
     static ASKPASS_CONTEXT: String;
+    static CONNECTION_PROMPTS: ConnectionPrompts;
+}
+
+/// Unlike one-shot probes, a control connection may need a new SSH forward
+/// after the task that opened it has returned. Each setup has its own lifetime.
+#[derive(Clone)]
+pub struct ConnectionPrompts {
+    prefix: String,
+    active: tokio::sync::watch::Sender<Option<u64>>,
+}
+
+impl ConnectionPrompts {
+    /// Questions carry `prefix:attempt`. The receiver names only the live attempt.
+    pub fn new(prefix: String) -> (Self, tokio::sync::watch::Receiver<Option<u64>>) {
+        let (active, receiver) = tokio::sync::watch::channel(None);
+        (Self { prefix, active }, receiver)
+    }
+
+    pub async fn scope<T>(self, work: impl Future<Output = T>) -> T {
+        CONNECTION_PROMPTS.scope(self, work).await
+    }
+
+    pub(crate) fn current() -> Option<Self> {
+        CONNECTION_PROMPTS.try_with(Clone::clone).ok()
+    }
+}
+
+struct PromptAttempt(ConnectionPrompts);
+
+impl Drop for PromptAttempt {
+    fn drop(&mut self) {
+        // Killing ssh on timeout need not close a separately spawned askpass.
+        self.0.active.send_replace(None);
+    }
 }
 
 /// Tags questions so the UI can drop them when their originating request ends.
@@ -575,6 +609,24 @@ pub async fn local_socket(address: &str, t: &SshTarget) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&tun.local);
         *held = None;
     }
+    let forward = start_forward(t);
+    let tunnel = if let Some(route) = ConnectionPrompts::current() {
+        // The address lock serializes setup, including automatic reconnects.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let context = format!("{}:{id}", route.prefix);
+        route.active.send_replace(Some(id));
+        let _attempt = PromptAttempt(route);
+        with_askpass_context(context, forward).await?
+    } else {
+        forward.await?
+    };
+    let local = tunnel.local.clone();
+    *held = Some(tunnel);
+    Ok(local)
+}
+
+async fn start_forward(t: &SshTarget) -> Result<Tunnel> {
     let remote = remote_socket(t).await?;
     let local = local_path()?;
     let _ = std::fs::remove_file(&local);
@@ -605,8 +657,7 @@ pub async fn local_socket(address: &str, t: &SshTarget) -> Result<PathBuf> {
             let _ = tokio::io::copy(&mut err, &mut sink).await;
         });
     }
-    *held = Some(Tunnel { child, local: local.clone() });
-    Ok(local)
+    Ok(Tunnel { child, local })
 }
 
 /// Ends every forward but those for the addresses in `keep`, such as the

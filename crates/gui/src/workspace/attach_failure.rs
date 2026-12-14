@@ -908,6 +908,7 @@ impl Workspace {
     }
 
     pub(super) fn start_attach(&mut self, retry: RetryTarget) {
+        self.restored_ssh = None;
         self.switches.deferred_reopen = None;
         self.switches.clear_startup_exact();
         if matches!(retry, RetryTarget::Original(Opening::Exact(_) | Opening::Restart(_))) {
@@ -926,6 +927,18 @@ impl Workspace {
             WorkspaceRole::Normal => (self.startup_argv(&server), self.new_session_folder(&server)),
             WorkspaceRole::Quick => (None, None),
         };
+        // A user-initiated Retry is a new foreground request, even if the
+        // first attempt came from a minimized replacement or fallback.
+        let mut retry = retry;
+        let prompts = match &mut retry {
+            RetryTarget::Original(Opening::Restart(target)) if target.quiet => {
+                target.quiet = false;
+                let (route, prompts) = crate::askpass::RestoredConnection::new(self.surface.window_handle.window_id());
+                self.restored_ssh = Some(route);
+                Some(prompts)
+            }
+            _ => None,
+        };
         let mut pending = PendingAttach::new(retry);
         let (id, progress) = (pending.id, pending.progress.clone());
         self.connection_receipt.start_attempt(AttemptKey::Startup(id));
@@ -933,7 +946,12 @@ impl Workspace {
             let label = (!label.trim().is_empty()).then_some(label.trim());
             let mut attach_outcome = None;
             let shell = StartupShell { argv: argv.as_deref(), folder: folder.as_deref() };
-            let msg = match attempt_with_shell(&server, label, progress, role, shell, &mut attach_outcome).await {
+            let attempt = attempt_with_shell(&server, label, progress, role, shell, &mut attach_outcome);
+            let result = match prompts {
+                Some(prompts) => prompts.scope(attempt).await,
+                None => attempt.await,
+            };
+            let msg = match result {
                 Ok((attachment, notice)) => Msg::Attached { id, attachment, notice, attach_outcome },
                 Err(failure) => Msg::Failed { id, failure: *failure, attach_outcome },
             };

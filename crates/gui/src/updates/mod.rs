@@ -5,6 +5,7 @@ mod cache;
 mod check;
 pub(crate) mod coordinator;
 mod guard;
+pub(crate) mod idle;
 mod install;
 mod latest;
 mod listing;

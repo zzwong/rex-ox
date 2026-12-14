@@ -356,6 +356,7 @@ impl Workspace {
             Ok(content) => content,
             Err(message) => return self.show_clipboard_error(Err(message), cx),
         };
+        crate::updates::idle::interrupt(cx);
         let paste = QueuedPaste {
             key: self.surface.key,
             connection,

@@ -325,6 +325,29 @@ Each run uses a fresh install, starts the GUI without arguments and
 removes the download helper before the archive transfer finishes. The
 Wayland run also needs the headless GNOME requirements.
 
+To check **Relaunch when Idle**, use the same builds with Python's GTK 4
+bindings and Openbox on X11, or headless GNOME on Wayland. Repeat with
+`--backend x11` and `--backend gnome`:
+
+- `--relaunch idle`: compare the app's visibility reports under partial
+  and full cover, on another workspace and after minimization. Keep a
+  second workspace visible to block the switch. Minimize it and leave
+  another app focused. Require both windows to reopen minimized with no
+  focus change or visible flash.
+- `--relaunch idle-failed`: repeat with a failed launch. Require one
+  attempt and the previous selection and workspace back.
+- `--relaunch idle-quit`: cancel and schedule the same download again.
+  Leave the workspace partly visible with another app focused. Quit Rex Ox
+  yourself and check that it neither switches versions nor reopens.
+- `--relaunch idle-races`: hide **Quick Terminal** and open a second process.
+  Check that staging waits for it to exit. Reveal a workspace during
+  extraction and again after authorization. Check for a veto, then a
+  deferred quit and only one selector change.
+
+These cases remove the download helper after preparation. The marker
+`workspace-visible WINDOW true|false` records the backend report. An
+initial `false` on X11 does not mean the window has mapped.
+
 To check the restart handoff separately, use the same isolated feed and
 install on managed X11 and native Wayland. Use `gui start --bare` for the
 first desktop. `--bare` is a lab option for `gui start`, not a `rex-gui`

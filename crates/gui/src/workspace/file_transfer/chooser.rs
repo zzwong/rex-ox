@@ -52,6 +52,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::updates::idle::interrupt(cx);
         let flow = self.file_transfer.wait(Wait::Work);
         let task = self.rt.spawn_blocking(move || What::upload(&paths));
         cx.spawn_in(window, async move |this, cx| {

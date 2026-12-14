@@ -120,6 +120,7 @@ fn lock_profile(profile: &Path) -> Result<File> {
 
 /// Returns whether a toggle was scheduled, not whether the server attached.
 pub(crate) fn toggle(trigger: Trigger, cx: &mut App) -> bool {
+    crate::updates::idle::interrupt(cx);
     let controller = cx.global_mut::<Controller>();
     match controller.phase {
         Phase::Opening { checking: false, .. } | Phase::Closing => return false,

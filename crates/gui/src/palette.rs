@@ -717,6 +717,7 @@ impl Workspace {
             cx.notify();
             return;
         };
+        crate::updates::idle::interrupt(cx);
         self.cancel_tiled_drag();
         self.cancel_prompt(cx);
         self.leave_palette_sessions();

@@ -42,7 +42,10 @@ for client in rex-gui rex-tui; do
         PATH= LD_BIND_NOW=1 "$out/bin/$client" --version)
     # The pinned release may predate the libghostty-vt suffix.
     report=$actual
-    if [[ $client == rex-gui ]]; then report=${report% workspace-restore-v1}; fi
+    if [[ $client == rex-gui ]]; then
+        report=${report% quiet-restore-v1}
+        report=${report% workspace-restore-v1}
+    fi
     if [[ ! $report =~ ^"$client $version ("[a-f0-9]{7,40}\)( libghostty-vt [0-9][-+.0-9A-Za-z]*)?$ ]]; then
         printf 'Unexpected version: %s\n' "$actual" >&2
         exit 1

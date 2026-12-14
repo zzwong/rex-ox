@@ -56,6 +56,13 @@ impl Workspace {
         {
             return Err(Blocked::Dialog);
         }
+        // Check the ordering receipt first: the worker holds it until
+        // it has handed off to the lane or discarded the request.
+        if self.focus_order.pane_input_pending(self.accepted_epoch())
+            || self.input.as_ref().is_some_and(|input| input.has_pending_input())
+        {
+            return Err(Blocked::Input);
+        }
         if self.switches.host.is_some()
             || self.switches.deferred_reopen.is_some()
             || self.switches.pause_fallback.is_some()
@@ -65,7 +72,6 @@ impl Workspace {
             || self.switch_input_waiting()
             || self.main_tab_creation_pending()
             || self.main_window_input_pending()
-            || self.input.as_ref().is_some_and(|input| input.focus_keys_pending(self.accepted_epoch(), self.shown_id()))
             || self.post_restore.is_some()
             || !matches!(self.status(), Link::Up)
             || self.last_direct_epoch() != self.accepted_epoch()
@@ -81,6 +87,10 @@ impl Workspace {
             return Err(Blocked::Host);
         }
         Ok(host)
+    }
+
+    pub(crate) fn input_progress(&self) -> (u64, u64) {
+        (self.incarnation(), self.input.as_ref().map_or(0, |input| input.submissions()))
     }
 
     pub(crate) fn shown_command_target(&self) -> Option<ShownCommandTarget> {

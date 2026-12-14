@@ -666,6 +666,7 @@ pub struct Workspace {
     pub(crate) forward_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// A question from ssh, such as a key's passphrase, waiting for an answer.
     pub ssh_ask: Option<crate::askpass::Ask>,
+    pub(crate) restored_ssh: Option<crate::askpass::RestoredConnection>,
     /// The prompt a click on a link to an app opened, waiting for an answer.
     pub(crate) pending_terminal_link: Option<link_consent::PendingTerminalLink>,
     consent_seq: u64,
@@ -1255,7 +1256,13 @@ impl Workspace {
 
         // Kept current here, not only when drawing: a compositor can hide the
         // window without letting it draw again.
+        crate::updates::idle::visibility(window, window.is_visible(), cx);
+        cx.observe_in(&cx.entity(), window, |ws, _, window, cx| {
+            crate::updates::idle::workspace_changed(ws, window, cx);
+        })
+        .detach();
         cx.observe_window_activation(window, |ws, window, cx| {
+            crate::updates::idle::interrupt(cx);
             ws.surface.window_active = window.is_window_active();
             ws.reset_cursor_blink_at(Instant::now());
             ws.badge_front_changed(cx);
@@ -1265,6 +1272,9 @@ impl Workspace {
                 crate::activation::focus_changed(window, cx);
                 // With several windows, the one used last is the one to reopen.
                 if ws.surface.window_active {
+                    if let Some(route) = &mut ws.restored_ssh {
+                        route.revealed = true;
+                    }
                     window_state::observe(window, cx, true);
                     crate::global_shortcut::focused(window, cx);
                     ws.remember_shown();
@@ -1297,7 +1307,15 @@ impl Workspace {
             cx.notify();
         })
         .detach();
-        cx.observe_window_visibility(window, |ws, visibility, _, cx| {
+        cx.observe_window_visibility(window, |ws, visibility, window, cx| {
+            crate::updates::idle::visibility(window, visibility.is_visible(), cx);
+            // Wayland starts visible until the compositor reports suspension.
+            if visibility.is_visible()
+                && !ws.sidebar_window_visible
+                && let Some(route) = &mut ws.restored_ssh
+            {
+                route.revealed = true;
+            }
             ws.sidebar_window_visible = visibility.is_visible();
             ws.reset_cursor_blink_at(Instant::now());
             ws.reconcile_sidebar_hosts();
@@ -1563,6 +1581,7 @@ impl Workspace {
             forward_cleanup_connection: None,
             forward_gate: Default::default(),
             ssh_ask: None,
+            restored_ssh: None,
             pending_terminal_link: None,
             consent_seq: 0,
             activity_grouping: Default::default(),

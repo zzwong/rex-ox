@@ -316,7 +316,9 @@ impl Workspace {
             Mode::Commands => {
                 let mut items = commands(&self.keys, &self.settings);
                 if !crate::updates::RunningCopy::detect().can_relaunch() {
-                    items.retain(|item| item.action != Action::Run(Command::InstallAndRelaunch));
+                    items.retain(|item| {
+                        !matches!(item.action, Action::Run(Command::InstallAndRelaunch | Command::RelaunchWhenIdle))
+                    });
                 }
                 let front = self.main_tab_id();
                 if front.is_some_and(|w| self.tab_flags(w).muted)

@@ -200,20 +200,21 @@ fn main() -> Result<ExitCode> {
             }
             Parsed::Version => {
                 println!(
-                    "{} {}",
+                    "{} {} {}",
                     rex_core::version::report("rex-gui", &rex_core::build_version!()),
-                    updates::restart::CAPABILITY
+                    updates::restart::CAPABILITY,
+                    updates::restart::QUIET
                 );
                 return Ok(ExitCode::SUCCESS);
             }
             Parsed::Run(cli) => cli,
         };
 
-    let (targets, inherited, recovered) = if restore {
-        let (windows, lease, recovered) = updates::restart::child_targets()?;
-        (Some(windows), lease, recovered)
+    let (targets, inherited, recovered, quiet) = if restore {
+        let handoff = updates::restart::child_targets()?;
+        (Some(handoff.windows), handoff.reservation, handoff.recovered, handoff.quiet)
     } else {
-        (None, None, None)
+        (None, None, None, false)
     };
     // Register before activation, including launches that never publish a workspace.
     let presence = updates::presence::Presence::register(inherited)?;
@@ -268,6 +269,11 @@ fn main() -> Result<ExitCode> {
     // SAFETY: Neither the Tokio runtime nor any other threads have started.
     let (platform, pane_clipboard) =
         unsafe { gpui_linux::current_platform_with_pane_clipboard(false, activation_token) };
+    let platform: Rc<dyn gpui_kit::Platform> = if quiet {
+        Rc::new(updates::restart::quiet::RestorePlatform(platform, Cell::new(targets.as_ref().map_or(0, Vec::len))))
+    } else {
+        platform
+    };
     let application = gpui_kit::Application::with_platform(platform.clone());
 
     // The network side runs on tokio; GPUI runs its own executor on the
@@ -333,6 +339,7 @@ fn main() -> Result<ExitCode> {
             badge::BadgeController::install(desired, cx);
             attention::watch(cx);
         }
+        updates::idle::install(cx);
         quick_terminal::install(&handle, local_server.clone(), cx);
         global_shortcut::install(&handle, cx);
         desktop_text::install(&handle, cx);
@@ -409,7 +416,9 @@ fn main() -> Result<ExitCode> {
             workspace::quit_if_idle(cx);
         })
         .detach();
-        cx.activate(true);
+        if !quiet {
+            cx.activate(true);
+        }
     });
     // Release retained sockets without holding up quit for a pending login.
     // SSH also exits with its runtime thread, including on abrupt shutdown.

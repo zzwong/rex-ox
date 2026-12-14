@@ -114,6 +114,7 @@ struct Shared {
 #[derive(Default)]
 struct State {
     closed: bool,
+    submissions: u64,
     lanes: HashMap<LaneId, Lane>,
     order: InputOrder,
     /// A failure was reported and nothing has been answered since. A run of
@@ -757,6 +758,18 @@ impl TerminalInput {
         })
     }
 
+    /// A window can own several block lanes as well as focus-routed keys.
+    /// Include reservations and requests awaiting replies: closing the input
+    /// now could discard a tail that the next reply would have released.
+    pub fn has_pending_input(&self) -> bool {
+        self.shared.state.lock().unwrap().lanes.values().any(|lane| !lane.idle())
+    }
+
+    /// Changes even if a write settles between two observations of the lanes.
+    pub fn submissions(&self) -> u64 {
+        self.shared.state.lock().unwrap().submissions
+    }
+
     /// Includes keys that have been submitted but not yet answered.
     pub fn focus_keys_pending(&self, connection: u64, session: &str) -> bool {
         self.shared.state.lock().unwrap().lanes.contains_key(&LaneId::focus(connection, session))
@@ -1031,7 +1044,7 @@ impl Shared {
         let size = items.iter().map(Item::size).sum::<usize>();
         let (report, capture) = {
             let mut state = self.state.lock().unwrap();
-            let State { lanes, order, told, closed } = &mut *state;
+            let State { lanes, order, told, closed, submissions } = &mut *state;
             if *closed || (require_idle && lanes.get(&id).is_some_and(|lane| !lane.idle())) {
                 return false;
             }
@@ -1073,6 +1086,7 @@ impl Shared {
                 (tell(told, QUEUE_FULL.into()), capture)
             } else {
                 let finished = order.finished;
+                *submissions += 1;
                 lane.queued += size;
                 lane.queue.reserve(items.len());
                 for mut item in items {

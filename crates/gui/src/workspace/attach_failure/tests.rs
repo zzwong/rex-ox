@@ -506,6 +506,10 @@ async fn assert_no_session_request(peer: &mut super::super::tests::TestPeer) {
 }
 
 fn open_saved_restart(ws: &mut Workspace, window: &mut Window, cx: &mut gpui_kit::Context<Workspace>) {
+    open_saved_target(ws, window, cx, false);
+}
+
+fn open_saved_target(ws: &mut Workspace, window: &mut Window, cx: &mut gpui_kit::Context<Workspace>, quiet: bool) {
     use crate::{
         settings::{HostIcon, RemoteHost, Settings},
         updates::restart::Target,
@@ -527,8 +531,133 @@ fn open_saved_restart(ws: &mut Workspace, window: &mut Window, cx: &mut gpui_kit
     .unwrap();
     let host = ws.settings.remote_control_source(&ws.local_server, &remote).unwrap();
     ws.remote_control.pin_host(Some(host.clone()));
-    ws.start_opening(Opening::Restart(Target::new(&host, "s1", Record::capture(window, cx))));
+    let mut target = Target::new(&host, "s1", Record::capture(window, cx));
+    target.quiet = quiet;
+    ws.start_opening(Opening::Restart(target));
     assert!(ws.pending_attach.as_ref().unwrap().active_id().is_some());
+}
+
+const SSH_HOST: &str = "ssh://lab@example.invalid/lab/rex.sock";
+
+fn saved_ssh_workspace(
+    name: &str,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestAppContext, &tokio::runtime::Runtime),
+) {
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::os::unix::fs::PermissionsExt;
+    if !crate::workspace::tests::test_workspace_child(module_path!(), name, |child, home| {
+        let ssh = home.join("ssh");
+        std::fs::write(
+            &ssh,
+            r#"#!/usr/bin/python3 -I
+import json, os, socket, sys
+server = os.path.join(os.environ['HOME'], 'server.sock')
+if os.path.exists(server):
+    local = sys.argv[sys.argv.index('-L') + 1].split(':')[0]
+    os.symlink(server, local)
+    os.execl('/bin/sleep', 'sleep', '10')
+with socket.socket(socket.AF_UNIX) as s:
+    s.connect(os.environ['REX_ASKPASS_SOCKET'])
+    question = dict(prompt='Lab Alpha', context=os.getenv('REX_ASKPASS_CONTEXT'))
+    s.sendall((json.dumps(question) + '\n').encode())
+    s.recv(128)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        child.env("REX_SSH_COMMAND", ssh);
+    }) {
+        return;
+    }
+    let mut app = TestAppContext::single();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let questions = crate::askpass::listen(rt.handle()).unwrap();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::askpass::route(questions, cx);
+    });
+    let handle = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), SSH_HOST, window, cx));
+    VisualTestContext::from_window(handle.into(), &app).deactivate_window();
+    app.simulate_window_visibility_change(handle.into(), gpui_kit::WindowVisibility::Hidden);
+    handle.update(&mut app, |ws, _, _| ws.local_server = "/lab/local.sock".into()).unwrap();
+    test(handle, &mut app, &rt);
+}
+
+fn wait_for_question(
+    handle: WindowHandle<Workspace>,
+    app: &mut gpui_kit::TestAppContext,
+    rt: &tokio::runtime::Runtime,
+    expected: bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while handle.update(app, |ws, _, _| ws.ssh_ask.is_some()).unwrap() != expected {
+        assert!(Instant::now() < deadline, "expected SSH question: {expected}");
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        app.run_until_parked();
+    }
+}
+
+#[::core::prelude::v1::test]
+fn quiet_restart_routes_saved_ssh_questions_without_activation() {
+    saved_ssh_workspace("quiet_restart_routes_saved_ssh_questions_without_activation", |handle, app, rt| {
+        handle.update(app, |ws, w, cx| open_saved_target(ws, w, cx, true)).unwrap();
+        wait_for_question(handle, app, rt, true);
+        assert!(app.update(|cx| cx.active_window().is_none()));
+        handle.update(app, |ws, window, cx| ws.answer_ssh(false, window, cx)).unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quiet_restart_withdraws_a_cancelled_attach_question_before_retry() {
+    saved_ssh_workspace("quiet_restart_withdraws_a_cancelled_attach_question_before_retry", |handle, app, rt| {
+        handle.update(app, |ws, w, cx| open_saved_target(ws, w, cx, true)).unwrap();
+        wait_for_question(handle, app, rt, true);
+        handle.update(app, |ws, _, _| ws.pending_attach.as_mut().unwrap().suspend()).unwrap();
+        wait_for_question(handle, app, rt, false);
+        handle
+            .update(app, |ws, _, _| {
+                let retry = ws.pending_attach.as_ref().unwrap().target().unwrap();
+                ws.start_attach(retry);
+            })
+            .unwrap();
+        wait_for_question(handle, app, rt, true);
+        assert_eq!(app.update(|cx| cx.active_window()), Some(handle.into()));
+        handle.update(app, |ws, w, cx| ws.answer_ssh(false, w, cx)).unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quiet_restart_routes_automatic_ssh_reconnects_until_revealed() {
+    use crate::workspace::tests::accept_test_stream;
+    use rex_core::control::Control;
+    saved_ssh_workspace("quiet_restart_routes_automatic_ssh_reconnects_until_revealed", |handle, app, rt| {
+        let server = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("server.sock");
+        let prompts = handle
+            .update(app, |ws, _, _| {
+                let (route, prompts) = crate::askpass::RestoredConnection::new(handle.window_id());
+                ws.restored_ssh = Some(route);
+                prompts
+            })
+            .unwrap();
+        let (control, _events) = rt.block_on(async {
+            let listener = tokio::net::UnixListener::bind(&server).unwrap();
+            let connect = prompts.scope(Control::connect_as(SSH_HOST, "rex-gui"));
+            let accept = async { accept_test_stream(listener.accept().await.unwrap().0, false).await };
+            let (connected, peer) =
+                tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(connect, accept) }).await.unwrap();
+            std::fs::remove_file(server).unwrap();
+            drop(peer);
+            connected.unwrap()
+        });
+        wait_for_question(handle, app, rt, true);
+        assert!(app.update(|cx| cx.active_window().is_none()));
+        app.simulate_window_visibility_change(handle.into(), gpui_kit::WindowVisibility::Visible);
+        handle.update(app, |ws, w, cx| ws.answer_ssh(false, w, cx)).unwrap();
+        wait_for_question(handle, app, rt, true);
+        assert_eq!(app.update(|cx| cx.active_window()), Some(handle.into()));
+        control.close();
+        wait_for_question(handle, app, rt, false);
+    });
 }
 
 #[::core::prelude::v1::test]

@@ -1175,6 +1175,7 @@ const SPECS: &[Spec] = &[
             ("client.server.restart", &[]),
             ("client.about", &[]),
             ("client.update.install", &[]),
+            ("client.update.accept_when_idle", &[]),
             ("client.help", &[]),
             ("app.quit", &["Ctrl+Shift+Q"]),
         ],

@@ -8,6 +8,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 
 pub(crate) const CAPABILITY: &str = "workspace-restore-v1";
+pub(crate) const QUIET: &str = "quiet-restore-v1";
 pub(crate) const CHILD: &str = "--internal-update-workspaces-v1";
 pub(super) const LIMIT: usize = 64 * 1024;
 const WINDOW_LIMIT: usize = 32;
@@ -21,6 +22,9 @@ pub(crate) struct Target {
     host: [u8; 32],
     pub(crate) session: String,
     pub(crate) geometry: window_state::Record,
+    // Only the receiving launch can opt out of foreground SSH prompts.
+    #[serde(skip)]
+    pub(crate) quiet: bool,
 }
 
 // The same saved row can acquire a different address, or be removed and re-added.
@@ -35,7 +39,7 @@ fn fingerprint(host: &HostIdentity) -> [u8; 32] {
 
 impl Target {
     pub(crate) fn new(host: &HostIdentity, session: &str, geometry: window_state::Record) -> Self {
-        Self { host: fingerprint(host), session: session.to_owned(), geometry }
+        Self { host: fingerprint(host), session: session.to_owned(), geometry, quiet: false }
     }
 
     pub(crate) fn matches(&self, host: Option<&HostIdentity>) -> bool {
@@ -132,7 +136,14 @@ pub(super) fn capture(cx: &mut App, current: Option<&Settings>) -> Result<Snapsh
     Ok(Snapshot { version: 1, windows })
 }
 
-pub(crate) fn child_targets() -> anyhow::Result<(Vec<Target>, Option<File>, Option<String>)> {
+pub(crate) struct Restore {
+    pub windows: Vec<Target>,
+    pub reservation: Option<File>,
+    pub recovered: Option<String>,
+    pub quiet: bool,
+}
+
+pub(crate) fn child_targets() -> anyhow::Result<Restore> {
     // Only this explicit launch has a duplex readiness socket. Cold launches never look for a file.
     let socket = UnixStream::from(fcntl_dupfd_cloexec(stdio::stdout(), 3)?);
     socket.set_read_timeout(Some(READY_LIMIT))?;
@@ -143,17 +154,26 @@ pub(crate) fn child_targets() -> anyhow::Result<(Vec<Target>, Option<File>, Opti
         copy.tarball().is_some_and(|t| request.matches(t) && t.release == t.selected),
         "restart selection changed"
     );
-    Ok((Snapshot::decode(&snapshot)?.windows, reservation, request.recovered))
+    let mut windows = Snapshot::decode(&snapshot)?.windows;
+    for target in &mut windows {
+        target.quiet = request.quiet;
+    }
+    Ok(Restore { windows, reservation, recovered: request.recovered, quiet: request.quiet })
 }
 
 pub(crate) fn when_ready(expected: usize, cx: &mut App, ready: impl FnOnce() + 'static) {
     // The watcher owns the reservation, not the acknowledgement. Dropping
     // its callback on timeout, disconnect or window loss also ends exclusivity.
     let reservation = cx.try_global::<Presence>().and_then(Presence::startup_reservation);
-    watch_windows(expected, cx, window_state::mapped, move || {
-        drop(reservation);
-        ready();
-    });
+    watch_windows(
+        expected,
+        cx,
+        |window, cx| window_state::mapped(window, cx) || quiet::iconic(window),
+        move || {
+            drop(reservation);
+            ready();
+        },
+    );
 }
 
 // A covered window can stop receiving frame callbacks altogether. Revisit all
@@ -258,6 +278,17 @@ impl Protocol {
     }
 
     pub(super) fn probe_path(path: &Path) -> Option<Self> {
+        Self::parse(&Self::report(path)?)
+    }
+
+    pub(in crate::updates) fn supports_quiet(path: &Path) -> bool {
+        Self::report(path).is_some_and(|report| {
+            Self::parse(&report) == Some(Self::Workspaces)
+                && report.split_ascii_whitespace().any(|token| token == QUIET)
+        })
+    }
+
+    fn report(path: &Path) -> Option<String> {
         let mut child = Command::new(path)
             .arg("--version")
             .stdin(Stdio::null())
@@ -275,7 +306,7 @@ impl Protocol {
                 let pipe = child.stdout.take()?;
                 fcntl_setfl(&pipe, OFlags::NONBLOCK).ok()?;
                 pipe.take(4097).read_to_string(&mut report).ok()?;
-                return (report.len() <= 4096).then(|| Self::parse(&report)).flatten();
+                return (report.len() <= 4096).then_some(report);
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();

@@ -60,12 +60,12 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.run_pending(window, cx);
-        self.settle_probe_ask(window, cx);
+        self.settle_ssh_ask(window, cx);
         self.settle_terminal_link(window, cx);
         for cmd in std::mem::take(&mut self.queued) {
             self.command_in(cmd, window, cx);
         }
-        self.settle_probe_ask(window, cx);
+        self.settle_ssh_ask(window, cx);
         self.settle_prompts(window, cx);
         let navigation = !self.is_quick_terminal();
         if self.sidebar_swipe.in_progress() && (!navigation || self.sidebar_swipe_obscured(window, cx)) {

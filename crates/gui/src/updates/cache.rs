@@ -40,6 +40,18 @@ fn now() -> u64 {
 }
 
 impl Candidate {
+    // Keeping a background transfer changes its eviction policy, not the
+    // bytes or the installation and receipt the user accepted.
+    pub(crate) fn same_download(&self, other: &Self) -> bool {
+        self.schema == other.schema
+            && self.version == other.version
+            && self.base == other.base
+            && self.identity == other.identity
+            && self.arch == other.arch
+            && self.prepared == other.prepared
+            && self.receipt == other.receipt
+    }
+
     pub(super) fn from_packet(line: &str, version: &str, selection: &Selection) -> io::Result<Self> {
         let arch = std::env::consts::ARCH;
         let prefix = format!("prepared-v1 v{version} {arch} {} ", selection.name);
@@ -126,6 +138,15 @@ impl Cache {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(dir)
+    }
+
+    // A separate, explicit choice now owns the bytes even if automatic downloads stop.
+    pub fn keep(&self, candidate: &mut Candidate) -> io::Result<()> {
+        if candidate.background {
+            candidate.background = false;
+            self.0.save(RECORD, candidate)?;
+        }
+        Ok(())
     }
 
     pub fn discard_background(&self) -> io::Result<()> {

@@ -18,7 +18,15 @@ pub(super) fn install(dir: &Path, script: &str) -> Request {
     fs::write(store.join("bin-root"), format!("{}\n", bin.display())).unwrap();
     symlink("release.a1B2c3D4", store.join("current")).unwrap();
     symlink(store.join("current/bin/rex-gui"), bin.join("rex-gui")).unwrap();
-    Request { bin, data, selected: "release.a1B2c3D4".into(), restore: false, pair: None, recovered: None }
+    Request {
+        bin,
+        data,
+        selected: "release.a1B2c3D4".into(),
+        restore: false,
+        quiet: false,
+        pair: None,
+        recovered: None,
+    }
 }
 
 fn launched(dir: &Path, script: &str) -> anyhow::Result<Restarted> {
@@ -139,6 +147,7 @@ fn guarded_restart_stops_after_the_previous_launch_fails_and_suppresses_the_tag(
             data: base.data.clone(),
             selected: pair.name.clone(),
             restore: true,
+            quiet: false,
             pair: None,
             recovered: None,
         };
@@ -195,6 +204,7 @@ fn guarded_supervisor_distinguishes_a_waiting_launcher_from_a_legacy_peer() {
             data: base.data.clone(),
             selected: pair.name.clone(),
             restore: true,
+            quiet: false,
             pair: None,
             recovered: None,
         };

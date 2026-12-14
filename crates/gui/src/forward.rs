@@ -200,6 +200,11 @@ impl Workspace {
         self.close_retired_open_forwards(connection);
     }
 
+    pub(crate) fn claim_forward_gate(&self, cx: &mut App) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        crate::updates::idle::interrupt(cx);
+        self.forward_gate.clone()
+    }
+
     pub(crate) fn restart_blocked_by_forward(&self) -> bool {
         // A queued start owns the gate even before it acquires the mutex.
         !self.forwards.is_empty()
@@ -373,7 +378,7 @@ impl Workspace {
         let (Some(ctl), Some(connection)) = (self.installed_control().cloned(), self.forward_connection()) else {
             return;
         };
-        let (rt, gate) = (self.rt.clone(), self.forward_gate.clone());
+        let (rt, gate) = (self.rt.clone(), self.claim_forward_gate(cx));
         let (server, session, control_id) =
             (self.endpoint().to_owned(), self.shown_id().to_owned(), self.incarnation());
         cx.spawn(async move |this, cx| {

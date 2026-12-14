@@ -656,6 +656,7 @@ impl Workspace {
             home: terminal.and_then(|t| t.home.clone()).unwrap_or_default(),
         };
         let reported = terminal.and_then(|t| t.cwd.clone());
+        crate::updates::idle::interrupt(cx);
         let flow = self.file_transfer.wait(Wait::Work);
         let (connection, session) = (binding.connection, binding.session.clone());
         let task = self.rt.spawn(async move {

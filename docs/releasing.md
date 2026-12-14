@@ -757,6 +757,9 @@ command still works without a cache or supervisor.
 For **Install Update and Relaunch**, check that both GUI builds report
 `workspace-restore-v1`. Test a successful handoff and a failure before
 readiness with the [offline update lab](lab.md#test-a-desktop-update-offline).
+For **Relaunch when Idle**, both builds must also report `quiet-restore-v1`.
+Check minimized reopening and focus on both desktops for the update and
+its fallback. Do not qualify a desktop if a window flashes or takes focus.
 The supervisor uses the previous build's installer for one offline return.
 It saves the failed pair in `.rex-ox-update-v1/failed-launch.json`. That
 record stops another in-app install of the failed release against the same

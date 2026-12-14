@@ -127,8 +127,10 @@ fn version_names_the_linked_libghostty_vt() {
     let output = Command::new(env!("CARGO_BIN_EXE_rex-gui")).arg("--version").env_clear().output().unwrap();
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    let library =
-        format!(") libghostty-vt {} workspace-restore-v1\n", ghostty_vt::build_info::version_string().unwrap());
+    let library = format!(
+        ") libghostty-vt {} workspace-restore-v1 quiet-restore-v1\n",
+        ghostty_vt::build_info::version_string().unwrap()
+    );
     assert!(text.starts_with(concat!("rex-gui ", env!("CARGO_PKG_VERSION"), " (")), "{text:?}");
     assert!(text.ends_with(&library) && text.lines().count() == 1, "{text:?}");
     println!("version: {}", text.trim_end());
