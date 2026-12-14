@@ -620,6 +620,10 @@ installed_tarball_ok() (
     [ -n "$1" ] || return 1
     cd "$store/$1" || return 1
     [ -f .payload.sha256 ] && [ ! -L .payload.sha256 ] || return 1
+    if [ "$#" -eq 2 ]; then
+        inventory=$(sha256sum < .payload.sha256) || return 1
+        [ "$inventory" = "$2" ] || return 1
+    fi
     links require_payload_record
     # Do not follow replaced files before checking the recorded hashes or running clients.
     while IFS=' ' read -r _ name; do
@@ -736,6 +740,10 @@ install_tarball() {
     write_stage_record "$prepare_stage" "$prepared" archive_inventory ''
     stage_tarball
     record_payload
+    if [ "$mode" = apply ]; then
+        # A restored payload could bring its own matching inventory with it.
+        staged_inventory=$(sha256sum < "$prepared/.payload.sha256")
+    fi
     say "Checking Rex Ox $version before switching the tarball install."
     output=$(versions "$prepared/bin" "$version")
     check_roots
@@ -781,9 +789,15 @@ install_tarball() {
         authorize_switch
         check_roots
         check_base
-        if ! literal_link "$staged/.previous" "$base" || ! installed_tarball_ok "$selected"; then
+        if ! literal_link "$staged/.previous" "$base" || ! installed_tarball_ok "$selected" "$staged_inventory"; then
             die 'The staged tarball changed. Nothing was switched.'
         fi
+        # Content hashes cover neither launch permission nor rollback permission.
+        for client in rex-gui rex-tui; do
+            if [ ! -x "$staged/bin/$client" ] || [ ! -x "$store/$base/bin/$client" ]; then
+                die "$client is no longer executable. Nothing was switched."
+            fi
+        done
     fi
     switch_tarball "$selected"
     staged=''

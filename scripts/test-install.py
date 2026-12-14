@@ -366,7 +366,7 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual(os.readlink(self.current), base)
                 self.assertEqual(os.readlink(self.store / staged / ".previous"), base)
                 if callable(vote):
-                    vote = vote()
+                    vote = vote(self.store / base, self.store / staged)
                 if vote == "stale":
                     caller.sendall(f"commit-v1 {base} release.aaaaaaaa\n".encode())
                 elif vote != "eof":
@@ -1042,11 +1042,15 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.packet, "")
         self.assert_public(TAG)
 
-    def test_apply_requires_commit_for_this_pair(self):
+    def prepare_with_rollback(self):
         self.publish(LEGACY_TAG)
         self.run_installer("--tarball", tag=LEGACY_TAG)
         self.supervised_fixture()
         self.prepare()
+        self.assertTrue((self.current / ".previous").is_symlink())
+
+    def test_apply_requires_commit_for_this_pair(self):
+        self.prepare_with_rollback()
         before = self.root_snapshot()
         for vote in ("veto", "eof", "stale"):
             with self.subTest(vote=vote):
@@ -1054,11 +1058,51 @@ class InstallTests(unittest.TestCase):
                 self.assertTrue(self.packet.startswith("ready-v1 "))
                 self.assertEqual(self.root_snapshot(), before)
 
+    def test_apply_refuses_restored_stage_with_matching_inventory(self):
+        self.prepare_with_rollback()
+        before = self.root_snapshot()
+
+        def restore(base, staged):
+            # Keep the authorized release name and rollback link intact.
+            for name in (*PAYLOAD, ".payload.sha256"):
+                shutil.copy2(base / name, staged / name)
+            return "commit"
+
+        self.apply(vote=restore, error="staged tarball changed")
+        self.assertEqual(self.renames, [])
+        self.assertEqual(self.root_snapshot(), before)
+
+    def check_execute_loss(self, client, *, staged_release):
+        self.prepare_with_rollback()
+        previous = (self.current / ".previous").readlink()
+
+        def remove_execute(base, staged):
+            release = staged if staged_release else base
+            (release / "bin" / client).chmod(0o600)
+            return "commit"
+
+        self.apply(vote=remove_execute, error=f"{client} is no longer executable")
+        self.assertEqual(self.renames, [])
+        self.assertEqual(os.readlink(self.current), self.base)
+        self.assertEqual((self.current / ".previous").readlink(), previous)
+
+    def test_apply_rechecks_staged_gui_execute_permission(self):
+        self.check_execute_loss("rex-gui", staged_release=True)
+
+    def test_apply_rechecks_staged_tui_execute_permission(self):
+        self.check_execute_loss("rex-tui", staged_release=True)
+
+    def test_apply_rechecks_base_gui_execute_permission(self):
+        self.check_execute_loss("rex-gui", staged_release=False)
+
+    def test_apply_rechecks_base_tui_execute_permission(self):
+        self.check_execute_loss("rex-tui", staged_release=False)
+
     def test_apply_rechecks_selection_after_permission(self):
         self.supervised_fixture()
         self.prepare()
 
-        def change_base():
+        def change_base(_base, _staged):
             self.current.unlink()
             return "commit"
 
