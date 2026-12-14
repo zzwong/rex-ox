@@ -75,8 +75,7 @@ const ADD_HOST_PLACEHOLDER: &str = "ssh://me@host, https://host, /sock";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CloseConfirmation {
-    Ordinary(Command),
-    Presenter { scope: ShownCommandTarget, others: Option<(CloseOthers, Vec<String>)> },
+    Scoped { scope: ShownCommandTarget, others: Option<(CloseOthers, Vec<String>)> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -654,25 +653,12 @@ impl Workspace {
     }
 
     fn confirm_question(&mut self, cmd: &Command) -> Option<(String, Action)> {
-        let confirmation = if self.has_presenter_windows() {
-            CloseConfirmation::Presenter { scope: self.shown_command_target()?, others: None }
-        } else {
-            CloseConfirmation::Ordinary(cmd.clone())
-        };
+        let scope = self.shown_command_target()?;
         if *cmd == Command::CloseSession {
             let question =
                 crate::closing::close_question(&self.session_label(), self.session_tab_count(self.shown_id()))?;
-            return Some((question, Action::Confirmed(Box::new(confirmation))));
+            return Some((question, Action::Confirmed(Box::new(CloseConfirmation::Scoped { scope, others: None }))));
         }
-        let CloseConfirmation::Presenter { scope, .. } = confirmation else {
-            let count = match cmd {
-                Command::CloseOtherTabs => self.snapshot().windows().count(),
-                Command::CloseOtherPanes => self.stage_tab().map_or(0, |tab| session::window_blocks(tab.raw()).count()),
-                _ => return None,
-            };
-            let question = self.close_others_question(*cmd == Command::CloseOtherPanes, count.saturating_sub(1))?;
-            return Some((question, Action::Confirmed(Box::new(confirmation))));
-        };
         let tab = self.stage_tab()?;
         let pane = match cmd {
             Command::CloseOtherTabs => None,
@@ -685,7 +671,7 @@ impl Workspace {
         let count = targets.len();
         let others = Some((keep, targets.into_iter().map(str::to_owned).collect()));
         let question = self.close_others_question(panes, count)?;
-        Some((question, Action::Confirmed(Box::new(CloseConfirmation::Presenter { scope, others }))))
+        Some((question, Action::Confirmed(Box::new(CloseConfirmation::Scoped { scope, others }))))
     }
 
     fn close_others_question(&mut self, panes: bool, count: usize) -> Option<String> {
@@ -1524,10 +1510,7 @@ impl Workspace {
 
     /// Runs a command that closes shells, once the palette has asked.
     fn run_confirmed(&mut self, confirmation: CloseConfirmation) {
-        let (scope, others) = match confirmation {
-            CloseConfirmation::Ordinary(cmd) => return self.run_ordinary_close(cmd),
-            CloseConfirmation::Presenter { scope, others } => (scope, others),
-        };
+        let CloseConfirmation::Scoped { scope, others } = confirmation;
         if !scope.is_current(self) {
             self.toast("The session or connection changed. Open the confirmation again.", false);
             return;
@@ -1548,39 +1531,6 @@ impl Workspace {
             .collect();
         for job in jobs {
             self.queue_close(job);
-        }
-    }
-
-    fn run_ordinary_close(&mut self, cmd: Command) {
-        let s = json!(self.shown_id());
-        let active = self.stage_tab().map(|tab| tab.raw());
-        let calls: Vec<(&str, Value)> = match cmd {
-            Command::CloseSession => {
-                let shown = self.shown_id().to_owned();
-                return self.close_session(&shown, true);
-            }
-            Command::CloseOtherTabs => {
-                let keep = active.and_then(|w| w["window_id"].as_str()).unwrap_or_default();
-                session::windows(self.snapshot().raw())
-                    .filter_map(|w| w["window_id"].as_str())
-                    .filter(|w| *w != keep)
-                    .map(|w| ("session.close_window", json!({"session_id": s, "window_id": w})))
-                    .collect()
-            }
-            Command::CloseOtherPanes => {
-                let keep = active.and_then(|w| w["focused_block_id"].as_str()).unwrap_or_default();
-                active
-                    .into_iter()
-                    .flat_map(session::window_blocks)
-                    .filter_map(|b| b["block_id"].as_str())
-                    .filter(|b| *b != keep)
-                    .map(|b| ("block.close", json!({"session_id": s, "block_id": b})))
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
-        for (method, payload) in calls {
-            self.close_ordered(method, payload);
         }
     }
 
