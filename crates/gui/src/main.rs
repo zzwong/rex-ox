@@ -126,7 +126,7 @@ pub(crate) const RESTART_REX_OX: &str = "Restart Rex Ox";
 
 const USAGE: &str = "\
 usage: rex-gui [--new-process] [-S SERVER] [SESSION]
-       rex-gui [--dir=FOLDER] [--title=TITLE] [--app-id=ID] [-e COMMAND [ARGUMENT...]]
+       rex-gui [--dir=FOLDER] [--title=TITLE] [--app-id=ID] [--hold] [-e COMMAND [ARGUMENT...]]
        rex-gui --settings [SECTION]
        rex-gui --version
 
@@ -138,10 +138,11 @@ the host and session last on screen. Settings > General > Reopen the last
 session on launch turns the reopening off.
 
 -e, --dir, --title and --app-id open a new window on a new session on This Computer,
-in a separate process. -e runs COMMAND with its arguments, without a shell,
-in the first terminal; everything after -e belongs to the command. The
-terminal starts in FOLDER, or with -e in the current folder. --title names
-the session. --app-id sets the Wayland app ID or X11 class for this window.
+in a separate process. -e runs COMMAND in the first terminal. Everything
+after -e belongs to the command. Put --hold before -e to keep the pane
+open after COMMAND exits. The terminal starts in FOLDER, or with -e in
+the current folder. --title names the session. --app-id sets the Wayland
+app ID or X11 class for this window.
 --dir, --title and --app-id also take their value as the next argument.
 
 --settings opens standalone Settings instead of a workspace, defaulting to
@@ -482,6 +483,10 @@ fn parse_args(args: Vec<String>, explicit_server: Option<String>) -> Result<Pars
             _ if a.starts_with("--settings=") => {
                 settings_section(&a["--settings=".len()..]).map(|section| cli.settings_section = Some(section))
             }
+            "--hold" => {
+                cli.launch.hold = true;
+                Ok(())
+            }
             "-e" => {
                 let command: Vec<String> = args.by_ref().collect();
                 if command.is_empty() {
@@ -520,6 +525,9 @@ fn parse_args(args: Vec<String>, explicit_server: Option<String>) -> Result<Pars
     }
     if let Some(e) = error {
         bail!("{e:#}\n\n{USAGE}");
+    }
+    if cli.launch.hold && cli.launch.command.is_none() {
+        bail!("--hold needs -e and a command\n\n{USAGE}");
     }
     if cli.launch.is_requested() {
         let option = cli.launch.option();
@@ -622,6 +630,20 @@ mod tests {
         let launch = parsed(&["-e", "demo", "--app-id=literal"]).unwrap().launch;
         assert!(launch.app_id.is_none());
         assert_eq!(launch.command.unwrap(), ["demo", "--app-id=literal"]);
+    }
+
+    #[test]
+    fn hold_only_applies_before_a_command() {
+        assert_eq!(refusal(&["--hold"]), "--hold needs -e and a command");
+        assert!(parsed(&["--dir=.", "--hold"]).is_err());
+        assert!(parsed(&["--hold", "-e"]).is_err());
+        assert!(parsed(&["--settings", "--hold", "-e", "demo"]).is_err());
+        let launch = parsed(&["--app-id=lab.Test", "--hold", "-e", "demo", "--hold", "a b"]).unwrap().launch;
+        assert!(launch.hold);
+        assert_eq!(launch.command.unwrap(), ["demo", "--hold", "a b"]);
+        let launch = parsed(&["-e", "demo", "--hold"]).unwrap().launch;
+        assert!(!launch.hold);
+        assert_eq!(launch.command.unwrap(), ["demo", "--hold"]);
     }
 
     fn parsed(args: &[&str]) -> Result<Cli> {

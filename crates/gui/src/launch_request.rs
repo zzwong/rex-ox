@@ -1,5 +1,4 @@
-//! `-e`, `--dir`, `--title` and `--app-id`: a new window on a new session on This
-//! Computer, which is how desktops use Rex Ox as their default terminal.
+//! Desktop terminal launches open a new window on a new session on This Computer.
 
 use std::{
     fmt,
@@ -15,6 +14,7 @@ pub struct Request {
     pub dir: Option<String>,
     pub title: Option<String>,
     pub app_id: Option<String>,
+    pub hold: bool,
 }
 
 // The command can carry secrets, so it never reaches a log or Copy Debug Info.
@@ -49,7 +49,7 @@ impl Request {
     /// Resolves the folder against `working_dir` and checks that the terminal
     /// can enter it before any window or session opens.
     pub fn shell(self, working_dir: impl FnOnce() -> std::io::Result<PathBuf>) -> Result<Shell> {
-        let Self { command, dir, title, app_id } = self;
+        let Self { command, dir, title, app_id, hold } = self;
         let cwd = match (dir, &command) {
             (Some(dir), _) => Some(existing_folder(&absolute(Path::new(&dir), working_dir)?, "--dir")?),
             (None, Some(_)) => {
@@ -59,7 +59,7 @@ impl Request {
             (None, None) => None,
         };
         let label = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty());
-        Ok(Shell { command, cwd, label, app_id, launched: true })
+        Ok(Shell { command, cwd, label, app_id, hold, launched: true })
     }
 }
 
@@ -86,11 +86,12 @@ fn existing_folder(path: &Path, option: &str) -> Result<String> {
 /// The first terminal of a window's new session. Empty for **New Window**.
 #[derive(Clone, Default, PartialEq)]
 pub struct Shell {
-    /// Runs without a shell, and in place of **Startup command**.
+    /// Runs in place of **Startup command**.
     pub command: Option<Vec<String>>,
     pub cwd: Option<String>,
     pub label: Option<String>,
     pub app_id: Option<String>,
+    pub hold: bool,
     /// Asked for on the command line, even when every value turned out
     /// empty, such as a blank `--title`.
     pub launched: bool,

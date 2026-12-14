@@ -8,6 +8,7 @@ Icon=io.github.zzwong.RexOx
 Terminal=false
 Categories=System;TerminalEmulator;
 X-TerminalArgExec=-e
+X-TerminalArgHold=--hold
 X-TerminalArgDir=--dir=
 X-TerminalArgTitle=--title=
 X-TerminalArgAppId=--app-id=

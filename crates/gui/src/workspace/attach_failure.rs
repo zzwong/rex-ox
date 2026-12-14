@@ -749,7 +749,10 @@ async fn attempt_with_shell(
                     }
                 };
                 notice = fallback.map(StartupNotice::SessionFolderFallback);
-                let input = CreateSession::shell_in(name, argv, cwd.as_deref());
+                let input = match launch.filter(|l| l.hold).and_then(|l| l.command.as_deref()) {
+                    Some(command) => CreateSession::held_command(name, command, cwd.as_deref()),
+                    None => CreateSession::shell_in(name, argv, cwd.as_deref()),
+                };
                 phase = Phase::Create;
                 let mut target = progress.begin(Unconfirmed::Create)?;
                 if let Some(quick) = &mut quick
