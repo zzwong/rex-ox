@@ -105,7 +105,12 @@ impl Cache {
 
     pub fn lookup(&self, selection: &Selection) -> io::Result<Option<Candidate>> {
         self.discard("incoming")?;
-        let record = self.0.read::<Candidate>(RECORD)?;
+        // A truncated or invalid receipt cannot vouch for any of the saved bytes.
+        // clear() still checks ownership and file type independently of the JSON.
+        let record = match self.0.read::<Candidate>(RECORD) {
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => None,
+            other => other?,
+        };
         if let Some(candidate) = record
             && candidate.matches(selection)
             && self.assets().is_ok()
@@ -157,10 +162,7 @@ impl Cache {
     }
 
     pub fn clear(&self) -> io::Result<()> {
-        if let Some(record) = self.0.read::<Candidate>(RECORD)? {
-            if record.schema != 1 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+        if self.0.open_record(RECORD)?.is_some() {
             fs::remove_file(self.0.path().join(RECORD))?;
             self.0.sync()?;
         }

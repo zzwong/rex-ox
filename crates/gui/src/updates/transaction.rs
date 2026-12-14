@@ -95,11 +95,9 @@ struct Rollback {
 }
 
 impl Record {
-    // A version-wide suppression marker could be from a different attempt.
-    // Only a post-switch record for this exact target can explain the lost link.
-    fn confirmed_return(&self, selected: &Selection, dir: &Directory) -> io::Result<bool> {
+    fn confirmed_return(&self, selected: &Selection, dir: &Directory, store: &Path) -> io::Result<bool> {
         let Some(previous) = &self.previous else { return Ok(false) };
-        if self.phase != Phase::Proposed
+        if !matches!(self.phase, Phase::Proposed | Phase::Unchanged)
             || selected.name != self.base
             || selected.identity != self.identity
             || selected.previous.is_some()
@@ -109,12 +107,33 @@ impl Record {
         {
             return Ok(false);
         }
-        Ok(dir.read::<Rollback>(&format!("rollback-{}.json", self.target))?.is_some_and(|rollback| {
-            rollback.base == self.base
-                && rollback.identity == self.identity
-                && rollback.previous == *previous
-                && rollback.version == self.version
-        }))
+        let restored = |r: &Rollback| r.base == self.base && r.identity == self.identity && r.previous == *previous;
+        if self.phase == Phase::Proposed {
+            // Only a return from this exact stage can settle an unknown switch.
+            return Ok(dir
+                .read::<Rollback>(&format!("rollback-{}.json", self.target))?
+                .is_some_and(|r| restored(&r) && r.version == self.version));
+        }
+        // A vetoed stage never switched. A later terminal install has its own
+        // release name, even if it installed the same version.
+        for entry in std::fs::read_dir(dir.path())? {
+            let name = entry?.file_name();
+            let Some(file) = name.to_str() else { continue };
+            let Some(source) = file.strip_prefix("rollback-").and_then(|s| s.strip_suffix(".json")) else { continue };
+            if release_name(source.as_ref())
+                && source != self.base
+                && source != *previous
+                && source != self.target
+                && missing(&store.join(source))
+                && let Ok(Some(r)) = dir.read::<Rollback>(file)
+                && restored(&r)
+                && version(&r.version) > version(&selected.version)
+                && dir.read::<String>(&format!("rolled-back-{}.json", r.version))? == Some(r.version)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     // Older rollback scripts consume .previous and prune the outgoing
@@ -196,10 +215,12 @@ impl Journal {
             }
             let store = tarball.data.join(".rex-ox-installer-v1");
             let target_gone = missing(&store.join(&record.target));
-            let reconciled = match record.reconcile(&selection, target_gone) {
-                None if target_gone && record.confirmed_return(&selection, &self.0)? => Some(Phase::RolledBack),
-                other => other,
-            };
+            let mut reconciled = record.reconcile(&selection, target_gone);
+            let returned =
+                reconciled.is_none() && target_gone && record.confirmed_return(&selection, &self.0, &store)?;
+            if returned && record.phase == Phase::Proposed {
+                reconciled = Some(Phase::RolledBack);
+            }
             // The next proposal replaces transaction.json. Keep a confirmed
             // rollback even if that proposal is vetoed or itself rolled back.
             if record.phase == Phase::RolledBack || reconciled == Some(Phase::RolledBack) {
@@ -217,7 +238,7 @@ impl Journal {
                     self.0.save(FILE, &record)?;
                 }
                 Some(_) => (),
-                None if record.superseded(&selection, &store) => {
+                None if returned || record.superseded(&selection, &store) => {
                     std::fs::remove_file(self.0.path().join(FILE))?;
                     self.0.sync()?;
                 }

@@ -135,6 +135,9 @@ fn outcome_of(finished: &updates::writer::Finished) -> (String, Option<String>, 
 pub(crate) fn downloads_disabled(cx: &mut App) {
     for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<AboutWindow>()) {
         let _ = handle.update(cx, |about, _, cx| {
+            if let Some(request) = &mut about.notice_check {
+                request.download.take_if(|candidate| candidate.background);
+            }
             if matches!(&about.outcome, Some(updates::Outcome::Saved(candidate)) if candidate.background) {
                 about.outcome = None;
                 about.confirm_install = false;
@@ -268,11 +271,13 @@ impl AboutWindow {
                         updates::notice::forget_ready(cx);
                         cx.refresh_windows();
                     }
-                    // Direct openings use whatever is prepared. A notice is only
-                    // a shortcut for the exact download the user clicked.
-                    if self.notice_check.as_ref().is_none_or(|request| request.download.as_ref().is_some_and(matches))
-                        && let Some(candidate) = snapshot.ready
+                    // Only the exact download the user clicked can skip the listing.
+                    // Keep a replacement until the listing confirms its version.
+                    if let Some(request) = &mut self.notice_check
+                        && !request.download.as_ref().is_some_and(matches)
                     {
+                        request.download = snapshot.ready;
+                    } else if let Some(candidate) = snapshot.ready {
                         self.set_outcome(updates::Outcome::Saved(candidate), cx);
                     }
                 }
@@ -565,6 +570,9 @@ impl AboutWindow {
                 about.idle_requested &= offered.is_some();
                 // A download may also have finished while the listing was in flight.
                 about.accept_prepared(cx);
+                let inspected = about.notice_check.as_mut().and_then(|request| request.download.take());
+                let outcome =
+                    inspected.filter(|c| offered == Some(&c.version)).map_or(outcome, updates::Outcome::Saved);
                 match &about.outcome {
                     Some(updates::Outcome::Saved(_)) if outcome.failed() => about.check_warning = Some(outcome),
                     Some(updates::Outcome::Saved(candidate))
@@ -2675,7 +2683,14 @@ mod tests {
             assert!(drawn(&mut app, handle, "about-install-update"));
             handle
                 .update(&mut app, |about, _, cx| {
-                    assert_eq!(about.status(cx).title, "Version 1.3.2 is available");
+                    let status = about.status(cx);
+                    if prepared {
+                        assert_eq!(status.title, "Version 1.3.2 is downloaded");
+                        assert!(status.line.contains(&status.title));
+                        assert!(matches!(&about.outcome, Some(updates::Outcome::Saved(c)) if c.version == "1.3.2"));
+                    } else {
+                        assert_eq!(status.title, "Version 1.3.2 is available");
+                    }
                     assert!(about.writer.read(cx).running().is_none());
                 })
                 .unwrap();

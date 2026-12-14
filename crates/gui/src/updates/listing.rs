@@ -19,11 +19,10 @@ use tokio::{
     time::timeout,
 };
 use tokio_rustls::TlsConnector;
-use url::Url;
 
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/zzwong/rex-ox/releases/latest";
-const RELEASE_PREFIX: &str = "https://github.com/zzwong/rex-ox/releases/";
+const RELEASE_PREFIX: &str = "https://github.com/zzwong/rex-ox/releases/tag/v";
 const DEADLINE: Duration = Duration::from_secs(10);
 const MAX_BODY: usize = 256 * 1024;
 
@@ -62,20 +61,23 @@ fn parse(body: &[u8]) -> Reply {
     Ok(Release { version: tag.to_owned(), url: html_url })
 }
 
-fn stable(version: &str) -> Option<Version> {
+fn stable(version: &str, url: &str) -> Option<Version> {
+    if url.strip_prefix(RELEASE_PREFIX) != Some(version) {
+        return None;
+    }
     Version::parse(version).ok().filter(|version| version.pre.is_empty() && version.build.is_empty())
 }
 
 /// A stable release version with its canonical release page. Saved results
 /// pass this again before another process uses them.
 pub(super) fn valid(version: &str, url: &str) -> bool {
-    stable(version).is_some() && valid_url(url)
+    stable(version, url).is_some()
 }
 
 /// Whether `release` is a newer stable release than `running`.
 pub(super) fn newer(release: &Release, running: &str) -> bool {
-    match (stable(&release.version), Version::parse(running)) {
-        (Some(candidate), Ok(running)) => valid_url(&release.url) && candidate.cmp_precedence(&running).is_gt(),
+    match (stable(&release.version, &release.url), Version::parse(running)) {
+        (Some(candidate), Ok(running)) => candidate.cmp_precedence(&running).is_gt(),
         _ => false,
     }
 }
@@ -92,13 +94,6 @@ fn asked_wait(headers: &header::HeaderMap, now: SystemTime) -> Option<Duration> 
         .and_then(|reset| UNIX_EPOCH.checked_add(Duration::from_secs(reset)))
         .and_then(|reset| reset.duration_since(now).ok());
     retry.into_iter().chain(reset).max()
-}
-
-fn valid_url(value: &str) -> bool {
-    // Require the exact origin and reject spellings a browser would normalize.
-    value.starts_with(RELEASE_PREFIX)
-        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
-        && Url::parse(value).is_ok_and(|url| url.as_str() == value)
 }
 
 pub(super) async fn latest(running: &str, allowed: fn() -> bool) -> Reply {
@@ -306,6 +301,21 @@ mod tests {
         assert!(available("1.2.10-rc.1"));
         assert!(!available("1.2.10+build.2"));
         assert!(!available("1.2.11-rc.1"));
+    }
+
+    #[test]
+    fn release_page_must_match_the_offered_tag() {
+        for url in [
+            "https://github.com/zzwong/rex-ox/releases/tag/v1.2.11",
+            "https://github.com/zzwong/rex-ox/releases/latest",
+            "https://github.com/zzwong/rex-ox/releases/tag/v1.2.10?other",
+        ] {
+            let mut value = listing();
+            value["html_url"] = json!(url);
+            assert_eq!(parse(value.to_string().as_bytes()), Err(Error::Unavailable));
+            assert!(!valid("1.2.10", url));
+            assert!(!newer(&Release { version: "1.2.10".into(), url: url.into() }, RUNNING));
+        }
     }
 
     #[test]
