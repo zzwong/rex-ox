@@ -324,11 +324,15 @@ pub fn is_terminal(block: &Value) -> bool {
 /// flavor's short name, such as `shell`, or by older servers with the whole
 /// flavor, and a cleared label falls back to `Block` and the end of its ID.
 pub fn custom_block_label<'v>(view: &'v Value, block: &str) -> Option<&'v str> {
-    let b = SessionView::of(view).block(block)?.raw();
-    let label = b["label"].as_str().filter(|l| !l.is_empty())?;
-    let flavor = b["flavor"].as_str();
+    block_label(SessionView::of(view).block(block)?)
+}
+
+/// The same label when the caller already has the block.
+pub fn block_label(block: Block<'_>) -> Option<&str> {
+    let label = block.raw()["label"].as_str().filter(|l| !l.is_empty())?;
+    let flavor = block.flavor();
     let short = flavor.and_then(|f| f.rsplit('.').next());
-    let default = block.len() >= 8 && label == format!("Block {}", &block[block.len() - 8..]);
+    let default = generated_label(label, "Block ", block.id()?);
     (Some(label) != flavor && Some(label) != short && !default && !label.starts_with(TERMINAL_CREATOR)).then_some(label)
 }
 
@@ -336,5 +340,9 @@ pub fn custom_block_label<'v>(view: &'v Value, block: &str) -> Option<&'v str> {
 /// end of its ID, which says nothing about what's in it.
 pub fn has_default_label(window: &Value) -> bool {
     let (Some(label), Some(id)) = (window["label"].as_str(), window["window_id"].as_str()) else { return true };
-    label.is_empty() || (id.len() >= 8 && label == format!("Window {}", &id[id.len() - 8..]))
+    label.is_empty() || generated_label(label, "Window ", id)
+}
+
+fn generated_label(label: &str, prefix: &str, id: &str) -> bool {
+    label.strip_prefix(prefix).is_some_and(|suffix| suffix.len() == 8 && id.ends_with(suffix))
 }

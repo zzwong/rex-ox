@@ -389,7 +389,16 @@ fn only_a_label_a_person_set_is_custom() {
     assert_eq!(custom_block_label(&view("com.superlogical.terminal.shell"), id), None);
     assert_eq!(custom_block_label(&view("shell"), id), None);
     assert_eq!(custom_block_label(&view("Block 89abcdef"), id), None);
+    assert_eq!(custom_block_label(&view("Block 9abcdef"), id), Some("Block 9abcdef"));
     assert_eq!(custom_block_label(&view(""), id), None);
+}
+
+#[test]
+fn generated_window_labels_match_only_the_last_eight_bytes() {
+    let default = |id: &str, label: &str| has_default_label(&json!({"window_id": id, "label": label}));
+    assert!(default("window:0123456789abcdef", "Window 89abcdef"));
+    assert!(!default("window:0123456789abcdef", "Window 789abcdef"));
+    assert!(!default("window:é1234567", "Window 1234567"));
 }
 
 fn view() -> Value {

@@ -115,10 +115,11 @@ pub fn parse_view_tabs(view: &Value) -> (u64, Option<String>, Vec<CachedTab>) {
             let label = if session::has_default_label(w) { None } else { w["label"].as_str().map(str::to_owned) };
             let blocks: Vec<String> =
                 session::window_blocks(w).filter_map(|b| b["block_id"].as_str()).map(str::to_owned).collect();
-            let labels = blocks
-                .iter()
-                .filter_map(|b| Some((b.clone(), session::custom_block_label(view, b)?.trim().to_owned())))
+            let labels = rex_core::view::Window::of(w)
+                .blocks()
+                .filter_map(|b| Some((b.id()?, session::block_label(b)?.trim())))
                 .filter(|(_, l)| !l.is_empty())
+                .map(|(id, label)| (id.to_owned(), label.to_owned()))
                 .collect();
             let flavors = session::window_blocks(w)
                 .filter_map(|b| Some((b["block_id"].as_str()?.to_owned(), b["flavor"].as_str()?.to_owned())))

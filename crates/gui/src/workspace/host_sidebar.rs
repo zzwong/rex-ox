@@ -1172,13 +1172,12 @@ impl Workspace {
                         .enumerate()
                         .filter_map(|(i, w)| {
                             let wid = w["window_id"].as_str()?.to_owned();
-                            let blocks = session::window_blocks(w).filter_map(|b| b["block_id"].as_str());
                             Some(SidebarTabInput {
                                 is_active: wid == active_wid,
                                 window_id: wid,
                                 index: i,
                                 name: self.window_name(w, i),
-                                icons: self.tab_icons(w["focused_block_id"].as_str(), blocks, icon_limit),
+                                icons: self.window_tab_icons(w, icon_limit),
                             })
                         })
                         .collect();

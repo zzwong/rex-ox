@@ -207,16 +207,12 @@ impl Workspace {
         w["focused_block_id"]
             .as_str()
             .and_then(|block| {
-                let entry = self.snapshot().block(block)?;
+                let entry = rex_core::view::Window::of(w).block(block).or_else(|| self.snapshot().block(block))?;
                 let raw = entry.raw();
                 if !session::is_terminal(raw) {
                     return None;
                 }
-                self.resolved_terminal_title(
-                    block,
-                    session::custom_block_label(self.snapshot().raw(), block),
-                    raw["title"].as_str(),
-                )
+                self.resolved_terminal_title(block, session::block_label(entry), raw["title"].as_str())
             })
             .unwrap_or_else(|| format!("Tab {}", index + 1))
     }

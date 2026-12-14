@@ -91,7 +91,7 @@ impl Workspace {
         let snapshot = self.snapshot();
         if let Some(b) = snapshot.block(block) {
             let raw = b.raw();
-            let label = session::custom_block_label(snapshot.raw(), block);
+            let label = session::block_label(b);
             let title = if session::is_terminal(raw) {
                 self.resolved_terminal_title(block, label, raw["title"].as_str())
             } else {

@@ -387,7 +387,7 @@ impl Workspace {
                 return Some(TabView {
                     window: id.to_owned(),
                     name: self.window_name(w, i),
-                    icons: self.tab_icons(front_block, blocks(), icon_limit),
+                    icons: self.window_tab_icons(w, icon_limit),
                     mark: self.tab_status(w).mark,
                     front: active == Some(id),
                     front_block: front_block.map(str::to_owned),
