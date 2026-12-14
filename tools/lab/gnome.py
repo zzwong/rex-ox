@@ -388,11 +388,14 @@ class Gnome:
         return None
 
     def tap(self, name: str) -> int:
-        sym = keyval(name)
+        return self.timed_chord(name)
+
+    def timed_chord(self, *names: str) -> int:
+        syms = [keyval(name) for name in names]
         # Stamp at the virtual keyboard, not before starting gdbus.
         return self.result("let t = imports.gi.GLib.get_monotonic_time();"
-                           f" global._labKb.notify_keyval(t, {sym}, imports.gi.Clutter.KeyState.PRESSED);"
-                           f" global._labKb.notify_keyval(t + 1000, {sym}, imports.gi.Clutter.KeyState.RELEASED);"
+                           f" for (let s of {syms}) global._labKb.notify_keyval(t, s, imports.gi.Clutter.KeyState.PRESSED);"
+                           f" for (let s of {syms[::-1]}) global._labKb.notify_keyval(t + 1000, s, imports.gi.Clutter.KeyState.RELEASED);"
                            " JSON.stringify(t)") * 1000
 
     def _keys(self, syms: list[int]):
