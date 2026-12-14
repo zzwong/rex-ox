@@ -32,6 +32,7 @@ development before that launch.
 
 ### Fixed
 
+- **About Rex Ox** can confirm a rollback after a terminal update. If a newer check stops an update, About asks you to check again instead of offering the old download later.
 - While a session switch waits for a reply on a live connection, `rex-gui` warns you if you type or paste into the old terminal. It discards that input. Wait for the session to open before trying again.
 - **What's new** in **About Rex Ox** and **Settings** opens the changelog at the running version.
 - Ctrl+Home and Ctrl+End select the first and last results in the **Command Palette** while the search field has focus. Home and End still move the caret.

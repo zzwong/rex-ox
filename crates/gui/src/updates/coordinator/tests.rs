@@ -1,0 +1,140 @@
+use super::*;
+use crate::updates::listing;
+use std::{env, path::Path, process::Command, time::Duration};
+
+fn offline(run: impl FnOnce(Tarball, &Path)) {
+    if let Some(script) = env::var_os("REX_TEST_INSTALLER") {
+        let data = env::var_os("XDG_DATA_HOME").unwrap();
+        run(Tarball::at(Path::new(&data)).unwrap(), Path::new(&script));
+        return;
+    }
+    let status = Command::new("python3")
+        .args(["-I", "-B", concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/test-install.py"), "--coordinator"])
+        .arg(env::current_exe().unwrap())
+        .args([std::thread::current().name().unwrap(), env::consts::ARCH])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+fn terminal(script: &Path, args: &[&str]) {
+    let result = Command::new("/bin/sh").arg(script).args(args).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+}
+
+fn mixed_update(tarball: &Tarball, script: &Path) -> Tarball {
+    let done = Ended::Done { version: Some("9.0.2".into()), unchanged: false };
+    assert_eq!(install(tarball, "9.0.2", None, |_| {}), done);
+    let installed = tarball.reread().unwrap();
+    assert!(installed.previous);
+    terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
+    installed
+}
+
+fn restored(installed: &Tarball) {
+    let current = installed.reread().unwrap();
+    assert_eq!(current.selected, installed.selected);
+    assert!(!current.previous);
+    assert_eq!(inspect(&current).unwrap().version, "9.0.2");
+    assert!(!current.data.join(".rex-ox-update-v1/transaction.json").exists());
+    assert_eq!(inspect(&current).unwrap().version, "9.0.2");
+}
+
+#[test]
+fn app_rollback_after_terminal_update() {
+    offline(|tarball, script| {
+        let installed = mixed_update(&tarball, script);
+        let newer = installed.reread().unwrap();
+        assert_eq!(inspect(&newer).unwrap().version, "9.0.3");
+        let retired = !newer.data.join(".rex-ox-update-v1/transaction.json").exists();
+        assert_eq!(rollback(&newer), Ended::Done { version: Some("9.0.2".into()), unchanged: false });
+        assert!(retired);
+        restored(&installed);
+    });
+}
+
+#[test]
+fn saved_installer_rollback_before_first_inspection() {
+    offline(|tarball, script| {
+        let installed = mixed_update(&tarball, script);
+        terminal(script, &["--rollback"]);
+        restored(&installed);
+    });
+}
+
+#[test]
+fn neither_terminal_selection_resolves_an_outstanding_proposal() {
+    offline(|tarball, script| {
+        let installed = mixed_update(&tarball, script);
+        let journal = Journal::open(&installed.data).unwrap();
+        let mut record = journal.0.read::<serde_json::Value>("transaction.json").unwrap().unwrap();
+        record["phase"] = "Proposed".into();
+        journal.0.save("transaction.json", &record).unwrap();
+        let conflict = || {
+            let current = installed.reread().unwrap();
+            assert_eq!(journal.inspect(&current).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(journal.0.read::<serde_json::Value>("transaction.json").unwrap().as_ref(), Some(&record));
+        };
+        conflict();
+        terminal(script, &["--rollback"]);
+        conflict();
+    });
+}
+
+fn publish_newer(dir: &Path) {
+    let release = listing::Release {
+        version: "9.0.3".into(),
+        url: "https://github.com/zzwong/rex-ox/releases/tag/v9.0.3".into(),
+    };
+    let now = latest::millis(SystemTime::now());
+    let state = latest::State::default().record(&Ok(release), now, Duration::ZERO);
+    latest::save(dir, &state).unwrap();
+}
+
+#[test]
+fn veto_at_click_retires_the_saved_offer() {
+    offline(|tarball, _| {
+        let saved = {
+            let journal = Journal::open(&tarball.data).unwrap();
+            let before = journal.inspect(&tarball).unwrap();
+            let cache = Cache::open(&tarball).unwrap();
+            prepare(&tarball, &journal, &cache, &before, "9.0.2", &mut |_| {}).unwrap()
+        };
+        let dir = crate::last_session::state_dir().unwrap();
+        publish_newer(&dir);
+        let result = install(&tarball, "9.0.2", Some(&saved), |_| panic!("started a superseded update"));
+        assert_eq!(result, Ended::Refused(Some("The offer changed. Check for updates again.".into())));
+        latest::age(&dir, latest::INTERVAL);
+        assert_eq!(inspect(&tarball).unwrap().ready, None);
+    });
+}
+
+fn veto_then(change: impl FnOnce(&Path)) {
+    offline(|tarball, _| {
+        let dir = crate::last_session::state_dir().unwrap();
+        let result = install(&tarball, "9.0.2", None, |phase| match phase {
+            Phase::Prepared => publish_newer(&dir),
+            Phase::Installing => panic!("approved a superseded offer"),
+            _ => (),
+        });
+        change(&dir);
+        let snapshot = inspect(&tarball).unwrap();
+        assert_eq!(snapshot.version, "9.0.1");
+        assert_eq!(snapshot.ready, None);
+        assert_eq!(result, Ended::Refused(Some("The offer changed. Check for updates again.".into())));
+    });
+}
+
+#[test]
+fn veto_then_failed_check_does_not_revive_download() {
+    veto_then(|dir| {
+        let now = latest::millis(SystemTime::now());
+        let state = latest::load(dir, now).unwrap().record(&Err(listing::Error::Unavailable), now, Duration::ZERO);
+        latest::save(dir, &state).unwrap();
+    });
+}
+
+#[test]
+fn veto_then_aged_result_does_not_revive_download() {
+    veto_then(|dir| latest::age(dir, latest::INTERVAL));
+}

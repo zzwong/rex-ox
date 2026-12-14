@@ -199,8 +199,10 @@ installer's records, not from its own environment.
    deadline, other copies and later launches cannot rely on it.
 2. Choose **Install update**. Rex Ox downloads the version you chose, even
    if another release comes out. Rex Ox never switches to a different
-   offer. If a newer check changes the offer, check again. About shows progress as Rex Ox downloads,
-   checks and installs that version. The bundled installer needs Python 3.
+   offer. If a newer check stops the update, Rex Ox discards the saved
+   download and asks you to check again. About shows progress as Rex Ox
+   downloads, checks and installs the update. The bundled installer needs
+   Python 3.
    It checks the archive against the release's SHA-256 checksum and
    manifest. This checks integrity, not who published the release. It
    repeats the checks offline before switching both clients.
