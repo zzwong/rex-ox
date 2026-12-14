@@ -71,6 +71,7 @@ pub struct ActivityPanel {
     pub reveal: Reveal,
     pub selected: usize,
     scroll: ScrollHandle,
+    reveal_selection: bool,
     pub(crate) has_elapsed_labels: bool,
     _subscription: Subscription,
 }
@@ -290,6 +291,7 @@ impl Workspace {
                 let front = front_line(&ws.activity_groups(cx));
                 if let Some(p) = ws.activity_panel.as_mut() {
                     p.selected = front;
+                    p.reveal_selection = true;
                 }
                 cx.notify();
             }
@@ -301,6 +303,7 @@ impl Workspace {
             reveal: Reveal::opening(),
             selected,
             scroll: ScrollHandle::new(),
+            reveal_selection: true,
             has_elapsed_labels: false,
             _subscription: subscription,
         });
@@ -351,6 +354,7 @@ impl Workspace {
         let front = front_line(&self.activity_groups(cx));
         if let Some(p) = self.activity_panel.as_mut() {
             p.selected = front;
+            p.reveal_selection = true;
         }
         cx.notify();
     }
@@ -607,6 +611,7 @@ impl Workspace {
         {
             let selected = clamp_selection(p.selected, count);
             p.selected = (selected as isize + by).rem_euclid(count as isize) as usize;
+            p.reveal_selection = true;
         }
         cx.notify();
     }
@@ -908,6 +913,23 @@ impl Workspace {
         let room = (viewport.height.as_f32() - hang.depth() - BOTTOM_ROOM - 2.0 * PAD - FIELD_H - 6.0).max(ROW_H);
         let shown_h = list_h.min(room);
         let scroll = p.scroll.clone();
+        // The highlight is the list's first child. Its bounds include the
+        // space for headings and messages. Preserve a manual scroll away
+        // from it when the window gets shorter.
+        let old = scroll.bounds();
+        let shrinking = px(shown_h) < old.size.height
+            && scroll.bounds_for_item(0).is_some_and(|row| {
+                let y = scroll.offset().y;
+                row.top() + y >= old.top() && row.bottom() + y <= old.bottom()
+            });
+        if count > 0 && (p.reveal_selection || shrinking) {
+            p.reveal_selection = false;
+            if selected == 0 {
+                scroll.set_offset(point(px(0.0), px(0.0)));
+            } else {
+                scroll.scroll_to_item(0);
+            }
+        }
         let height = shown_h + 6.0 + FIELD_H + 2.0 * PAD;
         let (w, h) = popover::revealed(WIDTH, height, open);
         let filter = p.filter.clone();
@@ -1148,6 +1170,42 @@ mod tests {
                 })
                 .map(|q| q.bounds.map(|p| px(p.0 / scale)))
         })
+    }
+
+    #[::core::prelude::v1::test]
+    fn activity_keys_reveal_the_selection_without_undoing_manual_scroll() {
+        let name = "activity_keys_reveal_the_selection_without_undoing_manual_scroll";
+        with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+            let (scroll, _) = open_popover(workspace, cx);
+            let press = |cx: &mut VisualTestContext, key: &'static str| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                });
+            };
+            let selected = |cx: &mut VisualTestContext| {
+                workspace.update(cx, |ws, _, _| ws.activity_panel.as_ref().unwrap().selected).unwrap()
+            };
+            let last_visible = || {
+                let last = scroll.bounds_for_item(33).unwrap();
+                assert!(last.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+                assert!(last.top() + scroll.offset().y >= scroll.bounds().top());
+            };
+            press(cx, "up");
+            assert_eq!(selected(cx), 31);
+            last_visible();
+            cx.simulate_window_resize(workspace.into(), size(px(800.0), px(320.0)));
+            last_visible();
+            press(cx, "down");
+            assert_eq!(selected(cx), 0);
+            assert_eq!(scroll.offset().y, px(0.0));
+            scroll.set_offset(point(px(0.0), px(-180.0)));
+            cx.simulate_window_resize(workspace.into(), size(px(800.0), px(300.0)));
+            assert_eq!(scroll.offset().y, px(-180.0));
+            press(cx, "down");
+            assert_eq!(selected(cx), 1);
+            assert!(scroll.offset().y > px(-100.0));
+        });
     }
 
     #[::core::prelude::v1::test]
