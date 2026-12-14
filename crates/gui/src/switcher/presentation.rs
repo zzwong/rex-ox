@@ -503,7 +503,7 @@ impl PickerRow<'_> {
                             // current session's checkmark.
                             div().w(px(COMPACT)).flex_shrink_0().into_any_element()
                         })
-                        // The dot sits against the name, as the Rex app's does,
+                        // The badge sits against the name,
                         // and the rest of the row keeps its columns.
                         .child(
                             div()
@@ -513,7 +513,7 @@ impl PickerRow<'_> {
                                 .items_center()
                                 .gap(px(5.0))
                                 .child(highlighted_runs(name, label_matches, ink, hit, FontWeight::MEDIUM))
-                                .children(mark.map(|mark| crate::tab_status::summary_dot(mark, theme))),
+                                .children(mark.map(|mark| crate::tab_status::status_badge(mark, theme))),
                         )
                         .children(number_hint.map(|hint| shortcut_label(hint, hint_ink)))
                 })

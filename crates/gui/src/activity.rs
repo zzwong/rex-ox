@@ -513,11 +513,12 @@ fn select_tab_status<'r>(records: impl IntoIterator<Item = &'r Record>, flags: T
 }
 
 /// What a session's row in the picker, the session chip and the Activity
-/// button say about a set of tabs: one dot, when something wants the user.
+/// button say about a set of tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SummaryMark {
-    /// Something was blocked, finished or marked unread.
-    Wanted,
+    Blocked,
+    /// A finished or unread tab.
+    Done,
     /// The only unseen mark is a failure.
     Failed,
 }
@@ -525,18 +526,18 @@ pub(crate) enum SummaryMark {
 /// The summary a set of tabs produces, from the marks [`select_tab_status`]
 /// gives them. Work and progress alone leave it plain, and a muted tab
 /// raises nothing, as its programs take no part in its session's status.
-/// What wants the user outranks a failure, so the dot is red only when a
-/// failure is all there is to see.
+/// A blocked program needs input even if another tab has finished.
 pub(crate) fn summary_mark(tabs: impl IntoIterator<Item = TabStatus>) -> Option<SummaryMark> {
-    let mut failed = false;
+    let mut result = None;
     for tab in tabs {
         match tab.mark.filter(|_| !tab.muted) {
-            Some(TabStatusMark::Blocked { .. } | TabStatusMark::Done) => return Some(SummaryMark::Wanted),
-            Some(TabStatusMark::Error) => failed = true,
+            Some(TabStatusMark::Blocked { .. }) => return Some(SummaryMark::Blocked),
+            Some(TabStatusMark::Done) => result = Some(SummaryMark::Done),
+            Some(TabStatusMark::Error) => result = result.or(Some(SummaryMark::Failed)),
             Some(TabStatusMark::Progress(_) | TabStatusMark::Working) | None => {}
         }
     }
-    failed.then_some(SummaryMark::Failed)
+    result
 }
 
 /// The progress a tab shows, from the records of the programs in it and its
@@ -1581,17 +1582,20 @@ mod tests {
         for mark in [None, Some(Mark::Working), Some(Mark::Progress(0)), Some(Mark::Progress(100))] {
             assert_eq!(summary(&[tab(mark)]), None, "{mark:?}");
         }
-        // Anything blocked, finished or marked unread wants the user.
-        for mark in [Some(Mark::Blocked { percent: None }), Some(Mark::Blocked { percent: Some(30) }), Some(Mark::Done)]
-        {
-            assert_eq!(summary(&[tab(mark)]), Some(Summary::Wanted), "{mark:?}");
+        let done = tab(Some(Mark::Done));
+        assert_eq!(summary(std::slice::from_ref(&done)), Some(Summary::Done));
+        for percent in [None, Some(30)] {
+            let blocked = tab(Some(Mark::Blocked { percent }));
+            assert_eq!(summary(&[done.clone(), blocked.clone()]), Some(Summary::Blocked));
+            assert_eq!(summary(&[blocked.clone(), done.clone()]), Some(Summary::Blocked));
+            assert_eq!(summary(&[TabStatus { muted: true, ..blocked }, done.clone()]), Some(Summary::Done));
         }
-        assert_eq!(summary(&[flagged(true, false)]), Some(Summary::Wanted), "an unread tab");
+        assert_eq!(summary(&[flagged(true, false)]), Some(Summary::Done), "an unread tab");
         // A failure alone is red; beside what wants the user it shows as that instead.
         assert_eq!(summary(&[tab(Some(Mark::Error))]), Some(Summary::Failed));
         assert_eq!(summary(&[tab(Some(Mark::Error)), tab(Some(Mark::Working))]), Some(Summary::Failed));
-        assert_eq!(summary(&[tab(Some(Mark::Error)), tab(Some(Mark::Done))]), Some(Summary::Wanted));
-        assert_eq!(summary(&[tab(Some(Mark::Error)), flagged(true, false)]), Some(Summary::Wanted));
+        assert_eq!(summary(&[tab(Some(Mark::Error)), tab(Some(Mark::Done))]), Some(Summary::Done));
+        assert_eq!(summary(&[tab(Some(Mark::Error)), flagged(true, false)]), Some(Summary::Done));
         // A muted tab raises nothing.
         assert_eq!(summary(&[flagged(true, true)]), None);
         assert_eq!(summary(&[flagged(false, true), tab(Some(Mark::Error))]), Some(Summary::Failed));
@@ -1601,7 +1605,7 @@ mod tests {
         a.load("s", "b", &json!({"records": [{"state": "done", "updated_at": at(10)}]}));
         let settings = Settings::default();
         let status = |seen| a.tab_status(&settings, ["b"], TabFlags::default(), None, |_, r| r.is_unseen(seen));
-        assert_eq!(summary_mark([status(None)]), Some(Summary::Wanted));
+        assert_eq!(summary_mark([status(None)]), Some(Summary::Done));
         assert_eq!(summary_mark([status(parse_rfc3339(&at(10)))]), None);
     }
 

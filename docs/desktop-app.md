@@ -924,22 +924,24 @@ the front tab of the active window, with no palette or dialog open.
 
 ### Program status marks
 
-Programs that report what they're doing with OSC 7501, Rex's program status
-protocol, show one mark on their tab. When a program is blocked, its icon
-gets a blue dot and the title alternates with the program's message. With
-motion off and **Animate blocked tabs** on, the message stays in place. Turn
-**Animate blocked tabs** off to keep the title and blue dot without the
-message. A failure gets a red dot, work with a percentage a green pie in
-place of the icon, other work three pulsing dots at the right, and a finish a
-blue dot. Done and failed marks stay until you look at the tab, and across
-restarts: the server keeps these records, so on launch every tab holding one
-you haven't looked at gets its mark, including a failure reported while
-`rex-gui` was closed. The tab the window opens on is in view, so it counts
-as seen. A session that isn't in front keeps its tabs' marks in the sidebar,
-and its own row carries none: the session button and its row in the picker
-get a small dot instead, blue for a blocked, finished or unread tab, red when
-a failure is all there is. The **Activity** button gets the same dot for
-every session; it no longer moves, and work or progress alone leaves it
+Programs that report their status with OSC 7501 show one mark on their
+tab. A blue pause symbol means the program is waiting for input. The title
+alternates with the program's message. With motion off and **Animate blocked
+tabs** on, the message stays in place. Turn **Animate blocked tabs** off to
+keep the title and pause symbol without the message.
+
+A red exclamation mark means a program failed. A blue dot marks a finished
+or unread tab. Work with a percentage shows a green pie in place of the
+icon. Other work shows three pulsing dots at the right. Done and failed
+marks stay until you look at the tab, even across restarts. The server
+keeps these records, including failures while `rex-gui` was closed. The
+tab the window opens on counts as seen.
+
+A session that isn't in front keeps its tabs' marks in the sidebar. Its
+session row has no mark. The session button and the row in the picker show
+a pause symbol if a program is blocked, otherwise a dot for finished or
+unread tabs, or an exclamation mark if only failures remain. The
+**Activity** button summarizes all sessions. Work or progress alone leaves it
 plain. Rex has no record of what has been seen, so `rex-gui` keeps its own,
 per server and session, in `~/.local/state/rex-gui/attention.json`. The first
 time `rex-gui` attaches to a server, whatever the server already holds counts

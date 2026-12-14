@@ -2253,11 +2253,11 @@ pub(crate) fn chip_card_side(layout: ToolbarLayout) -> crate::tooltip::Side {
     if layout.is_below() { crate::tooltip::Side::Above } else { crate::tooltip::Side::Below }
 }
 
-/// The session's icon, with a dot when another session has something for
+/// The session's icon, with a badge when another session has something for
 /// the user.
 fn session_glyph(glyph: IconName, theme: &Theme, ink: u32, news: Option<SummaryMark>) -> impl IntoElement {
     let dot = news.map(|mark| {
-        crate::tab_status::summary_dot(mark, theme)
+        crate::tab_status::status_badge(mark, theme)
             .absolute()
             .top(px(-3.0))
             .right(px(-4.0))
@@ -2276,24 +2276,23 @@ fn session_glyph(glyph: IconName, theme: &Theme, ink: u32, news: Option<SummaryM
         .children(dot)
 }
 
-/// An eye: an outline with a pupil, and a dot at its top right while
+/// An eye: an outline with a pupil, and a badge at its top right while
 /// something wants the user. It doesn't move: work alone leaves it plain.
 fn eye_glyph(theme: &Theme, open: bool, summary: Option<SummaryMark>) -> impl IntoElement {
     let ink = if open { theme.text } else { theme.muted };
-    div()
-        .relative()
-        .w(px(18.0))
-        .h(px(12.0))
+    // The outline belongs to a sibling so its border paints below the badge.
+    let eye = div()
+        .size_full()
         .rounded_full()
         .border(px(1.5))
         .border_color(color(ink))
         .flex()
         .items_center()
         .justify_center()
-        .child(div().size(px(if open { 5.0 } else { 4.5 })).rounded_full().bg(color(ink)))
-        .children(
-            summary.map(|mark| crate::tab_status::summary_dot(mark, theme).absolute().top(px(-3.0)).right(px(-3.0))),
-        )
+        .child(div().size(px(if open { 5.0 } else { 4.5 })).rounded_full().bg(color(ink)));
+    div().relative().w(px(18.0)).h(px(12.0)).child(eye).children(
+        summary.map(|mark| crate::tab_status::status_badge(mark, theme).absolute().top(px(-4.0)).right(px(-4.0))),
+    )
 }
 
 /// The room three window buttons take in a row.
@@ -2790,6 +2789,8 @@ mod tests {
         for (mark, tint) in [
             (TabStatusMark::Done, TabIconColor::Always),
             (TabStatusMark::Done, TabIconColor::Never),
+            (TabStatusMark::Blocked { percent: Some(25) }, TabIconColor::Never),
+            (TabStatusMark::Error, TabIconColor::Never),
             (TabStatusMark::Progress(50), TabIconColor::Always),
         ] {
             app.update_window(tab.into(), |root, window, cx| {
@@ -2854,6 +2855,19 @@ mod tests {
                     if let Some(on) = dot_bounds.replace(dot.bounds) {
                         assert_eq!(on, dot.bounds, "artwork and fallback use the same status inset");
                     }
+                } else if matches!(mark, TabStatusMark::Error | TabStatusMark::Blocked { .. }) {
+                    let failed = mark == TabStatusMark::Error;
+                    let tone = if failed { theme.danger } else { theme.ansi[4] };
+                    let badge = scene.quads.iter().find(|q| q.background.as_solid() == Some(color(tone))).unwrap();
+                    assert!(badge.bounds.intersects(&lead.bounds));
+                    let strokes: Vec<_> = scene.quads.iter()
+                        .filter(|q| q.background.as_solid() == Some(Theme::on_color(tone))
+                            && badge.bounds.contains(&q.bounds.center()))
+                        .map(|q| q.bounds.center())
+                        .collect();
+                    assert_eq!(strokes.len(), 2);
+                    assert_eq!(strokes[0].x == strokes[1].x, failed);
+                    assert_eq!(strokes[0].y == strokes[1].y, !failed);
                 } else {
                     assert!(scene.artwork.is_empty(), "progress replaces the lead logo");
                     let pie = scene.glyphs.iter().find(|glyph| glyph.color == color(theme.ok)).unwrap();
