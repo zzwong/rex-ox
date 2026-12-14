@@ -23,7 +23,8 @@ impl Workspace {
             return;
         }
         let p = window.mouse_position();
-        let sidebar_tabs = self.sidebar_open && !self.activity_sidebar && self.settings.toolbar_layout.has_sidebar();
+        let sidebar_tabs =
+            self.sidebar_open && !self.activity_fills_sidebar() && self.settings.toolbar_layout.has_sidebar();
         let mut hover = crate::tooltip::hovered();
         if let Some(shown) = &mut self.hover_tip
             && let Some(sidebar) = &shown.sidebar

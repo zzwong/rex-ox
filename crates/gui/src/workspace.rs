@@ -642,7 +642,7 @@ pub struct Workspace {
     home_sync_repair: control::dropped::SnapshotRecovery,
     pub started_via_cli_server: bool,
     pub activity_panel: Option<crate::activity_panel::ActivityPanel>,
-    /// The sidebar shows the Activity list in the place of its sessions.
+    pub(crate) sidebar_activity: crate::activity_panel::SidebarActivity,
     pub activity_sidebar: bool,
     /// Holds the keys while the sidebar's Activity list is up.
     pub(crate) activity_focus: FocusHandle,
@@ -1537,6 +1537,7 @@ impl Workspace {
             started_via_cli_server,
             activity_panel: None,
             activity_sidebar: false,
+            sidebar_activity: Default::default(),
             activity_focus: cx.focus_handle(),
             activity_sidebar_labels: false,
             forwards: Vec::new(),

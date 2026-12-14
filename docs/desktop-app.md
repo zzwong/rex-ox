@@ -962,16 +962,23 @@ client's, kept with what has been seen and lasting across restarts.
 
 ### Activity
 
-**Activity**, from the eye button, lists every program that has said what it
-is doing on this host: the tab's icon and name, the session under it grouped
-by priority or the message or state grouped by session, and how long ago. A
-waiting row says what it waits for over its message, a working one shows the
-message in a chip, and a finished one reads Done. The row of the tab in
-front is lit. In the above and below layouts the list is a popover under the
-eye; in the side ones the eye swaps the sidebar's sessions for it in place,
-a row that is chosen goes to its tab and leaves the list up, and the eye or
-Esc brings the sessions back. **Show Activity by Session** and **Show
-Activity by Priority** in the palette group it either way.
+The eye button opens **Activity** for the current host. Each row shows
+the tab, the program and how long ago it reported its status. A blocked
+program shows what it needs. A working program can show its message.
+Use **Show Activity by Session** or **Show Activity by Priority** in the
+**Command Palette** to group the rows.
+
+With the toolbar above or below the panes, **Activity** opens in a popover
+with a filter. In a left or right sidebar, **Activity** opens below the
+sessions and tabs. You can scroll the two lists separately. Use **Expand
+Activity** to give it the whole sidebar, **Show Sessions** to see both
+lists again, or **Hide Activity** to see only sessions and tabs.
+
+Use **Show Activity** to open and focus the list. Press Up or Down to
+select a program and Enter to focus its pane. Clicking a program also
+focuses its pane. The sidebar list stays open. While it has focus,
+Ctrl+Enter toggles its height and Escape hides it and returns focus to
+the terminal. Use **Focus Tab Filter** to search the tree above the list.
 
 ### Notifications
 
