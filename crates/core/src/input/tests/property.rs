@@ -28,6 +28,8 @@ fn model_paste(bracketed: bool) -> String {
 
 async fn accept(listener: &tokio::net::TcpListener, resumed: bool) -> PeerWs {
     let (stream, _) = listener.accept().await.unwrap();
+    // Send adjacent replies without waiting for a delayed ACK.
+    stream.set_nodelay(true).unwrap();
     let mut ws = tokio_tungstenite::accept_hdr_async(stream, select_protocol).await.unwrap();
     ws.next().await.unwrap().unwrap();
     let rev = crate::control::API_REVISION;
@@ -227,6 +229,9 @@ async fn run(seed: u64) {
             Outcome::Refuse | Outcome::Unanswered => {
                 if matches!(outcome, Outcome::Refuse) {
                     refuse_key(&mut case.socket, &second).await;
+                } else {
+                    // The barrier confirmed the second chunk. Only its reply timer remains.
+                    tokio::time::pause();
                 }
                 let report = reports.recv().await.unwrap();
                 check(
@@ -237,6 +242,7 @@ async fn run(seed: u64) {
                     report.contains("may still arrive"),
                 );
                 if matches!(outcome, Outcome::Unanswered) {
+                    tokio::time::resume();
                     case.trace.push("Late reply(second chunk)".into());
                     answer(&mut case.socket, &second, json!({})).await;
                 }
@@ -286,6 +292,10 @@ fn reconnect_with_pending_answer(control: &tokio::runtime::Runtime, answers: &to
             answer_and_flush(&mut case, &old[0]).await;
             case.socket.send(Message::Close(None)).await.unwrap();
             assert!(matches!(events.recv().await, Some(Event::Lost(_))));
+            // Skip the first reconnect delay with the answer runtime still gated.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_millis(250)).await;
+            tokio::time::resume();
             case.socket = accept(&listener, true).await;
             assert!(matches!(events.recv().await, Some(Event::Back { .. })));
             assert_ne!(case.connection, ctl.connection());
