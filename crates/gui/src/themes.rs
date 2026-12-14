@@ -15,7 +15,9 @@ use crate::theme::{ExtendedPalette, IconKey, IconKeys, Theme};
 mod bundled;
 mod ghostty_values;
 mod iterm;
+mod lookup;
 pub use iterm::parse_iterm;
+pub(crate) use lookup::needs_spelling_check;
 
 /// The marker an imported theme file starts with. It tells a later migration
 /// that the file is its own to replace, not one the user made.
@@ -59,9 +61,9 @@ pub fn config_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
 }
 
-/// Every theme file by name.
-pub fn list() -> BTreeMap<String, PathBuf> {
-    list_in(theme_dirs())
+/// The file that wins for a bare theme name, before reading its contents.
+pub fn listed_file(name: &str) -> Option<PathBuf> {
+    lookup::file_in(name, theme_dirs().into_iter())
 }
 
 /// Where a listed theme's text is.
@@ -409,6 +411,42 @@ mod name_tests {
     }
 
     #[test]
+    fn single_file_lookup_matches_the_listing_and_observes_edits() {
+        use std::{
+            fs,
+            os::unix::fs::{PermissionsExt, symlink},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let [low, high] = ["system", "config"].map(|dir| root.path().join(dir));
+        fs::create_dir(&low).unwrap();
+        fs::create_dir(&high).unwrap();
+        for name in ["Shared", "Link", "Folder", "Only", "Été", "Kiln", ".hidden", "Nord"] {
+            fs::write(low.join(name), "background = #123456").unwrap();
+        }
+        fs::create_dir(high.join("Folder")).unwrap();
+        symlink(low.join("Link"), high.join("Link")).unwrap();
+        fs::write(high.join("Shared"), "background = #abcdef").unwrap();
+        let lookup = |name| lookup::file_in(name, [low.clone(), high.clone()].into_iter());
+        for mode in [0o700, 0o400, 0o100] {
+            fs::set_permissions(&high, fs::Permissions::from_mode(mode)).unwrap();
+            let listed = list_in([low.clone(), high.clone()]);
+            for name in ["Shared", "Link", "Folder", "Only", "only", "Été", "Kiln", ".hidden", "../system/Only", ""] {
+                assert_eq!(lookup(name).as_ref(), listed.get(name), "{name:?}, mode {mode:o}");
+            }
+        }
+        fs::set_permissions(&high, fs::Permissions::from_mode(0o700)).unwrap();
+        let load = || load_listed_in("Nord", vec![low.clone()], vec![high.clone()]).map(|theme| theme.bg);
+        assert_eq!(load(), Some(0x123456));
+        fs::write(high.join("Nord"), [0xff]).unwrap();
+        assert_eq!(load(), None, "an invalid winner still shadows lower and bundled themes");
+        fs::write(high.join("Nord"), "background = #abcdef").unwrap();
+        assert_eq!(load(), Some(0xabcdef));
+        fs::remove_file(high.join("Nord")).unwrap();
+        assert_eq!(load(), Some(0x123456));
+    }
+
+    #[test]
     fn a_theme_file_of_a_bundled_name_replaces_the_bundled_theme() {
         let root = tempfile::tempdir().unwrap();
         let [system, ghostty, user] = ["system", "ghostty", "user"].map(|dir| root.path().join(dir));
@@ -496,9 +534,9 @@ fn load_in(name: &str, cwd: Option<&Path>, named: impl FnOnce(&str) -> Option<Th
 }
 
 fn load_listed_in(name: &str, system: Vec<PathBuf>, config: Vec<PathBuf>) -> Option<Theme> {
-    match listing_in(system, config).remove(name)? {
-        Listed::File(path) => load_file(name, &path),
-        Listed::Bundled(text) => Some(parse(name, text)),
+    match lookup::file_in(name, system.into_iter().chain(config)) {
+        Some(path) => load_file(name, &path),
+        None => bundled::text(name).map(|text| parse(name, text)),
     }
 }
 

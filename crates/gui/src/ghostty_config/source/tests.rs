@@ -695,13 +695,15 @@ fn unreadable_selected_file_invalidates_the_pair_without_using_a_lower_match() {
 #[test]
 fn catalog_lookup_finds_the_last_entry_without_listing_on_a_case_sensitive_filesystem() {
     let f = Fixture::new();
-    let first = f.theme(3, "Theme-00000", 0x123456);
-    for i in 1..16_600 {
-        fs::hard_link(&first, f.dirs[3].join(format!("Theme-{i:05}"))).unwrap();
+    // The entry counter below detects even one unnecessary directory probe.
+    // Distinct colors also catch a lookup that opens the wrong file.
+    for i in 0..32 {
+        f.theme(3, &format!("Theme-{i:02}"), 0x123400 + i);
     }
     let last = fs::read_dir(&f.dirs[3]).unwrap().last().unwrap().unwrap();
     let name = last.file_name();
     let name = name.to_str().unwrap();
+    let expected = 0x123400 + name.strip_prefix("Theme-").unwrap().parse::<u32>().unwrap();
     f.config(format!("theme = {name}\n"));
     let mut scan = Scan::new(None);
     assert!(matches!(super::catalog::find(&mut scan, name, &f.dirs, f.dir.path()),
@@ -711,7 +713,7 @@ fn catalog_lookup_finds_the_last_entry_without_listing_on_a_case_sensitive_files
     }
     let result = f.resolve();
     assert_eq!(result.dependencies, f.deps([last.path()]));
-    let pair = backgrounds(result, 0x123456, 0x123456);
+    let pair = backgrounds(result, expected, expected);
     assert_eq!((pair.light.theme, pair.dark.theme), f.legacy());
 }
 
