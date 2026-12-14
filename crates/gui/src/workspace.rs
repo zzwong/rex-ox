@@ -1825,7 +1825,11 @@ impl Workspace {
                     (None, WorkspaceRole::Normal) => true,
                     _ => false,
                 };
-                let Some(pending) = self.pending_attach.as_mut().filter(|p| matches_workspace && p.accepts(id)) else {
+                if !matches_workspace {
+                    attachment.ctl.close();
+                    return;
+                }
+                let Some(pending) = self.accept_startup_result(id, None, attach_outcome, cx) else {
                     attachment.ctl.close();
                     return;
                 };
@@ -1861,13 +1865,7 @@ impl Workspace {
                 }
             }
             Msg::Failed { id, failure, attach_outcome } => {
-                if let Some(pending) = self.pending_attach.as_mut().filter(|p| p.accepts(id)) {
-                    pending.suspend();
-                    self.switches.take_startup_exact(Some(id));
-                    self.connection_receipt.fail_attempt(AttemptKey::Startup(id), attach_outcome, false);
-                    self.connection_receipt.observe(ReceiptTransition::Disconnected, cx);
-                    self.on_initial_failure(failure);
-                }
+                self.accept_startup_result(id, Some(failure), attach_outcome, cx);
             }
             Msg::PostRestoreView { token, control_id, connection, session, view } => {
                 self.post_restore_view(token, control_id, connection, session, view, cx);

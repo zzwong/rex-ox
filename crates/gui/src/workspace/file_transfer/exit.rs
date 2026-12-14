@@ -40,6 +40,8 @@ type WindowCleanup = Shared<BoxFuture<'static, ()>>;
 struct TransferExits {
     closing: HashMap<WindowId, WindowCleanup>,
     terminal_uploads: Rc<()>,
+    workers: usize,
+    block_closes: Vec<BlockCleanup>,
     quitting: bool,
 }
 
@@ -79,9 +81,26 @@ impl Workspace {
         cx.default_global::<TransferExits>().terminal_uploads.clone()
     }
 
+    // Cancellation can end the card or replace its workspace before the worker
+    // drops its block. Only after joining the worker is its close handle final.
+    pub(super) fn track_transfer_cleanup(result: TransferResult, commit: Arc<TransferCommit>, cx: &mut App) {
+        cx.default_global::<TransferExits>().workers += 1;
+        cx.spawn(async move |cx| {
+            result.await;
+            cx.update(|cx| {
+                let exits = cx.global_mut::<TransferExits>();
+                exits.workers -= 1;
+                exits.block_closes.retain(|cleanup| !cleanup.is_finished());
+                exits.block_closes.extend(commit.block_cleanup());
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn restart_blocked_by_transfer(&self, cx: &App) -> bool {
         cx.try_global::<TransferExits>().is_some_and(|exits| {
             exits.quitting || !exits.closing.is_empty() || Rc::strong_count(&exits.terminal_uploads) > 1
+                || exits.workers != 0 || exits.block_closes.iter().any(|cleanup| !cleanup.is_finished())
         })
             || matches!(self.file_transfer.waiting, Some((_, Wait::Work)))
             || self.released_drop.is_some()

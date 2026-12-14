@@ -202,9 +202,9 @@ installer's records, not from its own environment.
    as it does in a terminal and switches only as its last step. It checks
    the release's signature when `cosign` is installed. When it wasn't
    checked, the card's last line says "Signature not checked".
-3. Choose **Restart Rex Ox**, then **Restart now**. Choose **Cancel** to
-   return to **About Rex Ox**, or **Later** before confirming to keep
-   working. Your sessions and a running `rex-tui` stay open.
+3. Choose **Later** to keep working, or **Restart Rex Ox** to open the
+   confirmation. Then choose **Restart now** or **Cancel**. Your sessions
+   and a running `rex-tui` stay open.
 
 When both versions support workspace restore, **Restart Rex Ox** tries to
 reopen each workspace on its original host and session, even with
@@ -212,16 +212,18 @@ reopen each workspace on its original host and session, even with
 hidden. Opening Rex Ox later still uses your launch preference.
 
 If a session is gone or its server is offline, that window shows
-[recovery options](#startup-recovery). **Retry** asks for the same session.
-If the saved host changed or is paused, choose **Change Host**. Rex Ox
-does not start a replacement session or run your startup command again.
+[recovery options](#startup-recovery). **Retry** checks the saved host
+before asking for the same session. If the host changed or is paused, the
+window offers only **Change Host**. Rex Ox does not start a replacement
+session or run your startup command again.
 
 If **Restart Rex Ox** is unavailable, the line under it says why. Wait for
-transfers and host or session changes to finish. Stop local port forwards,
-finish edits, hide Quick Terminal and close dialogs, detached views and
-other windows such as **Settings**. Keep at least one workspace open on
-**This Computer** or a saved host. If you launched with arguments or a
-server override, close and reopen the app yourself.
+transfers and pane or tab moves to finish. This includes **Float Tab**
+and transfer cleanup. Let host or session changes finish. Stop local port
+forwards, finish edits, hide Quick Terminal and close dialogs, detached
+views and other windows such as **Settings**. Keep at least one workspace
+open on **This Computer** or a saved host. If you launched with arguments
+or a server override, close and reopen the app yourself.
 
 Rex Ox can reopen up to 32 workspaces. An older version without this
 feature requires a single workspace and uses its normal launch behavior.

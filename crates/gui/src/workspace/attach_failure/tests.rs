@@ -505,13 +505,123 @@ async fn assert_no_session_request(peer: &mut super::super::tests::TestPeer) {
     assert!(matches!(next, None | Some(Ok(Message::Close(_)))), "unexpected request: {next:?}");
 }
 
-#[::core::prelude::v1::test]
-fn restart_host_refresh_cannot_fall_back_during_attach_failure_or_retry() {
+fn open_saved_restart(ws: &mut Workspace, window: &mut Window, cx: &mut gpui_kit::Context<Workspace>) {
     use crate::{
-        settings::{HostIcon, RemoteHost},
+        settings::{HostIcon, RemoteHost, Settings},
         updates::restart::Target,
         workspace::window_state::Record,
     };
+    let remote = ws.endpoint().to_owned();
+    ws.settings = Settings::update_committed(|s| {
+        s.remote_hosts = vec![RemoteHost {
+            id: "alpha".into(),
+            name: "Lab Alpha".into(),
+            address: remote.clone(),
+            icon: HostIcon::Server,
+            paused: false,
+            home_key: Some("lab".into()),
+            allow_script_questions: false,
+            script_questions_identity: None,
+        }];
+    })
+    .unwrap();
+    let host = ws.settings.remote_control_source(&ws.local_server, &remote).unwrap();
+    ws.remote_control.pin_host(Some(host.clone()));
+    ws.start_opening(Opening::Restart(Target::new(&host, "s1", Record::capture(window, cx))));
+    assert!(ws.pending_attach.as_ref().unwrap().active_id().is_some());
+}
+
+#[::core::prelude::v1::test]
+fn restart_retry_checks_committed_hosts_before_contacting_the_peer() {
+    restart_disk_change("restart_retry_checks_committed_hosts_before_contacting_the_peer", false);
+}
+
+#[::core::prelude::v1::test]
+fn restart_rejects_an_attachment_after_a_committed_host_change() {
+    restart_disk_change("restart_rejects_an_attachment_after_a_committed_host_change", true);
+}
+
+fn restart_disk_change(name: &str, in_flight: bool) {
+    use crate::settings::Settings;
+    if !crate::workspace::tests::test_workspace_child(module_path!(), name, |_, _| {}) {
+        return;
+    }
+    for change in ["removed", "replaced", "paused"] {
+        let mut app = gpui_kit::TestAppContext::single();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let remote = format!("http://{}", listener.local_addr().unwrap());
+        let handle = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), &remote, window, cx));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        handle
+            .update(&mut app, |ws, window, cx| {
+                ws.local_server = "/lab/unavailable.sock".into();
+                ws.msg_tx = tx;
+                open_saved_restart(ws, window, cx);
+                if !in_flight {
+                    let pending = ws.pending_attach.as_mut().unwrap();
+                    pending.suspend();
+                    let retry = pending.target().unwrap();
+                    ws.on_initial_failure(StartupFailure::exact(HostSwitchError::AttachFailed, retry));
+                    assert!(ws.startup_failure().unwrap().actions.contains(&Action::Retry));
+                }
+            })
+            .unwrap();
+        let commit_change = || {
+            // Another process saves the profile without broadcasting to this window.
+            if change == "paused" {
+                Settings::update_committed(|s| s.remote_hosts[0].paused = true).unwrap();
+            } else {
+                let original = Settings::load().remote_hosts.remove(0);
+                Settings::update_committed(|s| s.remote_hosts.clear()).unwrap();
+                if change == "replaced" {
+                    let saved = Settings::update_committed(|s| s.remote_hosts.push(original.clone())).unwrap();
+                    assert_ne!(saved.remote_hosts[0].script_questions_identity, original.script_questions_identity);
+                }
+            }
+        };
+        if in_flight {
+            let (msg, _peer) = rt.block_on(async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                bootstrap_reply(&mut peer, json!([{"session_id":"s1"}])).await;
+                let attach = request(&mut peer, "session.attach").await;
+                assert_eq!(attach["payload"]["session_id"], "s1");
+                commit_change();
+                let view =
+                    json!({"session_id":"s1", "revision":1,"active_window_id":"w1","windows":[{"window_id":"w1"}]});
+                respond(&mut peer, attach, json!({"view":view})).await;
+                let confirm = request(&mut peer, "session.view").await;
+                respond(&mut peer, confirm, view).await;
+                (rx.recv().await.unwrap(), peer)
+            });
+            assert!(matches!(msg, Msg::Attached { .. }));
+            handle.update(&mut app, |ws, _, cx| ws.on_msg(msg, cx)).unwrap();
+        } else {
+            commit_change();
+            handle.update(&mut app, |ws, window, cx| ws.startup_failure_action(Action::Retry, window, cx)).unwrap();
+            rt.block_on(async {
+                assert!(tokio::time::timeout(Duration::from_millis(150), listener.accept()).await.is_err(), "{change}");
+            });
+        }
+        handle
+            .update(&mut app, |ws, _, _| {
+                assert!(ws.installed_control().is_none(), "{change}");
+                assert_eq!(ws.startup_failure().unwrap().actions, [Action::ChangeHost], "{change}");
+                assert!(ws.pending_attach.as_ref().and_then(PendingAttach::active_id).is_none());
+            })
+            .unwrap();
+    }
+}
+
+#[::core::prelude::v1::test]
+fn restart_host_refresh_cannot_fall_back_during_attach_failure_or_retry() {
+    if !crate::workspace::tests::test_workspace_child(
+        module_path!(),
+        "restart_host_refresh_cannot_fall_back_during_attach_failure_or_retry",
+        |_, _| {},
+    ) {
+        return;
+    }
     for phase in ["opening", "failed", "retry"] {
         let mut app = gpui_kit::TestAppContext::single();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -521,22 +631,9 @@ fn restart_host_refresh_cannot_fall_back_during_attach_failure_or_retry() {
         let changed = handle
             .update(&mut app, |ws, window, cx| {
                 ws.local_server = format!("http://{}", listener.local_addr().unwrap());
-                ws.settings.remote_hosts.push(RemoteHost {
-                    id: "alpha".into(),
-                    name: "Lab Alpha".into(),
-                    address: remote.into(),
-                    icon: HostIcon::Server,
-                    paused: false,
-                    home_key: Some("lab".into()),
-                    allow_script_questions: false,
-                    script_questions_identity: Some("first".into()),
-                });
-                let host = ws.settings.remote_control_source(&ws.local_server, remote).unwrap();
-                ws.remote_control.pin_host(Some(host.clone()));
-                ws.start_opening(Opening::Restart(Target::new(&host, "s1", Record::capture(window, cx))));
-                let pending = ws.pending_attach.as_mut().unwrap();
-                assert!(pending.active_id().is_some());
+                open_saved_restart(ws, window, cx);
                 if phase != "opening" {
+                    let pending = ws.pending_attach.as_mut().unwrap();
                     pending.suspend();
                     let retry = pending.target().unwrap();
                     ws.on_initial_failure(StartupFailure::exact(HostSwitchError::AttachFailed, retry));

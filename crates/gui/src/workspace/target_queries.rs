@@ -34,7 +34,10 @@ impl Workspace {
         if self.started_via_cli_server || self.launch_window {
             return Err(Blocked::Unmanaged);
         }
-        if self.restart_blocked_by_transfer(cx) || self.ordered_tx.as_ref().is_some_and(|q| q.pane_drop_pending()) {
+        if self.restart_blocked_by_transfer(cx)
+            || self.float_tab_in_progress()
+            || self.ordered_tx.as_ref().is_some_and(|q| q.pane_drop_pending())
+        {
             return Err(Blocked::Transfers);
         }
         if self.restart_blocked_by_forward() {

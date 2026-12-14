@@ -725,7 +725,10 @@ impl AboutWindow {
         if !(c.restart && self.confirm_restart) {
             return None;
         }
-        let count = crate::workspace::workspace_windows(cx).len();
+        let count = crate::workspace::workspace_windows(cx)
+            .into_iter()
+            .filter(|handle| handle.read(cx).is_ok_and(|ws| !ws.is_quick_terminal()))
+            .count();
         let enabled = c.blocked.is_none();
         let focus_ring = color(theme.text);
         let buttons = div()
@@ -2057,6 +2060,22 @@ mod tests {
         other.update(&mut app, |ws, _, cx| ws.test_hold_transfer_close(cx)).unwrap();
         assert!(drawn(&mut app, handle, "about-restart-blocked"));
         assert_eq!(app.update(updates::restart::blocked), Some(Blocked::Transfers));
+    }
+
+    #[::core::prelude::v1::test]
+    fn restart_confirmation_does_not_count_a_shown_quick_terminal() {
+        let mut app = TestAppContext::single();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _first = attached_workspace(&mut app, &rt);
+        let _second = attached_workspace(&mut app, &rt);
+        app.update(|cx| updates::restart::Restart::default().install(true, cx));
+        let handle = about_with(&mut app, updates::fixture_tarball(false, false));
+        handle.update(&mut app, |about, window, cx| about.restart_rex(window, cx)).unwrap();
+        assert!(drawn(&mut app, handle, "about-restart-workspaces"));
+        let quick = app.update(|cx| crate::workspace::workspace_windows(cx)[1]);
+        quick.update(&mut app, |ws, _, _| crate::workspace::tests::pin_test_quick_tab(ws)).unwrap();
+        assert!(drawn(&mut app, handle, "about-restart-blocked"));
+        assert!(!drawn(&mut app, handle, "about-restart-workspaces"));
     }
 
     #[::core::prelude::v1::test]

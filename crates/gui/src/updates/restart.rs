@@ -139,7 +139,7 @@ impl Blocked {
             Self::Host => "Choose a saved host or This Computer in each workspace before restarting.",
             Self::Limit => "Close some workspaces before restarting. Rex Ox can reopen up to 32 windows.",
             Self::Older => "The installed version can restart with only one workspace. Close the others first.",
-            Self::Transfers => "Wait for transfers to finish before restarting Rex Ox.",
+            Self::Transfers => "Wait for transfers and pane or tab moves to finish.",
         }
     }
 
@@ -157,7 +157,7 @@ impl Blocked {
             Self::Host => "Choose a saved host first",
             Self::Limit => "Close some workspaces first",
             Self::Older => "Only one workspace supported",
-            Self::Transfers => "Wait for transfers to finish",
+            Self::Transfers => "Wait for transfers and moves",
         }
     }
 }

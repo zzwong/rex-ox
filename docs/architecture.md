@@ -154,9 +154,16 @@ attached session ID and window geometry. The sender checks the current
 control generation and saved hosts. The receiver resolves the fingerprint
 against its own settings and publishes each window before attempting an
 exact attach. The window keeps the original host identity through a failed
-attempt and **Retry**. A shared host change can cancel a pending attempt
-but cannot redirect it. A changed host or missing session leaves that
-window in startup recovery. There is no first-session or creation fallback.
+attempt and **Retry**. It checks the identity and pause state in memory
+and on disk before each attempt and before accepting the result. If a
+shared host change invalidates a pending or failed attempt, that window
+offers **Change Host** instead of switching to **This Computer**. A
+missing session also leaves the window in startup recovery. There is no
+first-session or creation fallback.
+
+Restart waits for **Float Tab** to finish, including the gaps between
+pane moves. A transfer can outlive its card or workspace. Restart stays
+blocked until the worker exits and its `block.close` request settles.
 
 Readiness covers all expected workspace handles. Visible windows must
 paint. Hidden windows can respond on the UI event loop without another

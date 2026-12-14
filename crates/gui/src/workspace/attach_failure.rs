@@ -866,10 +866,42 @@ impl Workspace {
     }
 
     fn can_restore_host(&self, target: &crate::updates::restart::Target) -> bool {
-        target.matches(self.remote_control.host())
-            && target.matches(self.settings.remote_control_source(&self.local_server, self.endpoint()).as_ref())
-            && !self.settings.is_host_paused(self.endpoint())
-            && !crate::host_link::is_disconnected(self.endpoint())
+        let Some(host) = self.remote_control.host().filter(|host| target.matches(Some(host))) else { return false };
+        let unchanged = |settings: &crate::settings::Settings| {
+            !settings.is_host_paused(self.endpoint())
+                && settings.remote_control_source(&self.local_server, self.endpoint()).as_ref() == Some(host)
+        };
+        // A separate Settings process can commit a change without notifying this window.
+        !crate::host_link::is_disconnected(self.endpoint())
+            && unchanged(&self.settings)
+            && super::remote_control::read_settings().as_ref().is_some_and(unchanged)
+    }
+
+    pub(super) fn accept_startup_result(
+        &mut self,
+        id: u64,
+        failure: Option<StartupFailure>,
+        attach_outcome: Option<AttachOutcome>,
+        cx: &mut Context<Self>,
+    ) -> Option<&mut PendingAttach> {
+        if !self.pending_attach.as_ref()?.accepts(id) {
+            return None;
+        }
+        // Even an exact session ID is unsafe if the host changed during the request.
+        let failure = if self.pending_restart().is_some_and(|target| !self.can_restore_host(&target)) {
+            StartupFailure::changed_host()
+        } else if let Some(failure) = failure {
+            failure
+        } else {
+            return self.pending_attach.as_mut();
+        };
+        self.pending_attach.as_mut()?.suspend();
+        self.switches.take_startup_exact(Some(id));
+        self.connection_receipt.fail_attempt(AttemptKey::Startup(id), attach_outcome, false);
+        self.connection_receipt.observe(super::ReceiptTransition::Disconnected, cx);
+        self.on_initial_failure(failure);
+        cx.notify();
+        None
     }
 
     pub(super) fn start_attach(&mut self, retry: RetryTarget) {

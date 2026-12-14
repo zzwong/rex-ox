@@ -492,6 +492,36 @@ fn start_split(f: &Fixture, app: &mut App) {
 }
 
 #[test]
+fn restart_waits_between_split_float_writes() {
+    use crate::updates::restart::{Blocked, Restart, blocked};
+    crate::workspace::tests::with_test_workspace_at(
+        module_path!(),
+        "restart_waits_between_split_float_writes",
+        "/lab/server.sock",
+        |ws, app| {
+            Restart::default().install(true, app);
+            let mut f = Fixture::new(ws, app, "source");
+            assert_eq!(blocked(app), None);
+            start_split(&f, app);
+            for step in 0..4 {
+                split_step(&mut f, app, step);
+            }
+            // Rex confirmed the first move. The other panes still need UI submissions.
+            let id = split_request(&mut f, app, 4);
+            assert!(ws.read(app).unwrap().float_tab_in_progress());
+            assert_eq!(blocked(app), Some(Blocked::Transfers));
+            f.reply(id, json!({"revision":13}));
+            for step in 5..10 {
+                split_step(&mut f, app, step);
+            }
+            f.finish(app).unwrap();
+            assert_eq!(blocked(app), None);
+            f.close(app);
+        },
+    );
+}
+
+#[test]
 fn split_float_finishes_with_rexs_focus_and_no_zoom() {
     with_test_workspace(module_path!(), "split_float_finishes_with_rexs_focus_and_no_zoom", |ws, app| {
         let mut f = Fixture::new(ws, app, "source");
