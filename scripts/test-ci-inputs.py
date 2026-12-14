@@ -32,6 +32,7 @@ EXTERNAL_INPUTS = {
         "packaging/linux/icons/hicolor/256x256/apps/io.github.zzwong.RexOx.png",
     },
     "crates/gui/src/main.rs": {"crates/test_support/property.rs"},
+    "crates/gui/src/split.rs": {"crates/test_support/pane-resize.json"},
     "crates/gui/src/updates/listing.rs": {
         "crates/core/tests/fixtures/tls/ca/root.pem",
         "crates/core/tests/fixtures/tls/loopback.pem",
@@ -40,6 +41,7 @@ EXTERNAL_INPUTS = {
     "crates/gui/src/updates/runner.rs": {"scripts/install.sh"},
     "crates/tui/build.rs": {"build/git_revision.rs"},
     "crates/tui/src/main.rs": {"crates/test_support/property.rs"},
+    "crates/tui/src/app/pane_resize/tests.rs": {"crates/test_support/pane-resize.json"},
 }
 
 STRING = re.compile(r'r(?P<hashes>\#*)"(?P<raw>.*?)"(?P=hashes)|"(?:\\.|[^"\\])*"', re.S)

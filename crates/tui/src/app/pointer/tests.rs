@@ -643,8 +643,13 @@ async fn a_shift_selection_and_border_resize_stay_local() {
     mouse(&mut app, Drag(Left), 44);
     let resize = peer.next().await;
     assert_eq!(resize["method"], "session.resize_pane");
-    assert_eq!(resize["payload"]["before_block_id"], "left");
-    assert_eq!(resize["payload"]["after_block_id"], "right");
+    assert_eq!(
+        resize["payload"],
+        json!({
+            "session_id":"s", "direction":"horizontal", "before_block_id":"left",
+            "after_block_id":"right", "ratio":0.55
+        })
+    );
     peer.answer(&resize, json!({})).await;
     mouse(&mut app, Up(Left), 44);
     assert!(app.drag.is_none());

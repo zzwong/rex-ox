@@ -19,7 +19,7 @@ use crate::{
 
 use super::{App, AppMsg, CommandContext, Overlay, read_view};
 
-const BALANCE: &str = "session.resize_pane";
+const BALANCE: &str = session::PaneResize::METHOD;
 const MOVE: &str = "session.move_block";
 const SWAP: &str = "session.swap_blocks";
 const STALE: &str = "Pane layout changed. Reopen the command.";
@@ -264,12 +264,7 @@ impl Plan {
                 balance_splits(layout(current)?)
                     .into_iter()
                     .filter(|split| split.current.is_none_or(|ratio| (ratio - split.ratio).abs() > 1e-9))
-                    .map(|split| {
-                        json!({
-                            "session_id": session, "direction": split.direction, "before_block_id": split.before,
-                            "after_block_id": split.after, "ratio": split.ratio,
-                        })
-                    })
+                    .map(|split| session::PaneResize::from(split).payload(session))
                     .collect(),
             );
         }

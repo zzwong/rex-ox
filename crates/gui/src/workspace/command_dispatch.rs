@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui_kit::{Context, Window};
-use rex_core::session;
+use rex_core::session::{self, PaneResize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -755,16 +755,7 @@ impl Workspace {
                 let inset = crate::header::tiled_inset(self.settings.pane_headers);
                 let min = self.surface.metrics.as_ref().map_or((60.0, 60.0), |m| m.min_pane_size(inset));
                 if let Some((divider, ratio)) = placement.resize_pane(&block, direction, amount, gap, min) {
-                    self.call_ordered(
-                        "session.resize_pane",
-                        json!({
-                            "session_id": s,
-                            "direction": divider.direction,
-                            "before_block_id": divider.before,
-                            "after_block_id": divider.after,
-                            "ratio": ratio,
-                        }),
-                    );
+                    self.call_ordered(PaneResize::METHOD, divider.resize(ratio).payload(self.shown_id()));
                 }
                 return;
             }
@@ -1093,16 +1084,8 @@ impl Workspace {
                     return;
                 }
                 for split in resizes {
-                    self.call_ordered(
-                        "session.resize_pane",
-                        json!({
-                            "session_id": s,
-                            "direction": split.direction,
-                            "before_block_id": split.before,
-                            "after_block_id": split.after,
-                            "ratio": split.ratio,
-                        }),
-                    );
+                    let resize = PaneResize::from(split);
+                    self.call_ordered(PaneResize::METHOD, resize.payload(self.shown_id()));
                 }
                 return;
             }

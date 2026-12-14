@@ -4,7 +4,10 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{Bounds, Pixels, point, px, size};
-use rex_core::view::{Window, first_leaf, last_leaf};
+use rex_core::{
+    session::PaneResize,
+    view::{Window, first_leaf, last_leaf},
+};
 
 pub use rex_core::view::balance_splits as balance;
 use serde_json::Value;
@@ -40,6 +43,10 @@ impl Divider {
 
     pub fn is_vertical_line(&self) -> bool {
         self.direction == "horizontal"
+    }
+
+    pub fn resize(&self, ratio: f64) -> PaneResize<'_> {
+        PaneResize { direction: self.direction, before: &self.before, after: &self.after, ratio }
     }
 
     pub fn target(&self) -> Target {
@@ -591,6 +598,25 @@ mod tests {
         assert_eq!(neighbor(&p, "c", "up").as_deref(), Some("a"));
         assert_eq!(neighbor(&p, "a", "left"), None);
         assert_eq!(neighbor(&p, "a", "up"), None);
+    }
+
+    #[test]
+    fn keyboard_resize_keeps_leaf_order_from_the_after_side_of_nested_splits() {
+        let view: Value = serde_json::from_str(include_str!("../../test_support/pane-resize.json")).unwrap();
+        let window = &view["windows"][0];
+        let placement = place_window(window, area(), GAP);
+        let focus = window["focused_block_id"].as_str().unwrap();
+        for (key, direction, before, after) in [("left", "horizontal", "a", "b"), ("up", "vertical", "b", "c")] {
+            let (divider, ratio) = placement.resize_pane(focus, key, 5.0, GAP, MINIMUM).unwrap();
+            assert!((ratio - 0.45).abs() < 1e-6);
+            assert_eq!(
+                divider.resize(ratio).payload(view["session_id"].as_str().unwrap()),
+                json!({
+                    "session_id": "s", "direction": direction, "before_block_id": before,
+                    "after_block_id": after, "ratio": ratio
+                })
+            );
+        }
     }
 
     fn area() -> Bounds<Pixels> {

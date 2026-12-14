@@ -5,6 +5,7 @@ use ghostty_vt::{key::Mods, mouse};
 use rex_core::{
     input::{MouseHold, MouseRelease, PasteReservation},
     pane::{MouseMode, Wheel},
+    session::PaneResize,
 };
 use serde_json::{Value, json};
 
@@ -114,8 +115,8 @@ impl App {
                         && let Some(ratio) = border.ratio_at(pos)
                     {
                         *sent = Some(pos);
-                        let payload = border.resize_payload(self.attachment.session(), ratio);
-                        self.call("session.resize_pane", payload);
+                        let payload = border.resize(ratio).payload(self.attachment.session());
+                        self.call(PaneResize::METHOD, payload);
                     }
                 }
                 Some(Drag::Select { block, at }) => {

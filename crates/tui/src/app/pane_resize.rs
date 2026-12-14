@@ -1,3 +1,4 @@
+use rex_core::session::PaneResize;
 use serde_json::Value;
 
 use crate::layout::{ResizeDirection, place_window};
@@ -33,8 +34,8 @@ impl App {
         self.resize_pending = Some(epoch);
         let reply = self.attachment.control().request_on_connection(
             connection,
-            "session.resize_pane",
-            border.resize_payload(self.attachment.session(), ratio),
+            PaneResize::METHOD,
+            border.resize(ratio).payload(self.attachment.session()),
         );
         let tx = self.msg_tx.clone();
         self.tasks.spawn(async move {

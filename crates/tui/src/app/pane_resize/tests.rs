@@ -14,22 +14,7 @@ use crate::app::{
 };
 
 fn view() -> Value {
-    json!({
-        "session_id":"s", "revision":1, "active_window_id":"w",
-        "windows":[{"window_id":"w", "focused_block_id":"c",
-            "layers":[{"kind":"tiled", "layout":{"split":{
-                "direction":"horizontal", "ratio":0.5, "before":{"block_id":"a"},
-                "after":{"split":{
-                    "direction":"vertical", "ratio":0.5,
-                    "before":{"block_id":"b"}, "after":{"block_id":"c"}
-                }}
-            }}, "blocks":[
-                {"block_id":"a", "flavor":"fixture.placeholder", "owner":"fixture"},
-                {"block_id":"b", "flavor":"fixture.placeholder", "owner":"fixture"},
-                {"block_id":"c", "flavor":"fixture.placeholder", "owner":"fixture"}
-            ]}]
-        }]
-    })
+    serde_json::from_str(include_str!("../../../../test_support/pane-resize.json")).unwrap()
 }
 
 async fn fixture(view: Value) -> (App, Inbox, Peer) {
@@ -291,6 +276,26 @@ async fn resize_targets_the_exact_nested_split_and_keeps_the_server_view() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn unanswered_resize_only_reads_the_layout() {
+    let (mut app, mut inbox, mut peer) = fixture(view()).await;
+    prefix(&mut app);
+    key(&mut app, KeyCode::Char('L'), KeyModifiers::NONE);
+    assert_eq!(peer.next().await["method"], "session.resize_pane");
+    tokio::time::pause();
+    let finished = inbox.messages.recv().await.unwrap();
+    tokio::time::resume();
+    assert!(matches!(&finished, AppMsg::PaneResized { result: Err(error), .. } if control::is_unanswered(error)));
+    app.on_msg(finished);
+    assert_eq!(app.status.as_deref(), Some(RESIZE_UNCONFIRMED));
+    let read = peer.next().await;
+    assert_eq!(read["method"], "session.view");
+    peer.answer(&read, view()).await;
+    app.on_msg(inbox.messages.recv().await.unwrap());
+    no_request(&mut peer).await;
+    app.attachment.control().close();
 }
 
 #[tokio::test]
