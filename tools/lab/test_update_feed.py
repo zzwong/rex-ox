@@ -5,8 +5,9 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
-from update_feed import Feed
+from update_feed import Feed, _Handler
 
 VERSION = "9.0.2"
 LATEST = "/releases/latest"
@@ -28,11 +29,11 @@ class FeedTests(unittest.TestCase):
         path.write_bytes(body)
         return path
 
-    def curl(self, url, *, tool="curl", extra=()):
+    def curl(self, url, *, tool="curl", extra=(), limit="1048576", write_out="%{http_code} %{redirect_url}"):
         return subprocess.run(
             [tool, "-q", "--silent", "--show-error", "--globoff", "--proto", "=https", "--tlsv1.2",
-             "--connect-timeout", "30", "--max-time", "900", "--max-filesize", "1048576",
-             "--output", str(self.out), "--write-out", "%{http_code} %{redirect_url}", "--", url, *extra],
+             "--connect-timeout", "30", "--max-time", "900", "--max-filesize", limit,
+             "--output", str(self.out), "--write-out", write_out, "--", url, *extra],
             env={"PATH": str(self.tools)}, capture_output=True, text=True, timeout=10,
         )
 
@@ -95,6 +96,44 @@ class FeedTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(feed.requests, [])
             self.assertFalse(self.out.exists())
+
+    def test_relative_path_needs_the_release_origin(self):
+        with self.assertRaisesRegex(AssertionError, "unsupported release URL"), Feed() as feed:
+            feed.install_curl(self.tools)
+            self.assertEqual(self.curl(LATEST).returncode, 2)
+            self.assertEqual(feed.requests, [])
+
+    def test_rejects_changed_write_out_format(self):
+        with self.assertRaisesRegex(AssertionError, "unsupported arguments"), Feed() as feed:
+            feed.install_curl(self.tools)
+            self.assertEqual(self.curl(REPO + LATEST, write_out="%{http_code}").returncode, 2)
+            self.assertEqual(feed.requests, [])
+
+    def test_size_limit_precedes_output_creation(self):
+        with self.assertRaisesRegex(AssertionError, "invalid download length"), Feed() as feed:
+            feed.install_curl(self.tools)
+            feed.expect(VERSION, {ARCHIVE: self.asset("archive", b"12345")})
+            self.assertEqual(self.curl(REPO + DOWNLOAD + ARCHIVE, limit="4").returncode, 63)
+            self.assertFalse(self.out.exists())
+
+    def test_invalid_curl_marker_cannot_claim_a_request(self):
+        with self.assertRaisesRegex(AssertionError, "rejected HTTP request"), Feed() as feed:
+            feed.expect(VERSION, {}, latest=True)
+            self.assertEqual(self.get(feed, LATEST, **{"X-Fixture-Curl": "0"})[0], 400)
+            self.assertEqual(self.get(feed, LATEST, **{"X-Fixture-Curl": "1"})[0], 302)
+
+    def test_unmarked_short_body_is_a_feed_failure(self):
+        headers = _Handler._headers
+
+        def unmarked(handler, status, size, **fields):
+            fields.pop("X_Fixture_Interrupt", None)
+            headers(handler, status, size, **fields)
+
+        with self.assertRaisesRegex(AssertionError, "incomplete response"), Feed() as feed:
+            feed.install_curl(self.tools)
+            feed.expect(VERSION, {ARCHIVE: self.asset("archive", b"12345")}, interrupt=True)
+            with patch.object(_Handler, "_headers", unmarked):
+                self.assertEqual(self.curl(REPO + DOWNLOAD + ARCHIVE).returncode, 18)
 
     def test_nonloopback_host_is_rejected(self):
         with self.assertRaisesRegex(AssertionError, "rejected HTTP request"), Feed() as feed:

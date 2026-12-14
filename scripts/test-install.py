@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -91,6 +92,9 @@ elif name == "mv":
         sys.exit(0)
     os.execv(os.environ["MV"], [name, *args])
 elif name == "stat":
+    if args[:3] == ["-f", "-c", "%a %S"] and os.environ["LATE_COLLISION"] == "low-space":
+        print("100000 4096")
+        sys.exit(0)
     if os.environ["DEVICE"] and args[0] == "-c":
         args[1] = args[1].replace("%d", os.environ["DEVICE"])
     os.execv(os.environ["STAT"], [name, *args])
@@ -199,10 +203,11 @@ class InstallTests(unittest.TestCase):
             (self.tools / name).symlink_to(self.mock)
         # Only approved utilities are reachable on PATH, not a real cosign or client.
         utilities = ("awk cat chmod cmp find findmnt flock grep gzip head install jq ln mkdir mktemp "
-                     "readlink realpath rm rmdir sha256sum sort stat tail tar")
+                     "readlink realpath rm rmdir sha256sum sort stat sync tail tar")
         for name in utilities.split():
             (self.tools / name).symlink_to(self.tool(name))
         (self.tools / "python3").symlink_to(sys.executable)
+        self.entry = self.work / "candidate"
         self.installer = (SCRIPTS / "install.sh").read_bytes()
         # Keep absolute production paths out of the fixture without exposing a runtime override.
         self.assertEqual(self.installer.count(b"/etc/os-release"), 1)
@@ -253,6 +258,7 @@ class InstallTests(unittest.TestCase):
                         suffix = f" (abcdef0) libghostty-vt {library}" if library else ""
                         exit_code = 1 if broken and name == "bin/rex-tui" else 0
                         body = ('#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = --version ] || exit 99\n'
+                                'if [ -n "$PROBES" ]; then echo "$0" >> "$PROBES"; fi\n'
                                 f'echo "{Path(name).name} {version}{suffix}"\nexit {exit_code}\n')
                         member.mode = 0o755
                     content = body.encode()
@@ -290,7 +296,7 @@ class InstallTests(unittest.TestCase):
                       cosign_status=0, cosign_version="v3.1.6", late_collision="", umask=0o022, force_sudo=False,
                       default_roots=False, data_override=None, config_home=None, state_home=None,
                       deb_state="installed", refuse_remove="", error=None, keep_stages=False,
-                      device="", find_device=""):
+                      device="", find_device="", vote="commit"):
         routes, events, os_release = (self.work / name for name in ("routes", "events", "os-release"))
         routes.write_text(json.dumps(self.routes))
         events.write_text("")
@@ -315,8 +321,12 @@ class InstallTests(unittest.TestCase):
         command = [self.tool("sh"), "-s", "--", *args]
         if tag is not None:
             command += ["--version", tag]
-        result = subprocess.run(command, input=self.installer, capture_output=True, env=env,
-                                cwd=self.work, timeout=30, umask=umask)
+        if args and args[0] in ("--prepare-tarball", "--apply-tarball"):
+            env["PROBES"] = str(self.work / "probes")
+            result = self.supervise(args, env, vote)
+        else:
+            result = subprocess.run(command, input=self.installer, capture_output=True, env=env,
+                                    cwd=self.work, timeout=30, umask=umask)
         self.events = [json.loads(line) for line in events.read_text().splitlines()]
         self.assertTrue(all(event[0] in ("curl", "cosign", "mv", "rm", "sudo", "apt", "dnf") for event in self.events),
                         self.events)
@@ -338,10 +348,53 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(any(self.data.glob(".rex-ox-stage.*")))
         return result
 
-    def interrupt_install(self, *, state_home=None):
+    def supervise(self, args, env, vote):
+        script = self.work / "install.sh"
+        script.write_bytes(self.installer)
+        self.entry.mkdir(mode=0o700, exist_ok=True)
+        command = [self.tool("sh"), "-c", 'exec 3<"$1" 4>&1 1>&2; shift; exec "$@"',
+                   "fixture", self.entry, self.tool("sh"), script, *args]
+        caller, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        with caller, child, subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=child,
+                                             stderr=subprocess.PIPE, cwd=self.work, env=env) as process:
+            child.close()
+            caller.settimeout(30)
+            self.packet = caller.recv(256).decode()
+            if self.packet.startswith("ready-v1 "):
+                self.assertRegex(self.packet, r"^ready-v1 release\.[A-Za-z0-9]{8} release\.[A-Za-z0-9]{8}\n\Z")
+                _, base, staged = self.packet.split()
+                self.assertEqual(os.readlink(self.current), base)
+                self.assertEqual(os.readlink(self.store / staged / ".previous"), base)
+                if callable(vote):
+                    vote = vote()
+                if vote == "stale":
+                    caller.sendall(f"commit-v1 {base} release.aaaaaaaa\n".encode())
+                elif vote != "eof":
+                    caller.sendall(f"{vote}-v1 {base} {staged}\n".encode())
+            caller.close()
+            _, stderr = process.communicate(timeout=30)
+            return subprocess.CompletedProcess(command, process.returncode, b"", stderr)
+
+    def prepare(self, *, tag=NEW_TAG, arch="x86_64", **options):
+        self.base = os.readlink(self.current)
+        self.run_installer("--prepare-tarball", "--version", tag, "--base", self.base,
+                           tag=None, arch=arch, **options)
+        if "error" in options:
+            self.assertEqual(self.packet, "")
+            return
+        self.assertRegex(self.packet, rf"^prepared-v1 {tag} {arch} {self.base} [0-9a-f]{{64}}\n\Z")
+        self.receipt = self.packet.split()[-1]
+        self.assertFalse((self.work / "probes").exists())
+
+    def apply(self, *, tag=NEW_TAG, **options):
+        self.run_installer("--apply-tarball", "--version", tag, "--base", self.base,
+                           "--receipt", self.receipt, tag=None, **options)
+        self.assertEqual(self.requests, [])
+
+    def interrupt_install(self, *, state_home=None, tag=TAG):
         before = set(self.data.glob(".rex-ox-stage.*"))
         self.mock_tools("tar")
-        self.run_installer(late_collision="after-extract", error="", keep_stages=True, state_home=state_home)
+        self.run_installer(tag=tag, late_collision="after-extract", error="", keep_stages=True, state_home=state_home)
         [stage] = set(self.data.glob(".rex-ox-stage.*")) - before
         self.assertTrue((stage / ".transaction").is_file())
         return stage
@@ -812,6 +865,216 @@ class InstallTests(unittest.TestCase):
         self.assertIn(b"already up to date", result.stderr)
         self.assertEqual(result.stdout.decode(), reported)
         self.assert_selected(self.run_installer("--rollback", tag=None, os_id="fedora"), TAG)
+
+    def supervised_fixture(self, arch="x86_64", **options):
+        self.publish(arch=arch)
+        self.run_installer("--tarball", arch=arch)
+        return self.publish(NEW_TAG, arch=arch, **options)
+
+    def check_offline_switch(self, arch):
+        assets = self.supervised_fixture(arch)
+        before = self.root_snapshot()
+        self.prepare(arch=arch, os_id="fedora")
+        self.assertEqual(self.requests, [asset_url(NEW_TAG, name) for name in assets])
+        self.assertEqual(self.root_snapshot(), before)
+        self.assertCountEqual(self.entry.iterdir(), [self.entry / name for name in assets])
+        for file in self.entry.iterdir():
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(file.read_bytes(), (self.work / NEW_TAG / file.name).read_bytes())
+        (self.tools / "curl").unlink()
+        self.apply(arch=arch)
+        _, base, selected = self.packet.split()
+        self.assertEqual(base, self.base)
+        self.assert_rename(selected, base)
+        self.assert_public(NEW_TAG)
+        self.assertEqual(os.readlink(self.current / ".previous"), base)
+        self.assert_selected(self.run_installer("--rollback-pair", selected, base, tag=None), TAG)
+
+    def test_supervised_x86_switch(self):
+        self.check_offline_switch("x86_64")
+
+    def test_supervised_arm_switch(self):
+        self.check_offline_switch("aarch64")
+
+    def test_prepare_skips_locks_and_stage_cleanup(self):
+        self.supervised_fixture()
+        stage = self.interrupt_install(tag=NEW_TAG)
+        before = self.root_snapshot()
+        lock = os.open(self.home, os.O_RDONLY)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.prepare(keep_stages=True)
+        self.assertTrue((stage / ".transaction").is_file())
+        self.assertEqual(self.root_snapshot(), before)
+        self.apply(keep_stages=True, error="Another Rex Ox install")
+
+    def test_prepare_rejects_wrong_tag_and_manifest(self):
+        manifest, _, _ = self.supervised_fixture()
+        for tag in (RC_TAG, "9.0.2", "latest", ""):
+            with self.subTest(tag=tag):
+                self.prepare(tag=tag, error="exact stable tag")
+                self.assertEqual(self.requests, [])
+        path = self.work / NEW_TAG / manifest
+        original = json.loads(path.read_text())
+        for changes in (dict(version="9.0.3"), dict(arch="aarch64"), dict(schema=2),
+                        dict(product="other"), dict(assets=original["assets"] * 2)):
+            with self.subTest(changes=changes):
+                path.write_text(json.dumps(original | changes))
+                self.prepare(error="manifest does not match")
+
+    def test_prepare_bounds_metadata(self):
+        manifest, sums, _ = self.supervised_fixture()
+        for name, limit in ((manifest, 16384), (sums, 65536)):
+            with self.subTest(name=name):
+                path = self.work / NEW_TAG / name
+                body = path.read_bytes()
+                path.write_bytes(body.ljust(limit + 1))
+                self.prepare(error="size limit")
+                self.assertEqual(list(self.entry.iterdir()), [])
+                path.write_bytes(body)
+
+    def test_supervised_glibc_floor_is_checked_twice(self):
+        self.supervised_fixture(floor="2.39")
+        self.prepare(libc="glibc 2.38", error="needs glibc 2.39")
+        self.prepare()
+        self.apply(libc="glibc 2.38", error="needs glibc 2.39")
+        self.assert_public(TAG)
+
+    def test_prepare_requires_checksum_and_matching_archive(self):
+        _, sums, package = self.supervised_fixture()
+        path = self.work / NEW_TAG / sums
+        body = path.read_bytes()
+        route = self.routes.pop(asset_url(NEW_TAG, sums))
+        self.prepare(error="Could not download SHA256SUMS")
+        self.routes[asset_url(NEW_TAG, sums)] = route
+        path.write_bytes(b"0" * 64 + body[64:])
+        self.prepare(error="checksum does not match")
+        path.write_bytes(body)
+        (self.work / NEW_TAG / package).write_bytes(b"changed")
+        self.prepare(error="SHA-256 check failed")
+        self.assertEqual(list(self.entry.iterdir()), [])
+
+    def test_prepare_rejects_unsafe_archive(self):
+        manifest, sums, package = self.supervised_fixture()
+        assets = self.work / NEW_TAG
+        with tarfile.open(assets / package, "w:gz") as archive:
+            archive.addfile(tarfile.TarInfo(package.removesuffix(".tar.gz") + "/../outside"))
+        digest = sha256((assets / package).read_bytes()).hexdigest()
+        record = json.loads((assets / manifest).read_text())
+        record["assets"][0]["sha256"] = digest
+        (assets / manifest).write_text(json.dumps(record))
+        (assets / sums).write_text(f"{digest} *{package}\n")
+        self.prepare(error="unexpected archive entries")
+        self.assertEqual(list(self.entry.iterdir()), [])
+
+    def test_supervised_space_sums_shared_filesystem(self):
+        self.supervised_fixture()
+        self.mock_tools("stat")
+        self.prepare(late_collision="low-space", error="Not enough free space")
+        self.assertEqual(self.requests, [])
+        self.prepare()
+        self.apply(late_collision="low-space", error="Not enough free space")
+        self.assert_public(TAG)
+
+    def test_apply_requires_exact_prepared_files(self):
+        names = self.supervised_fixture()
+        self.prepare()
+        before = self.root_snapshot()
+        for name in names:
+            with self.subTest(name=name):
+                path = self.entry / name
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                self.apply(error="prepared tarball or install changed")
+                path.unlink()
+                self.apply(error="Missing or extra")
+                path.write_bytes(original)
+                path.chmod(0o600)
+        extra = self.entry / ".partial"
+        extra.touch()
+        self.apply(error="Missing or extra")
+        extra.unlink()
+        os.link(path, self.work / "copy")
+        self.apply(error="Invalid candidate file")
+        path.unlink()
+        path.symlink_to(self.work / "copy")
+        self.apply(error="Too many levels of symbolic links")
+        self.assertEqual(self.root_snapshot(), before)
+        self.assertFalse((self.work / "probes").exists())
+
+    def test_apply_binds_tag_architecture_and_store(self):
+        self.supervised_fixture()
+        self.prepare()
+        self.apply(tag="v9.0.3", error="Missing or extra")
+        self.apply(arch="aarch64", error="Missing or extra")
+        original = self.store.rename(self.work / "old-store")
+        shutil.copytree(original, self.store, symlinks=True)
+        self.apply(error="prepared tarball or install changed")
+        self.assertEqual(os.readlink(self.current), self.base)
+        self.assertFalse((self.work / "probes").exists())
+
+    def test_apply_rejects_changed_base_and_missing_link(self):
+        self.supervised_fixture()
+        self.prepare()
+        binary = self.current / "bin/rex-tui"
+        original = binary.read_bytes()
+        binary.write_text("changed")
+        self.apply(error="selected tarball is missing or changed")
+        binary.write_bytes(original)
+        link = self.bin / "rex-gui"
+        link.unlink()
+        self.apply(error="handoff is incomplete")
+        self.assertFalse(link.is_symlink())
+        link.symlink_to(self.current / "bin/rex-gui")
+        self.run_installer("--update", tag=NEW_TAG)
+        before = self.root_snapshot()
+        self.apply(error="selected tarball changed")
+        self.assertEqual(self.root_snapshot(), before)
+
+    def test_apply_requires_newer_release_and_both_versions(self):
+        self.supervised_fixture(broken=True)
+        self.prepare(tag=TAG)
+        self.apply(tag=TAG, error="not newer")
+        shutil.rmtree(self.entry)
+        (self.work / "probes").unlink()
+        self.prepare()
+        self.apply(error="Could not run rex-tui")
+        self.assertEqual(self.packet, "")
+        self.assert_public(TAG)
+
+    def test_apply_requires_commit_for_this_pair(self):
+        self.publish(LEGACY_TAG)
+        self.run_installer("--tarball", tag=LEGACY_TAG)
+        self.supervised_fixture()
+        self.prepare()
+        before = self.root_snapshot()
+        for vote in ("veto", "eof", "stale"):
+            with self.subTest(vote=vote):
+                self.apply(vote=vote, error="No commit permission")
+                self.assertTrue(self.packet.startswith("ready-v1 "))
+                self.assertEqual(self.root_snapshot(), before)
+
+    def test_apply_rechecks_selection_after_permission(self):
+        self.supervised_fixture()
+        self.prepare()
+
+        def change_base():
+            self.current.unlink()
+            return "commit"
+
+        self.apply(vote=change_base, error="selected tarball changed")
+        self.assertFalse(self.current.is_symlink())
+        self.assertTrue((self.store / self.base).is_dir())
+
+    def test_rollback_pair_refuses_either_mismatch(self):
+        self.supervised_fixture()
+        base = os.readlink(self.current)
+        self.run_installer("--update", tag=NEW_TAG)
+        selected = os.readlink(self.current)
+        before = self.root_snapshot()
+        self.run_installer("--rollback-pair", "release.aaaaaaaa", base, tag=None, error="selected tarball changed")
+        self.run_installer("--rollback-pair", selected, "release.bbbbbbbb", tag=None, error="saved tarball changed")
+        self.assertEqual(self.root_snapshot(), before)
 
     def test_update_switches_both_clients_and_rollback_uses_no_network_tools(self):
         self.publish()

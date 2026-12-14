@@ -38,7 +38,10 @@ download() {
             break
         }
         case $reply in
-            '200 ') [ -s "$scratch/$1" ] && return 0; break ;;
+            '200 ')
+                [ -s "$scratch/$1" ] || break
+                [ "$(stat -c %s -- "$scratch/$1")" -le "$2" ] || die "$1 exceeds its size limit."
+                return 0 ;;
             '404 ')
                 # A missing release asset differs from a failed CDN download.
                 if [ "${3:-}" = allow-missing ] && [ "$asset_url" = "$origin" ]; then return 1; fi
@@ -95,7 +98,7 @@ check_cosign_version() {
     fi
 }
 
-verify_manifest() {
+verify_public_manifest() {
     if command -v cosign >/dev/null; then
         check_cosign_version
         download "$manifest.sigstore.json" 1048576
@@ -108,6 +111,10 @@ verify_manifest() {
     else
         say "Signature not checked: cosign is not on PATH. See $guide#verify-a-sigstore-release-offline."
     fi
+    verify_manifest
+}
+
+verify_manifest() {
     record=$(jq -ers --arg version "$version" --arg arch "$manifest_arch" \
         --arg kind "$kind" --arg name "$package" --arg tarball "$stem.tar.gz" \
         --argjson legacy_arm_tar "$legacy_arm_tar" '
@@ -115,9 +122,9 @@ verify_manifest() {
         select(length == 1) | .[0]
         | select(.schema == 1 and .product == "rex-ox" and .version == $version and .arch == $arch)
         | (if $kind == "deb" then [.asset] else .assets end)
+        | select(type == "array")
         | if $arch == "aarch64" then
-            select(type == "array")
-            | if map(.kind) == ["tar", "rpm"] then .
+            if map(.kind) == ["tar", "rpm"] then .
               else select($legacy_arm_tar and map(.kind) == ["tar"] and .[0].name == $tarball)
               end
           else . end
@@ -130,9 +137,6 @@ verify_manifest() {
         die "The release manifest does not match $package."
     if [ "$kind" = rpm ] && [ "${record%% *}" = tar ]; then use_tarball; fi
     record=${record#* }
-}
-
-verify_download() {
     expected=${record% *}
     floor=${record#* }
     if ! awk -v current="$glibc" -v floor="$floor" 'BEGIN {
@@ -144,13 +148,24 @@ verify_download() {
     }'; then
         die "$package needs glibc $floor or newer. This system has glibc $glibc."
     fi
-    download "$sums" 65536
+}
+
+verify_download() {
     checksum=$(awk -v name="$package" 'NF == 2 && ($2 == name || $2 == "*" name) { print $1 }' "$scratch/$sums")
     [ "$checksum" = "$expected" ] || die "The release checksum does not match the manifest for $package."
-    say "Downloading $package from $tag."
-    download "$package" 269484032
+}
+
+verify_package() {
     actual=$(sha256sum < "$scratch/$package")
     [ "${actual%% *}" = "$expected" ] || die "SHA-256 check failed for $package. Nothing was installed."
+}
+
+download_package() {
+    download "$sums" 65536
+    verify_download
+    say "Downloading $package from $tag."
+    download "$package" 269484032
+    verify_package
 }
 
 valid_version() {
@@ -162,7 +177,8 @@ versions() (
     expected=${2:-}
     for client in rex-gui rex-tui; do
         # --version needs no Rex server. Check the selected file, not a copy on PATH.
-        if ! output=$("$1/$client" --version </dev/null); then
+        # Version probes must never inherit the supervisor's commit channel.
+        if ! output=$("$1/$client" --version </dev/null 3<&- 4>&-); then
             say "install: Could not run $client --version. Check the client runtime libraries in $guide#install-a-fresh-tarball."
             return 1
         fi
@@ -517,10 +533,19 @@ check_roots() {
         return
     fi
     if legacy_records || exists "$data/$marker_name"; then
+        [ -z "$base" ] || die 'Supervised operations require a completed one-line install.'
         [ "$mode" != rollback ] || die 'Finish adopting this exact-tag install with --update. Adoption does not save a previous version.'
         check_legacy
     fi
     links check_link
+    if [ -n "$base" ]; then
+        [ "$old" = "$base" ] || die 'The selected tarball changed. Nothing was switched.'
+        printf '%s\n' "$bin" | cmp -s -- "$store/bin-root" - || die 'The bin root record changed.'
+        links check_selected_link
+        if [ "$mode" = rollback ]; then
+            literal_link "$store/$old/.previous" "$saved" || die 'The saved tarball changed. Nothing was switched.'
+        fi
+    fi
 }
 
 legacy_records() {
@@ -530,10 +555,14 @@ legacy_records() {
 inspect_tarball() {
     # GNU tar lists escaped names. Only regular files and directories below the
     # versioned root may be unpacked. Reject links, special files and dot paths.
-    tar -tzvf "$scratch/$package" --quoting-style=escape > "$scratch/members" || die 'Could not read the tarball.'
+    (
+        # The expanded byte limit alone does not bound a listing of empty files.
+        if [ -n "$base" ]; then ulimit -f 2048 || exit 1; fi
+        tar -tzvf "$scratch/$package" --quoting-style=escape
+    ) > "$scratch/members" || die 'Could not read the tarball.'
     awk -v root="$stem" '
         ($1 != "drwxr-xr-x" && $1 != "-rwxr-xr-x" && $1 != "-rw-r--r--") ||
-        index($6, root "/") != 1 || NF != 6 || seen[$6]++ ||
+        index($6, root "/") != 1 || index($6, "//") || NF != 6 || seen[$6]++ ||
         $6 ~ /^[^/]+\/(\.payload\.sha256(\/|$)|\.previous(\/|$)|\.adopted-from-)/ ||
         $6 !~ /^[A-Za-z0-9._\/-]+$/ || $6 ~ /(^|\/)\.\.?($|\/)/ ||
         (total += $3) > 268435456 { exit 1 }
@@ -601,10 +630,14 @@ installed_tarball_ok() (
 
 switch_tarball() {
     # The selector and the release's rollback record become active together.
-    links make_link
+    if [ -z "$base" ]; then links make_link; fi
     switch_dir=$(mktemp -d "$store/.switch.XXXXXXXX")
     ln -sT -- "$1" "$switch_dir/next"
+    if [ -n "$base" ]; then
+        literal_link "$store/current" "$base" || die 'The selected tarball changed. Nothing was switched.'
+    fi
     mv -Tf -- "$switch_dir/next" "$store/current"
+    if [ "$mode" = apply ]; then sync -- "$store"; fi
 }
 
 prune_releases() {
@@ -693,9 +726,10 @@ finish_adoption() {
 
 install_tarball() {
     expected_selection=$owned/$old/$legacy_version/$legacy_view/$legacy_object
-    lock_tarball_roots create
+    if [ "$mode" != apply ]; then lock_tarball_roots create; fi
     # Stage on the data filesystem so publication is a rename and TMPDIR may be noexec.
     inspect_tarball
+    if [ "$mode" = apply ]; then check_space extract; fi
     prepare_stage=$(mktemp -d "$data/.rex-ox-stage.XXXXXXXX")
     prepared=$prepare_stage/payload
     mkdir -m700 -- "$prepared"
@@ -716,7 +750,7 @@ install_tarball() {
         write_stage_record "$adoption_stage" "$destination" adoption_inventory "$selected"
         # Bind an interrupted handoff to this old view without a separate journal.
         install -m600 -- /dev/null "$prepared/.adopted-from-$legacy_view"
-    elif [ "$mode" = update ]; then
+    elif [ "$mode" = update ] || [ "$mode" = apply ]; then
         previous=$old
         ln -sT -- "$previous" "$prepared/.previous"
     fi
@@ -743,6 +777,14 @@ install_tarball() {
         finish_adoption "$output"
         return
     fi
+    if [ "$mode" = apply ]; then
+        authorize_switch
+        check_roots
+        check_base
+        if ! literal_link "$staged/.previous" "$base" || ! installed_tarball_ok "$selected"; then
+            die 'The staged tarball changed. Nothing was switched.'
+        fi
+    fi
     switch_tarball "$selected"
     staged=''
     prune_releases "$selected" "$previous"
@@ -757,6 +799,7 @@ rollback_tarball() {
     user_dir "$store/$previous"
     installed_tarball_ok "$previous" || die 'The previous tarball has missing or changed files. Nothing was switched.'
     output=$(versions "$store/$previous/bin") || die 'Could not run the previous tarball. Nothing was switched.'
+    if [ -n "$base" ]; then check_roots; fi
     # Rollback consumes the saved release even if unused directories cannot be removed.
     rm -f -- "$store/$previous/.previous" || die 'Could not clear the saved rollback record. Nothing was switched.'
     switch_tarball "$previous"
@@ -1285,13 +1328,189 @@ select_arm_package() {
     else
         download "$manifest" 16384
     fi
+    verify_public_manifest
+}
+
+# Reserve a full package plus metadata and inventory space. The cache and
+# staging area can share a filesystem with TMPDIR, even with different paths.
+check_space() (
+    overhead=2097152
+    scratch_bytes=$((269484032 + overhead))
+    case $1 in
+        prepare) other=/proc/self/fd/3 other_bytes=$scratch_bytes ;;
+        apply) other=$data other_bytes=$((268435456 + overhead)) ;;
+        extract) other=$data other_bytes=$((268435456 + overhead)) scratch_bytes=$overhead ;;
+    esac
+    scratch_device=$(stat -c %d -- "$scratch")
+    other_device=$(stat -Lc %d -- "$other")
+    if [ "$scratch_device" = "$other_device" ]; then
+        scratch_bytes=$((scratch_bytes + other_bytes))
+        other_bytes=0
+    fi
+    for path in "$scratch" "$other"; do
+        free=$(stat -f -c '%a %S' -- "$path") || exit 1
+        [ "$((${free% *} * ${free#* }))" -ge "$scratch_bytes" ] || die 'Not enough free space for the tarball update.'
+        [ "$other_bytes" != 0 ] || break
+        scratch_bytes=$other_bytes
+    done
+)
+
+# FD 3 is a private incoming directory during prepare and a complete entry
+# during apply. The caller owns cache publication and keeps the receipt apart
+# from the files. Never read the cache again after making the private copy.
+candidate_io() {
+    python3 -I -B - "$1" "$scratch" "$identity" "$tag" "$arch" "$base" "$manifest" "$sums" "$package" <<'PY'
+import hashlib
+from itertools import islice
+import os
+import stat
+import sys
+
+operation, scratch, identity, tag, arch, base, manifest, sums, package = sys.argv[1:]
+limits = {manifest: 16384, sums: 65536, package: 269484032}
+entry = os.fstat(3)
+if entry.st_uid != os.getuid() or entry.st_mode != (stat.S_IFDIR | 0o700):
+    sys.exit('install: Expected a private candidate directory.')
+with os.scandir(3) as entries:
+    names = {item.name for item in islice(entries, len(limits) + 1)}
+if operation == 'apply':
+    if names != set(limits):
+        sys.exit('install: Missing or extra candidate files.')
+elif names:
+    sys.exit('install: Expected an empty candidate directory.')
+if operation == 'prepare':
+    sys.exit(0)
+
+local = os.open(scratch, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+source, dest = (local, 3) if operation == 'publish' else (3, local)
+receipt = hashlib.sha256(f'rex-ox-v1 {identity} {tag} {arch} {base}'.encode())
+for name, limit in limits.items():
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source)
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= limit):
+        sys.exit(f'install: Invalid candidate file: {name}.')
+    out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dest)
+    digest = hashlib.sha256()
+    with os.fdopen(fd, 'rb') as src, os.fdopen(out, 'wb') as dst:
+        remaining = info.st_size
+        while remaining:
+            chunk = src.read(min(remaining, 1 << 20))
+            if not chunk:
+                sys.exit('install: Truncated candidate file.')
+            dst.write(chunk)
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if src.read(1):
+            sys.exit('install: Candidate file grew during copy.')
+        dst.flush()
+        os.fsync(out)
+    receipt.update(digest.digest())
+os.fsync(dest)
+print(receipt.hexdigest())
+PY
+}
+
+base_identity() (
+    [ -f "$store/$base/.payload.sha256" ] && [ ! -L "$store/$base/.payload.sha256" ] || exit 1
+    ids=$(stat -c '%d:%i' -- "$bin" "$data" "$store" "$store/bin-root" "$store/$base") || exit 1
+    payload=$(sha256sum < "$store/$base/.payload.sha256") || exit 1
+    key=$(printf '%s\n' "$bin" "$data" "$ids" "$payload" | sha256sum) || exit 1
+    printf '%s\n' "${key%% *}"
+)
+
+check_base() {
+    if [ "$(base_identity)" != "$identity" ] || ! installed_tarball_ok "$base"; then
+        die 'The selected tarball is missing or changed. Nothing was switched.'
+    fi
+}
+
+# A packet must name this particular stage. An early, stale or partial vote
+# cannot authorize a subsequent attempt, and a lost parent cannot hold locks.
+authorize_switch() {
+    python3 -I -B - "$store" "$base" "$selected" <<'PY'
+import os
+import socket
+import sys
+
+store, base, selected = sys.argv[1:]
+for _, _, files, directory in os.fwalk(os.path.join(store, selected), topdown=False):
+    for name in files:
+        if name == '.previous':
+            continue
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+        os.fsync(fd)
+        os.close(fd)
+    os.fsync(directory)
+os.fsync(os.open(store, os.O_RDONLY | os.O_DIRECTORY))
+channel = socket.socket(fileno=4)
+if channel.type != socket.SOCK_SEQPACKET:
+    sys.exit('install: Expected a packet socket.')
+channel.settimeout(10)
+pair = f'{base} {selected}\n'.encode()
+try:
+    channel.sendall(b'ready-v1 ' + pair)
+    if channel.recv(128) == b'commit-v1 ' + pair:
+        sys.exit(0)
+except OSError:
+    pass
+sys.exit('install: No commit permission. Nothing was switched.')
+PY
+}
+
+supervised_update() {
+    umask 077
+    start_downloads
+    select_package
+    identity=$(base_identity) || die 'Missing base identity.'
+    check_space "$mode"
+    if [ "$mode" = prepare ]; then
+        candidate_io prepare
+        download "$manifest" 16384
+        verify_manifest
+        download_package
+        inspect_tarball
+        receipt=$(candidate_io publish)
+        printf 'prepared-v1 %s %s %s %s\n' "$tag" "$arch" "$base" "$receipt" >&4
+        return
+    fi
+    copied=$(candidate_io apply)
+    [ "$copied" = "$receipt" ] || die 'The prepared tarball or install changed. Nothing was switched.'
     verify_manifest
+    verify_download
+    verify_package
+    check_base
+    installed=$(versions "$store/$base/bin")
+    require_newer "$(reported_version "$installed")"
+    install_tarball
 }
 
 main() {
     tag='' kind='' mode=install prepared='' staged='' scratch='' switch_dir='' record=''
     bin_locked='' data_locked='' prepare_stage='' adoption_stage='' link_tmp='' unrecorded_trash=''
     legacy_name=.rex-ox-releases-v1 marker_name=.rex-ox-install-v1.json
+    base='' saved='' receipt=''
+    case ${1:-} in
+        --prepare-tarball|--apply-tarball)
+            if [ "${2:-}" != --version ] || [ "${4:-}" != --base ] || ! release_name "${5:-}"; then
+                die 'Expected --version vX.Y.Z --base release.XXXXXXXX.'
+            fi
+            tag=$3 base=$5 kind=tar mode=${1#--}
+            mode=${mode%-tarball}
+            valid_version "${tag#v}" && [ "$tag" != "${tag#v}" ] || die 'Choose an exact stable tag (vX.Y.Z).'
+            shift 5
+            if [ "$mode" = apply ]; then
+                if [ "${1:-}" != --receipt ] || ! hex_id "${2:-}" 64; then die 'Expected --receipt SHA256.'; fi
+                receipt=$2
+                shift 2
+            fi
+            [ "$#" = 0 ] || die 'Unexpected supervised update arguments.' ;;
+        --rollback-pair)
+            [ "$#" = 3 ] && release_name "$2" && release_name "$3" && [ "$2" != "$3" ] ||
+                die 'Expected the selected and saved release names.'
+            mode=rollback kind=tar base=$2 saved=$3
+            shift 3 ;;
+    esac
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help)
@@ -1377,12 +1596,22 @@ main() {
         warn_tarball_path
         return
     fi
-    for tool in getconf curl jq; do need "$tool"; done
-    if command -v cosign >/dev/null; then need cat; fi
+    for tool in getconf jq; do need "$tool"; done
+    if [ "$mode" != apply ]; then need curl; fi
+    if [ -z "$base" ] && command -v cosign >/dev/null; then need cat; fi
     libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || die 'Rex Ox needs glibc. Musl is not supported.'
     case $libc in 'glibc '*) glibc=${libc#* } ;; *) die 'Rex Ox needs glibc. Musl is not supported.' ;; esac
-    installed_version=''
-    if [ "$kind" = tar ]; then
+    installed_version='' legacy_version=''
+    if [ -n "$base" ]; then
+        for tool in python3 tar gzip cmp head readlink; do need "$tool"; done
+        if [ "$mode" = prepare ]; then
+            # This is a read-only snapshot. Only apply holds the install locks.
+            check_roots
+        else
+            need sync
+            prepare_tarball_roots
+        fi
+    elif [ "$kind" = tar ]; then
         prepare_tarball_roots
         if [ -n "$legacy_version" ]; then
             for tool in find sort cmp chmod rmdir; do need "$tool"; done
@@ -1422,6 +1651,10 @@ main() {
     if [ "$arch" = aarch64 ]; then
         case $version in 0.*|1.0.*|1.1.0) legacy_arm_tar=true ;; esac
     fi
+    if [ -n "$base" ]; then
+        supervised_update
+        return
+    fi
     if [ "$kind" = tar ] && [ -z "$legacy_version" ] && [ "$installed_version" = "$version" ]; then
         links make_link
         prune_releases "$old" "$(previous_release || :)"
@@ -1451,9 +1684,9 @@ main() {
     fi
     if [ -z "$record" ]; then
         download "$manifest" 16384
-        verify_manifest
+        verify_public_manifest
     fi
-    verify_download
+    download_package
     case $kind in tar) install_tarball; warn_tarball_path ;; *) install_native ;; esac
 }
 

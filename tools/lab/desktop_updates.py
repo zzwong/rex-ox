@@ -27,7 +27,7 @@ from update_feed import PORT, Feed
 BASE, UPDATE, INTERRUPTED = '9.0.1', '9.0.2', '9.0.3'
 SERVER_SHA256 = '302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f'
 TOOLS = ('awk cat chmod cmp find findmnt flock getconf grep gzip head id install jq ln mkdir mktemp '
-         'mv readlink realpath rm rmdir sha256sum sort stat tail tar uname').split()
+         'mv python3 readlink realpath rm rmdir sha256sum sort stat sync tail tar uname').split()
 
 
 def require(ok, message):
@@ -191,6 +191,10 @@ def sandbox(rex, builds):
                 if installed and Path(installed).exists():
                     require(not path.samefile(installed), 'refusing an installed client')
             mounts.extend(['--ro-bind', path, f'/fixture/{version}/{name}'])
+    run_sandbox(mounts)
+
+
+def run_sandbox(mounts, *, installer_only=False):
     root = scratch_root()
     prepare_private_directory(root)
     for name in ('rex', 'rex-gui', 'rex-tui'):
@@ -211,7 +215,8 @@ def sandbox(rex, builds):
             *mounts, '--bind', work, '/work', '--chdir', '/work', '--setenv', 'PATH', '/usr/bin',
             '--setenv', 'TMPDIR', '/work', '--setenv', 'HOME', '/work', '--setenv', 'LANG', 'C.UTF-8',
             '/usr/bin/python3', '-I', '-B', '-c',
-            'import sys; sys.path.insert(0,"/src/tools/lab"); import desktop_updates; desktop_updates.run()',
+            'import sys; sys.path.insert(0,"/src/tools/lab"); import desktop_updates; '
+            f'desktop_updates.run(installer_only={installer_only!r})',
         ]
         try:
             result = subprocess.run(command, timeout=300)
@@ -221,19 +226,29 @@ def sandbox(rex, builds):
             raise SystemExit('desktop update lab failed')
 
 
-def run():
+def run(*, installer_only=False):
     require(socket.if_nameindex() == [(1, 'lo')] and scratch_root() == Path('/work/rex-lab'),
             'expected a private loopback-only lab')
     lab = Lab('update')
     try:
-        exercise(lab)
+        if installer_only:
+            from tarball_updates import exercise_installer
+            exercise_installer(lab)
+        else:
+            exercise(lab)
     finally:
         require(down(lab) == 0 and check(lab) == 0, 'lab teardown failed')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--rex', type=Path, required=True)
-    parser.add_argument('--builds', type=Path, required=True)
+    parser.add_argument('--installer-only', action='store_true')
+    parser.add_argument('--rex', type=Path)
+    parser.add_argument('--builds', type=Path)
     args = parser.parse_args()
-    sandbox(args.rex.resolve(), args.builds.resolve())
+    if args.installer_only and not (args.rex or args.builds):
+        run_sandbox([], installer_only=True)
+    elif not args.installer_only and args.rex and args.builds:
+        sandbox(args.rex.resolve(), args.builds.resolve())
+    else:
+        parser.error('use --installer-only or supply both --rex and --builds')
