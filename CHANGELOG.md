@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- The installer page shows how to open a session on the desktop, switch hosts and return to the same work in `rex-tui`.
 - In **Settings > Interface > Closing tabs**, **Ask if busy** checks the foreground program before closing a pane or tab. It can miss background jobs and shell built-ins.
 - Slow tab switches show the destination and pause terminal input. Use **Cancel** or Escape while the switch is still queued.
 

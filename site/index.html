@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rex Ox · Desktop and terminal clients for Linux</title>
+  <meta name="description" content="Open a Rex session on your Linux desktop and return to the same running programs in a terminal.">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <div class="brand"><img src="icon.png" alt="" width="44" height="44">Rex Ox</div>
+  <nav aria-label="Main">
+    <a href="#install">Install</a>
+    <a href="#session">First session</a>
+    <a href="#help">Help</a>
+    <a href="https://github.com/zzwong/rex-ox">GitHub</a>
+  </nav>
+</header>
+<main id="main">
+  <section class="hero">
+    <div>
+      <a class="tag" href="https://github.com/zzwong/rex-ox/releases/tag/@TAG@">Stable @TAG@</a>
+      <h1>One session.<br>Two ways in.</h1>
+      <p>Arrange panes on your Linux desktop with <code>rex-gui</code>. Pick up the same running programs in a terminal with <code>rex-tui</code>.</p>
+      <p>Both clients are unofficial. Get a <a href="https://www.superlogical.com/rex">Rex server</a> separately.</p>
+      <a class="button" href="#install">Install both clients ↓</a>
+    </div>
+    <a href="hero.png"><img src="hero.png" width="1280" height="820" alt="Enlarge the Rex Ox workspace with local and remote sessions beside an editor, a coding assistant and documentation"></a>
+  </section>
+  <section id="install" class="pair">
+    <div>
+      <h2>Install on Linux</h2>
+      <p>With <code>curl</code> and <code>jq</code> installed, run the <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/README.md#install">release installer</a>. It selects a system package or a per-user tarball.</p>
+      <p>Check <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/README.md#compatibility">server compatibility</a> before connecting. The desktop app runs on Wayland and X11.</p>
+    </div>
+    <div>
+      <pre><code>@INSTALL@</code></pre>
+      <p><a href="install.sh">Read the installer</a> or <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/releasing.md#verify-a-sigstore-release-offline">verify a release offline</a>. Check both client versions after installation.</p>
+      <pre><code>rex-gui --version
+rex-tui --version</code></pre>
+    </div>
+  </section>
+  <section id="session">
+    <h2>Start on the desktop</h2>
+    <p>With a local Rex server running, launch <code>rex-gui</code>. In the workspace press Ctrl+Shift+K for <strong>Change Session…</strong>, type <code>work</code> and press Enter. This creates the session if the name has no matches. Run a command there, such as <code>echo ready</code>.</p>
+    <div class="pair">
+      <figure>
+        <a href="studio.png"><img loading="lazy" src="studio.png" width="970" height="550" alt="Enlarge the desktop search for Studio with the release session selected and work still listed on This Computer"></a>
+        <figcaption>
+          <h3>Switch hosts</h3>
+          <p>If you have a second <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/desktop-app.md#remote-hosts-and-ssh">saved host</a>, press Ctrl+Shift+O for <strong>Go to Anything…</strong>. Here, typing <code>studio</code> and pressing Enter opens <code>release</code> on Studio. The local build stays in <code>work</code>.</p>
+        </figcaption>
+      </figure>
+      <figure>
+        <a href="terminal.png"><img loading="lazy" src="terminal.png" width="719" height="396" alt="Enlarge the terminal attachment showing the Atlas build report, all four checks complete and work in the status line"></a>
+        <figcaption>
+          <h3>Return in a terminal</h3>
+          <p>In another terminal on the original machine, attach to the same session. Your output is still there. Press Ctrl+] then <code>d</code> to detach without stopping the programs.</p>
+          <pre><code>rex-tui attach work</code></pre>
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+  <section id="help" class="pair">
+    <div>
+      <h2>Connection help</h2>
+      <p>Run <code>rex-tui ls</code> to check the session name. If the list is empty, check that both clients use the same server. If the connection fails, see <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/desktop-app.md#local-connection-receipt">desktop diagnostics</a> and <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/terminal-client.md#launching-and-connecting">terminal connection options</a>.</p>
+    </div>
+    <div>
+      <h2>Manage your install</h2>
+      <p><a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/releasing.md#update-or-roll-back-a-one-line-install">Update or roll back</a> using your original install method. Remove system packages with your package manager or <a href="https://github.com/zzwong/rex-ox/blob/@TAG@/docs/releasing.md#remove-a-one-line-tarball-install">uninstall a per-user tarball</a>.</p>
+    </div>
+  </section>
+</main>
+<footer>These instructions cover @TAG@. The <a href="https://github.com/zzwong/rex-ox/tree/main">development branch</a> can include unreleased changes.</footer>
+</body>
+</html>
