@@ -840,102 +840,149 @@ mod mark_tests {
 
     #[::core::prelude::v1::test]
     fn opening_a_shortcut_result_keeps_every_control_inside_the_row() {
-        use super::super::{detail_focus::TabReveal, open_window};
-        use crate::workspace::tests::with_test_native_input_workspace;
+        use super::super::detail_focus::TabReveal;
+        use crate::{marks::test_scene::SceneProbe, theme::color, workspace::tests::test_workspace_child};
 
         const KEYS: [&str; 4] = ["Ctrl+Alt+Shift+F10", "Ctrl+Alt+Shift+F11", "Ctrl+Alt+Shift+F12", "Ctrl+Alt+Shift+F9"];
         let name = "opening_a_shortcut_result_keeps_every_control_inside_the_row";
-        with_test_native_input_workspace(module_path!(), name, |_, app| {
-            let settings = app.update(|_, cx| {
-                let endpoint = "fixture.invalid";
-                open_window(
-                    Section::General,
-                    Default::default(),
-                    None,
-                    endpoint.into(),
-                    crate::diagnostics::local(endpoint, false, false),
-                    cx,
-                )
-                .unwrap()
-            });
-            let mut view = VisualTestContext::from_window(settings.into(), app);
-            for width in [720., 880.] {
-                view.simulate_resize(size(px(width), px(640.)));
-                view.update(|window, _| window.activate_window());
-                view.run_until_parked();
-                settings
-                    .update(&mut view, |sw, window, cx| {
-                        sw.use_test_search_cue_clock();
-                        sw.system_motion = Style::Off;
-                        let entry = sw.data.shortcuts.iter_mut().find(|e| e.id == "tab.prev").unwrap();
-                        entry.custom_keys = Some(KEYS.map(String::from).into());
-                        let mut server = entry.clone();
-                        server.custom_keys = Some(vec![KEYS[3].into()]);
-                        sw.effective_shortcuts = Some(crate::keybind::Keymap::new(&[server]));
-                        sw.search_query = "Show Previous Tab".into();
-                        sw.search_input.update(cx, |input, cx| input.focus(window, cx));
+        if !test_workspace_child(module_path!(), name, |_, _| {}) {
+            return;
+        }
+        let probe = SceneProbe::default();
+        let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
+        let mut app = probe.app_with_text_system(platform.text_system());
+        app.update(gpui_kit::init);
+        for width in [720., 880., 1100.] {
+            let settings = app
+                .open_window(size(px(width), px(640.)), |window, cx| {
+                    let endpoint = "fixture.invalid";
+                    cx.new(|cx| {
+                        SettingsWindow::new(
+                            Page::Section(Section::General),
+                            false,
+                            Default::default(),
+                            None,
+                            endpoint.into(),
+                            Default::default(),
+                            crate::diagnostics::local(endpoint, false, false),
+                            None,
+                            window,
+                            cx,
+                        )
+                    })
+                })
+                .unwrap();
+            let draw = |app: &mut HeadlessAppContext| {
+                app.update_window(settings.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            };
+            settings.update(&mut app, |_, window, _| window.activate_window()).unwrap();
+            app.run_until_parked();
+            settings
+                .update(&mut app, |sw, window, cx| {
+                    sw.use_test_search_cue_clock();
+                    sw.system_motion = Style::Off;
+                    let entry = sw.data.shortcuts.iter_mut().find(|e| e.id == "tab.prev").unwrap();
+                    entry.custom_keys = Some(KEYS.map(String::from).into());
+                    let mut server = entry.clone();
+                    server.custom_keys = Some(vec![KEYS[3].into()]);
+                    sw.effective_shortcuts = Some(crate::keybind::Keymap::new(&[server]));
+                    sw.search_query = "Show Previous Tab".into();
+                    sw.search_input.update(cx, |input, cx| input.focus(window, cx));
+                    cx.notify();
+                })
+                .unwrap();
+            draw(&mut app);
+            settings
+                .update(&mut app, |sw, window, cx| {
+                    assert!(window.is_window_active());
+                    let hit = sw.search_hits().remove(0);
+                    assert_eq!(hit.title, "Show Previous Tab");
+                    sw.choose_search_result(&hit, window, cx);
+                })
+                .unwrap();
+            for _ in 0..4 {
+                draw(&mut app);
+            }
+            let (row, muted) = settings
+                .update(&mut app, |sw, window, _| {
+                    assert_eq!(window.viewport_size().width, px(width));
+                    let mark = sw.landing.mark.as_ref().expect("revealed shortcut row");
+                    let row = mark.frame.get().unwrap().row;
+                    let viewport = sw.detail_scroll(ScrollId::Page(Page::Section(Section::Shortcuts))).bounds();
+                    assert_eq!(row.intersect(&viewport), row);
+                    (row, color(sw.interface_theme().muted))
+                })
+                .unwrap();
+            // Measure the actual Reset, removal and Add Key targets, not just
+            // the visible portion of their paint after the card clips it.
+            let ids = [ElementId::from("sc-reset-tab.prev")]
+                .into_iter()
+                .chain(KEYS.map(|key| ElementId::from((SharedString::from(format!("sc-key-tab.prev:{key}")), 0_usize))))
+                .chain([ElementId::from("sc-tab.prev")]);
+            let mut controls: Vec<Bounds<Pixels>> = Vec::new();
+            for id in ids {
+                let reveal = settings
+                    .update(&mut app, |sw, _, cx| {
+                        let reveal = TabReveal::new(sw.control_focus(id.clone(), cx));
+                        sw.detail_tab_reveal = Some(reveal.clone());
                         cx.notify();
+                        reveal
                     })
                     .unwrap();
-                view.update(|window, cx| window.draw(cx).clear(cx));
-                settings
-                    .update(&mut view, |sw, window, cx| {
-                        assert!(window.is_window_active());
-                        let hit = sw.search_hits().remove(0);
-                        assert_eq!(hit.title, "Show Previous Tab");
-                        sw.choose_search_result(&hit, window, cx);
-                    })
-                    .unwrap();
-                for _ in 0..4 {
-                    view.update(|window, cx| window.draw(cx).clear(cx));
+                draw(&mut app);
+                let control = reveal.measured_bounds().expect("mounted control").inset(px(3.));
+                assert_eq!(control.intersect(&row), control, "{id:?} at {width}px");
+                if let Some(last) = controls.last() {
+                    assert!(
+                        control.top() >= last.bottom()
+                            || (control.center().y == last.center().y && control.left() >= last.right()),
+                        "{id:?} at {width}px: {last:?} then {control:?}"
+                    );
                 }
-                let row = settings
-                    .update(&mut view, |sw, window, _| {
-                        assert_eq!(window.viewport_size().width, px(width));
-                        let mark = sw.landing.mark.as_ref().expect("revealed shortcut row");
-                        let row = mark.frame.get().unwrap().row;
-                        let viewport = sw.detail_scroll(ScrollId::Page(Page::Section(Section::Shortcuts))).bounds();
-                        assert_eq!(row.intersect(&viewport), row);
-                        row
+                controls.push(control);
+            }
+            let add = controls.pop().unwrap();
+            assert!(row.bottom() - add.bottom() >= px(crate::keycaps::HEIGHT), "space for the server note");
+            let keys = &controls[1..]; // Skip Reset.
+            assert!(keys[0].left() > controls[0].right());
+            assert!(keys.last().unwrap().top() > keys[0].top(), "expected a wrap at {width}px");
+            app.update_window(settings.into(), |_, window, _| {
+                // Separators are the only muted glyphs on the control lines.
+                let scale = window.scale_factor();
+                let dots: Vec<_> = probe
+                    .capture(window)
+                    .glyphs
+                    .into_iter()
+                    .filter(|g| g.color == muted)
+                    .map(|g| g.bounds.center())
+                    .filter(|p| {
+                        row.scale(scale).contains(p)
+                            && p.y >= keys[0].top().scale(scale)
+                            && p.y < add.bottom().scale(scale)
                     })
-                    .unwrap();
-                // Measure the actual Reset, removal and Add Key targets, not just
-                // the visible portion of their paint after the card clips it.
-                let ids =
-                    [ElementId::from("sc-reset-tab.prev")]
-                        .into_iter()
-                        .chain(KEYS.map(|key| {
-                            ElementId::from((SharedString::from(format!("sc-key-tab.prev:{key}")), 0_usize))
-                        }))
-                        .chain([ElementId::from("sc-tab.prev")]);
-                let mut previous: Option<Bounds<Pixels>> = None;
-                for id in ids {
-                    let reveal = settings
-                        .update(&mut view, |sw, _, cx| {
-                            let reveal = TabReveal::new(sw.control_focus(id.clone(), cx));
-                            sw.detail_tab_reveal = Some(reveal.clone());
-                            cx.notify();
-                            reveal
-                        })
-                        .unwrap();
-                    view.update(|window, cx| window.draw(cx).clear(cx));
-                    let control = reveal.measured_bounds().expect("mounted control").inset(px(3.));
-                    assert_eq!(control.intersect(&row), control, "{id:?} at {width}px");
-                    if let Some(last) = previous {
-                        assert!(
-                            control.top() >= last.bottom()
-                                || (control.center().y == last.center().y && control.left() >= last.right()),
-                            "{id:?} at {width}px: {last:?} then {control:?}"
+                    .collect();
+                let mut expected = 0;
+                for pair in keys.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    if a.top() == b.top() {
+                        expected += 1;
+                        let gap = Bounds::from_corners(a.top_right(), b.bottom_left()).scale(scale);
+                        assert_eq!(
+                            dots.iter().filter(|p| gap.contains(p)).count(),
+                            1,
+                            "missing separator at {width}px"
                         );
                     }
-                    previous = Some(control);
                 }
-                assert!(
-                    row.bottom() - previous.unwrap().bottom() >= px(crate::keycaps::HEIGHT),
-                    "space for the server note"
-                );
+                assert_eq!(dots.len(), expected, "separator at a line edge at {width}px: {dots:?}");
+            })
+            .unwrap();
+            for pair in keys.windows(2) {
+                if pair[0].top() != pair[1].top() {
+                    assert_eq!(pair[1].left(), keys[0].left(), "wrapped chord at {width}px");
+                }
             }
-        });
+        }
     }
 
     #[::core::prelude::v1::test]

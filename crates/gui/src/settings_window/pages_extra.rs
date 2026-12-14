@@ -271,6 +271,38 @@ fn render_agent_row(harness: &HarnessStatus, home: Option<&str>, theme: &Theme, 
         .into_any_element()
 }
 
+/// Let flex wrap the buttons first. A separator belongs to the gap between
+/// two bindings, not to either button or the trailing Add Key control.
+fn binding_separators(row: Div, count: usize, ink: Hsla) -> Div {
+    use std::{cell::Cell, rc::Rc};
+
+    let bindings = Rc::new(Cell::new(Vec::new()));
+    let measured = bindings.clone();
+    row.relative()
+        .on_children_prepainted(move |mut children, _, _| {
+            children.truncate(count);
+            measured.set(children);
+        })
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, cx| {
+                    let run = crate::header::ui_run("·", ink, FontWeight::NORMAL);
+                    let dot = window.text_system().shape_line("·".into(), px(13.0), &[run], None);
+                    for pair in bindings.take().windows(2) {
+                        let (a, b) = (pair[0], pair[1]);
+                        if a.top() == b.top() {
+                            let origin = point((a.right() + b.left() - dot.width) / 2.0, a.top());
+                            let _ = dot.paint(origin, a.size.height, TextAlign::Left, None, window, cx);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
 fn shortcut_record_id(id: &str) -> SharedString {
     SharedString::from(format!("sc-{id}"))
 }
@@ -744,8 +776,14 @@ impl SettingsWindow {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        // Keep Reset, each complete chord and Add Key in one wrapping flow.
-        let mut right = div().max_w_full().min_w_0().flex().flex_wrap().items_center().gap(px(4.0)).children(reset);
+        // Reset sits beside the whole group so every line starts at the same x.
+        let right = div()
+            .max_w_full()
+            .min_w_0()
+            .flex()
+            .items_start()
+            .gap(px(4.0))
+            .children(reset.map(|button| button.map_element(|d| d.flex_shrink_0())));
         let record_id = shortcut_record_id(&entry.id);
         let record_focus = self.primary_focus(&super::search::shortcut_mark(entry), record_id.clone(), cx);
         if self.recording_shortcut.as_deref() == Some(entry.id.as_str()) {
@@ -765,7 +803,9 @@ impl SettingsWindow {
         }
         // Duplicate spellings in saved settings do not share an element ID.
         let mut occurrences = HashMap::new();
-        for (index, keys) in entry.effective_keys().into_iter().enumerate() {
+        let chords = entry.effective_keys();
+        let mut bindings = div().min_w_0().flex().flex_wrap().items_center().gap(px(4.0));
+        for &keys in &chords {
             let ordinal = occurrences.entry(keys).and_modify(|n| *n += 1).or_insert(0);
             let id = entry.id.clone();
             let key = keys.to_owned();
@@ -787,21 +827,13 @@ impl SettingsWindow {
                     sw.save_and_notify(cx);
                     sw.focus_after_shortcut_edit(&id, window, cx);
                 }));
-            right = right.child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(4.0))
-                    .when(index != 0, |d| d.child(div().text_color(color(theme.muted)).child("·")))
-                    .child(
-                        self.secondary_control(crate::a11y::Control::new(remove, true), cx)
-                            .description(entry.label().to_owned()),
-                    ),
+            bindings = bindings.child(
+                self.secondary_control(crate::a11y::Control::new(remove, true), cx)
+                    .description(entry.label().to_owned()),
             );
         }
         let id = entry.id.clone();
-        let label = if entry.effective_keys().is_empty() { "Record Shortcut" } else { "Add Key" };
+        let label = if chords.is_empty() { "Record Shortcut" } else { "Add Key" };
         let record = kit::button(
             record_id,
             label,
@@ -814,7 +846,11 @@ impl SettingsWindow {
             }),
         )
         .description(entry.label().to_owned());
-        right.child(record.map_element(|d| record_focus.track(d)))
+        bindings = bindings.child(record.map_element(|d| record_focus.track(d.flex_shrink_0())));
+        if chords.len() > 1 {
+            bindings = binding_separators(bindings.gap_x(px(12.0)), chords.len(), color(theme.muted));
+        }
+        right.child(bindings)
     }
 
     pub fn maybe_refresh_agent_status(&mut self, cx: &mut Context<Self>) {
