@@ -260,7 +260,11 @@ impl Pane {
     }
 
     pub fn bracketed_paste(&self) -> bool {
-        self.term.as_ref().is_some_and(|t| t.mode(Mode::BRACKETED_PASTE).unwrap_or(false))
+        self.current_bracketed_paste().unwrap_or(false)
+    }
+
+    pub(crate) fn current_bracketed_paste(&self) -> Option<bool> {
+        self.term.as_ref()?.mode(Mode::BRACKETED_PASTE).ok()
     }
 
     /// The title the program set, such as with OSC 2.

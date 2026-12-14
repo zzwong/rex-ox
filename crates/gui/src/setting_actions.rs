@@ -1553,6 +1553,7 @@ pub const NO_ACTION: &[(&str, &str)] = &[
     ("quick_terminal_close_on_blur", "a local window preference for hiding Quick Terminal on focus loss"),
     ("remote_hosts", "a list; the host actions add, remove, connect and disconnect hosts"),
     ("local_allow_script_questions", "a script must not grant permission to ask questions"),
+    ("confirm_multiline_paste", "a script that can request a paste must not disable its confirmation"),
     ("check_for_updates_automatically", "turns release checks on or off"),
     ("client_label", "the Mac app declares no action for its client label"),
     (

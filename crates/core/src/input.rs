@@ -34,6 +34,7 @@ use tokio::{runtime::Handle, sync::oneshot};
 
 use crate::{
     control::{Control, is_not_submitted, is_outcome_unknown, is_unanswered, rpc_error_code},
+    pane::Pane,
     paste::{budget, encoded_len, pieces, split_text},
 };
 
@@ -492,13 +493,29 @@ pub enum PasteWrite {
 }
 
 impl PasteReservation {
+    /// The mode this reservation will use when filled.
+    pub fn bracketed(&self) -> bool {
+        self.bracketed
+    }
+
+    /// A program may change modes while the user decides. Keep the same
+    /// position, but cancel if the original pane can't supply a current mode.
+    pub fn with_current_mode(mut self, pane: &Pane) -> Option<Self> {
+        // A retained screen can still report a mode after its stream stops updating it.
+        if pane.error.is_some() {
+            return None;
+        }
+        self.bracketed = pane.current_bracketed_paste()?;
+        Some(self)
+    }
+
     /// Reports the result of writing the paste. A paste cancelled before writing closes the channel instead.
     pub fn completion(&mut self) -> oneshot::Receiver<PasteWrite> {
         self.finished.take().expect("paste completion taken once")
     }
 
     /// Pastes in the reserved position, on the original connection and in
-    /// the bracketed-paste mode captured when the position was reserved.
+    /// the reserved mode unless refreshed with [`Self::with_current_mode`].
     /// Returns false if there was no text or the lane could not accept it.
     pub fn fill(self, text: &str) -> bool {
         let items = paste_items(text, self.bracketed, self.budget);
@@ -2788,6 +2805,20 @@ mod tests {
         let completion = paste.completion();
         drop(paste);
         assert!(tokio::time::timeout(Duration::from_secs(5), completion).await.unwrap().is_err());
+        ctl.close();
+        tokio::time::timeout(Duration::from_secs(5), peer).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_reservation_reports_the_bracketed_mode_it_captured() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let (terminal_input, _reports) = input(&ctl);
+        assert!(terminal_input.reserve_paste("s", "b", true).unwrap().bracketed());
+        assert!(!terminal_input.reserve_paste("s", "b", false).unwrap().bracketed());
         ctl.close();
         tokio::time::timeout(Duration::from_secs(5), peer).await.unwrap().unwrap();
     }

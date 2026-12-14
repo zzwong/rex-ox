@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- `rex-gui` and `rex-tui` ask before pasting line breaks or control characters other than tabs when the program hasn't turned on bracketed paste.
 - A **Settings** button with a gear icon, at the end of the toolbar or of the sidebar's bottom row, opens **Settings**.
 - Choose the Quick Terminal's **Host** and whether it hides when it loses focus in **Settings > Interface**. If that host is offline, paused, disconnected, or doesn't answer a short check, Quick Terminal opens on **This Computer**. If the saved choice is no longer valid, it opens there and asks you to choose **Host** again.
 - **Toggle Quick Terminal** opens a floating window on the listed `quick-terminal` session. Its programs and split panes survive closing the window.

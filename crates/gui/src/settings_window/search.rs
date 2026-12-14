@@ -326,6 +326,13 @@ pub const ROWS: &[Row] = &[
         "Play animation on copy",
         "Show a sweep when you copy. With Copy on selection on, also show a confirmation on release",
     ),
+    row(
+        TERMINAL,
+        Some("Selection"),
+        "Confirm multi-line paste",
+        "Ask before pasting line breaks or control characters other than a tab when bracketed paste is off",
+    )
+    .with_keywords(&["multiline", "newline"]),
     titled(TERMINAL, Some("Selection"), "Selection foreground", "Foreground", "Color source for selected text"),
     titled(TERMINAL, Some("Selection"), "Selection background", "Background", "Color source behind selected text"),
     row(TERMINAL, Some("Selection"), "Rounded corners", "Round the corners of terminal text selections"),
@@ -857,6 +864,15 @@ mod tests {
         assert_eq!(hit.breadcrumb(), "Terminal › Scrolling");
         assert_eq!(hit.mark, "Smooth scrolling");
         assert!(results("terminal history", &entries, Some(Section::Terminal)).iter().any(|h| h == hit));
+    }
+
+    #[test]
+    fn paste_guard_search_finds_the_terminal_switch() {
+        let entries = default_shortcuts();
+        for query in ["multi-line paste", "multiline", "control characters", "bracketed paste"] {
+            let hits = results(query, &entries, None);
+            assert!(hits.iter().any(|h| h.page == TERMINAL && h.mark == "Confirm multi-line paste"), "{query}");
+        }
     }
 
     #[test]

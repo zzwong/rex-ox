@@ -8,7 +8,10 @@ use rex_core::{
 };
 use serde_json::{Value, json};
 
-use super::{App, AppMsg, Drag, PASTE_NOT_SENT, Rect, pane_point, read_view};
+use super::{App, AppMsg, Drag, Overlay, PASTE_NOT_SENT, Rect, pane_point, read_view};
+
+mod confirmation;
+pub(super) use confirmation::ConfirmPaste;
 
 #[cfg(test)]
 mod tests;
@@ -52,7 +55,13 @@ struct Release {
 
 struct Focus {
     block: String,
-    pastes: Vec<(PasteReservation, String)>,
+    pastes: Vec<PendingPaste>,
+}
+
+struct PendingPaste {
+    slot: PasteReservation,
+    text: String,
+    confirmed: bool,
 }
 
 struct PasteOrder {
@@ -362,6 +371,11 @@ impl App {
             }
             release.report.pending()
         });
+        if let Some(Overlay::ConfirmPaste(confirm)) = &self.overlay
+            && self.pointer.pastes.get(&confirm.id).is_some_and(|paste| removed(&paste.block))
+        {
+            self.overlay = None;
+        }
         self.pointer.focus.retain(|_, focus| !removed(&focus.block));
         self.pointer.mode_checks.retain(|block, _| !removed(block));
         for paste in self.pointer.pastes.values_mut() {
@@ -398,6 +412,9 @@ impl App {
     }
 
     pub(super) fn pointer_lost(&mut self) {
+        if matches!(self.overlay, Some(Overlay::ConfirmPaste(_))) {
+            self.overlay = None;
+        }
         self.pointer.focus.clear();
         self.pointer.mode_checks.clear();
         self.pointer.pastes.clear();
@@ -546,12 +563,25 @@ impl App {
                     self.on_view_reply(connection, view);
                 }
                 if self.is_terminal(&focus.block) {
-                    for (slot, text) in focus.pastes {
-                        slot.fill(&text);
+                    for paste in focus.pastes {
+                        // Only human approval changes the mode policy for a reserved paste.
+                        let slot = if paste.confirmed {
+                            let Some(pane) = self.terminals.pane(&focus.block) else { continue };
+                            let Some(slot) = paste.slot.with_current_mode(pane) else { continue };
+                            slot
+                        } else {
+                            paste.slot
+                        };
+                        slot.fill(&paste.text);
                     }
                 }
             }
-            Err(error) => self.status = Some(format!("Could not confirm focus: {error:#}")),
+            Err(error) => {
+                if matches!(&self.overlay, Some(Overlay::ConfirmPaste(confirm)) if confirm.focus == Some(id)) {
+                    self.overlay = None;
+                }
+                self.status = Some(format!("Could not confirm focus: {error:#}"));
+            }
         }
     }
 
@@ -576,7 +606,7 @@ impl App {
         if pending {
             let pastes = self.pointer.focus.values().flat_map(|focus| &focus.pastes);
             if pastes.clone().count() >= MAX_PENDING
-                || pastes.map(|(_, text)| text.len()).sum::<usize>() + text.len() > MAX_PASTE_BYTES
+                || pastes.map(|paste| paste.text.len()).sum::<usize>() + text.len() > MAX_PASTE_BYTES
             {
                 self.status = Some("Paste was dropped while waiting for focus".into());
                 self.dirty = true;
@@ -599,10 +629,22 @@ impl App {
             let _ = done.await;
             let _ = tx.send(AppMsg::PointerPasteFinished(id));
         });
-        if pending {
-            self.pointer.focus.get_mut(&self.pointer.focus_id).unwrap().pastes.push((slot, text));
+        let focus = pending.then_some(self.pointer.focus_id);
+        if self.bindings.confirm_multiline_paste
+            && let Some(warning) = rex_core::paste::warning(&text, slot.bracketed())
+        {
+            self.show_overlay(Overlay::ConfirmPaste(ConfirmPaste { id, focus, warning, slot, text }));
         } else {
-            slot.fill(&text);
+            self.send_paste(focus, PendingPaste { slot, text, confirmed: false });
+        }
+    }
+
+    fn send_paste(&mut self, focus: Option<u64>, paste: PendingPaste) {
+        // The focus reply and the user's decision can arrive in either order.
+        if let Some(focus) = focus.and_then(|id| self.pointer.focus.get_mut(&id)) {
+            focus.pastes.push(paste);
+        } else {
+            paste.slot.fill(&paste.text);
         }
     }
 

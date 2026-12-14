@@ -3,11 +3,60 @@
 //! The server closes a connection that sends a message over
 //! `limits.max_message_bytes`, so a large paste goes as several `write`
 //! calls. [`crate::input`] sends them, one at a time and in order.
+//!
+//! [`warning`] describes what an unbracketed paste carries that the
+//! program could act on, so a client can ask before typing it.
 
 use crate::control::Control;
 
 const START: &str = "\x1b[200~";
 const END: &str = "\x1b[201~";
+
+/// What an unbracketed paste contains that the program could act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Warning {
+    lines: usize,
+    control: bool,
+}
+
+/// Use the mode captured for this paste, even if it changed during a clipboard read.
+pub fn warning(text: &str, bracketed: bool) -> Option<Warning> {
+    if bracketed {
+        return None;
+    }
+    let mut chars = text.chars().peekable();
+    let mut lines = 0;
+    let mut control = false;
+    while let Some(c) = chars.next() {
+        match c {
+            // A carriage return followed by a line feed is one break.
+            '\r' => {
+                lines += 1;
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            '\n' => lines += 1,
+            c if c != '\t' && c.is_control() => control = true,
+            _ => {}
+        }
+    }
+    if lines > 0 && !text.ends_with('\n') && !text.ends_with('\r') {
+        lines += 1;
+    }
+    (lines > 0 || control).then_some(Warning { lines, control })
+}
+
+impl Warning {
+    pub fn question(self) -> String {
+        let controls = if self.control { " and control characters" } else { "" };
+        match self.lines {
+            0 => "Paste text with control characters?".into(),
+            1 => format!("Paste text with a line break{controls}?"),
+            n => format!("Paste {n} lines{controls}?"),
+        }
+    }
+}
 
 /// Room for everything in a `write` request besides the text and the two
 /// IDs: the request envelope, its ID, and the method and key names.
@@ -197,5 +246,58 @@ mod tests {
     #[test]
     fn a_budget_smaller_than_one_character_still_progresses() {
         assert_eq!(pieces("ab", true, 1), ["\x1b[200~", "a", "b", "\x1b[201~"]);
+    }
+
+    #[test]
+    fn plain_text_and_tabs_need_no_warning() {
+        for text in ["", "echo alpha", "\t", "\t\techo alpha", "a\tb"] {
+            assert_eq!(warning(text, false), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn each_line_break_counts_once() {
+        for (text, lines) in [
+            ("a\nb\nc", 3),
+            ("ls\n", 1),
+            ("a\r\nb", 2),
+            ("a\rb", 2),
+            ("a\r\nb\r\nc", 3),
+            ("a\nb\n", 2),
+            ("\r", 1),
+            ("\n", 1),
+            ("\r\n", 1),
+            ("\n\n", 2),
+        ] {
+            assert_eq!(warning(text, false), Some(Warning { lines, control: false }), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn control_characters_need_a_warning() {
+        for text in ["\x1b", "\x07", "\0", "\x7f", "\u{9b}", "a\x1bb", "\u{85}"] {
+            assert_eq!(warning(text, false), Some(Warning { lines: 0, control: true }), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn bracketed_pastes_need_no_warning() {
+        for text in ["a\nb", "\r", "\x1b", "\u{9b}\n"] {
+            assert!(warning(text, false).is_some());
+            assert_eq!(warning(text, true), None);
+        }
+    }
+
+    #[test]
+    fn a_warning_question_reads_from_the_text_shape() {
+        for (text, question) in [
+            ("echo alpha\necho bravo\necho charlie", "Paste 3 lines?"),
+            ("ls\n", "Paste text with a line break?"),
+            ("a\r\nb", "Paste 2 lines?"),
+            ("\x1b", "Paste text with control characters?"),
+            ("a\nb\x1b", "Paste 2 lines and control characters?"),
+        ] {
+            assert_eq!(warning(text, false).unwrap().question(), question, "{text:?}");
+        }
     }
 }

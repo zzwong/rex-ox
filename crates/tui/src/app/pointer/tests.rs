@@ -123,6 +123,191 @@ async fn deliver(app: &mut App, inbox: &mut Inbox, events: &mut mpsc::UnboundedR
     }
 }
 
+fn paste_choice(app: &mut App, code: KeyCode) {
+    app.on_input(Received {
+        workspace: app.display.workspace(),
+        target: app.display.target(),
+        input: Input::Key(KeyEvent::new(code, KeyModifiers::NONE), KeyInfo::default()),
+    });
+}
+
+#[tokio::test]
+async fn paste_guard_approval_requires_the_painted_question() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    let text = "Lab Alpha\nLab Beta\nLab Gamma";
+    input(&mut app, Event::Paste(text.into()));
+    expect_write(&mut peer, "left", &format!("\x1b[200~{text}\x1b[201~")).await;
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+    input(&mut app, Event::Paste(text.into()));
+    paste_choice(&mut app, KeyCode::Char('p'));
+    let mut screen = Vec::new();
+    app.render_to(&mut screen).unwrap();
+    answer_first_frame(&mut peer).await;
+    let screen = String::from_utf8(screen).unwrap();
+    assert!(screen.contains("Paste 3 lines?"));
+    assert!(screen.contains("p Paste · Esc Cancel"));
+    no_input(&mut peer).await;
+    paste_choice(&mut app, KeyCode::Char('p'));
+    expect_write(&mut peer, "left", "Lab Alpha\rLab Beta\rLab Gamma").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn paste_guard_approval_uses_the_original_panes_current_mode() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+    data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
+    input(&mut app, Event::Paste("Alpha\nBeta".into()));
+    app.render_to(&mut Vec::new()).unwrap();
+    answer_first_frame(&mut peer).await;
+    let mut view = app.attachment.raw_view().clone();
+    view["revision"] = json!(2);
+    view["windows"][0]["focused_block_id"] = json!("right");
+    app.on_view(1, view);
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004h");
+    no_input(&mut peer).await;
+    paste_choice(&mut app, KeyCode::Char('p'));
+    expect_write(&mut peer, "left", "\x1b[200~Alpha\nBeta\x1b[201~").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn paste_guard_rechecks_mode_when_focus_finishes_after_approval() {
+    let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
+    data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
+    app.focus_pointer_pane("right");
+    let focus = peer.next().await;
+    assert_eq!(focus["method"], "session.focus_block");
+    input(&mut app, Event::Paste("Alpha\nBeta".into()));
+    app.render_to(&mut Vec::new()).unwrap();
+    answer_first_frame(&mut peer).await;
+    paste_choice(&mut app, KeyCode::Char('p'));
+    no_input(&mut peer).await;
+    data_chunk(&mut app, 2, "right", b"\x1b[?2004h");
+    peer.answer(&focus, json!({})).await;
+    let call = peer.next().await;
+    assert_eq!(call["method"], "session.view");
+    let mut view = app.attachment.raw_view().clone();
+    view["revision"] = json!(2);
+    view["windows"][0]["focused_block_id"] = json!("right");
+    peer.answer(&call, view).await;
+    deliver(&mut app, &mut inbox, &mut events).await;
+    expect_write(&mut peer, "right", "\x1b[200~Alpha\nBeta\x1b[201~").await;
+}
+
+#[tokio::test]
+async fn paste_guard_releases_the_slot_if_the_stream_ended_before_the_paste() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+    app.on_data(QueuedData {
+        generation: 1,
+        message: DataMsg::Closed { block: "left".into(), why: "stream ended".into() },
+    });
+    let pane = app.terminals.pane("left").unwrap();
+    assert!(pane.ready());
+    assert_eq!(pane.error.as_deref(), Some("stream ended"));
+    input(&mut app, Event::Paste("Alpha\nBeta".into()));
+    app.render_to(&mut Vec::new()).unwrap();
+    answer_first_frame(&mut peer).await;
+    assert!(matches!(app.display.target(), InputTarget::ConfirmPaste(_)));
+    app.input.write("s", "left", b"later");
+    no_input(&mut peer).await;
+    paste_choice(&mut app, KeyCode::Char('p'));
+    assert!(app.overlay.is_none());
+    expect_write(&mut peer, "left", "later").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn paste_guard_releases_the_slot_if_the_stream_ended_while_waiting_for_focus() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    data_chunk(&mut app, 2, "right", b"\x1b[?2004l");
+    app.focus_pointer_pane("right");
+    assert_eq!(peer.next().await["method"], "session.focus_block");
+    input(&mut app, Event::Paste("Alpha\nBeta".into()));
+    app.render_to(&mut Vec::new()).unwrap();
+    answer_first_frame(&mut peer).await;
+    paste_choice(&mut app, KeyCode::Char('p'));
+    // Exercise the final mode check independently of on_data's pointer cleanup.
+    let closed = DataMsg::Closed { block: "right".into(), why: "stream ended".into() };
+    app.terminals.apply_data(QueuedData { generation: 2, message: closed }, |_| {}).unwrap();
+    app.input.write("s", "right", b"later");
+    no_input(&mut peer).await;
+    app.pointer_focus_replied(FocusReply { id: app.pointer.focus_id, connection: 1, result: Ok(None) });
+    expect_write(&mut peer, "right", "later").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn paste_guard_narrow_choices_are_usable() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    app.on_resize(22, 18);
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+    input(&mut app, Event::Paste("Alpha\nBeta".into()));
+    let mut screen = Vec::new();
+    app.render_to(&mut screen).unwrap();
+    answer_first_frame(&mut peer).await;
+    let screen = String::from_utf8(screen).unwrap();
+    assert!(screen.contains("Paste 2 lines?"));
+    assert!(screen.contains("p Paste") && screen.contains("Esc Cancel"));
+    paste_choice(&mut app, KeyCode::Char('p'));
+    assert!(app.overlay.is_none());
+    expect_write(&mut peer, "left", "Alpha\rBeta").await;
+}
+
+#[tokio::test]
+async fn paste_guard_resize_requires_the_full_question_to_be_painted() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    app.on_resize(81, 4);
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+    input(&mut app, Event::Paste("Alpha\nBeta".into()));
+    let mut screen = Vec::new();
+    app.render_to(&mut screen).unwrap();
+    answer_first_frame(&mut peer).await;
+    let screen = String::from_utf8(screen).unwrap();
+    assert!(screen.contains("Enlarge terminal · Esc Cancel"));
+    assert!(!screen.contains("p Paste"));
+    app.on_resize(81, 20);
+    paste_choice(&mut app, KeyCode::Char('p'));
+    no_input(&mut peer).await;
+    app.render_to(&mut Vec::new()).unwrap();
+    for _ in 0..2 {
+        let resize = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(resize["payload"]["method"], "resize");
+        peer.answer(&resize, json!({})).await;
+    }
+    assert!(matches!(app.display.target(), InputTarget::ConfirmPaste(_)));
+    paste_choice(&mut app, KeyCode::Char('p'));
+    expect_write(&mut peer, "left", "Alpha\rBeta").await;
+}
+
+#[tokio::test]
+async fn paste_guard_cancel_discards_control_characters_and_releases_input() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+    input(&mut app, Event::Paste("Lab Alpha\x1b".into()));
+    let mut screen = Vec::new();
+    app.render_to(&mut screen).unwrap();
+    answer_first_frame(&mut peer).await;
+    assert!(String::from_utf8(screen).unwrap().contains("control characters"));
+    paste_choice(&mut app, KeyCode::Esc);
+    app.render_to(&mut Vec::new()).unwrap();
+    input(&mut app, Event::Paste("plain".into()));
+    expect_write(&mut peer, "left", "plain").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn paste_guard_disabled_sends_without_asking() {
+    let (mut app, _inbox, mut peer, _, _) = fixture().await;
+    app.bindings = crate::commands::Bindings::parse_fixture(br#"{"confirm_multiline_paste":false}"#).unwrap();
+    data_chunk(&mut app, 1, "left", b"\x1b[?2004l");
+    let text = "Lab Alpha\nLab Beta\x1b";
+    input(&mut app, Event::Paste(text.into()));
+    assert!(app.overlay.is_none());
+    expect_write(&mut peer, "left", "Lab Alpha\rLab Beta\x1b").await;
+}
+
 #[tokio::test]
 async fn a_paste_reserves_the_clicked_pane_while_focus_is_unanswered() {
     use MouseButton::Left;
@@ -154,13 +339,7 @@ async fn a_paste_reserves_the_clicked_pane_while_focus_is_unanswered() {
     no_input(&mut peer).await;
 }
 
-#[tokio::test]
-async fn a_kitty_key_pair_uses_the_clicked_pane_and_waits_for_its_paste() {
-    use MouseButton::Left;
-    use MouseEventKind::{Down, Up};
-    let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
-    app.host_key_events = true;
-    app.render_to(&mut Vec::new()).unwrap();
+async fn answer_first_frame(peer: &mut Peer) {
     for block in ["left", "right"] {
         let take = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
         assert_eq!(take["method"], "session.own_block");
@@ -172,6 +351,16 @@ async fn a_kitty_key_pair_uses_the_clicked_pane_and_waits_for_its_paste() {
         assert_eq!(resize["payload"]["block_id"], block);
         peer.answer(&resize, json!({})).await;
     }
+}
+
+#[tokio::test]
+async fn a_kitty_key_pair_uses_the_clicked_pane_and_waits_for_its_paste() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
+    app.host_key_events = true;
+    app.render_to(&mut Vec::new()).unwrap();
+    answer_first_frame(&mut peer).await;
     mouse(&mut app, Down(Left), 43);
     let focus = peer.next().await;
     expect_write(&mut peer, "right", "\x1b[<0;3;1M").await;

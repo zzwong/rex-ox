@@ -28,6 +28,19 @@ of the clicked pane instead of going to the previously focused pane. Host
 bracketed pastes are limited to 1 MiB; larger pastes are refused in full, not
 truncated, and input resumes after the closing marker.
 
+Your host terminal must mark the input as a paste. When bracketed paste is
+off in the pane, a line break can run a command. Before pasting line breaks
+or control characters other than tabs, `rex-tui` asks you to press `p` for
+**Paste** or Esc for **Cancel**. If the question and both choices don't fit,
+enlarge the terminal or press Esc to cancel.
+
+**Paste** sends the text to the original pane using its current bracketed
+paste mode. If the client can't verify that mode, it cancels the paste.
+**Cancel** sends nothing. Bracketed pastes and plain single lines go through
+without a prompt. To skip the prompt, set
+`"confirm_multiline_paste": false` at the top level of
+[`keys.json`](#customize-prefix-keys) and restart `rex-tui`.
+
 Deliberate closes enter this client's **Undo close** history. Press Ctrl+],
 then uppercase `U` to restore the latest item. When the GUI restores a pane,
 an attached TUI can show its live output without reattaching. See the
@@ -295,7 +308,7 @@ changes the prefix, help, window naming, and detach keys.
 }
 ```
 
-Either field can be omitted. Each listed command replaces all of its default
+All fields are optional. Each listed command replaces all of its default
 keys with the given nonempty list. Keys must be unique after the overrides
 are applied. Use one printable ASCII character other than space, or one of
 `left`, `down`, `up`, `right`, optionally with `shift+`. Use the resulting character for shifted letters and punctuation,

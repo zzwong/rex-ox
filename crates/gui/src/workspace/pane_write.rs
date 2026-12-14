@@ -314,17 +314,6 @@ impl Workspace {
         if !self.is_terminal_block(block) {
             return;
         }
-        if self.keeps_main_tab() || self.focus_order.pane_input_pending(self.accepted_epoch()) {
-            self.queue_pane_text(block.to_owned(), text, cx);
-            return;
-        }
-        self.prepare_terminal_input(block, cx);
-        let bracketed = self.terminals.get(block).is_some_and(|t| t.pane.bracketed_paste());
-        if let Some(input) = &self.input {
-            input.paste(self.shown_id(), block, &text, bracketed);
-            if !text.is_empty() {
-                self.note_pane_key();
-            }
-        }
+        self.queue_pane_text(block.to_owned(), text, cx);
     }
 }

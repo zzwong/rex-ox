@@ -18,6 +18,7 @@ use super::{
 };
 use crate::keybind::{KeyPress, Keymap};
 
+mod confirmation;
 mod reader;
 
 pub(crate) use reader::install_pane_clipboard;
@@ -291,7 +292,12 @@ impl Workspace {
     }
 
     pub(super) fn queue_pane_text(&mut self, block: String, text: String, cx: &mut Context<Self>) {
-        self.queue_pane_paste(Some(block), PasteContent::Text(text), cx);
+        let content = PasteContent::Text(text);
+        if self.keeps_main_tab() || self.focus_order.pane_input_pending(self.accepted_epoch()) {
+            self.queue_pane_paste(Some(block), content, cx);
+        } else {
+            self.start_pane_paste(Some(block), content, None, &[], cx);
+        }
     }
 
     pub(super) fn queue_pane_paste(&mut self, block: Option<String>, content: PasteContent, cx: &mut Context<Self>) {
@@ -429,7 +435,7 @@ impl Workspace {
         if let Some(text) = text
             && let Some(reservation) = self.reserve_pane_paste(&target, started, self.bracketed_paste(&target))
         {
-            self.finish_pane_paste(&target, reservation, &text, cx);
+            self.finish_pane_paste(target, reservation, text, cx);
         }
     }
 
@@ -445,7 +451,7 @@ impl Workspace {
         let result = match clipboard_paste(item) {
             Ok(Paste::Text(text)) if allow_text => {
                 if let Some(reservation) = self.reserve_pane_paste(&target, started, self.bracketed_paste(&target)) {
-                    self.finish_pane_paste(&target, reservation, &text, cx);
+                    self.finish_pane_paste(target, reservation, text, cx);
                 }
                 Ok(())
             }
@@ -487,7 +493,7 @@ impl Workspace {
         Some(reservation)
     }
 
-    fn finish_pane_paste(
+    fn send_pane_paste(
         &mut self,
         target: &PasteTarget,
         reservation: PasteReservation,

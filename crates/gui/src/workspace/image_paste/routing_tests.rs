@@ -418,6 +418,147 @@ fn fake_reader<const N: usize>(cx: &mut App, selections: [Selection; N]) {
 }
 
 #[::core::prelude::v1::test]
+fn paste_guard_approval_sends_the_original_clipboard_text() {
+    paste_guard("paste_guard_approval_sends_the_original_clipboard_text", Some("confirm-paste"));
+}
+
+#[::core::prelude::v1::test]
+fn paste_guard_approval_uses_the_original_panes_current_mode() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "paste_guard_approval_uses_the_original_panes_current_mode",
+        |workspace, cx| {
+            let mut peer = Peer::new();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    peer.install(ws);
+                    install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
+                    fake_reader(cx, [Selection::CapturedText(Ok("Alpha\nBeta".into()))]);
+                    ws.command_in(Command::Paste, window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(window.has_active_prompt());
+            });
+            workspace
+                .update(cx, |ws, _, cx| {
+                    let mut view = ws.snapshot().raw().clone();
+                    view["windows"][0]["focused_block_id"] = json!(B);
+                    crate::workspace::tests::show_test_snapshot(ws, view);
+                    crate::workspace::tests::feed_test_terminal(ws, A, b"\x1b[?2004h");
+                    assert!(ws.terminals.get(A).unwrap().pane.bracketed_paste());
+                    ws.paste_into(A, "later".into(), cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            peer.expect_quiet();
+            let at = cx.debug_bounds("confirm-paste").unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            peer.expect_text(A, "\x1b[200~Alpha\nBeta\x1b[201~");
+            peer.expect_text(A, "\x1b[200~later\x1b[201~");
+            peer.expect_quiet();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn paste_guard_releases_the_slot_if_the_stream_ended_during_confirmation() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "paste_guard_releases_the_slot_if_the_stream_ended_during_confirmation",
+        |workspace, cx| {
+            let mut peer = Peer::new();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    peer.install(ws);
+                    install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
+                    crate::workspace::tests::feed_test_terminal(ws, A, b"\x1b[?2004l");
+                    fake_reader(cx, [Selection::CapturedText(Ok("Alpha\nBeta".into()))]);
+                    ws.command_in(Command::Paste, window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(window.has_active_prompt());
+            });
+            workspace
+                .update(cx, |ws, _, cx| {
+                    let from = ws.terminals.test_follower(A);
+                    let closed = rex_core::stream::DataMsg::Closed { block: A.into(), why: "stream ended".into() };
+                    ws.on_data(from.data(closed), std::convert::identity);
+                    assert_eq!(ws.term_error(A), Some("stream ended"));
+                    assert!(ws.terminals.get(A).unwrap().pane.ready());
+                    ws.paste_into(A, "later".into(), cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            peer.expect_quiet();
+            let at = cx.debug_bounds("confirm-paste").unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            assert!(!cx.update(|window, _| window.has_active_prompt()));
+            peer.expect_text(A, "later");
+            peer.expect_quiet();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn paste_guard_cancel_discards_the_primary_selection() {
+    paste_guard("paste_guard_cancel_discards_the_primary_selection", Some("cancel-paste"));
+}
+
+#[::core::prelude::v1::test]
+fn paste_guard_disabled_sends_without_asking() {
+    paste_guard("paste_guard_disabled_sends_without_asking", None);
+}
+
+fn paste_guard(name: &'static str, choice: Option<&'static str>) {
+    crate::workspace::tests::with_test_native_input_workspace(module_path!(), name, |workspace, cx| {
+        let mut peer = Peer::new();
+        let text = "Lab Alpha\nLab Beta\nLab Gamma";
+        workspace
+            .update(cx, |ws, window, cx| {
+                peer.install(ws);
+                install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
+                if choice.is_none() {
+                    ws.settings = crate::settings::Settings::parse(r#"{"confirm_multiline_paste":false}"#);
+                }
+                if choice == Some("cancel-paste") {
+                    ws.paste_into(A, "Lab Alpha\x1b".into(), cx);
+                } else {
+                    fake_reader(cx, [Selection::CapturedText(Ok(text.into()))]);
+                    ws.command_in(Command::Paste, window, cx);
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.has_active_prompt(), choice.is_some());
+        });
+        if let Some(button) = choice {
+            peer.expect_quiet();
+            let at = cx.debug_bounds(button).expect("rendered paste choice").center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            assert!(!cx.update(|window, _| window.has_active_prompt()));
+        }
+        if choice == Some("cancel-paste") {
+            workspace.update(cx, |ws, _, cx| ws.paste_into(A, "plain".into(), cx)).unwrap();
+            peer.expect_text(A, "plain");
+        } else {
+            peer.expect_text(A, "Lab Alpha\rLab Beta\rLab Gamma");
+        }
+        peer.expect_quiet();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn queued_paste_uses_its_own_selection() {
     held_write_then_paste("queued_paste_uses_its_own_selection", HeldWrite::Readable);
 }
