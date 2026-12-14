@@ -388,30 +388,29 @@ impl TabReorder {
 
     /// The lane's slots for this frame. Only called while the lane moves.
     pub fn layout(&mut self, track: Rc<Track>, ids: &[&str], lengths: &[f32], gap: f32, scroll: f32) -> Layout {
-        let lane = track.lane.clone();
-        let drag = self.drag.as_mut().filter(|d| d.track.lane == lane);
-        let mut at = 0.0;
-        let starts = lengths
-            .iter()
-            .map(|len| {
-                let start = at;
-                at += len + gap;
-                start
-            })
-            .collect();
-        let frame = Rc::new(Frame {
-            track,
-            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
-            lengths: lengths.to_vec(),
-            starts,
-            scroll,
-        });
-        let mut order: Vec<_> = (0..frame.ids.len()).collect();
+        let mut order: Vec<_> = (0..ids.len()).collect();
         let mut lifted = None;
-        if let Some(drag) = drag {
-            if let Some(from) = frame.index(&drag.tab) {
+        if let Some(drag) = self.drag.as_mut().filter(|d| d.track.lane == track.lane) {
+            if let Some(from) = ids.iter().position(|id| *id == drag.tab) {
                 self.seen = true;
-                drag.frame = Some(frame.clone());
+                // The drop needs owned IDs until mouse-up. Keep them across
+                // pointer moves, even when the slots resize or scroll.
+                let names = drag
+                    .frame
+                    .take()
+                    .map(|f| f.ids)
+                    .filter(|names| names == ids)
+                    .unwrap_or_else(|| ids.iter().map(|id| (*id).to_owned()).collect());
+                let mut at = 0.0;
+                let starts = lengths
+                    .iter()
+                    .map(|len| {
+                        let start = at;
+                        at += len + gap;
+                        start
+                    })
+                    .collect();
+                let frame = Frame { track, ids: names, lengths: lengths.to_vec(), starts, scroll };
                 if drag.started {
                     // An excursion cannot land in the lane even after the pointer returns.
                     let pinned = drag.excursion || (self.pin_to_source && !frame.contains(drag.pointer));
@@ -422,10 +421,11 @@ impl TabReorder {
                     order.insert(to, from);
                     lifted = Some(Lifted::Grabbed(from, position));
                 }
+                drag.frame = Some(frame);
             }
         } else if let Some(landing) = &self.landing
-            && landing.lane == lane
-            && let Some(at) = frame.index(&landing.tab)
+            && landing.lane == track.lane
+            && let Some(at) = ids.iter().position(|id| *id == landing.tab)
         {
             self.seen = true;
             lifted = Some(Lifted::Landing(at, landing.seed));
@@ -434,7 +434,7 @@ impl TabReorder {
         let mut at = 0.0;
         for &ix in &order {
             targets[ix] = at;
-            at += frame.lengths[ix] + gap;
+            at += lengths[ix] + gap;
         }
         Layout { moving: Some(Moving { order, targets, lifted }) }
     }
@@ -555,7 +555,7 @@ struct Drag {
     excursion: bool,
     /// The last frame drawn while dragging, which holds the slots a drop
     /// lands in. A press starts without one: the next frame brings it.
-    frame: Option<Rc<Frame>>,
+    frame: Option<Frame>,
     #[cfg(feature = "terminal-bench")]
     trace: Option<u32>,
 }
@@ -873,8 +873,8 @@ mod tests {
         layout.order(3).take(4).collect()
     }
 
-    fn frame(lane: &Lane) -> Rc<super::Frame> {
-        lane.state.drag.as_ref().and_then(|d| d.frame.clone()).expect("a frame drawn while dragging")
+    fn frame(lane: &Lane) -> &super::Frame {
+        lane.state.drag.as_ref().and_then(|d| d.frame.as_ref()).expect("a frame drawn while dragging")
     }
 
     #[test]
@@ -901,6 +901,21 @@ mod tests {
             Some(Drop::Reorder { session: "s".into(), movement: Move { tab: "b".into(), before: Some("a".into()) } })
         );
         assert!(lane.release(point(px(19.), px(50.)), Some(&scope()), false).is_none());
+    }
+
+    #[test]
+    fn a_drop_uses_the_latest_ids_widths_and_scroll_under_the_pointer() {
+        let mut lane = Lane::new(Axis::X);
+        lane.press("b", 24.0, (37.0, 30.0));
+        lane.layout([20.0, 100.0, 40.0]);
+        assert!(lane.moved(at(23.0, 30.0)));
+        lane.state.layout(lane.track.clone(), &["a", "b", "c"], &[10.0; 3], 0.0, 10.0);
+        assert_eq!(frame(&lane).slot_at(at(23.0, 30.0)), 2);
+        lane.state.layout(lane.track.clone(), &["d", "b", "c"], &[30.0; 3], 0.0, 0.0);
+        assert_eq!(
+            lane.release(at(23.0, 30.0), Some(&scope()), false),
+            Some(Drop::Reorder { session: "s".into(), movement: Move { tab: "b".into(), before: Some("d".into()) } })
+        );
     }
 
     #[test]

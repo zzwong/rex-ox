@@ -3,7 +3,7 @@
 //! Settings buttons, in the one row over or under the panes.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -279,26 +279,27 @@ pub fn fit_pills(natural: &[f32], floors: &[f32], avail: f32, gap: f32) -> (Vec<
         return (Vec::new(), false);
     }
     let room = avail - gap * (n - 1) as f32;
-    let capped = |cap: f32| -> Vec<f32> {
-        natural.iter().zip(floors).map(|(&w, &f)| w.min(cap).max(f.min(w)).floor()).collect()
-    };
+    let capped = |cap: f32| natural.iter().zip(floors).map(move |(&w, &f)| w.min(cap).max(f.min(w)).floor());
     if natural.iter().sum::<f32>() <= room {
         return (natural.iter().map(|w| w.floor()).collect(), false);
     }
-    let least = capped(0.0);
+    let least: Vec<_> = capped(0.0).collect();
     if least.iter().sum::<f32>() >= room {
         return (least, true);
     }
     let (mut lo, mut hi) = (0.0_f32, natural.iter().copied().fold(0.0, f32::max));
     for _ in 0..32 {
         let mid = (lo + hi) / 2.0;
-        if capped(mid).iter().sum::<f32>() > room {
+        if mid == lo || mid == hi {
+            break;
+        }
+        if capped(mid).sum::<f32>() > room {
             hi = mid;
         } else {
             lo = mid;
         }
     }
-    (capped(lo), false)
+    (capped(lo).collect(), false)
 }
 
 /// [`fit_pills`], except that a tab asking whether to close doesn't switch
@@ -887,20 +888,7 @@ impl Workspace {
                 self.toolbar.drawn.iter().any(|(tab, _, x, w)| tab == id && was_visible(*x, *w))
             });
 
-        // Tabs gone since the last frame fade where they were.
         let style = self.motion;
-        let live: Vec<&str> = pills.iter().map(|p| p.id.as_str()).collect();
-        for (id, title, x, w) in std::mem::take(&mut self.toolbar.drawn) {
-            if !live.contains(&id.as_str()) && style != Style::Off {
-                let mut shown = Spring::new(1.0, TOOLBAR_TAB);
-                shown.set(0.0);
-                self.toolbar.pills.remove(&id);
-                self.toolbar.leaving.push(Leaving { title, x, w, shown });
-            }
-        }
-        self.toolbar.pills.retain(|id, _| live.contains(&id.as_str()));
-        self.toolbar.tab_focus.retain(|id, _| live.contains(&id.as_str()));
-
         // Follow keyboard focus even before the user activates that tab.
         let max_scroll = (content_w - view_w).max(0.0);
         let focused_at = pills
@@ -936,16 +924,33 @@ impl Workspace {
             Layout::still()
         };
 
+        // Tabs gone since the last frame fade where they were.
+        let mut drawn = std::mem::take(&mut self.toolbar.drawn);
+        if !drawn.is_empty() && !drawn.iter().map(|(id, ..)| id).eq(tabs.order(pills.len()).map(|i| &pills[i].id)) {
+            let live: HashSet<_> = pills.iter().map(|p| p.id.as_str()).collect();
+            for (id, title, x, w) in drawn.drain(..) {
+                if live.contains(id.as_str()) {
+                    continue;
+                }
+                self.toolbar.pills.remove(&id);
+                self.toolbar.tab_focus.remove(&id);
+                if style != Style::Off {
+                    let mut shown = Spring::new(1.0, TOOLBAR_TAB);
+                    shown.set(0.0);
+                    self.toolbar.leaving.push(Leaving { title, x, w, shown });
+                }
+            }
+        } else {
+            drawn.clear();
+        }
+
         let colors = StripColors::new(theme);
-        let hovers: Vec<f32> = pills
-            .iter()
-            .map(|p| self.hover_amount_with_style(&format!("p:{}", p.id), style.natural_only(), now, animating))
-            .collect();
+        let mut hover_key = String::from("p:");
+        let count = pills.len();
         let fresh = self.toolbar.pills.is_empty();
         let mut elements: Vec<AnyElement> = Vec::new();
         let mut lifted_pill = None;
         let mut flat_span = None;
-        let mut drawn = Vec::new();
         let mut dividers = Vec::new();
         let mut before: Option<(bool, f32, f32)> = None;
         // Keep clipped tabs in the accessibility tree and focus order so a
@@ -956,8 +961,11 @@ impl Workspace {
         // by the pointer is out of the lane, so its own slot counts and the
         // track neither stretches out to it nor shrinks behind it.
         let mut drawn_w: f32 = tabs.extent(&widths).unwrap_or(0.0);
-        for i in tabs.order(pills.len()) {
-            let p = &pills[i];
+        for i in tabs.order(count) {
+            let p = &mut pills[i];
+            hover_key.truncate(2);
+            hover_key.push_str(&p.id);
+            let hover = self.hover_amount_with_style(&hover_key, style.natural_only(), now, animating);
             let (tx, tw) = (xs[i], widths[i]);
             let m = self.toolbar.pills.entry(p.id.clone()).or_insert_with(|| {
                 // A new tab opens out from nothing where it lands; the first
@@ -973,14 +981,19 @@ impl Workspace {
             if tabs.has_landed(i, lifted) {
                 self.tab_reorder.landed();
             }
-            drawn.push((p.id.clone(), p.title.clone(), x, w));
             if !lifted {
                 drawn_w = drawn_w.max(x + w);
             }
             let grown = (w / tw.max(1.0)).clamp(0.0, 1.0);
-            if let Some((active, hover, shown)) = before {
-                let show = divider_shown((active, p.active), (hover, hovers[i])) * shown.min(ease_out_cubic(grown));
-                if show > 0.0 && !lifted {
+            // A divider straddles the edge of its tab. Keep both halves
+            // at the clip, even if the tab itself has scrolled out.
+            if let Some((active, previous_hover, shown)) = before
+                && !lifted
+                && (!overflow || (x + 0.5 > scroll && x - 0.5 < scroll + view_w))
+            {
+                let show =
+                    divider_shown((active, p.active), (previous_hover, hover)) * shown.min(ease_out_cubic(grown));
+                if show > 0.0 {
                     dividers.push(
                         div()
                             .absolute()
@@ -994,7 +1007,7 @@ impl Workspace {
                     );
                 }
             }
-            before = Some((p.active || lifted, hovers[i], ease_out_cubic(grown)));
+            before = Some((p.active || lifted, hover, ease_out_cubic(grown)));
             let visible = x + w > scroll && x < scroll + view_w;
             if lifted || visible || expose_clipped_tabs {
                 let left = x - scroll + if lifted { inset } else { 0.0 };
@@ -1009,7 +1022,7 @@ impl Workspace {
                     left,
                     w,
                     grown,
-                    hovers[i],
+                    hover,
                     lifted,
                     flat_single,
                     fade,
@@ -1023,8 +1036,7 @@ impl Workspace {
                     cx,
                 );
                 let grab = (!p.renaming).then(|| Grab { track: track.clone(), tab: p.id.clone(), start: x });
-                let pill =
-                    chrome::tab_drag::press(pill.aria_position_in_set(i + 1).aria_size_of_set(pills.len()), grab, cx);
+                let pill = chrome::tab_drag::press(pill.aria_position_in_set(i + 1).aria_size_of_set(count), grab, cx);
                 if lifted {
                     lifted_pill = Some(pill);
                 } else {
@@ -1047,6 +1059,7 @@ impl Workspace {
                     elements.push(pill.into_any_element());
                 }
             }
+            drawn.push((std::mem::take(&mut p.id), std::mem::take(&mut p.title), x, w));
         }
         self.toolbar.drawn = drawn;
 
@@ -1449,7 +1462,7 @@ impl Workspace {
                     title: self.window_name(w, i),
                     active: id == active,
                     status: self.tab_status(w),
-                    icons: self.tab_programs(w),
+                    icons: self.window_tab_icons(w, self.settings.show_tab_icons),
                     has_focused_pane: w["focused_block_id"].as_str().is_some_and(|id| {
                         !id.is_empty() && session::window_blocks(w).any(|block| block["block_id"].as_str() == Some(id))
                     }),
@@ -1462,9 +1475,24 @@ impl Workspace {
             .collect()
     }
 
-    fn tab_programs(&self, w: &Value) -> Vec<Option<TabMark>> {
-        let blocks = session::window_blocks(w).filter_map(|b| b["block_id"].as_str());
-        self.tab_icons(w["focused_block_id"].as_str(), blocks, self.settings.show_tab_icons)
+    /// Live tabs already have the pane flavors. Only a stale focus needs
+    /// the session and sidebar lookup used for cached tabs.
+    pub(crate) fn window_tab_icons(&self, w: &Value, limit: u8) -> Vec<Option<TabMark>> {
+        let window = rex_core::view::Window::of(w);
+        let focused = window.focused_block_id();
+        let mark = |id, b: rex_core::view::Block<'_>| {
+            self.tab_mark_for_view(id, rex_core::block_view::View::for_kind(b.flavor()))
+        };
+        let first = focused.into_iter().map(|id| match window.block(id) {
+            Some(b) => mark(id, b),
+            None => self.pane_tab_mark(id),
+        });
+        let others = window
+            .blocks()
+            .filter_map(|b| Some((b.id()?, b)))
+            .filter(|(id, _)| Some(*id) != focused)
+            .map(|(id, b)| mark(id, b));
+        select_tab_icons(first.chain(others), limit)
     }
 
     /// The icons a tab shows, in the toolbar and the sidebar alike: the
@@ -1482,7 +1510,11 @@ impl Workspace {
     }
 
     pub(crate) fn pane_tab_mark(&self, block: &str) -> Option<TabMark> {
-        match self.block_presentation(block).view {
+        self.tab_mark_for_view(block, self.block_presentation(block).view)
+    }
+
+    fn tab_mark_for_view(&self, block: &str, view: rex_core::block_view::View) -> Option<TabMark> {
+        match view {
             rex_core::block_view::View::Terminal => self.activity.tab_mark(block),
             view => Some(TabMark::Block(view)),
         }
@@ -3248,6 +3280,78 @@ mod tests {
         assert_eq!(scroll_to_show(50.0, 0.0, 100.0, 300.0, 1000.0), 0.0);
         // Nothing to scroll when everything fits.
         assert_eq!(scroll_to_show(0.0, 200.0, 100.0, 300.0, 250.0), 0.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_departing_tabs_lose_focus_and_fade() {
+        use serde_json::json;
+        crate::workspace::tests::with_test_workspace(
+            module_path!(),
+            "only_departing_tabs_lose_focus_and_fade",
+            |workspace, cx| {
+                let draw = |cx: &mut App, revision, ids: &[&str]| {
+                    workspace
+                        .update(cx, |ws, _, cx| {
+                            ws.settings.toolbar_layout = ToolbarLayout::Above;
+                            ws.motion = Style::Natural;
+                            let tabs: Vec<_> =
+                                ids.iter().map(|id| json!({"window_id":id, "label":id, "layers":[]})).collect();
+                            ws.on_view(json!({"revision":revision,"windows":tabs,"active_window_id":"one"}));
+                            cx.notify();
+                        })
+                        .unwrap();
+                    cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                };
+                draw(cx, 1, &["one", "two"]);
+                draw(cx, 2, &["two", "one"]);
+                workspace
+                    .update(cx, |ws, _, _| {
+                        assert!(ws.toolbar.leaving.is_empty());
+                        assert!(ws.toolbar.tab_focus.contains_key("two"));
+                    })
+                    .unwrap();
+                draw(cx, 3, &["one"]);
+                workspace
+                    .update(cx, |ws, _, _| {
+                        assert!(ws.toolbar.tab_focus.contains_key("one"));
+                        assert!(!ws.toolbar.tab_focus.contains_key("two"));
+                        assert!(!ws.toolbar.pills.contains_key("two"));
+                        assert_eq!(ws.toolbar.leaving.len(), 1);
+                        assert_eq!(ws.toolbar.leaving[0].title, "two");
+                    })
+                    .unwrap();
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn live_tab_icons_match_id_lookups_across_layers_and_stale_focus() {
+        use serde_json::json;
+        crate::workspace::tests::with_test_workspace(
+            module_path!(),
+            "live_tab_icons_match_id_lookups_across_layers_and_stale_focus",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        let mut w = json!({"window_id":"tab", "layers":[
+                            {"blocks":[{"block_id":"shell", "label":"Build"}, {}]},
+                            {"blocks":[{"block_id":"help","flavor":"com.superlogical.onboarding.onboarding"},
+                                       {"block_id":"other","flavor":"example.invalid"}]}
+                        ]});
+                        ws.on_view(json!({"revision":1, "windows":[w], "active_window_id":"tab"}));
+                        for focus in [Some("help"), Some("shell"), Some("gone"), None] {
+                            w["focused_block_id"] = json!(focus);
+                            for limit in [0, 1, 2, 4] {
+                                let ids = session::window_blocks(&w).filter_map(|b| b["block_id"].as_str());
+                                assert_eq!(ws.window_tab_icons(&w, limit), ws.tab_icons(focus, ids, limit));
+                            }
+                        }
+                        w["focused_block_id"] = json!("shell");
+                        assert_eq!(ws.window_name(&w, 0), "Build");
+                    })
+                    .unwrap();
+            },
+        );
     }
 
     #[::core::prelude::v1::test]

@@ -138,6 +138,10 @@ impl<'v> Window<'v> {
         self.0["layers"].as_array()?.iter().find(|layer| layer["kind"] == "tiled")
     }
 
+    pub fn block(self, id: &str) -> Option<Block<'v>> {
+        self.blocks().find(|b| b.id() == Some(id))
+    }
+
     /// The blocks of every layer, back to front.
     pub fn blocks(self) -> impl Iterator<Item = Block<'v>> {
         self.0["layers"]

@@ -382,9 +382,9 @@ fn push_current_host_ordinary(ws: &Workspace, include_current_session: bool, out
     }
     for (i, w) in session::windows(snapshot).enumerate() {
         let Some(id) = w["window_id"].as_str() else { continue };
-        let blocks = session::window_blocks(w)
-            .filter_map(|b| b["block_id"].as_str())
-            .map(|b| (b, session::custom_block_label(snapshot, b).map(str::to_owned)))
+        let blocks = rex_core::view::Window::of(w)
+            .blocks()
+            .filter_map(|b| Some((b.id()?, session::block_label(b).map(str::to_owned))))
             .collect();
         let tab = Tab {
             session: here,
