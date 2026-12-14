@@ -55,7 +55,13 @@ struct Release {
 
 struct Focus {
     block: String,
-    pastes: Vec<(PasteReservation, String)>,
+    pastes: Vec<PendingPaste>,
+}
+
+struct PendingPaste {
+    slot: PasteReservation,
+    text: String,
+    confirmed: bool,
 }
 
 struct PasteOrder {
@@ -557,8 +563,16 @@ impl App {
                     self.on_view_reply(connection, view);
                 }
                 if self.is_terminal(&focus.block) {
-                    for (slot, text) in focus.pastes {
-                        slot.fill(&text);
+                    for paste in focus.pastes {
+                        // Only human approval changes the mode policy for a reserved paste.
+                        let slot = if paste.confirmed {
+                            let Some(pane) = self.terminals.pane(&focus.block) else { continue };
+                            let Some(slot) = paste.slot.with_current_mode(pane) else { continue };
+                            slot
+                        } else {
+                            paste.slot
+                        };
+                        slot.fill(&paste.text);
                     }
                 }
             }
@@ -592,7 +606,7 @@ impl App {
         if pending {
             let pastes = self.pointer.focus.values().flat_map(|focus| &focus.pastes);
             if pastes.clone().count() >= MAX_PENDING
-                || pastes.map(|(_, text)| text.len()).sum::<usize>() + text.len() > MAX_PASTE_BYTES
+                || pastes.map(|paste| paste.text.len()).sum::<usize>() + text.len() > MAX_PASTE_BYTES
             {
                 self.status = Some("Paste was dropped while waiting for focus".into());
                 self.dirty = true;
@@ -621,16 +635,16 @@ impl App {
         {
             self.show_overlay(Overlay::ConfirmPaste(ConfirmPaste { id, focus, warning, slot, text }));
         } else {
-            self.send_paste(focus, slot, text);
+            self.send_paste(focus, PendingPaste { slot, text, confirmed: false });
         }
     }
 
-    fn send_paste(&mut self, focus: Option<u64>, slot: PasteReservation, text: String) {
+    fn send_paste(&mut self, focus: Option<u64>, paste: PendingPaste) {
         // The focus reply and the user's decision can arrive in either order.
         if let Some(focus) = focus.and_then(|id| self.pointer.focus.get_mut(&id)) {
-            focus.pastes.push((slot, text));
+            focus.pastes.push(paste);
         } else {
-            slot.fill(&text);
+            paste.slot.fill(&paste.text);
         }
     }
 

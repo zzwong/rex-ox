@@ -423,6 +423,48 @@ fn paste_guard_approval_sends_the_original_clipboard_text() {
 }
 
 #[::core::prelude::v1::test]
+fn paste_guard_approval_uses_the_original_panes_current_mode() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "paste_guard_approval_uses_the_original_panes_current_mode",
+        |workspace, cx| {
+            let mut peer = Peer::new();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    peer.install(ws);
+                    install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
+                    fake_reader(cx, [Selection::CapturedText(Ok("Alpha\nBeta".into()))]);
+                    ws.command_in(Command::Paste, window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(window.has_active_prompt());
+            });
+            workspace
+                .update(cx, |ws, _, cx| {
+                    let mut view = ws.snapshot().raw().clone();
+                    view["windows"][0]["focused_block_id"] = json!(B);
+                    crate::workspace::tests::show_test_snapshot(ws, view);
+                    crate::workspace::tests::feed_test_terminal(ws, A, b"\x1b[?2004h");
+                    assert!(ws.terminals.get(A).unwrap().pane.bracketed_paste());
+                    ws.paste_into(A, "later".into(), cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            peer.expect_quiet();
+            let at = cx.debug_bounds("confirm-paste").unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            peer.expect_text(A, "\x1b[200~Alpha\nBeta\x1b[201~");
+            peer.expect_text(A, "\x1b[200~later\x1b[201~");
+            peer.expect_quiet();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn paste_guard_cancel_discards_the_primary_selection() {
     paste_guard("paste_guard_cancel_discards_the_primary_selection", Some("cancel-paste"));
 }
@@ -439,6 +481,7 @@ fn paste_guard(name: &'static str, choice: Option<&'static str>) {
         workspace
             .update(cx, |ws, window, cx| {
                 peer.install(ws);
+                install_test_mirror(ws, A, Pane::for_terminal(Terminal::new(Options::default()).unwrap()).unwrap());
                 if choice.is_none() {
                     ws.settings = crate::settings::Settings::parse(r#"{"confirm_multiline_paste":false}"#);
                 }

@@ -7,7 +7,7 @@ use crate::{
     theme::{Theme, color},
 };
 
-const DETAIL: &str = "The program hasn't turned on bracketed paste. It reads the text as if you typed it.";
+const DETAIL: &str = "Bracketed paste was off when you started this paste. A line break can run a command.";
 const PASTE: usize = 1;
 
 impl Workspace {
@@ -51,7 +51,13 @@ impl Workspace {
                 return;
             };
             if answer.await == Ok(PASTE) {
-                key.update(&this, cx, |ws, cx| ws.send_pane_paste(&target, reservation, &text, cx));
+                key.update(&this, cx, |ws, cx| {
+                    if let Some(term) = ws.terminals.get(&target.block)
+                        && let Some(slot) = reservation.with_current_mode(&term.pane)
+                    {
+                        ws.send_pane_paste(&target, slot, &text, cx);
+                    }
+                });
             }
         })
         .detach();

@@ -330,7 +330,7 @@ pub const ROWS: &[Row] = &[
         TERMINAL,
         Some("Selection"),
         "Confirm multi-line paste",
-        "Ask before pasting line breaks or control characters other than Tab when bracketed paste is off",
+        "Ask before pasting line breaks or control characters other than a tab when bracketed paste is off",
     )
     .with_keywords(&["multiline", "newline"]),
     titled(TERMINAL, Some("Selection"), "Selection foreground", "Foreground", "Color source for selected text"),

@@ -697,8 +697,8 @@ switches between light and dark, or back to following the desktop.
 
 ### Pointer, selection and Find
 
-Dragging in a pane sets the primary selection, which middle-click pastes. It
-also writes to the clipboard when **Copy on selection** is on. Right-click
+Dragging in a pane sets the primary selection. It also writes to the
+clipboard when **Copy on selection** is on. Right-click
 opens a pane's menu, even over a program that uses the mouse, such as Claude
 Code, and Shift+right-click sends the click to that program instead. Turn
 off **Right-click opens the menu in programs that use the mouse** in
@@ -708,14 +708,16 @@ for. **Jump to Previous Prompt** and **Jump to Next Prompt** step between
 shell prompts. They need a shell that marks prompts with OSC 133. Without
 marks, the app shows "No prompt marks; the shell needs OSC 133".
 
-When the program hasn't turned on bracketed paste, it reads pasted text as
-if you typed it. A line break can run a command. Before pasting line breaks
-or control characters other than tabs, Rex Ox asks you to choose **Paste**
-or **Cancel**. **Cancel** sends nothing. This applies to Ctrl+Shift+V,
-**Paste** in the pane menu, **Paste into Pane** in the palette and
-middle-click. Bracketed pastes and plain single lines go through without a
-prompt. To skip the prompt, turn off **Confirm multi-line paste** under
-**Settings > Terminal > Selection**.
+When bracketed paste is off, a line break can run a command. Before pasting
+line breaks or control characters other than tabs, Rex Ox asks you to choose
+**Paste** or **Cancel**. This applies to Ctrl+Shift+V, **Paste** in the pane
+menu, **Paste into Pane** in the palette and middle-click to paste the
+primary selection. If the program tracks the mouse, use Shift+middle-click.
+
+**Paste** sends the text to the original pane using its current bracketed
+paste mode. **Cancel** sends nothing. Bracketed pastes and plain single
+lines go through without a prompt. To skip the prompt, turn off
+**Confirm multi-line paste** under **Settings > Terminal > Selection**.
 
 ### Moving and resizing panes
 

@@ -296,7 +296,7 @@ impl SettingsWindow {
             self.switch_row(
                 "Confirm multi-line paste",
                 "term-confirm-paste",
-                "Ask before pasting line breaks or control characters other than Tab when bracketed paste is off.",
+                "Ask before pasting line breaks or control characters other than a tab when bracketed paste is off.",
                 self.data.confirm_multiline_paste,
                 |sw| sw.data.confirm_multiline_paste = !sw.data.confirm_multiline_paste,
                 interface,
