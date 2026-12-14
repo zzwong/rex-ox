@@ -33,6 +33,7 @@ PTR = ctypes.POINTER
 XA_CARDINAL = 6
 REVERT_TO_PARENT = 2
 CURRENT_TIME = 0
+CHORD_PAUSE_MS = 60
 XErrorHandler = ctypes.CFUNCTYPE(INT, DISPLAY, ctypes.c_void_p)
 
 ALIASES = {
@@ -330,7 +331,7 @@ class X11:
             self.key(c, True)
         for c in reversed(codes):
             self.key(c, False)
-        self._flush(0.06)
+        self._flush(CHORD_PAUSE_MS / 1000)
 
     def type_char(self, ch: str):
         sym = self.keysym(CHAR_KEYSYMS.get(ch, ch))

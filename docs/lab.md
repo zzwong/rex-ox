@@ -3267,6 +3267,11 @@ for both builds. Even repetitions reverse the launch order. Check the
 negotiated `api_revision` and the grids in `receipts` before comparing
 the runs. Motion is off.
 
+The default `--tab-cache fresh` gives each launch its own empty XDG and
+Mesa shader cache. With `--tab-cache shared` the two builds and all tab
+counts share the lab cache. The first launch can warm the cache for later
+launches. The trial records the choice in `tab_cache`.
+
 The driver seeds each terminal with its own marker before launch.
 `launch_to_content_ms` ends when the stage first paints the marker for
 tab 1. After the window has focus and fills the display, the driver types
@@ -3284,18 +3289,28 @@ which include foreground keys, replies, control traffic and framing.
 With at least eight tabs, the driver jumps to tab 8 and back. It then
 visits each tab in order and revisits the first two. The driver pauses
 120 ms before each shortcut, outside the switch timing. Use
-`--rapid-switches` to omit that pause. Each entry in `switches` records
-the distance, first visit or revisit, and time from shortcut
-injection to the destination's final marker. The driver checks hidden
-pane ownership before the sweep. A stale destination marker, missing
-reply or wrong key count fails the trial. A separate key probe after
-each first visit checks where input went.
+`--rapid-switches` to omit that pause (`pre_switch_pause_ms`). The X11
+input helper still waits 60 ms after sending each shortcut before it can
+accept another input. Wayland has no such delay. The report records this
+as `post_chord_pause_ms`. The delay affects the sweep duration. The GUI
+can record the destination paint while the helper waits.
+
+Each entry in `switches` records the distance, first visit or revisit,
+and time from shortcut injection to the destination's final marker.
+The driver checks hidden pane ownership before the sweep.
+A stale destination marker, missing reply or wrong key count fails the
+trial. A separate key probe after each first visit checks where input
+went.
 
 `checkpoints` records the live data streams, cumulative bytes in both
 directions through the private relay, GUI CPU seconds and resident KiB.
 Compare `startup` (first reply), `settled` (half a second later), `sweep`
 (after all visits) and `final` (another half second later). The sweep
 interval includes the input checks. CPU percentages use one core as 100%.
+The workers check for control files about every 100 ms even when idle.
+GUI CPU excludes these wakeups, but the load on the machine grows with
+the tab count.
+
 The `switch_ms` summaries separate first visits from revisits and
 adjacent switches from jumps. Pool raw samples in each group to compare
 percentiles across trials. See the [large-session baseline](lab-large-sessions.md)

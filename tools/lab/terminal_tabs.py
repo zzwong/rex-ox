@@ -11,6 +11,7 @@ from pathlib import Path
 from ownership_probe import View
 from terminal_metrics import TICKS_PER_SECOND, idle_process_sample, read_worker_reports, summary
 from terminal_workload import KEY, marker
+from xtest import CHORD_PAUSE_MS
 
 
 def owner_map(lab, sid):
@@ -162,13 +163,14 @@ def measure_tabs(lab, args, fixture, child, display, events, launch):
         raise ValueError("unexpected set of terminals generating background output")
     fixture.check_hidden(lab)
 
+    pre_switch_ms = 0 if args.rapid_switches else 120
     samples = []
     seen = {0}
     current = 0
     for tab, chord in route(count):
         # Separate the previous probe from the next measured shortcut.
-        if not args.rapid_switches:
-            time.sleep(0.12)
+        if pre_switch_ms:
+            time.sleep(pre_switch_ms / 1000)
         start = display.timed_chord(*chord)
         end = lab.wait(lambda: destination_paint(events, tab, ready[tab], done[tab], start),
                        min(10, args.timeout), f"final output in tab {tab + 1}", child)
@@ -188,12 +190,14 @@ def measure_tabs(lab, args, fixture, child, display, events, launch):
     changes = {"idle": interval(checkpoints["settled"], checkpoints["idle"]),
                "background": interval(checkpoints["before_load"], checkpoints["after_load"]),
                "sweep": interval(checkpoints["after_load"], checkpoints["sweep"])}
-    return {"tabs": count, "intervals": changes, "idle_samples_ms": idle, "busy_samples_ms": busy,
+    return {"tabs": count, "tab_cache": args.tab_cache, "intervals": changes,
+            "idle_samples_ms": idle, "busy_samples_ms": busy,
             "launch_to_content_ms": (initial - launch) / 1e6,
             "launch_to_reply_ms": (reply - launch) / 1e6, "first_key_ms": (reply - injected) / 1e6,
             "key_idle_ms": summary(idle), "key_busy_ms": summary(busy) if busy else None,
             "busy_tabs": args.busy_tabs, "background_writers": len(hidden),
-            "switch_pause_ms": 0 if args.rapid_switches else 120,
+            "pre_switch_pause_ms": pre_switch_ms,
+            "post_chord_pause_ms": CHORD_PAUSE_MS if args.backend == "x11" else 0,
             "background_bytes_per_s": sum(reports[i]["bytes"] / reports[i]["seconds"] for i in hidden),
             "checkpoints": checkpoints, "switches": samples, "switch_ms": switch_summary(samples),
             "receipts": receipts}

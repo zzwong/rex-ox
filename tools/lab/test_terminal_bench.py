@@ -110,6 +110,22 @@ class DriverTests(ScratchTest):
             self.assertEqual(cold["MESA_SHADER_CACHE_DISABLE"], "false")
             self.assertEqual(cold["REX_OX_API_REVISION"], "20")
 
+    def test_large_session_cache_is_fresh_unless_explicitly_shared(self):
+        with patch.dict(os.environ, {"TMPDIR": str(self.root), "MESA_SHADER_CACHE_DIR": "/host/mesa"}):
+            lab = private_lab()
+            lab.make()
+            lab.save({"display": {"kind": "x11", "name": ":19"}, "procs": {}})
+            command = ["--rex", sys.executable, "--bin", sys.executable, "--only", "large-session"]
+            with patch.object(lab, "spawn") as spawn, patch("terminal_bench.endpoint", return_value="unix://lab"):
+                for i, extra in enumerate(([], [], ["--tab-cache", "shared"], ["--tab-cache", "shared"])):
+                    args = parse_args(command + extra)
+                    job = lab.dir / f"trial{i}"
+                    launch_gui(lab, args, job, args.bin, "session", "large-session", None)
+                    env = spawn.call_args.args[2]
+                    expected = str((lab.dir if extra else job) / "cache")
+                    self.assertEqual(env["XDG_CACHE_HOME"], expected)
+                    self.assertEqual(env["MESA_SHADER_CACHE_DIR"], expected)
+
     def test_private_root_and_gui_environment(self):
         with patch.dict(os.environ, {"TMPDIR": str(self.root), "HOME": str(self.root / "caller"),
                                      "REX_HOME": "https://outside.invalid", "REX_SOCKET": "/not/the/lab.sock",
@@ -276,7 +292,7 @@ class DriverTests(ScratchTest):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_args(case + extra)
         self.assertTrue(parse_args(case + ["--rapid-switches"]).rapid_switches)
-        for extra in (["--tabs", "10"], ["--busy-tabs", "last"], ["--rapid-switches"]):
+        for extra in (["--tabs", "10"], ["--busy-tabs", "last"], ["--rapid-switches"], ["--tab-cache", "shared"]):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_args(command + extra)
 

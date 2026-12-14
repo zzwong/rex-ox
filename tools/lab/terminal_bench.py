@@ -680,6 +680,8 @@ def launch_gui(lab, args, job, binary, sid, case, gui_base, *, via_relay=False, 
         env["REX_OX_API_REVISION"] = str(args.api_revision)
     if case in SWITCH_CASES:
         env["REX_GUI_BOUNDS"] = str(lab.dir / "logs" / f"{name}.bounds")
+    if case == "large-session":
+        startup_cache(env, (lab.dir if args.tab_cache == "shared" else job) / "cache")
     if case == "startup":
         startup_cache(env, job / "cache")
         env["REX_TERM_BENCH_LOG"] = str(lab.dir / "logs" / f"{name}.events")
@@ -936,6 +938,7 @@ def parse_args(argv=None):
     parser.add_argument("--size", type=size_arg, default="standard", help="standard (default), large, or WxH")
     parser.add_argument("--only", type=cases_arg, default=None, help="comma-separated cases: " + ", ".join(CASES))
     parser.add_argument("--tabs", type=tabs_arg, help="tab counts for --only large-session (default 1,10,50,64)")
+    parser.add_argument("--tab-cache", choices=("fresh", "shared"), help="cache per large-session trial (default fresh)")
     parser.add_argument("--busy-tabs", choices=("all", "last"), help="hidden output for large-session (default all)")
     parser.add_argument("--rapid-switches", action="store_true", help="skip the pause before each large-session switch")
     parser.add_argument("--link-rtt", type=rtts_arg, help="run selected key cases through the relay at these RTTs (ms)")
@@ -958,8 +961,9 @@ def parse_args(argv=None):
             parser.error("large-session runs alone with one pane per tab and without --perf")
         args.tabs = args.tabs or [1, 10, 50, 64]
         args.busy_tabs = args.busy_tabs or "all"
-    elif args.tabs or args.busy_tabs or args.rapid_switches:
-        parser.error("--tabs, --busy-tabs and --rapid-switches require --only large-session")
+        args.tab_cache = args.tab_cache or "fresh"
+    elif args.tabs or args.busy_tabs or args.rapid_switches or args.tab_cache:
+        parser.error("--tabs, --busy-tabs, --rapid-switches and --tab-cache require --only large-session")
     if args.link_rtt and not set(KEY_CASES).intersection(args.only):
         parser.error("--link-rtt needs key-idle or key-busy")
     if args.perf and not args.out:

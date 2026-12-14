@@ -19,9 +19,11 @@ seconds and 20 probes per typing case.
 
 ```sh
 tools/lab/terminal_bench.py --rex /path/to/rex --bin /path/to/rex-gui \
-    --only large-session --tabs 1,10,50,64 --repeat 2 --out /path/to/x11
+    --only large-session --tabs 1,10,50,64 --repeat 2 --tab-cache shared \
+    --out /path/to/x11
 tools/lab/terminal_bench.py --rex /path/to/rex --bin /path/to/rex-gui \
-    --only large-session --tabs 1,10,50,64 --repeat 2 --out /path/to/wayland \
+    --only large-session --tabs 1,10,50,64 --repeat 2 --tab-cache shared \
+    --out /path/to/wayland \
     --backend gnome --rapid-switches
 ```
 
@@ -52,14 +54,17 @@ operation needs another tab.
 
 ## Limits
 
-X11 used Xvfb and the default pause before each shortcut. Wayland used
-headless GNOME without that pause. Compare tab counts within one display.
+X11 used Xvfb with 120 ms before each shortcut. The X11 helper also
+waited 60 ms after sending each shortcut, even in rapid mode. Headless
+GNOME used neither pause. Compare tab counts within one display.
 Three earlier rapid X11 trials stopped after a destination paint without
 a matching GUI key event. Two stopped at tab 13 and one at tab 25. The
 cause is unknown. The table excludes those trials.
 
-The 64-tab X11 samples came from the baseline turns of an alternating
-comparison in a separate invocation. The machine was shared. Launch
-times varied even at one tab, so these samples cannot establish how much
-each additional tab costs at startup. The timings exclude physical
-display latency.
+The 64-tab X11 samples came from an alternating comparison in a separate
+invocation. Launches within each invocation shared the lab cache. Early
+launches could warm the cache for later ones. The machine was shared and
+even idle workers checked for control files about ten times per second.
+These samples cannot establish how much each additional tab costs at
+startup. Use the default fresh caches for new startup comparisons.
+Timings exclude physical display latency.
