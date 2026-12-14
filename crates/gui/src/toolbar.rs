@@ -888,27 +888,7 @@ impl Workspace {
                 self.toolbar.drawn.iter().any(|(tab, _, x, w)| tab == id && was_visible(*x, *w))
             });
 
-        // Tabs gone since the last frame fade where they were.
         let style = self.motion;
-        let mut drawn = std::mem::take(&mut self.toolbar.drawn);
-        if !drawn.iter().map(|(id, ..)| id).eq(pills.iter().map(|p| &p.id)) {
-            let live: HashSet<_> = pills.iter().map(|p| p.id.as_str()).collect();
-            for (id, title, x, w) in drawn.drain(..) {
-                if live.contains(id.as_str()) {
-                    continue;
-                }
-                self.toolbar.pills.remove(&id);
-                self.toolbar.tab_focus.remove(&id);
-                if style != Style::Off {
-                    let mut shown = Spring::new(1.0, TOOLBAR_TAB);
-                    shown.set(0.0);
-                    self.toolbar.leaving.push(Leaving { title, x, w, shown });
-                }
-            }
-        } else {
-            drawn.clear();
-        }
-
         // Follow keyboard focus even before the user activates that tab.
         let max_scroll = (content_w - view_w).max(0.0);
         let focused_at = pills
@@ -944,11 +924,29 @@ impl Workspace {
             Layout::still()
         };
 
+        // Tabs gone since the last frame fade where they were.
+        let mut drawn = std::mem::take(&mut self.toolbar.drawn);
+        if !drawn.is_empty() && !drawn.iter().map(|(id, ..)| id).eq(tabs.order(pills.len()).map(|i| &pills[i].id)) {
+            let live: HashSet<_> = pills.iter().map(|p| p.id.as_str()).collect();
+            for (id, title, x, w) in drawn.drain(..) {
+                if live.contains(id.as_str()) {
+                    continue;
+                }
+                self.toolbar.pills.remove(&id);
+                self.toolbar.tab_focus.remove(&id);
+                if style != Style::Off {
+                    let mut shown = Spring::new(1.0, TOOLBAR_TAB);
+                    shown.set(0.0);
+                    self.toolbar.leaving.push(Leaving { title, x, w, shown });
+                }
+            }
+        } else {
+            drawn.clear();
+        }
+
         let colors = StripColors::new(theme);
-        let hovers: Vec<f32> = pills
-            .iter()
-            .map(|p| self.hover_amount_with_style(&format!("p:{}", p.id), style.natural_only(), now, animating))
-            .collect();
+        let mut hover_key = String::from("p:");
+        let count = pills.len();
         let fresh = self.toolbar.pills.is_empty();
         let mut elements: Vec<AnyElement> = Vec::new();
         let mut lifted_pill = None;
@@ -963,8 +961,11 @@ impl Workspace {
         // by the pointer is out of the lane, so its own slot counts and the
         // track neither stretches out to it nor shrinks behind it.
         let mut drawn_w: f32 = tabs.extent(&widths).unwrap_or(0.0);
-        for i in tabs.order(pills.len()) {
-            let p = &pills[i];
+        for i in tabs.order(count) {
+            let p = &mut pills[i];
+            hover_key.truncate(2);
+            hover_key.push_str(&p.id);
+            let hover = self.hover_amount_with_style(&hover_key, style.natural_only(), now, animating);
             let (tx, tw) = (xs[i], widths[i]);
             let m = self.toolbar.pills.entry(p.id.clone()).or_insert_with(|| {
                 // A new tab opens out from nothing where it lands; the first
@@ -980,14 +981,19 @@ impl Workspace {
             if tabs.has_landed(i, lifted) {
                 self.tab_reorder.landed();
             }
-            drawn.push((p.id.clone(), p.title.clone(), x, w));
             if !lifted {
                 drawn_w = drawn_w.max(x + w);
             }
             let grown = (w / tw.max(1.0)).clamp(0.0, 1.0);
-            if let Some((active, hover, shown)) = before {
-                let show = divider_shown((active, p.active), (hover, hovers[i])) * shown.min(ease_out_cubic(grown));
-                if show > 0.0 && !lifted {
+            // A divider straddles the edge of its tab. Keep both halves
+            // at the clip, even if the tab itself has scrolled out.
+            if let Some((active, previous_hover, shown)) = before
+                && !lifted
+                && (!overflow || (x + 0.5 > scroll && x - 0.5 < scroll + view_w))
+            {
+                let show =
+                    divider_shown((active, p.active), (previous_hover, hover)) * shown.min(ease_out_cubic(grown));
+                if show > 0.0 {
                     dividers.push(
                         div()
                             .absolute()
@@ -1001,7 +1007,7 @@ impl Workspace {
                     );
                 }
             }
-            before = Some((p.active || lifted, hovers[i], ease_out_cubic(grown)));
+            before = Some((p.active || lifted, hover, ease_out_cubic(grown)));
             let visible = x + w > scroll && x < scroll + view_w;
             if lifted || visible || expose_clipped_tabs {
                 let left = x - scroll + if lifted { inset } else { 0.0 };
@@ -1016,7 +1022,7 @@ impl Workspace {
                     left,
                     w,
                     grown,
-                    hovers[i],
+                    hover,
                     lifted,
                     flat_single,
                     fade,
@@ -1030,8 +1036,7 @@ impl Workspace {
                     cx,
                 );
                 let grab = (!p.renaming).then(|| Grab { track: track.clone(), tab: p.id.clone(), start: x });
-                let pill =
-                    chrome::tab_drag::press(pill.aria_position_in_set(i + 1).aria_size_of_set(pills.len()), grab, cx);
+                let pill = chrome::tab_drag::press(pill.aria_position_in_set(i + 1).aria_size_of_set(count), grab, cx);
                 if lifted {
                     lifted_pill = Some(pill);
                 } else {
@@ -1054,6 +1059,7 @@ impl Workspace {
                     elements.push(pill.into_any_element());
                 }
             }
+            drawn.push((std::mem::take(&mut p.id), std::mem::take(&mut p.title), x, w));
         }
         self.toolbar.drawn = drawn;
 
