@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use futures::{SinkExt, StreamExt};
+use futures::SinkExt;
 use gpui_kit::{App, WindowHandle, point, px};
 use rex_core::control::Control;
 use tokio::{net::TcpListener, runtime::Runtime, task::JoinHandle, time};
@@ -225,6 +225,8 @@ impl Fixture {
             let (ctl, events, peer) = connect_test_peer(&listener).await;
             (listener, ctl, events, peer)
         });
+        // A view announcement can immediately follow a reply on this socket.
+        peer.get_ref().set_nodelay(true).unwrap();
         let ctl = prepare(ctl);
         let connection = ctl.connection();
         let (queue, jobs) = ordered_queue::channel();
@@ -353,29 +355,40 @@ impl Fixture {
         result
     }
 
-    fn quiet(&mut self) {
+    fn advance(&self, delay: Duration) {
         self.runtime.block_on(async {
-            if let Some(peer) = &mut self.peer {
-                let unexpected = time::timeout(Duration::from_millis(25), async {
-                    loop {
-                        match peer.next().await {
-                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => (),
-                            frame => break frame,
-                        }
-                    }
-                })
-                .await;
-                assert!(unexpected.is_err(), "extra wire message: {unexpected:?}");
-            }
-            assert!(self.messages.try_recv().is_err(), "extra worker message");
+            time::pause();
+            time::advance(delay).await;
+            time::resume();
         });
     }
 
-    fn close(self, app: &mut App) {
+    fn reconnect_after_loss(&mut self) {
+        // Lost was already delivered. Skip only the initial reconnect backoff.
+        self.advance(Duration::from_millis(250));
+        self.peer = Some(self.runtime.block_on(async {
+            let peer = bounded(accept_test_peer(&self.listener, true)).await;
+            bounded(self.ctl.wait_up()).await;
+            peer
+        }));
+    }
+
+    fn close(mut self, app: &mut App) {
         self.ws.update(app, |ws, _, _| ws.ordered_tx = None).unwrap();
         self.runtime.block_on(bounded(self.worker)).unwrap();
+        // The worker can no longer submit requests. Anything it sent must
+        // precede the marker in the control connection's FIFO.
+        if let Some(peer) = &mut self.peer {
+            self.runtime.block_on(expect_barrier(&self.ctl, peer));
+        }
+        assert!(self.messages.try_recv().is_err(), "extra worker message");
         self.ctl.close();
     }
+}
+
+async fn expect_barrier(ctl: &Control, peer: &mut TestPeer) {
+    ctl.send("fixture.barrier", json!({}));
+    request(peer, "fixture.barrier", json!({})).await;
 }
 
 fn successful_reply(index: usize, shown: bool) -> Value {
@@ -488,7 +501,6 @@ fn split_float_finishes_with_rexs_focus_and_no_zoom() {
         }
         f.finish(app).unwrap();
         ws.update(app, |ws, _, _| assert_eq!(ws.snapshot().raw(), &split_view_after(5))).unwrap();
-        f.quiet();
         f.close(app);
     });
 }
@@ -522,7 +534,7 @@ fn split_faults_stop_at_every_write_and_report_the_observed_prefix() {
                     }
                     match failure {
                         Failure::Refused => f.refuse(id.clone()),
-                        Failure::Deadline => (),
+                        Failure::Deadline => f.advance(control::test_support::SHORT_REPLY_DEADLINE),
                         Failure::Lost => {
                             drop(f.peer.take());
                             let event = f.runtime.block_on(bounded(f.events.recv())).unwrap();
@@ -551,13 +563,8 @@ fn split_faults_stop_at_every_write_and_report_the_observed_prefix() {
                     if failure == Failure::Deadline {
                         f.reply(id, json!({"revision":11+stage/2}));
                     } else if failure == Failure::Lost {
-                        f.peer = Some(f.runtime.block_on(async {
-                            let peer = bounded(accept_test_peer(&f.listener, true)).await;
-                            bounded(f.ctl.wait_up()).await;
-                            peer
-                        }));
+                        f.reconnect_after_loss();
                     }
-                    f.quiet();
                     f.close(app);
                 }
             }
@@ -601,7 +608,6 @@ fn a_peer_edit_to_the_source_or_float_stops_the_next_split_move() {
             f.apply(app, queued);
             assert_eq!(f.finish(app).unwrap_err().failure, Failure::Conflict);
             ws.update(app, |ws, _, _| assert_eq!(ws.snapshot().raw(), &changed)).unwrap();
-            f.quiet();
             f.close(app);
         }
     });
@@ -656,7 +662,6 @@ fn both_routes_apply_rex_views_and_never_resize_the_intermediate_tile() {
                     assert_eq!(ws.history.recent().next().unwrap().tab, "dest");
                 })
                 .unwrap();
-                f.quiet();
                 f.close(app);
             }
         },
@@ -666,7 +671,7 @@ fn both_routes_apply_rex_views_and_never_resize_the_intermediate_tile() {
 #[test]
 fn disabled_float_rows_do_not_send_requests() {
     with_test_workspace(module_path!(), "disabled_float_rows_do_not_send_requests", |ws, app| {
-        let mut f = Fixture::new(ws, app, "dest");
+        let f = Fixture::new(ws, app, "dest");
         ws.update(app, |ws, window, cx| {
             let mut mixed = start_view("dest");
             tab(&mut mixed, "dest")["layers"].as_array_mut().unwrap().push(floating("extra", "minimized"));
@@ -680,7 +685,6 @@ fn disabled_float_rows_do_not_send_requests() {
             assert!(ws.palette.is_some(), "the disabled palette row did not run");
         })
         .unwrap();
-        f.quiet();
         f.close(app);
     });
 }
@@ -705,7 +709,7 @@ fn every_wire_boundary_stops_on_error_deadline_disconnect_or_invalid_reply() {
                     let id = f.rpc(stage, true);
                     match failure {
                         Failure::Refused => f.refuse(id.clone()),
-                        Failure::Deadline => {} // Keep the peer on this request until its waiter expires.
+                        Failure::Deadline => f.advance(control::test_support::SHORT_REPLY_DEADLINE),
                         Failure::Lost => {
                             drop(f.peer.take());
                             let event = f.runtime.block_on(bounded(f.events.recv())).unwrap();
@@ -760,7 +764,6 @@ fn every_wire_boundary_stops_on_error_deadline_disconnect_or_invalid_reply() {
                             ws.update(app, |ws, _, _| ws.on_view(placed_view(12, false))).unwrap();
                         }
                     }
-                    f.quiet();
                     f.close(app);
                 }
             }
@@ -880,7 +883,6 @@ fn observed_peer_conflicts_between_each_read_and_write_stop_the_job() {
                         assert!(matches!(msg, Msg::View { .. }));
                         f.apply(app, msg);
                     }
-                    f.quiet();
                     f.close(app);
                 }
             }
@@ -925,7 +927,6 @@ fn a_pending_change_or_invalid_ticket_blocks_selection_on_its_ui_turn() {
                 .unwrap();
                 f.apply(app, msg);
                 assert_eq!(f.finish(app).unwrap_err().failure, Failure::Conflict, "{change}");
-                f.quiet();
                 f.close(app);
             }
         },
@@ -1013,7 +1014,6 @@ fn a_pane_drop_blocks_floating_while_queued_in_flight_or_awaiting_its_view_hando
                     assert!(matches!(f.next(), Msg::PaneDrop(DropUpdate::Failed { .. })));
                 }
                 ws.update(app, |ws, _, _| assert_eq!(ws.can_float_tab(Some("source")), Ok(()))).unwrap();
-                f.quiet();
                 f.close(app);
             }
         },
@@ -1039,13 +1039,12 @@ fn stale_replies_after_reconnect_or_replacement_cannot_post_or_write() {
                 let held = f.next();
                 assert!(matches!(held, Msg::FloatTab(Update { phase: Phase::Read { .. }, .. })));
                 let original = f.ctl.connection();
+                let mut replacement_peer = None;
                 let replacement = if reconnect {
                     drop(f.peer.take());
-                    f.peer = Some(f.runtime.block_on(async {
-                        let peer = accept_test_peer(&f.listener, true).await;
-                        bounded(f.ctl.wait_up()).await;
-                        peer
-                    }));
+                    let event = f.runtime.block_on(bounded(f.events.recv())).unwrap();
+                    assert!(matches!(event, control::Event::Lost(_)));
+                    f.reconnect_after_loss();
                     assert_ne!(original, f.ctl.connection());
                     // The previous socket's apparent success cannot authorize on the new one.
                     f.reply(move_id, json!({"revision":11}));
@@ -1053,11 +1052,7 @@ fn stale_replies_after_reconnect_or_replacement_cannot_post_or_write() {
                 } else {
                     let (ctl, _events, peer) = f.runtime.block_on(connect_test_peer(&f.listener));
                     assert_eq!(original, ctl.connection());
-                    let old = f.peer.replace(peer);
-                    f.runtime.block_on(async {
-                        let mut old = old.unwrap();
-                        assert!(time::timeout(Duration::from_millis(25), old.next()).await.is_err());
-                    });
+                    replacement_peer = Some(peer);
                     ctl
                 };
                 ws.update(app, |ws, _, _| {
@@ -1076,8 +1071,10 @@ fn stale_replies_after_reconnect_or_replacement_cannot_post_or_write() {
                     assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Current workspace");
                 })
                 .unwrap();
-                f.quiet();
-                replacement.close();
+                if let Some(peer) = &mut replacement_peer {
+                    f.runtime.block_on(expect_barrier(&replacement, peer));
+                    replacement.close();
+                }
                 f.close(app);
             }
         },
@@ -1090,7 +1087,7 @@ fn a_request_rejected_before_submission_does_not_claim_an_unreadable_reply() {
         module_path!(),
         "a_request_rejected_before_submission_does_not_claim_an_unreadable_reply",
         |ws, app| {
-            let mut f = Fixture::new(ws, app, "dest");
+            let f = Fixture::new(ws, app, "dest");
             let error =
                 f.runtime.block_on(f.ctl.request_on_connection(f.ctl.connection() + 1, MOVE, json!({}))).unwrap_err();
             let failure = Failure::rpc(&error);
@@ -1099,7 +1096,6 @@ fn a_request_rejected_before_submission_does_not_claim_an_unreadable_reply() {
                 Stop { confirmed: None, pending: Some(Write::Move), failure }.notice(),
                 "The connection to Rex changed before the request was sent. The tab hasn't moved."
             );
-            f.quiet();
             f.close(app);
         },
     );
@@ -1108,7 +1104,7 @@ fn a_request_rejected_before_submission_does_not_claim_an_unreadable_reply() {
 #[test]
 fn mixed_and_unadvertised_tabs_send_nothing() {
     with_test_workspace(module_path!(), "mixed_and_unadvertised_tabs_send_nothing", |ws, app| {
-        let mut f = Fixture::new(ws, app, "dest");
+        let f = Fixture::new(ws, app, "dest");
         ws.update(app, |ws, _, cx| {
             let mut raw = start_view("dest");
             tab(&mut raw, "source")["layers"].as_array_mut().unwrap().push(floating("extra", "normal"));
@@ -1121,7 +1117,6 @@ fn mixed_and_unadvertised_tabs_send_nothing() {
             ws.float_tab(Some("source"), cx);
         })
         .unwrap();
-        f.quiet();
         f.close(app);
     });
 }
@@ -1162,7 +1157,6 @@ fn undo_close_after_floating_still_restores_the_earlier_close() {
         f.reply(undo, restored);
         assert!(matches!(f.next(), Msg::UndoFinished { outcome: UndoOutcome::RestoredPane { session, block }, .. }
                 if session == SESSION && block == "previously-closed"));
-        f.quiet();
         f.close(app);
     });
 }

@@ -591,7 +591,7 @@ pub(super) mod tests {
         );
     }
 
-    fn test_peer() -> (String, impl FnOnce() -> Vec<String>) {
+    fn test_peer(connect_delay: std::time::Duration) -> (String, impl FnOnce() -> Vec<String>) {
         use futures::{SinkExt, StreamExt};
         use serde_json::{Value, json};
         use tokio_tungstenite::tungstenite::Message;
@@ -600,11 +600,20 @@ pub(super) mod tests {
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let mut accept = Box::pin(async move { listener.accept().await.unwrap().0 });
+        if !connect_delay.is_zero() {
+            // Poll the same accept future that will serve Test. It must stay
+            // pending while Settings opens, however long that takes.
+            rt.block_on(async {
+                tokio::time::pause();
+                assert!(tokio::time::timeout(connect_delay, &mut accept).await.is_err());
+                tokio::time::resume();
+            });
+        }
         let peer = std::thread::spawn(move || {
             rt.block_on(async move {
-                // Settings setup can take arbitrarily long before Test connects.
                 let stream = tokio::select! {
-                    stream = listener.accept() => stream.unwrap().0,
+                    stream = accept => stream,
                     _ = finished => return Vec::new(),
                 };
                 let mut peer = crate::workspace::tests::accept_test_stream(stream, false).await;
@@ -649,9 +658,8 @@ pub(super) mod tests {
             let choice = (address == "127.0.0.1").then(|| {
                 rex_core::server::test_support::bare_host_choice(address, rex_core::server::Transport::Http, 7297)
             });
-            let (endpoint, finish_peer) = test_peer();
+            let (endpoint, finish_peer) = test_peer(connect_delay);
             cx.set_global(HostTestFixture { address, endpoint });
-            std::thread::sleep(connect_delay);
             ws.update(cx, |ws, window, cx| {
                 if save_first {
                     ws.settings.remote_hosts = vec![saved_host(address)];
