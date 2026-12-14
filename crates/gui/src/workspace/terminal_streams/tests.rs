@@ -476,6 +476,41 @@ fn assert_quiet(rt: &tokio::runtime::Runtime, peer: &mut TestPeer, why: &str) {
 }
 
 #[::core::prelude::v1::test]
+fn hidden_output_updates_the_mirror_but_only_a_changed_title_requests_paint() {
+    let name = "hidden_output_updates_the_mirror_but_only_a_changed_title_requests_paint";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                bootstrap_test_display(ws, "fixture", 1);
+                show_test_snapshot(ws, two_tab_view(1));
+                let from = ws.terminals.install_test_follower("b2");
+                let chunk = |bytes: &[u8]| from.data(DataMsg::Chunk { block: "b2".into(), bytes: bytes.to_vec() });
+                let open = from.data(DataMsg::Open { block: "b2".into(), nonce: 1 });
+                assert_eq!(ws.on_data(open, std::convert::identity).as_deref(), Some("b2"));
+                let snapshot = test_terminal_snapshot(30, 5, b"initial");
+                assert!(ws.on_data(chunk(&snapshot), std::convert::identity).is_some());
+                assert!(ws.on_data(chunk(b"\x1b[?2004h"), std::convert::identity).is_none());
+                assert!(ws.terminals.get("b2").unwrap().pane.bracketed_paste());
+                assert!(ws.on_data(chunk(b"\x1b]2;Lab"), std::convert::identity).is_none());
+                assert!(ws.on_data(chunk(b" Alpha\x07"), std::convert::identity).is_some());
+                assert_eq!(ws.terminals.get("b2").unwrap().pane.title().as_deref(), Some("Lab Alpha"));
+                assert!(ws.on_data(chunk(b"\x1b]2;Lab Alpha\x07"), std::convert::identity).is_none());
+                assert!(ws.on_data(chunk(b"background"), std::convert::identity).is_none());
+                assert!(ws.on_data(chunk(b"\x1b]2;\x07"), std::convert::identity).is_some());
+                assert_eq!(ws.terminals.get("b2").unwrap().pane.title(), None);
+
+                let mut next = two_tab_view(2);
+                next["active_window_id"] = json!("w2");
+                show_test_snapshot(ws, next);
+                assert_eq!(ws.on_data(chunk(b"foreground"), std::convert::identity).as_deref(), Some("b2"));
+                let close = from.data(DataMsg::Closed { block: "b2".into(), why: "ended".into() });
+                assert!(ws.on_data(close, std::convert::identity).is_some());
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn every_terminal_in_the_view_is_followed_once_including_hidden_tabs() {
     let name = "every_terminal_in_the_view_is_followed_once_including_hidden_tabs";
     with_test_workspace(module_path!(), name, |workspace, cx| {

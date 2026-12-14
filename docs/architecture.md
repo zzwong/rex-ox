@@ -89,6 +89,12 @@ reattaching. A resumed data transport feeds the same mirror; only a new
 installation, so late output can't change a returned block or invalidate its
 presentation.
 
+When all panes share one window, the data pump can skip a redraw if the
+whole batch contains only live output for hidden tabs. It still updates
+each mirror and checks its title before and after the feed. A title change,
+a new snapshot or a stream ending still requests a redraw. Separate windows
+keep their own redraw rules.
+
 [`Workspace`](../crates/gui/src/workspace.rs) runs the data pump and orders
 presentation cleanup, activity reads, and notifications around the
 collection's transitions. [`Term`](../crates/gui/src/term.rs) holds the pane
