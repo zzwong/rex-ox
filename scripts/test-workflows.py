@@ -212,33 +212,59 @@ esac
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(output, "")
 
-    def test_pages_stages_only_the_exact_installer_and_index(self):
+    def test_pages_stages_release_installer_and_project_page(self):
         _, stage, *_ = self.pages_jobs()
         steps = self.steps(stage)
         self.assertNotRegex(steps[0], r"(?m)^        if:")
         for step in steps[1:]:
             self.assertIn("        if: steps.source.outputs.publish == 'true'\n", step)
-        files = steps[2]
+        self.assertIn("ref: ${{ steps.source.outputs.ref }}", steps[1])
+        self.assertIn("path: release", steps[1])
+        self.assertIn("ref: ${{ github.sha }}", steps[2])
+        self.assertIn("path: project", steps[2])
+        files = steps[3]
+        self.assertIn("RELEASE: ${{ steps.source.outputs.release }}", files)
         self.assertIn("name: Stage the installer and index\n", files)
         script = self.pages_step_script(files)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "scripts").mkdir()
-            runner_temp = root / "runner temp"
-            runner_temp.mkdir()
+            release = root / "release"
+            shutil.copytree(ROOT / "site", root / "project/site")
+            for path in ("README.md", "docs/images/hero.png", "packaging/linux/icons/hicolor/128x128/apps/io.github.zzwong.RexOx.png"):
+                (release / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / path, release / path)
+            (release / "scripts").mkdir()
             installer = b"#!/bin/sh\r\n# Fixture installer\r\nexit 13"
-            (root / "scripts/install.sh").write_bytes(installer)
-            (root / "scripts/other.sh").write_bytes(b"Not part of the site.\n")
-            run(["bash", "-eo", "pipefail", "-c", script], {"RUNNER_TEMP": str(runner_temp)},
-                cwd=root, check=True, timeout=5)
-            site = runner_temp / "pages"
-            self.assertEqual({path.name for path in site.iterdir()}, {"install.sh", "index.html"})
-            self.assertEqual((site / "install.sh").read_bytes(), installer)
-            self.assertIn('href="https://github.com/zzwong/rex-ox"', (site / "index.html").read_text())
-            (root / "scripts/install.sh").unlink()
+            (release / "scripts/install.sh").write_bytes(installer)
+            (root / "project/site/install.sh").write_text("wrong installer")
+            for tag in ("v1.3.1", "v1.4.0"):
+                runner_temp = root / f"runner temp {tag}"
+                runner_temp.mkdir()
+                env = {"RUNNER_TEMP": str(runner_temp), "RELEASE": f"42:{tag}"}
+                run(["bash", "-eo", "pipefail", "-c", script], env, cwd=root, check=True, timeout=5)
+                site = runner_temp / "pages"
+                self.assertEqual({path.name for path in site.iterdir()}, {
+                    "install.sh", "index.html", "hero.png", "icon.png", "studio.png", "terminal.png", "site.css"})
+                self.assertEqual((site / "install.sh").read_bytes(), installer)
+                html = (site / "index.html").read_text()
+                self.assertIn(f"/releases/tag/{tag}", html)
+                self.assertIn(f"/blob/{tag}/README.md#compatibility", html)
+                self.assertNotIn("/blob/main/", html)
+                self.assertNotIn("<script", html)
+                self.assertNotIn("@TAG@", html)
+                self.assertIn("rex-tui attach work", html)
+                self.assertIn("curl -fsSL https://zzwong.github.io/rex-ox/install.sh | sh", html)
+            (release / "README.md").write_text("Missing install instructions")
+            bad = root / "bad"
+            bad.mkdir()
+            result = run(["bash", "-eo", "pipefail", "-c", script], env | {"RUNNER_TEMP": str(bad)},
+                         cwd=root, timeout=5, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"Review the installer example", result.stderr)
+            (release / "scripts/install.sh").unlink()
             retry_temp = root / "retry temp"
             retry_temp.mkdir()
-            result = run(["bash", "-eo", "pipefail", "-c", script], {"RUNNER_TEMP": str(retry_temp)},
+            result = run(["bash", "-eo", "pipefail", "-c", script], env | {"RUNNER_TEMP": str(retry_temp)},
                          cwd=root, timeout=5, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((retry_temp / "pages/index.html").exists())

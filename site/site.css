@@ -1,0 +1,80 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fcf8ef, #191919);
+  --ink: light-dark(#26231f, #faf5ea);
+  --accent: light-dark(#933308, #ffb681);
+  --rule: light-dark(#d8cfc1, #59534f);
+}
+* { box-sizing: border-box }
+body {
+  margin: auto;
+  padding: 0 5%;
+  max-width: 88rem;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.1rem/1.6 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+a { color: var(--accent); text-underline-offset: .2em }
+a:hover { text-decoration-thickness: .15em }
+:focus-visible { outline: .2rem solid currentColor; outline-offset: .25rem }
+.skip { position: absolute; top: -10rem }
+.skip:focus { top: 1rem; background: var(--paper); padding: .5rem }
+header, nav, .brand { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem 1.6rem }
+header { padding: 1.2rem 0; justify-content: space-between }
+.brand { font-size: 1.4rem; font-weight: 800; gap: .6rem }
+nav, footer { font-size: 1rem }
+nav a { color: inherit; font-weight: 550 }
+section, footer { border-top: 1px solid var(--rule); padding: clamp(2rem, 5vw, 4.5rem) 0 }
+.hero, .pair { display: grid; gap: 2rem 5% }
+.hero { align-items: center }
+h1, h2, h3 { line-height: 1.08; letter-spacing: -.04em; margin: 0 }
+h1 { margin-top: 1rem; font-size: clamp(2.4rem, 5.1vw, 4.6rem) }
+h2 { font-size: clamp(1.8rem, 3vw, 2.5rem) }
+h3 { font-size: 1.55rem; margin-top: 1.6rem }
+p { max-width: 62ch; margin: .9rem 0 }
+.tag { font: bold .95rem monospace }
+.button {
+  display: inline-block;
+  margin-top: .8rem;
+  padding: .75rem 1.3rem;
+  border: 1px solid transparent;
+  border-radius: .6rem;
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 650;
+  text-decoration: none;
+}
+.button:hover { text-decoration: underline }
+.button:focus-visible { outline-color: var(--accent) }
+figure { margin: 0; min-width: 0 }
+.hero > a, figure > a { display: block }
+img:not(.brand img) {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: .75rem;
+  box-shadow: 0 .7rem 2rem #24160320;
+}
+#session .pair { margin-top: 2rem }
+pre {
+  background: #21232c;
+  color: #fff5e4;
+  border: 1px solid transparent;
+  border-radius: .6rem;
+  padding: 1.1rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  font-size: 1rem;
+}
+.hero > *, .pair > * { min-width: 0 }
+@media (min-width: 52rem) {
+  .pair { grid-template-columns: 1fr 1fr }
+  .hero { grid-template-columns: 39% 56% }
+  figure img { aspect-ratio: 97 / 55; object-fit: contain; background: #282c34 }
+}
+@media (forced-colors: active) {
+  .button, pre, img { border: 1px solid CanvasText }
+  :focus-visible, .button:focus-visible { outline-color: Highlight }
+}

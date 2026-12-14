@@ -69,26 +69,35 @@ jobs:
         with:
           ref: ${{ steps.source.outputs.ref }}
           persist-credentials: false
+          path: release
+
+      # A main dispatch can refresh the page for an existing release.
+      # Keep the installer and user instructions on the selected tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.source.outputs.publish == 'true'
+        with:
+          ref: ${{ github.sha }}
+          path: project
+          sparse-checkout: site
+          persist-credentials: false
 
       - name: Stage the installer and index
         if: steps.source.outputs.publish == 'true'
         shell: bash
+        env:
+          RELEASE: ${{ steps.source.outputs.release }}
         run: |
-          if [[ ! -f scripts/install.sh ]]; then
+          if [[ ! -f release/scripts/install.sh ]]; then
             echo 'The release tag has no scripts/install.sh. Nothing was published.' >&2
             exit 1
           fi
           site="$RUNNER_TEMP/pages"
           mkdir -- "$site"
-          cp -- scripts/install.sh "$site/install.sh"
-          cat > "$site/index.html" <<'HTML'
-          <!doctype html>
-          <html lang="en">
-          <meta charset="utf-8">
-          <title>Rex Ox installer</title>
-          <p>Linux installer for <a href="https://github.com/zzwong/rex-ox">Rex Ox</a>.</p>
-          </html>
-          HTML
+          cp -- release/scripts/install.sh "$site/install.sh"
+          cp -- release/docs/images/hero.png "$site/hero.png"
+          cp -- release/packaging/linux/icons/hicolor/128x128/apps/io.github.zzwong.RexOx.png "$site/icon.png"
+          cp -- project/site/{site.css,studio.png,terminal.png} "$site/"
+          python3 project/site/render.py "${RELEASE#*:}" release > "$site/index.html"
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: steps.source.outputs.publish == 'true'

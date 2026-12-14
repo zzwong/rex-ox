@@ -322,6 +322,10 @@ and packages can differ, so the release gets its own install checks.
    **Publish installer to GitHub Pages** from `main`
    (`gh workflow run pages.yml --ref main`). It publishes the installer
    from the latest release's tag and fails if that tag has none.
+   The project page uses the same tag for its install command, workspace
+   image and guide links. Manual runs use the page template and session
+   examples from the selected commit on `main`. Review the examples in
+   `site/` when the release changes shortcuts or launch commands.
 7. Check the published release by tag:
 
    ```sh
