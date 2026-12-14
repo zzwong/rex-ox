@@ -57,15 +57,23 @@ def click(display, window, bounds, name):
         display.run([move, 'sleep:0.2', 'click'])
 
 
-def broken_release(lab):
+def broken_release(lab, case):
     directory = lab.dir / 'broken'
     directory.mkdir()
     (directory / 'rex-tui').symlink_to(Path('/fixture') / UPDATE / 'rex-tui')
     gui = directory / 'rex-gui'
+    # Consume the handoff. Close just inside the observation window and
+    # exit just outside it, within the ordinary 250 ms reaping allowance.
+    delay = '''cat <&1 >/dev/null || exit 1
+/usr/bin/sleep 24.84
+exec 1>&-
+/usr/bin/sleep .22
+: > "$HOME/late-exit"
+''' if case == 'deadline' else ''
     gui.write_text(f'''#!/bin/sh
 if [ "$1" = --version ]; then echo "rex-gui {UPDATE} workspace-restore-v1"; exit 0; fi
 echo "$1" >> "$HOME/attempts"
-exit 42
+{delay}exit 42
 ''')
     gui.chmod(0o755)
     return directory
@@ -165,7 +173,7 @@ def drive(lab, display, case, feed):
     feed.expect(BASE, publish(lab.dir, BASE, arch, Path('/fixture') / BASE))
     install(env, '--tarball', '--version', 'v' + BASE)
     first = selected(env, BASE)
-    binaries = broken_release(lab) if case == 'failed' else Path('/fixture') / UPDATE
+    binaries = broken_release(lab, case) if case in ('failed', 'deadline') else Path('/fixture') / UPDATE
     assets = publish(lab.dir, UPDATE, arch, binaries)
     feed.expect(UPDATE, {}, listing=True)
     gui = lab.home / '.local/bin/rex-gui'
@@ -194,6 +202,20 @@ def drive(lab, display, case, feed):
         feed.finish()
         return
     child = b'--internal-update-workspaces-v1'
+    if case == 'deadline':
+        supervisor = b'--internal-update-supervisor'
+        owner = wait_for(lambda: next(clients(lab, supervisor), None), 'supervisor')
+        wait_for((lab.home / 'late-exit').exists, 'late exit')
+        dialog = display.wait_for_window('Rex Ox update', owner, timeout=10)
+        display.activate(dialog)
+        display.run(['sleep:0.3', 'esc'])
+        wait_for(lambda: not list(clients(lab, supervisor)), 'recovery dialog exit', 10)
+        selected(env, UPDATE, first)
+        require(not list(clients(lab, child)), 'late exit reopened the previous release')
+        require((lab.home / 'attempts').read_text().splitlines() == [child.decode()], 'wrong launch count')
+        print(json.dumps(dict(case=case, late_exit=True, rollback=False)), flush=True)
+        feed.finish()
+        return
     pid = wait_for(lambda: next(clients(lab, child), None), 'successor', 90)
     display.wait_for_window('Rex Ox', pid)
     wait_for(lambda: not list(clients(lab, b'--internal-update-supervisor')), 'readiness')

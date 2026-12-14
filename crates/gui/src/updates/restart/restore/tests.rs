@@ -222,7 +222,7 @@ fn closing_one_restored_window_reports_unconfirmed_before_normal_quit() {
     app.run_until_parked();
     let mut quit = Command::new("/bin/true").spawn().unwrap();
     assert!(quit.wait().unwrap().success());
-    assert!(matches!(observe(&mut quit, supervisor, READY_LIMIT, Duration::ZERO), Ok(Restarted::Unconfirmed)));
+    assert!(matches!(observe(&mut quit, supervisor, Instant::now() + READY_LIMIT), Ok(Restarted::Unconfirmed)));
 }
 
 #[::core::prelude::v1::test]

@@ -129,16 +129,16 @@ take these options.
 
 Rex Ox shows a notice when a newer release is available. The notice uses
 your **Notification position**. Choose **What's new** to open the release
-notes or **Later** to hide the notice until a newer release. The notice
-does not install updates.
+notes or **Later** to hide the notice until a newer release.
 
 On a one-line tarball install, choose **Install update…** to open
 **About Rex Ox**. If the notice says the release is ready to install,
 About uses the saved download if it is still available. Otherwise About
 runs a normal update check, which may offer a newer release. If the version
 has changed, About says **The update changed** and shows both version
-numbers. Choose **Show update** to see the new offer. Only **Install
-update** in About switches versions.
+numbers. Choose **Show update** to see the new offer. Opening the notice
+does not install anything. Confirm the version in **About Rex Ox** before
+installing it.
 
 The notice leaves when About opens. It can return at the next check. It
 stays hidden while an install runs and until you restart into the selected

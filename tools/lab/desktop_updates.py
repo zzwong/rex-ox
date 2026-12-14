@@ -238,7 +238,7 @@ def run(*, installer_only=False, relaunch=None, display='x11'):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installer-only', action='store_true')
-    parser.add_argument('--relaunch', choices=['about', 'installer', 'failed', 'close', 'concurrent'])
+    parser.add_argument('--relaunch', choices=['about', 'installer', 'failed', 'deadline', 'close', 'concurrent'])
     parser.add_argument('--backend', choices=['x11', 'gnome'], default='x11')
     parser.add_argument('--rex', type=Path)
     parser.add_argument('--builds', type=Path)

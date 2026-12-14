@@ -206,17 +206,20 @@ processes that never registered.
 The replacement reports one terminal outcome on the handoff socket:
 **ready** after every expected window responds or **unconfirmed** if the
 watcher loses a window, stops observing or the app quits normally first.
-Either outcome ends automatic recovery. The supervisor accepts late
-readiness for up to 25 seconds in total, compared with 15 seconds for a
-separate restart. A timeout, malformed reply or lost observation also ends
-eligibility. A later exit cannot trigger a rollback.
+Either outcome ends automatic recovery. Each guarded launch has one
+25-second deadline for readiness and exit confirmation. A separate restart
+waits 15 seconds for readiness. If the readiness channel closes, the
+supervisor waits up to 250 ms for the process to exit, but never beyond
+the original deadline. An exit confirmed at or after the deadline cannot
+trigger rollback. A malformed reply or lost observation also ends recovery.
 
 Only a failed spawn or confirmed exit before a terminal outcome can trigger
 fallback. The installer checks the exact selected and saved releases again
 under its locks. The replacement downgrades its exclusive presence to a
 shared claim when observation ends. The supervisor releases its copies of
 the presence and desktop activation reservations before showing recovery
-or exiting. It never tries a second fallback.
+or exiting. A stalled replacement can still hold inherited locks until it
+responds or exits. The supervisor never tries a second fallback.
 
 ## Terminal client (`rex-tui`)
 

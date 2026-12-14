@@ -45,7 +45,7 @@ pub(crate) const CHILD: &str = "--internal-update-child";
 const READY: &[u8] = b"rex-update-ui-ready-v1\n";
 const UNCONFIRMED: &[u8; READY.len()] = b"rex-update-ui-abort-v1\n";
 const READY_LIMIT: Duration = Duration::from_secs(15);
-// Allow late frames without holding activation for the lifetime of a silent child.
+// One allowance for startup, late frames and confirmation of an early exit.
 const GUARDED_LIMIT: Duration = Duration::from_secs(25);
 const TITLE: &str = "Rex Ox update";
 
@@ -435,7 +435,7 @@ fn launch(
     anyhow::ensure!(tarball.is_some(), "the install changed");
     let entry = request.bin.join("rex-gui");
     if request.restore {
-        return launch_workspaces(request, snapshot, startup, reservation, update, false);
+        return launch_workspaces(request, snapshot, startup, reservation, update, Instant::now() + READY_LIMIT);
     }
     let child = update.insert(
         Command::new(&entry)
@@ -453,7 +453,7 @@ fn launch_workspaces(
     startup: Option<OwnedFd>,
     reservation: &File,
     update: &mut Option<Child>,
-    guarded: bool,
+    deadline: Instant,
 ) -> anyhow::Result<Restarted> {
     let (mut socket, peer) = UnixStream::pair()?;
     socket.set_write_timeout(Some(READY_LIMIT))?;
@@ -468,23 +468,16 @@ fn launch_workspaces(
     );
     handoff::send(&mut socket, &message, reservation)?;
     socket.shutdown(std::net::Shutdown::Write)?;
-    let grace = if guarded { GUARDED_LIMIT - READY_LIMIT } else { Duration::ZERO };
-    observe(child, socket, READY_LIMIT, grace)
+    observe(child, socket, deadline)
 }
 
 fn await_ready(child: &mut Child, limit: Duration) -> anyhow::Result<Restarted> {
     let pipe = child.stdout.take().expect("piped readiness");
-    observe(child, pipe, limit, Duration::ZERO)
+    observe(child, pipe, Instant::now() + limit)
 }
 
-fn observe(
-    child: &mut Child,
-    mut pipe: impl Read + std::os::fd::AsFd,
-    limit: Duration,
-    grace: Duration,
-) -> anyhow::Result<Restarted> {
+fn observe(child: &mut Child, mut pipe: impl Read + std::os::fd::AsFd, deadline: Instant) -> anyhow::Result<Restarted> {
     fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
-    let deadline = Instant::now() + limit + grace;
     let mut reply = [0; READY.len()];
     let mut used = 0;
     while Instant::now() < deadline {
@@ -512,7 +505,7 @@ fn observe(
                 return Ok(Restarted::Ready);
             }
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())));
     }
     // A slow client may still open. Never stop it or select another version.
     Ok(Restarted::Unconfirmed)
@@ -606,10 +599,8 @@ fn recovery_window(message: &'static str, command: Option<String>, previous: Opt
     }
     // SAFETY: This supervisor has not started Rust or GPUI worker threads.
     let (platform, _) = unsafe { gpui_linux::current_platform_with_pane_clipboard(false, None) };
-    // The size includes the frame's 20 px drop shadow on each side and the
-    // title bar, and leaves room for a two-line result line, which appears
-    // after a click.
-    let window_size = size(px(500.), px(362.));
+    // Start compact, then fit the actual line wrapping, decorations and actions.
+    let window_size = size(px(500.), px(254.));
     Application::with_platform(platform).with_assets(crate::icons::AppIcons).run(move |cx| {
         let open = cx.open_window_sync(
             WindowOptions {
@@ -635,6 +626,8 @@ fn recovery_window(message: &'static str, command: Option<String>, previous: Opt
 }
 
 struct RecoveryWindow {
+    focus: FocusHandle,
+    fitted: Rc<std::cell::Cell<Pixels>>,
     message: &'static str,
     command: Option<String>,
     previous: Previous,
@@ -657,7 +650,15 @@ impl RecoveryWindow {
     ) -> Self {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| view.read_with(cx, |view, _| view.closable()).unwrap_or(true));
-        Self { message, command, previous: previous.map_or(Previous::Unavailable, Previous::Offered) }
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            focus,
+            fitted: Default::default(),
+            message,
+            command,
+            previous: previous.map_or(Previous::Unavailable, Previous::Offered),
+        }
     }
 
     /// Closing mid-rollback would quit before the result or the earlier client could show.
@@ -733,14 +734,38 @@ impl Render for RecoveryWindow {
             )
             .map_element(|d| d.debug_selector(|| "copy-recovery".into()))
         });
-        let close = cx.listener(|view, _, window: &mut Window, _| {
+        let close = |view: &mut Self, _: &ClickEvent, window: &mut Window, _: &mut Context<Self>| {
             if view.closable() {
                 window.remove_window();
             }
+        };
+        let dismiss = (previous.is_none() && copy.is_none()).then(|| {
+            dialog_button("recovery-dismiss", "Close", ButtonStyle::Neutral, true, &theme, cx.listener(close))
+                .map_element(|d| d.debug_selector(|| "recovery-dismiss".into()))
         });
-        let title_bar = crate::about::title_bar(Some(TITLE), "recovery-close", &theme, close, window, cx);
+        let title_bar = crate::about::title_bar(Some(TITLE), "recovery-close", &theme, cx.listener(close), window, cx);
+        let insets = client_frame_insets(decorations);
+        let fitted = self.fitted.clone();
         let content = div()
+            .on_children_prepainted(move |children, window, cx| {
+                let Some(body) = children.last() else { return };
+                let height = (body.bottom() + insets.bottom).ceil();
+                // Only refit on a content change, not after a manual resize.
+                if fitted.replace(height) != height && height != window.viewport_size().height {
+                    window.defer(cx, move |window, _| window.resize(size(window.viewport_size().width, height)));
+                }
+            })
             .id("recovery-window")
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && view.closable()
+                {
+                    cx.stop_propagation();
+                    window.remove_window();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -755,6 +780,7 @@ impl Render for RecoveryWindow {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_none()
                     .gap(px(12.))
                     .px(px(20.))
                     .pt(px(8.))
@@ -775,9 +801,9 @@ impl Render for RecoveryWindow {
                             .child("Your sessions keep running. Try opening Rex Ox again.")
                     })
                     .children(progress)
-                    .child(div().flex().gap(px(8.)).children(previous).children(copy)),
+                    .child(div().flex().justify_end().gap(px(8.)).children(previous).children(copy).children(dismiss)),
             );
-        window_frame(content, &theme, decorations, client_frame_insets(decorations), window)
+        window_frame(content, &theme, decorations, insets, window)
     }
 }
 

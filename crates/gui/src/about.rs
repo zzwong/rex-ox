@@ -1045,7 +1045,8 @@ impl AboutWindow {
                 .map_element(|d| {
                     d.debug_selector(|| "about-restart-cancel".into())
                         .track_focus(&self.restart_cancel_focus.clone().tab_stop(true))
-                        .focus_visible(move |d| d.border_color(focus_ring))
+                        // Show the safe default before this window has received keyboard input.
+                        .focus(move |d| d.border_color(focus_ring))
                 }),
             )
             .child(
@@ -2622,6 +2623,32 @@ mod tests {
         about.update(&mut app, |about, _, _| assert!(about.notice_check.is_some())).unwrap();
         app.update(|cx| open_and_check(report(), Theme::kiln(), "1.3.1", cx).unwrap());
         assert_eq!(app.windows().len(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn install_confirmation_paints_cancel_focus_before_keyboard_input() {
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, true));
+        handle
+            .update(&mut app, |about, window, cx| {
+                about.set_outcome(updates::Outcome::fixture_offer("9.0.2", Duration::from_secs(60)), cx);
+                about.request_relaunch(window, cx);
+            })
+            .unwrap();
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let cancel = view.debug_bounds("about-restart-cancel").unwrap();
+        view.update(|window, _| {
+            let scale = window.scale_factor();
+            assert!(
+                window.painted_quads().iter().any(|quad| {
+                    quad.bounds == cancel.scale(scale)
+                        && quad.border_widths.top == px(1.).scale(scale)
+                        && quad.border_color == color(Theme::kiln().text)
+                }),
+                "Cancel must have a visible ring on the first confirmation frame"
+            );
+        });
     }
 
     #[::core::prelude::v1::test]

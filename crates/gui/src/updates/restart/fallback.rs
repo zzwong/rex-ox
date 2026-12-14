@@ -19,7 +19,10 @@ enum Attempt {
     Unknown,
 }
 
-fn outcome(result: anyhow::Result<Restarted>, child: Option<&mut Child>) -> Attempt {
+fn outcome(result: anyhow::Result<Restarted>, child: Option<&mut Child>, deadline: Instant) -> Attempt {
+    if Instant::now() >= deadline {
+        return Attempt::Unknown;
+    }
     match result {
         Ok(Restarted::Ready) => return Attempt::Ready,
         Ok(Restarted::Unconfirmed) => return Attempt::Unknown,
@@ -34,14 +37,18 @@ fn outcome(result: anyhow::Result<Restarted>, child: Option<&mut Child>) -> Atte
     let Some(child) = child else { return Attempt::Unknown };
     // Socket EOF can precede waitability by a scheduling turn. Neither EOF
     // nor an unreadable reply alone is evidence the child is gone.
-    let deadline = Instant::now() + Duration::from_millis(250);
-    loop {
+    let reap_until = deadline.min(Instant::now() + Duration::from_millis(250));
+    while Instant::now() < reap_until {
         match child.try_wait() {
-            Ok(Some(_)) => return Attempt::Failed,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            // The supervisor can be descheduled during the final check.
+            Ok(Some(_)) if Instant::now() < reap_until => return Attempt::Failed,
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(10).min(reap_until.saturating_duration_since(Instant::now())))
+            }
             _ => return Attempt::Unknown,
         }
     }
+    Attempt::Unknown
 }
 
 #[cfg(test)]
@@ -55,17 +62,18 @@ fn guarded_attempt_requires_spawn_failure_or_a_reaped_child() {
     assert_eq!(attempt(&request, b"{}", None, &file), Attempt::Failed);
     fs::remove_file(gui).unwrap();
     assert_eq!(attempt(&request, b"{}", None, &file), Attempt::Failed);
-    assert_eq!(outcome(Err(io::Error::from(io::ErrorKind::InvalidData).into()), None), Attempt::Unknown);
+    let deadline = Instant::now() + GUARDED_LIMIT;
+    assert_eq!(outcome(Err(io::Error::from(io::ErrorKind::InvalidData).into()), None, deadline), Attempt::Unknown);
     let mut child =
         Command::new("/bin/sh").args(["-c", "printf malformed; exec sleep 5"]).stdout(Stdio::piped()).spawn().unwrap();
     let pipe = child.stdout.take().unwrap();
-    let result = observe(&mut child, pipe, Duration::from_millis(25), Duration::from_secs(1));
-    let observed = outcome(result, Some(&mut child));
+    let result = observe(&mut child, pipe, deadline);
+    let observed = outcome(result, Some(&mut child), deadline);
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(observed, Attempt::Unknown);
     let lost = Err(io::Error::from(io::ErrorKind::InvalidData).into());
-    assert_eq!(outcome(lost, Some(&mut child)), Attempt::Unknown);
+    assert_eq!(outcome(lost, Some(&mut child), deadline), Attempt::Unknown);
 }
 
 #[cfg(test)]
@@ -73,22 +81,42 @@ fn guarded_attempt_requires_spawn_failure_or_a_reaped_child() {
 fn silent_child_loses_fallback_eligibility_at_the_hard_limit() {
     let mut child = Command::new("/bin/sleep").arg("2").stdout(Stdio::piped()).spawn().unwrap();
     let pipe = child.stdout.take().unwrap();
-    let limit = Duration::from_millis(40);
-    let result = observe(&mut child, pipe, limit, limit);
+    let deadline = Instant::now() + Duration::from_millis(80);
+    let result = observe(&mut child, pipe, deadline);
     let live = child.try_wait().unwrap().is_none();
     if live {
         child.kill().unwrap();
     }
     child.wait().unwrap();
     assert!(live);
-    assert_eq!(outcome(result, Some(&mut child)), Attempt::Unknown);
-    assert_eq!(outcome(Ok(Restarted::Ready), Some(&mut child)), Attempt::Ready);
+    assert_eq!(outcome(result, Some(&mut child), deadline), Attempt::Unknown);
+    assert_eq!(outcome(Ok(Restarted::Ready), Some(&mut child), Instant::now() + READY_LIMIT), Attempt::Ready);
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn eof_before_the_deadline_cannot_authorize_a_later_exit() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "sleep 0.1; exec 1>&-; sleep 0.18; exit 42"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipe = child.stdout.take().unwrap();
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let result = observe(&mut child, pipe, deadline);
+    let observed = outcome(result, Some(&mut child), deadline);
+    assert_eq!(child.wait().unwrap().code(), Some(42));
+    assert_eq!(observed, Attempt::Unknown);
+    // Even a child already waitable when observation resumes is too late.
+    let eof = Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    assert_eq!(outcome(eof, Some(&mut child), deadline), Attempt::Unknown);
 }
 
 fn attempt(request: &Request, snapshot: &[u8], startup: Option<OwnedFd>, reservation: &File) -> Attempt {
     let mut child = None;
-    let result = launch_workspaces(request, snapshot, startup, reservation, &mut child, true);
-    outcome(result, child.as_mut())
+    let deadline = Instant::now() + GUARDED_LIMIT;
+    let result = launch_workspaces(request, snapshot, startup, reservation, &mut child, deadline);
+    outcome(result, child.as_mut(), deadline)
 }
 
 pub(super) fn run(

@@ -120,7 +120,7 @@ fn guarded_restart_waits_past_the_deadline_and_accepts_late_readiness() {
         .spawn()
         .unwrap();
     let pipe = child.stdout.take().unwrap();
-    let result = observe(&mut child, pipe, Duration::from_millis(10), Duration::from_secs(1));
+    let result = observe(&mut child, pipe, Instant::now() + Duration::from_secs(1));
     child.wait().unwrap();
     assert!(matches!(result, Ok(Restarted::Ready)));
 }
@@ -272,6 +272,26 @@ fn a_recovery_window_with_no_way_back_does_not_offer_one() {
 }
 
 #[::core::prelude::v1::test]
+fn unconfirmed_recovery_offers_only_close_and_escape() {
+    for escape in [true, false] {
+        let mut app = TestAppContext::single();
+        let handle = app.open_window(size(px(500.), px(254.)), |window, cx| {
+            RecoveryWindow::new(Failure::NotSeen.line(), None, None, window, cx)
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
+        assert!(!shown(&mut view, "recovery-previous") && !shown(&mut view, "copy-recovery"));
+        assert!(shown(&mut view, "recovery-dismiss"));
+        if escape {
+            view.simulate_keystrokes("escape");
+        } else {
+            click(&mut view, "recovery-dismiss");
+        }
+        app.run_until_parked();
+        assert!(app.windows().is_empty());
+    }
+}
+
+#[::core::prelude::v1::test]
 fn the_close_button_closes_an_idle_recovery_window() {
     let mut app = TestAppContext::single();
     let (handle, runs) = recovery_window(&mut app, Ok(()));
@@ -397,7 +417,8 @@ fn a_second_click_or_close_while_rolling_back_does_not_interrupt_it() {
     click(&mut view, "recovery-previous");
     assert!(!view.simulate_close(), "the window stays open until the rollback reports");
     click(&mut view, "recovery-close");
-    assert_eq!(app.windows().len(), 1, "its close button waits for the rollback too");
+    view.update(|window, cx| window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx));
+    assert_eq!(app.windows().len(), 1, "both close and Escape wait for the rollback");
     handle
         .update(&mut app, |view, window, cx| {
             assert!(matches!(view.previous, Previous::Running { .. }));

@@ -309,6 +309,9 @@ command with `--backend x11` or `--backend gnome` and one of:
 - `--relaunch failed`: select a GUI that passes the version check but exits
   before readiness. Check that the previous workspace returns, both clients
   switch back and the failed release is not offered again.
+- `--relaunch deadline`: close the readiness channel just before the
+  25-second deadline and exit just after it. Dismiss **Rex Ox update**
+  with Escape and check that both clients stay on the new version.
 - `--relaunch close`: open a second workspace and close one replacement
   window as the two open. Check that **Rex Ox update** reports uncertain
   startup. Launch the public link again and check that it reaches the
