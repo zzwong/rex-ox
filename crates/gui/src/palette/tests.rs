@@ -1559,6 +1559,45 @@ fn list_row_keys_move_the_highlight_in_any_palette_list() {
 }
 
 #[::core::prelude::v1::test]
+fn palette_boundaries_work_with_the_search_field_focused() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "palette_boundaries_work_with_the_search_field_focused",
+        |workspace, cx| {
+            cx.update(|_, cx| crate::workspace::bind_keys(cx));
+            let last = workspace
+                .update(cx, |ws, window, cx| {
+                    ws.open_palette(Mode::Commands, window, cx);
+                    let p = ws.palette_input(cx).unwrap();
+                    p.input.update(cx, |input, cx| input.set_value("split", window, cx));
+                    p.refilter(cx);
+                    p.move_selection(1);
+                    assert!(p.shown.len() > 2);
+                    p.shown.len() - 1
+                })
+                .unwrap();
+            cx.run_until_parked();
+            for (key, want, caret) in [("home", 1, 0), ("end", 1, 5), ("ctrl-end", last, 5), ("ctrl-home", 0, 5)] {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                });
+                cx.run_until_parked();
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        let p = ws.palette.as_ref().unwrap();
+                        assert!(p.input.read(cx).focus_handle(cx).is_focused(window));
+                        assert_eq!(p.query(cx), "split");
+                        assert_eq!(p.selected, want, "{key}");
+                        assert_eq!(p.input.read(cx).selected_range(), caret..caret, "{key}");
+                    })
+                    .unwrap();
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn tab_bound_to_a_list_row_action_moves_the_way_the_binding_says() {
     crate::workspace::tests::with_test_workspace(
         module_path!(),
