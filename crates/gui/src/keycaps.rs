@@ -197,6 +197,110 @@ fn separated<'a>(chords: impl IntoIterator<Item = &'a str>, separator: &'static 
     row
 }
 
+/// A search result has one detail line. Only layout knows how much room the
+/// chevron and sidebar have left for it. Never show a prefix of a chord.
+pub(crate) fn detail_line(bindings: Vec<String>, ink: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let shape = |s: &str, window: &mut Window| {
+                let run = ui_run(s, ink, FontWeight::NORMAL);
+                window.text_system().shape_line(s.to_owned().into(), px(11.0), &[run], None)
+            };
+            let dot = shape("·", window);
+            let gap = dot.width.ceil() + px(6.0);
+            let mut shown = Vec::new();
+            let mut used = px(0.0);
+            for binding in &bindings {
+                let caps = Keycaps::new(binding, ink, window);
+                let left = if shown.is_empty() { used } else { used + gap };
+                if left + caps.width > bounds.size.width {
+                    break;
+                }
+                used = left + caps.width;
+                shown.push((left, caps));
+            }
+            while shown.len() < bindings.len() {
+                let more = shape(&format!("+{} more", bindings.len() - shown.len()), window);
+                let left = shown.last().map_or(px(0.0), |(x, caps)| *x + caps.width + px(6.0));
+                if left + more.width <= bounds.size.width {
+                    let _ = more.paint(
+                        bounds.origin + point(left, px(0.0)),
+                        bounds.size.height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                    break;
+                }
+                if shown.pop().is_none() {
+                    break;
+                }
+            }
+            for (left, caps) in shown {
+                let at = bounds.origin + point(left, px(0.0));
+                if left > px(0.0) {
+                    let _ = dot.paint(
+                        at - point(gap - px(3.0), px(0.0)),
+                        bounds.size.height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+                caps.paint(at + point(px(0.0), (bounds.size.height - px(HEIGHT)) / 2.0), window, cx);
+            }
+        },
+    )
+    .w_full()
+    .h(px(18.0))
+    .flex_shrink_0()
+}
+
+/// Preserve the original sentence for speech. Only recording errors can
+/// designate a chord, never an arbitrary host message or toast.
+#[derive(Clone, Debug)]
+pub(crate) struct Message {
+    text: SharedString,
+    chord_len: Option<usize>,
+}
+
+impl AsRef<str> for Message {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl Message {
+    pub(crate) fn plain(text: SharedString) -> Self {
+        Self { text, chord_len: None }
+    }
+
+    pub(crate) fn recording(chord: &crate::keybind::Chord, reason: String) -> Self {
+        let key = chord.to_string();
+        let chord_len = reason.strip_prefix(&key).filter(|rest| rest.starts_with(' ')).map(|_| key.len());
+        Self { text: reason.into(), chord_len }
+    }
+
+    pub(crate) fn draw(self, id: &'static str, ink: Hsla) -> AnyElement {
+        let Some(end) = self.chord_len else { return self.text.into_any_element() };
+        let (key, rest) = self.text.split_at(end);
+        div()
+            .id(id)
+            .role(accesskit::Role::Label)
+            .aria_value(self.text.clone())
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .child(keycaps(key, ink))
+            .child(div().min_w_0().child(rest.trim_start().to_owned()))
+            .into_any_element()
+    }
+}
+
 /// Copy mode and the palette footer spell a single chord with spaces.
 pub(crate) fn spaced(hint: &str, ink: Hsla) -> Div {
     keycaps(&spaced_chord(hint), ink)

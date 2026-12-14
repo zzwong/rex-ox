@@ -56,8 +56,8 @@ impl Palette {
         step_chip(&self.mode, self.prompt.as_ref())
     }
 
-    pub(super) fn list_message(&self, cx: &App) -> Option<SharedString> {
-        match &self.mode {
+    pub(super) fn list_message(&self, cx: &App) -> Option<crate::keycaps::Message> {
+        let text = match &self.mode {
             Mode::AddHost => Some(match &self.host_save {
                 HostSave::Ready if self.query(cx).is_empty() => {
                     match crate::settings_window::tailnet_message(&self.tailnet) {
@@ -69,14 +69,15 @@ impl Palette {
                 HostSave::Saving { .. } => "Saving host…".into(),
                 HostSave::Failed(error) => error.clone().into(),
             }),
-            Mode::Keybinding { .. } => self.key_error.clone(),
+            Mode::Keybinding { .. } => return self.key_error.clone(),
             Mode::Forward => self.forward.as_ref()?.message().map(Into::into),
             Mode::Prompt(_) => self.prompt.as_ref().and_then(Asking::icon_notice),
             Mode::Anything if self.selected == usize::MAX && !self.shown.is_empty() => {
                 Some("Results changed. Choose a result to continue.".into())
             }
             _ => None,
-        }
+        };
+        text.map(crate::keycaps::Message::plain)
     }
 
     pub(super) fn message_is_error(&self) -> bool {

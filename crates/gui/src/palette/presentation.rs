@@ -455,7 +455,7 @@ impl Workspace {
         let empty = p.lines.is_empty();
         let empty_text = p.empty_text(cx);
         let (message, message_is_error) = match reply_notice {
-            Some((text, error)) => (Some(text.into()), error),
+            Some((text, error)) => (Some(crate::keycaps::Message::plain(text.into())), error),
             None => (p.list_message(cx), p.message_is_error()),
         };
         let thumb = thumb_geometry(p.lines.len(), first, visible, max_first, list_viewport_h);
@@ -748,14 +748,15 @@ fn field_lead(chip: Option<SharedString>, theme: &Theme) -> AnyElement {
     }
 }
 
-fn host_message(text: SharedString, error: bool, theme: &Theme) -> Div {
+fn host_message(text: crate::keycaps::Message, error: bool, theme: &Theme) -> Div {
+    let ink = color(if error { theme.danger } else { theme.muted });
     div()
         .px(px(12.0))
         .py(px(7.0))
         .text_center()
         .text_size(px(12.0))
-        .text_color(color(if error { theme.danger } else { theme.muted }))
-        .child(text)
+        .text_color(ink)
+        .child(text.draw("palette-shortcut-message", ink))
 }
 
 /// The search field's fill: a step off the card, either way.

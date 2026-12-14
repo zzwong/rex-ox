@@ -76,6 +76,7 @@ pub struct TabMenu {
     confirming: bool,
     close_targets: Option<(u64, Vec<String>)>,
     selected: Option<Item>,
+    hovered: Option<Item>,
     prior_focus: Option<FocusHandle>,
     /// The card's width, measured when the menu opens rather than on every
     /// frame.
@@ -563,6 +564,7 @@ impl Workspace {
             confirming: false,
             close_targets: None,
             selected: None,
+            hovered: None,
             prior_focus,
             width: None,
             float_reason: None,
@@ -1017,7 +1019,7 @@ impl Workspace {
             viewport,
             items,
             m.confirming.then_some(confirmation),
-            m.selected,
+            m.selected.or(m.hovered),
             row,
             &mut m.width,
             cx,
@@ -1091,7 +1093,7 @@ fn menu_card(
     viewport: Size<Pixels>,
     list: Items,
     asking: Option<Item>,
-    selected: Option<Item>,
+    highlighted: Option<Item>,
     text: impl Fn(Item) -> RowText,
     width: &mut Option<f32>,
     cx: &mut Context<Workspace>,
@@ -1117,20 +1119,19 @@ fn menu_card(
         let danger = asking == Some(item);
         let hover_bg = if danger { color(theme.danger) } else { color(theme.accent) };
         let hover_ink = if danger { Theme::on_color(theme.danger) } else { on_accent };
+        // Inherited hover styles and group hover can change on different
+        // frames. Resolve the entire row before laying out its children.
+        let active = enabled && highlighted == Some(item);
         let ink = if !enabled {
             color(theme.faint)
+        } else if active {
+            hover_ink
         } else if danger {
             color(theme.danger)
         } else {
             color(theme.text)
         };
-        let key_ink = if enabled && selected == Some(item) {
-            hover_ink
-        } else if !enabled || danger || theme.high_contrast {
-            ink
-        } else {
-            color(theme.muted)
-        };
+        let key_ink = if active || !enabled || danger || theme.high_contrast { ink } else { color(theme.muted) };
         let RowText { label, icon, hint, reason } = text(item);
         let row =
             div()
@@ -1146,9 +1147,9 @@ fn menu_card(
                 .justify_between()
                 .gap(px(ROW_GAP))
                 .rounded(px(6.0))
-                .group("tab-menu-row")
                 .text_color(ink)
-                .when(danger, |d| d.bg(alpha(theme.danger, 0.14)))
+                .when(danger && !active, |d| d.bg(alpha(theme.danger, 0.14)))
+                .when(active, |d| d.bg(hover_bg))
                 .child(
                     div()
                         .min_w_0()
@@ -1161,11 +1162,7 @@ fn menu_card(
                 .children(reason.map(|why| {
                     div().flex_shrink_0().text_size(px(HINT_SIZE)).text_color(color(theme.muted)).child(why)
                 }))
-                .children(hint.map(|h| {
-                    crate::keycaps::keycaps(&h, key_ink).when(enabled && selected.is_none(), |d| {
-                        d.group_hover("tab-menu-row", move |s| s.text_color(hover_ink))
-                    })
-                }));
+                .children(hint.map(|h| crate::keycaps::keycaps(&h, key_ink)));
         let row = match item {
             Item::Float => crate::bounds::watching(row, "tab-menu-float"),
             Item::ShowInOwnWindow => crate::bounds::watching(row, "tab-menu-show-window"),
@@ -1176,17 +1173,23 @@ fn menu_card(
             return crate::a11y::Control::new(row, false).into_any_element();
         }
         row.cursor_pointer()
-            .when(selected == Some(item), |d| d.bg(hover_bg).text_color(hover_ink))
-            .when(selected.is_none(), |d| d.hover(move |s| s.bg(hover_bg).text_color(hover_ink)))
-            .when(selected.is_some(), |d| {
-                d.on_mouse_move(cx.listener(|ws, _: &MouseMoveEvent, _, cx| {
-                    if let Some(m) = &mut ws.tab_menu
-                        && m.selected.take().is_some()
-                    {
-                        cx.notify();
-                    }
-                }))
-            })
+            .on_mouse_move(cx.listener(move |ws, _: &MouseMoveEvent, _, cx| {
+                if let Some(m) = &mut ws.tab_menu
+                    && (m.selected.take().is_some() || m.hovered != Some(item))
+                {
+                    m.hovered = Some(item);
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(move |ws, over: &bool, _, cx| {
+                if !over
+                    && let Some(m) = &mut ws.tab_menu
+                    && m.hovered == Some(item)
+                {
+                    m.hovered = None;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |ws, _, window, cx| ws.run_tab_item(item, window, cx)))
             .into_any_element()
     });
@@ -1441,6 +1444,64 @@ mod tests {
             assert!(matches!(rows.labels, Labels::Tab { others: 0, .. }));
             assert!(!enabled(&rows.items, Item::CloseOthers));
         });
+    }
+
+    #[::core::prelude::v1::test]
+    fn close_others_first_pointer_frame_keeps_the_danger_foreground() {
+        use crate::{
+            marks::test_scene::SceneProbe,
+            workspace::tests::{test_workspace_child, test_workspace_root},
+        };
+        let name = "close_others_first_pointer_frame_keeps_the_danger_foreground";
+        if !test_workspace_child(module_path!(), name, |_, _| {}) {
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let probe = SceneProbe::default();
+        let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
+        let mut app = probe.app_with_text_system(platform.text_system());
+        let handle = app
+            .open_window(size(px(900.), px(600.)), |window, cx| {
+                gpui_kit::init(cx);
+                cx.new(|cx| test_workspace_root(rt.handle(), window, cx))
+            })
+            .unwrap();
+        let danger = handle
+            .update(&mut app, |ws, window, cx| {
+                fixture_tabs(ws, cx);
+                let binding = ws.settings.shortcuts.iter_mut().find(|e| e.id == "client.tab.close_others").unwrap();
+                binding.custom_keys = Some(vec!["Ctrl+Alt+F9".into()]);
+                ws.keys = crate::keybind::Keymap::new(&ws.settings.shortcuts);
+                ws.open_tab_menu("inactive", Place::Sidebar, point(px(50.), px(55.)), window, cx);
+                for key in ["up", "up", "enter"] {
+                    ws.tab_menu_key(&Keystroke::parse(key).unwrap(), false, window, cx);
+                }
+                assert!(ws.tab_menu.as_ref().unwrap().confirming);
+                ws.interface_theme().danger
+            })
+            .unwrap();
+        app.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let row = window
+                .painted_quads()
+                .into_iter()
+                .find(|q| {
+                    q.background.as_solid() == Some(color(danger))
+                        && q.bounds.size.height == px(ROW_H).scale(window.scale_factor())
+                })
+                .unwrap()
+                .bounds;
+            let position = row.center().map(|p| px(p.0 / window.scale_factor()));
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+            window.draw(cx).clear(cx);
+            let scene = probe.capture(window);
+            let ink = Theme::on_color(danger);
+            assert!(scene.quads.iter().any(|q| q.bounds == row && q.background.as_solid() == Some(color(danger))));
+            let glyphs: Vec<_> = scene.glyphs.iter().filter(|g| row.contains(&g.bounds.center())).collect();
+            assert!(glyphs.len() >= 18, "expected the icon, confirmation and shortcut");
+            assert!(glyphs.iter().all(|g| g.color == ink), "the first hover frame must use the selected foreground");
+        })
+        .unwrap();
     }
 
     #[::core::prelude::v1::test]

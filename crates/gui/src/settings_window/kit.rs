@@ -190,7 +190,26 @@ pub fn row(label: &str, subtitle: Option<&str>, right: impl IntoElement, theme: 
 }
 
 pub(super) fn row_with_note(label: &str, note: Div, right: impl IntoElement, theme: &Theme) -> Div {
-    row_inner(None, label, Some(note), right, theme)
+    // A server chord cannot shrink with the label column. Give the note
+    // the full width below Reset and the editable bindings.
+    div()
+        .flex()
+        .flex_col()
+        .px(px(14.0))
+        .py(px(8.0))
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_x(px(12.0))
+                .gap_y(px(4.0))
+                .child(div().text_size(px(13.0)).text_color(color(theme.text)).child(label.to_owned()))
+                .child(right),
+        )
+        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child(note))
 }
 
 /// A row with an icon or badge in front of its label.

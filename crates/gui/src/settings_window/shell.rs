@@ -105,8 +105,12 @@ impl SettingsWindow {
     }
 
     pub fn toast(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.show_toast(crate::keycaps::Message::plain(msg.into()), cx);
+    }
+
+    pub(super) fn show_toast(&mut self, msg: crate::keycaps::Message, cx: &mut Context<Self>) {
         let now = Instant::now();
-        self.toast = Some((msg.into(), now));
+        self.toast = Some((msg, now));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOAST_TTL).await;
             let _ = this.update(cx, |sw, cx| {
@@ -692,12 +696,16 @@ impl SettingsWindow {
             let (description, detail) = if hit.bindings.is_empty() {
                 (
                     breadcrumb.clone(),
-                    div().truncate().text_size(px(11.0)).text_color(color(theme.muted)).child(hit.detail),
+                    div()
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(color(theme.muted))
+                        .child(hit.detail)
+                        .into_any_element(),
                 )
             } else {
-                let bindings: Vec<_> = hit.bindings.iter().map(String::as_str).collect();
-                let keys = crate::keycaps::Hint::Alternatives(&bindings);
-                (format!("{breadcrumb}. {}", keys.label()), keys.draw(color(theme.muted)))
+                let description = format!("{breadcrumb}. {}", hit.bindings.join(" or "));
+                (description, crate::keycaps::detail_line(hit.bindings, color(theme.muted)).into_any_element())
             };
             rows.push(
                 div()
@@ -775,7 +783,7 @@ impl SettingsWindow {
                             spread_radius: px(0.0),
                             inset: false,
                         }])
-                        .child(msg.clone()),
+                        .child(msg.clone().draw("shortcut-toast", color(theme.text))),
                 )
                 .into_any_element(),
         )

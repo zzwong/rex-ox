@@ -283,7 +283,7 @@ pub struct ClosedPalette {
     lines: Vec<ClosedLine>,
     new_session_keys: Option<String>,
     list_height: f32,
-    list_message: Option<SharedString>,
+    list_message: Option<crate::keycaps::Message>,
     footer: Option<presentation::Footer>,
     glyphs: bool,
     reveal: crate::popover::Reveal,
@@ -314,7 +314,7 @@ pub struct Palette {
     tailnet_request: u64,
     tailnet_load: Option<crate::tailnet::TailnetRequest>,
     /// A key the shortcut step refused, shown under its list until the next try.
-    key_error: Option<SharedString>,
+    key_error: Option<crate::keycaps::Message>,
     /// Forward Port's suggestions and running forwards.
     pub forward: Option<crate::forward::Picker>,
     /// Something the rows are built from may have changed since they were.
@@ -1656,7 +1656,7 @@ impl Workspace {
             Ok(()) => self.save_palette_shortcuts(entries, window, cx),
             Err(reason) => {
                 if let Some(p) = self.palette.as_mut() {
-                    p.key_error = Some(reason.into());
+                    p.key_error = Some(crate::keycaps::Message::recording(&chord, reason));
                 }
                 cx.notify();
             }

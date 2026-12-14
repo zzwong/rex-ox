@@ -726,6 +726,7 @@ pub fn results(query: &str, entries: &[ShortcutEntry], filter: Option<Section>) 
             continue;
         }
         let rank = score(query, &hit.title, &hit.detail)
+            .or_else(|| hit.bindings.iter().filter_map(|key| score(query, "", key)).min())
             .or_else(|| hit.keywords.iter().filter_map(|label| score(query, "", label)).min())
             .or_else(|| section_match(query, hit.crumb));
         if let Some(rank) = rank {
@@ -756,6 +757,13 @@ mod tests {
 
     fn titles(query: &str) -> Vec<String> {
         results(query, &default_shortcuts(), None).into_iter().map(|h| h.title).collect()
+    }
+
+    #[test]
+    fn copy_mode_search_accepts_chords_and_spaced_keys() {
+        for query in ["ctrl c", "ctrl+c"] {
+            assert!(titles(query).iter().any(|title| title == "Exit Copy Mode"), "{query}");
+        }
     }
 
     #[test]

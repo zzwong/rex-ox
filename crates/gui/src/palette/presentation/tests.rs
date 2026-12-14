@@ -191,6 +191,40 @@ fn change_keybinding_exposes_the_selected_chord() {
 }
 
 #[::core::prelude::v1::test]
+fn keybinding_conflict_paints_caps_and_exports_the_sentence() {
+    crate::workspace::tests::with_test_native_input_workspace(
+        module_path!(),
+        "keybinding_conflict_paints_caps_and_exports_the_sentence",
+        |workspace, cx| {
+            let ink = workspace
+                .update(cx, |ws, window, cx| {
+                    ws.open_palette(Mode::Commands, window, cx);
+                    ws.push_page(Mode::Keybinding { id: "session.new", title: "New Session".into() }, window, cx);
+                    ws.palette_shortcut_key(&gpui_kit::Keystroke::parse("ctrl-shift-t").unwrap(), window, cx);
+                    color(ws.interface_theme().danger)
+                })
+                .unwrap();
+            let nodes = palette_nodes(cx);
+            assert!(nodes.iter().any(|node| node["value"] == "Ctrl+Shift+T is already New Tab"));
+            cx.update(|window, _| {
+                let mut caps: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|q| {
+                        q.bounds.size.height == px(crate::keycaps::HEIGHT).scale(window.scale_factor())
+                            && q.border_color == ink.opacity(0.16)
+                    })
+                    .map(|q| q.bounds)
+                    .collect();
+                caps.sort_by(|a, b| a.left().0.total_cmp(&b.left().0));
+                caps.dedup();
+                assert_eq!(caps.len(), 3);
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn float_tab_reason_has_a_line_below_its_title() {
     let item = Item::new("Float Tab", Action::Run(Command::FloatTab(None)));
     let reason = "Only single-pane tabs can be floated. The tab hasn't moved.";
