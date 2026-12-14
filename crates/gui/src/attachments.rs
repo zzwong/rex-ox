@@ -36,6 +36,9 @@ pub(crate) struct Attachments(Arc<Gate>);
 struct Gate {
     control: Control,
     leases: Mutex<Leases>,
+    // Restart checks run on the UI thread and can't wait for an attachment RPC.
+    // Undo belongs to the client even when session.destroy removed its lease.
+    undo_until: std::sync::Mutex<Option<Instant>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,7 +263,11 @@ impl Attachments {
             empty_after_exit: HashMap::new(),
             forward_holds: HashMap::new(),
         };
-        Self(Arc::new(Gate { control, leases: Mutex::new(leases) }))
+        Self(Arc::new(Gate { control, leases: Mutex::new(leases), undo_until: Default::default() }))
+    }
+
+    pub(crate) fn has_undo_hold(&self) -> bool {
+        self.0.undo_until.lock().unwrap().is_some_and(|until| until > Instant::now())
     }
 
     fn current(&self, connection: u64) -> bool {
@@ -300,6 +307,8 @@ impl Attachments {
             for (session, deadline) in &leases.deadlines {
                 self.schedule(connection, session, *deadline);
             }
+        } else {
+            *self.0.undo_until.lock().unwrap() = None;
         }
         Ok(self.transaction(leases))
     }
@@ -467,7 +476,7 @@ impl Transaction<'_> {
             if view.is_ok() {
                 self.leases.deadlines.entry(session.to_owned()).or_insert_with(Instant::now);
             } else if view.as_ref().is_err_and(|e| control::rpc_error_code(e).is_none()) {
-                self.keep(session, HOLD_FOR);
+                self.keep_until(session, Instant::now() + HOLD_FOR);
             }
         }
         view
@@ -486,6 +495,11 @@ impl Transaction<'_> {
         lease: Duration,
         result: anyhow::Result<Value>,
     ) -> anyhow::Result<Value> {
+        let deadline = Instant::now() + lease;
+        if result.is_ok() || result.as_ref().is_err_and(control::is_outcome_unknown) {
+            let mut until = self.gate.0.undo_until.lock().unwrap();
+            *until = (*until).max(Some(deadline));
+        }
         match &result {
             Err(e) if control::rpc_error_code(e).is_some() => self.release_idle(session).await,
             Ok(_) if method == "session.destroy" => {
@@ -495,13 +509,12 @@ impl Transaction<'_> {
                     self.leases.deadlines.remove(session);
                 }
             }
-            _ => self.keep(session, lease),
+            _ => self.keep_until(session, deadline),
         }
         result
     }
 
-    fn keep(&mut self, session: &str, lease: Duration) {
-        let deadline = Instant::now() + lease;
+    fn keep_until(&mut self, session: &str, deadline: Instant) {
         if self.leases.extend_hold(session, deadline) {
             self.gate.schedule(self.socket.connection, session, deadline);
         }
@@ -512,6 +525,7 @@ impl Transaction<'_> {
     }
 
     pub(crate) async fn clear_history(&mut self) {
+        *self.gate.0.undo_until.lock().unwrap() = None;
         let now = Instant::now();
         let sessions: Vec<_> = self.leases.deadlines.keys().cloned().collect();
         for session in sessions {

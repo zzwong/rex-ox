@@ -44,7 +44,7 @@ development before that launch.
 - The **Command Palette** shows command icons and shortcut labels in a wider card. The palette, session switcher, tab menu and activity panel open and close sooner and follow your animation preference.
 - `rex-gui` loads a saved theme faster when you have many theme files.
 - Both clients split large pastes into server requests faster.
-- **Restart Rex Ox** tries to reopen each workspace on its original host and session when both versions support workspace restore, even with **Reopen the last session on launch** off.
+- **Restart Rex Ox** waits for the **Undo Close** period to end. It tries to reopen each workspace on its original host and session when both versions support workspace restore, even with **Reopen the last session on launch** off.
 - **About Rex Ox** asks you to close other desktop processes using the same one-line install before you restart. You can leave `rex-tui` running.
 - The tarball installer starts fewer shell processes when it checks directory permissions.
 - Rex Ox copies using the same profile can share update checks. A saved request postpones the next automatic check by at least four hours with background downloads on, or a day with them off. A GitHub rate limit can extend that wait. **Check for updates** in **About Rex Ox** honors saved retry deadlines when Rex Ox can lock and read the profile. In that case, it can also reuse a successful answer less than five minutes old unless a later saved request failed. Reusing an answer does not restart the five-minute offer.

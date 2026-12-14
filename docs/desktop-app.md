@@ -339,6 +339,12 @@ before asking for the same session. If Rex Ox cannot confirm the original
 host identity or the host is paused, the window offers only **Change Host**. Rex Ox does not start a replacement
 session or run your startup command again.
 
+Restarting would clear **Undo Close** history. After you close a pane, tab
+or session, Rex Ox waits for the undo period to end before it restarts.
+This usually takes a minute, or up to ten minutes with **Longer undo**.
+For **Relaunch when Idle** and **Install updates automatically**, the
+ten-second wait starts on its own once all restart conditions are met.
+
 If **Restart Rex Ox** is unavailable, the line under it says why. Wait for
 transfers and pane or tab moves to finish. This includes **Float Tab**
 and a transfer's first cleanup attempt. Let host or session changes finish. Stop local port

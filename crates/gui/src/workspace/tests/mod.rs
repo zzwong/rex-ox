@@ -122,6 +122,103 @@ fn restart_waits_for_ordered_paste_and_every_addressed_write_reply() {
 }
 
 #[::core::prelude::v1::test]
+fn restart_waits_for_queued_close_but_not_a_refusal() {
+    use super::creation_tests::{answer, request};
+    use crate::updates::restart;
+
+    let mut app = gpui_kit::TestAppContext::single();
+    app.update(|cx| restart::Restart::default().install(true, cx));
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let window = app.add_window(|w, cx| test_workspace_root_at(rt.handle(), "/lab/server.sock", w, cx));
+    let (rt, mut peer) = window
+        .update(&mut app, |ws, _, _| {
+            let peer = install_ordered_test_terminal_peer(ws);
+            ws.queue_undoable_close(
+                ws.accepted_epoch(),
+                "block.close",
+                json!({"session_id":"fixture", "block_id":"b1"}),
+            );
+            peer
+        })
+        .unwrap();
+    let blocked = || app.update(restart::blocked).is_some_and(|reason| reason.reason().contains("Undo Close"));
+    assert!(blocked());
+    rt.block_on(async {
+        let attach = request(&mut peer).await;
+        assert_eq!(attach["method"], "session.attach");
+        assert!(blocked());
+        answer(&mut peer, &attach, json!({"error":{"code":"not_found","message":"gone"}})).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while blocked() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    });
+    assert_eq!(app.update(restart::blocked), None);
+}
+
+#[::core::prelude::v1::test]
+fn restart_waits_for_boolean_undo_at_r31() {
+    check_undo_blocker(31, "session.close_window", 60);
+}
+
+#[::core::prelude::v1::test]
+fn restart_waits_for_timed_pane_undo_at_r33() {
+    check_undo_blocker(33, "block.close", 600);
+}
+
+#[::core::prelude::v1::test]
+fn restart_waits_for_session_undo_without_a_direct_attachment() {
+    check_undo_blocker(41, "session.destroy", 600);
+}
+
+fn check_undo_blocker(revision: u64, method: &str, seconds: u64) {
+    use crate::updates::{idle, restart};
+    use rex_core::session::close::UndoHold;
+
+    let mut app = gpui_kit::TestAppContext::single();
+    app.update(|cx| {
+        restart::Restart::default().install(true, cx);
+        idle::install(cx);
+    });
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let window = app.add_window(|w, cx| test_workspace_root_at(rt.handle(), "/lab/server.sock", w, cx));
+    gpui_kit::VisualTestContext::from_window(window.into(), &app).deactivate_window();
+    app.simulate_window_visibility_change(window.into(), gpui_kit::WindowVisibility::Hidden);
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (control, _peer) =
+            tokio::join!(Control::connect(&endpoint), accept_test_peer_with_revision(&listener, false, revision));
+        let (ctl, _events) = control.unwrap();
+        let connection = ctl.connection();
+        let attachments = Attachments::new(ctl.clone(), connection, "fixture".into());
+        window
+            .update(&mut app, |ws, _, _| {
+                install_test_terminal_control(ws, ctl, rt.handle().clone(), |error| panic!("{error}"));
+                ws.attachments = Some(attachments.clone());
+            })
+            .unwrap();
+        let blocker = || app.update(|cx| idle::blocker("Wayland", cx));
+        assert_eq!(blocker(), None);
+        tokio::time::pause();
+        let session = if method == "session.destroy" { "other" } else { "fixture" };
+        let mut tx = attachments.begin(connection).await.unwrap();
+        let payload = tx.socket.undoable_with_hold(json!({"session_id":session}), UndoHold::Extended).unwrap();
+        let hold = crate::attachments::close_lease(&payload);
+        tx.finish_close(method, session, hold, Ok(json!({}))).await.unwrap();
+        drop(tx);
+        assert!(blocker().is_some_and(|reason| reason.contains("Undo Close")));
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        assert!(blocker().is_some(), "keep the attachment expiry margin");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(blocker(), None);
+    });
+}
+
+#[::core::prelude::v1::test]
 fn queued_chunks_join_per_block_in_order() {
     use super::terminal_streams::InstallId;
 

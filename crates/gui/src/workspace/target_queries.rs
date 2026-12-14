@@ -63,6 +63,12 @@ impl Workspace {
         {
             return Err(Blocked::Input);
         }
+        // The worker records the hold before clearing the pending close.
+        if self.ordered_tx.as_ref().is_some_and(|q| q.close_pending())
+            || self.attachments.as_ref().is_some_and(|a| a.has_undo_hold())
+        {
+            return Err(Blocked::UndoClose);
+        }
         if self.switches.host.is_some()
             || self.switches.deferred_reopen.is_some()
             || self.switches.pause_fallback.is_some()
