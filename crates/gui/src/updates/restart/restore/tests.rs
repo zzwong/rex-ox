@@ -43,11 +43,12 @@ with socket.socket(fileno=1) as channel:
     let payload = Protocol::Workspaces.payload(&Snapshot { version: 1, windows: vec![first, second] }).unwrap();
     let (socket, supervisor) = UnixStream::pair().unwrap();
     let restart = Restart::default();
-    restart.0.replace(Some(Gate { socket, request: request.message(&payload).unwrap() }));
+    let reservation = Presence::enter(&request.data, None).unwrap().reserve(&request.data).unwrap();
+    restart.0.replace(Some(Gate { reservation, socket, request: request.message(&payload).unwrap() }));
     restart.finish();
-    let (request, bytes) = Request::read(supervisor).unwrap().unwrap();
+    let handoff = handoff::receive(supervisor).unwrap().unwrap();
     let mut child = None;
-    let outcome = launch(&request, &bytes, None, &mut child);
+    let outcome = launch(&handoff.request, &handoff.snapshot, None, &handoff.reservation.unwrap(), &mut child);
     let status = child.unwrap().wait().unwrap();
     assert!(status.success() && matches!(outcome, Ok(Restarted::Ready)));
 }

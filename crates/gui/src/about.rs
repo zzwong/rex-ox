@@ -15,7 +15,7 @@ use crate::{
     links, scrollbars,
     settings_window::kit::{self, ButtonStyle},
     theme::{Theme, color},
-    updates::{self, RunningCopy, restart::Blocked, writer::Writer},
+    updates::{self, RunningCopy, presence::Presence, restart::Blocked, writer::Writer},
     workspace::{EditorThemePreview, write_explicit_clipboard},
 };
 
@@ -96,6 +96,7 @@ pub struct AboutWindow {
     confirm_restart: bool,
     restart_probe: Option<Task<()>>,
     restart_watch: Option<Task<()>>,
+    restart_peer: Option<Blocked>,
     /// Start a check once the install is known. The update notice's
     /// **Install update…** opens About to do this.
     check_requested: bool,
@@ -188,6 +189,7 @@ impl AboutWindow {
             confirm_restart: false,
             restart_probe: None,
             restart_watch: None,
+            restart_peer: None,
             check_requested: false,
         }
     }
@@ -351,6 +353,7 @@ impl AboutWindow {
     fn restart_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let InstallGuidance::Ready(copy) = &self.install else { return };
         if self.confirm_restart
+            || self.restart_peer.is_some()
             || self.restart_probe.is_some()
             || self.busy(cx)
             || self.refresh_required
@@ -372,6 +375,7 @@ impl AboutWindow {
     fn restart_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let InstallGuidance::Ready(copy) = &self.install else { return };
         if !self.confirm_restart
+            || self.restart_peer.is_some()
             || self.busy(cx)
             || self.refresh_required
             || !copy.needs_restart()
@@ -382,23 +386,30 @@ impl AboutWindow {
         let Some(tarball) = copy.tarball().cloned() else { return };
         self.confirm_restart = false;
         self.focus.focus(window, cx);
+        let presence = cx.try_global::<Presence>().cloned().unwrap_or_default();
         let probe = cx.background_executor().spawn(async move {
             let protocol = updates::restart::Protocol::probe(&tarball);
-            (tarball, protocol)
+            let reservation = presence.reserve(&tarball.data);
+            (tarball, protocol, reservation)
         });
         self.restart_probe = Some(cx.spawn_in(window, async move |this, cx| {
-            let (tarball, protocol) = probe.await;
+            let (tarball, protocol, reservation) = probe.await;
             let _ = this.update_in(cx, |about, _, cx| {
                 about.restart_probe = None;
                 if about.busy(cx) || about.refresh_required {
                     return;
                 }
-                let result = protocol
-                    .ok_or("Could not check the installed version. Close and reopen Rex Ox.")
-                    .and_then(|protocol| updates::restart::start(&tarball, protocol, cx));
-                if let Err(message) = result {
-                    about.mutation_message = message.into();
-                    about.failed = true;
+                match reservation {
+                    Err(blocker) => about.restart_peer = Some(blocker),
+                    Ok(reservation) => {
+                        let result = protocol
+                            .ok_or("Could not check the installed version. Close and reopen Rex Ox.")
+                            .and_then(|protocol| updates::restart::start(&tarball, protocol, reservation, cx));
+                        if let Err(message) = result {
+                            about.mutation_message = message.into();
+                            about.failed = true;
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -567,7 +578,7 @@ impl AboutWindow {
             busy,
             installing: job.is_some_and(|job| job.installing()),
             restart,
-            blocked: restart.then(|| updates::restart::blocked(cx)).flatten(),
+            blocked: restart.then(|| updates::restart::blocked(cx).or(self.restart_peer)).flatten(),
             previous: copy.can_roll_back() && !self.refresh_required,
             check: copy.can_install() && !busy && !self.refresh_required,
             checking: self.check.is_some(),
@@ -579,14 +590,17 @@ impl AboutWindow {
     fn render_updates(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let controls = self.controls(cx);
         if controls.restart && self.restart_watch.is_none() {
-            // A transfer or a host switch in another window can finish without invalidating About.
+            // A peer can exit or a transfer can finish without invalidating About.
+            let presence = cx.try_global::<Presence>().cloned();
             let mut previous = (controls.blocked, cx.windows().len());
             self.restart_watch = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let presence = presence.clone();
+                    let peer = cx.background_executor().spawn(async move { presence.and_then(|p| p.blocker()) }).await;
                     if this
-                        .update(cx, |_, cx| {
-                            let next = (updates::restart::blocked(cx), cx.windows().len());
+                        .update(cx, |about, cx| {
+                            about.restart_peer = peer;
+                            let next = (updates::restart::blocked(cx).or(peer), cx.windows().len());
                             if next != previous {
                                 previous = next;
                                 cx.notify();
@@ -596,10 +610,12 @@ impl AboutWindow {
                     {
                         break;
                     }
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
                 }
             }));
         } else if !controls.restart {
             self.restart_watch = None;
+            self.restart_peer = None;
         }
         let mut rows = vec![self.render_status(&controls, theme, cx)];
         rows.extend(self.render_command(&controls, theme));
@@ -645,7 +661,8 @@ impl AboutWindow {
                     cx.listener(|about, _, window, cx| about.restart_rex(window, cx)),
                 )
                 .map_element(|d| {
-                    d.debug_selector(|| "about-restart".into())
+                    crate::bounds::watching(d, "about-restart")
+                        .debug_selector(|| "about-restart".into())
                         .track_focus(&self.update_focus.clone().tab_stop(enabled))
                         .focus_visible(move |d| d.border_color(focus_ring))
                         .when_some(reason, |d, reason| d.aria_description(reason))
@@ -791,7 +808,8 @@ impl AboutWindow {
                     cx.listener(|about, _, window, cx| about.restart_now(window, cx)),
                 )
                 .map_element(|d| {
-                    d.debug_selector(|| "about-restart-confirm".into())
+                    crate::bounds::watching(d, "about-restart-confirm")
+                        .debug_selector(|| "about-restart-confirm".into())
                         .track_focus(&self.restart_confirm_focus.clone().tab_stop(enabled))
                         .focus_visible(move |d| d.border_color(focus_ring))
                 }),
@@ -989,7 +1007,7 @@ impl Status {
 /// Why the restart button is disabled, short enough to sit under it. The
 /// whole reason is its tooltip.
 fn blocked_line(blocked: Blocked, theme: &Theme) -> AnyElement {
-    div()
+    crate::bounds::watching(div(), "about-restart-blocked")
         .id("about-restart-blocked")
         .debug_selector(|| "about-restart-blocked".into())
         .text_size(px(11.0))
@@ -1152,7 +1170,7 @@ impl Render for AboutWindow {
                     .child(scrollbars::vertical(&self.scroll, &theme)),
             );
 
-        window_frame(content, &theme, decorations, insets, window)
+        window_frame(crate::bounds::frames(content), &theme, decorations, insets, window)
     }
 }
 
@@ -2137,6 +2155,40 @@ mod tests {
         other.update(&mut app, |ws, _, cx| ws.test_hold_transfer_close(cx)).unwrap();
         assert!(drawn(&mut app, handle, "about-restart-blocked"));
         assert_eq!(app.update(updates::restart::blocked), Some(Blocked::Transfers));
+    }
+
+    #[::core::prelude::v1::test]
+    fn restart_tracks_a_peer_while_about_stays_open_without_another_job() {
+        let mut app = TestAppContext::single();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _workspace = attached_workspace(&mut app, &rt);
+        let dir = tempfile::tempdir().unwrap();
+        app.update(|cx| {
+            cx.set_global(Presence::enter(dir.path(), None).unwrap());
+            updates::restart::Restart::default().install(true, cx);
+        });
+        let handle = about_with(&mut app, updates::fixture_tarball(false, false));
+        assert!(!drawn(&mut app, handle, "about-restart-blocked"));
+        let peer = Presence::enter(dir.path(), None).unwrap();
+        app.background_executor.advance_clock(Duration::from_millis(550));
+        assert!(drawn(&mut app, handle, "about-restart-blocked"));
+        handle
+            .update(&mut app, |about, window, cx| {
+                assert_eq!(about.controls(cx).blocked, Some(Blocked::Peer));
+                about.restart_rex(window, cx);
+                assert!(!about.confirm_restart);
+            })
+            .unwrap();
+        drop(peer);
+        app.background_executor.advance_clock(Duration::from_millis(550));
+        assert!(!drawn(&mut app, handle, "about-restart-blocked"));
+        handle
+            .update(&mut app, |about, _, cx| {
+                let writer = about.writer.read(cx);
+                assert!(writer.running().is_none() && writer.finished().is_none());
+                assert!(about.restart_probe.is_none());
+            })
+            .unwrap();
     }
 
     #[::core::prelude::v1::test]

@@ -250,11 +250,16 @@ fn restart_waits_for_insert_and_drop_uploads_started_after_the_preview() {
         assert_eq!(insert["method"], UPLOAD);
         assert_eq!(app.update(restart::blocked), Some(Blocked::Transfers));
         // The capability reply can arrive after an upload has replaced the chooser.
-        let copy = crate::updates::fixture_tarball(false, false);
+        let mut tarball = crate::updates::fixture_tarball(false, false).tarball().unwrap().clone();
+        let data = tempfile::tempdir().unwrap();
+        tarball.data = data.path().to_owned();
+        let presence = crate::updates::presence::Presence::enter(&tarball.data, None).unwrap();
+        let reservation = presence.reserve(&tarball.data).unwrap();
         assert_eq!(
-            app.update(|cx| restart::start(copy.tarball().unwrap(), Protocol::Workspaces, cx)),
+            app.update(|cx| restart::start(&tarball, Protocol::Workspaces, reservation, cx)),
             Err(Blocked::Transfers.reason())
         );
+        assert_eq!(presence.blocker(), None);
         fixture.drop_paths(app, std::slice::from_ref(&fixture.file));
         let dropped = fixture.request(app);
         assert_eq!(dropped["method"], UPLOAD);

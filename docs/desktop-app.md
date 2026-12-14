@@ -230,6 +230,17 @@ views and other windows such as **Settings**. Keep at least one workspace
 open on **This Computer** or a saved host. If you launched with arguments
 or a server override, close and reopen the app yourself.
 
+If **About Rex Ox** asks you to close another Rex Ox process, check for
+standalone **Settings** or a separate desktop app using the same install,
+even on another display or with another profile. Close that process
+yourself. The restart button becomes available once the other process exits
+and the other checks pass. You can leave other installs and `rex-tui` open.
+
+A launch during restart waits up to 30 seconds. If the selected version
+changed while it waited, open Rex Ox again from your launcher. Older
+versions do not register, so close them before restarting even if the
+button is available.
+
 Rex Ox can reopen up to 32 workspaces. An older version without this
 feature requires a single workspace and uses its normal launch behavior.
 The desktop controls placement and focus. Local selections and scroll

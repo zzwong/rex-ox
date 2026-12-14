@@ -300,6 +300,17 @@ AArch64 archive names without running foreign binaries.
 This checks SHA-256 integrity, not signatures. The X11 run checks a fresh
 launch, not desktop restart handoff.
 
+To check the restart handoff separately, use the same isolated feed and
+install on managed X11 and native Wayland. Start the first desktop with
+`--bare` and attach `rex-tui` to its session. Open `rex-gui --settings`
+from the same install in the lab environment. After the update, check that
+**About Rex Ox** explains why **Restart Rex Ox** is unavailable. Close the
+standalone **Settings** window and wait for the button to become available
+without reopening About. Choose **Restart now** and launch the public
+`rex-gui` link again without arguments during the handoff. Check for one
+replacement workspace on the selected release and the same terminal client
+attachment.
+
 ### Check an offline tarball switch
 
 To exercise the installer without a display, server or client builds, set

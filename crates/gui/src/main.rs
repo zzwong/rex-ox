@@ -206,6 +206,10 @@ fn main() -> Result<ExitCode> {
             Parsed::Run(cli) => cli,
         };
 
+    let (targets, inherited) = restore.then(updates::restart::child_targets).transpose()?.unzip();
+    // Register before activation, including launches that never publish a workspace.
+    let presence = updates::presence::Presence::register(inherited.flatten())?;
+
     if std::env::var_os("REX_GUI_PROGRAM_GALLERY").is_some_and(|value| value == "1") {
         // SAFETY: No threads have started, so the platform can take WAYLAND_SOCKET.
         let platform = unsafe { gpui_linux::current_platform_with_startup_token(false, activation_token) };
@@ -230,8 +234,6 @@ fn main() -> Result<ExitCode> {
     } else {
         None
     };
-
-    let targets = restore.then(updates::restart::child_targets).transpose()?;
 
     if let Some(path) = settings::Settings::settings_path()
         && let Err(err) = settings::Settings::migrate_script_questions(&path)
@@ -282,9 +284,11 @@ fn main() -> Result<ExitCode> {
     let launch_exit_code = exit_code.clone();
     let restart = updates::restart::Restart::default();
     let in_app_restart = restart.clone();
+    let in_app_presence = presence.clone();
     application.with_assets(icons::AppIcons).run(move |cx| {
         gpui_kit::init(cx);
         scrollbars::install(cx);
+        cx.set_global(in_app_presence);
         in_app_restart.install(repeatable, cx);
         desktop_theme.install(cx);
         desktop_a11y::install(&handle, cx);

@@ -21,7 +21,8 @@ pub(super) fn install(dir: &Path, script: &str) -> Request {
 fn launched(dir: &Path, script: &str) -> anyhow::Result<Restarted> {
     let request = install(dir, script);
     let mut update = None;
-    let result = launch(&request, &[], None, &mut update);
+    let reservation = Presence::enter(&request.data, None).unwrap().reserve(&request.data).unwrap().handoff().unwrap();
+    let result = launch(&request, &[], None, &reservation, &mut update);
     if let Some(mut child) = update {
         let _ = child.wait();
     }
@@ -42,11 +43,46 @@ fn a_restart_opens_the_selected_release_through_the_public_launcher() {
 }
 
 #[::core::prelude::v1::test]
+fn reservation_survives_both_handoffs_and_stops_at_unrelated_exec() {
+    use rustix::fs::{FlockOperation, flock};
+    let dir = tempfile::tempdir().unwrap();
+    let request = install(dir.path(), "");
+    let bytes = request.message(&[]).unwrap();
+    let predecessor = Presence::enter(&request.data, None).unwrap();
+    let mut file = predecessor.reserve(&request.data).unwrap().handoff().unwrap();
+    drop(predecessor);
+    let lock = File::open(request.data.join(".rex-ox-update-v1/presence.lock")).unwrap();
+    let shared = || flock(&lock, FlockOperation::NonBlockingLockShared);
+    for _ in 0..2 {
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        handoff::send(&mut sender, &bytes, &file).unwrap();
+        drop(sender);
+        drop(file);
+        assert_eq!(shared(), Err(rustix::io::Errno::WOULDBLOCK));
+        file = handoff::receive(receiver).unwrap().unwrap().reservation.unwrap();
+        assert!(rustix::io::fcntl_getfd(&file).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
+    }
+    let successor = Presence::enter(&request.data, Some(&file)).unwrap();
+    drop(file);
+    assert_eq!(shared(), Err(rustix::io::Errno::WOULDBLOCK));
+    successor.ready();
+    shared().unwrap();
+    let exclusive = || flock(&lock, FlockOperation::NonBlockingLockExclusive);
+    assert!(exclusive().is_err());
+    let mut other = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+    drop(successor);
+    let result = exclusive();
+    other.kill().unwrap();
+    other.wait().unwrap();
+    result.unwrap();
+}
+
+#[::core::prelude::v1::test]
 fn a_restart_refuses_roots_that_no_longer_name_the_install() {
     let dir = tempfile::tempdir().unwrap();
     let mut request = install(dir.path(), "#!/bin/sh\n: > \"$(dirname \"$(readlink -f \"$0\")\")/opened\"\n");
     request.bin = dir.path().join("elsewhere");
-    assert!(launch(&request, &[], None, &mut None).is_err());
+    assert!(launch(&request, &[], None, &tempfile::tempfile().unwrap(), &mut None).is_err());
     assert!(!dir.path().join("data/.rex-ox-installer-v1/release.a1B2c3D4/bin/opened").exists());
 }
 

@@ -714,6 +714,12 @@ user's cache. Before sending permission it saves the proposal in
 `.rex-ox-update-v1/transaction.json` beside the release store. Neither
 record authorizes a retry.
 
+Desktop processes share `entry.lock` and `presence.lock` in the same
+private directory to coordinate **Restart Rex Ox**. The files can remain
+after uninstall. Only an open descriptor can hold a lock. Do not remove
+these files while a client is running. The installer still takes its own
+locks before changing the install.
+
 `--inspect-tarball BASE` checks `current`, `.previous`, payload hashes and
 both client versions under the installer locks. It reports the selected
 and saved releases on descriptor 4. After an interruption, compare this

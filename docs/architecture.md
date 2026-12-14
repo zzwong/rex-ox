@@ -146,6 +146,20 @@ before launching its public entry point. The selected GUI advertises
 `workspace-restore-v1` in `--version`. Without it, only the single-window
 launch protocol is available.
 
+Each desktop process from a one-line install registers before desktop
+activation or window creation. It holds a shared
+[presence lock](../crates/gui/src/updates/presence.rs) beside the release
+store, independent of the display and profile. A short entry lock covers
+registration and lock conversion. Only a sole holder can reserve restart.
+The supervisor and the new desktop receive the same open file description
+on the restart sockets. The new desktop returns to shared access when its
+workspaces are ready. Other launches check the selection after entry.
+Only the installer can switch releases under its own locks.
+
+Older desktops do not register. Rex Ox also checks for running desktop
+executables from the same store, but cannot exclude a late launch by an
+older version.
+
 The [handoff](../crates/gui/src/updates/restart/restore.rs) carries up to
 32 destinations in activation order, within 64 KiB. It uses private
 sockets, separate from the saved last session. Each destination holds a

@@ -8,6 +8,7 @@ mod install;
 mod latest;
 mod listing;
 pub(crate) mod notice;
+pub(crate) mod presence;
 pub(crate) mod restart;
 pub(crate) mod runner;
 mod transaction;
