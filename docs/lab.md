@@ -853,14 +853,14 @@ X11 case uses GJS and GTK 4 to own a synthetic clipboard selection on Xvfb.
 ```sh
 cargo build --locked -p rex-gui -p rex-tui --features rex-gui/terminal-bench
 cargo build --locked -p rex-tui --example lab_grid
-tools/lab/ownership_tui.py mixed-x24 --gui target/debug/rex-gui --tui target/debug/rex-tui \
-    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24 --backend x11
+tools/lab/ownership_tui.py mixed-x31 --gui target/debug/rex-gui --tui target/debug/rex-tui \
+    --rex "$REX_FIXTURES/1.0.1/rex" --revision 31 --backend x11
 ```
 
-Use a fresh lab name for each run. Repeat with `--backend gnome` and use
-the snapshot.2819 lab binary for r20, r25 and r27. `--grid-bin` selects a
-different copy of `lab_grid` when it sits outside the TUI binary's `examples`
-directory.
+Use a fresh lab name for each run. Repeat with `--backend gnome` for Wayland.
+For the timed close argument, use the 1.0.2-snapshot.3133 lab binary with
+`--revision 41`. Use `--grid-bin` to select a copy of `lab_grid` outside the
+TUI binary's `examples` directory.
 
 Pass `--case hidden-tab` to check each frontend against a peer that owns
 panes in two tabs. The peer can still resize the hidden PTY after attach.
@@ -875,8 +875,13 @@ from the fixture programs. Each checkpoint matches direct attachments,
 owners, active tab and focus, GUI paint markers and fresh markers in the
 current TUI grid. The paste check holds the TUI's focus notification while
 the GUI and TUI paste into different panes. The fixtures count deliveries
-and reject extra input. The GUI closes and restores a pane while the TUI
-is attached. Both exit orders leave a working pane in the surviving client.
+and reject extra input.
+
+Each client closes and restores the focused pane while both are attached.
+The TUI sends Ctrl+] then `x` to close and Ctrl+] then `U` to restore.
+The original program must paint a new marker in both clients and receive
+one paste from each. The other client then exits first. The client that
+restored the pane must still accept input.
 Each successful TUI detach restores the outer terminal modes and termios.
 The driver checks that both sessions lose their direct attachments and the
 server's client list returns to its original baseline. Allow up to a minute
@@ -885,18 +890,19 @@ and removes the lab after teardown.
 
 If the restored pane still shows its pre-close frame, the driver reports
 `stale-restored-pane` with the number of new TUI data connections. It checks
-both exit orders before returning a failure. The driver reports Undo Close
-initiated from `rex-tui` as unsupported without exercising it; this is a driver
-coverage limit, not a missing client feature.
+both exit orders before returning a failure.
 
-Observed mixed-client checks at r24 and r27 on X11 and Wayland:
+Both clients negotiated r31 on Rex Server 1.0.1 and r41 on
+1.0.2-snapshot.3133. The following checks passed on X11 and Wayland
+at both revisions.
 
 | Check | Observed on the mixed pair |
 | --- | --- |
 | The TUI joins and the GUI resizes. | The TUI owns both panes. The 64 × 20 outer grid gives each pane 64 × 9. The GUI's larger requests leave both PTY grids unchanged. |
 | The TUI resizes to 76 × 26, then switches away and back. | The two inner PTYs reach 76 × 12. The GUI gets its requested size while the TUI is away. Returning restores both panes to the TUI's size. |
 | Both clients paste while the TUI's focus notification is held. | The GUI paste reaches the newly focused pane. The TUI paste reaches the pane under its current cursor. Each fixture counts exactly one delivery to its intended pane. |
-| The GUI closes a pane and uses **Undo Close**. | The original pane and focus return. Both clients paint fresh output following **Undo Close**. |
+| The GUI closes a pane and uses **Undo Close**. | The original pane and focus return at the GUI's requested size. Both clients paint fresh output. |
+| The TUI closes a pane and uses **Undo close**. | The original pane and focus return. The TUI owns both 64 × 9 panes. Both clients paint fresh output. |
 | Either client exits first. | The remaining client paints fresh output and a new paste reaches its intended pane. |
 
 ### Check rex-tui resizing across a reconnect

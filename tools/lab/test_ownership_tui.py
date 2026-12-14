@@ -23,6 +23,9 @@ class MixedOwnershipTests(unittest.TestCase):
         tokens = [10000002, 20000002]
         self.assertTrue(screen_matches(current, (76, 9), "S", tokens, 1))
         self.assertFalse(screen_matches(current, (76, 9), "S", [10000001, 20000002], 1))
+        pre_close = screen(*lines[:7], "   RXBENCH20000001", lines[-1], cursor=[0, 5])
+        self.assertTrue(screen_matches(pre_close, (76, 9), "S", [10000002, 20000001], 1))
+        self.assertFalse(screen_matches(pre_close, (76, 9), "S", tokens, 1))
         self.assertFalse(screen_matches(current, (76, 9), "S", tokens[::-1], 1))
         self.assertFalse(screen_matches(current, (76, 9), "S", tokens, 0))
         self.assertFalse(screen_matches(current, (76, 9), "U", tokens, 1))

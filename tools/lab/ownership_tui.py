@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import wait_for
 from gnome import Gnome
-from lab import api_revision_env, backend, display_env, x11_start
+from lab import API_MAX_REVISION, API_MIN_REVISION, api_revision_env, backend, display_env, x11_start
 from ownership_audit import identity_tag, workspace_welcomes
 from ownership_fixture import Fixture, MARKERS, publish
 from ownership_gui import Actor, GuiLab, TIMEOUT, emit, fresh_lab, select_workspace, shown
@@ -221,7 +221,7 @@ class MixedHandoff:
         self.sessions, self.tabs, self.blocks, self.revisions = {}, {}, {}, {}
         self.expected_counts = dict.fromkeys(self.fixtures, (0, 0))
         self.paint_tokens = {}
-        self.restore_fresh = True
+        self.stale_restores = set()
 
     def create(self, session, pane):
         created = self.peer.call("session.create", label="lab-" + session, initial_windows=[{
@@ -302,7 +302,7 @@ class MixedHandoff:
             if result == "fresh":
                 painted.append("B")
             else:
-                self.restore_fresh = False
+                self.stale_restores.add(phase)
             if all(owner is self.b for owner in owners.values()):
                 cols, rows = self.b.size
                 # The fixture uses one pane or two equal panes stacked vertically.
@@ -452,6 +452,28 @@ new GLib.MainLoop(null, false).run();"""
         require(not self.attachments("S"), "a direct attachment survived both exits")
         return True
 
+    def close_and_restore(self, owner):
+        a, b = self.a, self.b
+        client = "gui" if owner is a else "tui"
+        if owner is a:
+            a.key("ctrl+shift+w")
+        else:
+            b.send(b"\x1dx")
+        self.checkpoint(client + "-closes-pane", "S", [a, b], {"P": owner}, "P")
+        streams = b.opened_streams()
+        if owner is a:
+            a.key("ctrl+alt+shift+t")
+        else:
+            b.send(b"\x1dU")
+        phase = client + "-restores-pane"
+        self.checkpoint(phase, "S", [a, b], {"P": owner, "Q": owner}, "Q", restored="Q")
+        if phase in self.stale_restores:
+            emit("stale-restored-pane", pane="Q", checkpoint=phase, result="fail",
+                 new_tui_data_connections=b.opened_streams() - streams)
+        a.key("ctrl+shift+v")
+        b.paste()
+        self.expect_inputs(Q=(1, 1))
+
     def run(self):
         a, b = self.a, self.b
         self.create("S", "P")
@@ -505,15 +527,7 @@ new GLib.MainLoop(null, false).run();"""
             self.overlapping_paste()
             self.checkpoint("focus-converged", "S", [a, b], pair_a, "Q")
 
-            a.key("ctrl+shift+w")
-            self.checkpoint("gui-closes-pane", "S", [a, b], {"P": a}, "P")
-            streams = b.opened_streams()
-            a.key("ctrl+alt+shift+t")
-            self.checkpoint("gui-restores-pane", "S", [a, b], pair_a, "Q", restored="Q")
-            if not self.restore_fresh:
-                emit("stale-restored-pane", pane="Q", new_tui_data_connections=b.opened_streams() - streams,
-                     result="fail")
-            emit("tui-undo-close", result="unsupported")
+            self.close_and_restore(a)
             old_b = b.identity
             b.detach()
             self.checkpoint("tui-detaches-first", "S", [a], pair_a, "Q")
@@ -525,6 +539,7 @@ new GLib.MainLoop(null, false).run();"""
             b.start(stack, self.peer, s)
             require(b.identity not in (old_b, a.identity), "TUI relaunch did not get a fresh identity")
             self.checkpoint("tui-rejoined", "S", [a, b], pair_b, "Q")
+            self.close_and_restore(b)
             a.quit()
             self.checkpoint("gui-exits-first", "S", [b], pair_b, "Q")
             b.paste()
@@ -535,7 +550,7 @@ new GLib.MainLoop(null, false).run();"""
         # Disconnected identities can remain resumable briefly after their sockets close.
         self.lab.wait(lambda: self.clients() == baseline, 70, "original control client baseline")
         emit("clean-quit", connections=len(baseline), direct=0, tty_restored=True)
-        return self.restore_fresh
+        return not self.stale_restores
 
 
 def executable(path):
@@ -550,7 +565,7 @@ def main():
     for name in ("gui", "tui", "rex"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--grid-bin", type=Path)
-    parser.add_argument("--revision", type=int, choices=(20, 24, 25, 27), required=True)
+    parser.add_argument("--revision", type=int, choices=range(API_MIN_REVISION, API_MAX_REVISION + 1), required=True)
     parser.add_argument("--backend", choices=("x11", "gnome"), required=True)
     parser.add_argument("--case", choices=("handoff", "hidden-tab", "resume"), default="handoff")
     args = parser.parse_args()
@@ -571,7 +586,7 @@ def main():
                         "resume": scenario.resume_without_ownership}
             restore_fresh = run_case[args.case]()
     emit("teardown", backend=args.backend, revision=args.revision)
-    require(restore_fresh, "TUI drew the pre-close frame after GUI Undo Close")
+    require(restore_fresh, "TUI drew the pre-close frame after Undo Close")
 
 
 if __name__ == "__main__":
