@@ -3,6 +3,7 @@
 mod check;
 mod guard;
 mod install;
+mod latest;
 mod listing;
 pub(crate) mod notice;
 pub(crate) mod restart;

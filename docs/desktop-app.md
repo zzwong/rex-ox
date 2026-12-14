@@ -157,12 +157,17 @@ Source installs and Nix do not check automatically. Rex Ox tells copies
 apart by the path of the running `rex-gui` and the installer's own records
 next to it.
 
-Rex Ox checks about 30 seconds after you open it if no check completed in
-the past day. It then checks once a day while it runs and remembers the last
-check across restarts. Each check makes one HTTPS request to
-`api.github.com` for public release metadata. The request sends no user,
-account, or machine data beyond what a normal HTTPS request exposes. The
-check does not download or install updates.
+Rex Ox checks about 30 seconds after you open it if a check is due. Copies
+using the same profile can share a check. If another copy is checking,
+Rex Ox looks for its answer again after five seconds. Each copy compares
+the release with its own version. A saved request postpones the next
+automatic check by at least 24 hours, even if you checked manually or the
+request failed while you were offline. Reusing an answer does not reset
+the interval. A GitHub rate limit can extend the wait.
+
+Rex Ox requests public release metadata over HTTPS from `api.github.com`.
+The request sends no user, account, or machine data beyond what a normal
+HTTPS request exposes. The check does not download or install updates.
 
 Automatic checks are on by default. To turn them off, go to **Settings >
 General > App Version** and turn off **Check for updates automatically**.
@@ -182,7 +187,15 @@ you. Rex Ox reads the install's bin and data directories from the
 installer's records, not from its own environment.
 
 1. Choose **Check for updates**. If a newer release is out, About shows the
-   running and offered versions and **Install update**.
+   running and offered versions and **Install update**. When Rex Ox can
+   lock and read the profile, About honors saved retry deadlines and can
+   reuse a successful answer less than five minutes old unless a later
+   saved request failed. Reusing an answer does not restart the five-minute
+   offer. About subtracts the answer's age from those five minutes. If it
+   sees a new answer while waiting, it subtracts the longer of the answer's
+   recorded age and the time spent waiting. If GitHub gives a supported
+   retry time, About says when to check again. If Rex Ox cannot save the
+   deadline, other copies and later launches cannot rely on it.
 2. Choose **Install update**. Rex Ox runs the copy of `install.sh` built
    into it with `--update` for this install. About shows "Downloading
    version", then "Installing version". The installer checks the release

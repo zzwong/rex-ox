@@ -1562,6 +1562,25 @@ mod tests {
         assert!(!drawn(&mut app, handle, "about-install-update"));
     }
 
+    #[::core::prelude::v1::test]
+    fn a_retry_deadline_says_when_to_check_again_and_keeps_the_button() {
+        let mut app = TestAppContext::single();
+        let handle = about_with(&mut app, updates::fixture_tarball(true, false));
+        let until = Instant::now() + Duration::from_secs(150);
+        handle.update(&mut app, |about, _, cx| about.set_outcome(updates::Outcome::Limited { until }, cx)).unwrap();
+        assert!(drawn(&mut app, handle, "about-check-updates"), "the user can check again later");
+        handle
+            .update(&mut app, |about, _, cx| {
+                let status = about.status(cx);
+                assert!(matches!(status.tone, Tone::Bad));
+                assert_eq!(
+                    status.line,
+                    "GitHub asked Rex Ox to wait before checking for updates again. Try again in 3 minutes."
+                );
+            })
+            .unwrap();
+    }
+
     fn about_with(app: &mut TestAppContext, copy: RunningCopy) -> WindowHandle<AboutWindow> {
         let handle = app.open_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
             let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);

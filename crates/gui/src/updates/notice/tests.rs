@@ -3,7 +3,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use tokio::{
@@ -123,7 +123,7 @@ fn no_request_if_disabled_in_memory_or_in_the_saved_file() {
         advance(app, FIRST_CHECK);
         assert_eq!(feed.requests(), 0, "the disk opt-out applies to an already enabled controller");
         assert!(app.update(|cx| card(window.into(), cx).is_none()));
-        assert!(!last_session::state_dir().unwrap().join("last-release-check").exists());
+        assert!(!last_session::state_dir().unwrap().join(crate::updates::latest::FILE).exists());
 
         write_preference(true);
         advance(app, DAY);
@@ -151,15 +151,12 @@ fn scheduling_persists_last_check_and_later_is_per_release() {
         assert_eq!(offered(app), None);
         assert!(dismissed("99.0.1"));
 
-        let stamp = last_session::state_dir().unwrap().join("last-release-check");
-        assert!(stamp.is_file());
+        let dir = last_session::state_dir().unwrap();
+        assert!(dir.join(crate::updates::latest::FILE).is_file());
         launch(app, rt, &feed, true);
         advance(app, FIRST_CHECK);
         assert_eq!(feed.requests(), 1, "a fresh controller shares the saved check time");
-        let age_check = || {
-            let old = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - DAY - Duration::from_secs(1);
-            fs::write(&stamp, old.as_millis().to_string()).unwrap();
-        };
+        let age_check = || crate::updates::latest::age(&dir, DAY + Duration::from_secs(1));
         age_check();
         advance(app, DAY);
         assert_eq!(feed.requests(), 2);
@@ -239,9 +236,7 @@ fn install_update_hands_the_release_to_about_without_dismissing_it() {
         advance(app, Duration::from_secs(60));
         assert_eq!(feed.requests(), 1, "Install update… adds no release request");
 
-        let stamp = last_session::state_dir().unwrap().join("last-release-check");
-        let old = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - DAY - Duration::from_secs(1);
-        fs::write(&stamp, old.as_millis().to_string()).unwrap();
+        crate::updates::latest::age(&last_session::state_dir().unwrap(), DAY + Duration::from_secs(1));
         advance(app, DAY);
         assert_eq!(feed.requests(), 2);
         assert_eq!(
