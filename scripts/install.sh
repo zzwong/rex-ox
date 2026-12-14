@@ -806,7 +806,11 @@ suppress_outgoing() (
     number=$(rollback_source "$source") || exit 1
     # Publish before consuming the selector. While it is still selected the
     # same version cannot be a newer update, even if the switch is interrupted.
-    mv -Tn -- "$source" "$dir/rolled-back-$number.json" || exit 1
+    marker=$dir/rolled-back-$number.json
+    # A retry can find the first attempt's marker. Different versions of mv
+    # disagree on the status of a skipped -n move, so verify the result instead.
+    mv -Tn -- "$source" "$marker" 2>/dev/null || :
+    [ "$(rollback_source "$marker")" = "$number" ] || exit 1
     printf '%s\n' "$number"
 )
 

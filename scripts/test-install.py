@@ -80,6 +80,12 @@ elif name == "mv":
     if os.environ["LATE_COLLISION"] == "store-rename" and args[-2] == str(current.parent):
         log(args)
         sys.exit("Synthetic store rename refusal")
+    # Coreutils 9.4 and 9.10 report different statuses for the same skipped move.
+    if args[:2] == ["-Tn", "--"] and Path(args[-1]).name.startswith("rolled-back-") and Path(args[-1]).exists():
+        if os.environ["LATE_COLLISION"] == "skip-error":
+            sys.exit("Synthetic mv: not replacing marker")
+        if os.environ["LATE_COLLISION"] == "skip-success":
+            sys.exit(0)
     if args[-1] == str(current):
         log(args, os.readlink(current) if current.is_symlink() else None)
         if os.environ["LATE_COLLISION"] == "switch":
@@ -832,6 +838,24 @@ class InstallTests(unittest.TestCase):
                 self.assertFalse(confirmation.exists())
                 self.assertEqual(other.read_text(), 'Lab Alpha')
                 self.assertEqual(json.loads(malformed.read_text())['version'], '09.0.3')
+
+    def test_rollback_checks_the_existing_marker_instead_of_the_move_status(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        for collision, version in [('skip-error', '9.0.2'), ('skip-success', '9.0.3')]:
+            with self.subTest(collision=collision):
+                self.set_roots(self.home / f'bin {collision}', self.home / f'data {collision}')
+                self.run_installer()
+                self.run_installer('--update', tag=NEW_TAG)
+                marker = self.data / '.rex-ox-update-v1/rolled-back-9.0.2.json'
+                marker.write_text(json.dumps(version))
+                marker.chmod(0o600)
+                inode = marker.stat().st_ino
+                result = self.run_installer('--rollback', tag=None, late_collision=collision)
+                self.assert_selected(result, TAG)
+                self.assertEqual(marker.stat().st_ino, inode)
+                self.assertEqual(json.loads(marker.read_text()), version)
+                self.assertEqual(b'Rex Ox may install it automatically again' in result.stderr, version != '9.0.2')
 
     def test_rollback_warns_when_it_cannot_prevent_automatic_reinstallation(self):
         self.publish()
