@@ -3162,6 +3162,10 @@ return it to the workspace window before comparing colours.
 
 ## Launch and residency
 
+The [portable desktop image study](lab-appimage.md) compares the
+unpacked release with AppImage extraction through the first visible
+terminal output and the first confirmed command.
+
 Run `lab.py NAME perf` to compare release clients on a new Rex server.
 Build the GUI with `terminal-bench` for the scene markers, not
 `terminal-bench-atlas`. Use a release `lab_grid` to act as the TUI's
