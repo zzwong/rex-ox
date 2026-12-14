@@ -510,6 +510,37 @@ fn paste_names_block(name: &str, loan: bool) {
 }
 
 #[::core::prelude::v1::test]
+fn copy_block_id_from_the_pane_window_terminal_menu() {
+    use crate::contextmenu::Entry;
+
+    with_presenter_test("copy_block_id_from_the_pane_window_terminal_menu", |owner, cx| {
+        let (_rt, _peer, presenter) = setup_scoped_commands(owner, cx, "pane.copy_id", true, true);
+        owner
+            .update(cx, |ws, _, cx| {
+                let token = ws.lent_pane_presenter(TARGET).unwrap();
+                ws.with_surface(SurfaceKey::Presenter(token), |ws| {
+                    ws.open_context_menu(ws.terminal_menu(TARGET), Some(TARGET.into()), Default::default(), cx);
+                    let menu = ws.surface.menu.as_mut().unwrap();
+                    let terminal = menu
+                        .entries
+                        .iter()
+                        .position(|row| matches!(row, Entry::Item(item) if item.label.as_ref() == "Terminal"))
+                        .unwrap();
+                    assert!(menu.enter_submenu(terminal));
+                    let rename = (0..menu.entries.len()).find(|&i| menu.pick(i) == Some(Command::RenamePane)).unwrap();
+                    assert_eq!(menu.pick(rename + 1), Some(Command::CopyPaneId));
+                    menu.hover(rename + 1);
+                })
+                .unwrap();
+            })
+            .unwrap();
+        press(presenter, cx, &KeyDownEvent { keystroke: Keystroke::parse("enter").unwrap(), ..binding_press() });
+        assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(TARGET));
+        assert_eq!(owner.read(cx).unwrap().toast.as_ref().unwrap().text.as_ref(), "Copied block ID");
+    });
+}
+
+#[::core::prelude::v1::test]
 fn copy_reads_only_the_presenters_selection() {
     copy_reads_selection("copy_reads_only_the_presenters_selection", false);
 }
@@ -1368,6 +1399,7 @@ fn disallowed_shortcuts(name: &str, loan: bool) {
                 cmd,
                 Command::Paste
                     | Command::Copy
+                    | Command::CopyPaneId
                     | Command::SelectAll
                     | Command::Find
                     | Command::FindNext(_)

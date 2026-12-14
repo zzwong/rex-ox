@@ -277,6 +277,12 @@ impl Workspace {
         self.surface.target.clone().or_else(|| self.focused_block())
     }
 
+    pub(super) fn copy_block_id(&mut self, block: String, cx: &mut Context<Self>) {
+        write_explicit_clipboard(block, cx);
+        self.toast("Copied block ID", false);
+        cx.notify();
+    }
+
     /// Runs `cmd` on `block` rather than on the focused pane, so a click
     /// on another pane's button needn't wait for the server to move focus.
     pub fn command_on(&mut self, block: &str, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -1160,10 +1166,7 @@ impl Workspace {
             }
             Command::CopyPaneId => {
                 let Some(block) = self.target_block() else { return };
-                write_explicit_clipboard(block, cx);
-                self.toast("Copied pane ID", false);
-                cx.notify();
-                return;
+                return self.copy_block_id(block, cx);
             }
             Command::ScrollPage(_) | Command::ScrollEdge(_) | Command::ScrollLines(_) | Command::ScrollPages(_) => {
                 let Some(block) = self.target_block() else { return };

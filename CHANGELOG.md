@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- In `rex-gui`, right-click a pane and choose **Copy Block ID** to copy its ID even when another pane has focus.
 - When opening another session takes more than a moment, `rex-gui` shows its name and a **Cancel** button. Press Escape or choose **Cancel** to keep the current session.
 - `rex-gui` and `rex-tui` ask before pasting line breaks or control characters other than tabs when the program hasn't turned on bracketed paste.
 - A **Settings** button with a gear icon, at the end of the toolbar or of the sidebar's bottom row, opens **Settings**.

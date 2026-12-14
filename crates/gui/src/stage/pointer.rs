@@ -1718,6 +1718,10 @@ impl Workspace {
     }
 }
 
+fn copy_block_id_entry(keys: &crate::keybind::Keymap) -> Entry {
+    Entry::item("Copy Block ID", Command::CopyPaneId).icon(IconName::Copy).hint(keys.hint(&Command::CopyPaneId))
+}
+
 /// The rows of a terminal pane's menu. Copy needs a selection; Float and
 /// Zoom follow the same rules as the pane's header buttons, except that a
 /// floating pane can always dock.
@@ -1753,6 +1757,7 @@ pub fn terminal_entries(
             .enabled(!floating && allow.enabled(header::HeaderBtn::Zoom)),
         Entry::Separator,
         Entry::item("Rename Pane…", Command::RenamePane).icon(IconName::Pencil),
+        copy_block_id_entry(keys),
         Entry::item(crate::workspace::resume_card::LABEL, Command::ShowProgramResume).icon(IconName::Info),
         Entry::item("Clear Terminal", Command::ClearTerminal).icon(IconName::Eraser),
         Entry::item("Close Pane", Command::ClosePane).icon(IconName::X).hint(keys.hint(&Command::ClosePane)).danger(),
@@ -1777,6 +1782,7 @@ fn pane_window_entries(selected: bool, can_dock: bool, keys: &crate::keybind::Ke
             vec![
                 row("Select All", Command::SelectAll, IconName::LassoSelect),
                 row("Rename Pane…", Command::RenamePane, IconName::Pencil),
+                copy_block_id_entry(keys),
                 row("Clear Terminal", Command::ClearTerminal, IconName::Eraser),
                 row("Reset Terminal", Command::ResetTerminal, IconName::RotateCcw),
             ],

@@ -2300,6 +2300,48 @@ fn exited_panes(ws: &mut crate::workspace::Workspace, code: Option<i64>, headers
 }
 
 #[test]
+fn copy_block_id_uses_the_right_clicked_pane() {
+    use crate::{contextmenu::Entry, settings::HeaderMode, workspace::Command};
+    use gpui_kit::{AppContext, KeyDownEvent, Keystroke, MouseButton};
+
+    crate::workspace::tests::with_test_workspace_using(
+        module_path!(),
+        "copy_block_id_uses_the_right_clicked_pane",
+        true,
+        |workspace, cx| {
+            workspace.update(cx, |ws, _, _| exited_panes(ws, None, HeaderMode::Always)).unwrap();
+            cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let at = ws.painted_bounds("b1").unwrap().center();
+                    ws.mouse_down(&press(MouseButton::Right, at, false), window, cx);
+                    assert_eq!(ws.focused_block().as_deref(), Some("b2"));
+                    let menu = ws.surface.menu.as_mut().unwrap();
+                    let rename = menu
+                        .entries
+                        .iter()
+                        .position(|row| matches!(row, Entry::Item(item) if item.label.as_ref() == "Rename Pane…"))
+                        .unwrap();
+                    let Entry::Item(row) = &menu.entries[rename + 1] else { panic!("expected Copy Block ID") };
+                    assert_eq!(row.label.as_ref(), "Copy Block ID");
+                    assert!(row.icon.is_some());
+                    assert_eq!(menu.pick(rename + 1), Some(Command::CopyPaneId));
+                    menu.hover(rename + 1);
+                    let enter = KeyDownEvent {
+                        keystroke: Keystroke::parse("enter").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    assert!(ws.context_menu_key(&enter, window, cx));
+                    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("b1"));
+                    assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Copied block ID");
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[test]
 fn pressing_the_exit_note_focuses_its_pane_and_does_nothing_else() {
     use crate::workspace::tests::install_test_terminal_peer;
     use futures::StreamExt;
