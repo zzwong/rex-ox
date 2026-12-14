@@ -38,6 +38,34 @@ fn a_live_session_switch_neither_sends_nor_holds_input_for_an_uncertain_destinat
 }
 
 #[::core::prelude::v1::test]
+fn composition_from_a_pending_switch_cannot_commit_after_cancel_or_landing() {
+    use gpui_kit::EntityInputHandler;
+
+    let name = "composition_from_a_pending_switch_cannot_commit_after_cancel_or_landing";
+    workspace_case(name, |ws, window, cx, rt, _, mut peer, _, _| {
+        ws.switch_to("destination".into());
+        let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(attach["method"], "session.attach");
+        ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
+        assert!(ws.surface.marked_text.is_some());
+        assert!(ws.escape_session_switch(cx));
+        assert!(ws.surface.marked_text.is_none());
+        ws.replace_text_in_range(None, "é", window, cx);
+        assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+
+        ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
+        ws.replace_and_mark_text_in_range(None, "", None, window, cx);
+        ws.reset_surface_for_switch(true);
+        assert!(ws.surface.marked_text.is_none());
+        ws.replace_text_in_range(None, "é", window, cx);
+        assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+        ws.replace_text_in_range(None, "x", window, cx);
+        let key = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(key["payload"]["key"]["text"], "x");
+    });
+}
+
+#[::core::prelude::v1::test]
 fn background_creation_keeps_the_shown_terminal_writable() {
     workspace_case("background_creation_keeps_the_shown_terminal_writable", |ws, _, cx, rt, _, mut peer, _, _| {
         ws.spawn_session_switch(None, |_| std::future::pending());

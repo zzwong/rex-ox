@@ -137,6 +137,9 @@ impl Workspace {
     }
 
     pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>) {
+        if self.session_input_paused() {
+            self.retire_session_composition();
+        }
         if let Some(error) = error {
             self.toast(error, true);
         }

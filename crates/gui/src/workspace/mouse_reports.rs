@@ -82,7 +82,7 @@ impl Workspace {
     }
 
     pub(crate) fn press_terminal_mouse(&mut self, block: &str, bytes: Vec<u8>, unshifted: bool) -> Option<ReportPress> {
-        if bytes.is_empty() {
+        if bytes.is_empty() || self.session_input_paused() {
             return None;
         }
         let target = if self.main_stage_requires_address() {

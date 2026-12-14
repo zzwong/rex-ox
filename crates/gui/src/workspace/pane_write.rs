@@ -210,6 +210,9 @@ impl Workspace {
     }
 
     pub(crate) fn pointer_write_target<'a>(&self, block: &'a str) -> Option<PointerWriteTarget<'a>> {
+        if self.session_input_paused() {
+            return None;
+        }
         if !self.main_stage_requires_address() {
             return Some(PointerWriteTarget::Ordinary(block));
         }
