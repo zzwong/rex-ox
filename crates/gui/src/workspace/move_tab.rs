@@ -5,30 +5,44 @@ use anyhow::{Result, ensure};
 use rex_core::session::create::{
     CreateAction, CreateSession, MalformedCreateReply, is_create_unconfirmed, unconfirmed_create_method,
 };
+use std::rc::Rc;
+
+// A move can outlive its source window, but only its own app needs to wait for it.
+#[derive(Default)]
+struct PendingMoves(Rc<()>);
+impl Global for PendingMoves {}
 
 // Settings can prune SSH tunnels from a temporary runtime even with no workspace open.
-static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static PENDING_SSH: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-struct PendingWindow(String);
+struct PendingWindow {
+    _claim: Rc<()>,
+    ssh: Option<String>,
+}
 
 impl PendingWindow {
-    fn on(server: &str) -> Self {
-        PENDING.lock().unwrap().push(server.to_owned());
-        Self(server.to_owned())
+    fn on(server: &str, cx: &mut App) -> Self {
+        let server = server.trim();
+        let ssh = server.starts_with("ssh://").then(|| {
+            PENDING_SSH.lock().unwrap().push(server.to_owned());
+            server.to_owned()
+        });
+        Self { _claim: cx.default_global::<PendingMoves>().0.clone(), ssh }
     }
 }
 
 impl Drop for PendingWindow {
     fn drop(&mut self) {
-        let mut pending = PENDING.lock().unwrap();
-        if let Some(index) = pending.iter().position(|address| address == &self.0) {
+        let Some(server) = &self.ssh else { return };
+        let mut pending = PENDING_SSH.lock().unwrap();
+        if let Some(index) = pending.iter().position(|address| address == server) {
             pending.swap_remove(index);
         }
     }
 }
 
-pub(crate) fn move_pending() -> bool {
-    !PENDING.lock().unwrap().is_empty()
+pub(crate) fn move_pending(cx: &App) -> bool {
+    cx.try_global::<PendingMoves>().is_some_and(|moves| Rc::strong_count(&moves.0) > 1)
 }
 
 #[cfg(test)]
@@ -37,25 +51,30 @@ fn restart_waits_for_a_pending_move_even_after_its_source_closes() {
     use crate::updates::restart::{Blocked, Restart, blocked};
     let app = gpui_kit::TestAppContext::single();
     app.update(|cx| Restart::default().install(true, cx));
-    let pending = PendingWindow::on("/lab/rex.sock");
+    let other = gpui_kit::TestAppContext::single();
+    other.update(|cx| Restart::default().install(true, cx));
+    let pending = app.update(|cx| PendingWindow::on("/lab/rex.sock", cx));
     assert_eq!(app.update(blocked), Some(Blocked::Transfers));
+    assert_eq!(other.update(blocked), Some(Blocked::Empty));
+    assert!(!app.update(|cx| last_window_quits(cx)));
+    assert!(other.update(|cx| last_window_quits(cx)));
     drop(pending);
     assert_eq!(app.update(blocked), Some(Blocked::Empty));
 }
 
 pub(crate) fn quit_if_idle(cx: &mut App) {
-    if cx.windows().is_empty() && PENDING.lock().unwrap().is_empty() {
+    if cx.windows().is_empty() && !move_pending(cx) {
         cx.quit();
     }
 }
 
 /// Whether closing the one window that is open would quit the app.
 pub(crate) fn last_window_quits(cx: &App) -> bool {
-    cx.windows().len() <= 1 && PENDING.lock().unwrap().is_empty()
+    cx.windows().len() <= 1 && !move_pending(cx)
 }
 
 pub(crate) fn pending_ssh_tunnels() -> Vec<String> {
-    PENDING.lock().unwrap().iter().map(|s| s.trim()).filter(|s| s.starts_with("ssh://")).map(str::to_owned).collect()
+    PENDING_SSH.lock().unwrap().clone()
 }
 
 pub(super) struct MoveTab {
@@ -147,7 +166,7 @@ impl Workspace {
         // switches hosts or closes that window while the transfer is in flight.
         let (rt, home, server, cli) =
             (self.rt.clone(), self.local_server.clone(), self.endpoint().to_owned(), self.started_via_cli_server);
-        let pending = PendingWindow::on(&server);
+        let pending = PendingWindow::on(&server, cx);
         cx.spawn(async move |source, cx| {
             let result = receipt.await.context("Lost the move result").and_then(|result| result);
             cx.update(|cx| {

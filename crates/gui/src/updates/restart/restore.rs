@@ -95,7 +95,7 @@ pub(super) fn capture(cx: &mut App, current: Option<&Settings>) -> Result<Snapsh
     if crate::quick_terminal::blocks_restart(cx) {
         return Err(Blocked::Quick);
     }
-    if workspace::move_pending() {
+    if workspace::move_pending(cx) {
         return Err(Blocked::Transfers);
     }
     let mut handles = workspace::workspace_windows(cx);

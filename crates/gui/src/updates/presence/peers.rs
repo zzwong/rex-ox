@@ -7,7 +7,12 @@ use std::io::Read;
 pub(super) fn check(data: &Path) -> Result<(), Blocked> {
     let uid = rustix::process::getuid().as_raw();
     let store = data.join(".rex-ox-installer-v1");
-    for entry in fs::read_dir("/proc").map_err(|_| Blocked::Ownership)? {
+    #[cfg(not(test))]
+    let processes = Path::new("/proc");
+    // Tests provide numeric entries in their own data directory so unrelated desktops cannot affect the scan.
+    #[cfg(test)]
+    let processes = data;
+    for entry in fs::read_dir(processes).map_err(|_| Blocked::Ownership)? {
         let entry = entry.map_err(|_| Blocked::Ownership)?;
         let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
         if pid == std::process::id() {

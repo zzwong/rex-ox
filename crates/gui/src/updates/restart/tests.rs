@@ -10,7 +10,10 @@ pub(super) fn install(dir: &Path, script: &str) -> Request {
     let gui = store.join("release.a1B2c3D4/bin/rex-gui");
     fs::create_dir_all(gui.parent().unwrap()).unwrap();
     fs::create_dir_all(&bin).unwrap();
-    fs::write(&gui, script).unwrap();
+    // Only the copy process may hold the launcher open for writing. A concurrent fork can delay exec otherwise.
+    let source = dir.join("launcher");
+    fs::write(&source, script).unwrap();
+    assert!(Command::new("/bin/cp").arg(source).arg(&gui).status().unwrap().success());
     fs::set_permissions(&gui, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(store.join("bin-root"), format!("{}\n", bin.display())).unwrap();
     symlink("release.a1B2c3D4", store.join("current")).unwrap();
@@ -71,7 +74,9 @@ fn reservation_survives_both_handoffs_and_stops_at_unrelated_exec() {
     assert!(exclusive().is_err());
     let mut other = Command::new("/bin/sleep").arg("5").spawn().unwrap();
     drop(successor);
-    let result = exclusive();
+    // A concurrent fork may retain the lock until exec. The exec'd child must still be alive.
+    let result = crate::updates::presence::wait(Duration::from_secs(2), || Ok(exclusive()?));
+    assert!(other.try_wait().unwrap().is_none());
     other.kill().unwrap();
     other.wait().unwrap();
     result.unwrap();
