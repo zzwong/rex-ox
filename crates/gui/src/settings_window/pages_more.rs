@@ -293,6 +293,15 @@ impl SettingsWindow {
                 interface,
                 cx,
             ),
+            self.switch_row(
+                "Confirm multi-line paste",
+                "term-confirm-paste",
+                "Ask before pasting line breaks or control characters other than Tab when bracketed paste is off.",
+                self.data.confirm_multiline_paste,
+                |sw| sw.data.confirm_multiline_paste = !sw.data.confirm_multiline_paste,
+                interface,
+                cx,
+            ),
             self.row("Foreground", None, foreground, interface).into_any_element(),
             self.row("Background", None, background, interface).into_any_element(),
             self.switch_row(

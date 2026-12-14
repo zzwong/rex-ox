@@ -207,6 +207,7 @@ enum AppMsg {
 
 enum Overlay {
     CloseSession(closing::ConfirmSession),
+    ConfirmPaste(pointer::ConfirmPaste),
     Float(floats::Adjust),
     Commands { menu: Menu, context: CommandContext },
     PanePicker(rearrange::Picker),
@@ -1050,6 +1051,9 @@ impl App {
                 matches!(&self.overlay, Some(Overlay::PanePicker(picker)) if picker.id == id)
             }
             InputTarget::PanePicker { .. } => true,
+            InputTarget::ConfirmPaste(id) => {
+                matches!(&self.overlay, Some(Overlay::ConfirmPaste(confirm)) if confirm.id == id)
+            }
             InputTarget::CloseSession(id) => {
                 matches!(&self.overlay, Some(Overlay::CloseSession(confirm)) if confirm.id == id)
             }
@@ -1314,6 +1318,7 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match overlay {
             Overlay::CloseSession(confirm) => self.confirm_close(confirm, k, target),
+            Overlay::ConfirmPaste(confirm) => self.confirm_paste(confirm, k, target),
             Overlay::Float(adjust) => self.float_key(adjust, k, received),
             Overlay::Commands { mut menu, context } => match k.code {
                 KeyCode::Esc => {}
@@ -2941,6 +2946,7 @@ impl App {
         match &mut self.overlay {
             Some(Overlay::Commands { menu, .. }) => menu.draw(&mut f, area, &self.bindings),
             Some(Overlay::PanePicker(picker)) => picker.draw(&mut f, area),
+            Some(Overlay::ConfirmPaste(confirm)) => confirm_visible = confirm.draw(&mut f, area),
             Some(Overlay::CloseSession(confirm)) => {
                 confirm_visible = closing::draw_confirm_session(&mut f, area, confirm)
             }
@@ -3001,6 +3007,12 @@ impl App {
             InputTarget::ScriptQuestion(stamp)
         } else if let Some(Overlay::PanePicker(picker)) = &self.overlay {
             picker.input_target()
+        } else if let Some(Overlay::ConfirmPaste(confirm)) = &self.overlay {
+            if confirm_visible && connection.is_some() {
+                InputTarget::ConfirmPaste(confirm.id)
+            } else {
+                InputTarget::Pane(None)
+            }
         } else if let Some(Overlay::CloseSession(confirm)) = &self.overlay {
             if confirm_visible && connection.is_some() {
                 InputTarget::CloseSession(confirm.id)

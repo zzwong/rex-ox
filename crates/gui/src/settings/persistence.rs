@@ -609,6 +609,12 @@ impl Settings {
         set_or_remove(map, "copy_on_select", self.copy_on_select != def.copy_on_select, json!(self.copy_on_select));
         set_or_remove(
             map,
+            "confirm_multiline_paste",
+            self.confirm_multiline_paste != def.confirm_multiline_paste,
+            json!(self.confirm_multiline_paste),
+        );
+        set_or_remove(
+            map,
             "right_click_menu",
             self.right_click_menu != def.right_click_menu,
             json!(self.right_click_menu),

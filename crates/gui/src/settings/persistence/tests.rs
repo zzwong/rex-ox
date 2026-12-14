@@ -448,6 +448,7 @@ fn fresh_and_sparse_profiles_use_defaults_but_saved_values_win() {
     assert_eq!((built_in.light.as_str(), built_in.dark.as_str()), ("Paper", "Kiln"));
     for s in [fresh.clone(), Settings::parse("{}"), Settings::parse(r#"{"font_size": 15}"#)] {
         assert!(!s.highlight_active_pane && !s.cursor_trail && !s.copy_on_select);
+        assert!(s.confirm_multiline_paste);
         assert!(s.autobalance_splits && s.ligatures && s.include_idle_processes);
         assert_eq!((s.highlight_opacity, s.padding_x, s.padding_y), (100, 10, 6));
         assert_eq!(s.highlight_animation, HighlightAnimation::Fade);
@@ -457,10 +458,12 @@ fn fresh_and_sparse_profiles_use_defaults_but_saved_values_win() {
         r#"{
             "highlight_active_pane": true, "highlight_opacity": 50, "highlight_animation": "off",
             "autobalance_splits": false, "padding_y": 8, "ligatures": false,
-            "include_idle_processes": false, "cursor_trail": true, "copy_on_select": true
+            "include_idle_processes": false, "cursor_trail": true, "copy_on_select": true,
+            "confirm_multiline_paste": false
         }"#,
     );
     assert!(overrides.highlight_active_pane && overrides.cursor_trail && overrides.copy_on_select);
+    assert!(!overrides.confirm_multiline_paste);
     assert!(!overrides.autobalance_splits && !overrides.ligatures && !overrides.include_idle_processes);
     assert_eq!((overrides.highlight_opacity, overrides.padding_y), (50, 8));
     assert_eq!(overrides.highlight_animation, HighlightAnimation::Off);

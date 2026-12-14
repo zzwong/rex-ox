@@ -1420,6 +1420,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "check_for_updates_automatically",
     "client_label",
     "color_scheme",
+    "confirm_multiline_paste",
     "copy_animation",
     "copy_on_select",
     "cursor_style",
@@ -1692,6 +1693,7 @@ pub struct Settings {
     /// before the server's resize arrives.
     pub smooth_terminal_resizing: bool,
     pub copy_on_select: bool,
+    pub confirm_multiline_paste: bool,
     /// A right click over a program that uses the mouse opens the pane's
     /// menu, and Shift+right-click goes to the program instead.
     pub right_click_menu: bool,
@@ -1827,6 +1829,7 @@ impl Default for Settings {
             smooth_scrolling: false,
             smooth_terminal_resizing: true,
             copy_on_select: false,
+            confirm_multiline_paste: true,
             right_click_menu: true,
             link_handling: LinkHandling::default(),
             custom_schemes: CustomSchemes::default(),
@@ -2022,6 +2025,7 @@ impl Settings {
         s.smooth_scrolling = v["smooth_scrolling"].as_bool().unwrap_or(s.smooth_scrolling);
         s.smooth_terminal_resizing = v["smooth_terminal_resizing"].as_bool().unwrap_or(s.smooth_terminal_resizing);
         s.copy_on_select = v["copy_on_select"].as_bool().unwrap_or(s.copy_on_select);
+        s.confirm_multiline_paste = v["confirm_multiline_paste"].as_bool().unwrap_or(s.confirm_multiline_paste);
         s.right_click_menu = v["right_click_menu"].as_bool().unwrap_or(s.right_click_menu);
         s.link_handling = v["link_handling"].as_str().and_then(LinkHandling::parse).unwrap_or_default();
         s.custom_schemes = v["custom_schemes"].as_str().and_then(CustomSchemes::parse).unwrap_or_default();

@@ -279,6 +279,7 @@ fn repeat_and_release_stay_together_when_the_new_pane_is_writing() {
     with_test_workspace(module_path!(), "repeat_and_release_stay_together_when_the_new_pane_is_writing", |ws, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        ws.update(cx, |ws, _, _| show_test_session(ws, "fixture-session")).unwrap();
         install_input(ws, cx, &ctl, rt.handle());
         key(ws, cx, "f5", 71, "press");
         rt.block_on(async {
@@ -293,6 +294,7 @@ fn repeat_and_release_stay_together_when_the_new_pane_is_writing() {
         ws.update(cx, |ws, _, cx| ws.paste_into("b2", "paste".into(), cx)).unwrap();
         let paste = rt.block_on(request(&mut peer));
         assert_eq!(paste["method"], "block.method");
+        assert_eq!(paste["payload"]["session_id"], "fixture-session");
         assert_eq!(paste["payload"]["block_id"], "b2");
         key(ws, cx, "f5", 71, "repeat");
         key(ws, cx, "f5", 71, "release");

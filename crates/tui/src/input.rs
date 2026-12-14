@@ -99,6 +99,7 @@ pub enum InputTarget {
     Ports { connection: u64, picker: u64, rows: u64 },
     ScriptQuestion(u64),
     CloseSession(u64),
+    ConfirmPaste(u64),
     SessionPicker { id: u64, paint: u64, connection: Option<u64> },
     NewSessionPrompt { picker: u64, connection: u64 },
     PanePicker { id: u64, stamp: u64 },

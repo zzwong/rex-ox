@@ -155,6 +155,7 @@ impl Prefix {
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
+    confirm_multiline_paste: bool,
     prefix: String,
     #[serde(deserialize_with = "binding_overrides")]
     bindings: Vec<(String, Vec<String>)>,
@@ -162,7 +163,7 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { prefix: "ctrl+]".into(), bindings: Vec::new() }
+        Self { prefix: "ctrl+]".into(), bindings: Vec::new(), confirm_multiline_paste: true }
     }
 }
 
@@ -191,6 +192,7 @@ fn binding_overrides<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(
 
 #[derive(Clone)]
 pub struct Bindings {
+    pub confirm_multiline_paste: bool,
     prefix: Prefix,
     keys: Vec<Vec<BindingKey>>,
 }
@@ -272,7 +274,7 @@ impl Bindings {
             }
             keys.push(row);
         }
-        Ok(Self { prefix, keys })
+        Ok(Self { prefix, keys, confirm_multiline_paste: config.confirm_multiline_paste })
     }
 
     pub fn is_prefix(&self, key: KeyEvent) -> bool {

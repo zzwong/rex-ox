@@ -492,6 +492,11 @@ pub enum PasteWrite {
 }
 
 impl PasteReservation {
+    /// Whether the reserved position was captured in bracketed-paste mode.
+    pub fn bracketed(&self) -> bool {
+        self.bracketed
+    }
+
     /// Reports the result of writing the paste. A paste cancelled before writing closes the channel instead.
     pub fn completion(&mut self) -> oneshot::Receiver<PasteWrite> {
         self.finished.take().expect("paste completion taken once")
@@ -2788,6 +2793,20 @@ mod tests {
         let completion = paste.completion();
         drop(paste);
         assert!(tokio::time::timeout(Duration::from_secs(5), completion).await.unwrap().is_err());
+        ctl.close();
+        tokio::time::timeout(Duration::from_secs(5), peer).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_reservation_reports_the_bracketed_mode_it_captured() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let (terminal_input, _reports) = input(&ctl);
+        assert!(terminal_input.reserve_paste("s", "b", true).unwrap().bracketed());
+        assert!(!terminal_input.reserve_paste("s", "b", false).unwrap().bracketed());
         ctl.close();
         tokio::time::timeout(Duration::from_secs(5), peer).await.unwrap().unwrap();
     }

@@ -708,6 +708,15 @@ for. **Jump to Previous Prompt** and **Jump to Next Prompt** step between
 shell prompts. They need a shell that marks prompts with OSC 133. Without
 marks, the app shows "No prompt marks; the shell needs OSC 133".
 
+When the program hasn't turned on bracketed paste, it reads pasted text as
+if you typed it. A line break can run a command. Before pasting line breaks
+or control characters other than tabs, Rex Ox asks you to choose **Paste**
+or **Cancel**. **Cancel** sends nothing. This applies to Ctrl+Shift+V,
+**Paste** in the pane menu, **Paste into Pane** in the palette and
+middle-click. Bracketed pastes and plain single lines go through without a
+prompt. To skip the prompt, turn off **Confirm multi-line paste** under
+**Settings > Terminal > Selection**.
+
 ### Moving and resizing panes
 
 Use **Move Pane to Tab…** or **Move Pane to New Tab** to move a pane

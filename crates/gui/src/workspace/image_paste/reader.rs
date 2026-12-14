@@ -250,7 +250,7 @@ impl Workspace {
                 }
                 Ok(value) => {
                     if let Some(reservation) = self.reserve_pane_paste(&target, text.started, text.bracketed) {
-                        self.finish_pane_paste(&target, reservation, &value, cx);
+                        self.finish_pane_paste(target, reservation, value, cx);
                     }
                     Ok(())
                 }
@@ -346,7 +346,7 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(text) if !text.is_empty() => ws.finish_pane_paste(&target, reservation, &text, cx),
+                    Ok(text) if !text.is_empty() => ws.finish_pane_paste(target, reservation, text, cx),
                     Ok(_) | Err(ReadError::Changed) => {}
                     Err(ReadError::TooLarge) => ws.show_clipboard_error(Err(TEXT_TOO_LARGE), cx),
                     Err(ReadError::Read) => ws.show_clipboard_error(Err(TEXT_READ_ERROR), cx),
