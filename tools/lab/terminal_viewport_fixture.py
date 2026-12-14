@@ -27,7 +27,11 @@ def child(directory):
                 os.write(1, (HISTORY * 160).encode())
             text = {"primary": PRIMARY, "updated": UPDATED, "alternate": ALTERNATE,
                     "unlisted": UNLISTED, "history": PRIMARY}[state]
-            os.write(1, b"\x1b[2J\x1b[H\x1b[?25l" + text.encode())
+            output = b"\x1b[2J\x1b[H\x1b[?25l" + text.encode()
+            position = {"primary": "3;3", "history": "3;3", "updated": "3;6", "alternate": "1;1"}.get(state)
+            if position:
+                output += f"\x1b[{position}H\x1b[?25h".encode()
+            os.write(1, output)
             previous = state
         time.sleep(0.025)
 

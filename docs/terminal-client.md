@@ -15,6 +15,10 @@ them for each program and its keybindings still apply.
 `rex-tui` draws in the terminal you launch it from. If that terminal
 supports your screen reader, you may be able to read and navigate the
 output with the terminal's own accessibility features.
+Check what your reader announces before relying on automatic speech.
+In an X11 lab with VTE 0.84.1, the synthetic screen appeared in
+`rex-tui`, but Orca 50.3 logged “blank” and did not read the screen
+updates automatically. The check did not cover manual review commands.
 
 Opening or switching to a session takes ownership of its terminals. Each
 pane has one shared PTY grid, sized by its current owner. When another
