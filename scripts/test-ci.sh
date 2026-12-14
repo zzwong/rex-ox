@@ -16,7 +16,7 @@ cd "$repo"
 echo glyphs >crates/gui/assets/glyphs/SOURCES.md
 echo code >crates/core/src/lib.rs
 echo readme >README.md
-echo changelog >CHANGELOG.md
+echo '## [1.0.0] - 2026-01-01' >CHANGELOG.md
 echo lab >docs/lab.md
 echo vendored >vendor/a/README.md
 git init -q -b main
@@ -79,8 +79,12 @@ case_ false false 'mkdir -p tools/lab; git mv docs/lab.md tools/lab/new.md' lab
 case_ true false 'mkdir -p tools/lab; git mv crates/gui/assets/glyphs/SOURCES.md tools/lab/new.md'
 case_ true false 'mkdir -p crates/tui/src; touch crates/tui/src/main.rs' tui
 case_ true false 'mkdir -p crates/tui; touch crates/tui/new.rs; echo more >>README.md' tui
-case_ true false 'echo more >>CHANGELOG.md'
-case_ true false 'mkdir -p crates/tui; touch crates/tui/new.rs; echo more >>CHANGELOG.md'
+case_ false false 'echo more >>CHANGELOG.md' docs
+case_ true false 'echo "## [1.1.0] - 2026-01-02" >>CHANGELOG.md'
+case_ true false 'echo "## [1.0.0] - 2026-01-02" >CHANGELOG.md'
+case_ true false 'git rm -q CHANGELOG.md'
+case_ true false 'printf "\\377" >>CHANGELOG.md'
+case_ true false 'mkdir -p crates/tui; touch crates/tui/new.rs; echo more >>CHANGELOG.md' tui
 case_ true false 'mkdir -p crates/tui tools/lab; touch crates/tui/new.rs tools/lab/new.py; echo more >>CHANGELOG.md'
 case_ true true 'mkdir -p crates/tui; touch crates/tui/Cargo.toml'
 case_ true false 'mkdir -p crates/tui; touch crates/tui/build.rs'
