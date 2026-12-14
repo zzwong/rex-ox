@@ -86,6 +86,16 @@ terminal runs your usual shell, or **Startup command** when it is set.
 next argument, as in `--dir FOLDER`. With `--title` alone, the terminal
 starts in **Default folder** when it is set.
 
+Use `--app-id=lab.Editor` or `--app-id lab.Editor` before `-e` to match the
+new window in a desktop rule. This sets its Wayland app ID or both parts
+of its X11 `WM_CLASS`. Without `-e`, it opens a new terminal. Use up to 255
+ASCII characters. Each dot-separated part starts with a letter or digit
+and can also contain hyphens and underscores.
+
+The settings profile, notification identity and later windows keep the
+usual Rex Ox identity. A desktop may group the window separately or show a
+generic icon if the ID has no matching desktop entry.
+
 Each of these launches is a separate `rex-gui` process, as with
 `--new-process`, and never raises another window instead. If the folder
 does not exist or is a file, `rex-gui` prints the folder and stops before
@@ -107,15 +117,15 @@ shows **New Tab** and **Close Session**. If other tabs remain, the window
 continues to show them. These windows do not change the session that a
 later `rex-gui` launch reopens.
 
-The desktop entry declares `X-TerminalArgExec=-e`, `X-TerminalArgDir=--dir=`
-and `X-TerminalArgTitle=--title=`. Desktops and launchers that follow the
-proposed `xdg-terminal-exec` specification can then use Rex Ox as the
-default terminal, for example `xdg-terminal-exec --dir=FOLDER htop`. To
-choose it there, put `io.github.zzwong.RexOx.desktop` first in
+The desktop entry declares `X-TerminalArgExec=-e`, `X-TerminalArgDir=--dir=`,
+`X-TerminalArgTitle=--title=` and `X-TerminalArgAppId=--app-id=`. Desktops
+and launchers that follow the proposed `xdg-terminal-exec` specification
+can use Rex Ox as the default terminal. Try
+`xdg-terminal-exec --dir=FOLDER htop`. To choose Rex Ox, put
+`io.github.zzwong.RexOx.desktop` first in
 `~/.config/xdg-terminals.list`.
 
-Known limits: `--hold` and `--app-id` are not supported, so
-`xdg-terminal-exec` leaves them out for Rex Ox. A missing folder is
+`xdg-terminal-exec` leaves out `--hold` for Rex Ox. A missing folder is
 reported on standard error only, which a desktop launch does not show. `~`
 in a folder is not expanded unless your shell expands it. The command runs
 with the Rex server's environment, including its `PATH`, not the

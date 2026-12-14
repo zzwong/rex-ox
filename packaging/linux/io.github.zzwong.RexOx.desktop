@@ -10,6 +10,7 @@ Categories=System;TerminalEmulator;
 X-TerminalArgExec=-e
 X-TerminalArgDir=--dir=
 X-TerminalArgTitle=--title=
+X-TerminalArgAppId=--app-id=
 Keywords=terminal;shell;tmux;multiplexer;rex;
 StartupNotify=true
 StartupWMClass=io.github.zzwong.RexOx

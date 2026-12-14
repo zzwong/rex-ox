@@ -126,7 +126,7 @@ pub(crate) const RESTART_REX_OX: &str = "Restart Rex Ox";
 
 const USAGE: &str = "\
 usage: rex-gui [--new-process] [-S SERVER] [SESSION]
-       rex-gui [--dir=FOLDER] [--title=TITLE] [-e COMMAND [ARGUMENT...]]
+       rex-gui [--dir=FOLDER] [--title=TITLE] [--app-id=ID] [-e COMMAND [ARGUMENT...]]
        rex-gui --settings [SECTION]
        rex-gui --version
 
@@ -137,11 +137,12 @@ A new window opens on the named session (label, ID, or ID suffix) or tries
 the host and session last on screen. Settings > General > Reopen the last
 session on launch turns the reopening off.
 
--e, --dir, and --title open a new window on a new session on This Computer,
+-e, --dir, --title and --app-id open a new window on a new session on This Computer,
 in a separate process. -e runs COMMAND with its arguments, without a shell,
 in the first terminal; everything after -e belongs to the command. The
 terminal starts in FOLDER, or with -e in the current folder. --title names
-the session. --dir and --title also take their value as the next argument.
+the session. --app-id sets the Wayland app ID or X11 class for this window.
+--dir, --title and --app-id also take their value as the next argument.
 
 --settings opens standalone Settings instead of a workspace, defaulting to
 General; for example, rex-gui --settings themes. Also accepts --settings=SECTION.
@@ -490,11 +491,11 @@ fn parse_args(args: Vec<String>, explicit_server: Option<String>) -> Result<Pars
                     Ok(())
                 }
             }
-            "--dir" | "--title" => match args.next() {
+            "--dir" | "--title" | "--app-id" => match args.next() {
                 Some(value) => set_launch_value(&mut cli.launch, &a, value),
                 None => Err(anyhow::anyhow!("{a} needs a value")),
             },
-            _ if a.starts_with("--dir=") || a.starts_with("--title=") => {
+            _ if a.starts_with("--dir=") || a.starts_with("--title=") || a.starts_with("--app-id=") => {
                 let (option, value) = a.split_once('=').expect("matched =");
                 set_launch_value(&mut cli.launch, option, value.to_owned())
             }
@@ -564,6 +565,17 @@ fn set_launch_value(launch: &mut launch_request::Request, option: &str, value: S
     match option {
         "--dir" if value.is_empty() => bail!("--dir needs a folder"),
         "--dir" => launch.dir = Some(value),
+        "--app-id" => {
+            if value.len() > 255
+                || !value.split('.').all(|part| {
+                    part.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                        && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+            {
+                bail!("--app-id needs a valid application ID");
+            }
+            launch.app_id = Some(value);
+        }
         _ => launch.title = Some(value),
     }
     Ok(())
@@ -593,6 +605,24 @@ mod test_socket;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_id_is_local_to_the_launch_and_stops_at_the_command() {
+        for args in [&["--app-id=lab.Alpha_1-beta"][..], &["--app-id", "lab.Alpha_1-beta"]] {
+            let launch = parsed(args).unwrap().launch;
+            assert!(launch.is_requested());
+            assert_eq!(launch.shell(|| unreachable!()).unwrap().app_id.as_deref(), Some("lab.Alpha_1-beta"));
+        }
+        for bad in ["", "a..b", "-a", "a/", ".a", "a.", "a b", "a\n", "λ", &"a".repeat(256)] {
+            assert!(parsed(&[&format!("--app-id={bad}")]).is_err());
+        }
+        assert!(parsed(&["--app-id"]).is_err());
+        assert!(parsed(&["--app-id=lab", "--settings"]).is_err());
+        assert!(parsed(&["--app-id=lab", "session"]).is_err());
+        let launch = parsed(&["-e", "demo", "--app-id=literal"]).unwrap().launch;
+        assert!(launch.app_id.is_none());
+        assert_eq!(launch.command.unwrap(), ["demo", "--app-id=literal"]);
+    }
 
     fn parsed(args: &[&str]) -> Result<Cli> {
         match parse_args(args.iter().map(|a| (*a).to_owned()).collect(), None)? {
