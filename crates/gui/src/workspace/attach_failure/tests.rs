@@ -506,6 +506,59 @@ async fn assert_no_session_request(peer: &mut super::super::tests::TestPeer) {
 }
 
 #[::core::prelude::v1::test]
+fn restart_missing_session_offers_exact_retry_only_in_the_affected_window() {
+    use crate::workspace::window_state::Record;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    let mut app = TestAppContext::single();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let local = "/lab/server.sock";
+    let other = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), local, window, cx));
+    let _peer = other.update(&mut app, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+    let window = app.add_window(|window, cx| test_workspace_root_at(rt.handle(), local, window, cx));
+    let retry = window
+        .update(&mut app, |ws, window, cx| {
+            let target = crate::updates::restart::Target::new(
+                ws.remote_control.host().unwrap(),
+                "missing",
+                Record::capture(window, cx),
+            );
+            ws.start_opening(Opening::Restart(target));
+            let pending = ws.pending_attach.as_mut().unwrap();
+            pending.suspend();
+            pending.target().unwrap()
+        })
+        .unwrap();
+    // An unrelated first row, even one with the old ID as its label, must not win.
+    let failure = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let mut peer = accept_test_peer(&listener, false).await;
+            bootstrap_reply(&mut peer, json!([{"session_id":"other", "label":"missing"}])).await;
+            assert_no_session_request(&mut peer).await;
+        };
+        let mut outcome = None;
+        let argv = ["lab".into()];
+        let (result, ()) =
+            tokio::join!(attempt(&endpoint, None, Progress::new(retry.clone()), Some(&argv), &mut outcome), server);
+        result.err().unwrap()
+    });
+    assert_eq!(failure.retry, retry);
+    window
+        .update(&mut app, |ws, _, cx| {
+            ws.on_initial_failure(*failure);
+            assert_eq!(ws.startup_failure().unwrap().actions, [Action::Retry, Action::ChangeHost]);
+            cx.notify();
+        })
+        .unwrap();
+    for (handle, shown) in [(window, true), (other, false)] {
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(view.debug_bounds("startup-recovery").is_some(), shown);
+    }
+}
+
+#[::core::prelude::v1::test]
 fn exact_openings_attach_and_confirm_only_the_selected_destination() {
     use crate::workspace::ExactOpening;
     use session::HostTarget::*;

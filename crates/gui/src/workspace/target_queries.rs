@@ -22,6 +22,64 @@ impl ShownCommandTarget {
 }
 
 impl Workspace {
+    pub(crate) fn restart_host(
+        &self,
+        window: &gpui_kit::Window,
+        cx: &gpui_kit::App,
+    ) -> Result<&crate::settings::remote_control::HostIdentity, crate::updates::restart::Blocked> {
+        use crate::updates::restart::Blocked;
+        if self.is_quick_terminal() {
+            return Err(Blocked::Quick);
+        }
+        if self.started_via_cli_server || self.launch_window {
+            return Err(Blocked::Unmanaged);
+        }
+        if self.restart_blocked_by_transfer(cx) || self.ordered_tx.as_ref().is_some_and(|q| q.pane_drop_pending()) {
+            return Err(Blocked::Transfers);
+        }
+        if self.restart_blocked_by_forward() {
+            return Err(Blocked::Forwards);
+        }
+        if self.presenters.has_assignments() || self.presenter_closes.has_pending() {
+            return Err(Blocked::Detached);
+        }
+        if self.quick_dialog_open(window)
+            || self.palette.is_some()
+            || self.rename.is_some()
+            || self.switcher.is_some()
+            || self.pending_action.is_some()
+            || self.pending_transfer_input.is_some()
+            || self.onboarding_agents_installing
+        {
+            return Err(Blocked::Dialog);
+        }
+        if self.switches.host.is_some()
+            || self.switches.deferred_reopen.is_some()
+            || self.switches.pause_fallback.is_some()
+            || self.pending_attach.is_some()
+            || self.is_switching()
+            || self.switches.next.is_some()
+            || self.switch_input_waiting()
+            || self.main_tab_creation_pending()
+            || self.main_window_input_pending()
+            || self.input.as_ref().is_some_and(|input| input.focus_keys_pending(self.accepted_epoch(), self.shown_id()))
+            || self.post_restore.is_some()
+            || !matches!(self.status(), Link::Up)
+            || self.last_direct_epoch() != self.accepted_epoch()
+            || self.shown_command_target().is_none()
+            || self.shown_id().is_empty()
+        {
+            return Err(Blocked::Attachment);
+        }
+        let host = self.remote_control.host().ok_or(Blocked::Host)?;
+        if self.settings.remote_control_source(&self.local_server, self.endpoint()).as_ref() != Some(host)
+            || self.settings.is_host_paused(self.endpoint())
+        {
+            return Err(Blocked::Host);
+        }
+        Ok(host)
+    }
+
     pub(crate) fn shown_command_target(&self) -> Option<ShownCommandTarget> {
         let target = ShownCommandTarget {
             session: self.shown_id().to_owned(),

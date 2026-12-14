@@ -73,9 +73,8 @@ impl Workspace {
     }
 
     pub(crate) fn restart_blocked_by_transfer(&self, cx: &App) -> bool {
-        self.transfer_exit_pending(cx)
+        cx.try_global::<TransferExits>().is_some_and(|exits| exits.quitting || !exits.closing.is_empty())
             || self.tab_move_pending()
-            || self.tab_transfer_pending()
             // A download can still be publishing after it stops offering a quit confirmation.
             || self.file_transfer.running().is_some()
             || self.file_transfer.cleanups.iter().any(|cleanup| !cleanup.is_finished())

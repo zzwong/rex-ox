@@ -15,13 +15,13 @@ fn install(dir: &Path, script: &str) -> Request {
     fs::write(store.join("bin-root"), format!("{}\n", bin.display())).unwrap();
     symlink("release.a1B2c3D4", store.join("current")).unwrap();
     symlink(store.join("current/bin/rex-gui"), bin.join("rex-gui")).unwrap();
-    Request { bin, data }
+    Request { bin, data, selected: "release.a1B2c3D4".into(), restore: false }
 }
 
 fn launched(dir: &Path, script: &str) -> anyhow::Result<Restarted> {
     let request = install(dir, script);
     let mut update = None;
-    let result = launch(&request, None, &mut update);
+    let result = launch(&request, &[], None, &mut update);
     if let Some(mut child) = update {
         let _ = child.wait();
     }
@@ -46,7 +46,7 @@ fn a_restart_refuses_roots_that_no_longer_name_the_install() {
     let dir = tempfile::tempdir().unwrap();
     let mut request = install(dir.path(), "#!/bin/sh\n: > \"$(dirname \"$(readlink -f \"$0\")\")/opened\"\n");
     request.bin = dir.path().join("elsewhere");
-    assert!(launch(&request, None, &mut None).is_err());
+    assert!(launch(&request, &[], None, &mut None).is_err());
     assert!(!dir.path().join("data/.rex-ox-installer-v1/release.a1B2c3D4/bin/opened").exists());
 }
 

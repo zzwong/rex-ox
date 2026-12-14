@@ -140,18 +140,24 @@ impl Workspace {
             .flex_col()
             .children(side_chip.map(|chip| div().flex_none().flex().justify_end().px(px(12.0)).pt(px(6.0)).child(chip)))
             .child(
-                div().id("startup-failure-stage").flex_1().min_h_0().overflow_y_scroll().child(
-                    div()
-                        .min_h_full()
-                        .px(px(20.0))
-                        .py(px(24.0))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(div().flex_1())
-                        .child(card)
-                        .child(div().flex_1()),
-                ),
+                div()
+                    .id("startup-failure-stage")
+                    .debug_selector(|| "startup-recovery".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .min_h_full()
+                            .px(px(20.0))
+                            .py(px(24.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(div().flex_1())
+                            .child(card)
+                            .child(div().flex_1()),
+                    ),
             )
             .into_any_element()
     }

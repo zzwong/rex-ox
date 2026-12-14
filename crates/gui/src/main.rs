@@ -182,11 +182,12 @@ fn main() -> Result<ExitCode> {
         updates::restart::supervise(parent)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let restarted = args == [updates::restart::CHILD];
-    let repeatable = (args.is_empty() || restarted) && std::env::var_os("WAYLAND_SOCKET").is_none();
+    let restore = args == [updates::restart::RESTORE_CHILD];
+    let restarted = restore || args == [updates::restart::CHILD];
     if restarted {
         args.clear();
     }
+    let repeatable = startup::repeatable(&args, |key| std::env::var_os(key));
     let bare = !restarted && startup::bare(&args, |key| std::env::var_os(key));
     let Cli { mut explicit_server, new_process, target, settings_section, launch } =
         match parse_args(args, server::env_server())? {
@@ -195,7 +196,11 @@ fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             Parsed::Version => {
-                println!("{}", rex_core::version::report("rex-gui", &rex_core::build_version!()));
+                println!(
+                    "{} {}",
+                    rex_core::version::report("rex-gui", &rex_core::build_version!()),
+                    updates::restart::CAPABILITY
+                );
                 return Ok(ExitCode::SUCCESS);
             }
             Parsed::Run(cli) => cli,
@@ -225,6 +230,8 @@ fn main() -> Result<ExitCode> {
     } else {
         None
     };
+
+    let targets = restore.then(updates::restart::child_targets).transpose()?;
 
     if let Some(path) = settings::Settings::settings_path()
         && let Err(err) = settings::Settings::migrate_script_questions(&path)
@@ -317,39 +324,50 @@ fn main() -> Result<ExitCode> {
         quick_terminal::install(&handle, local_server.clone(), cx);
         global_shortcut::install(&handle, cx);
         desktop_text::install(&handle, cx);
-        // A first run has the walkthrough to open, whatever an earlier
-        // install left behind.
-        let last = settings::Settings::file_exists().then(last_session::load).flatten();
-        let last_session::Launch { server, opening } = match launch {
-            Some(shell) => last_session::Launch {
-                server: local_server.clone(),
-                opening: workspace::Opening::NewSession(Box::new(shell)),
-            },
-            None => last_session::launch(
-                explicit_server.as_deref(),
-                target,
-                last.as_ref(),
-                &default_local,
-                &initial_settings,
-            ),
+        let launches = if let Some(targets) = targets {
+            targets
+                .into_iter()
+                .map(|target| last_session::Launch {
+                    // An unresolved slot opens a recovery surface, never a local attach.
+                    server: target.resolve(&initial_settings, &local_server).unwrap_or_default(),
+                    opening: workspace::Opening::Restart(target),
+                })
+                .collect::<Vec<_>>()
+        } else {
+            let last = settings::Settings::file_exists().then(last_session::load).flatten();
+            vec![match launch {
+                Some(shell) => last_session::Launch {
+                    server: local_server.clone(),
+                    opening: workspace::Opening::NewSession(Box::new(shell)),
+                },
+                None => last_session::launch(
+                    explicit_server.as_deref(),
+                    target,
+                    last.as_ref(),
+                    &default_local,
+                    &initial_settings,
+                ),
+            }]
         };
-        // A reopened remote host behaves as one the window switched to.
-        let started_via_cli_server =
-            explicit_server.is_some() && !(server::is_local(&server) && server::same_server(&server, &local_server));
+        let expected = launches.len();
         // Closing the source during a transfer can leave no windows until its reply arrives.
         cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
         activation::install(scope, Some(platform), cx);
         let publication =
             if gate.is_some() { activation::Publication::Required } else { activation::Publication::BestEffort };
-        let opened = workspace::open_workspace(
-            handle.clone(),
-            local_server.clone(),
-            server,
-            opening,
-            started_via_cli_server,
-            publication,
-            cx,
-        );
+        let opened = launches.into_iter().try_for_each(|last_session::Launch { server, opening }| {
+            let started_via_cli_server = explicit_server.is_some()
+                && !(server::is_local(&server) && server::same_server(&server, &local_server));
+            workspace::open_workspace(
+                handle.clone(),
+                local_server.clone(),
+                server,
+                opening,
+                started_via_cli_server,
+                publication,
+                cx,
+            )
+        });
         drop(gate);
         if let Err(error) = opened {
             if error.is::<activation::Unpublished>() {
@@ -360,8 +378,8 @@ fn main() -> Result<ExitCode> {
             }
             return;
         }
-        if restarted && let Some(handle) = workspace::workspace_windows(cx).first() {
-            let _ = handle.update(cx, |_, window, _| updates::restart::ready(window));
+        if restarted {
+            updates::restart::ready(expected, cx);
         }
         updates::notice::install(initial_settings.check_for_updates_automatically, &handle, cx);
         // The local notification watcher signs in even when no workspace can open.

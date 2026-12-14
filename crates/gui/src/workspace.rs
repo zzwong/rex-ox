@@ -147,7 +147,7 @@ pub use undo_close::UndoOutcome;
 mod window_resize;
 pub(crate) use window_resize::WindowResize;
 pub(crate) mod window_state;
-pub(crate) use move_tab::{last_window_quits, pending_ssh_tunnels, quit_if_idle};
+pub(crate) use move_tab::{last_window_quits, move_pending, pending_ssh_tunnels, quit_if_idle};
 use ordered_queue::{Ordered, OrderedTx, focus_target_gone, run_ordered};
 use pane_focus::{FocusCompletion, FocusOrder, FocusView, LocalPaneFocus};
 use switching::{DestroyedSuccessor, NotificationRaise, SessionCompletion, SwitchIntent, SwitchReply, SwitchState};
@@ -850,8 +850,13 @@ pub enum Opening {
     NewSession(Box<crate::launch_request::Shell>),
     /// A selected destination that must be confirmed without opening another one.
     Exact(ExactOpening),
+    Restart(crate::updates::restart::Target),
     /// Exact ID: a missing destination must not open a different session.
-    Transferred { id: String, tab: String, name: String },
+    Transferred {
+        id: String,
+        tab: String,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -902,7 +907,7 @@ impl Opening {
     fn initial_session<'a>(&'a self, sessions: &'a [session::SessionEntry]) -> anyhow::Result<InitialSession<'a>> {
         let existing = match self {
             Self::NewSession(shell) => return Ok(InitialSession::Create(shell.label.as_deref())),
-            Self::Exact(_) => anyhow::bail!("exact openings require target confirmation"),
+            Self::Exact(_) | Self::Restart(_) => anyhow::bail!("exact openings require target confirmation"),
             Self::QuickTerminal => anyhow::bail!("Quick Terminal requires its host record"),
             Self::Transferred { id, tab, name } => return Ok(InitialSession::Transfer { id, tab, name }),
             Self::Pick(Some(query)) => return Ok(InitialSession::Resolve(query)),
@@ -913,12 +918,12 @@ impl Opening {
     }
 }
 
-fn ordinary_options(cx: &App) -> (WindowOptions, window_state::Launch) {
+fn ordinary_options(cx: &App, restart: Option<window_state::Record>) -> (WindowOptions, window_state::Launch) {
     let shadow = if cx.compositor_name() == "X11" { 2.0 * crate::chrome::WINDOW_SHADOW } else { 0.0 };
     // X11 measures the minimum against the CSD buffer; reserve the shared shadow on both sides
     // so its visible frame matches Wayland's 720 × 524 minimum.
     let minimum = size(px(720. + shadow), px(524. + shadow));
-    let launch = window_state::Launch::new(cx, minimum);
+    let launch = window_state::Launch::new(cx, minimum, restart);
     let options =
         WindowOptions { window_bounds: Some(launch.bounds), window_min_size: Some(minimum), ..window_options(cx) };
     (options, launch)
@@ -947,7 +952,11 @@ pub fn open_workspace(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     window_state::install(cx);
-    let (options, launch) = ordinary_options(cx);
+    let restart = match &opening {
+        Opening::Restart(target) => Some(target.geometry),
+        _ => None,
+    };
+    let (options, launch) = ordinary_options(cx, restart);
     open_window(rt, local_server, server, opening, started_via_cli_server, options, Some((launch, publication)), cx)?;
     Ok(())
 }
@@ -1076,7 +1085,7 @@ impl Workspace {
     fn walkthrough_on_open(opening: &Opening) -> bool {
         // The walkthrough must not take over a window opened on an explicit session or command.
         let explicit = match opening {
-            Opening::Pick(Some(_)) | Opening::Exact(_) | Opening::QuickTerminal => true,
+            Opening::Pick(Some(_)) | Opening::Exact(_) | Opening::Restart(_) | Opening::QuickTerminal => true,
             Opening::NewSession(shell) => shell.launched,
             _ => false,
         };
@@ -1085,6 +1094,17 @@ impl Workspace {
 
     fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
+        let opening = match opening {
+            Opening::Restart(target) => {
+                // Settings can change between resolving the slot and publishing this window.
+                if !target.matches(self.remote_control.host()) || self.settings.is_host_paused(self.endpoint()) {
+                    self.control_state.startup_failed(attach_failure::StartupFailure::changed_host());
+                    return;
+                }
+                Opening::Exact(ExactOpening { id: target.session, label: String::new(), place: ExactPlace::Session })
+            }
+            other => other,
+        };
         if matches!(opening, Opening::QuickTerminal) {
             self.role = WorkspaceRole::Quick;
         }

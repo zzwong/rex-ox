@@ -339,6 +339,14 @@ impl StartupFailure {
         Self { kind, detail, retry }
     }
 
+    pub(super) fn changed_host() -> Self {
+        Self {
+            kind: Kind::Other,
+            detail: "The saved host changed or is paused. Choose a host to continue.".into(),
+            retry: RetryTarget::Superseded,
+        }
+    }
+
     fn exact(error: HostSwitchError, retry: RetryTarget) -> Self {
         let (kind, detail) = match error {
             HostSwitchError::Connect(ProbeError::UntrustedHostKey) => (
@@ -381,6 +389,15 @@ impl StartupFailure {
 
     fn presentation_for(&self, host: &str, endpoint: &str, is_local: bool, role: WorkspaceRole) -> Presentation {
         use Action::*;
+        if role == WorkspaceRole::Normal && matches!(self.retry, RetryTarget::Superseded) {
+            return Presentation {
+                title: "Could not reopen this workspace.".into(),
+                detail: self.detail.clone(),
+                chip: "Host changed",
+                actions: vec![ChangeHost],
+                can_edit: false,
+            };
+        }
         if matches!(self.retry, RetryTarget::Unconfirmed(Unconfirmed::Create)) {
             return Presentation {
                 title: format!("{host} did not confirm the new session."),

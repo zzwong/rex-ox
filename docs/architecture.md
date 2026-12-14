@@ -135,6 +135,30 @@ frame, on the current control, using the ownership history in
 [`PaneSizing`](../crates/core/src/session/sizing.rs). Rex still decides which
 client's size applies to the PTY.
 
+### Desktop update restart
+
+**Restart Rex Ox** reopens the workspace windows of this process. It
+leaves sessions, tabs and running programs on the server. The
+[restart supervisor](../crates/gui/src/updates/restart.rs) reserves
+startup, waits for normal quit and checks the selected install again
+before launching its public entry point. The selected GUI advertises
+`workspace-restore-v1` in `--version`. Without it, only the single-window
+launch protocol is available.
+
+The [handoff](../crates/gui/src/updates/restart/restore.rs) carries up to
+32 destinations in activation order, within 64 KiB. It uses private
+sockets, separate from the saved last session. Each destination holds a
+fingerprint of the pinned local or configured host identity, the directly
+attached session ID and window geometry. The sender checks the current
+control generation and saved hosts. The receiver resolves the fingerprint
+against its own settings and publishes each window before attempting an
+exact attach. A changed host or missing session leaves that window in
+startup recovery. There is no first-session or creation fallback.
+
+Readiness covers all expected workspace handles. Visible windows must
+paint. A hidden window can answer on the UI event loop without another
+frame. Readiness does not depend on a server login.
+
 ## Terminal client (`rex-tui`)
 
 Rex owns session membership, layout, pane ownership, and the PTY grid. The

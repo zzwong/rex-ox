@@ -200,6 +200,13 @@ impl Workspace {
         self.close_retired_open_forwards(connection);
     }
 
+    pub(crate) fn restart_blocked_by_forward(&self) -> bool {
+        // A queued start owns the gate even before it acquires the mutex.
+        !self.forwards.is_empty()
+            || !self.retired_open_forwards.is_empty()
+            || std::sync::Arc::strong_count(&self.forward_gate) > 1
+    }
+
     /// The forwards running, for the palette.
     pub fn running_forwards(&self) -> Vec<Running> {
         self.forwards
