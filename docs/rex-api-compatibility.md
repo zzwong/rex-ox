@@ -250,7 +250,7 @@ accepts the old one.
 | r30 | Eligible local status and bootstrap include device pairing status. Neither client manages device pairing or adds background reads. **Rex API** in **Rex Ox Diagnostics** keeps pairing details out of history. |
 | r31 | A deliberate Program Resume lookup can include environment values retained by a trusted rule. Both clients discard `env` when they decode the record. **Rex API** refuses these lookups at every revision. |
 | r32 | Nothing in those calls and events. |
-| r33 | `block.close`, `session.close_window` and `session.destroy` take `undoable_for_secs` in place of `undoable`. The server ignores `undoable: true` without an error and closes at once. Both clients send `undoable_for_secs: 60` from r33. See [Undo Close arguments](#undo-close-arguments). |
+| r33 | `block.close`, `session.close_window` and `session.destroy` take `undoable_for_secs` in place of `undoable`. The server ignores `undoable: true` without an error and closes at once. Both clients request 60 seconds by default. **Longer undo** in `rex-gui` requests 600 seconds for eligible closes without a prompt. See [Undo Close arguments](#undo-close-arguments). |
 | r34 | Nothing in those calls and events. |
 | r35 | Nothing in those calls and events. |
 | r36 | `session.list_blocks`, `session.describe_block` and `target.resolve` add `layer_id` for placed blocks. `block_created` adds `creator_name`, `flavor` and `label`; `block_closed` adds the same three and `reason`. Neither client reads them. |
@@ -388,14 +388,18 @@ of program status event or Tailscale sign-in and approval.
 ## Undo Close arguments
 
 Both clients send `undoable: true` for deliberate pane, tab and session
-closes at r20–r32, and `undoable_for_secs: 60` from r33. The 60-second
-hold matches the boolean's hold of about a minute. From r33 the server
-ignores `undoable: true` without an error: the close succeeds, the program
-ends at once, and `client.undo_close` returns `not_found`. Stable 1.0.1
-ignores `undoable_for_secs` the same way. The clients refuse a deliberate
-close at any revision outside r20–r41, so an unqualified offer can't make
-it permanent. If you offer a new revision, qualify its close argument
-before enabling deliberate closes at that revision.
+closes at r20–r32. From r33, the default is `undoable_for_secs: 60`.
+With **Longer undo**, `rex-gui` requests `undoable_for_secs: 600` for
+eligible closes without a prompt. The longer hold keeps the closed
+programs running and can keep an attachment to the session open.
+
+From r33 the server ignores `undoable: true` without an error. The close
+succeeds, the program ends at once and `client.undo_close` returns
+`not_found`. Stable 1.0.1 ignores `undoable_for_secs` the same way.
+The clients refuse a deliberate close at any revision outside r20–r41,
+so an unqualified offer can't make it permanent. If you offer a new
+revision, qualify its close argument before enabling deliberate closes
+at that revision.
 
 | Server build | Revisions tested | Argument that keeps the target |
 | --- | --- | --- |
@@ -470,6 +474,42 @@ on preview.3 and snapshot.3133 at their default r41, on snapshot.3126 at
 its default r40, and on stable 1.0.1 at r31. The `rex-gui` checks also
 passed on snapshot.3133 capped at r40; `rex-tui` was not run capped. They
 were not run on GNOME Wayland at r40 or r41.
+
+### Longer undo
+
+An isolated control client closed a pane, a tab and a session. Each
+target ran a program that touched a file every quarter second. Each
+delay used a fresh target and client. The probe checked that the target
+disappeared, sampled the file timestamp, called `client.undo_close`
+once and checked for the original ID.
+
+| Server and revision | Argument | Original IDs restored | History empty |
+| --- | --- | --- | --- |
+| 1.0.1 r31 | `undoable: true` | 2 s | 70 s |
+| 1.0.2-preview.2 r32 | `undoable: true` | 2 s | 70 s |
+| 1.0.2-preview.2 r33 | `undoable_for_secs: 600` | 70 s | 606 s |
+| 1.0.2-snapshot.3099 r39 | `undoable_for_secs: 600` | 70 s | Unchecked |
+| 1.0.2-snapshot.3133 r41 | `undoable_for_secs: 600` | 2, 70 and 592 s | 606 s |
+
+Each program still updated its file when undo succeeded. After expiry the
+updates stopped and undo returned `not_found`. The samples bracket expiry.
+They do not measure its exact time.
+
+Switching to a second session with `session.disown_block` kept the old
+tab available to undo at 2 seconds on r31 and 70 seconds on r41. Sending
+`session.detach` instead lost that tab's undo entry on both builds, even
+at 2 seconds. The desktop client keeps the attachment for the requested
+hold plus a one-second margin after the reply. A shorter hold on the
+same session cannot shorten an earlier one.
+
+In an isolated X11 lab, the desktop client closed a tab and switched
+sessions. On snapshot.3133 at r41, **Undo Close** restored the original
+tab and pane after 70 seconds with **Longer undo**. With **Existing
+safeguards**, the history was empty at 70 seconds. On 1.0.1 at r31,
+**Longer undo** restored the tab at 4 seconds and returned an empty
+history at 70 seconds. Separate PTY checks on both builds used
+`rex-tui` to close and restore a pane, a window and a session. Each
+restored the original IDs.
 
 ## Shared host edits
 

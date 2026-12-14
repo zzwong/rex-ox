@@ -409,7 +409,9 @@ impl Workspace {
             .on_click(cx.listener(move |ws, _, window, cx| {
                 cx.stop_propagation();
                 if ws.confirm_tab_close(&key, cx) {
+                    ws.close_click_confirmed = ws.settings.close_policy != crate::settings::ClosePolicy::Always;
                     ws.sidebar_row_action(&host, session.clone(), Some(tab.clone()), window, cx);
+                    ws.close_click_confirmed = false;
                 }
             }));
         // The same tooltip the toolbar's tab carries, with the user's key.

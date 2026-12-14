@@ -1448,3 +1448,26 @@ fn disallowed_shortcuts(name: &str, loan: bool) {
         rt.block_on(no_input(&mut peer));
     });
 }
+
+#[::core::prelude::v1::test]
+fn cancelling_optional_close_releases_presenter_guard() {
+    with_presenter_test("cancelling_optional_close_releases_presenter_guard", |owner, cx| {
+        let (rt, mut peer, _presenter) = setup_commands(owner, cx, "client.tab.close", false);
+        owner
+            .update(cx, |ws, _, cx| {
+                ws.settings.close_policy = crate::settings::ClosePolicy::Always;
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                ws.msg_tx = tx;
+                let connection = ws.accepted_epoch();
+                assert!(ws.queue_presented_tab_close("fixture", "presented", connection));
+                assert!(ws.presenter_closes.tab_pending(ws.endpoint(), "fixture", "presented"));
+                let Msg::ClosePolicyPrompt(closes) = rx.try_recv().unwrap() else { panic!("expected confirmation") };
+                for close in closes {
+                    close.cancelled(ws, cx);
+                }
+                assert!(!ws.presenter_closes.tab_pending(ws.endpoint(), "fixture", "presented"));
+            })
+            .unwrap();
+        rt.block_on(no_input(&mut peer));
+    });
+}

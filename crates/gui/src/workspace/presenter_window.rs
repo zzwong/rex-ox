@@ -519,7 +519,7 @@ impl Workspace {
         true
     }
 
-    pub(super) fn presented_close_settled(&mut self, ticket: CloseTicket, cx: &mut Context<Self>) {
+    pub(crate) fn presented_close_settled(&mut self, ticket: CloseTicket, cx: &mut Context<Self>) {
         if self.presenter_closes.settle(ticket) {
             cx.notify();
         }
@@ -536,10 +536,12 @@ impl Workspace {
             && self.presented_tab_close_enabled(token)
             && self.confirm_tab_close(&Self::presented_tab_close_key(token), cx)
         {
+            self.close_click_confirmed = self.settings.close_policy != crate::settings::ClosePolicy::Always;
             self.close_ordered(
                 "session.close_window",
                 serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
             );
+            self.close_click_confirmed = false;
             cx.notify();
         }
     }
@@ -599,7 +601,34 @@ impl Workspace {
         ));
     }
 
-    pub(crate) fn queue_close(&mut self, mut close: crate::closing::UndoableClose) -> bool {
+    pub(crate) fn queue_close(&mut self, close: crate::closing::UndoableClose) -> bool {
+        self.queue_close_batch(vec![close])
+    }
+
+    pub(crate) fn queue_close_batch(&mut self, mut closes: Vec<crate::closing::UndoableClose>) -> bool {
+        if closes.is_empty() || self.ordered_tx.is_none() {
+            return false;
+        }
+        if closes.iter().all(|close| close.needs_optional_prompt()) {
+            if self.settings.close_policy == crate::settings::ClosePolicy::Always {
+                if self.close_policy_pending {
+                    return false;
+                }
+                self.close_policy_pending = true;
+                if self.msg_tx.send(super::Msg::ClosePolicyPrompt(closes)).is_err() {
+                    self.close_policy_pending = false;
+                    return false;
+                }
+                return true;
+            }
+            if self.settings.close_policy == crate::settings::ClosePolicy::Extended && !self.close_click_confirmed {
+                closes = closes.into_iter().map(|close| close.with_extended_undo()).collect();
+            }
+        }
+        closes.into_iter().all(|close| self.enqueue_close(close))
+    }
+
+    pub(crate) fn enqueue_close(&mut self, mut close: crate::closing::UndoableClose) -> bool {
         let Some(tx) = self.ordered_tx.clone() else { return false };
         let mut pending = None;
         if let Some((_, block, connection)) = close.pane_address().filter(|(session, _, _)| *session == self.shown_id())

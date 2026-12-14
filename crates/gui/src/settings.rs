@@ -572,6 +572,15 @@ str_enum! {
 }
 
 str_enum! {
+    pub enum ClosePolicy {
+        #[default]
+        Existing => ("existing", "Existing safeguards"),
+        Extended => ("extended", "Longer undo"),
+        Always => ("always", "Always ask"),
+    }
+}
+
+str_enum! {
     pub enum LastTabClosing {
         #[default]
         CloseSession => ("close_session", "Close session"),
@@ -1420,6 +1429,7 @@ pub const LIVE_SETTINGS_FIELDS: &[&str] = &[
     "character_spacing_unit",
     "check_for_updates_automatically",
     "client_label",
+    "close_policy",
     "color_scheme",
     "confirm_multiline_paste",
     "copy_animation",
@@ -1645,6 +1655,7 @@ pub struct Settings {
     pub tab_icon_color: TabIconColor,
     pub shell_icon_theme: ShellIconTheme,
     pub last_tab_closing: LastTabClosing,
+    pub close_policy: ClosePolicy,
     pub sidebar_swipe: SidebarSwipeMode,
     pub sidebar_text_size: SidebarTextSize,
     /// The open sidebar's width in logical pixels, set by dragging its edge.
@@ -1800,6 +1811,7 @@ impl Default for Settings {
             tab_icon_color: TabIconColor::default(),
             shell_icon_theme: ShellIconTheme::default(),
             last_tab_closing: LastTabClosing::default(),
+            close_policy: ClosePolicy::default(),
             sidebar_swipe: SidebarSwipeMode::default(),
             sidebar_text_size: SidebarTextSize::default(),
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
@@ -1966,6 +1978,7 @@ impl Settings {
         s.tab_icon_color = v["tab_icon_color"].as_str().and_then(TabIconColor::parse).unwrap_or_default();
         s.shell_icon_theme = v["shell_icon_theme"].as_str().and_then(ShellIconTheme::parse).unwrap_or_default();
         s.last_tab_closing = v["last_tab_closing"].as_str().and_then(LastTabClosing::parse).unwrap_or_default();
+        s.close_policy = v["close_policy"].as_str().and_then(ClosePolicy::parse).unwrap_or_default();
         s.sidebar_swipe = v["sidebar_swipe"].as_str().and_then(SidebarSwipeMode::parse).unwrap_or_default();
         s.sidebar_text_size = v["sidebar_text_size"].as_str().and_then(SidebarTextSize::parse).unwrap_or_default();
         s.sidebar_width = v["sidebar_width"].as_f64().map_or(s.sidebar_width, |w| clamp_sidebar_width(w as f32));

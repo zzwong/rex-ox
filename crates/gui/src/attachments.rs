@@ -21,6 +21,15 @@ use crate::closing::EmptyCleanup;
 // reply (or timeout), with a margin before freeing the session.
 const HOLD_FOR: Duration = Duration::from_secs(61);
 
+pub(crate) fn close_lease(payload: &Value) -> Duration {
+    // Use the argument selected for this connection. Older servers always
+    // get a boolean, even when the client requested a longer hold.
+    match payload["undoable_for_secs"].as_u64() {
+        Some(seconds) => Duration::from_secs(seconds) + Duration::from_secs(1),
+        None => HOLD_FOR,
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Attachments(Arc<Gate>);
 
@@ -120,6 +129,15 @@ impl Leases {
         if self.has_hold(session, now) { None } else { self.empty_after_exit.remove(session) }
     }
 
+    fn extend_hold(&mut self, session: &str, deadline: Instant) -> bool {
+        // A later close with a shorter hold cannot release an older one.
+        if self.deadlines.get(session).is_some_and(|existing| *existing >= deadline) {
+            return false;
+        }
+        self.deadlines.insert(session.to_owned(), deadline);
+        true
+    }
+
     fn has_hold(&self, session: &str, now: Instant) -> bool {
         self.deadlines.get(session).is_some_and(|deadline| *deadline > now)
     }
@@ -145,8 +163,12 @@ impl Socket {
         self.control.request_on_connection(self.connection, method, payload)
     }
 
-    pub(crate) fn undoable(&self, payload: Value) -> anyhow::Result<Value> {
-        rex_core::session::close::undoable(&self.control, self.connection, payload)
+    pub(crate) fn undoable_with_hold(
+        &self,
+        payload: Value,
+        hold: rex_core::session::close::UndoHold,
+    ) -> anyhow::Result<Value> {
+        rex_core::session::close::undoable_with_hold(&self.control, self.connection, payload, hold)
     }
 
     pub(crate) fn create(
@@ -445,21 +467,23 @@ impl Transaction<'_> {
             if view.is_ok() {
                 self.leases.deadlines.entry(session.to_owned()).or_insert_with(Instant::now);
             } else if view.as_ref().is_err_and(|e| control::rpc_error_code(e).is_none()) {
-                self.keep(session);
+                self.keep(session, HOLD_FOR);
             }
         }
         view
     }
 
     pub(crate) async fn close(&mut self, method: &str, session: &str, payload: Value) -> anyhow::Result<Value> {
+        let lease = close_lease(&payload);
         let result = self.socket.call(method, payload).await;
-        self.finish_close(method, session, result).await
+        self.finish_close(method, session, lease, result).await
     }
 
     pub(crate) async fn finish_close(
         &mut self,
         method: &str,
         session: &str,
+        lease: Duration,
         result: anyhow::Result<Value>,
     ) -> anyhow::Result<Value> {
         match &result {
@@ -471,15 +495,16 @@ impl Transaction<'_> {
                     self.leases.deadlines.remove(session);
                 }
             }
-            _ => self.keep(session),
+            _ => self.keep(session, lease),
         }
         result
     }
 
-    fn keep(&mut self, session: &str) {
-        let deadline = Instant::now() + HOLD_FOR;
-        self.leases.deadlines.insert(session.to_owned(), deadline);
-        self.gate.schedule(self.socket.connection, session, deadline);
+    fn keep(&mut self, session: &str, lease: Duration) {
+        let deadline = Instant::now() + lease;
+        if self.leases.extend_hold(session, deadline) {
+            self.gate.schedule(self.socket.connection, session, deadline);
+        }
     }
 
     fn has_hold(&self, session: &str) -> bool {
@@ -634,6 +659,20 @@ mod tests {
         assert!(leases.take_due_cleanup("a", deadline).is_none(), "a timer cannot retry a destroy");
         assert!(!leases.reconnect(3, 3));
         assert!(leases.take_due_cleanup("b", deadline).is_none());
+    }
+
+    #[test]
+    fn a_standard_close_does_not_shorten_an_earlier_extended_hold() {
+        let mut leases = leases();
+        let now = Instant::now();
+        let extended = close_lease(&json!({"undoable_for_secs":600}));
+        assert_eq!(extended, Duration::from_secs(601));
+        assert_eq!(close_lease(&json!({"undoable":true})), HOLD_FOR);
+        assert_eq!(close_lease(&json!({"undoable_for_secs":60})), HOLD_FOR);
+        assert!(leases.extend_hold("b", now + extended));
+        assert!(!leases.extend_hold("b", now + Duration::from_secs(10) + HOLD_FOR));
+        assert!(!leases.release("b", now + Duration::from_secs(75)));
+        assert!(leases.release("b", now + extended));
     }
 
     #[test]

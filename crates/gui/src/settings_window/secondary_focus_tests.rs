@@ -286,6 +286,29 @@ fn closing_last_tab_choices_can_be_set_from_the_keyboard() {
 }
 
 #[::core::prelude::v1::test]
+fn closing_work_choices_can_be_set_from_the_keyboard() {
+    use crate::settings::ClosePolicy::{Always, Existing, Extended};
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "closing_work_choices_can_be_set_from_the_keyboard",
+        |_, app| {
+            let settings = app.update(|cx| open_at(Page::Section(Section::Interface), Settings::default(), cx));
+            app.update(|cx| settings.update(cx, |_, window, _| window.activate_window()).unwrap());
+            app.update(|cx| draw(&settings, cx));
+            tab_to(&settings, app, |sw, cx| sw.control_focus("if-close-policy", cx), "Closing work");
+            for (key, expected) in [("right", Extended), ("right", Always), ("left", Extended), ("left", Existing)] {
+                app.update(|cx| press_key(&settings, key, cx));
+                app.update(|cx| draw(&settings, cx));
+                app.update(|cx| {
+                    settings.update(cx, |view, _, _| assert_eq!(view.data.close_policy, expected)).unwrap()
+                });
+                assert_eq!(Settings::load().close_policy, expected);
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn sidebar_text_reset_hands_focus_to_its_slider_when_it_disappears() {
     use crate::settings::{SidebarTextSize, ToolbarLayout};
 

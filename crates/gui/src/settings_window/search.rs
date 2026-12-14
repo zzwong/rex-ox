@@ -118,6 +118,13 @@ pub const ROWS: &[Row] = &[
     row(INTERFACE, Some("Toolbar"), "Toolbar behavior", "Always show, show on hover or hidden"),
     row(INTERFACE, Some("Toolbar"), "Customize tabs", "Tabs fill space, tab icon count, icon color, shell icon theme")
         .with_keywords(&["closing tabs"]),
+    row(
+        INTERFACE,
+        Some("Closing tabs"),
+        "Closing work",
+        "Choose existing safeguards, longer undo or a confirmation before closing",
+    )
+    .with_keywords(&["undo close", "close pane", "close session"]),
     row(INTERFACE, Some("Closing tabs"), "Closing last tab", LAST_TAB_CLOSING_HELP)
         .with_keywords(&[LastTabClosing::CloseSession.label(), LastTabClosing::KeepSession.label()]),
     titled(INTERFACE, Some("Panes"), "Pane style", "Panes: Pane style", "Comfortable or compact spacing"),

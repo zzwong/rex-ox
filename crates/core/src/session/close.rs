@@ -15,18 +15,31 @@ pub struct Restored {
 
 /// Prepare an undoable close for the same connection that will carry it.
 pub fn undoable(ctl: &Control, connection: u64, payload: Value) -> Result<Value> {
-    undoable_at(ctl.info_on_connection(connection)?.revision, payload)
+    undoable_with_hold(ctl, connection, payload, UndoHold::Standard)
 }
 
-/// How long the server holds a closed target for Undo Close. The r20–r32
-/// boolean holds for about a minute, so the timed argument asks for the same.
-const UNDO_HOLD_SECS: u64 = 60;
+/// Older servers choose their own hold when the client asks for undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoHold {
+    Standard,
+    Extended,
+}
 
-fn undoable_at(revision: u64, mut payload: Value) -> Result<Value> {
+pub fn undoable_with_hold(ctl: &Control, connection: u64, payload: Value, hold: UndoHold) -> Result<Value> {
+    undoable_at(ctl.info_on_connection(connection)?.revision, payload, hold)
+}
+
+fn undoable_at(revision: u64, mut payload: Value, hold: UndoHold) -> Result<Value> {
     match revision {
         20..=32 => payload["undoable"] = json!(true),
         // From r33 the server ignores the boolean without an error and closes at once.
-        33..=41 => payload["undoable_for_secs"] = json!(UNDO_HOLD_SECS),
+        33..=41 => {
+            let seconds = match hold {
+                UndoHold::Standard => 60,
+                UndoHold::Extended => 600,
+            };
+            payload["undoable_for_secs"] = json!(seconds);
+        }
         // Omitting the argument would close immediately instead of preserving Undo Close.
         _ => bail!("Undo Close is not enabled at API revision {revision}"),
     }
@@ -62,7 +75,7 @@ mod tests {
         for revision in 20..=32 {
             let payload = json!({"session_id": "lab", "block_id": "pane"});
             assert_eq!(
-                undoable_at(revision, payload).unwrap(),
+                undoable_at(revision, payload, UndoHold::Standard).unwrap(),
                 json!({"session_id": "lab", "block_id": "pane", "undoable": true}),
             );
         }
@@ -73,16 +86,31 @@ mod tests {
         for revision in [33, 36, 39, 40, crate::control::API_REVISION] {
             let payload = json!({"session_id": "lab", "window_id": "tab"});
             assert_eq!(
-                undoable_at(revision, payload).unwrap(),
+                undoable_at(revision, payload, UndoHold::Standard).unwrap(),
                 json!({"session_id": "lab", "window_id": "tab", "undoable_for_secs": 60}),
             );
         }
     }
 
     #[test]
+    fn extended_undo_uses_the_boolean_until_the_timed_argument_is_available() {
+        for revision in 20..=crate::control::API_REVISION {
+            let payload = json!({"session_id": "lab"});
+            let expected = if revision < 33 {
+                json!({"session_id": "lab", "undoable": true})
+            } else {
+                json!({"session_id": "lab", "undoable_for_secs": 600})
+            };
+            assert_eq!(undoable_at(revision, payload, UndoHold::Extended).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn unqualified_revisions_cannot_fall_back_to_an_immediate_close() {
         for revision in [19, crate::control::API_REVISION + 1, u64::MAX] {
-            assert!(undoable_at(revision, json!({"session_id": "lab"})).is_err());
+            for hold in [UndoHold::Standard, UndoHold::Extended] {
+                assert!(undoable_at(revision, json!({"session_id": "lab"}), hold).is_err());
+            }
         }
     }
 

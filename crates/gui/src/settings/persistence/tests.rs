@@ -2037,3 +2037,22 @@ fn removed_keys_survive_a_save_untouched() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn close_policy_defaults_and_round_trips_without_changing_other_settings() {
+    use crate::settings::ClosePolicy;
+    assert_eq!(Settings::default().close_policy, ClosePolicy::Existing);
+    for raw in ["{}", r#"{"close_policy":"unknown"}"#, r#"{"close_policy":false}"#] {
+        assert_eq!(Settings::parse(raw).close_policy, ClosePolicy::Existing);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"future_flag":true}"#).unwrap();
+    let base = Settings::load_from_path(&path);
+    for policy in [ClosePolicy::Extended, ClosePolicy::Always] {
+        let changed = Settings { close_policy: policy, ..base.clone() };
+        changed.save_changes_to_path(&base, &path).unwrap();
+        assert_eq!(Settings::load_from_path(&path).close_policy, policy);
+    }
+    assert_eq!(raw_settings(&path)["future_flag"], true);
+}
