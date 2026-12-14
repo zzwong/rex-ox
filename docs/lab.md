@@ -2346,10 +2346,18 @@ TMPDIR=/var/tmp /usr/bin/python3 -I -B tools/lab/atspi_viewport.py viewport-r24 
 
 Use a fresh lab name for each run, including on `--backend gnome`. The probe
 checks read-only AT-SPI Text, line and character geometry, a text-change
-event on an existing node, and node removal when another control or tab
-takes focus. It exercises primary and alternate screens, offscreen history
-and a screen outside the fixture allowlist. The artifacts contain only the
-synthetic screens. Use `--no-opt-in` to check that the fixture remains
+event on an existing node, the caret and a mouse selection across wide
+and combining characters. It checks that the node disappears when the
+window loses focus, the palette opens, the user scrolls into history or
+switches tabs, the relay disconnects or an unlisted screen appears.
+It changes the screen while disconnected and in the inactive tab.
+
+Add `--orca` to check the private speech log after Escape returns focus
+to the pane and when the alternate screen appears. The probe also checks
+for unlisted text and offscreen history in the log. It saves no speech
+transcript. The artifacts contain only synthetic screens.
+
+Use `--no-opt-in` to check that the fixture remains
 absent in the feature build unless the driver enables it, or `--expect-absent`
 with a default build to verify the opt-in has no effect. On X11, add
 `--record` to capture opening and dismissing the palette.

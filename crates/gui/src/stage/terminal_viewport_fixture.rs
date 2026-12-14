@@ -81,7 +81,9 @@ pub(super) fn prepaint(ws: &Workspace, hits: &StageHits, window: &mut Window, cx
         return None;
     }
 
-    let row_nodes = fixture_rows(frame)?
+    let rows = fixture_rows(frame)?;
+    let selection = fixture_selection(frame, &rows);
+    let row_nodes = rows
         .into_iter()
         .enumerate()
         .map(|(i, row)| row.node(i, grid, m.cell_w, m.line_h, window.scale_factor()))
@@ -95,6 +97,13 @@ pub(super) fn prepaint(ws: &Workspace, hits: &StageHits, window: &mut Window, cx
         .track_focus(&ws.surface.focus)
         .a11y_synthetic_children(move |builder| {
             builder.parent_node().set_read_only();
+            if let Some((row, start, end)) = selection {
+                let node = builder.synthetic_node_id(row);
+                builder.parent_node().set_text_selection(accesskit::TextSelection {
+                    anchor: accesskit::TextPosition { node, character_index: start },
+                    focus: accesskit::TextPosition { node, character_index: end },
+                });
+            }
             for (i, row) in row_nodes.into_iter().enumerate() {
                 builder.push_child(builder.synthetic_node_id(i), row);
             }
@@ -124,7 +133,28 @@ fn fixture_rows(frame: &Frame) -> Option<Vec<FixtureRow>> {
     })
 }
 
+// Only map cells in the current matched constants. The frame gives inclusive
+// column bounds, while AccessKit expects an exclusive end in text-run units.
+fn fixture_selection(frame: &Frame, rows: &[FixtureRow]) -> Option<(usize, usize, usize)> {
+    let mut selected = frame.selection.iter().enumerate().filter_map(|(i, span)| Some((i, (*span)?)));
+    if let Some((row, (first, last))) = selected.next() {
+        if selected.next().is_some() || first > last {
+            return None;
+        }
+        let line = rows.get(row)?;
+        return Some((row, line.character(first)?, line.character(last)? + 1));
+    }
+    let cursor = frame.cursor.as_ref()?;
+    let row = usize::from(cursor.row);
+    let index = rows.get(row)?.character(cursor.col)?;
+    Some((row, index, index))
+}
+
 impl FixtureRow {
+    fn character(&self, col: u16) -> Option<usize> {
+        self.characters.iter().position(|&(_, start, width)| (start..start + width).contains(&col))
+    }
+
     fn matching(row: &RowPaint, text: &'static str) -> Option<Self> {
         if !row.sprites.is_empty() {
             return None;
@@ -187,5 +217,23 @@ impl FixtureRow {
         }
         node.set_word_starts(word_starts);
         node
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FixtureRow, Frame, fixture_selection};
+
+    #[test]
+    fn selection_maps_whole_cells_only_in_the_matched_row() {
+        let rows = [FixtureRow { text: "界e\u{301}", characters: vec![(3, 0, 2), (3, 2, 1)] }];
+        let mut frame = Frame { selection: vec![Some((1, 2))], ..Frame::default() };
+        assert_eq!(fixture_selection(&frame, &rows), Some((0, 0, 2)));
+        frame.selection[0] = Some((0, 0));
+        assert_eq!(fixture_selection(&frame, &rows), Some((0, 0, 1)));
+        frame.selection.push(Some((0, 0)));
+        assert_eq!(fixture_selection(&frame, &rows), None);
+        frame.selection = vec![Some((2, 3))];
+        assert_eq!(fixture_selection(&frame, &rows), None);
     }
 }

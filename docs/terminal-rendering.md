@@ -115,6 +115,14 @@ anything a previously authorized client already received. Until a producer
 and stream contract can prove provenance, any text prototype belongs only
 on explicitly controlled non-secret lab fixtures.
 
+To qualify a future server, bind its safety signal to the exact stream
+generation, screen and range of output that produced every visible row.
+Test a mixed viewport with one synthetic private row. Delay, reorder
+and drop the signal across a resize, a screen switch and a reconnect.
+Inspect the tree and speech log before and after scrolling back. Require
+the node to stay absent until the server proves the entire new viewport
+safe. Check that queued updates from the old stream cannot restore it.
+
 The `terminal-a11y-viewport-lab` feature exercises the AT-SPI Text
 interface on one settled tiled pane. The lab identifies the pane at
 launch. The feature compares the painted viewport with a small set of
@@ -122,8 +130,22 @@ compiled-in screens and builds text runs from those constant strings.
 Ghostty's cell boundaries supply geometry for wide characters and
 combining marks. A mismatch withdraws the node, as do focus loss,
 competing controls, a clipped or unsettled grid, and a switch away from
-the fixture pane. The prototype omits trailing blank rows, scrollback,
-caret and selection. Released builds do not include it. See
+the fixture pane. The prototype maps the visible caret or one selected
+span to matched cells. Both halves of a wide cell map to one character.
+A base and its combining mark stay together. AT-SPI offsets count Unicode
+scalar values. The prototype omits selections across rows, selection
+direction, trailing blank rows and scrollback. It queues no announcements
+and keeps no accessibility text for a later frame.
+
+In private X11 and GNOME Wayland labs with Rex Server 1.0.1 at r31,
+Orca 50.3 requested the caret line after **Command Palette** closed and
+the first line on the alternate screen. Initial focus could announce
+only the tab. The speech log did not reliably identify the selection.
+AT-SPI reported the selected range from offset 18 up to 24, including
+the wide character and both parts of the combining sequence. The lab
+muted audio, so these results do not establish pronunciation.
+
+Released builds do not include the fixture. See
 [Synthetic terminal viewport](lab.md#synthetic-terminal-viewport).
 
 ## Diagnosing scrollback page clears

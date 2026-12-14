@@ -14,7 +14,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lab as kit
-from atspi_probe import PrivateAtspi, children
+from atspi_probe import PrivateAtspi, children, speech_since
 from core import WORKSPACE_TITLE
 from gnome import Gnome
 from smoke import Smoke, tailscale_fixture
@@ -76,6 +76,7 @@ class ViewportProbe(Smoke):
         self.bus.start(self.wait_for)
         self.bus.start_reader()
         self.atspi = self.bus.atspi
+        self.speech = self.bus.start_orca(self.wait_for) if self.args.orca else None
         from gi.repository import GLib
         self.bus_error = GLib.Error
         kit.relay_start(self.lab, audit_resume=True)
@@ -90,7 +91,10 @@ class ViewportProbe(Smoke):
         child = self.lab.spawn("gui", [self.binary, "-S", kit.endpoint(self.lab, True), self.SESSION], gui_env)
         self.pid = child.pid
         window = self.display.wait_for_window(WORKSPACE_TITLE, self.pid)
+        self.window = window
         self.display.activate(window)
+        self.place = (self.display.window_buffer_rect(window)[:2] if self.backend == "gnome"
+                      else self.display.window_place(window))
         self.app = self.wait_for("exact GUI PID on private registry", lambda: self.bus.app(self.pid))
         self.wait_for("fixture's primary output", lambda: self.capture_contains(PRIMARY))
         audit = self.lab.dir / "logs/relay.log"
@@ -142,7 +146,10 @@ class ViewportProbe(Smoke):
         node = self.wait_for(label, read)
         text = self.atspi.Text
         assert text.get_character_count(node) == len(expected), label
+        caret = {PRIMARY: PRIMARY.index("界"), UPDATED: UPDATED.index("e\u0301"), ALTERNATE: 0}[expected]
+        assert text.get_caret_offset(node) == caret, (label, text.get_caret_offset(node), caret)
         assert text.get_n_selections(node) == 0
+        self.report.append(f"Read-only caret at offset {caret}")
         state = node.get_state_set()
         assert state.contains(self.atspi.StateType.FOCUSED)
         assert not state.contains(self.atspi.StateType.EDITABLE)
@@ -178,6 +185,46 @@ class ViewportProbe(Smoke):
         self.report.append(f"Character extents in the same row: ordinary {normal.width}px, "
                            f"wide {wide.width}px, base plus combining mark {combined.width}px")
 
+    def check_speech(self, line, offset):
+        if self.speech:
+            self.wait_for("Orca to read the fixture line", lambda: any(
+                entry.startswith(f"'{line}\n") for entry in speech_since(self.speech, offset)))
+            self.report.append(f"Orca requested speech for {line!r}")
+
+    def check_private(self):
+        if self.speech:
+            lines = speech_since(self.speech)
+            forbidden = [HISTORY.strip(), UNLISTED.strip()]
+            if self.args.expect_absent or self.args.no_opt_in:
+                forbidden.extend([PRIMARY.splitlines()[2], ALTERNATE.strip(), "Viewport updated", "Viewport fixture"])
+            assert not any(marker in line for line in lines for marker in forbidden)
+            self.report.append("No suppressed fixture lines in Orca speech output")
+
+    def select(self, node):
+        text = self.atspi.Text
+
+        def move(char):
+            r = text.get_character_extents(node, PRIMARY.index(char), self.atspi.CoordType.WINDOW)
+            return f"move:{self.place[0] + r.x + r.width // 2},{self.place[1] + r.y + r.height // 2}"
+
+        first, last = move("A"), move("e\u0301")
+        self.keys(first, first, "sleep:0.3", "press:1", "sleep:0.3", move("界"),
+                  "sleep:0.2", last, "sleep:0.3", "release:1")
+
+        def selected():
+            with suppress(self.bus_error):
+                current = self.viewport()
+                if current and text.get_n_selections(current) == 1:
+                    return text.get_selection(current, 0)
+
+        span = self.wait_for("one selection", selected)
+        start, end = span.start_offset, span.end_offset
+        assert PRIMARY[start:end] == "A 界 e\u0301", (start, end)
+        self.report.append(f"Selection from {start} to {end} includes both wide and combined characters")
+        self.keys("sleep:0.5", first, "click:1")
+        self.wait_for("selection cleared", lambda: (current := self.viewport()) is not None
+                      and text.get_n_selections(current) == 0)
+
     def shot(self, name):
         if self.args.out:
             shutil.copyfile(kit.shot(self.lab, name), self.args.out / f"{name}.png")
@@ -187,11 +234,21 @@ class ViewportProbe(Smoke):
         self.report.append(f"{self.backend}, Rex API r{self.api_revision}, GUI PID confirmed on private AT-SPI bus")
         if self.args.expect_absent or self.args.no_opt_in:
             self.absent("Fixture disabled at startup")
-            self.shot("primary")
+            self.keys("ctrl+shift+a")
+            self.absent("Fixture disabled after Select All in Pane")
+            self.shot("selection")
+            self.keys("esc")
+            for screen, expected in [("alternate", ALTERNATE), ("unlisted", UNLISTED), ("updated", UPDATED)]:
+                self.draw(screen)
+                self.wait_for(screen, lambda: self.capture_contains(expected))
+                self.absent(f"Fixture disabled on {screen}")
+            self.check_private()
             return
 
         node = self.present("Primary screen", PRIMARY)
         self.geometry(node)
+        self.select(node)
+        node = self.present("Cleared selection", PRIMARY)
         self.shot("primary")
         source = (node.app.bus_name, node.path)
 
@@ -214,18 +271,30 @@ class ViewportProbe(Smoke):
         self.keys("ctrl+shift+p")
         self.absent("Command Palette owns the keyboard")
         self.shot("palette")
+        offset = self.speech.stat().st_size if self.speech else 0
         self.keys("esc")
         self.present("Escape returns focus to the viewport", UPDATED)
+        self.check_speech(PRIMARY.splitlines()[2], offset)
         if self.args.record:
             video = kit.record(self.lab, "viewport-focus.mp4", 5, 18, None,
                                ["sleep:0.6", "ctrl+shift+p", "sleep:1.5", "esc"])
             shutil.copyfile(video, self.args.out / video.name)
 
+        self.keys("ctrl+shift+comma")
+        settings = self.wait_for("Settings window", lambda: next(
+            (wid for wid, title in self.display.windows() if title and "Settings" in title), None))
+        self.display.activate(settings)
+        self.absent("Workspace window lost focus")
+        self.display.activate(self.window)
+        self.present("Workspace window regained focus", UPDATED)
+
         self.draw("unlisted")
         self.wait_for("unlisted synthetic output", lambda: self.capture_contains(UNLISTED))
         self.absent("Unlisted text is not exported")
+        offset = self.speech.stat().st_size if self.speech else 0
         self.draw("alternate")
         self.present("Alternate screen", ALTERNATE)
+        self.check_speech(ALTERNATE.strip(), offset)
         self.shot("alternate")
         self.draw("history")
 
@@ -236,18 +305,34 @@ class ViewportProbe(Smoke):
         self.wait_for("history marker before the restored primary screen in Rex capture", history_established)
         self.present("Primary screen with offscreen history", PRIMARY)
 
+        self.keys(f"move:{self.place[0] + 300},{self.place[1] + 300}", "sleep:0.6", "scroll:-6", "sleep:0.6")
+        self.shot("scroll")
+        self.absent("Scrolled into history")
+        self.keys("scroll:12")
+        self.present("Back at live output", PRIMARY)
+
+        self.lab.stop("relay")
+        self.lab.relay_sock.unlink(missing_ok=True)
+        self.absent("Disconnected")
+        self.draw("updated")
+        self.wait_for("disconnected update", lambda: self.capture_contains(UPDATED))
+        self.absent("Late update during disconnect")
+        kit.relay_start(self.lab, audit_resume=True)
+        self.present("Reconnected", UPDATED)
+
         self.cli(["window", "focus", "-s", self.SESSION, self.other])
         self.wait_active(self.other)
         self.absent("Fixture tab is inactive")
-        self.draw("updated")
-        self.wait_for("output in the inactive fixture", lambda: self.capture_contains(UPDATED))
+        self.draw("primary")
+        self.wait_for("output in the inactive fixture", lambda: self.capture_contains(PRIMARY))
         self.absent("A late update while the fixture is inactive")
         self.cli(["window", "focus", "-s", self.SESSION, self.tab])
         self.wait_active(self.tab)
-        self.present("Returning to the fixture tab", UPDATED)
+        self.present("Returning to the fixture tab", PRIMARY)
         self.cli(["window", "close", "-s", self.SESSION, self.tab])
         self.wait_active(self.other)
         self.absent("Fixture tab is closed")
+        self.check_private()
 
     def finish(self):
         try:
@@ -266,6 +351,7 @@ def main():
     parser.add_argument("--rex", required=True, type=Path)
     parser.add_argument("--bin", required=True, type=Path)
     parser.add_argument("--out", type=Path, help="new evidence directory")
+    parser.add_argument("--orca", action="store_true", help="check the private Orca speech log")
     parser.add_argument("--record", action="store_true", help="record the palette focus interaction on X11")
     parser.add_argument("--expect-absent", action="store_true", help="test a default build with the fixture opt-in")
     parser.add_argument("--no-opt-in", action="store_true", help="test a fixture build with the opt-in off")
