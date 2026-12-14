@@ -24,6 +24,7 @@ development before that launch.
 
 ### Changed
 
+- The sidebar redraws faster after you scroll down a long list of tabs.
 - Tabs and **Activity** show a pause symbol for programs waiting for input and an exclamation mark for failures. Finished and unread tabs keep their dot.
 - On one-line tarball installs, **Install update** in **About Rex Ox** installs only the version you chose. It checks SHA-256 only, even if Cosign is installed. You can reuse a saved download offline. After an interruption, About shows the selected version or says it cannot confirm that version.
 - When all tabs and panes share one window, ordinary output in hidden tabs no longer redraws the selected tab. Terminal title changes still update the tab bar.

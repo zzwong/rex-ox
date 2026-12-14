@@ -520,6 +520,26 @@ fn scrolling_to_the_last_tab_restores_its_menu_target() {
             workspace
                 .update(cx, |ws, _, _| {
                     assert_eq!(ws.tab_menu.as_ref().and_then(|menu| menu.window.as_deref()), Some("fixture-tab-63"));
+                    ws.tab_menu = None;
+                    ws.on_view(fixture_view("fixture", 0, 32, 2));
+                })
+                .unwrap();
+
+            // The list shrank without changing the selection. The first draw
+            // must restore hit targets even though layout clamps the offset.
+            assert_eq!(scroll.offset().y, -extent.y);
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert!(scroll.offset().y > -extent.y && scroll.offset().y < px(0.));
+            let target = tab_slot(&scroll, 14).center() + scroll.offset();
+            assert!(scroll.bounds().contains(&target));
+            cx.simulate_mouse_down(target, MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(target, MouseButton::Right, Default::default());
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert_eq!(ws.tab_menu.as_ref().and_then(|menu| menu.window.as_deref()), Some("fixture-tab-14"));
                 })
                 .unwrap();
         },
