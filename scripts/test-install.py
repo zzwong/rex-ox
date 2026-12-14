@@ -318,6 +318,7 @@ class InstallTests(unittest.TestCase):
         for name, path in (("XDG_CONFIG_HOME", config_home), ("XDG_STATE_HOME", state_home)):
             if path is not None:
                 env[name] = str(path)
+        self.env = env
         command = [self.tool("sh"), "-s", "--", *args]
         if tag is not None:
             command += ["--version", tag]
@@ -1181,17 +1182,39 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
         self.run_installer("--rollback", tag=None, os_id="fedora", error="No previous tarball")
 
-    def test_uninstall_retires_only_the_private_update_journal(self):
-        self.publish()
-        self.run_installer()
+    def update_journal(self, phase):
         directory = self.data / '.rex-ox-update-v1'
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=0o700, exist_ok=True)
         journal = directory / 'transaction.json'
         journal.write_text(json.dumps(dict(schema=1, base='release.11111111', target='release.22222222',
                                            identity='a' * 64, receipt='b' * 64, previous=None,
-                                           version='9.0.2', phase='Installed')))
+                                           version='9.0.2', phase=phase)))
         journal.chmod(0o600)
-        other = directory / 'keep'
+        return journal
+
+    def test_resumed_uninstall_retires_a_proposal_only_for_a_recorded_removal(self):
+        self.publish()
+        self.run_installer()
+        journal = self.update_journal('Proposed')
+        other = journal.parent / 'keep'
+        other.write_text('Lab Alpha')
+        stage = self.interrupt_removal()
+        self.assertTrue(journal.is_file())
+        self.run_installer('--uninstall', tag=None)
+        self.assertFalse(stage.exists())
+        self.assert_no_install()
+        self.assertFalse(journal.exists())
+        self.assertEqual(other.read_text(), 'Lab Alpha')
+
+        self.update_journal('Proposed')
+        self.run_installer('--uninstall', tag=None)
+        self.assertTrue(journal.is_file())
+
+    def test_uninstall_retires_only_the_private_update_journal(self):
+        self.publish()
+        self.run_installer()
+        journal = self.update_journal('Installed')
+        other = journal.parent / 'keep'
         other.write_text('Lab Alpha')
         self.run_installer('--uninstall', tag=None)
         self.assertFalse(journal.exists())
@@ -2173,5 +2196,26 @@ if [ "$2" = "$XDG_DATA_HOME/applications" ]; then chmod 1777 -- "$2"; fi
                                          asset_url(TAG, sums), asset_url(TAG, package)])
 
 
+def run_coordinator(binary, test, arch):
+    # A separate test process keeps the mock transport and profile private to this install.
+    fixture = InstallTests()
+    try:
+        fixture.setUp()
+        for tag in (TAG, NEW_TAG, 'v9.0.3'):
+            fixture.publish(tag, arch=arch)
+        fixture.run_installer('--tarball', arch=arch)
+        saved = fixture.work / 'install.sh'
+        saved.write_bytes(fixture.installer)
+        env = dict(fixture.env, REX_TEST_INSTALLER=str(saved))
+        result = subprocess.run([binary, '--exact', test, '--nocapture'], env=env, cwd=fixture.work,
+                                stdout=subprocess.PIPE, timeout=90, check=True)
+        fixture.assertIn(b'1 passed', result.stdout)
+    finally:
+        fixture.doCleanups()
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ['--coordinator']:
+        run_coordinator(*sys.argv[2:])
+    else:
+        unittest.main()

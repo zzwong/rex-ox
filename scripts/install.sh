@@ -1022,8 +1022,8 @@ uninstall_tarball() {
     tree=$(recorded_stage_tree "$trash") || die "The staging directory changed at $trash."
     check_stage "$trash" "$tree" moved
     rm -rf --one-file-system -- "$trash/store" || die "Could not remove the tarball store at $trash/store. Rerun --uninstall."
-    discard_stage "$trash"
     retire_update_record || :
+    discard_stage "$trash"
     say "Removed the one-line tarball install at $store and its remaining install links."
     say 'Rex Ox settings and state were kept in XDG_CONFIG_HOME and XDG_STATE_HOME (by default ~/.config and ~/.local/state).'
 }
@@ -1325,6 +1325,10 @@ prune_stages() (
         if [ -d "$stage/$tree" ]; then
             rm -rf --one-file-system -- "${stage:?}/${tree:?}" || die "Could not remove the unused staging directory at $stage."
         fi
+        # Only a recorded removal with no live store can retire the GUI's proposal.
+        case ${stage##*/} in
+            .rex-ox-stage.uninstall.*) if [ -z "$owned" ]; then retire_update_record || :; fi ;;
+        esac
         discard_stage "$stage"
     done
 )

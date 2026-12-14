@@ -10,6 +10,9 @@ use super::{
 };
 use std::{io, time::SystemTime};
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) struct Snapshot {
     pub version: String,
     pub ready: Option<Candidate>,
@@ -64,6 +67,10 @@ fn prepare(
     Ok(candidate)
 }
 
+fn changed_offer() -> Ended {
+    Ended::Refused(Some("The offer changed. Check for updates again.".into()))
+}
+
 fn update(
     tarball: &Tarball,
     journal: &Journal,
@@ -72,11 +79,18 @@ fn update(
     pinned: Option<&Candidate>,
     mut report: impl FnMut(Phase),
 ) -> Result<String, Ended> {
-    if version(offered) <= version(&before.version) || superseded(offered) {
-        return Err(Ended::Refused(Some("The offer changed. Check for updates again.".into())));
+    if version(offered) <= version(&before.version) {
+        return Err(changed_offer());
     }
     let cache = Cache::open(tarball).map_err(storage)?;
-    let candidate = match cache.lookup(before).map_err(storage)? {
+    let saved = cache.lookup(before).map_err(storage)?;
+    if superseded(offered) {
+        if saved.as_ref().is_some_and(|c| c.version == offered) {
+            cache.clear().map_err(storage)?;
+        }
+        return Err(changed_offer());
+    }
+    let candidate = match saved {
         Some(c) if c.version == offered && pinned.is_none_or(|expected| *expected == c) => c,
         _ if pinned.is_some() => {
             return Err(Ended::Refused(Some("The saved download changed. Check for updates again.".into())));
@@ -92,14 +106,21 @@ fn update(
         directory: Some(&assets.0),
         locks: &[&journal.0, &cache.0],
     };
+    let mut vetoed = false;
     let result = run.run(|packet| {
         if superseded(offered) {
+            vetoed = true;
             return Err(io::ErrorKind::InvalidData.into());
         }
         let vote = journal.vote(packet, before, &candidate)?;
         report(Phase::Installing);
         Ok(vote)
     });
+    if vetoed {
+        // A later failed or expired check can't tell us this download lost its offer.
+        cache.clear().map_err(storage)?;
+        return Err(changed_offer());
+    }
     if matches!(result, Err(Ended::Refused(_))) {
         // A failed recheck must not trap a manual retry on damaged bytes.
         let _ = cache.clear();

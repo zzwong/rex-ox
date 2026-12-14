@@ -314,7 +314,9 @@ It prepares one update, advances the feed, then stops the feed and removes
 `curl`. It interrupts extraction and checks cleanup of the recorded stage.
 It stops the installer on each side of the `current` rename and checks
 both version lines and the rollback record. It interrupts pruning, rolls
-back, applies the pinned update again and uninstalls offline.
+back, applies the pinned update again and runs a terminal update from a
+local feed. With the feed offline, it rolls back to the pinned version,
+checks both clients and uninstalls.
 
 ## Check the installed clients
 

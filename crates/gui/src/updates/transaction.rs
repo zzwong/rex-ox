@@ -84,6 +84,21 @@ struct Record {
 }
 
 impl Record {
+    fn superseded(&self, selected: &Selection, store: &Path) -> bool {
+        if self.phase == Phase::Proposed || selected.name == self.base {
+            return false;
+        }
+        if selected.name != self.target {
+            return true;
+        }
+        // A terminal update can prune the old base, then roll back to our target
+        // and consume its predecessor before the app sees either change.
+        self.phase == Phase::Installed
+            && selected.version == self.version
+            && selected.previous.is_none()
+            && missing(&store.join(&self.base))
+    }
+
     fn reconcile(&self, selected: &Selection, target_gone: bool) -> Option<Phase> {
         if selected.name == self.target
             && selected.version == self.version
@@ -101,6 +116,10 @@ impl Record {
         }
         None
     }
+}
+
+fn missing(path: &Path) -> bool {
+    path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 pub(super) struct Journal(pub Directory);
@@ -128,21 +147,18 @@ impl Journal {
             {
                 return Err(invalid());
             }
-            let target = tarball.data.join(".rex-ox-installer-v1").join(&record.target);
-            let gone = target.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-            match record.reconcile(&selection, gone) {
+            let store = tarball.data.join(".rex-ox-installer-v1");
+            match record.reconcile(&selection, missing(&store.join(&record.target))) {
                 Some(phase) if phase != record.phase => {
                     record.phase = phase;
                     self.0.save(FILE, &record)?;
                 }
-                // A completed transaction can be superseded by a terminal install.
-                None if record.phase == Phase::Proposed
-                    || selection.name == record.target
-                    || selection.name == record.base =>
-                {
-                    return Err(invalid());
+                Some(_) => (),
+                None if record.superseded(&selection, &store) => {
+                    std::fs::remove_file(self.0.path().join(FILE))?;
+                    self.0.sync()?;
                 }
-                _ => (),
+                None => return Err(invalid()),
             }
         }
         Ok(selection)
