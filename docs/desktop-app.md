@@ -23,8 +23,9 @@ defaults to General. `--settings=SECTION` also works. This is different from
 the lab launcher's JSON `--settings` option.
 
 `--version` (`-V`) opens no window and reads no settings. It prints the
-version, build commit and the libghostty-vt release built into the client,
-such as `rex-gui 0.1.0 (a488720) libghostty-vt 1.1.0`. The commit is
+version, build commit, the libghostty-vt release built into the client and
+the workspace restore capability, such as
+`rex-gui 0.1.0 (a488720) libghostty-vt 1.1.0 workspace-restore-v1`. The commit is
 followed by `modified` when the tree had uncommitted changes. A substituted
 Git archive supplies the abbreviated commit; an export without Git metadata
 or a valid archive revision reports `unknown`. **Copy Version Info** adds
@@ -213,13 +214,13 @@ hidden. Opening Rex Ox later still uses your launch preference.
 
 If a session is gone or its server is offline, that window shows
 [recovery options](#startup-recovery). **Retry** checks the saved host
-before asking for the same session. If the host changed or is paused, the
-window offers only **Change Host**. Rex Ox does not start a replacement
+before asking for the same session. If Rex Ox cannot confirm the original
+host identity or the host is paused, the window offers only **Change Host**. Rex Ox does not start a replacement
 session or run your startup command again.
 
 If **Restart Rex Ox** is unavailable, the line under it says why. Wait for
 transfers and pane or tab moves to finish. This includes **Float Tab**
-and transfer cleanup. Let host or session changes finish. Stop local port
+and a transfer's first cleanup attempt. Let host or session changes finish. Stop local port
 forwards, finish edits, hide Quick Terminal and close dialogs, detached
 views and other windows such as **Settings**. Keep at least one workspace
 open on **This Computer** or a saved host. If you launched with arguments

@@ -163,7 +163,9 @@ first-session or creation fallback.
 
 Restart waits for **Float Tab** to finish, including the gaps between
 pane moves. A transfer can outlive its card or workspace. Restart stays
-blocked until the worker exits and its `block.close` request settles.
+blocked until its worker exits and the original `block.close` attempt
+finishes, if there is one. If the connection drops first, cleanup can
+continue after reconnection, and restart does not wait for that request.
 
 Readiness covers all expected workspace handles. Visible windows must
 paint. Hidden windows can respond on the UI event loop without another

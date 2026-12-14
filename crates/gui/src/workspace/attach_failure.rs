@@ -342,7 +342,7 @@ impl StartupFailure {
     pub(super) fn changed_host() -> Self {
         Self {
             kind: Kind::Other,
-            detail: "The saved host changed or is paused. Choose a host to continue.".into(),
+            detail: "Rex Ox could not confirm the original host is available for this workspace. Choose Change Host to continue.".into(),
             retry: RetryTarget::Superseded,
         }
     }
@@ -393,7 +393,7 @@ impl StartupFailure {
             return Presentation {
                 title: "Could not reopen this workspace.".into(),
                 detail: self.detail.clone(),
-                chip: "Host changed",
+                chip: "Host unavailable",
                 actions: vec![ChangeHost],
                 can_edit: false,
             };

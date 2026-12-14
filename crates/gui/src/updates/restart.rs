@@ -170,7 +170,7 @@ pub(crate) fn start(tarball: &Tarball, protocol: Protocol, cx: &mut App) -> Resu
     const FAILED: &str = "Couldn't restart Rex Ox. Close and reopen it to use the installed version.";
     let settings = crate::settings::Settings::settings_path()
         .and_then(|path| crate::settings::Settings::load_from_path_checked(&path).ok())
-        .ok_or(Blocked::Host.reason())?;
+        .ok_or("Could not read the saved hosts. Check your settings before restarting.")?;
     let snapshot = restore::capture(cx, Some(&settings)).map_err(Blocked::reason)?;
     let payload = protocol.payload(&snapshot).map_err(Blocked::reason)?;
     let restart = cx.global::<RestartContext>().gate.clone();
