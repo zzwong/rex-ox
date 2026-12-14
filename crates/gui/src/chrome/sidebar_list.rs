@@ -516,14 +516,27 @@ impl Workspace {
             let renaming = host.is_current && self.rename.as_ref().is_some_and(|r| r.target.row_key() == key);
             let new_tab =
                 (!leaving && !renaming).then(|| self.new_tab_button(host.clone(), s.id.clone(), theme, hover, cx));
+            let context = (host.is_current && !leaving)
+                .then(|| self.session_context(&s.id, host.is_current, width < 220.0))
+                .flatten();
             let label = div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .flex()
+                .items_center()
                 .text_size(px(text_size - 1.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color(theme.muted))
-                .child(s.name.clone());
+                .child(div().min_w_0().truncate().child(s.name.clone()))
+                .children(context.map(|context| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .ml(px(5.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(color(theme.muted))
+                        .child(context)
+                }));
             let label = if host.is_current {
                 self.label_or_editor(
                     &key,

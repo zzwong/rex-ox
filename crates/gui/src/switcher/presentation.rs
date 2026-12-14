@@ -209,6 +209,13 @@ impl Workspace {
                 _ => None,
             })
             .collect();
+        let contexts: Vec<_> = entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Session { is_current_host: true, id, .. } => self.session_context(id, true, false),
+                _ => None,
+            })
+            .collect();
         let toolbar_lead = self.bar_pads()[0] - PAD_X + self.toolbar.window_buttons[0].width();
         let s = self.switcher.as_mut()?;
         let open = s.reveal.step(style, now, animating);
@@ -255,17 +262,23 @@ impl Workspace {
             !bindings.iter().zip(SESSION_KEYS).any(|(key, digit)| key.is_some() && *k == session_shortcut_hint(digit))
         });
         let surface = (!s.reveal.closing).then_some(PickerSurface::Popover);
-        let list: Vec<_> =
-            entries
-                .iter()
-                .enumerate()
-                .map(|(i, entry)| {
-                    let number_hint =
-                        numbered.next_if(|(row, _)| *row == i).map(|(_, digit)| session_shortcut_hint(digit));
-                    PickerRow { theme, lit: selected == Some(i), surface, number_hint, new_keys, mark: activity[i] }
-                        .render(entry, labels.get(i), cx)
-                })
-                .collect();
+        let list: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let number_hint = numbered.next_if(|(row, _)| *row == i).map(|(_, digit)| session_shortcut_hint(digit));
+                PickerRow {
+                    theme,
+                    lit: selected == Some(i),
+                    surface,
+                    number_hint,
+                    new_keys,
+                    mark: activity[i],
+                    context: contexts[i].as_deref(),
+                }
+                .render(entry, labels.get(i), cx)
+            })
+            .collect();
 
         s.shortcuts.note_drawn(bindings);
         let thumb = thumb_geometry(content_h, scroll_y, view_h);
@@ -387,11 +400,12 @@ pub(crate) struct PickerRow<'a> {
     pub new_keys: Option<&'a str>,
     /// The session's summary mark, if it has one; see `activity::summary_mark`.
     pub mark: Option<crate::activity::SummaryMark>,
+    pub context: Option<&'a str>,
 }
 
 impl PickerRow<'_> {
     pub(crate) fn render(self, entry: &Entry, label: Option<&str>, cx: &mut Context<Workspace>) -> AnyElement {
-        let Self { theme, lit, surface, number_hint, new_keys, mark } = self;
+        let Self { theme, lit, surface, number_hint, new_keys, mark, context } = self;
         let on_accent = theme.on_accent();
         let hint_on_accent = |opacity| if theme.high_contrast { on_accent } else { on_accent.opacity(opacity) };
         let accent_c = color(theme.accent);
@@ -513,7 +527,15 @@ impl PickerRow<'_> {
                                 .items_center()
                                 .gap(px(5.0))
                                 .child(highlighted_runs(name, label_matches, ink, hit, FontWeight::MEDIUM))
-                                .children(mark.map(|mark| crate::tab_status::status_badge(mark, theme))),
+                                .children(mark.map(|mark| crate::tab_status::status_badge(mark, theme)))
+                                .children(context.map(|context| {
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(hint_ink)
+                                        .child(context.to_owned())
+                                })),
                         )
                         .children(number_hint.map(|hint| shortcut_label(hint, hint_ink)))
                 })

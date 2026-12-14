@@ -393,6 +393,16 @@ active tab's panes appear as cards. The app supports Wayland and X11.
 Hold Ctrl+Shift alone in the active workspace to show the keys that currently
 select its tabs.
 
+While connected to **This Computer**, the sidebar and **Change Session…**
+can show a session's folder and Git branch. They use the focused pane of
+the active tab. For another session, they use the last active tab Rex
+reports and its focused pane. If the current directory is unavailable,
+the row shows only the session name. Outside a Git repository, it shows
+the folder alone. A narrow sidebar shows the branch alone when available.
+The app refreshes local Git metadata periodically while
+the row is shown, so a branch change can take a moment to appear. It does
+not look up paths on remote hosts.
+
 Unless the experimental quick switcher is on, **Change Session…** lists the
 sessions on each host. Typing in its **Filter or create…** field keeps the
 sessions whose names contain the text, ignoring case and whitespace at

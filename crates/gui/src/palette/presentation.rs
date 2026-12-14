@@ -171,9 +171,15 @@ impl Workspace {
                             .when(*disabled, |d| d.opacity(0.55))
                             .into_any_element()
                     }
-                    ClosedLine::Picker(entry) => {
-                        palette_picker_row(entry, selected, None, snapshot.new_session_keys.as_deref(), None, theme, cx)
-                    }
+                    ClosedLine::Picker(entry) => palette_picker_row(
+                        entry,
+                        selected,
+                        None,
+                        snapshot.new_session_keys.as_deref(),
+                        (None, None),
+                        theme,
+                        cx,
+                    ),
                 }
             })
             .collect();
@@ -251,6 +257,19 @@ impl Workspace {
         let close_session_asks = self.needs_session_close_confirmation(self.shown_id());
         let reply_notice = self.script_question_reply_notice();
         let submitting = self.script_question_submitting();
+        let context_ids: Vec<_> = self
+            .palette
+            .as_ref()?
+            .sessions
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                PickerEntry::Session { is_current_host: true, id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        let contexts: Vec<_> =
+            context_ids.iter().map(|id| id.as_deref().and_then(|id| self.session_context(id, true, false))).collect();
         let p = self.palette.as_mut()?;
         p.stale = false;
         p.fit_view(viewport, availability);
@@ -305,7 +324,7 @@ impl Workspace {
                             p.picker_row_index(*i) == Some(p.selected),
                             Some(PickerSurface::Palette),
                             new_session_keys.as_deref(),
-                            session_labels.as_ref().and_then(|labels| labels.get(*i)),
+                            (session_labels.as_ref().and_then(|labels| labels.get(*i)), contexts[*i].as_deref()),
                             theme,
                             cx,
                         );
@@ -682,11 +701,12 @@ fn palette_picker_row(
     lit: bool,
     surface: Option<PickerSurface>,
     new_keys: Option<&str>,
-    label: Option<&str>,
+    (label, context): (Option<&str>, Option<&str>),
     theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let row = PickerRow { theme, lit, surface, number_hint: None, new_keys, mark: None }.render(entry, label, cx);
+    let row =
+        PickerRow { theme, lit, surface, number_hint: None, new_keys, mark: None, context }.render(entry, label, cx);
     div()
         .relative()
         .h(px(entry.height()))
