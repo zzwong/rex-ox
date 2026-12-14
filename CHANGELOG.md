@@ -34,6 +34,7 @@ development before that launch.
 
 ### Fixed
 
+- **Close Other Tabs** and **Close Other Panes** keep their confirmed targets when the layout changes before the close.
 - The **Activity** popover keeps the selected row in view when you use the arrow keys or make the window shorter. If you scroll away from the selection, resizing preserves your position.
 - Narrow pane headers show the title in place of the icon when there is too little room for both. Shortened titles keep combined characters together.
 - The tab bar keeps the selected or keyboard-focused tab in view when you narrow the window. If you scrolled away from that tab, narrowing the window preserves your scroll position.

@@ -74,6 +74,7 @@ pub struct TabMenu {
     /// Close Other Tabs or Close Session was chosen once and asks to be
     /// chosen again.
     confirming: bool,
+    close_targets: Option<(u64, Vec<String>)>,
     selected: Option<Item>,
     prior_focus: Option<FocusHandle>,
     /// The card's width, measured when the menu opens rather than on every
@@ -559,6 +560,7 @@ impl Workspace {
             at,
             reveal: Reveal::opening(),
             confirming: false,
+            close_targets: None,
             selected: None,
             prior_focus,
             width: None,
@@ -689,12 +691,18 @@ impl Workspace {
             self.read_other_tab_for_action(session, id, item);
             return;
         }
-        if let Some(m) = self.tab_menu.as_mut().filter(|m| item == Item::CloseOthers && !m.confirming) {
+        if item == Item::CloseOthers && self.tab_menu.as_ref().is_some_and(|m| !m.confirming) {
+            let connection = self.accepted_epoch();
+            let targets =
+                self.snapshot().windows().filter_map(|w| w.id()).filter(|w| *w != id).map(str::to_owned).collect();
+            let m = self.tab_menu.as_mut().unwrap();
+            m.close_targets = Some((connection, targets));
             m.confirming = true;
             m.width = None;
             cx.notify();
             return;
         }
+        let close_targets = self.tab_menu.as_mut().and_then(|m| m.close_targets.take());
         self.close_tab_menu_restoring_focus(cx);
         // A row of the Activity list closes it when the action it runs
         // navigates or opens something over it.
@@ -720,13 +728,19 @@ impl Workspace {
             Item::Float => self.command(Command::FloatTab(Some(id)), cx),
             Item::MoveIntoCurrent => self.command(Command::MoveIntoCurrentTab(id), cx),
             Item::CloseOthers => {
-                let Some(connection) = self.close_connection() else { return };
-                for other in ids.iter().filter(|w| **w != id) {
-                    self.queue_undoable_close(
+                let Some((connection, targets)) = close_targets else { return };
+                if self.close_connection() != Some(connection) {
+                    return;
+                }
+                let keep = crate::closing::CloseOthers { tab: id, pane: None };
+                for other in targets.iter().filter(|other| ids.contains(other)) {
+                    self.queue_close(crate::closing::UndoableClose::other(
+                        keep.clone(),
+                        &session,
+                        other,
                         connection,
-                        "session.close_window",
-                        serde_json::json!({"session_id": session, "window_id": other}),
-                    );
+                        self.implicit_end.clone(),
+                    ));
                 }
             }
             Item::Close => self.command(Command::CloseTab(id), cx),
@@ -894,11 +908,24 @@ impl Workspace {
             can_restore: self.tab_window_to_restore(Some(id)).is_some(),
         };
         let mut rows = items(index, ids.len(), marked, into_current, unavailable.is_none(), float_reason.is_none());
+        let others = if m.confirming {
+            m.close_targets
+                .as_ref()
+                .map_or(0, |(_, targets)| targets.iter().filter(|id| ids.contains(&id.as_str())).count())
+        } else {
+            ids.len() - 1
+        };
+        if m.confirming
+            && others == 0
+            && let Some(Some((_, enabled))) = rows.iter_mut().find(|row| matches!(row, Some((Item::CloseOthers, _))))
+        {
+            *enabled = false;
+        }
         let before_float = rows.iter().position(|row| matches!(row, Some((Item::Float, _)))).unwrap();
         rows.splice(before_float..before_float, presentation.rows());
         Some(MenuRows {
             items: rows,
-            labels: Labels::Tab { other, others: ids.len() - 1, muted, unavailable, float_reason, presentation },
+            labels: Labels::Tab { other, others, muted, unavailable, float_reason, presentation },
         })
     }
 
@@ -946,7 +973,11 @@ impl Workspace {
         let m = self.tab_menu.as_mut()?;
         m.selected = m.selected.filter(|&item| enabled(&items, item));
         let confirmation = match labels {
-            Labels::Tab { float_reason, presentation, .. } => {
+            Labels::Tab { float_reason, presentation, others, .. } => {
+                if m.confirming && others == 0 {
+                    m.confirming = false;
+                    m.close_targets = None;
+                }
                 if m.float_reason != float_reason || m.presentation != presentation {
                     m.float_reason = float_reason;
                     m.presentation = presentation;
@@ -1367,6 +1398,30 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn close_others_confirmation_keeps_the_original_targets() {
+        menu_fixture("close_others_confirmation_keeps_the_original_targets", |ws, window, cx| {
+            ws.run_tab_action("session".into(), "inactive".into(), Item::CloseOthers, window, cx);
+            assert_eq!(ws.tab_menu.as_ref().unwrap().close_targets.as_ref().unwrap().1, ["active"]);
+            ws.on_view(serde_json::json!({
+                "session_id": "session", "revision": 2, "active_window_id": "active",
+                "windows": [{"window_id": "active"}, {"window_id": "inactive"}, {"window_id": "new"}]
+            }));
+            assert_eq!(ws.tab_menu.as_ref().unwrap().close_targets.as_ref().unwrap().1, ["active"]);
+            let rows = ws.tab_menu_rows().unwrap();
+            assert!(matches!(rows.labels, Labels::Tab { others: 1, .. }));
+            assert_eq!(tab_row(Place::Sidebar, Item::CloseOthers, false, true, 1).label, "Close 1 Other Tab?");
+            assert!(enabled(&rows.items, Item::CloseOthers));
+            ws.on_view(serde_json::json!({
+                "session_id": "session", "revision": 3, "active_window_id": "new",
+                "windows": [{"window_id": "inactive"}, {"window_id": "new"}]
+            }));
+            let rows = ws.tab_menu_rows().unwrap();
+            assert!(matches!(rows.labels, Labels::Tab { others: 0, .. }));
+            assert!(!enabled(&rows.items, Item::CloseOthers));
+        });
     }
 
     #[::core::prelude::v1::test]
