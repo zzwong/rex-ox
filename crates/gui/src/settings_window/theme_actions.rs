@@ -108,7 +108,7 @@ impl ThemeFile {
         let path = if name.contains('/') {
             PathBuf::from(name)
         } else {
-            themes::list().remove(name).ok_or("That theme is no longer available.")?
+            themes::listed_file(name).ok_or("That theme is no longer available.")?
         };
         let version = ThemeFileVersion::at(&path)
             .map_err(|err| format!("Could not check the theme file: {err}"))?
@@ -136,7 +136,7 @@ pub(super) fn theme_name_taken(name: &str) -> bool {
     themes::is_builtin(name)
         || themes::is_bundled(name)
         || user_themes_dir().is_some_and(|dir| dir.join(name).symlink_metadata().is_ok())
-        || themes::list().contains_key(name)
+        || themes::listed_file(name).is_some()
 }
 
 /// The raw handles that identify this window to the desktop portal.
@@ -385,7 +385,7 @@ impl SettingsWindow {
             TileAction::Duplicate => {
                 // A bundled theme has no file to check for changes before
                 // the copy is saved.
-                let bundled = crate::themes::is_bundled(&name) && !themes::list().contains_key(&name);
+                let bundled = crate::themes::is_bundled(&name) && themes::listed_file(&name).is_none();
                 let source = if crate::themes::is_builtin(&name) || bundled {
                     None
                 } else {
