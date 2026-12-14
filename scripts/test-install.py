@@ -839,6 +839,20 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual(other.read_text(), 'Lab Alpha')
                 self.assertEqual(json.loads(malformed.read_text())['version'], '09.0.3')
 
+    def test_rollback_does_not_confirm_a_damaged_source_version(self):
+        for tag in (TAG, NEW_TAG, 'v9.0.3'):
+            self.publish(tag)
+        first = self.assert_selected(self.run_installer('--tarball'), TAG)
+        second = self.assert_selected(self.run_installer('--update', tag=NEW_TAG), NEW_TAG, previous=first)
+        third = self.assert_selected(self.run_installer('--update', tag='v9.0.3'), 'v9.0.3', previous=second)
+        directory = self.data / '.rex-ox-update-v1'
+        (directory / f'source-{third}.json').write_text('"9.0.4"')
+        result = self.run_installer('--rollback', tag=None)
+        self.assertEqual(self.assert_selected(result, NEW_TAG), second)
+        self.assertIn(b'Rex Ox may install it automatically again', result.stderr)
+        self.assertFalse((directory / 'rolled-back-9.0.4.json').exists())
+        self.assertFalse((directory / f'rollback-{third}.json').exists())
+
     def test_rollback_checks_the_existing_marker_instead_of_the_move_status(self):
         self.publish()
         self.publish(NEW_TAG)

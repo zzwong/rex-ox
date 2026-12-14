@@ -570,16 +570,21 @@ impl AboutWindow {
                 about.idle_requested &= offered.is_some();
                 // A download may also have finished while the listing was in flight.
                 about.accept_prepared(cx);
-                let inspected = about.notice_check.as_mut().and_then(|request| request.download.take());
-                let outcome =
-                    inspected.filter(|c| offered == Some(&c.version)).map_or(outcome, updates::Outcome::Saved);
+                // A failed listing says nothing about the inspected replacement.
+                // Keep it and the clicked version together for a retry.
+                let retry = outcome.failed() && about.notice_check.as_ref().is_some_and(|r| r.download.is_some());
+                let inspected = about
+                    .notice_check
+                    .as_mut()
+                    .and_then(|request| request.download.take_if(|candidate| offered == Some(&candidate.version)));
+                let outcome = inspected.map_or(outcome, updates::Outcome::Saved);
                 match &about.outcome {
                     Some(updates::Outcome::Saved(_)) if outcome.failed() => about.check_warning = Some(outcome),
                     Some(updates::Outcome::Saved(candidate))
                         if outcome.offered(Instant::now()) == Some(&candidate.version) => {}
                     _ => about.set_outcome(outcome, cx),
                 }
-                if about.changed_update().is_none() {
+                if !retry && about.changed_update().is_none() {
                     about.notice_check = None;
                 }
                 about.offer_relaunch(window, cx);
@@ -2647,9 +2652,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn a_changed_notice_requires_review_before_offering_the_replacement() {
-        updates::CHECK_FIXTURE.set(Some(|| updates::Outcome::fixture_offer("1.3.2", Duration::from_secs(60))));
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        for prepared in [true, false] {
+        for (prepared, retry) in [(true, false), (false, false), (true, true)] {
+            let available = || updates::Outcome::fixture_offer("1.3.2", Duration::from_secs(60));
+            updates::CHECK_FIXTURE.set(Some(if retry { || updates::Outcome::Unavailable } else { available }));
             let mut app = TestAppContext::single();
             let copy = updates::fixture_tarball(true, false);
             let handle = about_with(&mut app, copy.clone());
@@ -2668,6 +2674,13 @@ mod tests {
                     about.set_install(InstallGuidance::Ready(Arc::new(copy)), window, cx);
                 })
                 .unwrap();
+            if retry {
+                assert!(drawn(&mut app, handle, "about-check-updates"));
+                assert!(!drawn(&mut app, handle, "about-install-update"));
+                assert!(!drawn(&mut app, handle, "about-show-update"));
+                updates::CHECK_FIXTURE.set(Some(available));
+                click(&mut app, handle, "about-check-updates");
+            }
             assert!(!drawn(&mut app, handle, "about-install-update"));
             handle
                 .update(&mut app, |about, _, cx| {

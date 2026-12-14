@@ -776,8 +776,13 @@ mark_fresh_install() (
     printf '{"schema":1,"identity":"%s"}\n' "$identity" > "$dir/fresh.json"
 )
 
-# Keep the verified version with the selector name, independent of the GUI's
-# next proposal. Offline recovery must not execute a broken outgoing client.
+# Bind the version both staged clients reported to their release directory
+# and payload inventory. Rollback must not run a broken outgoing client.
+verified_release() (
+    id=$(base=$1 base_identity) || exit 1
+    printf '{"name":"%s","version":"%s","identity":"%s"}' "$1" "$2" "$id"
+)
+
 remember_rollback_source() (
     dir=$data/.rex-ox-update-v1
     if ! exists "$dir"; then mkdir -m700 -- "$dir" || exit 1; fi
@@ -785,8 +790,15 @@ remember_rollback_source() (
     umask 077
     set -C
     if exists "$dir/source-$selected.json"; then exit 1; fi
+    # Retrying a failed selector rename restores only the movable source.
+    # Never recreate the independent receipt from the version being checked.
+    verified=$dir/verified-$selected.json
+    if [ "$mode" != rollback ]; then
+        if exists "$verified"; then exit 1; fi
+        verified_release "$selected" "$(reported_version "$output")" > "$verified" || exit 1
+    fi
     printf '"%s"' "$version" > "$dir/source-$selected.json" || exit 1
-    if [ "$mode" = apply ]; then sync -- "$dir/source-$selected.json" "$dir"; fi
+    if [ "$mode" = apply ]; then sync -- "$verified" "$dir/source-$selected.json" "$dir"; fi
 )
 
 rollback_source() (
@@ -804,6 +816,10 @@ suppress_outgoing() (
     [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' -- "$dir")" = "$uid 700" ] || exit 1
     source=$dir/source-$old.json
     number=$(rollback_source "$source") || exit 1
+    verified=$dir/verified-$old.json
+    private_record "$verified" 600 || exit 1
+    expected=$(verified_release "$old" "$number") || exit 1
+    printf '%s' "$expected" | cmp -s -- - "$verified" || exit 1
     # Publish before consuming the selector. While it is still selected the
     # same version cannot be a newer update, even if the switch is interrupted.
     marker=$dir/rolled-back-$number.json
@@ -1112,6 +1128,16 @@ retire_update_record() (
         name=${file##*/source-}
         release_name "${name%.json}" && number=$(rollback_source "$file") &&
             printf '"%s"' "$number" | cmp -s -- - "$file" || continue
+        rm -- "$file"
+    done
+    for file in "$dir"/verified-release.*.json; do
+        name=${file##*/verified-}
+        name=${name%.json}
+        release_name "$name" && private_record "$file" 600 || continue
+        number=$(jq -ers --arg name "$name" '
+            select(length == 1) | .[0] | select(keys == ["identity", "name", "version"] and .name == $name and
+                (.identity | test("\\A[a-f0-9]{64}\\z"))) |
+            .version | select(test("\\A[0-9.]+\\z"))' "$file" 2>/dev/null) && valid_version "$number" || continue
         rm -- "$file"
     done
     for file in "$dir"/rollback-release.*.json; do

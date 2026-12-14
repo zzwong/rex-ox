@@ -103,15 +103,18 @@ impl Cache {
         Ok(Self(updates.child(&key, true)?.lock()?))
     }
 
-    pub fn lookup(&self, selection: &Selection) -> io::Result<Option<Candidate>> {
-        self.discard("incoming")?;
+    fn receipt(&self) -> io::Result<Option<Candidate>> {
         // A truncated or invalid receipt cannot vouch for any of the saved bytes.
         // clear() still checks ownership and file type independently of the JSON.
-        let record = match self.0.read::<Candidate>(RECORD) {
-            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => None,
-            other => other?,
-        };
-        if let Some(candidate) = record
+        match self.0.read(RECORD) {
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => Ok(None),
+            other => other,
+        }
+    }
+
+    pub fn lookup(&self, selection: &Selection) -> io::Result<Option<Candidate>> {
+        self.discard("incoming")?;
+        if let Some(candidate) = self.receipt()?
             && candidate.matches(selection)
             && self.assets().is_ok()
         {
@@ -155,7 +158,7 @@ impl Cache {
     }
 
     pub fn discard_background(&self) -> io::Result<()> {
-        if self.0.read::<Candidate>(RECORD)?.is_some_and(|c| c.background) {
+        if self.receipt()?.is_none_or(|c| c.background) {
             self.clear()?;
         }
         self.discard("incoming")

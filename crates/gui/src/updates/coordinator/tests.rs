@@ -188,6 +188,47 @@ fn veto_then_terminal_update_and_offline_rollback_allows_a_newer_install() {
 }
 
 #[test]
+fn wrong_source_version_cannot_confirm_a_return_after_veto() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
+        let outgoing = installed.reread().unwrap().selected;
+        let name = outgoing.to_str().unwrap();
+        Journal::open(&base.data).unwrap().0.save(&format!("source-{name}.json"), &"9.0.4").unwrap();
+        terminal(script, &["--rollback"]);
+        let restored = installed.reread().unwrap();
+        assert_eq!(restored.selected, installed.selected);
+        let journal = Journal::open(&base.data).unwrap();
+        assert!(journal.inspect(&restored).is_err());
+        assert!(journal.0.path().join("transaction.json").exists());
+        assert!(!journal.0.path().join(format!("rollback-{name}.json")).exists());
+        assert!(!journal.suppressed("9.0.4").unwrap());
+    });
+}
+
+#[test]
+fn competing_confirmations_cannot_retire_a_veto() {
+    offline(|base, script| {
+        let installed = veto_relaunch(&base);
+        terminal(script, &["--tarball", "--update", "--version", "v9.0.3"]);
+        let outgoing = installed.reread().unwrap().selected;
+        terminal(script, &["--rollback"]);
+        let restored = installed.reread().unwrap();
+        let journal = Journal::open(&base.data).unwrap();
+        let file = format!("rollback-{}.json", outgoing.to_str().unwrap());
+        let mut other = journal.0.read::<serde_json::Value>(&file).unwrap().unwrap();
+        other["version"] = "9.0.4".into();
+        journal.0.save("rollback-release.aaaaaaaa.json", &other).unwrap();
+        journal.record_rollback("9.0.4").unwrap();
+        std::fs::remove_file(journal.0.path().join("rolled-back-9.0.3.json")).unwrap();
+        assert!(journal.inspect(&restored).is_err());
+        journal.record_rollback("9.0.3").unwrap();
+        assert!(journal.inspect(&restored).is_err());
+        assert!(journal.0.path().join("transaction.json").exists());
+    });
+}
+
+#[test]
 fn malformed_receipt_forces_fresh_manual_preparation() {
     offline(|base, _| {
         let saved = pin(&base, "9.0.2", None).unwrap();

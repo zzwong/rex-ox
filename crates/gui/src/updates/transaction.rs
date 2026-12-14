@@ -114,26 +114,35 @@ impl Record {
                 .read::<Rollback>(&format!("rollback-{}.json", self.target))?
                 .is_some_and(|r| restored(&r) && r.version == self.version));
         }
-        // A vetoed stage never switched. A later terminal install has its own
-        // release name, even if it installed the same version.
+        // Only one rollback can consume this link. Check for competing claims
+        // before using any version marker, even if one of the markers is gone.
+        let mut confirmation = None;
         for entry in std::fs::read_dir(dir.path())? {
             let name = entry?.file_name();
             let Some(file) = name.to_str() else { continue };
             let Some(source) = file.strip_prefix("rollback-").and_then(|s| s.strip_suffix(".json")) else { continue };
             if release_name(source.as_ref())
-                && source != self.base
-                && source != *previous
-                && source != self.target
-                && missing(&store.join(source))
-                && let Ok(Some(r)) = dir.read::<Rollback>(file)
+                && let Some(r) = dir.read::<Rollback>(file)?
                 && restored(&r)
-                && version(&r.version) > version(&selected.version)
-                && dir.read::<String>(&format!("rolled-back-{}.json", r.version))? == Some(r.version)
             {
-                return Ok(true);
+                if confirmation.is_some() {
+                    return Ok(false);
+                }
+                confirmation = Some((source.to_owned(), r.version));
             }
         }
-        Ok(false)
+        let Some((source, number)) = confirmation else { return Ok(false) };
+        // A vetoed stage never switched. The terminal update has its own
+        // release name and install-time receipt, even for the same version.
+        Ok(source != self.base
+            && source != *previous
+            && source != self.target
+            && missing(&store.join(&source))
+            && version(&number) > version(&selected.version)
+            && dir
+                .read::<Release>(&format!("verified-{source}.json"))?
+                .is_some_and(|r| r.name == source && r.version == number && digest(&r.identity))
+            && dir.read::<String>(&format!("rolled-back-{number}.json"))? == Some(number))
     }
 
     // Older rollback scripts consume .previous and prune the outgoing
