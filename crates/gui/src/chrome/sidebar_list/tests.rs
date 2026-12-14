@@ -462,3 +462,49 @@ fn sidebar_rows_follow_the_text_size_and_stay_on_whole_device_pixels() {
         }
     }
 }
+
+#[::core::prelude::v1::test]
+fn scrolling_to_the_last_tab_restores_its_menu_target() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "scrolling_to_the_last_tab_restores_its_menu_target",
+        |workspace, cx| {
+            cx.simulate_window_resize(workspace.into(), size(px(1280.0), px(800.0)));
+            let scroll = workspace
+                .update(cx, |ws, _, cx| {
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    ws.motion = Style::Off;
+                    assert!(install_test_switch(ws, "fixture", fixture_view("fixture", 0, 64, 1), cx));
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    ws.sidebar_scroll.clone()
+                })
+                .unwrap();
+            for _ in 0..3 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            let last = tab_slot(&scroll, 63);
+            assert!(last.top() > scroll.bounds().bottom());
+            let extent = scroll.max_offset();
+            scroll.set_offset(point(px(0.), -extent.y));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(scroll.max_offset(), extent);
+            let target = last.center() + scroll.offset();
+            assert!(scroll.bounds().contains(&target));
+            cx.simulate_mouse_down(target, MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(target, MouseButton::Right, Default::default());
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert_eq!(ws.tab_menu.as_ref().and_then(|menu| menu.window.as_deref()), Some("fixture-tab-63"));
+                })
+                .unwrap();
+        },
+    );
+}

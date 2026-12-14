@@ -12,7 +12,6 @@ use crate::{
     scrollbars,
     settings::ToolbarLayout,
     settings_window::kit,
-    sidebar::SessionTabsState,
     theme::{Theme, alpha, color},
     toolbar::{IconFocus, TAB_ICON, stack_step, tab_icon_group, tab_icons_width},
     workspace::{Command, Workspace},
@@ -399,6 +398,23 @@ impl Workspace {
 
         let view_h = self.sidebar_scroll.bounds().size.height.as_f32();
         let offset_y = LIST_TOP + self.sidebar_scroll.offset().y.as_f32();
+        let sidebar_shown = in_sidebar && self.sidebar_open && width > 1.0;
+        let changed = sidebar_shown && self.sidebar_active_tab_changed();
+        // A shorter list can clamp the scroll offset and expose earlier rows.
+        // Only skip rows below the window. During a jump, GPUI reveals the
+        // active tab in prepaint, so keep another window below its new slot.
+        let keep_all = window.is_a11y_active() || filter_focused || self.rename.is_some() || pane_drag || view_h == 0.0;
+        let screen = frame_viewport(window).height.as_f32() * scale + row_step;
+        let revealing = changed || self.sidebar_reveal_pending;
+        let can_skip = |i: usize, moving: bool, y: f32, active: Option<f32>| {
+            // The first slot measures the drag lane even when clipped.
+            !keep_all
+                && i != 0
+                && !moving
+                && y > screen - offset_y * scale
+                && (!revealing || active.is_some_and(|top| y > top + screen))
+        };
+        let spacer = || div().h(px(row_h)).flex_shrink_0().into_any_element();
         let row_visible = |y: f32, height: f32| {
             let top = y / scale + offset_y;
             width > 1.0 && (view_h == 0.0 || (top < view_h && top + height > 0.0))
@@ -637,9 +653,15 @@ impl Workspace {
                             TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
                         for (i, m) in matched_tabs.into_iter().enumerate() {
                             let wid = m.tab.window_id.clone();
-                            let (position, lifted, _) = lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
-                                lane.position(self, i, &wid, now, animating)
-                            });
+                            let (position, lifted, moving) =
+                                lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
+                                    lane.position(self, i, &wid, now, animating)
+                                });
+                            if can_skip(i, moving, y, active_y) {
+                                rows.push(spacer());
+                                y += row_step;
+                                continue;
+                            }
                             let tkey = row_key(host, multi_host, &format!("w:{wid}"));
                             let thover = self.hover_amount(&tkey, now, animating);
                             let is_kbd_selected = selected_key
@@ -666,32 +688,13 @@ impl Workspace {
                             // No tab of a session off screen is in front, so
                             // none takes the active tab's icon.
                             let clock = row_visible(y, row_h).then_some(now);
-                            let status = if width <= 1.0 {
-                                Default::default()
-                            } else if host.is_current {
-                                self.cached_tab_status(&s.id, &go_wid)
-                            } else {
-                                self.host_tab_status(host, &s.id, &go_wid, m.tab.index)
-                            };
+                            let (status, has_focused_pane) =
+                                self.sidebar_cached_tab_state(host, &s.id, &m.tab, width > 1.0);
                             #[cfg(feature = "terminal-bench")]
                             if clock.is_some() {
                                 crate::terminal_bench::tab(host.is_local, tab_ordinal, &m.tab.name, status.mark);
                                 tab_ordinal += 1;
                             }
-                            let has_focused_pane = if host.is_current {
-                                match self.sidebar_state.tabs_of(&s.id) {
-                                    Some(SessionTabsState::Loaded { tabs, .. }) => {
-                                        tabs.iter().find(|tab| tab.id == wid).is_some_and(|tab| {
-                                            tab.focused_block_id.as_ref().is_some_and(|id| tab.blocks.contains(id))
-                                        })
-                                    }
-                                    _ => false,
-                                }
-                            } else {
-                                self.observed_tab(&host.canonical, &s.id, &wid).is_some_and(|(tab, _)| {
-                                    tab.focused_block_id.as_ref().is_some_and(|id| tab.blocks.contains(id))
-                                })
-                            };
                             let icon_group = tab_icon_group(
                                 theme,
                                 &m.tab.icons,
@@ -824,6 +827,11 @@ impl Workspace {
                                 active_row_ix = Some(rows.len());
                             }
                         }
+                        if can_skip(i, moving, y, active_y) {
+                            rows.push(spacer());
+                            y += row_step;
+                            continue;
+                        }
                         let is_kbd_selected = selected_key
                             .as_ref()
                             .is_some_and(|(h, sid, kwid)| h == &host.canonical && sid == &s.id && kwid == &wid);
@@ -837,7 +845,11 @@ impl Workspace {
                         let (control, close_width, presented) =
                             self.sidebar_tab_control(host, &s.id, &wid, hover, theme, cx);
                         let clock = row_visible(y, row_h).then_some(now);
-                        let tab = self.snapshot().window(&wid);
+                        let snapshot = self.snapshot();
+                        let tab = snapshot
+                            .window_at(m.tab.index)
+                            .filter(|tab| tab.id() == Some(&wid))
+                            .or_else(|| snapshot.window(&wid));
                         let has_focused_pane = tab.is_some_and(|tab| {
                             tab.focused_block_id()
                                 .is_some_and(|id| !id.is_empty() && tab.blocks().any(|b| b.id() == Some(id)))
@@ -1115,15 +1127,13 @@ impl Workspace {
         };
 
         let filter_scroll = self.sidebar_state.take_scroll_to_selected().then_some(selected_row_ix).flatten();
-        let sidebar_shown = in_sidebar && self.sidebar_open && width > 1.0;
-        let changed = sidebar_shown && self.sidebar_active_tab_changed();
         self.sidebar_reveal_pending = sidebar_shown
             && active_session_open
             && !activity_open
             && !filter_focused
             && !filtering
             && !self.tab_reorder.carrying()
-            && (changed || self.sidebar_reveal_pending);
+            && revealing;
         if self.sidebar_reveal_pending && !loading_above {
             // Until the first inventory arrives, a host has no session rows to wait for.
             loading_above = groups.iter().map(|group| &group.host).take_while(|host| !host.is_current).any(|host| {

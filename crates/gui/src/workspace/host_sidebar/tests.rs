@@ -864,3 +864,50 @@ fn narrow_sidebar_respects_manually_closed_sidebar() {
     assert_eq!(narrow_sidebar_step(900.0, &mut was_narrow, &mut open, &mut before), None);
     assert!(!open);
 }
+
+#[test]
+fn cached_rows_keep_focus_marks_and_icons_after_reordering() {
+    use crate::{activity::TabMark, chrome::tab_drag::Move, sidebar::SidebarSessionTabs};
+    use rex_core::block_view::View;
+    with_fold_workspace("cached_rows_keep_focus_marks_and_icons_after_reordering", |ws, _, _| {
+        ws.settings.show_tab_icons = 2;
+        ws.sidebar_state.snapshot_view("spare", &json!({"revision": 1, "windows": [
+            {"window_id": "empty", "label": "Empty"},
+            {"window_id": "build", "label": "Build", "focused_block_id": "intro",
+             "layers": [{"blocks": [{"block_id":"shell"}, {"block_id":"intro", "flavor":"com.superlogical.onboarding.onboarding"}]}]}
+        ]}));
+        ws.attention.set_tab("spare", "build", TabFlags { muted: true, ..Default::default() });
+        ws.tab_reorder.submit("spare".into(), Move { tab: "build".into(), before: Some("empty".into()) });
+        let hosts = ws.sidebar_hosts();
+        let current = hosts.iter().find(|h| h.is_current).unwrap();
+        let spare = ws.sidebar_session_inputs().into_iter().find(|s| s.id == "spare").unwrap();
+        let SidebarSessionTabs::Loaded(tabs) = spare.status else { panic!("expected loaded session") };
+        let mut build = tabs[0].clone();
+        assert_eq!(build.index, 1);
+        assert_eq!(build.icons, [Some(TabMark::Block(View::Onboarding)), None]);
+        let (status, focused) = ws.sidebar_cached_tab_state(current, "spare", &build, true);
+        assert!(focused && status.muted);
+        assert!(!ws.sidebar_cached_tab_state(current, "spare", &tabs[1], true).1);
+        build.index = 0;
+        assert_eq!(ws.sidebar_cached_tab_state(current, "spare", &build, true), (status, true));
+    });
+}
+
+#[test]
+fn cached_tab_icons_resolve_a_focused_pane_that_moved() {
+    use crate::activity::TabMark;
+    use rex_core::block_view::View;
+    with_fold_workspace("cached_tab_icons_resolve_a_focused_pane_that_moved", |ws, _, _| {
+        ws.sidebar_state.snapshot_view(
+            "spare",
+            &json!({"windows": [
+                {"window_id":"source", "focused_block_id":"gone", "layers":[{"blocks":[{"block_id":"shell"}]}]},
+                {"window_id":"dest", "layers":[{"blocks":[{"block_id":"gone","flavor":"example.invalid"}]}]}
+            ]}),
+        );
+        let tab = ws.sidebar_state.cached_tab("spare", "source").unwrap();
+        assert!(ws.cached_tab_icons(tab, 0).is_empty());
+        assert_eq!(ws.cached_tab_icons(tab, 1), [Some(TabMark::Block(View::Unsupported))]);
+        assert_eq!(ws.cached_tab_icons(tab, 2), [Some(TabMark::Block(View::Unsupported)), None]);
+    });
+}
