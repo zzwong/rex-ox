@@ -232,9 +232,12 @@ def run(args):
             data = os.read(0, 1024)
             if not data:
                 raise EOFError("PTY closed")
+            received = time.monotonic_ns()
             for byte in data:
                 if byte == ord(KEY):
                     write(marker_line(key_token))
+                    # Keep report I/O out of the path to the PTY reply.
+                    publish(folder / f"received-{key_token}", received)
                     key_token += 1
 
     if args.case == "seq":

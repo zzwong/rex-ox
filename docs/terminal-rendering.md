@@ -71,6 +71,8 @@ flags. This qualifies a privacy signal, not a new Rex API revision.
 | snapshot.2683 | r20 | Unsupported | Unsupported |
 | snapshot.2683 | r25 | Unsupported | Unsupported |
 | snapshot.2742 | r27 | Unsupported | Unsupported |
+| 1.0.1 | r31 | Unsupported | Unsupported |
+| snapshot.3133 | r41 | Unsupported | Unsupported |
 
 On both displays the PTY turned off echo in canonical mode without
 writing output, and the render snapshot did not report password input.
