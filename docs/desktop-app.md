@@ -75,7 +75,7 @@ size to fit. **Settings** and **About Rex Ox** do not change the saved size.
 
 `rex-gui -e COMMAND [ARGUMENT...]` opens a new window on a new session on
 This Computer. Its first terminal runs the command with those arguments,
-without a shell, in the folder you ran `rex-gui` from. Everything after
+in the folder you ran `rex-gui` from. Everything after
 `-e` belongs to the command, including options such as `--version`. The
 command replaces **Startup command** for that terminal.
 
@@ -104,8 +104,17 @@ Computer only: `rex-gui` refuses them with a session name, with
 `--settings`, or when `-S`, `REX_SERVER` or `REX_SOCKET` names another
 server.
 
-When the command exits, its pane closes as **Closing last tab** in
-**Settings > Interface > Closing tabs** says. If the first view the window
+To keep the output after the program ends, use `rex-gui --hold -e COMMAND`
+or `xdg-terminal-exec --hold COMMAND`. The pane shows **Exited** on
+success or the exit code on failure, such as **Exited 7**. You can select
+and copy the text. Rex keeps the pane even if you disconnect. Close it
+with Ctrl+Shift+W. Reattaching does not run the command again.
+
+`--hold` requires a command. Put it before `-e`. After `-e`, `--hold` goes
+to the program. Only the first pane gets this setting.
+
+Without `--hold`, the usual **Closing last tab** behavior in
+**Settings > Interface > Closing tabs** applies. If the first view the window
 receives includes the launched pane, its exit can count as closing the last
 tab even when you did not type into it. A window opened with any of these
 options ends with its session: when the session closes, the window closes
@@ -118,22 +127,21 @@ continues to show them. These windows do not change the session that a
 later `rex-gui` launch reopens.
 
 The desktop entry declares `X-TerminalArgExec=-e`, `X-TerminalArgDir=--dir=`,
-`X-TerminalArgTitle=--title=` and `X-TerminalArgAppId=--app-id=`. Desktops
-and launchers that follow the proposed `xdg-terminal-exec` specification
-can use Rex Ox as the default terminal. Try
+`X-TerminalArgTitle=--title=`, `X-TerminalArgAppId=--app-id=` and
+`X-TerminalArgHold=--hold`. Desktops and launchers that follow the proposed
+`xdg-terminal-exec` specification can use Rex Ox as the default terminal. Try
 `xdg-terminal-exec --dir=FOLDER htop`. To choose Rex Ox, put
 `io.github.zzwong.RexOx.desktop` first in
 `~/.config/xdg-terminals.list`.
 
-`xdg-terminal-exec` leaves out `--hold` for Rex Ox. A missing folder is
-reported on standard error only, which a desktop launch does not show. `~`
-in a folder is not expanded unless your shell expands it. The command runs
-with the Rex server's environment, including its `PATH`, not the
-environment `rex-gui` was started with, so a program found only through the
-launcher's `PATH` fails to start. If the first view lacks the launched
-pane, for example because the command ended before the window attached, its
-untyped exit does not close the session or the window. `rex-tui` does not
-take these options.
+A missing folder is reported on standard error only, which a desktop
+launch does not show. Your shell must expand `~` in a folder name. Rex can
+run the command through the server's configured shell. Its `PATH` can
+differ from the launcher's.
+
+Without `--hold`, the command can end before the window attaches. If its
+pane is missing from the first view, the exit alone does not close the
+session or the window. `rex-tui` does not take these options.
 
 ## Update notices
 

@@ -1220,6 +1220,18 @@ fn a_launch_sends_its_command_folder_and_title_with_the_first_terminal() {
             Some("/lab/alpha"),
             None,
         ),
+        (
+            Shell {
+                command: Some(command.clone()),
+                hold: true,
+                launched: true,
+                cwd: Some("/lab/alpha".into()),
+                ..Shell::default()
+            },
+            Some(json!(command)),
+            Some("/lab/alpha"),
+            None,
+        ),
         // --dir alone keeps Startup command, as any new terminal does.
         (Shell { cwd: Some("/lab/beta".into()), ..Shell::default() }, Some(json!(startup)), Some("/lab/beta"), None),
         // Without --dir, Default folder applies as for any new window.
@@ -1233,6 +1245,7 @@ fn a_launch_sends_its_command_folder_and_title_with_the_first_terminal() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
         for (shell, argv, cwd, label) in cases {
+            let exit = shell.hold.then(|| json!({"on_completion": false}));
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let server = async {
@@ -1243,6 +1256,7 @@ fn a_launch_sends_its_command_folder_and_title_with_the_first_terminal() {
                 let payload = &req["payload"];
                 let options = &payload["initial_windows"][0]["layout"]["block"]["options"];
                 assert_eq!(options.get("command"), argv.as_ref());
+                assert_eq!(options.get("exit"), exit.as_ref());
                 assert_eq!(options.get("cwd").and_then(Value::as_str), cwd);
                 assert_eq!(payload.get("label").and_then(Value::as_str), label);
                 respond(&mut peer, req, json!({"session_id":"new"})).await;

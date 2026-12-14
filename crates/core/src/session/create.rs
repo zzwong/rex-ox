@@ -25,12 +25,20 @@ impl CreateSession {
     }
 
     pub fn shell_in(label: Option<&str>, argv: Option<&[String]>, cwd: Option<&str>) -> Self {
+        Self::single_window(label, shell_layout_with_command(cwd, argv))
+    }
+
+    /// Ask Rex to keep the pane even if the program exits before the first attach.
+    pub fn held_command(label: Option<&str>, argv: &[String], cwd: Option<&str>) -> Self {
+        let mut layout = shell_layout_with_command(cwd, Some(argv));
+        layout["block"]["options"]["exit"] = json!({"on_completion": false});
+        Self::single_window(label, layout)
+    }
+
+    fn single_window(label: Option<&str>, layout: Value) -> Self {
         Self {
             label: label.map(str::to_owned),
-            initial_windows: Some(vec![InitialWindow {
-                window_label: None,
-                layout: shell_layout_with_command(cwd, argv),
-            }]),
+            initial_windows: Some(vec![InitialWindow { window_label: None, layout }]),
         }
     }
 }

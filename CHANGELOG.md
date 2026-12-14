@@ -8,6 +8,7 @@ development before that launch.
 
 ### Added
 
+- Use `rex-gui --hold -e COMMAND` or `xdg-terminal-exec --hold COMMAND` to keep the output available for copying after the command exits.
 - Use `rex-gui --app-id=ID` to match a new terminal window by its Wayland app ID or X11 window class. `xdg-terminal-exec` accepts the same option.
 - On a one-line tarball install, choose **Install Update and Relaunch** in the **Command Palette**. If the new desktop app fails before its windows are ready, Rex Ox can restore both previous clients offline and then tries to reopen your workspaces once.
 - **Settings > Interface > Closing tabs** offers **Always ask** before closing work and **Longer undo** for unprompted closes on servers that support it.
