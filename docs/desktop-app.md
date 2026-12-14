@@ -236,9 +236,9 @@ even on another display or with another profile. Close that process
 yourself. The restart button becomes available once the other process exits
 and the other checks pass. You can leave other installs and `rex-tui` open.
 
-A launch during restart waits up to 30 seconds. If the selected version
-changed while it waited, open Rex Ox again from your launcher. Older
-versions do not register, so close them before restarting even if the
+A launch during restart waits up to 30 seconds. If the wait expires or the
+installed version changes, try opening Rex Ox again from your launcher.
+Older versions do not register, so close them before restarting even if the
 button is available.
 
 Rex Ox can reopen up to 32 workspaces. An older version without this
