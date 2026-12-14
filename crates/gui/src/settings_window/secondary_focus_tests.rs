@@ -278,6 +278,70 @@ fn automatic_install_search_keyboard_pointer_and_prerequisites() {
 }
 
 #[::core::prelude::v1::test]
+fn package_settings_skip_relaunch_shortcuts_without_erasing_them() {
+    use crate::{
+        keybind::{Chord, Keymap},
+        server_keymap::ServerKeymap,
+        workspace::Command,
+    };
+    use serde_json::json;
+
+    let saved = json!({
+        "client.update.install": "Alt+F9",
+        "client.update.accept_when_idle": "Alt+F10",
+        "client.about": "Alt+F11"
+    });
+    crate::workspace::tests::with_test_clipboard_workspace_configured(
+        module_path!(),
+        "package_settings_skip_relaunch_shortcuts_without_erasing_them",
+        |child, home| {
+            child.env("FLATPAK_ID", "invalid.example.LabAlpha");
+            let dir = home.join("config/rex-gui");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), json!({"shortcuts": saved}).to_string()).unwrap();
+        },
+        |workspace, app| {
+            app.update(|cx| {
+                let settings = open_at(Page::Section(Section::Shortcuts), Settings::load(), cx);
+                draw(&settings, cx);
+                settings
+                    .update(cx, |sw, _, cx| {
+                        assert!(sw.rendered_control_focus("sc-client.about").is_some());
+                        assert!(sw.rendered_control_focus("sc-client.update.install").is_none());
+                        assert!(sw.rendered_control_focus("sc-client.update.accept_when_idle").is_none());
+                        sw.search_query = "relaunch".into();
+                        assert!(sw.search_hits().is_empty());
+                        sw.reset_all_shortcuts(cx);
+                    })
+                    .unwrap();
+                let bytes = std::fs::read(Settings::settings_path().unwrap()).unwrap();
+                let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(disk["shortcuts"].get("client.about").is_none());
+                let map = ServerKeymap::parse(&json!({"bindings": [
+                    {"keys": ["alt+f9"], "action": "client.update.install"},
+                    {"keys": ["alt+f10"], "action": "client.update.accept_when_idle"}
+                ]}));
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        let server = Keymap::from_server(&map, &ws.actions);
+                        assert_eq!(ws.keys.chord_command(&Chord::parse("Alt+F11").unwrap()), Some(Command::About));
+                        for cmd in [Command::InstallAndRelaunch, Command::RelaunchWhenIdle] {
+                            let id = crate::commands::shortcut_for(&cmd).unwrap();
+                            assert_eq!(disk["shortcuts"][id], saved[id]);
+                            let chord = Chord::parse(saved[id].as_str().unwrap()).unwrap();
+                            assert_eq!(ws.keys.chord_command(&chord), None);
+                            assert_eq!(server.chord_command(&chord), None);
+                            ws.command_in(cmd, window, cx);
+                        }
+                    })
+                    .unwrap();
+                assert!(!cx.windows().iter().any(|w| w.downcast::<crate::about::AboutWindow>().is_some()));
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn updates_opens_and_reuses_about_from_the_keyboard() {
     crate::workspace::tests::with_test_clipboard_workspace(
         module_path!(),

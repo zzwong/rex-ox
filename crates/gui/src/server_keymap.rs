@@ -108,6 +108,7 @@ impl ServerKeymap {
                     source: BindingSource::parse(&b["source"]),
                 })
             })
+            .filter(|binding| crate::commands::shortcut_available(&binding.action))
             .collect();
         let modes = list("modes")
             .iter()

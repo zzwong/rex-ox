@@ -1185,8 +1185,8 @@ const SPECS: &[Spec] = &[
             ("client.agents.setup", &[]),
             ("client.server.restart", &[]),
             ("client.about", &[]),
-            ("client.update.install", &[]),
-            ("client.update.accept_when_idle", &[]),
+            (crate::commands::INSTALL_AND_RELAUNCH, &[]),
+            (crate::commands::RELAUNCH_WHEN_IDLE, &[]),
             ("client.help", &[]),
             ("app.quit", &["Ctrl+Shift+Q"]),
         ],
@@ -1771,6 +1771,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        // Leave unavailable bindings out of both sides of the save delta so
+        // another install sharing this profile can still use them.
+        let mut shortcuts = default_shortcuts();
+        shortcuts.retain(|entry| crate::commands::shortcut_available(&entry.id));
         Self {
             theme_dark: None,
             theme_light: None,
@@ -1867,7 +1871,7 @@ impl Default for Settings {
             link_handling: LinkHandling::default(),
             custom_schemes: CustomSchemes::default(),
 
-            shortcuts: default_shortcuts(),
+            shortcuts,
 
             agents_name_sessions: false,
 
