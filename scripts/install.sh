@@ -648,7 +648,13 @@ switch_tarball() {
     if [ -n "$base" ]; then
         literal_link "$store/current" "$base" || die 'The selected tarball changed. Nothing was switched.'
     fi
-    mv -Tf -- "$switch_dir/next" "$store/current"
+    if ! mv -Tf -- "$switch_dir/next" "$store/current"; then
+        # A failed command alone doesn't tell us whether the rename happened.
+        if [ "$mode" = rollback ] && literal_link "$store/current" "$old" && literal_link "$switch_dir/next" "$previous"; then
+            restore_rollback_inputs
+        fi
+        exit 1
+    fi
     if [ "$mode" = apply ]; then sync -- "$store"; fi
 }
 
@@ -804,6 +810,17 @@ suppress_outgoing() (
     printf '%s\n' "$number"
 )
 
+# A retry needs both inputs. Keep the version veto: it may predate this
+# attempt, and the still-selected version cannot be a newer update.
+restore_rollback_inputs() {
+    if [ -n "$consumed" ]; then
+        ln -sT -- "$consumed" "$store/$previous/.previous" || say 'Could not restore the previous release link.'
+    fi
+    if [ -n "$outgoing" ] && ! exists "$data/.rex-ox-update-v1/source-$old.json"; then
+        selected=$old version=$outgoing remember_rollback_source || say 'Could not restore the rollback version record.'
+    fi
+}
+
 # A version can be rolled back more than once. Only this exact return to
 # the saved release explains why its own previous link disappeared.
 confirm_rollback() (
@@ -919,7 +936,10 @@ rollback_tarball() {
     consumed=$(old=$previous previous_release) || consumed=''
     if ! literal_link "$store/$previous/.previous" "$consumed" || [ "$consumed" = "$old" ]; then consumed=''; fi
     rm -f -- "$store/$previous/.previous" || die 'Could not clear the saved rollback record. Nothing was switched.'
-    outgoing=$(suppress_outgoing) || { outgoing=''; say 'Could not record the version being rolled back.'; }
+    outgoing=$(suppress_outgoing) || {
+        outgoing=''
+        say 'Could not save the version you are leaving. Rex Ox may install it automatically again.'
+    }
     switch_tarball "$previous"
     if [ -n "$consumed" ] && [ -n "$outgoing" ]; then
         confirm_rollback || say 'Could not record the rollback for desktop update recovery.'
@@ -1092,12 +1112,13 @@ retire_update_record() (
     done
     for file in "$dir"/rollback-release.*.json; do
         name=${file##*/rollback-}
-        release_name "${name%.json}" && private_record "$file" 600 && jq -es --arg target "${name%.json}" '
+        release_name "${name%.json}" && private_record "$file" 600 || continue
+        number=$(jq -ers --arg target "${name%.json}" '
             def release: test("\\Arelease[.][a-zA-Z0-9]{8}\\z");
-            length == 1 and (.[0] | keys == ["base", "identity", "previous", "version"] and
+            select(length == 1) | .[0] | select(keys == ["base", "identity", "previous", "version"] and
                 (.base | release) and (.previous | release) and ([$target, .base, .previous] | unique | length == 3) and
-                (.identity | test("\\A[a-f0-9]{64}\\z")) and
-                (.version | test("\\A[0-9]+[.][0-9]+[.][0-9]+\\z")))' "$file" >/dev/null 2>&1 || continue
+                (.identity | test("\\A[a-f0-9]{64}\\z"))) |
+            .version | select(test("\\A[0-9.]+\\z"))' "$file" 2>/dev/null) && valid_version "$number" || continue
         rm -- "$file"
     done
     file=$dir/failed-launch.json

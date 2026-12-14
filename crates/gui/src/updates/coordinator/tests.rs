@@ -158,6 +158,15 @@ fn rollback_suppression_when_switch_precedes_journal_confirmation() {
 
 #[test]
 fn interrupted_second_upgrade_can_advance_after_confirmed_offline_rollback() {
+    interrupted_second_upgrade(false);
+}
+
+#[test]
+fn interrupted_second_upgrade_can_advance_after_retrying_a_failed_rollback() {
+    interrupted_second_upgrade(true);
+}
+
+fn interrupted_second_upgrade(fail_first: bool) {
     offline(|first, script| {
         assert!(matches!(install(&first, "9.0.2", None, None, |_| {}), Ended::Done { .. }));
         let second = first.reread().unwrap();
@@ -172,6 +181,13 @@ fn interrupted_second_upgrade_can_advance_after_confirmed_offline_rollback() {
             assert_eq!(record["phase"], "Proposed");
             record
         };
+        if fail_first {
+            let failed =
+                Command::new("/bin/sh").arg(script).arg("--rollback").env("LATE_COLLISION", "switch").output().unwrap();
+            assert!(!failed.status.success());
+            assert!(String::from_utf8_lossy(&failed.stderr).contains("selector rename failure"));
+            assert_eq!(second.reread().unwrap().selected.to_str().unwrap(), proposed["target"]);
+        }
         terminal(script, &["--rollback"]);
         let restored = second.reread().unwrap();
         assert_eq!(restored.selected, second.selected);

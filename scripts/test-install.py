@@ -84,6 +84,9 @@ elif name == "mv":
         log(args, os.readlink(current) if current.is_symlink() else None)
         if os.environ["LATE_COLLISION"] == "switch":
             sys.exit("Synthetic selector rename failure")
+        if os.environ["LATE_COLLISION"] == "lost-switch-result":
+            run_tool(os.environ["MV"], *args)
+            sys.exit("Synthetic lost rename result")
     interrupt = {"after-switch": str(current),
                  "after-retarget": str(Path(os.environ.get("REX_OX_BIN", "")) / "rex-gui")}
     if args[-1] == interrupt.get(os.environ["LATE_COLLISION"]):
@@ -793,19 +796,27 @@ class InstallTests(unittest.TestCase):
         newer = 'v9.0.3'
         for tag in (TAG, NEW_TAG, newer):
             self.publish(tag)
-        for fail in (True, False):
-            with self.subTest(fail=fail):
-                self.set_roots(self.home / f'bin {fail}', self.home / f'data {fail}')
+        for collision in ('switch', 'lost-switch-result', 'none'):
+            with self.subTest(collision=collision):
+                self.set_roots(self.home / f'bin {collision}', self.home / f'data {collision}')
                 first = self.assert_selected(self.run_installer('--tarball'), TAG)
                 second = self.assert_selected(self.run_installer('--update', tag=NEW_TAG), NEW_TAG, previous=first)
                 third = self.assert_selected(self.run_installer('--update', tag=newer), newer, previous=second)
                 directory = self.data / '.rex-ox-update-v1'
                 confirmation = directory / f'rollback-{third}.json'
-                if fail:
-                    self.run_installer('--rollback', tag=None, late_collision='switch', error='selector rename failure')
-                    self.assertEqual(os.readlink(self.current), third)
+                if collision == 'lost-switch-result':
+                    self.run_installer('--rollback', tag=None, late_collision=collision, error='lost rename result')
+                    self.assertEqual(os.readlink(self.current), second)
+                    self.assertFalse((self.current / '.previous').is_symlink())
+                    self.assertFalse((directory / f'source-{third}.json').exists())
                     self.assertFalse(confirmation.exists())
                     continue
+                if collision == 'switch':
+                    self.run_installer('--rollback', tag=None, late_collision=collision, error='selector rename failure')
+                    self.assertEqual(os.readlink(self.current), third)
+                    self.assertFalse(confirmation.exists())
+                    self.assertEqual(os.readlink(self.store / second / '.previous'), first)
+                    self.assertEqual((directory / f'source-{third}.json').read_text(), '"9.0.3"')
                 self.assertEqual(self.assert_selected(self.run_installer('--rollback', tag=None), NEW_TAG), second)
                 record = json.loads(confirmation.read_bytes())
                 self.assertRegex(record['identity'], r'^[0-9a-f]{64}$')
@@ -814,9 +825,28 @@ class InstallTests(unittest.TestCase):
                 other = directory / 'rollback-release.12345678.json'
                 other.write_text('Lab Alpha')
                 other.chmod(0o600)
+                malformed = directory / 'rollback-release.abcdefgh.json'
+                malformed.write_text(json.dumps(dict(record, version='09.0.3')))
+                malformed.chmod(0o600)
                 self.run_installer('--uninstall', tag=None)
                 self.assertFalse(confirmation.exists())
                 self.assertEqual(other.read_text(), 'Lab Alpha')
+                self.assertEqual(json.loads(malformed.read_text())['version'], '09.0.3')
+
+    def test_rollback_warns_when_it_cannot_prevent_automatic_reinstallation(self):
+        self.publish()
+        self.publish(NEW_TAG)
+        self.run_installer()
+        self.run_installer('--update', tag=NEW_TAG)
+        directory = self.data / '.rex-ox-update-v1'
+        directory.chmod(0o500)
+        try:
+            result = self.run_installer('--rollback', tag=None)
+            self.assert_selected(result, TAG)
+            self.assertIn(b'Rex Ox may install it automatically again', result.stderr)
+            self.assertFalse((directory / 'rolled-back-9.0.2.json').exists())
+        finally:
+            directory.chmod(0o700)
 
     def test_uninstall_retires_owned_rollback_markers_for_a_clean_reinstall(self):
         self.publish()

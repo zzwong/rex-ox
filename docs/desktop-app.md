@@ -194,8 +194,14 @@ installation before you reopen Rex Ox.
 Rex Ox waits for a current release check. After **Use previous version**
 or the saved installer's offline `--rollback`, Rex Ox skips automatic
 installation of the version you left if it can confirm the rollback.
-Older installers may not leave enough information. A newer release can
-still install once Rex Ox confirms the selected version.
+A newer release can still install once Rex Ox confirms the selected
+version.
+
+Rex Ox may not know which version you left if either the update or the
+rollback used an older installer. For example, the current script can't
+always identify an update installed by the 1.4.0 script. If `--rollback`
+can't save the record, it warns you that Rex Ox may install that version
+again automatically.
 
 Rolling back a release candidate such as `vX.Y.Z-rc.N` also skips the
 stable `X.Y.Z` update because both report the same version number. You

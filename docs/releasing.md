@@ -782,8 +782,10 @@ The filename identifies the outgoing release. The record binds its version
 to the restored release name and identity and the link it consumed. If the
 desktop was interrupted before it confirmed the update, it checks that
 record against its proposal and the inspected selection. A version number
-alone cannot explain a missing link. Check both rollback routes offline,
-then offer a newer stable release.
+alone cannot explain a missing link. If the selector rename fails and
+both links still point to their original releases, the installer restores
+the inputs for a later rollback attempt. It does not confirm the return.
+Check both rollback routes offline, then offer a newer stable release.
 
 If neither the state nor the settings folder can save **Later**, the
 desktop can save `skipped-VERSION.json` in the same install directory.
